@@ -39,6 +39,10 @@ docs/USER.md
 /projects/start-wrt/openwrt.new/
 /projects/start-wrt/openwrt.old/
 
+# openwrt SDK workspace for the apk package build: disposable, fetched by
+# projects/start-wrt/build/build-apk.sh from the pin in build/openwrt-sdk-version
+/projects/start-wrt/sdk/
+
 # monorepo: per-product web build outputs
 /projects/start-os/web/dist/
 /projects/start-tunnel/web/dist/

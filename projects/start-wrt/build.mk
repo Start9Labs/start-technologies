@@ -82,6 +82,34 @@ start-wrt-rpc-bindings-check: node_modules/.package-lock.json
 		exit 1; \
 	fi
 
+# --- aarch64 binary + apk package for stock OpenWrt ---
+STARTWRT_AARCH64_BIN := target/aarch64-unknown-linux-musl/$(PROFILE)/startwrt
+
+.PHONY: start-wrt-aarch64
+start-wrt-aarch64: $(STARTWRT_AARCH64_BIN)
+
+$(STARTWRT_AARCH64_BIN): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock $(STARTWRT_WEB_DIST) \
+	$(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh)
+	ARCH=aarch64 RUST_ARCH=aarch64 PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
+	@touch $(STARTWRT_AARCH64_BIN)
+
+# The SDK workspace in $(STARTWRT_DIR)/sdk/ is disposable, like openwrt/.
+STARTWRT_APK := results/startwrt-$(STARTWRT_VERSION)-$(STARTWRT_SHORT_HASH)_aarch64.apk
+
+.PHONY: start-wrt-apk
+start-wrt-apk: $(STARTWRT_APK)
+$(STARTWRT_APK): $(STARTWRT_AARCH64_BIN) $(call ls-files, $(STARTWRT_DIR)/package) \
+		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
+		$(STARTWRT_DIR)/build/build-apk.sh
+	STARTWRT_PREBUILT=$(STARTWRT_AARCH64_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) OUT=$(STARTWRT_APK) \
+		./$(STARTWRT_DIR)/build/build-apk.sh
+
+# Bench builds aren't feed-signed.
+.PHONY: start-wrt-apk-update
+start-wrt-apk-update: $(STARTWRT_APK)
+	scp $(STARTWRT_APK) $(STARTWRT_REMOTE):/tmp/startwrt.apk
+	ssh $(STARTWRT_REMOTE) 'apk add --allow-untrusted /tmp/startwrt.apk && rm -f /tmp/startwrt.apk'
+
 $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC) $(IMMUTABLE_ASSETS_GENERATOR) .angular/.updated $(STARTWRT_WEB_CONFIG)
 	npm --prefix . run build:wrt
 	touch $(STARTWRT_WEB_DIST)
@@ -111,8 +139,8 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 .PHONY: start-wrt-stage
 start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
 $(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
-		$(STARTWRT_DIR)/build/stage-files.sh
+		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) \
+		$(call ls-files, $(STARTWRT_DIR)/backend/nftables) $(STARTWRT_DIR)/build/stage-files.sh
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
 	touch $(STARTWRT_OPENWRT)/files/.staged
 
@@ -148,6 +176,8 @@ start-wrt-update: $(STARTWRT_BIN)
 .PHONY: start-wrt-clean
 start-wrt-clean:
 	rm -f results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
+	rm -f $(STARTWRT_APK)
+	rm -rf $(STARTWRT_DIR)/sdk
 	rm -rf $(STARTWRT_DIR)/web/dist
 	rm -rf $(STARTWRT_OPENWRT)/files
 	rm -rf $(STARTWRT_OPENWRT)/build_dir $(STARTWRT_OPENWRT)/staging_dir $(STARTWRT_OPENWRT)/tmp $(STARTWRT_OPENWRT)/bin
