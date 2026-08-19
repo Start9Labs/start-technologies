@@ -23,6 +23,18 @@ rpc_toolkit::reflect_ts!(DnsServer);
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
 
+/// Our SmartDNS init script, under the apk's name when that is installed.
+pub fn smartdns_init_script() -> &'static str {
+    static PATH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        if std::path::Path::new(crate::adopt::OWNED_SMARTDNS_INIT).exists() {
+            crate::adopt::OWNED_SMARTDNS_INIT
+        } else {
+            "/etc/init.d/smartdns"
+        }
+    })
+}
+
 /// Compute the SmartDNS port for a profile's VLAN tag.
 pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
@@ -253,7 +265,7 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
         // defaults to 0.0.0.0:53 which steals port 53 from dnsmasq.
         let _ = tokio::fs::remove_file(SMARTDNS_CONF_PATH).await;
         let _ = crate::run_quiet_async(
-            tokio::process::Command::new("/etc/init.d/smartdns").arg("stop"),
+            tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("stop"),
         )
         .await;
         return Ok(());
@@ -262,9 +274,10 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
     let conf = generate_smartdns_conf(&groups);
     tokio::fs::create_dir_all("/etc/smartdns").await?;
     tokio::fs::write(SMARTDNS_CONF_PATH, &conf).await?;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+    let _ = crate::run_quiet_async(
+        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+    )
+    .await;
     Ok(())
 }
 

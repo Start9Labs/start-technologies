@@ -36,6 +36,16 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
+        Some("adopt") => {
+            // Package-mode takeover (run by the apk postinst, or by hand).
+            // Local-only like flash/verify: runs before syslog may be ready.
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::adopt::run_adopt()) {
+                eprintln!("adopt failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("verify") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
             if let Err(e) = rt.block_on(crate::verify::run_verify()) {
