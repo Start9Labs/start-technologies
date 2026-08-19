@@ -1,13 +1,4 @@
-# Pinned upstream OpenWrt SDK for the startwrt apk package build
-# (mediatek/filogic — the aarch64_cortex-a53 package arch; Flint 2 et al.).
-#
-# The SDK version must match OPENWRT_VERSION in build/openwrt-version. The
-# exact tarball name embeds the SDK's gcc version, so it can't be derived —
-# populate/refresh this file with:
-#
-#   ./projects/start-wrt/build/build-apk.sh --pin
-#
-# which reads the sha256 from the release's signed sha256sums manifest and
-# writes both values here. build-apk.sh refuses to run with an empty pin.
-STARTWRT_SDK_URL=
-STARTWRT_SDK_SHA256=
+# Upstream OpenWrt SDK for the arch-independent startwrt apk. Matches
+# OPENWRT_VERSION; refresh with `./projects/start-wrt/build/build-apk.sh --pin`.
+STARTWRT_SDK_URL=https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+STARTWRT_SDK_SHA256=1c04ac47bdfc361d6aab299eb520d570e368013dedcb8d29cf39dc7168ae642e
