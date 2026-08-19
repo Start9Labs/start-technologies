@@ -533,14 +533,7 @@ mod server_identity_tests {
     #[test]
     fn image_preserves_the_server_identity_during_sysupgrade() {
         let path = PathBuf::from(auth::AUTH_DB_PATH);
-        let stage = include_str!("../../../build/stage-files.sh");
-        let keep = stage
-            .split("<< 'KEEPEOF'")
-            .nth(1)
-            .unwrap()
-            .split("KEEPEOF")
-            .next()
-            .unwrap();
+        let keep = include_str!("../../files/lib/upgrade/keep.d/startwrt");
         assert!(keep.lines().any(|line| line == path.to_str().unwrap()));
     }
 
