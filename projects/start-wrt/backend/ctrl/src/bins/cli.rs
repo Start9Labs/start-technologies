@@ -39,8 +39,10 @@ pub fn main(args: VecDeque<OsString>) {
         Some("adopt") => {
             // Package-mode takeover (run by the apk postinst, or by hand).
             // Local-only like flash/verify: runs before syslog may be ready.
+            // `--dry-run` reports what adoption would change and writes nothing.
+            let dry_run = args.iter().any(|a| a == "--dry-run");
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-            if let Err(e) = rt.block_on(crate::adopt::run_adopt()) {
+            if let Err(e) = rt.block_on(crate::adopt::run_adopt(dry_run)) {
                 eprintln!("adopt failed: {e}");
                 std::process::exit(1);
             }

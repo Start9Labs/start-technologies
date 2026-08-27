@@ -105,7 +105,9 @@ SDK for `aarch64_cortex-a53` first) that installs:
   (`/etc/nftables.d/*.nft`), `keep.d/startwrt`;
 - the `firstboot_config` UCI defaults, staged for `adopt` (not blindly copied
   over `/etc/config`);
-- `/etc/startwrt/install-mode` = `apk` (postinst).
+- `config install 'install'` in `/etc/config/startwrt`, `mode = apk` (postinst).
+  In UCI rather than a state file because sysupgrade preserves `/etc/config`
+  unconditionally.
 
 Runtime `Depends:` audited out of `build/openwrt.diffconfig`, separating what
 the daemon needs at runtime (smartdns, `kmod-nft-socket`, kmod-wireguard,
@@ -118,19 +120,31 @@ feeds, so they always match the running kernel.
 `startwrt-cli adopt`, idempotent, invoked by postinst (later by the guest-mode
 opt-in). Responsibilities:
 
-1. Apply StartWRT's UCI defaults — **adapting, not transplanting**. The K1's
-   `firstboot_config/network` encodes K1 port names; a Flint 2 has DSA
-   `lan1–lan5`. Adopt preserves the device's stock port/bridge layout and
-   layers StartWRT's services on top (DHCP/DNS ownership, firewall additions,
-   Wi-Fi SSID/key). Auditing which UCI files can be taken wholesale vs merged
-   is the largest engineering unknown in the feature.
+1. Assert StartWRT's requirements — **adapting, not transplanting**. The audit
+   is done, and it resolved further toward "adapt" than this RFC first
+   assumed: the daemon never reads `dropbear`, `luci`, `nlbwmon`, `rpcd` or
+   `uhttpd`, and reads `system` only for `@system[0].{zonename,hostname}`, so
+   **no config file is taken wholesale**. Adopt asserts a compiled-in set
+   (`backend/ctrl/src/adopt/assert.rs`): the `lan`/`wan`/`wan6` interface names
+   and a real ULA in `network`; one main dnsmasq and a `dhcp` section named
+   `lan` in `dhcp`; a `wan` zone and LAN zone membership in `firewall`; LuCI's
+   move to :8080 in `uhttpd`; persistent daily archives in `nlbwmon`. The
+   router's own LAN address, hostname, timezone, firewall rules, DHCP pool,
+   SSH and LuCI settings survive untouched — so does the operator's session,
+   since the LAN is not readdressed. A requirement adopt cannot satisfy (no
+   `lan` interface, a non-RFC1918 or non-/24 or DHCP-addressed LAN, two main
+   dnsmasq instances) is a refusal that writes nothing and names the remedy,
+   never a guess. `--dry-run` previews the whole set.
 2. Migrate DNS: stop + disable stock `smartdns`, write our generated config,
    enable `startwrt-smartdns`.
 3. Enable + start the `startwrt` service.
 
-Idempotence makes reinstall-after-sysupgrade safe: config persists via
-`keep.d`, the user re-adds the package, adopt sees an already-adopted system
-and only repairs what's missing.
+The assertions run on **every** adopt, not just the first, which is what makes
+reinstall-after-sysupgrade safe: sysupgrade keeps `/etc/config` and strips
+packages, so the reinstall finds the router's _stock_ dhcp and firewall back in
+place and has to re-assert the requirements against them. `first_adopt` gates
+only the stock-config snapshot and the IPv6 posture seed, which the user may
+legitimately turn off later.
 
 ### Daemon changes
 

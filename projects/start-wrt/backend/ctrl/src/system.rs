@@ -117,7 +117,14 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
 /// Default registry URL used when no UCI config override exists.
 pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
-async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
+async fn newer_versions(ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
+    // Package installs update through `apk`, not the registry. Reporting no
+    // versions is what keeps the UI's update section hidden there; the refusal
+    // in `update::update_system` is the backstop.
+    if !crate::adopt::registry_updates_apply(&ctx.uci_root()).await {
+        return Ok(Vec::new());
+    }
+
     // Read registry URL from UCI config (fallback to default)
     let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
 

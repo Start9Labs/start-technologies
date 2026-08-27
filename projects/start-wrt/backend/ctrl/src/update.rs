@@ -19,7 +19,7 @@ use crate::progress::{FullProgress, FullProgressTracker, ProgressUnits};
 use crate::registry::device_info::DeviceInfo;
 use crate::registry::os::{asset_for_platform, OsVersionInfo, SIG_CONTEXT};
 use crate::registry::{self};
-use crate::ServerContext;
+use crate::{CtrlContext, ServerContext};
 
 #[cfg(test)]
 mod tests;
@@ -98,6 +98,15 @@ pub async fn update_system(
             progress: None,
         })
     };
+    // A registry update is a firmware `sysupgrade`. In package mode the
+    // firmware belongs to the board's own OpenWrt, and the image we would
+    // flash is a different device's — refuse rather than brick it.
+    if !crate::adopt::registry_updates_apply(&ctx.uci_root()).await {
+        return Err(Error::other(
+            "this router runs StartWRT as an OpenWrt package — update it with              `apk add` instead of a firmware image",
+        ));
+    }
+
     let platform = DeviceInfo::load()?.os.platform;
     let registry = registry.unwrap_or_else(|| {
         crate::system::read_registry_url()
