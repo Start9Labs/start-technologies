@@ -297,6 +297,118 @@ impl<'a> Section<'a> {
     pub fn set<T: TypedSection<'a>>(&mut self, section: &T) -> Result<(), Error> {
         T::write(section, self)
     }
+
+    pub fn option(&self, name: &str) -> Option<Cow<'_, str>> {
+        self.lines.iter().find_map(|line| match line {
+            Line::Option { option, value, .. } if option.as_str() == name => Some(value.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Rewrites an existing option in place; returns whether anything changed.
+    pub fn set_option(&mut self, name: &str, value: impl fmt::Display) -> bool {
+        let value = value.to_string();
+        for line in &mut self.lines {
+            if let Line::Option {
+                option,
+                value: slot,
+                ..
+            } = line
+            {
+                if option.as_str() == name {
+                    if slot.as_str() == value {
+                        return false;
+                    }
+                    *slot = Token::from_string(value, self.arena);
+                    return true;
+                }
+            }
+        }
+        let at = self.last_value_line().map_or(self.lines.len(), |i| i + 1);
+        self.lines.insert(
+            at,
+            Line::Option {
+                option: Token::from_str(self.arena.alloc(name.to_string()).as_str(), self.arena),
+                value: Token::from_string(value, self.arena),
+                comment: LineComment::None,
+            },
+        );
+        true
+    }
+
+    /// Returns whether anything changed.
+    pub fn remove_option(&mut self, name: &str) -> bool {
+        let mut changed = false;
+        for line in &mut self.lines {
+            if let Line::Option { option, .. } = line {
+                if option.as_str() == name {
+                    *line = Line::Skip;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn list(&self, name: &str) -> Vec<Cow<'_, str>> {
+        self.lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::List { list, item, .. } if list.as_str() == name => Some(item.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Skips an item already present.
+    pub fn push_list(&mut self, name: &str, item: impl fmt::Display) -> bool {
+        let item = item.to_string();
+        if self.list(name).iter().any(|i| i == &item) {
+            return false;
+        }
+        let at = self.last_value_line().map_or(self.lines.len(), |i| i + 1);
+        self.lines.insert(
+            at,
+            Line::List {
+                list: Token::from_str(self.arena.alloc(name.to_string()).as_str(), self.arena),
+                item: Token::from_string(item, self.arena),
+                comment: LineComment::None,
+            },
+        );
+        true
+    }
+
+    /// `None` drops the item; returns whether anything changed.
+    pub fn map_list(&mut self, name: &str, mut f: impl FnMut(&str) -> Option<String>) -> bool {
+        let mut changed = false;
+        for line in &mut self.lines {
+            let Line::List { list, item, .. } = line else {
+                continue;
+            };
+            if list.as_str() != name {
+                continue;
+            }
+            let current = item.as_str().into_owned();
+            match f(&current) {
+                Some(new) if new == current => (),
+                Some(new) => {
+                    *item = Token::from_string(new, self.arena);
+                    changed = true;
+                }
+                None => {
+                    *line = Line::Skip;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn last_value_line(&self) -> Option<usize> {
+        self.lines
+            .iter()
+            .rposition(|line| matches!(line, Line::Option { .. } | Line::List { .. }))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
