@@ -46,6 +46,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
+    Migration::RekeySuperSpeedUsbPorts,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +89,9 @@ enum Migration {
     SplitAutomaticForwardTransports,
     /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
     RankWanBehindProfiles,
+    /// Earlier releases keyed a USB port behind a hub by its SuperSpeed chain
+    /// when its hub's USB 2 side had yet to enumerate.
+    RekeySuperSpeedUsbPorts,
 }
 
 impl Migration {
@@ -115,6 +119,13 @@ impl Migration {
                     .map(|_| ())
             }
             Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::RekeySuperSpeedUsbPorts => {
+                crate::usb_ports::rekey_superspeed_ports(
+                    &crate::usb_ports::Sys::at(root.join("sys")),
+                    &uci_root(root),
+                )
+                .await
+            }
         }
     }
 
@@ -156,6 +167,9 @@ impl Migration {
             Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
             Migration::RankWanBehindProfiles => {
                 "keep devices able to reach the router when a profile shares the upstream network"
+            }
+            Migration::RekeySuperSpeedUsbPorts => {
+                "keep each USB 3 adapter on its socket's USB port"
             }
         }
     }
@@ -1099,6 +1113,45 @@ config forwarding
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
         }
+    }
+
+    #[tokio::test]
+    async fn usb_ports_keyed_by_superspeed_chain_take_the_usb2_key() {
+        let dir = router(None, true);
+        let host = dir
+            .path()
+            .join("sys/devices/platform/c0a00000.dwc3/xhci-hcd.0.auto");
+        let bus_devices = dir.path().join("sys/bus/usb/devices");
+        std::fs::create_dir_all(&bus_devices).unwrap();
+        let port = |bus: &str| host.join(format!("usb{bus}/{bus}-0:1.0/usb{bus}-port1"));
+        for (bus, speed) in [("2", "480"), ("3", "5000")] {
+            std::fs::create_dir_all(port(bus)).unwrap();
+            std::fs::write(host.join(format!("usb{bus}/speed")), speed).unwrap();
+            std::os::unix::fs::symlink(
+                host.join(format!("usb{bus}")),
+                bus_devices.join(format!("usb{bus}")),
+            )
+            .unwrap();
+        }
+        std::os::unix::fs::symlink(port("2"), port("3").join("peer")).unwrap();
+        write(
+            &dir,
+            "etc/config/network",
+            "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'usb_eth0'\n",
+        );
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config usb_port 'usb_eth0'\n\toption path 'platform/c0a00000.dwc3:ss:1.2'\n",
+        );
+        Migration::RekeySuperSpeedUsbPorts
+            .apply(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&dir, "etc/config/startwrt"),
+            "config usb_port 'usb_eth0'\n\toption path 'platform/c0a00000.dwc3:1.2'\n"
+        );
     }
 
     #[tokio::test]
