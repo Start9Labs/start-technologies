@@ -1760,6 +1760,7 @@ struct PeerSetDnsInjectionArgs {
 // Request: {}
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WifiRadio {
     band: String,       // "2g", "5g"
     channel: String,    // "auto", "1", "36", etc.
@@ -1768,6 +1769,9 @@ struct WifiRadio {
     width: Option<u32>,
     enabled: bool,
     broadcast: bool,
+    /// The channel the radio is on, from hostapd's `get_status`, when known.
+    /// `set` ignores it.
+    operating_channel: Option<u32>,  // `operatingChannel`
 }
 
 #[derive(Serialize)]
@@ -1831,6 +1835,12 @@ struct WifiSetResult {
 // new country is in force, it moves a radio off a channel that country forbids
 // to "auto" and narrows a width its channel cannot carry, as the daemon does at
 // boot. Country changes apply even when a blackout defers the Wi-Fi reload.
+// A radio on "auto" skips radar-detection channels and picks its primary
+// channel from its channel list. A 2.4 or 5 GHz radio without one (`channels`,
+// `chanlist` or `channel_list`) is given `chanlist` 1-11 and 36-161, which
+// OpenWrt ranks below the other two names; an existing list is left as written.
+// A radio on another band loses that exact default. Saves and the boot heal
+// apply both. A wider block may still bond channels above those.
 ```
 
 ### `wifi.blackout-get`
@@ -1938,7 +1948,7 @@ struct WifiRegulatory {
 struct BandChannels {
     channels: Vec<ApChannel>,
     /// Widths automatic channel selection can serve without radar-detection
-    /// channels.
+    /// channels, from a primary channel in the default channel list (see `wifi.set`).
     auto_widths: Vec<u32>,  // `autoWidths`
 }
 
@@ -2496,6 +2506,7 @@ enum ConfigProblem {
     Absent,       // a section the page requires is absent
     Extra,        // a section beyond the one the page shows in its place
     Unmanaged,    // a value beyond the one the page manages, left as written
+    ChannelList,  // a channel list, set outside StartWRT, that automatic selection picks from
 }
 
 #[derive(Serialize)]

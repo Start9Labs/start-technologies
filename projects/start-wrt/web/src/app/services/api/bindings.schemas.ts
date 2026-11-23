@@ -242,6 +242,7 @@ export const ConfigProblem: z.ZodEnum<{
   absent: 'absent'
   extra: 'extra'
   unmanaged: 'unmanaged'
+  'channel-list': 'channel-list'
 }> = /* @__PURE__ */ z
   .enum([
     'syntax',
@@ -252,6 +253,7 @@ export const ConfigProblem: z.ZodEnum<{
     'absent',
     'extra',
     'unmanaged',
+    'channel-list',
   ])
   .meta({
     id: 'ConfigProblem',
@@ -1669,34 +1671,69 @@ export const WanOverlap: z.ZodObject<{
 }).meta({
   id: 'WanOverlap',
 })
-export const WifiRadio: z.ZodObject<{
-  band: z.ZodString
-  channel: z.ZodString
-  /**
-   * Channel width in MHz. Null when the radio's mode sets none; null on
-   * `set` keeps the current width.
-   */
-  width: z.ZodDefault<z.ZodNullable<z.ZodInt>>
-  enabled: z.ZodBoolean
-  broadcast: z.ZodBoolean
-}> = /* @__PURE__ */ object({
-  band: z.string(),
-  channel: z.string(),
-  /**
-   * Channel width in MHz. Null when the radio's mode sets none; null on
-   * `set` keeps the current width.
-   */
-  width: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
+export const WifiRadio: z.ZodCodec<
+  z.ZodObject<{
+    band: z.ZodString
+    channel: z.ZodString
+    /**
+     * Channel width in MHz. Null when the radio's mode sets none; null on
+     * `set` keeps the current width.
+     */
+    width: z.ZodOptional<z.ZodNullable<z.ZodInt>>
+    enabled: z.ZodBoolean
+    broadcast: z.ZodBoolean
+  }>,
+  z.ZodObject<{
+    band: z.ZodString
+    channel: z.ZodString
+    /**
+     * Channel width in MHz. Null when the radio's mode sets none; null on
+     * `set` keeps the current width.
+     */
+    width: z.ZodNullable<z.ZodInt>
+    enabled: z.ZodBoolean
+    broadcast: z.ZodBoolean
+    /**
+     * The channel the radio is on, when known. `set` ignores it.
+     */
+    operatingChannel: z.ZodOptional<z.ZodNullable<z.ZodInt>>
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    band: z.string(),
+    channel: z.string(),
+    /**
+     * Channel width in MHz. Null when the radio's mode sets none; null on
+     * `set` keeps the current width.
+     */
+    width: z.int().nullable().optional().meta({
       description:
         "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
     }),
-  enabled: z.boolean(),
-  broadcast: z.boolean(),
-}).meta({
+    enabled: z.boolean(),
+    broadcast: z.boolean(),
+  }),
+  object({
+    band: z.string(),
+    channel: z.string(),
+    /**
+     * Channel width in MHz. Null when the radio's mode sets none; null on
+     * `set` keeps the current width.
+     */
+    width: z.int().nullable().meta({
+      description:
+        "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
+    }),
+    enabled: z.boolean(),
+    broadcast: z.boolean(),
+    /**
+     * The channel the radio is on, when known. `set` ignores it.
+     */
+    operatingChannel: z.int().nullable().optional().meta({
+      description: 'The channel the radio is on, when known. `set` ignores it.',
+    }),
+  }),
+).meta({
   id: 'WifiRadio',
 })
 export const ActivityListResponse: z.ZodObject<{
@@ -1747,17 +1784,19 @@ export const BackupRestoreRes: z.ZodObject<{ upload: typeof Guid }> =
 export const BandChannels: z.ZodObject<{
   channels: z.ZodArray<typeof ApChannel>
   /**
-   * Widths automatic channel selection can serve without radar-detection channels.
+   * Widths automatic channel selection can serve without radar-detection
+   * channels, from a primary channel in the default channel list.
    */
   autoWidths: z.ZodArray<z.ZodInt>
 }> = /* @__PURE__ */ object({
   channels: z.array(ApChannel),
   /**
-   * Widths automatic channel selection can serve without radar-detection channels.
+   * Widths automatic channel selection can serve without radar-detection
+   * channels, from a primary channel in the default channel list.
    */
   autoWidths: z.array(z.int()).meta({
     description:
-      'Widths automatic channel selection can serve without radar-detection channels.',
+      'Widths automatic channel selection can serve without radar-detection\nchannels, from a primary channel in the default channel list.',
   }),
 }).meta({
   id: 'BandChannels',
