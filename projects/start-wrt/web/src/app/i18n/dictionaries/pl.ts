@@ -464,7 +464,7 @@ export default {
   496: 'Profil o tej nazwie już istnieje',
   497: 'Ta podsieć jest już używana przez inny profil',
   498: 'Nie można zmienić podsieci, gdy urządzenia mają statyczne rezerwacje IP w tej podsieci',
-  499: 'Wprowadź prawidłowe adresy IPv4 lub CIDR (np. 1.1.1.1, 8.8.8.8/24)',
+  499: 'Wprowadź prawidłowe adresy IP lub CIDR (np. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)',
   500: 'Nieprawidłowy format klucza publicznego',
   501: 'Urządzenie nie ma adresu IPv4',
   502: 'Urządzenie nie ma adresu IPv6',

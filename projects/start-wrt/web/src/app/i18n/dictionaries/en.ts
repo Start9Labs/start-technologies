@@ -469,7 +469,7 @@ export const ENGLISH: Record<string, number> = {
   'A profile with this name already exists': 496,
   'This subnet is already in use by another profile': 497,
   'Cannot change subnet while devices have static IP reservations in this subnet': 498,
-  'Enter valid IPv4 addresses or CIDRs (e.g. 1.1.1.1, 8.8.8.8/24)': 499,
+  'Enter valid IP addresses or CIDRs (e.g. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)': 499,
   'Invalid public key format': 500,
   'Device has no IPv4 address': 501,
   'Device has no IPv6 address': 502,

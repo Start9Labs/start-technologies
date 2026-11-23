@@ -378,14 +378,7 @@ The port number visible to the outside world. Use "Same as device" to keep it id
 
 ### IPv6 Prefix
 
-For SLAAC and DHCPv6, the prefix specifies the requested prefix length for prefix delegation (e.g., /48, /56, /64). Leave empty to let your ISP decide automatically.
-
-### DNS
-
-DNS (Domain Name System) translates domain names to IP addresses.
-
--   **Get from ISP:** Use DNS servers provided automatically by your ISP.
--   **Custom:** Specify your own DNS servers. Both IPv4 and IPv6 addresses are supported.`,
+For SLAAC and DHCPv6, the prefix specifies the requested prefix length for prefix delegation (e.g., /48, /56, /64). Leave empty to let your ISP decide automatically.`,
   '/wan/mac-address': `## WAN – MAC Address
 
 ### MAC Address

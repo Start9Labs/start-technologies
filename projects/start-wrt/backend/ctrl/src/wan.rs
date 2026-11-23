@@ -389,11 +389,45 @@ pub async fn ipv4_get<C: CtrlContext>(ctx: C) -> Result<WanIpv4Response, Error> 
     }
 }
 
+/// One of a static WAN's addresses, which must be an IPv4 address.
+fn static_wan_address(name: &str, value: Option<&str>) -> Result<std::net::Ipv4Addr, Error> {
+    let value = value.ok_or_else(|| {
+        Error::new(
+            eyre!("A static WAN needs a {name}"),
+            ErrorKind::InvalidRequest,
+        )
+    })?;
+    value.parse().map_err(|_| {
+        Error::new(
+            eyre!("Static WAN {name} {value:?} is not an IPv4 address"),
+            ErrorKind::InvalidRequest,
+        )
+    })
+}
+
+/// Rejects a static WAN without an address, a contiguous netmask and a gateway.
+fn check_static_wan(req: &WanIpv4SetRequest) -> Result<(), Error> {
+    static_wan_address("address", req.address.as_deref())?;
+    let netmask = static_wan_address("netmask", req.netmask.as_deref())?;
+    let mask = u32::from(netmask);
+    if mask.leading_ones() + mask.trailing_zeros() != 32 {
+        return Err(Error::new(
+            eyre!("Static WAN netmask \"{netmask}\" is not contiguous"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    static_wan_address("gateway", req.gateway.as_deref())?;
+    Ok(())
+}
+
 #[instrument(skip_all)]
 pub async fn ipv4_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanIpv4SetRequest>,
 ) -> Result<(), Error> {
+    if req.mode == WanIpv4Mode::Static {
+        check_static_wan(&req)?;
+    }
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -926,6 +960,17 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    if req.mode == DnsMode::Custom {
+        let servers = req.servers.as_deref().unwrap_or_default();
+        if servers.is_empty() {
+            return Err(Error::new(
+                eyre!("Custom DNS requires at least one server"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        dns::check_dns_servers(servers)?;
+    }
+
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1691,6 +1736,10 @@ config zone
                         address: "8.8.8.8".into(),
                         ssl: true,
                     },
+                    DnsServer {
+                        address: "2606:4700:4700::1111".into(),
+                        ssl: false,
+                    },
                 ]),
             }),
         )
@@ -1709,6 +1758,10 @@ config zone
                 DnsServer {
                     address: "8.8.8.8".into(),
                     ssl: true
+                },
+                DnsServer {
+                    address: "2606:4700:4700::1111".into(),
+                    ssl: false
                 },
             ]
         );
@@ -2490,6 +2543,108 @@ config service 'wan'
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Isp);
         assert!(res.servers.is_empty(), "servers should be cleared");
+    }
+
+    #[tokio::test]
+    async fn dns_set_rejects_server_lists_the_form_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        let server = |address: &str| DnsServer {
+            address: address.into(),
+            ssl: false,
+        };
+
+        for servers in [
+            None,
+            Some(Vec::new()),
+            Some(vec![server("dns.quad9.net")]),
+            Some(vec![server("1.1.1.1"); 4]),
+        ] {
+            let err = dns_set(
+                ctx.clone(),
+                DeserializeStdin(WanDnsSetRequest {
+                    mode: DnsMode::Custom,
+                    servers,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            network
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+            startwrt
+        );
+    }
+
+    #[tokio::test]
+    async fn ipv4_set_rejects_a_static_wan_the_form_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+
+        for (address, netmask, gateway) in [
+            (
+                Some("192.168.001.050"),
+                Some("255.255.255.0"),
+                Some("192.168.1.1"),
+            ),
+            (None, Some("255.255.255.0"), Some("192.168.1.1")),
+            (Some("192.168.1.50"), Some("24"), Some("192.168.1.1")),
+            (
+                Some("192.168.1.50"),
+                Some("255.0.255.0"),
+                Some("192.168.1.1"),
+            ),
+            (Some("192.168.1.50"), None, Some("192.168.1.1")),
+            (
+                Some("192.168.1.50"),
+                Some("255.255.255.0"),
+                Some("gw.example"),
+            ),
+            (Some("192.168.1.50"), Some("255.255.255.0"), None),
+        ] {
+            let err = ipv4_set(
+                ctx.clone(),
+                DeserializeStdin(WanIpv4SetRequest {
+                    mode: WanIpv4Mode::Static,
+                    address: address.map(Into::into),
+                    netmask: netmask.map(Into::into),
+                    gateway: gateway.map(Into::into),
+                    username: None,
+                    password: None,
+                    device: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.kind,
+                ErrorKind::InvalidRequest,
+                "{address:?} {netmask:?} {gateway:?}"
+            );
+            if netmask == Some("255.0.255.0") {
+                assert!(
+                    err.to_string()
+                        .contains("netmask \"255.0.255.0\" is not contiguous"),
+                    "{err}"
+                );
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            network
+        );
     }
 
     #[tokio::test]

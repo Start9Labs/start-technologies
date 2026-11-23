@@ -30,7 +30,7 @@ struct ProfileIdOpt {
 /// A single DNS server entry with protocol info.
 #[derive(Serialize, Deserialize)]
 struct DnsServer {
-    /// IPv4 address of the DNS server
+    /// IPv4 or IPv6 address of the DNS server
     address: String,
     /// false = plain UDP (port 53), true = DNS-over-HTTPS via SmartDNS
     ssl: bool,
@@ -463,7 +463,8 @@ struct WanIpv4Response {
 #[derive(Deserialize)]
 struct WanIpv4SetRequest {
     mode: WanIpv4Mode,
-    /// Required when mode = Static
+    /// Required when mode = Static, each an IPv4 address and the netmask
+    /// contiguous; anything else is InvalidRequest.
     address: Option<String>,
     netmask: Option<String>,
     gateway: Option<String>,
@@ -602,7 +603,8 @@ struct WanDnsResponse {
 #[derive(Deserialize)]
 struct WanDnsSetRequest {
     mode: DnsMode,
-    /// Required when mode = Custom. Each entry specifies address and protocol.
+    /// With mode = Custom, one to three servers, each an IPv4 or IPv6 address;
+    /// anything else is InvalidRequest. Isp ignores it.
     servers: Option<Vec<DnsServer>>,
 }
 // Response: null
@@ -1998,6 +2000,9 @@ enum WanAccess {
     #[serde(rename = "blacklist")]
     Blacklist(Vec<String>),
 }
+// On create and set, a whitelist or blacklist holds one or more entries, each an
+// IPv4 or IPv6 address with or without a prefix length (`10.0.0.0/8`,
+// `2001:db8::/32`). Anything else is InvalidRequest.
 
 /// `id: ProfileId` is flattened into the first three fields.
 #[derive(Serialize)]
@@ -2041,6 +2046,8 @@ struct Profile<ProfileIdOpt> {
     wan_access: WanAccess,
     access_to_new_profiles: bool,
     owns_lan: bool,
+    /// Empty, or one to three servers, each an IPv4 or IPv6 address. Anything else
+    /// is InvalidRequest.
     #[serde(default)]
     dns_override: Vec<DnsServer>,
     /// "system", "custom", or "vpn"
