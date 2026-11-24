@@ -5,7 +5,7 @@ STARTWRT_DIR := projects/start-wrt
 STARTWRT_RUST_ARCH := riscv64gc
 STARTWRT_ARCH := riscv64
 
-STARTWRT_BIN := target/$(STARTWRT_RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startwrt
+STARTWRT_BINS := $(addprefix target/$(STARTWRT_RUST_ARCH)-unknown-linux-musl/$(PROFILE)/,startwrt-dnsfwd startwrt)
 STARTWRT_WEB_DIST := $(STARTWRT_DIR)/web/dist/startwrt/browser/immutable-assets.txt
 STARTWRT_WEB_CONFIG := $(STARTWRT_DIR)/web/config.json
 STARTWRT_BINDINGS_DIR := $(STARTWRT_DIR)/web/src/app/services/api
@@ -54,16 +54,15 @@ STARTWRT_SDCARD_NAME := $(STARTWRT_BASENAME)-sdcard.img.gz
 STARTWRT_SYSUPGRADE_NAME := $(STARTWRT_BASENAME)-sysupgrade.img.gz
 STARTWRT_IMAGES := results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
 
-# Remote deploy target (binary only — web UI is embedded in the binary).
 STARTWRT_REMOTE ?= root@192.168.0.1
 
 .PHONY: start-wrt
-start-wrt: $(STARTWRT_BIN)
+start-wrt: $(STARTWRT_BINS)
 
-$(STARTWRT_BIN): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock $(STARTWRT_WEB_DIST) \
+$(STARTWRT_BINS) &: $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock $(STARTWRT_WEB_DIST) \
 	$(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh zigcc-k1.sh zigcxx-k1.sh verify-isa.sh)
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
-	@touch $(STARTWRT_BIN)
+	@touch $(STARTWRT_BINS)
 
 define STARTWRT_GENERATE_BINDINGS
 bash $(STARTWRT_DIR)/build/generate-bindings.sh $(STARTWRT_BINDINGS)
@@ -93,8 +92,6 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
-# Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and
-# containerized — mirrors start-core-test. See build/run-tests.sh.
 .PHONY: start-wrt-test
 start-wrt-test: $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
 	./$(STARTWRT_DIR)/build/run-tests.sh
@@ -107,10 +104,9 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 		$(call ls-files, $(STARTWRT_DIR)/openwrt-patches) $(call ls-files, $(STARTWRT_DIR)/openwrt-overlay)
 	./$(STARTWRT_DIR)/build/openwrt-setup.sh
 
-# Stage the binary + UCI configs + init scripts into openwrt/files/.
 .PHONY: start-wrt-stage
 start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
-$(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
+$(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BINS) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
 		$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
 		$(STARTWRT_DIR)/build/stage-files.sh
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
@@ -131,16 +127,18 @@ $(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_OPENWRT)/files/.sta
 start-wrt-ca-test:
 	./$(STARTWRT_DIR)/build/test-ca-certificates.sh
 
-# Deploy binary + restart daemon over SSH (atomic temp -> sync -> rename).
 .PHONY: start-wrt-update
-start-wrt-update: $(STARTWRT_BIN)
-	cat $(STARTWRT_BIN) | \
+start-wrt-update: $(STARTWRT_BINS)
+	@set -e; for binary in $(STARTWRT_BINS); do \
+		name=$${binary##*/}; \
+		ssh $(STARTWRT_REMOTE) "set -e; \
+			trap 'rm -f /usr/bin/.$$name.new' EXIT; \
+			cat > /usr/bin/.$$name.new; \
+			chmod +x /usr/bin/.$$name.new; \
+			sync; \
+			mv /usr/bin/.$$name.new /usr/bin/$$name" < "$$binary"; \
+	done
 	ssh $(STARTWRT_REMOTE) 'set -e; \
-		trap "rm -f /usr/bin/.startwrt.new" EXIT; \
-		cat > /usr/bin/.startwrt.new; \
-		chmod +x /usr/bin/.startwrt.new; \
-		sync; \
-		mv /usr/bin/.startwrt.new /usr/bin/startwrt; \
 		ln -sf startwrt /usr/bin/startwrt-ctrld; \
 		ln -sf startwrt /usr/bin/startwrt-cli; \
 		/etc/init.d/startwrt restart'
@@ -157,7 +155,7 @@ start-wrt-clean:
 # through `web-format`/`web-format-check`. This target is just the Rust crate.
 .PHONY: start-wrt-format start-wrt-format-check
 start-wrt-format:
-	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros
+	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd
 
 start-wrt-format-check:
-	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros
+	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd
