@@ -95,7 +95,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: startwrt-riscv64
-          path: target/riscv64gc-unknown-linux-musl/release/startwrt
+          path: |
+            target/riscv64gc-unknown-linux-musl/release/startwrt
+            target/riscv64gc-unknown-linux-musl/release/startwrt-dnsfwd
           retention-days: 14
 
   # The apk packages for stock OpenWrt routers: the aarch64 and x86_64 binaries,
