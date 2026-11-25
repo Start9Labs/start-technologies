@@ -114,6 +114,7 @@ export abstract class ApiService {
   abstract wanMacSet(params: WanMacSetRequest): Promise<null>
   abstract wanDnsGet(): Promise<WanDnsResponse>
   abstract wanDnsSet(params: WanDnsSetRequest): Promise<null>
+  abstract wanDnscryptPresets(): Promise<DnscryptPresets>
   abstract wanDdnsGet(): Promise<WanDdnsResponse>
   abstract wanDdnsSet(params: WanDdnsSetRequest): Promise<null>
   abstract publishedPortsList(): Promise<PublishedPortFromApi[]>
@@ -370,7 +371,19 @@ export type WanMacSetRequest = RpcParamType<Api, 'wan.mac-set'>
 
 export type WanDnsMode = 'isp' | 'custom'
 
-export type DnsServer = Bindings.DnsServer
+export type DnsListServer = Bindings.DnsListServer
+
+export type DnsList = Bindings.DnsList
+
+export type DnsMethod = Bindings.DnsMethod
+
+export type DnsTransport = Bindings.DnsTransport
+
+export type DnsRelayMode = Bindings.DnsRelayMode
+
+export type DnscryptPreset = Bindings.DnscryptPreset
+
+export type DnscryptPresets = Bindings.DnscryptPresets
 
 export type WanDnsResponse = RpcReturnType<Api, 'wan.dns-get'>
 

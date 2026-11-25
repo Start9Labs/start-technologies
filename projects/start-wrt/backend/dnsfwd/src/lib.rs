@@ -31,7 +31,7 @@ impl Forwarder {
                 .servers
                 .iter()
                 .map(|server| Upstream::new(server.clone(), provider.clone(), tls.clone()))
-                .collect(),
+                .collect::<Result<_, _>>()?,
             method: config.method,
         })
     }

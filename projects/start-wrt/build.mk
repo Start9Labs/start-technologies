@@ -165,7 +165,7 @@ start-wrt-clean:
 # through `web-format`/`web-format-check`. This target is just the Rust crate.
 .PHONY: start-wrt-format start-wrt-format-check
 start-wrt-format:
-	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd
+	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros -p dnscrypt -p startwrt-dnsfwd
 
 start-wrt-format-check:
-	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd
+	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros -p dnscrypt -p startwrt-dnsfwd

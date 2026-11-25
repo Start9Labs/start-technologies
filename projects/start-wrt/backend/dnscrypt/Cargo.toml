@@ -1,0 +1,63 @@
+[package]
+name = "dnscrypt"
+version = "0.3.0"
+description = "A DNSCrypt v2 client library"
+edition = "2024"
+rust-version = "1.88"
+readme = "README.md"
+authors = ["Hacer-Bark <hacer.bark@proton.me>"]
+license = "0BSD"
+publish = false
+repository = "https://github.com/hacer-bark/dnscrypt"
+documentation = "https://docs.rs/dnscrypt"
+keywords = ["dns", "dnscrypt", "privacy", "resolver", "security"]
+categories = ["network-programming", "cryptography"]
+
+[features]
+default = ["reqwest"]
+reqwest = ["dep:reqwest"]
+
+[dependencies]
+chacha20 = { version = "0.10", features = ["xchacha", "zeroize"] }
+ed25519-dalek = "3"
+getrandom = "0.4"
+poly1305 = { version = "0.9", features = ["zeroize"] }
+reqwest = { version = "0.13", default-features = false, optional = true }
+salsa20 = { version = "0.11", features = ["zeroize"] }
+subtle = "2"
+tokio = { version = "1", features = ["net", "time", "io-util", "rt", "macros", "sync"] }
+x25519-dalek = { version = "3", features = ["getrandom"] }
+zeroize = "1"
+
+[dev-dependencies]
+rand = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+
+[lints.rust]
+warnings = "deny"
+future_incompatible = "deny"
+unused = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = "deny"
+nursery = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+exit = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+
+[lints.rustdoc]
+all = "deny"
+broken_intra_doc_links = "deny"

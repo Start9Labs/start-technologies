@@ -8,6 +8,7 @@ use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
+use crate::dns_list::{self, DnsList};
 use crate::prelude::*;
 use crate::profiles::reload_system;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
@@ -50,6 +51,8 @@ pub struct OutboundVpn {
     pub target: String,
     pub enabled: bool,
     pub used_by: Vec<String>,
+    /// The tunnel has an IPv4 address.
+    pub supports_ipv4: bool,
     /// True when the VPN's WireGuard interface has at least one IPv6 address;
     /// false means profiles routed through this VPN will have IPv6 disabled
     /// (per `outbound_supports_ipv6` in profiles.rs).
@@ -58,9 +61,9 @@ pub struct OutboundVpn {
     pub mtu: Option<u16>,
     /// The largest MTU whose packets fit through what this VPN connects via.
     pub default_mtu: u16,
-    /// Resolvers reached through the tunnel. Empty leaves profiles routed through
-    /// this VPN on the system DNS servers, or on 1.1.1.1.
-    pub dns: Vec<IpAddr>,
+    /// Servers reached through the tunnel by the profiles routed through this VPN
+    /// that have no servers of their own. Off leaves them on the system's DNS.
+    pub dns: DnsList,
     pub status: OutboundVpnStatus,
     /// Seconds since the tunnel's latest handshake, measured on the router.
     /// `None` when it has never completed one.
@@ -87,9 +90,9 @@ pub struct OutboundVpnCreateRequest {
     pub target: String,
     /// Raw WireGuard .conf file contents
     pub config: String,
-    /// Replaces the config's `DNS =` servers. Absent keeps them.
+    /// The VPN's DNS servers. Absent uses the config's `DNS =` servers, in plain DNS.
     #[serde(default)]
-    pub dns: Option<Vec<IpAddr>>,
+    pub dns: Option<DnsList>,
 }
 rpc_toolkit::reflect_ts!(OutboundVpnCreateRequest);
 
@@ -107,9 +110,9 @@ pub struct OutboundVpnUpdateRequest {
     /// The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
     #[serde(default)]
     pub mtu: Option<u16>,
-    /// Replaces the resolvers reached through the tunnel. Absent keeps them.
+    /// Replaces the VPN's DNS servers. Absent keeps them.
     #[serde(default)]
-    pub dns: Option<Vec<IpAddr>>,
+    pub dns: Option<DnsList>,
 }
 rpc_toolkit::reflect_ts!(OutboundVpnUpdateRequest);
 
@@ -221,6 +224,29 @@ fn get_vpn_server_interfaces(cfgs: &Configs) -> std::collections::BTreeSet<Strin
         .filter_map(|s| s.get::<UciVpnServer>().ok())
         .map(|meta| meta.interface.clone())
         .collect()
+}
+
+/// The VPN's DNS servers. A list without a server on is Cloudflare's DoT
+/// server for the tunnel's address family.
+pub(crate) fn vpn_dns(cfgs: &Configs, interface: &str) -> DnsList {
+    let list = dns_list::read_list(cfgs, &dns_list::vpn_list(interface));
+    if !list.active().is_empty() {
+        return list;
+    }
+    let ipv4 = wg_interface(cfgs, interface)
+        .map_or(true, |wg| wg.addresses.iter().any(|a| !a.contains(':')));
+    dns_list::tunnel_default(ipv4)
+}
+
+/// A VPN's DNS list from a request: on, with at least one server on.
+fn checked_vpn_dns(dns: DnsList) -> Result<DnsList, Error> {
+    if !dns.enabled {
+        return Err(Error::new(
+            eyre!("a VPN's DNS list needs at least one server"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    dns.checked()
 }
 
 /// The WireGuard interface section named `name`, if it exists and is one.
@@ -789,11 +815,9 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<OutboundVpn>, Error> {
 
             let enabled = !wg_iface.disabled();
             let supports_ipv6 = wg_iface.addresses.iter().any(|a| a.contains(':'));
+            let supports_ipv4 = wg_iface.addresses.iter().any(|a| !a.contains(':'));
             let used_by = get_used_by_profiles(&cfgs, &meta.interface);
-            let dns = crate::dns::vpn_dns_servers(&cfgs, &meta.interface)
-                .iter()
-                .filter_map(|s| s.parse().ok())
-                .collect();
+            let dns = vpn_dns(&cfgs, &meta.interface);
 
             Some(OutboundVpn {
                 id: meta.interface.clone(),
@@ -801,6 +825,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<OutboundVpn>, Error> {
                 target: meta.target.clone(),
                 enabled,
                 used_by,
+                supports_ipv4,
                 supports_ipv6,
                 mtu: meta.mtu,
                 default_mtu: default_mtu(&cfgs, &meta.interface),
@@ -928,10 +953,11 @@ pub async fn create(
 ) -> Result<OutboundVpnCreateResponse, Error> {
     validate_label(&req.label)?;
 
-    let mut parsed = parse_wireguard_config(&req.config)?;
-    if let Some(dns) = req.dns {
-        parsed.dns = dns;
-    }
+    let parsed = parse_wireguard_config(&req.config)?;
+    let dns = match req.dns {
+        Some(dns) => checked_vpn_dns(dns)?,
+        None => dns_list::plain_list(&parsed.dns),
+    };
     let interface_name = sanitize_interface_name(&req.label)?;
     let boot_id = crate::boot::id().await?;
 
@@ -985,6 +1011,7 @@ pub async fn create(
             chain_id: None,
         };
         cfgs["startwrt"].append(&meta, Some(&interface_name))?;
+        dns_list::save_list(&mut cfgs, &dns_list::vpn_list(&interface_name), &dns)?;
 
         place_server_name(&mut cfgs, &interface_name, &arena)?;
         if let Some(addr) = resolve_server(&cfgs, &interface_name).await? {
@@ -1044,6 +1071,7 @@ pub async fn update(
     if let Some(mtu) = req.mtu {
         validate_mtu(mtu.into())?;
     }
+    let dns = req.dns.clone().map(checked_vpn_dns).transpose()?;
     let boot_id = crate::boot::id().await?;
 
     let mut retries = 4;
@@ -1084,9 +1112,13 @@ pub async fn update(
             }
         }
         restart.retain(|iface| wg_interface(&cfgs, iface).is_some_and(|wg| !wg.disabled()));
-        let dns_changed = match &req.dns {
-            Some(dns) => set_interface_dns(&mut cfgs, &req.id, dns, &arena),
-            None => false,
+        let list = dns_list::vpn_list(&req.id);
+        let dns_changed = match &dns {
+            Some(dns) if *dns != vpn_dns(&cfgs, &req.id) => {
+                dns_list::save_list(&mut cfgs, &list, dns)?;
+                true
+            }
+            _ => false,
         };
         if dns_changed {
             crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
@@ -1113,7 +1145,7 @@ pub async fn update(
                     restart_wireguard_interface(interface).await?;
                 }
                 if dns_changed {
-                    crate::dns::heal_smartdns_conf("/etc/config").await?;
+                    crate::dns::heal_forwarders("/etc/config").await?;
                 }
                 reload_system().await?;
                 crate::activity::log(
@@ -1252,6 +1284,8 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
             true
         });
 
+        dns_list::remove_list(&mut cfgs, &dns_list::vpn_list(&interface_name));
+
         // Remove peers (sections of type wireguard_<interface_name>)
         let peer_type = format!("wireguard_{}", interface_name);
         cfgs["network"]
@@ -1289,7 +1323,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
                 return Err(err.into());
             }
             Ok(()) => {
-                crate::dns::heal_smartdns_conf("/etc/config").await?;
+                crate::dns::heal_forwarders("/etc/config").await?;
                 // network reload will see the WG interface is gone from config
                 // and tear it down atomically — no separate ifdown needed.
                 reload_system().await?;
@@ -1479,7 +1513,7 @@ pub async fn set_enabled(
                         tokio::process::Command::new("ifdown").arg(interface_name),
                     )
                     .await;
-                    crate::dns::heal_smartdns_conf("/etc/config").await?;
+                    crate::dns::heal_forwarders("/etc/config").await?;
                 }
                 reload_system().await?;
                 let action = if req.enabled { "enabled" } else { "disabled" };
@@ -2594,53 +2628,34 @@ fn set_mtu_option<'a>(section: &mut Section<'a>, mtu: Option<u16>, arena: &'a Ar
     true
 }
 
-/// Replace the `dns` list on a WG interface section. Returns `true` when it changed.
-fn set_dns_list<'a>(section: &mut Section<'a>, dns: &[IpAddr], arena: &'a Arena) -> bool {
-    let current: Vec<String> = section
-        .lines
+/// The interfaces of the outbound VPN clients.
+pub(crate) fn client_interfaces(cfgs: &Configs) -> Vec<String> {
+    cfgs["startwrt"]
+        .sections
         .iter()
-        .filter_map(|line| match line {
-            Line::List { list, item, .. } if list.as_str() == "dns" => {
-                Some(item.as_str().to_string())
-            }
-            _ => None,
-        })
-        .collect();
-    let desired: Vec<String> = dns.iter().map(|ip| ip.to_string()).collect();
-    if current == desired {
-        return false;
-    }
-
-    section
-        .lines
-        .retain(|line| !matches!(line, Line::List { list, .. } if list.as_str() == "dns"));
-    for ip in desired {
-        let ip_str: &str = arena.alloc(ip);
-        section.lines.push(Line::List {
-            list: Token::from_str("dns", arena),
-            item: Token::from_str(ip_str, arena),
-            comment: LineComment::None,
-        });
-    }
-    true
+        .filter_map(|s| s.get::<UciVpnClient>().ok())
+        .map(|meta| meta.interface)
+        .collect()
 }
 
-/// Set the `dns` list on a WG client interface. Returns `true` when it changed.
-fn set_interface_dns<'a>(
-    cfgs: &mut Configs<'a>,
-    interface: &str,
-    dns: &[IpAddr],
-    arena: &'a Arena,
-) -> bool {
-    cfgs["network"]
+/// Removes the `dns` list of a WireGuard client interface and returns its addresses.
+pub(crate) fn take_interface_dns(cfgs: &mut Configs, interface: &str) -> Vec<IpAddr> {
+    let Some(section) = cfgs["network"]
         .sections
         .iter_mut()
-        .find(|s| {
-            s.name().as_deref() == Some(interface)
-                && s.get::<WgInterface>()
-                    .is_ok_and(|iface| iface.is_wireguard())
-        })
-        .is_some_and(|section| set_dns_list(section, dns, arena))
+        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(interface))
+    else {
+        return Vec::new();
+    };
+    let mut dns = Vec::new();
+    section.lines.retain(|line| match line {
+        Line::List { list, item, .. } if list.as_str() == "dns" => {
+            dns.extend(item.as_str().parse::<IpAddr>());
+            false
+        }
+        _ => true,
+    });
+    dns
 }
 
 /// Create a WireGuard client interface section in network config
@@ -2709,9 +2724,7 @@ fn create_wg_client_interface<'a>(
         });
     }
 
-    let mut section = Section { arena, lines };
-    set_dns_list(&mut section, &parsed.dns, arena);
-    cfgs["network"].sections.push(section);
+    cfgs["network"].sections.push(Section { arena, lines });
 
     Ok(())
 }
@@ -3097,6 +3110,16 @@ config vpn_server 'wg_guest'
 \toption label 'Guest VPN'
 \toption listen_port '51820'
 \toption endpoint 'vpn.example.com'
+
+config dns_list 'vpn_wg_proton'
+\toption enabled '1'
+\toption method 'fastest'
+
+config dns_server
+\toption list 'vpn_wg_proton'
+\toption transport 'plain'
+\toption address '10.2.0.1'
+\toption timeout '2000'
 "
             ),
         )
@@ -3130,7 +3153,6 @@ config interface 'wg_proton'
 \toption defaultroute '0'
 \toption peerdns '0'
 \tlist addresses '10.2.0.2/32'
-\tlist dns '10.2.0.1'
 
 config wireguard_wg_proton 'proton_peer0'
 \toption public_key '{peer_pubkey}'
@@ -3277,26 +3299,29 @@ config interface 'wg_guest'
     }
 
     #[tokio::test]
-    async fn test_create_wg_client_interface_without_dns_writes_no_dns_list() {
+    async fn take_interface_dns_moves_the_addresses_out_of_the_interface() {
         let dir = tempfile::tempdir().unwrap();
-        setup_base_configs(dir.path());
+        setup_with_vpn_client(dir.path());
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            network.replace(
+                "\tlist addresses '10.2.0.2/32'\n",
+                "\tlist addresses '10.2.0.2/32'\n\tlist dns '10.2.0.1'\n",
+            ),
+        )
+        .unwrap();
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        let parsed = parse_wireguard_config(&wg_conf_no_dns(&gen_key(), &gen_key())).unwrap();
-        create_wg_client_interface(&mut cfgs, "wg_test", &parsed, &arena).unwrap();
-        assert!(crate::dns::vpn_dns_servers(&cfgs, "wg_test").is_empty());
-
-        let dns = [IpAddr::from([1, 1, 1, 1])];
-        assert!(set_interface_dns(&mut cfgs, "wg_test", &dns, &arena));
-        assert!(!set_interface_dns(&mut cfgs, "wg_test", &dns, &arena));
+        assert_eq!(client_interfaces(&cfgs), ["wg_proton"]);
         assert_eq!(
-            crate::dns::vpn_dns_servers(&cfgs, "wg_test"),
-            vec!["1.1.1.1"]
+            take_interface_dns(&mut cfgs, "wg_proton"),
+            [IpAddr::from([10, 2, 0, 1])]
         );
-        assert!(set_interface_dns(&mut cfgs, "wg_test", &[], &arena));
-        assert!(crate::dns::vpn_dns_servers(&cfgs, "wg_test").is_empty());
+        assert!(take_interface_dns(&mut cfgs, "wg_proton").is_empty());
+        assert!(!cfgs["network"].dump_str().contains("list dns"));
     }
 
     #[test]
@@ -4642,7 +4667,7 @@ config dnsmasq 'dns_lan'
                 outbound: "wan".to_string(),
                 lan_access: crate::profiles::LanAccess::SameProfile,
                 wan_access: crate::profiles::WanAccess::None,
-                dns_override: Vec::new(),
+                dns: crate::dns_list::DnsList::default(),
                 dns_source: String::new(),
                 access_to_new_profiles: false,
                 owns_lan: false,
@@ -5009,10 +5034,11 @@ config wireguard_wg_inner 'in_peer0'
                     target: meta.target.clone(),
                     enabled: !wg.disabled(),
                     used_by: vec![],
+                    supports_ipv4: wg.addresses.iter().any(|a| !a.contains(':')),
                     supports_ipv6: wg.addresses.iter().any(|a| a.contains(':')),
                     mtu: meta.mtu,
                     default_mtu: default_mtu(&cfgs, &meta.interface),
-                    dns: vec![],
+                    dns: DnsList::default(),
                     status: OutboundVpnStatus::Disabled,
                     last_handshake_secs: None,
                 })
@@ -5176,34 +5202,43 @@ config wireguard_wg_inner 'inner_peer0'
         let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["1.1.1.1".parse::<IpAddr>().unwrap()]);
 
-        cfgs["startwrt"]
-            .append(
-                &uciedit::openwrt::UciSystemDns {
-                    servers: vec![r#"{"address":"9.9.9.9","ssl":false}"#.to_owned()],
-                },
-                Some("system_dns"),
-            )
-            .unwrap();
-        let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
-        assert_eq!(servers, ["9.9.9.9".parse::<IpAddr>().unwrap()]);
-
-        set_interface_dns(
+        crate::dns_list::write_list(
             &mut cfgs,
-            "wg_outer",
-            &["10.8.0.1".parse().unwrap()],
-            &arena,
-        );
+            crate::dns_list::WAN_LIST,
+            &crate::dns_list::DnsList {
+                enabled: true,
+                method: Default::default(),
+                servers: vec![crate::dns_list::DnsListServer::from_legacy(
+                    &crate::dns::DnsServer {
+                        address: "9.9.9.9".into(),
+                        ssl: false,
+                    },
+                )
+                .unwrap()],
+            },
+        )
+        .unwrap();
+        let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
+        assert_eq!(servers, ["1.1.1.1".parse::<IpAddr>().unwrap()]);
+
+        let outer = dns_list::vpn_list("wg_outer");
+        dns_list::write_list(
+            &mut cfgs,
+            &outer,
+            &dns_list::plain_list(&["10.8.0.1".parse().unwrap()]),
+        )
+        .unwrap();
         let (host, target, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(host, "vpn.example.com");
         assert_eq!(target.interface, "wg_outer");
         assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
 
-        set_interface_dns(
+        dns_list::write_list(
             &mut cfgs,
-            "wg_outer",
-            &["2001:db8::53".parse().unwrap(), "10.8.0.1".parse().unwrap()],
-            &arena,
-        );
+            &outer,
+            &dns_list::plain_list(&["2001:db8::53".parse().unwrap(), "10.8.0.1".parse().unwrap()]),
+        )
+        .unwrap();
         let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
     }

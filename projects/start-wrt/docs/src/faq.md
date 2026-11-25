@@ -111,7 +111,7 @@ Check the device for the following. Menu locations vary between versions.
 
 iCloud Private Relay and **Limit IP Address Tracking** do not affect local names and can stay on.
 
-To keep encrypted or filtered DNS for every device, set it up on the router instead: choose **Custom** DNS with **Secure (DoH)** in [WAN Settings](wan.md) or on a [Security Profile](security-profiles.md#creating-a-profile), and the router still answers `.lan` names itself.
+To keep encrypted or filtered DNS for every device, set it up on the router instead: choose **Custom** DNS with **DoH** or **DoT** servers in [WAN Settings](wan.md#dns) or on a [Security Profile](security-profiles.md#creating-a-profile), and the router still answers `.lan` names itself.
 
 ### Why can't I reach the router or devices on other profiles while a VPN app is on?
 

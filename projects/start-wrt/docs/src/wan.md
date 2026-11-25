@@ -43,10 +43,24 @@ The WAN summary shows an IPv6 status badge indicating whether IPv6 is Enabled or
 Configure which DNS servers the router uses to resolve domain names.
 
 - **Get from ISP** (default) — Use DNS servers provided automatically by your ISP via DHCP.
-- **Custom** — Specify your own DNS servers. Up to three servers are supported (Primary required, Secondary and Tertiary optional). Each server has a **Secure (DoH)** toggle to enable DNS-over-HTTPS encryption for that server.
+- **Custom** — Use your own ordered list of DNS servers.
 
-> [!NOTE]
-> Not all DNS servers support DoH. Common servers that do include Cloudflare (`1.1.1.1`) and Google (`8.8.8.8`).
+With **Custom**, choose how the router asks the servers in the list:
+
+- **Fastest** — Ask every enabled server at once and use the first answer.
+- **In order** — Ask one server at a time, from the top of the list, moving to the next server when a server fails or its timeout passes.
+- **Random** — Ask one server at a time, in a new random order for each query.
+
+**Add DNS server** adds the servers of Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad or LibreDNS, already filled in, with their IPv6 servers after their IPv4 ones unless IPv6 is disabled, or an empty row for a server of your own. Every row can be edited after it is added:
+
+- **Protocol** — **Plain** DNS, **DoT** (DNS over TLS), **DoH** (DNS over HTTPS) or **DNSCrypt**. DoT, DoH and DNSCrypt encrypt each query. Changing the protocol of a provider's server switches it to that provider's server for the new protocol.
+- **Certificate name** — The name that a DoT or DoH server's certificate must carry. Left empty, the certificate must carry the server's address, which works for Cloudflare, Google, Quad9 and OpenDNS.
+- **Path** — The DoH request path, `/dns-query` when left empty.
+- **DNSCrypt server** — For DNSCrypt, a server from DNSCrypt's public list, which the router downloads and checks against the list's signature once a day, or a pasted `sdns://` stamp.
+- **Relays** — For DNSCrypt, **Off** asks the server directly; **Automatic** sends each query through a relay from DNSCrypt's relay list, so the server never sees your address; **Chosen** uses only the relays you pick. Not every DNSCrypt server accepts relayed queries.
+- **Timeout (ms)** — How long to wait for the server before giving up on it.
+
+Drag a server by its handle to change its place in the list, and switch a server off to keep it in the list without using it. Switching to **Get from ISP** keeps the list for later.
 
 > [!TIP]
 > Using privacy-focused DNS providers can improve both privacy and performance compared to your ISP's default DNS servers. Individual [Security Profiles](security-profiles.md) can override these DNS settings with their own Custom DNS configuration.

@@ -29,6 +29,7 @@ chrono = { version = "0.4.42", features = ["serde", "std"] }
 clap = "4.5.37"
 color-eyre = "0.6.3"
 dirs = "6"
+dnscrypt = { path = "../dnscrypt", default-features = false }
 fd-lock-rs = "0.1.4"
 flate2 = "1"
 form_urlencoded = "1"
@@ -46,6 +47,7 @@ josekit = "0.10.3"
 libc = "0.2"
 macaddr = "1.0.0"
 mime_guess = "2"
+minisign-verify = "0.2"
 nix = { version = "0.29.0", features = [
   "fs",
   "ioctl",
