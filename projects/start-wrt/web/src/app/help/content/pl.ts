@@ -203,7 +203,7 @@ Kieruj jeden VPN przez drugi w celu dodatkowej prywatności. Twój ruch przechod
 Prześlij plik konfiguracyjny WireGuard od swojego dostawcy VPN (Mullvad, ProtonVPN, IVPN itp.), aby utworzyć nowego klienta VPN.`,
   '/outbound/vpn': `## Wychodzące VPN
 
-<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>Serwery DNS</summary> Serwery, z którymi przez tunel łączą się profile kierowane przez tę sieć VPN, niemające własnych serwerów DNS. Pozostaw puste, aby używać własnych systemowych serwerów DNS przez tunel — lub, gdy system używa DNS dostawcy internetu, jego serwerów poza tunelem. </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
+<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>DNS</summary> Serwery DNS, których używają profile kierowane przez tę sieć VPN, gdy dziedziczą DNS z systemu. Ich zapytania zawsze przechodzą przez tunel, a gdy te serwery zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.<ul><li>Co najmniej jeden serwer musi być włączony.</li><li>Usunięcie ostatniego serwera wstawia na jego miejsce 1.1.1.1 od Cloudflare przez DoT albo jego adres IPv6 2606:4700:4700::1111, gdy tunel nie ma adresu IPv4.</li><li>Metoda i ustawienia każdego serwera działają jak w Ustawienia WAN › DNS.</li></ul> </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
   '/outbound/dialog': `## Wychodzące VPN
 
 Klienci VPN tworzą wychodzące połączenie z serwerem VPN, umożliwiając urządzeniom wysyłanie i odbieranie danych tak, jakby były bezpośrednio połączone z siecią prywatną. Maskuje Twój adres IP, omija ograniczenia geograficzne i chroni poufne dane w publicznych sieciach Wi-Fi.
@@ -220,9 +220,13 @@ Prześlij plik **.conf** WireGuard od swojego dostawcy VPN. Plik ten zawiera adr
 
 Jak ten VPN dociera do własnego serwera VPN: bezpośrednio przez internet albo przez tunel innego VPN.
 
-### Serwery DNS
+### DNS
 
-Opcjonalne. Zastępuje serwery DNS z pliku konfiguracyjnego. Profile kierowane przez tę sieć VPN rozwiązują nazwy przez tunel za pomocą tych serwerów, chyba że ustawią własne. Jeśli nie ma ich tutaj, w konfiguracji ani we własnym systemowym DNS, te profile rozwiązują nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).`,
+Serwery DNS, których używają profile kierowane przez tę sieć VPN, gdy dziedziczą DNS z systemu. Ich zapytania zawsze przechodzą przez tunel, a gdy te serwery zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.
+
+-   Serwery DNS, które wymienia wiersz \`DNS =\` pliku konfiguracyjnego, wypełniają listę jako serwery DNS bez szyfrowania. Możesz je edytować, dodawać serwery i usuwać serwery, jak w Ustawienia WAN › DNS.
+-   Gdy plik konfiguracyjny nie wymienia żadnego albo usuniesz ostatni serwer, listę wypełnia 1.1.1.1 od Cloudflare przez DoT albo jego adres IPv6 2606:4700:4700::1111, gdy tunel nie ma adresu IPv4.
+-   **Dodaj VPN** wymaga co najmniej jednego włączonego serwera.`,
   '/profiles': `## Profile
 
 Profile bezpieczeństwa definiują segmenty sieci z izolowanymi uprawnieniami. Każdy profil kontroluje dostęp do internetu i komunikację z innymi profilami w Twojej sieci lokalnej.
@@ -233,7 +237,7 @@ Opisowa nazwa profilu bezpieczeństwa, taka jak „Goście” lub „Urządzenia
 
 ### DNS
 
-Których serwerów DNS używają urządzenia w tym profilu — systemowych („System”), własnych niestandardowych serwerów profilu („Niestandardowe”) lub, w przypadku kierowania przez VPN, serwerów VPN („VPN”). „Zapasowy (1.1.1.1)” oznacza, że profil kierowany przez VPN nie ma własnych serwerów DNS ani serwerów VPN czy systemu, więc rozwiązuje nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).
+Których serwerów DNS używają urządzenia w tym profilu — systemowych („System”), własnych niestandardowych serwerów profilu („Niestandardowe”) lub, w przypadku kierowania przez VPN, serwerów VPN („VPN”).
 
 ### Wychodzący
 
@@ -282,7 +286,15 @@ Ta sekcja jest wyłączona, gdy dostęp WAN jest ustawiony na „Brak” — int
 
 ### DNS
 
-Wybierz, czy ten profil używa systemowych serwerów DNS, czy własnych. Wybierz „Niestandardowe”, aby określić do trzech serwerów DNS, każdy z opcjonalnym szyfrowaniem DoH (DNS over HTTPS) dla bezpiecznych zapytań.`,
+**Dziedzicz z systemu** używa pierwszej z tych możliwości, która ma zastosowanie:
+
+-   **Profil kierowany bezpośrednio** używa systemowego DNS z Ustawienia WAN › DNS: serwerów dostawcy internetu, które WAN otrzymuje przez DHCP, albo wymienionych tam serwerów niestandardowych.
+-   **Profil kierowany przez VPN** używa serwerów DNS tej sieci VPN, ustawianych na stronie VPN w sekcji Wychodzące VPN. Jego zapytania zawsze przechodzą przez tunel, więc nigdy nie trafiają do serwerów dostawcy, a gdy serwery VPN zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.
+
+**Niestandardowy** daje temu profilowi własną listę serwerów, której używa zamiast serwerów systemu i VPN. Profil kierowany przez VPN łączy się z nimi przez tunel.
+
+-   **Metoda:** **Najszybszy** pyta wszystkie włączone serwery naraz i używa pierwszej odpowiedzi. **Po kolei** pyta jeden serwer naraz, od góry listy, przechodząc do następnego, gdy serwer zawiedzie lub minie jego limit czasu. **Losowo** pyta jeden serwer naraz, jak przy opcji Po kolei, w nowej losowej kolejności dla każdego zapytania.
+-   **Serwery:** Wybierz **Dodaj serwer DNS**, aby dodać serwery dostawcy, serwer DNSCrypt lub własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania. Protokół, nazwa certyfikatu, ścieżka, przekaźniki i limit czasu każdego serwera działają jak w Ustawienia WAN › DNS.`,
   '/profiles/blackout': `## Profile – Czasy wyłączenia
 
 Okno wyłączenia blokuje dostęp WAN (internetowy) dla wszystkich urządzeń w tym profilu w określonym okresie czasu. Poza oknami wyłączenia obowiązują normalne reguły dostępu WAN profilu.
@@ -398,16 +410,27 @@ Adres MAC identyfikuje Twój router wobec Twojego ISP. Niektórzy ISP blokują u
 
 ### DNS
 
-DNS (system nazw domen) tłumaczy nazwy domen na adresy IP.
+DNS (Domain Name System) tłumaczy nazwy domen na adresy IP.
 
--   **Pobierz od ISP:** Użyj serwerów DNS dostarczanych automatycznie przez Twojego ISP.
--   **Niestandardowe:** Określ własne serwery DNS (np. 1.1.1.1, 8.8.8.8).
+-   **Pobierz od dostawcy (ISP):** Używaj serwerów DNS, które dostawca Internetu przekazuje automatycznie.
+-   **Niestandardowy:** Używaj własnej listy serwerów DNS.
 
-### Bezpieczny (DoH)
+### Metoda
 
-Włącz DNS over HTTPS (DoH) dla szyfrowanych zapytań DNS. Poprawia to prywatność, zapobiegając podsłuchiwaniu Twojego ruchu DNS.
+-   **Najszybszy:** Pytaj wszystkie włączone serwery naraz i użyj pierwszej odpowiedzi.
+-   **Po kolei:** Pytaj jeden serwer naraz, od góry listy, przechodząc do następnego, gdy serwer zawiedzie lub minie jego limit czasu.
+-   **Losowo:** Pytaj jeden serwer naraz, jak przy opcji Po kolei, w nowej losowej kolejności dla każdego zapytania.
 
-**Uwaga:** Nie wszystkie serwery DNS obsługują DoH. Powszechne serwery, które to robią, to Cloudflare (1.1.1.1), Google (8.8.8.8) i Quad9 (9.9.9.9).`,
+### Serwery
+
+Wybierz **Dodaj serwer DNS**, aby dodać serwery Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad lub LibreDNS albo własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania.
+
+-   **Protokół:** DNS **bez szyfrowania** nie jest szyfrowany. **DoT** (DNS over TLS) i **DoH** (DNS over HTTPS) szyfrują każde zapytanie, więc nikt po drodze nie może go odczytać ani zmienić. Zmiana protokołu serwera dostawcy przełącza go na serwer tego dostawcy dla nowego protokołu.
+-   **DNSCrypt:** Szyfruje i podpisuje każde zapytanie własnymi kluczami serwera. Wybierz serwer z publicznej listy DNSCrypt, którą router pobiera i sprawdza według jej podpisu, albo wklej stempel \`sdns://\` serwera.
+-   **Przekaźniki:** Dla serwera DNSCrypt opcja **Wyłączone** pyta serwer bezpośrednio. **Automatyczne** wysyła każde zapytanie przez przekaźnik z listy przekaźników DNSCrypt, więc serwer nigdy nie widzi Twojego adresu. **Wybrane** używa tylko wybranych przez Ciebie przekaźników. Nie każdy serwer DNSCrypt przyjmuje zapytania przez przekaźniki.
+-   **Nazwa certyfikatu:** Nazwa, którą musi zawierać certyfikat szyfrowanego serwera. Gdy pole jest puste, certyfikat musi zawierać adres serwera.
+-   **Ścieżka:** Ścieżka zapytań DoH. Gdy pole jest puste, jest to \`/dns-query\`.
+-   **Limit czasu (ms):** Jak długo czekać na serwer, zanim zostanie pominięty.`,
   '/wan/dynamic-dns': `## WAN – Dynamiczny DNS
 
 ### Dynamiczny DNS

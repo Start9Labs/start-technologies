@@ -1,3 +1,4 @@
+import type * as Bindings from './bindings'
 import type { Api, RpcParamType, RpcReturnType } from './bindings'
 import { inject, Injectable } from '@angular/core'
 import type { RpcStreamOptions } from '@start9labs/start-core'
@@ -67,6 +68,8 @@ import {
   WanMacSetRequest,
   WanDnsResponse,
   WanDnsSetRequest,
+  DnscryptPresets,
+  DnsList,
   WanDdnsResponse,
   WanDdnsSetRequest,
   PublishedPortFromApi,
@@ -97,7 +100,8 @@ import {
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
-import { configDnsServers } from 'src/app/routes/outbound/utils'
+import { configDnsServers, configHasIpv4 } from 'src/app/routes/outbound/utils'
+import { plainServers, tunnelList } from 'src/app/utils/dns'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
 import {
@@ -127,6 +131,23 @@ function mockWidths(band: string, channel: number, listed: number[]): number[] {
       (_, i) => blocks[i].length && blocks[i].every(c => listed.includes(c)),
     ),
   ]
+}
+
+const NO_DNS: DnsList = { enabled: false, method: 'fastest', servers: [] }
+
+function fullServer(s: Bindings.DnsListServerInput): Bindings.DnsListServer {
+  return {
+    ...s,
+    name: s.name ?? null,
+    path: s.path ?? null,
+    stamp: s.stamp ?? null,
+    relayMode: s.relayMode ?? 'off',
+    relays: s.relays ?? [],
+  }
+}
+
+function fullList(dns: Bindings.DnsListInput): DnsList {
+  return { ...dns, servers: dns.servers.map(fullServer) }
 }
 
 @Injectable({
@@ -850,7 +871,7 @@ export class MockApiService extends ApiService {
       access_to_new_profiles: true,
       owns_lan: true,
       dns_source: 'vpn',
-      dns_override: [],
+      dns: NO_DNS,
     },
     {
       fullname: 'Children',
@@ -862,10 +883,24 @@ export class MockApiService extends ApiService {
       wan_access: 'ALL',
       access_to_new_profiles: false,
       owns_lan: false,
-      dns_override: [
-        { address: '1.1.1.3', ssl: true },
-        { address: '1.0.0.3', ssl: false },
-      ],
+      dns: {
+        enabled: true,
+        method: 'in_order',
+        servers: [
+          {
+            transport: 'https',
+            address: '1.1.1.3',
+            name: 'family.cloudflare-dns.com',
+            path: null,
+            stamp: null,
+            relayMode: 'off',
+            relays: [],
+            timeoutMs: 3000,
+            enabled: true,
+          },
+          ...plainServers(['1.0.0.3']),
+        ],
+      },
       dns_source: 'custom',
     },
     {
@@ -879,7 +914,7 @@ export class MockApiService extends ApiService {
       access_to_new_profiles: false,
       owns_lan: false,
       dns_source: 'vpn',
-      dns_override: [],
+      dns: NO_DNS,
     },
     {
       fullname: 'Smart Devices',
@@ -892,7 +927,7 @@ export class MockApiService extends ApiService {
       access_to_new_profiles: false,
       owns_lan: false,
       dns_source: 'system',
-      dns_override: [],
+      dns: NO_DNS,
     },
   ]
 
@@ -979,8 +1014,11 @@ export class MockApiService extends ApiService {
       wan_access: params.wan_access,
       access_to_new_profiles: this.grantsAccessToNewProfiles(params),
       owns_lan: params.owns_lan,
-      dns_override: params.dns_override ?? [],
-      dns_source: this.mockDnsSource(params.outbound, params.dns_override),
+      dns: params.dns ? fullList(params.dns) : NO_DNS,
+      dns_source: this.mockDnsSource(
+        params.outbound,
+        params.dns && fullList(params.dns),
+      ),
     }
 
     const newId = {
@@ -1012,15 +1050,11 @@ export class MockApiService extends ApiService {
     return newId
   }
 
-  private mockDnsSource(
-    outbound: string,
-    dnsOverride: readonly unknown[] = [],
-  ): string {
-    if (dnsOverride.length) return 'custom'
-    if (outbound === 'wan') return 'system'
-    return this.mockVpnClients.find(c => c.id === outbound)?.dns.length
-      ? 'vpn'
-      : 'fallback'
+  private mockDnsSource(outbound: string, dns: DnsList = NO_DNS): string {
+    const on = (list?: DnsList) =>
+      !!list?.enabled && list.servers.some(s => s.enabled)
+    if (on(dns)) return 'custom'
+    return outbound === 'wan' ? 'system' : 'vpn'
   }
 
   private guardVpnPeers(
@@ -1082,10 +1116,10 @@ export class MockApiService extends ApiService {
             wan_access: params.wan_access,
             access_to_new_profiles: this.grantsAccessToNewProfiles(params),
             owns_lan: params.owns_lan,
-            dns_override: params.dns_override ?? [],
+            dns: params.dns ? fullList(params.dns) : NO_DNS,
             dns_source: this.mockDnsSource(
               params.outbound,
-              params.dns_override,
+              params.dns && fullList(params.dns),
             ),
           }
         : p,
@@ -1796,8 +1830,19 @@ export class MockApiService extends ApiService {
   }
 
   private mockWanDns: WanDnsResponse = {
-    mode: 'isp',
-    servers: [],
+    mode: 'custom',
+    method: 'fastest',
+    servers: ['1.1.1.1', '1.0.0.1'].map(address => ({
+      transport: 'https' as const,
+      address,
+      name: 'cloudflare-dns.com',
+      path: null,
+      stamp: null,
+      relayMode: 'off' as const,
+      relays: [],
+      timeoutMs: 3000,
+      enabled: true,
+    })),
   }
 
   async wanDnsGet(): Promise<WanDnsResponse> {
@@ -1809,7 +1854,8 @@ export class MockApiService extends ApiService {
     await pauseFor(250)
     this.mockWanDns = {
       mode: params.mode,
-      servers: params.servers ?? [],
+      method: params.method,
+      servers: params.servers.map(fullServer),
     }
     return null
   }
@@ -1822,6 +1868,83 @@ export class MockApiService extends ApiService {
     password: 'mypass',
     token: null,
     zone: null,
+  }
+
+  async wanDnscryptPresets(): Promise<DnscryptPresets> {
+    await pauseFor(250)
+    return {
+      fetchedAt: Math.floor(Date.now() / 1000),
+      resolvers: [
+        {
+          name: 'quad9-dnscrypt-ip4-filter-pri',
+          description: 'Quad9, filtering, DNSSEC',
+          address: '9.9.9.9:8443',
+          providerName: '2.dnscrypt-cert.quad9.net',
+          stamp:
+            'sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0',
+        },
+        {
+          name: 'cisco',
+          description: 'OpenDNS, malware filtering',
+          address: '208.67.220.220:443',
+          providerName: '2.dnscrypt-cert.opendns.com',
+          stamp:
+            'sdns://AQAAAAAAAAAAEjIwOC42Ny4yMjAuMjIwOjQ0MyDmlNMsHFdjipNe1d83KssuaovSbWl-Kjvju_E1itZYkxsyLmRuc2NyeXB0LWNlcnQub3BlbmRucy5jb20',
+        },
+        {
+          name: 'adguard-dns',
+          description: 'AdGuard DNS, ad and tracker blocking',
+          address: '94.140.14.14:5443',
+          providerName: '2.dnscrypt.default.ns1.adguard.com',
+          stamp:
+            'sdns://AQAAAAAAAAAAETk0LjE0MC4xNC4xNDo1NDQzICoqvTO9crHXegRpLBtbgudh6IwbcAkf_GKs8b1OordQIjIuZG5zY3J5cHQuZGVmYXVsdC5uczEuYWRndWFyZC5jb20',
+        },
+      ],
+      relays: [
+        {
+          name: 'anon-amsterdam',
+          description: 'Relay in Amsterdam, Netherlands',
+          address: '203.0.113.10:443',
+          providerName: null,
+          stamp: 'sdns://gRAyMDMuMC4xMTMuMTA6NDQz',
+        },
+        {
+          name: 'anon-frankfurt',
+          description: 'Relay in Frankfurt, Germany',
+          address: '203.0.113.20:443',
+          providerName: null,
+          stamp: 'sdns://gRAyMDMuMC4xMTMuMjA6NDQz',
+        },
+        {
+          name: 'anon-paris',
+          description: 'Relay in Paris, France',
+          address: '203.0.113.30:443',
+          providerName: null,
+          stamp: 'sdns://gRAyMDMuMC4xMTMuMzA6NDQz',
+        },
+        {
+          name: 'anon-stockholm',
+          description: 'Relay in Stockholm, Sweden',
+          address: '198.51.100.40:443',
+          providerName: null,
+          stamp: 'sdns://gRExOTguNTEuMTAwLjQwOjQ0Mw',
+        },
+        {
+          name: 'anon-toronto',
+          description: 'Relay in Toronto, Canada',
+          address: '198.51.100.50:443',
+          providerName: null,
+          stamp: 'sdns://gRExOTguNTEuMTAwLjUwOjQ0Mw',
+        },
+        {
+          name: 'anon-singapore',
+          description: 'Relay in Singapore',
+          address: '198.51.100.60:443',
+          providerName: null,
+          stamp: 'sdns://gRExOTguNTEuMTAwLjYwOjQ0Mw',
+        },
+      ],
+    }
   }
 
   async wanDdnsGet(): Promise<WanDdnsResponse> {
@@ -2112,9 +2235,14 @@ export class MockApiService extends ApiService {
       target: 'Internet',
       enabled: true,
       used_by: [],
+      supports_ipv4: true,
       supports_ipv6: true,
       mtu: null,
-      dns: ['10.2.0.1'],
+      dns: {
+        enabled: true,
+        method: 'fastest',
+        servers: plainServers(['10.2.0.1']),
+      },
       status: 'connected',
       last_handshake_secs: 42,
     },
@@ -2124,9 +2252,14 @@ export class MockApiService extends ApiService {
       target: 'Proton',
       enabled: true,
       used_by: [],
+      supports_ipv4: true,
       supports_ipv6: false,
       mtu: 1280,
-      dns: ['10.64.0.1'],
+      dns: {
+        enabled: true,
+        method: 'fastest',
+        servers: plainServers(['10.64.0.1']),
+      },
       status: 'connected',
       last_handshake_secs: 17,
     },
@@ -2140,9 +2273,10 @@ export class MockApiService extends ApiService {
       // consistent state.
       enabled: false,
       used_by: [],
+      supports_ipv4: true,
       supports_ipv6: false,
       mtu: null,
-      dns: [],
+      dns: tunnelList([], true),
       status: 'not-responding',
       last_handshake_secs: null,
     },
@@ -2188,9 +2322,15 @@ export class MockApiService extends ApiService {
         target: params.target,
         enabled: true,
         used_by: [],
+        supports_ipv4: configHasIpv4(params.config),
         supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
         mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
-        dns: params.dns ?? configDnsServers(params.config),
+        dns: params.dns
+          ? fullList(params.dns)
+          : tunnelList(
+              plainServers(configDnsServers(params.config)),
+              configHasIpv4(params.config),
+            ),
         status: 'idle',
         last_handshake_secs: null,
       },
@@ -2212,7 +2352,7 @@ export class MockApiService extends ApiService {
             label: params.label,
             target: params.target,
             mtu: params.mtu ?? null,
-            dns: params.dns ?? c.dns,
+            dns: params.dns ? fullList(params.dns) : c.dns,
           }
         : c,
     )

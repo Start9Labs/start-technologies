@@ -618,6 +618,18 @@ pub struct ProfileDnsmasq {
     pub addnhosts: Vec<String>,
 }
 
+/// The upstream options of the router's own dnsmasq instance.
+#[derive(Debug, TypedSection, Default)]
+#[uci(ty = "dnsmasq")]
+pub struct DnsmasqUpstream {
+    #[uci(default)]
+    pub server: Vec<String>,
+    #[uci(default)]
+    pub noresolv: Option<String>,
+    #[uci(default)]
+    pub cachesize: Option<String>,
+}
+
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "odhcpd")]
 pub struct Odhcpd {

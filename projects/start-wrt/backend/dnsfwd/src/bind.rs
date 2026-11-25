@@ -1,8 +1,8 @@
 use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::time::Duration;
+use std::{fmt, io};
 
 use hickory_net::runtime::iocompat::AsyncIoTokioAsStd;
 use hickory_net::runtime::{RuntimeProvider, TokioHandle, TokioRuntimeProvider, TokioTime};
@@ -34,6 +34,41 @@ impl BoundProvider {
         socket.set_nonblocking(true)?;
         Ok(socket)
     }
+
+    fn udp(&self, local: SocketAddr) -> io::Result<UdpSocket> {
+        let socket = self.socket(local, Type::DGRAM)?;
+        socket.bind(&local.into())?;
+        UdpSocket::from_std(socket.into())
+    }
+
+    fn tcp(&self, peer: SocketAddr) -> io::Result<TcpSocket> {
+        let socket = self.socket(peer, Type::STREAM)?;
+        socket.set_tcp_nodelay(true)?;
+        Ok(TcpSocket::from_std_stream(socket.into()))
+    }
+}
+
+impl fmt::Debug for BoundProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundProvider")
+            .field("device", &self.device)
+            .finish()
+    }
+}
+
+impl dnscrypt::Sockets for BoundProvider {
+    fn udp(&self, peer: SocketAddr) -> io::Result<UdpSocket> {
+        let local: SocketAddr = if peer.is_ipv4() {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        };
+        BoundProvider::udp(self, local)
+    }
+
+    fn tcp(&self, peer: SocketAddr) -> io::Result<TcpSocket> {
+        BoundProvider::tcp(self, peer)
+    }
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,12 +91,10 @@ impl RuntimeProvider for BoundProvider {
     ) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Tcp>>>> {
         let provider = self.clone();
         Box::pin(async move {
-            let socket = provider.socket(server_addr, Type::STREAM)?;
+            let socket = provider.tcp(server_addr)?;
             if let Some(bind_addr) = bind_addr {
-                socket.bind(&bind_addr.into())?;
+                socket.bind(bind_addr)?;
             }
-            socket.set_tcp_nodelay(true)?;
-            let socket = TcpSocket::from_std_stream(socket.into());
             match tokio::time::timeout(
                 timeout.unwrap_or(CONNECT_TIMEOUT),
                 socket.connect(server_addr),
@@ -80,10 +113,6 @@ impl RuntimeProvider for BoundProvider {
         _server_addr: SocketAddr,
     ) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Udp>>>> {
         let provider = self.clone();
-        Box::pin(async move {
-            let socket = provider.socket(local_addr, Type::DGRAM)?;
-            socket.bind(&local_addr.into())?;
-            UdpSocket::from_std(socket.into())
-        })
+        Box::pin(async move { provider.udp(local_addr) })
     }
 }

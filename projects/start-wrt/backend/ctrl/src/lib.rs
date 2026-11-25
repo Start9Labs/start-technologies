@@ -17,6 +17,8 @@ pub mod devices;
 pub mod diagnostics;
 pub mod dns;
 pub mod dns_inject;
+pub mod dns_list;
+pub mod dnscrypt_lists;
 pub mod eeprom;
 pub mod embedded_web;
 pub mod ethernet;

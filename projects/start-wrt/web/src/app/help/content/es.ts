@@ -203,7 +203,7 @@ Enruta una VPN a través de otra para mayor privacidad. Tu tráfico pasa por var
 Sube un archivo de configuración de WireGuard de tu proveedor de VPN (Mullvad, ProtonVPN, IVPN, etc.) para crear un nuevo cliente VPN.`,
   '/outbound/vpn': `## VPN salientes
 
-<details><summary>Etiqueta</summary> Un nombre amigable para identificar esta conexión VPN. Usa algo descriptivo como «Mullvad Suecia» o «VPN del trabajo». </details> <details><summary>Se conecta a través de</summary> Cómo llega esta VPN a su propio servidor VPN:<ul><li><b>Internet:</b> Directamente por internet.</li><li><b>Otra VPN:</b> A través del túnel de la otra VPN, para mayor privacidad. Tu tráfico se cifra varias veces y pasa por varios servidores; luego sale a internet desde el servidor de esta VPN.</li></ul><b>Nota:</b> Encadenar VPN aumenta la latencia y puede reducir las velocidades. </details> <details><summary>Servidores DNS</summary> Resolutores a los que acceden a través del túnel los perfiles enrutados por esta VPN sin servidores DNS propios. Déjelo en blanco para usar los servidores DNS personalizados del sistema a través del túnel o, si el sistema usa el DNS de su proveedor de Internet, los servidores de este fuera del túnel. </details> <details><summary>Ruta de conexión</summary> Muestra los túneles cifrados por los que viaja tu tráfico hasta internet. Cada túnel empieza en el router y termina en su servidor VPN. Cuando esta VPN se conecta a través de otra, su túnel va dentro del de la otra: el servidor de esa VPN abre el túnel exterior y pasa el interior al servidor de esta VPN, desde donde tu tráfico sale a internet.</details>`,
+<details><summary>Etiqueta</summary> Un nombre amigable para identificar esta conexión VPN. Usa algo descriptivo como «Mullvad Suecia» o «VPN del trabajo». </details> <details><summary>Se conecta a través de</summary> Cómo llega esta VPN a su propio servidor VPN:<ul><li><b>Internet:</b> Directamente por internet.</li><li><b>Otra VPN:</b> A través del túnel de la otra VPN, para mayor privacidad. Tu tráfico se cifra varias veces y pasa por varios servidores; luego sale a internet desde el servidor de esta VPN.</li></ul><b>Nota:</b> Encadenar VPN aumenta la latencia y puede reducir las velocidades. </details> <details><summary>DNS</summary> Los servidores DNS que usan los perfiles enrutados por esta VPN cuando heredan el DNS del sistema. Sus consultas siempre van por el túnel, y si estos servidores fallan, las búsquedas fallan en lugar de ir a otros servidores.<ul><li>Al menos un servidor debe estar activado.</li><li>Al quitar el último servidor, 1.1.1.1 de Cloudflare por DoT ocupa su lugar, o su dirección IPv6 2606:4700:4700::1111 cuando el túnel no tiene dirección IPv4.</li><li>El método y la configuración de cada servidor funcionan como en Configuración de WAN › DNS.</li></ul> </details> <details><summary>Ruta de conexión</summary> Muestra los túneles cifrados por los que viaja tu tráfico hasta internet. Cada túnel empieza en el router y termina en su servidor VPN. Cuando esta VPN se conecta a través de otra, su túnel va dentro del de la otra: el servidor de esa VPN abre el túnel exterior y pasa el interior al servidor de esta VPN, desde donde tu tráfico sale a internet.</details>`,
   '/outbound/dialog': `## VPN salientes
 
 Los clientes VPN crean una conexión saliente a un servidor VPN, permitiendo a los dispositivos enviar y recibir datos como si estuvieran conectados directamente a la red privada. Enmascara tu dirección IP, sortea restricciones geográficas y protege los datos sensibles en redes Wi-Fi públicas.
@@ -220,9 +220,13 @@ Sube un archivo **.conf** de WireGuard de tu proveedor de VPN. Este archivo cont
 
 Cómo llega esta VPN a su propio servidor VPN: directamente por internet o a través del túnel de otra VPN.
 
-### Servidores DNS
+### DNS
 
-Opcional. Reemplaza los servidores DNS del archivo de configuración. Los perfiles enrutados por esta VPN resuelven a través del túnel con estos servidores, salvo que definan los suyos. Si no hay ninguno aquí, en la configuración ni en el DNS personalizado del sistema, esos perfiles resuelven a través del túnel con 1.1.1.1 (Cloudflare).`,
+Los servidores DNS que usan los perfiles enrutados por esta VPN cuando heredan el DNS del sistema. Sus consultas siempre van por el túnel, y si estos servidores fallan, las búsquedas fallan en lugar de ir a otros servidores.
+
+-   Los servidores DNS que nombra la línea \`DNS =\` del archivo de configuración llenan la lista como servidores DNS sin cifrar. Puede editarlos, añadir servidores y quitar servidores, como en Configuración de WAN › DNS.
+-   Cuando el archivo de configuración no nombra ninguno, o quita el último servidor, 1.1.1.1 de Cloudflare por DoT llena la lista, o su dirección IPv6 2606:4700:4700::1111 cuando el túnel no tiene dirección IPv4.
+-   **Añadir VPN** requiere al menos un servidor activado.`,
   '/profiles': `## Perfiles
 
 Los perfiles de seguridad definen segmentos de red con permisos aislados. Cada perfil controla el acceso a internet y la comunicación con otros perfiles de tu red local.
@@ -233,7 +237,7 @@ Un nombre descriptivo para el perfil de seguridad, como «Invitados» o «Dispos
 
 ### DNS
 
-Qué servidores DNS usan los dispositivos de este perfil: los del sistema («Sistema»), los servidores personalizados del propio perfil («Personalizado») o, cuando se enruta a través de una VPN, los de la VPN («VPN»). «Respaldo (1.1.1.1)» significa que un perfil enrutado por una VPN no tiene servidores DNS propios, de la VPN ni del sistema, por lo que resuelve a través del túnel con 1.1.1.1 (Cloudflare).
+Qué servidores DNS usan los dispositivos de este perfil: los del sistema («Sistema»), los servidores personalizados del propio perfil («Personalizado») o, cuando se enruta a través de una VPN, los de la VPN («VPN»).
 
 ### Saliente
 
@@ -282,7 +286,15 @@ Esta sección se desactiva cuando el acceso WAN está configurado como «Ninguno
 
 ### DNS
 
-Elige si este perfil usa los servidores DNS del sistema o los suyos propios. Selecciona «Personalizado» para especificar hasta tres servidores DNS, cada uno con cifrado DoH (DNS over HTTPS) opcional para búsquedas seguras.`,
+**Heredar del sistema** usa lo primero de lo siguiente que corresponda:
+
+-   **Un perfil que se enruta directamente** usa el DNS del sistema de Configuración de WAN › DNS: los servidores de su ISP, que la WAN obtiene por DHCP, o los servidores personalizados que allí se indican.
+-   **Un perfil que se enruta por una VPN** usa los servidores DNS de la VPN, que se configuran en la página de la VPN en VPN salientes. Sus consultas siempre van por el túnel, así que nunca llegan a los servidores de su ISP, y si los servidores de la VPN fallan, las búsquedas fallan en lugar de ir a otros servidores.
+
+**Personalizado** da a este perfil su propia lista de servidores, que usa en lugar de los del sistema y los de la VPN. Un perfil que se enruta por una VPN los alcanza a través del túnel.
+
+-   **Método:** **El más rápido** pregunta a todos los servidores activados a la vez y usa la primera respuesta. **En orden** pregunta a un servidor cada vez, desde el principio de la lista, y pasa al siguiente cuando un servidor falla o se agota su tiempo de espera. **Aleatorio** pregunta a un servidor cada vez, como En orden, en un nuevo orden aleatorio para cada consulta.
+-   **Servidores:** Elija **Añadir servidor DNS** para añadir los servidores de un proveedor, un servidor DNSCrypt o un servidor propio. Arrastre un servidor para cambiar su lugar en la lista, o desactive un servidor para conservarlo sin usarlo. El protocolo, el nombre del certificado, la ruta, los relés y el tiempo de espera de cada servidor funcionan como en Configuración de WAN › DNS.`,
   '/profiles/blackout': `## Perfiles – Apagados
 
 Un apagado bloquea el acceso WAN (internet) para todos los dispositivos de este perfil durante el periodo de tiempo especificado. Las reglas normales de acceso WAN del perfil se aplican fuera de los apagados.
@@ -398,16 +410,27 @@ La dirección MAC identifica tu router ante tu ISP. Algunos ISP vinculan el serv
 
 ### DNS
 
-DNS (Domain Name System) traduce los nombres de dominio a direcciones IP.
+DNS (Sistema de Nombres de Dominio) traduce nombres de dominio a direcciones IP.
 
--   **Obtener del ISP:** Usa los servidores DNS proporcionados automáticamente por tu ISP.
--   **Custom:** Especifica tus propios servidores DNS (p. ej., 1.1.1.1, 8.8.8.8).
+-   **Obtener del ISP:** Usar los servidores DNS que su ISP proporciona automáticamente.
+-   **Personalizado:** Usar su propia lista de servidores DNS.
 
-### Seguro (DoH)
+### Método
 
-Habilita DNS over HTTPS (DoH) para consultas DNS cifradas. Esto mejora la privacidad evitando la interceptación de tu tráfico DNS.
+-   **El más rápido:** Preguntar a todos los servidores activados a la vez y usar la primera respuesta.
+-   **En orden:** Preguntar a un servidor cada vez, desde el principio de la lista, y pasar al siguiente cuando un servidor falla o se agota su tiempo de espera.
+-   **Aleatorio:** Preguntar a un servidor cada vez, como En orden, en un nuevo orden aleatorio para cada consulta.
 
-**Nota:** No todos los servidores DNS admiten DoH. Algunos servidores habituales que sí lo hacen son Cloudflare (1.1.1.1), Google (8.8.8.8) y Quad9 (9.9.9.9).`,
+### Servidores
+
+Elija **Añadir servidor DNS** para añadir los servidores de Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad o LibreDNS, o un servidor propio. Arrastre un servidor para cambiar su lugar en la lista, o desactive un servidor para conservarlo sin usarlo.
+
+-   **Protocolo:** El DNS **sin cifrar** no está cifrado. **DoT** (DNS sobre TLS) y **DoH** (DNS sobre HTTPS) cifran cada consulta, de modo que otros en el camino no pueden leerla ni cambiarla. Al cambiar el protocolo del servidor de un proveedor, pasa al servidor de ese proveedor para el nuevo protocolo.
+-   **DNSCrypt:** Cifra y firma cada consulta con las claves propias del servidor. Elija un servidor de la lista pública de DNSCrypt, que el router descarga y comprueba con la firma de la lista, o pegue el sello \`sdns://\` de un servidor.
+-   **Relés:** Con un servidor DNSCrypt, **Desactivado** consulta al servidor directamente. **Automático** envía cada consulta a través de un relé de la lista de relés de DNSCrypt, de modo que el servidor nunca ve su dirección. **Elegidos** usa solo los relés que usted elija. No todos los servidores DNSCrypt aceptan consultas a través de relés.
+-   **Nombre del certificado:** El nombre que debe llevar el certificado de un servidor cifrado. Si se deja vacío, el certificado debe llevar la dirección del servidor.
+-   **Ruta:** La ruta de las consultas DoH. Si se deja vacía, es \`/dns-query\`.
+-   **Tiempo de espera (ms):** Cuánto esperar al servidor antes de desistir.`,
   '/wan/dynamic-dns': `## WAN – DNS dinámico
 
 ### DNS dinámico

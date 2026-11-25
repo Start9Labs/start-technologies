@@ -20,6 +20,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 │   ├── uciedit/         # UCI config parser/writer library
 │   ├── uciedit_macros/  # #[derive(TypedSection)] proc macro
 │   ├── dnsfwd/          # Per-profile DNS forwarder binary ("startwrt-dnsfwd")
+│   ├── dnscrypt/        # Vendored DNSCrypt v2 client (0BSD)
 │   ├── firstboot_config/# Factory-default UCI configs (staged into the image)
 │   ├── hotplug/         # Interface hotplug scripts (shipped into the image)
 │   ├── nftables/        # fw4 include files (shipped into the image)

@@ -87,27 +87,32 @@ start_service() {
 FDLEOF
 chmod +x "${FILES_DIR}/etc/init.d/startwrt-fdl-reset"
 
-# Custom SmartDNS init script — uses our generated config instead of the
-# stock UCI-generated one. The stock init script generates its own config
-# from UCI at /var/etc/smartdns/smartdns.conf, ignoring ours.
-cat > "${FILES_DIR}/etc/init.d/smartdns" << 'SMARTDNSEOF'
+# One startwrt-dnsfwd instance per config file that startwrt writes.
+cat > "${FILES_DIR}/etc/init.d/startwrt-dnsfwd" << 'DNSFWDEOF'
 #!/bin/sh /etc/rc.common
-# StartWRT SmartDNS service — uses our generated config instead of UCI.
 START=19
 STOP=82
 USE_PROCD=1
 
-CONF="/etc/smartdns/smartdns.conf"
+DIR=/etc/startwrt-dnsfwd
 
 start_service() {
-    [ -f "$CONF" ] || return
-    procd_open_instance
-    procd_set_param command /usr/sbin/smartdns -f -c "$CONF"
-    procd_set_param respawn
-    procd_close_instance
+    for conf in "$DIR"/*.json; do
+        [ -f "$conf" ] || continue
+        procd_open_instance "$(basename "$conf" .json)"
+        procd_set_param command /usr/bin/startwrt-dnsfwd "$conf"
+        procd_set_param file "$conf"
+        procd_set_param stderr 1
+        procd_set_param respawn
+        procd_close_instance
+    done
 }
-SMARTDNSEOF
-chmod +x "${FILES_DIR}/etc/init.d/smartdns"
+
+reload_service() {
+    start
+}
+DNSFWDEOF
+chmod +x "${FILES_DIR}/etc/init.d/startwrt-dnsfwd"
 
 # Serial console dispatcher — prints a hint when booted in setup mode,
 # then drops to login. WiFi provisioning is handled by startwrt-ctrld
@@ -182,8 +187,6 @@ cp "$PROJECT_DIR"/backend/hotplug/99-startwrt-published-ports "${FILES_DIR}/etc/
 chmod +x "${FILES_DIR}/etc/hotplug.d/iface/99-startwrt-published-ports"
 cp "$PROJECT_DIR"/backend/hotplug/99-startwrt-port-control "${FILES_DIR}/etc/hotplug.d/iface/99-startwrt-port-control"
 chmod +x "${FILES_DIR}/etc/hotplug.d/iface/99-startwrt-port-control"
-cp "$PROJECT_DIR"/backend/hotplug/99-startwrt-smartdns "${FILES_DIR}/etc/hotplug.d/iface/99-startwrt-smartdns"
-chmod +x "${FILES_DIR}/etc/hotplug.d/iface/99-startwrt-smartdns"
 
 # fw4 auto-includes these into `table inet fw4`. They must not go in
 # /etc/nftables.d, which sysupgrade restores over the image.

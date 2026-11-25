@@ -203,7 +203,7 @@ Acheminez un VPN par un autre pour davantage de confidentialité. Votre trafic p
 Téléversez un fichier de configuration WireGuard fourni par votre fournisseur de VPN (Mullvad, ProtonVPN, IVPN, etc.) pour créer un nouveau client VPN.`,
   '/outbound/vpn': `## VPN sortants
 
-<details><summary>Étiquette</summary> Un nom convivial pour identifier cette connexion VPN. Utilisez un nom descriptif comme « Mullvad Suède » ou « VPN du travail ». </details> <details><summary>Se connecte via</summary> Comment ce VPN atteint son propre serveur VPN :<ul><li><b>Internet :</b> Directement par internet.</li><li><b>Un autre VPN :</b> Par le tunnel de l’autre VPN, pour plus de confidentialité. Votre trafic est chiffré plusieurs fois et passe par plusieurs serveurs, puis ressort vers internet depuis le serveur de ce VPN.</li></ul><b>Remarque :</b> Le chaînage de VPN augmente la latence et peut réduire les débits. </details> <details><summary>Serveurs DNS</summary> Résolveurs joints via le tunnel par les profils acheminés par ce VPN qui n’ont pas de serveurs DNS propres. Laissez vide pour utiliser les serveurs DNS personnalisés du système via le tunnel — ou, si le système utilise le DNS de votre fournisseur d’accès, les serveurs de celui-ci hors du tunnel. </details> <details><summary>Chemin de connexion</summary> Affiche les tunnels chiffrés que traverse votre trafic jusqu’à Internet. Chaque tunnel commence au routeur et se termine à son serveur VPN. Lorsque ce VPN se connecte via un autre, son tunnel passe à l’intérieur de l’autre : le serveur de cet autre VPN ouvre le tunnel extérieur et transmet le tunnel intérieur au serveur de ce VPN, d’où votre trafic sort vers Internet.</details>`,
+<details><summary>Étiquette</summary> Un nom convivial pour identifier cette connexion VPN. Utilisez un nom descriptif comme « Mullvad Suède » ou « VPN du travail ». </details> <details><summary>Se connecte via</summary> Comment ce VPN atteint son propre serveur VPN :<ul><li><b>Internet :</b> Directement par internet.</li><li><b>Un autre VPN :</b> Par le tunnel de l’autre VPN, pour plus de confidentialité. Votre trafic est chiffré plusieurs fois et passe par plusieurs serveurs, puis ressort vers internet depuis le serveur de ce VPN.</li></ul><b>Remarque :</b> Le chaînage de VPN augmente la latence et peut réduire les débits. </details> <details><summary>DNS</summary> Les serveurs DNS qu’utilisent les profils acheminés par ce VPN quand ils héritent leur DNS du système. Leurs requêtes passent toujours par le tunnel, et si ces serveurs échouent, les résolutions échouent au lieu d’aller vers d’autres serveurs.<ul><li>Au moins un serveur doit être activé.</li><li>Retirer le dernier serveur met à sa place 1.1.1.1 de Cloudflare en DoT, ou son adresse IPv6 2606:4700:4700::1111 quand le tunnel n’a pas d’adresse IPv4.</li><li>La méthode et les paramètres de chaque serveur fonctionnent comme dans Paramètres WAN › DNS.</li></ul> </details> <details><summary>Chemin de connexion</summary> Affiche les tunnels chiffrés que traverse votre trafic jusqu’à Internet. Chaque tunnel commence au routeur et se termine à son serveur VPN. Lorsque ce VPN se connecte via un autre, son tunnel passe à l’intérieur de l’autre : le serveur de cet autre VPN ouvre le tunnel extérieur et transmet le tunnel intérieur au serveur de ce VPN, d’où votre trafic sort vers Internet.</details>`,
   '/outbound/dialog': `## VPN sortants
 
 Les clients VPN établissent une connexion sortante vers un serveur VPN, permettant aux appareils d’envoyer et de recevoir des données comme s’ils étaient directement connectés au réseau privé. Masque votre adresse IP, contourne les restrictions géographiques et protège les données sensibles sur les réseaux Wi-Fi publics.
@@ -220,9 +220,13 @@ Téléversez un fichier **.conf** WireGuard fourni par votre fournisseur de VPN.
 
 Comment ce VPN atteint son propre serveur VPN : directement par internet, ou par le tunnel d’un autre VPN.
 
-### Serveurs DNS
+### DNS
 
-Facultatif. Remplace les serveurs DNS du fichier de configuration. Les profils acheminés par ce VPN résolvent via le tunnel avec ces serveurs, sauf s’ils définissent les leurs. S’il n’y en a ni ici, ni dans la configuration, ni dans le DNS personnalisé du système, ces profils résolvent via le tunnel avec 1.1.1.1 (Cloudflare).`,
+Les serveurs DNS qu’utilisent les profils acheminés par ce VPN quand ils héritent leur DNS du système. Leurs requêtes passent toujours par le tunnel, et si ces serveurs échouent, les résolutions échouent au lieu d’aller vers d’autres serveurs.
+
+-   Les serveurs DNS que nomme la ligne \`DNS =\` du fichier de configuration remplissent la liste comme serveurs DNS non chiffrés. Vous pouvez les modifier, ajouter des serveurs et retirer des serveurs, comme dans Paramètres WAN › DNS.
+-   Quand le fichier de configuration n’en nomme aucun, ou que vous retirez le dernier serveur, 1.1.1.1 de Cloudflare en DoT remplit la liste, ou son adresse IPv6 2606:4700:4700::1111 quand le tunnel n’a pas d’adresse IPv4.
+-   **Ajouter le VPN** demande au moins un serveur activé.`,
   '/profiles': `## Profils
 
 Les profils de sécurité définissent des segments de réseau aux autorisations isolées. Chaque profil contrôle l’accès à Internet et la communication avec les autres profils de votre réseau local.
@@ -233,7 +237,7 @@ Un nom descriptif pour le profil de sécurité, tel que « Invité » ou « Appa
 
 ### DNS
 
-Les serveurs DNS utilisés par les appareils de ce profil — ceux du système (« Système »), les serveurs personnalisés du profil (« Personnalisé »), ou, lors de l’acheminement par un VPN, ceux du VPN (« VPN »). « Secours (1.1.1.1) » signifie qu’un profil acheminé par un VPN n’a aucun serveur DNS propre, ni du VPN, ni du système, et résout donc via le tunnel avec 1.1.1.1 (Cloudflare).
+Les serveurs DNS utilisés par les appareils de ce profil — ceux du système (« Système »), les serveurs personnalisés du profil (« Personnalisé »), ou, lors de l’acheminement par un VPN, ceux du VPN (« VPN »).
 
 ### Sortant
 
@@ -282,7 +286,15 @@ Cette section est désactivée lorsque l’accès WAN est réglé sur « Aucun �
 
 ### DNS
 
-Choisissez si ce profil utilise les serveurs DNS du système ou les siens. Sélectionnez « Personnalisé » pour spécifier jusqu’à trois serveurs DNS, chacun avec un chiffrement DoH (DNS over HTTPS) facultatif pour des résolutions sécurisées.`,
+**Hériter du système** utilise le premier de ces cas qui s’applique :
+
+-   **Un profil acheminé directement** utilise le DNS du système, dans Paramètres WAN › DNS : les serveurs de votre FAI, que le WAN obtient par DHCP, ou les serveurs personnalisés qui y sont listés.
+-   **Un profil acheminé par un VPN** utilise les serveurs DNS du VPN, définis sur la page du VPN dans VPN sortants. Ses requêtes passent toujours par le tunnel et n’atteignent donc jamais les serveurs de votre FAI, et si les serveurs du VPN échouent, les résolutions échouent au lieu d’aller vers d’autres serveurs.
+
+**Personnalisé** donne à ce profil sa propre liste de serveurs, qu’il utilise à la place de ceux du système et du VPN. Un profil acheminé par un VPN les joint par le tunnel.
+
+-   **Méthode :** **Le plus rapide** interroge tous les serveurs activés en même temps et utilise la première réponse. **Dans l'ordre** interroge un serveur à la fois, depuis le haut de la liste, en passant au serveur suivant quand un serveur échoue ou que son délai expire. **Aléatoire** interroge un serveur à la fois, comme Dans l'ordre, dans un nouvel ordre aléatoire pour chaque requête.
+-   **Serveurs :** Choisissez **Ajouter un serveur DNS** pour ajouter les serveurs d’un fournisseur, un serveur DNSCrypt ou votre propre serveur. Faites glisser un serveur pour changer sa place dans la liste, ou désactivez un serveur pour le garder sans l'utiliser. Le protocole, le nom de certificat, le chemin, les relais et le délai de chaque serveur fonctionnent comme dans Paramètres WAN › DNS.`,
   '/profiles/blackout': `## Profils – Plages d’extinction
 
 Une plage d’extinction bloque l’accès WAN (Internet) pour tous les appareils de ce profil pendant la période spécifiée. Les règles d’accès WAN normales du profil s’appliquent en dehors des plages d’extinction.
@@ -400,14 +412,25 @@ L’adresse MAC identifie votre routeur auprès de votre ISP. Certains ISP verro
 
 Le DNS (Domain Name System) traduit les noms de domaine en adresses IP.
 
--   **Obtenir de l’ISP :** Utilisez les serveurs DNS fournis automatiquement par votre ISP.
--   **Personnalisé :** Spécifiez vos propres serveurs DNS (par ex. 1.1.1.1, 8.8.8.8).
+-   **Obtenir du FAI :** Utiliser les serveurs DNS fournis automatiquement par votre FAI.
+-   **Personnalisé :** Utiliser votre propre liste de serveurs DNS.
 
-### Sécurisé (DoH)
+### Méthode
 
-Activez le DNS over HTTPS (DoH) pour des requêtes DNS chiffrées. Cela améliore la confidentialité en empêchant l’écoute de votre trafic DNS.
+-   **Le plus rapide :** Interroger tous les serveurs activés en même temps et utiliser la première réponse.
+-   **Dans l'ordre :** Interroger un serveur à la fois, depuis le haut de la liste, en passant au serveur suivant quand un serveur échoue ou que son délai expire.
+-   **Aléatoire :** Interroger un serveur à la fois, comme Dans l'ordre, dans un nouvel ordre aléatoire pour chaque requête.
 
-**Remarque :** Tous les serveurs DNS ne prennent pas en charge le DoH. Parmi les serveurs courants qui le font figurent Cloudflare (1.1.1.1), Google (8.8.8.8) et Quad9 (9.9.9.9).`,
+### Serveurs
+
+Choisissez **Ajouter un serveur DNS** pour ajouter les serveurs de Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad ou LibreDNS, ou votre propre serveur. Faites glisser un serveur pour changer sa place dans la liste, ou désactivez un serveur pour le garder sans l'utiliser.
+
+-   **Protocole :** Le DNS **non chiffré** n'est pas chiffré. **DoT** (DNS over TLS) et **DoH** (DNS over HTTPS) chiffrent chaque requête, de sorte que personne sur le trajet ne peut la lire ni la modifier. Changer le protocole du serveur d'un fournisseur le fait passer au serveur de ce fournisseur pour le nouveau protocole.
+-   **DNSCrypt :** Chiffre et signe chaque requête avec les clés propres du serveur. Choisissez un serveur dans la liste publique de DNSCrypt, que le routeur télécharge et vérifie d'après la signature de la liste, ou collez le tampon \`sdns://\` d'un serveur.
+-   **Relais :** Pour un serveur DNSCrypt, **Désactivé** interroge le serveur directement. **Automatique** envoie chaque requête par un relais de la liste des relais DNSCrypt, de sorte que le serveur ne voit jamais votre adresse. **Choisis** n'utilise que les relais que vous choisissez. Tous les serveurs DNSCrypt n'acceptent pas les requêtes relayées.
+-   **Nom du certificat :** Le nom que doit porter le certificat d'un serveur chiffré. Laissé vide, le certificat doit porter l'adresse du serveur.
+-   **Chemin :** Le chemin des requêtes DoH. Laissé vide, c'est \`/dns-query\`.
+-   **Délai (ms) :** Combien de temps attendre le serveur avant d'y renoncer.`,
   '/wan/dynamic-dns': `## WAN – DNS dynamique
 
 ### DNS dynamique

@@ -13,6 +13,7 @@ name = "startwrt-dnsfwd"
 path = "src/main.rs"
 
 [dependencies]
+dnscrypt = { path = "../dnscrypt", default-features = false }
 futures-util = "0.3"
 # Hickory must match start-core's version.
 hickory-net = { version = "0.26.1", features = [
