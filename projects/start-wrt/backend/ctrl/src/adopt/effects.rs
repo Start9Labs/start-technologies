@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{AdoptReport, OWNED_SMARTDNS_INIT};
+use super::AdoptReport;
 
 /// The changes `reconcile_after_adopt` and the daemon make on every adopted router.
 const ALWAYS: &[(&str, &str)] = &[
@@ -19,6 +19,11 @@ const ALWAYS: &[(&str, &str)] = &[
         "Firefox's built-in DNS over HTTPS is switched off for LAN devices",
     ),
     ("dhcp", "router.lan resolves to the router"),
+    (
+        "dhcp",
+        "the router's own lookups go through StartWRT's DNS forwarder: the first dnsmasq \
+         instance forwards to it, with its cache off and its resolv file ignored",
+    ),
     (
         "devices",
         "dnsmasq's DHCP event script records each client's fingerprint, and LAN devices' IPv6 \
@@ -67,15 +72,6 @@ pub(super) fn note(etc: &Path, report: &mut AdoptReport) {
     }
     for (area, what) in ALWAYS {
         report.note(area, *what);
-    }
-    let owned_smartdns = Path::new(OWNED_SMARTDNS_INIT)
-        .file_name()
-        .unwrap_or_default();
-    if etc.join("init.d").join(owned_smartdns).exists() && enabled(etc, "smartdns") {
-        report.note(
-            "smartdns",
-            "the stock SmartDNS service is stopped and disabled; StartWRT runs its own",
-        );
     }
     for (service, what) in HELD {
         if etc.join("init.d").join(service).exists() && !enabled(etc, service) {
@@ -252,15 +248,8 @@ mod tests {
     #[test]
     fn a_first_adopt_lists_every_router_wide_change() {
         let etc = etc(
-            &[
-                "avahi-daemon",
-                "cron",
-                "dbus",
-                "nlbwmon",
-                "smartdns",
-                "startwrt-smartdns",
-            ],
-            &["S50cron", "S19smartdns", "S60dbus"],
+            &["avahi-daemon", "cron", "dbus", "nlbwmon"],
+            &["S50cron", "S60dbus"],
         );
         std::fs::create_dir_all(etc.path().join("crontabs")).unwrap();
         std::fs::write(etc.path().join("crontabs/root"), "").unwrap();
@@ -269,11 +258,10 @@ mod tests {
             ..Default::default()
         };
         note(etc.path(), &mut report);
-        assert_eq!(report.changes.len(), ALWAYS.len() + 3, "{report:?}");
+        assert_eq!(report.changes.len(), ALWAYS.len() + 2, "{report:?}");
         assert!(areas(&report).contains(&"avahi-daemon"));
         assert!(areas(&report).contains(&"nlbwmon"));
         assert!(!areas(&report).contains(&"dbus"));
-        assert!(areas(&report).contains(&"smartdns"));
         assert!(!areas(&report).contains(&"cron"));
         assert!(!areas(&report).contains(&"network"));
     }

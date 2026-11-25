@@ -63,6 +63,7 @@ import {
   WanMacSetRequest,
   WanDnsResponse,
   WanDnsSetRequest,
+  DnscryptPresets,
   WanDdnsResponse,
   WanDdnsSetRequest,
   PublishedPortFromApi,
@@ -439,6 +440,10 @@ export class LiveApiService extends ApiService {
 
   async wanDnsSet(params: WanDnsSetRequest): Promise<null> {
     return this.rpc.request({ method: 'wan.dns-set', params })
+  }
+
+  async wanDnscryptPresets(): Promise<DnscryptPresets> {
+    return this.rpc.request({ method: 'wan.dnscrypt-presets', params: {} })
   }
 
   async wanDdnsGet(): Promise<WanDdnsResponse> {

@@ -2350,6 +2350,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnscrypt"
+version = "0.3.0"
+dependencies = [
+ "chacha20",
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.4.3",
+ "poly1305",
+ "rand 0.10.3",
+ "salsa20",
+ "subtle",
+ "tokio",
+ "x25519-dalek 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5009,6 +5025,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7468,6 +7490,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "salsa20"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
+dependencies = [
+ "cfg-if",
+ "cipher 0.5.2",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8621,6 +8653,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "dirs",
+ "dnscrypt",
  "ed25519-dalek 2.2.0",
  "fd-lock-rs",
  "flate2",
@@ -8638,6 +8671,7 @@ dependencies = [
  "libc",
  "macaddr",
  "mime_guess",
+ "minisign-verify",
  "nix 0.29.0",
  "num_enum",
  "openssh-keys",
@@ -8682,6 +8716,7 @@ dependencies = [
 name = "startwrt-dnsfwd"
 version = "0.1.0"
 dependencies = [
+ "dnscrypt",
  "futures-util",
  "hickory-net",
  "rand 0.9.5",
@@ -10710,6 +10745,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
  "curve25519-dalek 5.0.0",
+ "getrandom 0.4.3",
  "rand_core 0.10.1",
  "zeroize",
 ]

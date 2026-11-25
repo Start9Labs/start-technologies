@@ -18,6 +18,13 @@ contributors, the mt76 contributors and the wireless-regdb contributors. Sixteen
 text: [`projects/start-wrt/openwrt-overlay/COPYING`](projects/start-wrt/openwrt-overlay/COPYING).
 Details: [`projects/start-wrt/openwrt-overlay/README.md`](projects/start-wrt/openwrt-overlay/README.md).
 
+### `projects/start-wrt/backend/dnscrypt/`
+
+0BSD. The `dnscrypt` 0.3.0 crate from crates.io, a DNSCrypt v2 client, copyright
+Hacer-Bark, vendored with local additions and removals that its `CHANGELOG.md`
+lists. Full
+text: [`projects/start-wrt/backend/dnscrypt/LICENSE`](projects/start-wrt/backend/dnscrypt/LICENSE).
+
 ### `projects/start-os/build/image-recipe/raspberrypi/squashfs/usr/bin/extract-ikconfig`
 
 GPL-2.0. The Linux kernel's `scripts/extract-ikconfig`, shipped unmodified in the
