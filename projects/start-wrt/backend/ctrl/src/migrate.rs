@@ -18,7 +18,7 @@ use openssl::x509::X509;
 use startos::net::ssl::reissue_root_cert;
 use startos::util::io::{delete_file, maybe_read_file_to_string};
 use tokio::io::AsyncWriteExt;
-use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd};
+use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd, UciSystemDns};
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
 use crate::prelude::*;
@@ -66,6 +66,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
     Migration::KeepDisabledVpnServersDown,
+    Migration::MoveDnsToLists,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -124,6 +125,8 @@ enum Migration {
     RemoveOrphanedProfileRouting,
     /// Earlier releases let a disabled inbound VPN's interface start at boot.
     KeepDisabledVpnServersDown,
+    /// Earlier releases kept the WAN DNS servers as JSON entries in `system_dns`.
+    MoveDnsToLists,
 }
 
 impl Migration {
@@ -161,6 +164,7 @@ impl Migration {
             Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
             Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
             Migration::KeepDisabledVpnServersDown => keep_disabled_vpn_servers_down(root).await,
+            Migration::MoveDnsToLists => move_dns_to_lists(root).await,
         }
     }
 
@@ -192,7 +196,9 @@ impl Migration {
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
             | Migration::RemoveOrphanedProfileRouting => false,
-            Migration::AdminProfileOnLanVlan | Migration::KeepDisabledVpnServersDown => true,
+            Migration::AdminProfileOnLanVlan
+            | Migration::KeepDisabledVpnServersDown
+            | Migration::MoveDnsToLists => true,
         }
     }
 
@@ -251,6 +257,7 @@ impl Migration {
                 "remove routes left behind by deleted Security Profiles"
             }
             Migration::KeepDisabledVpnServersDown => "keep disabled inbound VPNs off after a restart",
+            Migration::MoveDnsToLists => "keep the WAN, profile and VPN DNS servers as ordered lists",
         }
     }
 }
@@ -817,6 +824,79 @@ async fn keep_disabled_vpn_servers_down(root: &Path) -> Result<(), Error> {
     if changed {
         dump_all(uci_root(root), cfgs).await?;
     }
+    Ok(())
+}
+
+/// Moves the system's, each profile's and each VPN's servers into DNS lists.
+async fn move_dns_to_lists(root: &Path) -> Result<(), Error> {
+    use crate::dns_list::{self, DnsList, DnsListServer};
+
+    let arena = Arena::new();
+    let mut cfgs = parse_all(
+        uci_root(root),
+        &arena,
+        &["startwrt", "network", "dhcp", "firewall"],
+    )
+    .await?;
+    let legacy = |entries: &[String]| -> Vec<DnsListServer> {
+        crate::dns::parse_dns_server_list(entries)
+            .iter()
+            .filter_map(DnsListServer::from_legacy)
+            .collect()
+    };
+    let mut lists = Vec::new();
+    if let Some(at) = cfgs["startwrt"]
+        .sections
+        .iter()
+        .position(|s| UciSystemDns::is_type(&s.ty()))
+    {
+        let servers = legacy(&cfgs["startwrt"].sections[at].get::<UciSystemDns>()?.servers);
+        cfgs["startwrt"].sections.remove(at);
+        lists.push((dns_list::WAN_LIST.to_owned(), servers));
+    }
+    for section in &mut cfgs["startwrt"].sections {
+        if section.ty() != "profile" {
+            continue;
+        }
+        let mut interface = None;
+        let mut entries = Vec::new();
+        section.lines.retain(|line| match line {
+            uciedit::Line::Option { option, value, .. } if option.as_str() == "interface" => {
+                interface = Some(value.as_str().to_string());
+                true
+            }
+            uciedit::Line::List { list, item, .. } if list.as_str() == "dns_override" => {
+                entries.push(item.as_str().to_string());
+                false
+            }
+            _ => true,
+        });
+        if let Some(interface) = interface.filter(|_| !entries.is_empty()) {
+            lists.push((dns_list::profile_list(&interface), legacy(&entries)));
+        }
+    }
+    for interface in crate::vpn_client::client_interfaces(&cfgs) {
+        let servers = crate::vpn_client::take_interface_dns(&mut cfgs, &interface);
+        if !servers.is_empty() {
+            lists.push((
+                dns_list::vpn_list(&interface),
+                dns_list::plain_list(&servers).servers,
+            ));
+        }
+    }
+    if lists.is_empty() {
+        return Ok(());
+    }
+    for (name, servers) in lists {
+        let list = DnsList {
+            enabled: !servers.is_empty(),
+            method: Default::default(),
+            servers,
+        };
+        dns_list::write_list(&mut cfgs, &name, &list)?;
+    }
+    crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
+    dump_all(uci_root(root), cfgs).await?;
     Ok(())
 }
 
@@ -1553,7 +1633,11 @@ config wifi-station
             "etc/config/firewall",
             &format!("{SHIPPED_FIREWALL_DEFAULTS}\nconfig zone 'wan'\n\toption name 'wan'\n\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n\tlist network 'wan'\n\tlist network 'wg_old'\n{LEGACY_PROFILE_ZONES}"),
         );
-        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            &format!("{LEGACY_PROFILES}\n{LEGACY_SYSTEM_DNS}"),
+        );
         write(&dir, "etc/config/system", SHIPPED_SYSTEM);
         write(&dir, "etc/config/dhcp", LEGACY_DHCP);
         write(&dir, "etc/config/uhttpd", LEGACY_UHTTPD);
@@ -1583,6 +1667,124 @@ config wifi-station
         assert!(migrated[2].contains("option lan_access 'all'"));
         assert!(migrated[2].contains("option lan_access 'same_profile'"));
         assert!(migrated[5].contains("list listen_http '127.0.0.1:8080'"));
+        assert!(migrated[2].contains("config dns_list"));
+        assert!(!migrated[2].contains("system_dns"));
+    }
+
+    const LEGACY_SYSTEM_DNS: &str = "config system_dns 'system_dns'\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":true}'\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":false}'\n";
+
+    #[tokio::test]
+    async fn system_dns_moves_to_the_wan_list() {
+        let dir = router(None, true);
+        write(&dir, "etc/config/startwrt", LEGACY_SYSTEM_DNS);
+        move_dns_to_lists(dir.path()).await.unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root(dir.path()), &arena, &["startwrt"])
+            .await
+            .unwrap();
+        let list = crate::dns_list::read_list(&cfgs, crate::dns_list::WAN_LIST);
+        assert!(list.enabled);
+        let servers: Vec<_> = list
+            .servers
+            .iter()
+            .map(|s| (s.transport, s.address.to_string(), s.name.clone()))
+            .collect();
+        use crate::dns_list::DnsTransport::{Https, Plain};
+        assert_eq!(
+            servers,
+            [
+                (Https, "9.9.9.9".into(), None),
+                (Plain, "1.1.1.1".into(), None)
+            ]
+        );
+        assert!(!read(&dir, "etc/config/startwrt").contains("system_dns"));
+    }
+
+    #[tokio::test]
+    async fn profile_and_vpn_servers_move_to_their_lists() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "\
+config profile 'guest'
+\toption fullname 'Guest'
+\toption interface 'guest'
+\toption vlan_tag '101'
+\toption outbound 'wg_proton'
+\tlist dns_override '{\"address\":\"9.9.9.9\",\"ssl\":true}'
+
+config vpn_client 'wg_proton'
+\toption interface 'wg_proton'
+\toption label 'Proton'
+\toption target 'Internet'
+",
+        );
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config interface 'guest'
+\toption proto 'static'
+\toption ipaddr '192.168.101.1'
+\toption netmask '255.255.255.0'
+
+config interface 'wg_proton'
+\toption proto 'wireguard'
+\toption peerdns '0'
+\tlist addresses '10.2.0.2/32'
+\tlist dns '10.2.0.1'
+",
+        );
+        move_dns_to_lists(dir.path()).await.unwrap();
+        let migrated = [
+            read(&dir, "etc/config/startwrt"),
+            read(&dir, "etc/config/network"),
+        ];
+        assert!(!migrated[0].contains("dns_override"), "{}", migrated[0]);
+        assert!(!migrated[1].contains("list dns"), "{}", migrated[1]);
+        {
+            let arena = Arena::new();
+            let cfgs = parse_all(uci_root(dir.path()), &arena, &["startwrt"])
+                .await
+                .unwrap();
+            use crate::dns_list::DnsTransport::*;
+            use crate::dns_list::{self};
+            let servers = |name: &str| -> Vec<_> {
+                let list = dns_list::read_list(&cfgs, name);
+                assert!(list.enabled, "{name}");
+                list.servers
+                    .iter()
+                    .map(|s| (s.transport, s.address.to_string()))
+                    .collect()
+            };
+            assert_eq!(
+                servers(&dns_list::profile_list("guest")),
+                [(Https, "9.9.9.9".into())]
+            );
+            assert_eq!(
+                servers(&dns_list::vpn_list("wg_proton")),
+                [(Plain, "10.2.0.1".into())]
+            );
+        }
+
+        move_dns_to_lists(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/startwrt"), migrated[0]);
+        assert_eq!(read(&dir, "etc/config/network"), migrated[1]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_system_dns_leaves_the_wan_list_off() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config system_dns 'system_dns'\n",
+        );
+        move_dns_to_lists(dir.path()).await.unwrap();
+        let text = read(&dir, "etc/config/startwrt");
+        assert!(text.contains("option enabled '0'"), "{text}");
+        assert!(!text.contains("dns_server"));
     }
 
     #[tokio::test]

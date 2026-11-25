@@ -1,7 +1,7 @@
 # Assumes StartWRT is in apk's database and world.
 
 # Configs StartWRT's dependencies install, as config:package.
-dependency_configs='nlbwmon:nlbwmon ddns:ddns-scripts smartdns:smartdns'
+dependency_configs='nlbwmon:nlbwmon ddns:ddns-scripts'
 
 # Succeeds when nothing but StartWRT keeps an installed package.
 only_startwrt() {

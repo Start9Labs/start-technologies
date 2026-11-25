@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core'
+import { Component, computed, effect, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms'
 import {
@@ -19,13 +19,22 @@ import {
 } from '@taiga-ui/kit'
 import { TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
-import { switchMap } from 'rxjs'
+import { map, switchMap } from 'rxjs'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
+import { DnsList } from 'src/app/components/dns-list'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import {
+  fillDnsList,
+  plainServers,
+  toDnsList,
+  tunnelDefault,
+  tunnelList,
+} from 'src/app/utils/dns'
 import {
   AddClientDialogData,
   configDnsServers,
+  configHasIpv4,
   getAddOutboundVpnForm,
   OUTBOUND_VALIDATION_ERRORS,
 } from './utils'
@@ -71,15 +80,13 @@ import {
         <input tuiSelect formControlName="target" />
         <tui-data-list-wrapper *tuiDropdown [items]="context.data.targets" />
       </tui-textfield>
-      <tui-textfield>
-        <label tuiLabel>{{ 'DNS servers' | i18n }}</label>
-        <input
-          tuiInput
-          [placeholder]="configDns().join(', ')"
-          formControlName="dns"
+      <fieldset>
+        <legend>{{ 'DNS' | i18n }}</legend>
+        <app-dns-list
+          [form]="form.controls.dns"
+          [whenEmpty]="tunnelDefault(ipv4())"
         />
-      </tui-textfield>
-      <tui-error formControlName="dns" />
+      </fieldset>
       <footer>
         <button
           tuiButton
@@ -89,7 +96,9 @@ import {
         >
           {{ 'Cancel' | i18n }}
         </button>
-        <button tuiButton>{{ 'Add VPN' | i18n }}</button>
+        <button tuiButton [disabled]="!dnsValid()">
+          {{ 'Add VPN' | i18n }}
+        </button>
       </footer>
     </form>
   `,
@@ -111,6 +120,7 @@ import {
     TuiChevron,
     TuiButton,
     TuiInput,
+    DnsList,
     i18nPipe,
   ],
 })
@@ -118,9 +128,15 @@ class AddClient {
   private readonly i18n = inject(i18nPipe)
   protected readonly context =
     injectContext<TuiDialogContext<any, AddClientDialogData>>()
+  private readonly builder = inject(NonNullableFormBuilder)
   protected readonly form = getAddOutboundVpnForm(
-    inject(NonNullableFormBuilder),
+    this.builder,
     this.context.data.existingLabels,
+  )
+  protected readonly tunnelDefault = tunnelDefault
+  protected readonly dnsValid = toSignal(
+    this.form.controls.dns.statusChanges.pipe(map(s => s !== 'INVALID')),
+    { initialValue: true },
   )
 
   private readonly config = toSignal(
@@ -130,13 +146,23 @@ class AddClient {
     { initialValue: '' },
   )
 
-  protected readonly configDns = computed(() => configDnsServers(this.config()))
+  protected readonly ipv4 = computed(
+    () => !this.config() || configHasIpv4(this.config()),
+  )
 
   // Translates the 'Internet' option; user VPN labels pass through unchanged.
   protected readonly stringifyTarget = (v: string): string =>
     this.i18n.transform(v)
 
   constructor() {
+    effect(() => {
+      fillDnsList(
+        this.builder,
+        this.form.controls.dns,
+        tunnelList(plainServers(configDnsServers(this.config())), this.ipv4()),
+        'custom',
+      )
+    })
     // The config control uses an async validator (WireGuard content check), so
     // its status settles to INVALID *after* the value changes — listen on
     // statusChanges, not valueChanges, or the error never gets marked touched
@@ -159,7 +185,8 @@ class AddClient {
     // cancelled when the file input remounts during the PENDING phase), silently
     // blocking submit forever.
     if (this.form.valid) {
-      this.context.completeWith(this.form.value)
+      const { dns, ...value } = this.form.getRawValue()
+      this.context.completeWith({ ...value, dns: toDnsList(dns) })
       return
     }
 

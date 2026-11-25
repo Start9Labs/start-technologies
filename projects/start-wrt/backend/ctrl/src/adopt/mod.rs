@@ -31,7 +31,7 @@ const STOCK_MANIFEST: &str = ".manifest";
 /// Present once a full adopt has run; the package's removal then keeps the snapshot.
 const STOCK_ADOPTED: &str = ".adopted";
 /// Mirrors `dependency_configs` in the package's `files/packages.sh`.
-const DEPENDENCY_CONFIGS: &[&str] = &["nlbwmon", "ddns", "smartdns"];
+const DEPENDENCY_CONFIGS: &[&str] = &["nlbwmon", "ddns"];
 /// What a revert restores.
 const SAVED: &[&str] = &[
     "network", "dhcp", "firewall", "uhttpd", "luci", "nlbwmon", "upnpd", "ddns", "wireless",
@@ -42,18 +42,12 @@ pub const MODE_APK: &str = "apk";
 
 /// The area a missing root password is reported under.
 pub const PASSWORD_AREA: &str = "password";
-const SMARTDNS_AREA: &str = "smartdns";
-/// The SmartDNS configuration adoption replaced; the package's removal puts it back.
-const STOCK_SMARTDNS_CONF: &str = "smartdns.conf";
 const ADOPT_LOCK_PATH: &str = "/var/lock/startwrt-adopt.lock";
 /// Present from an apply's writes until its reloads finish; a reboot clears it.
 /// Names the widest scope still owed.
 const RELOAD_PENDING_PATH: &str = "/var/run/startwrt-adopt.reload";
 /// The services the package's commit hook disabled, in `startwrt.install`.
 const HELD_OPTION: &str = "held";
-
-/// StartWRT's SmartDNS service; the stock name is smartdns's own.
-pub const OWNED_SMARTDNS_INIT: &str = "/etc/init.d/startwrt-smartdns";
 
 const LAN_IP6ASSIGN: &str = "60";
 /// Survives reboot and sysupgrade; nlbwmon's default is on tmpfs.
@@ -119,9 +113,8 @@ impl Options {
 pub type PlanId = [u8; 32];
 
 /// Consent binds to the configuration read by preflight, not just its display text.
-fn plan_id(mut inputs: Sha256, report: &AdoptReport, smartdns: Option<&str>) -> PlanId {
+fn plan_id(mut inputs: Sha256, report: &AdoptReport) -> PlanId {
     let summary = serde_json::to_vec(&(
-        smartdns,
         report.current_lan,
         report.lan,
         &report.changes,
@@ -582,7 +575,6 @@ async fn configure(
     mut reload_marker: Option<&Path>,
     finish: &(dyn Fn(&mut AdoptReport) + Sync),
 ) -> Result<AdoptReport, Error> {
-    let smartdns_conf = smartdns_conf_beside(uci_root);
     let written_past = state_dir
         .join(STOCK_CONFIG_DIR)
         .join(STOCK_ADOPTED)
@@ -621,39 +613,20 @@ async fn configure(
             }
             (report, cfgs.freeze())
         };
-        let own_smartdns_conf = if opts.scope == Scope::Full && report.first_adopt {
-            // The daemon blocks the LAN behind setup until root has a password.
-            if !crate::captive::admin_password_set_at(&shadow_beside(uci_root))? {
-                report.conflict(
-                    PASSWORD_AREA,
-                    "the root account has no password".into(),
-                    "a root password, which is also StartWRT's login",
-                    None,
-                );
-            }
-            startos::util::io::maybe_read_file_to_string(&smartdns_conf)
-                .await?
-                .filter(|conf| !crate::dns::is_generated(conf))
-        } else {
-            None
-        };
-        if own_smartdns_conf.is_some() {
+        // The daemon blocks the LAN behind setup until root has a password.
+        if opts.scope == Scope::Full
+            && report.first_adopt
+            && !crate::captive::admin_password_set_at(&shadow_beside(uci_root))?
+        {
             report.conflict(
-                SMARTDNS_AREA,
-                format!(
-                    "{} holds a SmartDNS configuration of your own",
-                    crate::dns::SMARTDNS_CONF_PATH
-                ),
-                "that file for the SmartDNS configuration it generates",
-                Some(
-                    "save your file with the stock-config snapshot and write StartWRT's in \
-                     its place; removing the package puts yours back"
-                        .into(),
-                ),
+                PASSWORD_AREA,
+                "the root account has no password".into(),
+                "a root password, which is also StartWRT's login",
+                None,
             );
         }
         finish(&mut report);
-        report.plan = plan_id(inputs, &report, own_smartdns_conf.as_deref());
+        report.plan = plan_id(inputs, &report);
         if opts.dry_run {
             return Ok(report);
         }
@@ -667,15 +640,6 @@ async fn configure(
             save_stock_configs(uci_root, state_dir).await?;
             if opts.scope == Scope::Full && !written_past {
                 refresh_stock_configs(uci_root, state_dir).await?;
-            }
-        }
-        if let Some(contents) = own_smartdns_conf {
-            let saved = state_dir.join(STOCK_CONFIG_DIR).join(STOCK_SMARTDNS_CONF);
-            tokio::fs::copy(&smartdns_conf, &saved).await.map_err(|e| {
-                Error::new(eyre!("adopt: saving {saved:?}: {e}"), ErrorKind::Filesystem)
-            })?;
-            if tokio::fs::read_to_string(&saved).await? != contents {
-                return Err(plan_changed());
             }
         }
         if let Some(marker) = reload_marker.take() {
@@ -697,11 +661,6 @@ async fn configure(
     }
     report.reload = report.reload.union(owed);
     Ok(report)
-}
-
-/// `/etc/smartdns/smartdns.conf` for `/etc/config`.
-fn smartdns_conf_beside(uci_root: &Path) -> std::path::PathBuf {
-    uci_root.with_file_name("smartdns").join("smartdns.conf")
 }
 
 /// `/etc/shadow` for `/etc/config`.
@@ -894,8 +853,6 @@ async fn take_over(
             tracing::warn!("adopt: carrying the LAN's DHCP leases: {e}");
         }
     }
-    // smartdns stays down until the daemon generates its conf.
-    crate::dns::own_smartdns_service().await;
     let migrated = match report.first_adopt {
         true => crate::migrate::on_adopt(Path::new("/")).await,
         false => Ok(0),
@@ -2630,7 +2587,7 @@ mod tests {
             outbound: "wan".into(),
             lan_access: crate::profiles::LanAccess::All,
             wan_access: crate::profiles::WanAccess::Whitelist(vec!["198.51.100.2".into()]),
-            dns_override: Vec::new(),
+            dns: Default::default(),
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
@@ -3400,64 +3357,6 @@ config wifi-iface 'default_radio1'
         let kept = read_install(&uci_root).await.unwrap();
         assert!(!kept.adopted);
         assert_eq!(kept.mode, MODE_APK);
-    }
-
-    #[tokio::test]
-    async fn a_smartdns_configuration_of_the_users_own_is_saved_before_adoption_replaces_it() {
-        let (_tmp, uci_root, state) = setup();
-        let conf = smartdns_conf_beside(&uci_root);
-        std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
-        std::fs::write(&conf, "bind [::]:6053\nserver 9.9.9.9\n").unwrap();
-
-        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
-            .await
-            .unwrap();
-        let conflict = preview
-            .conflicts
-            .iter()
-            .find(|c| c.file == SMARTDNS_AREA)
-            .expect("no smartdns conflict");
-        assert!(conflict.remedy.is_some());
-        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
-        assert!(!state.exists(), "a refused adopt saved something");
-
-        let changed = "bind [::]:6053\nserver 1.1.1.1\n";
-        std::fs::write(&conf, changed).unwrap();
-        let confirm = |plan| Options {
-            plan: Some(plan),
-            ..RESOLVE
-        };
-        let error = adopt_configs(&uci_root, &state, confirm(preview.plan))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("changed since"), "{error}");
-        assert!(!state.exists());
-
-        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
-            .await
-            .unwrap();
-        adopt_configs(&uci_root, &state, confirm(preview.plan))
-            .await
-            .unwrap();
-        record_adopted(&uci_root).await.unwrap();
-        assert_eq!(
-            read(&state.join(STOCK_CONFIG_DIR), STOCK_SMARTDNS_CONF),
-            changed
-        );
-        let repair = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
-        assert!(repair.conflicts.is_empty(), "{:?}", repair.conflicts);
-    }
-
-    #[tokio::test]
-    async fn a_configuration_startwrt_generated_is_no_conflict() {
-        let (_tmp, uci_root, state) = setup();
-        let conf = smartdns_conf_beside(&uci_root);
-        std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
-        std::fs::write(&conf, crate::dns::generate_smartdns_conf(&[])).unwrap();
-        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
-            .await
-            .unwrap();
-        assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
     }
 
     #[tokio::test]
