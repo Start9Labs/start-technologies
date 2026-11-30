@@ -49,7 +49,7 @@ export const Rejection: z.ZodUnion<
     }>,
     z.ZodObject<{
       /**
-       * A proof valid for none of the names this server answers to.
+       * A proof that verifies the captured body under none of this server's names.
        */
       code: z.ZodLiteral<'invalidSignature'>
     }>,
@@ -108,11 +108,11 @@ export const Rejection: z.ZodUnion<
     }),
     object({
       /**
-       * A proof valid for none of the names this server answers to.
+       * A proof that verifies the captured body under none of this server's names.
        */
       code: z.literal('invalidSignature').meta({
         description:
-          'A proof valid for none of the names this server answers to.',
+          "A proof that verifies the captured body under none of this server's names.",
       }),
     }),
     object({

@@ -79,7 +79,7 @@ pub enum Rejection {
     Malformed,
     /// A protocol name or version this server does not speak.
     UnsupportedProtocol,
-    /// A proof valid for none of the names this server answers to.
+    /// A proof that verifies the captured body under none of this server's names.
     InvalidSignature,
     /// A hello for a different endpoint than the one it reached.
     WrongTarget,
