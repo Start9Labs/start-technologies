@@ -4,6 +4,9 @@ A subnet is an isolated private network (a VLAN) whose devices can all communica
 
 StartTunnel comes with a default subnet, which is sufficient for most users. You can create additional subnets to isolate groups of devices from each other.
 
+> [!NOTE]
+> Adding or removing a subnet, or changing its IPv6 prefix, restarts the tunnel's WireGuard interface. Every connected device, on every subnet, briefly loses its connection and then reconnects on its own.
+
 ## Creating a Subnet
 
 1. In StartTunnel, navigate to `Subnets` and click "Add".

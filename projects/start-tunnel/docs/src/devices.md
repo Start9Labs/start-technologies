@@ -92,3 +92,6 @@ If a device's subnet carries an [IPv6 prefix](/start-tunnel/ipv6.html), the devi
 ## Removing a Device
 
 1. Navigate to `Devices`, select the device, and click "Remove".
+
+> [!NOTE]
+> Adding or removing a device restarts the tunnel's WireGuard interface. Every connected device, not only the one you changed, briefly loses its connection and then reconnects on its own.
