@@ -15,3 +15,4 @@ release-notes: false
 - Cancel timed-out or disposed WebSocket requests without interrupting sibling calls, and release pending handlers when the socket closes.
 - Log decrypted browser RPC requests and replies to the developer console for 30 minutes after `rpcLog.enable()`, or a chosen number of minutes, until it expires or `rpcLog.disable()`.
 - Sign the browser's encrypted RPC connection with the server's clock when this device's clock is wrong, so the web interface still works.
+- Tell clients why the server refused an encrypted connection, so the web interface and `start-cli` show the reason instead of a generic transport failure.

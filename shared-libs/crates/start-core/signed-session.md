@@ -21,9 +21,10 @@ ingress policy. The request authority ranks an allowed candidate first; the veri
 proof determines the matched name. Dial-IP and proxy aliases do not change the
 client's selected signing identity. No query parameter selects a trusted context.
 
-There are two binary handshake records, or four after a retry answer. Each record has a
-two-byte big-endian length and exactly two consecutive CBOR objects: a body followed by a
-structured proof. A retry answer is the one exception: a single unsigned body. A record has
+A successful handshake has two binary records, or four after a clock-skew reject. Each
+record has a two-byte big-endian length and exactly two consecutive CBOR objects: a body
+followed by a structured proof. A reject record is the one exception: a single unsigned
+body. A record has
 at most 1,024 bytes, with CBOR nesting bounded at 16 levels. Extra
 objects, trailing data, duplicate/unknown fields and invalid binary lengths are
 rejected. Maps use text keys; admission values are untagged. Binary fields are definite
@@ -42,9 +43,19 @@ Each body has `protocol: "Start-RPC-Session"`, `version: 1` and a `hello` map:
    SHA-256 of the exact captured client record contents, excluding the length prefix.
    Provisional setup and diagnostic recovery without an account identity include signed
    `temporary: true`; committed account identities omit it. Missing `temporary` means false for existing-server compatibility.
-3. Server → client, unsigned and in place of the server hello: `role: "retry"` and
-   `timestamp`, the server's clock in Unix seconds as a CBOR integer. See the freshness
-   rules below.
+3. Server → client, unsigned and in place of the server hello: `role: "reject"` and a
+   `reason` map whose `code` is one of:
+   - `malformed`: framing, CBOR, fields, role or noncontributory DH key;
+   - `unsupportedProtocol`: another `protocol` or `version`;
+   - `invalidSignature`: a proof valid for none of the server's allowed names, or not
+     covering the captured body;
+   - `wrongTarget`: a target other than the route's;
+   - `wrongPeer`: a continuation hello from another identity than the one that opened it;
+   - `reusedNonce`: a nonce already accepted;
+   - `clockSkew`, with `timestamp`, the server's clock in Unix seconds as a CBOR integer.
+
+   The checks that produce these classify the failure with the `Rejection` type; signed
+   HTTP reports the same failures through it.
 
 Temporary identities must not enter fingerprint history. Normal browser encrypted RPC and
 continuations reject them before sending application payloads; only explicit setup/init/diagnostic
@@ -84,18 +95,25 @@ connection. No callback receives unauthenticated plaintext as an admitted reques
 
 Each physical connection gets fresh DH keys, commitment and nonce. Client signing
 finishes before the 30-second network/admission deadline, except for the hello answering
-a retry, which signs within it; provider handles may be reused, prepared hellos may not. The existing signed-timestamp freshness policy still
-applies while signing and connecting, and the server never relaxes it. Clients sign with
-the local clock. A synchronized server that finds a hello valid except for its timestamp
-(`ClockSkew` from `accept_nonce`) answers with an unsigned retry record and accepts one more
-hello on the same socket within the handshake deadline; every other rejection, and a second
-timestamp rejection, drops the connection without a reply. A client that receives a retry
-answer signs one fresh hello, with a new ephemeral key and nonce, stamped with the server's
-`timestamp`, and reports a wrong device clock when that hello is rejected. The retry stays on
-the upgraded socket, so a GUID continuation survives it. An unsynchronized server never sends
-one. A forged retry time can only make the client sign a hello bound to its own ephemeral
-key; a rejected timestamp never reaches the nonce cache. HTTP request proofs sign with the
-local clock. The server signs only after validating the initiation.
+a clock-skew reject, which signs within it; provider handles may be reused, prepared hellos
+may not. The existing signed-timestamp freshness policy still applies while signing and
+connecting, and the server never relaxes it. Clients sign with the local clock.
+
+The server answers every admission failure with a reject record, logs its reason, and
+closes the connection. A handshake timeout, a lost connection or a server-side failure is
+not an admission decision and drops without a reply. The first `clockSkew` reject leaves
+the socket open for one more hello within the handshake deadline; the client signs one
+fresh hello, with a new ephemeral key and nonce, stamped with the reject's `timestamp`. The
+retry stays on the upgraded socket, so a GUID continuation survives it. A second
+`clockSkew` means the server's clock moved, and the client says so rather than blaming its
+own clock. Any other reject fails the connection with that reason, worded from the client's
+own translations, never from server text. A connection that ends without a reject keeps the
+generic transport error. An unsynchronized server checks no timestamps and never sends
+`clockSkew`. A rejected timestamp never reaches the nonce cache. Rejects are unsigned: an
+on-path attacker on `ws://` can forge one, but could already drop the connection, and a
+forged `clockSkew` time only makes the client sign a hello bound to its own ephemeral key.
+HTTP request proofs sign with the local clock. The server signs only after validating the
+initiation.
 
 The first message exposes the client's public identity on `ws://`; `wss://` protects
 it. Private signing keys never travel. Identity proof is separate from enrollment,
