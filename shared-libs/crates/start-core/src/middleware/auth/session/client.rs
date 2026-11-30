@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::extract::ws::Message;
@@ -20,7 +18,6 @@ use crate::sign::commitment::request::unix_timestamp;
 use crate::sign::session::{PeerIdentity, PreparedClient, Rejection, Target};
 use crate::util::net::secure::{DEFAULT_RPC_RESPONSE_LIMIT, EncryptedSocket, wire_message_size};
 use crate::util::net::tungstenite::reqwest_transport;
-use crate::util::sync::SyncMutex;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -98,18 +95,8 @@ pub async fn connect(
     .await
 }
 
-/// Seconds to add to this host's clock to sign for each server, learned from admitted retries.
-static SERVER_CLOCK_OFFSETS: LazyLock<SyncMutex<BTreeMap<InternedString, i64>>> =
-    LazyLock::new(Default::default);
-
-fn server_time(address: &str) -> i64 {
-    unix_timestamp()
-        + SERVER_CLOCK_OFFSETS.peek(|offsets| offsets.get(address).copied().unwrap_or_default())
-}
-
-/// Signs at the server's last known clock. A [`Rejection::ClockSkew`] on RPC reconnects once,
-/// signed at the server's reported time, and remembers that offset once it admits.
-/// A continuation's GUID is spent by its first upgrade and never reconnects.
+/// Signs at the local clock. A [`Rejection::ClockSkew`] on RPC dials once more, signed at the
+/// server's reported time before the new connection opens. Continuation admission checks no clock.
 pub(crate) async fn admit<F, Fut>(
     signer: &Signer,
     address: &str,
@@ -133,33 +120,24 @@ where
             .with_kind(ErrorKind::Network)?
         }
     };
-    let error = match attempt(server_time(address)).await {
+    let error = match attempt(unix_timestamp()).await {
         Err(error) => error,
         admitted => return admitted,
     };
-    let timestamp = match Rejection::of(&error) {
-        Some(Rejection::ClockSkew { timestamp }) if target == Target::Rpc => timestamp.0,
-        Some(Rejection::ClockSkew { .. }) => return Err(clock_mismatch()),
-        _ => return Err(error),
+    let (Target::Rpc, Some(Rejection::ClockSkew { timestamp })) = (&target, Rejection::of(&error))
+    else {
+        return Err(error);
     };
-    let offset = timestamp - unix_timestamp();
-    match attempt(timestamp).await {
-        Ok(admitted) => {
-            SERVER_CLOCK_OFFSETS.mutate(|offsets| offsets.insert(address.into(), offset));
-            Ok(admitted)
+    attempt(timestamp.0).await.map_err(|error| {
+        if matches!(Rejection::of(&error), Some(Rejection::ClockSkew { .. })) {
+            Error::new(
+                eyre!("{}", t!("middleware.auth.session.client.clock-mismatch")),
+                ErrorKind::InvalidSignature,
+            )
+        } else {
+            error
         }
-        Err(error) if matches!(Rejection::of(&error), Some(Rejection::ClockSkew { .. })) => {
-            Err(clock_mismatch())
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn clock_mismatch() -> Error {
-    Error::new(
-        eyre!("{}", t!("middleware.auth.session.client.clock-mismatch")),
-        ErrorKind::InvalidSignature,
-    )
+    })
 }
 
 pub(crate) fn request_body(method: &str, params: Value) -> Result<String, RpcError> {

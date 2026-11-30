@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use imbl_value::InternedString;
 use rpc_toolkit::{Empty, HandlerArgs, RpcStream};
 use serde::{Deserialize, Serialize};
-use startos::middleware::auth::session::{SecureSession, SessionContext};
 use startos::registry::asset::RegistryAsset;
 use startos::rpc_continuations::RevocationSubscription;
 use startos::sign::commitment::blake3::Blake3Commitment;
@@ -90,6 +89,9 @@ pub async fn update_system(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
+    if rpc_stream.is_none() {
+        RpcContinuation::require_legacy_caller(&ctx)?;
+    }
     let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
         if let Some(stream) = rpc_stream {
             let _ = stream.close(Ok::<_, Error>(()));
@@ -192,7 +194,7 @@ pub async fn update_system(
         ctx.continuations
             .add(
                 guid.clone(),
-                legacy_progress_continuation(subscription, ctx.secure_session().cloned(), tracker),
+                legacy_progress_continuation(&ctx, subscription, tracker)?,
             )
             .await;
         Some(guid.to_string())
@@ -207,14 +209,14 @@ pub async fn update_system(
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 
 fn legacy_progress_continuation(
+    ctx: &ServerContext,
     subscription: RevocationSubscription,
-    secure: Option<SecureSession>,
     tracker: FullProgressTracker,
-) -> RpcContinuation {
+) -> Result<RpcContinuation, Error> {
     RpcContinuation::ws_authed(
+        ctx,
         subscription,
         WebSocketPolicy::Authenticated,
-        secure,
         move |mut ws| async move {
             let stream = tracker.stream(Some(PROGRESS_INTERVAL));
             tokio::pin!(stream);
@@ -238,6 +240,7 @@ fn legacy_progress_continuation(
         },
         Duration::from_secs(600),
     )
+    .map_err(Error::from)
 }
 
 /// Yields snapshots through the final one, then the update's failure, if any.

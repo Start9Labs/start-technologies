@@ -12,6 +12,7 @@ use crate::context::config::{ClientConfig, ServerConfig};
 use crate::net::dns::DnsController;
 use crate::net::static_server::{UiContext, local_hosts_only, session_rpc_router};
 use crate::net::web_server::{Acceptor, WebServer};
+use crate::rpc_continuations::websocket_tests::{legacy_call, legacy_redeem};
 use crate::util::sync::Watch;
 
 async fn serve(script: String) -> (String, WebServer<tokio::net::TcpListener>, Arc<AtomicU32>) {
@@ -115,21 +116,23 @@ async fn encrypted_typed_logs_preserve_initial_cursor_first_entry_and_actual_ter
 }
 
 #[tokio::test]
-async fn encrypted_ordinary_logs_keep_a_guid_and_report_the_same_process_result() {
+async fn session_ordinary_logs_are_refused_and_legacy_logs_keep_a_guid() {
     for failed in [false, true] {
         let (host, _server, _) = serve(script(failed)).await;
         let cli =
             CliContext::init(ClientConfig::try_parse_from(["test", "-H", &host]).unwrap()).unwrap();
-        let value = cli
-            .call_remote::<InitContext>("init.logs.follow", imbl_value::json!({}))
-            .await
-            .unwrap();
-        let response: LogFollowResponse = from_value(value).unwrap();
+        assert_eq!(
+            cli.call_remote::<InitContext>("init.logs.follow", imbl_value::json!({}))
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        let response: LogFollowResponse =
+            from_value(legacy_call(&host, "init.logs.follow", serde_json::json!({})).await)
+                .unwrap();
         assert_eq!(response.start_cursor.as_deref(), Some("cursor-a"));
-        let mut socket = cli
-            .ws_continuation::<InitContext>(response.guid.unwrap())
-            .await
-            .unwrap();
+        let mut socket = legacy_redeem(&host, &response.guid.unwrap()).await;
         for message in ["last entry", "next entry"] {
             let text = crate::util::net::tungstenite::next_text(&mut socket)
                 .await

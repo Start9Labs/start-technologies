@@ -237,31 +237,29 @@ impl SetupContext {
                 guid: None,
             };
         }
+        let Ok(continuation) = RpcContinuation::ws(
+            self,
+            WebSocketPolicy::Public,
+            |ws| async move {
+                if let Err(e) = crate::progress::forward_progress(ws, source).await {
+                    if !crate::util::net::is_ws_reset_without_close(&e) {
+                        tracing::error!(
+                            "{}",
+                            t!("context.setup.error-in-setup-progress-websocket", error = e)
+                        );
+                        tracing::debug!("{e:?}");
+                    }
+                }
+            },
+            Duration::from_secs(30),
+        ) else {
+            return SetupProgress {
+                progress,
+                guid: None,
+            };
+        };
         let guid = Guid::new();
-        self.rpc_continuations
-            .add(
-                guid.clone(),
-                RpcContinuation::ws(
-                    WebSocketPolicy::Public,
-                    self.secure_session().cloned(),
-                    |ws| async move {
-                        if let Err(e) = crate::progress::forward_progress(ws, source).await {
-                            if !crate::util::net::is_ws_reset_without_close(&e) {
-                                tracing::error!(
-                                    "{}",
-                                    t!(
-                                        "context.setup.error-in-setup-progress-websocket",
-                                        error = e
-                                    )
-                                );
-                                tracing::debug!("{e:?}");
-                            }
-                        }
-                    },
-                    Duration::from_secs(30),
-                ),
-            )
-            .await;
+        self.rpc_continuations.add(guid.clone(), continuation).await;
 
         SetupProgress {
             progress,

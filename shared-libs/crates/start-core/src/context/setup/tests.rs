@@ -289,7 +289,7 @@ async fn idle_setup_status_has_a_successful_empty_typed_observation() {
 }
 
 #[tokio::test]
-async fn encrypted_legacy_setup_guid_reports_the_actual_late_failure() {
+async fn legacy_setup_guid_reports_the_actual_late_failure() {
     use crate::context::CliContext;
     use crate::context::config::ClientConfig;
     use crate::net::web_server::{Acceptor, WebServer};
@@ -321,8 +321,16 @@ async fn encrypted_legacy_setup_guid_reports_the_actual_late_failure() {
         .await
         .unwrap();
     assert_eq!(response["status"].as_str(), Some("running"));
+    assert!(response["guid"].is_null());
+    let response = crate::rpc_continuations::websocket_tests::legacy_call(
+        &host,
+        "setup.status",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(response["status"].as_str(), Some("running"));
     let guid: Guid = from_value(response["guid"].clone()).unwrap();
-    let mut socket = cli.ws_continuation::<SetupContext>(guid).await.unwrap();
+    let mut socket = crate::rpc_continuations::websocket_tests::legacy_redeem(&host, &guid).await;
     let _: crate::progress::FullProgress = crate::util::net::tungstenite::next_json(&mut socket)
         .await
         .unwrap();

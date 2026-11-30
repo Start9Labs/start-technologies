@@ -1020,20 +1020,21 @@ async fn a_malformed_record_is_rejected_as_malformed() {
 }
 
 #[tokio::test]
-async fn rpc_reconnects_once_at_the_server_clock_and_later_connections_start_there() {
+async fn rpc_reconnects_once_at_the_server_clock_and_later_connections_sign_at_the_local_clock() {
     let context = "skewed-rpc.test";
     let seen = Seen::default();
     let mut server = admission_server(server_clock(120, seen.clone()), context, Target::Rpc).await;
-    admit(&server, context, Target::Rpc).await.unwrap();
-    assert!(server.result().await.is_err());
-    server.result().await.unwrap();
-    admit(&server, context, Target::Rpc).await.unwrap();
-    server.result().await.unwrap();
+    for _ in 0..2 {
+        admit(&server, context, Target::Rpc).await.unwrap();
+        assert!(server.result().await.is_err());
+        server.result().await.unwrap();
+    }
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen.len(), 4);
     assert!(near(seen[0], 0));
     assert!(near(seen[1], 120));
-    assert!(near(seen[2], 120));
+    assert!(near(seen[2], 0));
+    assert!(near(seen[3], 120));
 }
 
 #[tokio::test]
@@ -1083,32 +1084,31 @@ async fn a_non_clock_rejection_never_reconnects() {
 }
 
 #[tokio::test]
-async fn a_continuation_signs_at_the_learned_server_clock_and_never_reconnects() {
+async fn a_continuation_never_reconnects_and_admits_regardless_of_skew() {
     let context = "continuation.test";
     let guid = Target::Continuation(crate::rpc_continuations::Guid::new());
     let seen = Seen::default();
-    let mut unlearned =
+    let mut clocked =
         admission_server(server_clock(120, seen.clone()), context, guid.clone()).await;
-    let error = admit(&unlearned, context, guid.clone())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.source.to_string(),
-        t!("middleware.auth.session.client.clock-mismatch")
-    );
-    assert!(unlearned.result().await.is_err());
+    let error = admit(&clocked, context, guid.clone()).await.err().unwrap();
+    assert!(matches!(
+        Rejection::of(&error),
+        Some(Rejection::ClockSkew { .. })
+    ));
+    assert!(clocked.result().await.is_err());
     assert_eq!(seen.lock().unwrap().len(), 1);
 
-    let mut rpc = admission_server(server_clock(120, seen.clone()), context, Target::Rpc).await;
-    admit(&rpc, context, Target::Rpc).await.unwrap();
-    assert!(rpc.result().await.is_err());
-    rpc.result().await.unwrap();
-    let mut continuation =
-        admission_server(server_clock(120, seen.clone()), context, guid.clone()).await;
+    let unclocked = {
+        let seen = seen.clone();
+        Arc::new(move |commitment: &RequestCommitment| {
+            seen.lock().unwrap().push(commitment.timestamp);
+            Ok(())
+        })
+    };
+    let mut continuation = admission_server(unclocked, context, guid.clone()).await;
     admit(&continuation, context, guid).await.unwrap();
     continuation.result().await.unwrap();
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 4);
-    assert!(near(seen[3], 120));
+    assert_eq!(seen.len(), 2);
+    assert!(near(seen[1], 0));
 }

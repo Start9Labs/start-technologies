@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use futures::{SinkExt, StreamExt};
 use imbl_value::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use url::Url;
 
@@ -632,17 +631,13 @@ async fn watches_multiplex_with_ordinary_calls_and_revoke_private_packages() {
     let (url, _task) = server(ctx.clone()).await;
     let mut socket = registry_socket(&url, &reader).await;
     socket.send(Message::Text(json!({"jsonrpc":"2.0", "id":40, "method":"db.subscribe", "params":{"osVersion":"0.4.1.3"}}).to_string().into())).await.unwrap();
-    let legacy = session::receive(&mut socket).await;
-    assert_eq!(legacy["id"], json!(40));
-    assert!(
-        legacy["result"]["dump"]["value"]["package"]["packages"]
-            .get("secret")
-            .is_some(),
-        "{legacy}"
+    let refused = session::receive(&mut socket).await;
+    assert_eq!(refused["id"], json!(40));
+    assert_eq!(
+        refused["error"]["code"],
+        json!(ErrorKind::InvalidRequest as i32),
+        "{refused}"
     );
-    assert!(legacy["result"].get("value").is_none());
-    let guid: Guid = from_value(legacy["result"]["guid"].clone()).unwrap();
-    drop(ctx.rpc_continuations.get_ws_handler(&guid).await);
     for (id, pointer) in [(41, "/index"), (42, "/index/os")] {
         socket.send(Message::Text(json!({"jsonrpc":"2.0", "rpcstream":"1.0", "id":id, "method":"db.subscribe", "params":{"pointer":pointer, "osVersion":"0.4.1.3"}}).to_string().into())).await.unwrap();
     }

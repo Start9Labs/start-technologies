@@ -549,9 +549,9 @@ pub async fn subscribe(
         .add(
             guid.clone(),
             RpcContinuation::ws_authed(
+                &ctx,
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
                 |mut ws| async move {
                     if let Err(e) = async {
                         loop {
@@ -586,7 +586,7 @@ pub async fn subscribe(
                     }
                 },
                 Duration::from_secs(30),
-            ),
+            )?,
         )
         .await;
 

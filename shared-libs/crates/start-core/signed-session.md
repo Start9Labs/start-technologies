@@ -11,10 +11,17 @@ not the transport. WebAuthn enrollment, assertions and user-presence policy are 
 
 The bare `/rpc/v2` endpoint always requires encrypted admission. Deployment prefixes
 remain supported. There is no plaintext bare-RPC mode or URL negotiation selector.
+A client opens one encrypted connection to `/rpc/v2`, and every call on it, streamed
+responses included (`rpcstream`), travels over that connection. HTTP authentication
+remains independent.
+
 GUID continuations use `/rpc/v2/<guid>`; `/ws/rpc/<guid>` remains a compatibility alias.
-Legacy-origin continuations retain plaintext compatibility;
-secure-origin continuations require a fresh exchange from the initiating identity
-for that exact GUID. HTTP authentication remains independent.
+A streamed response continues on a GUID only for a legacy caller outside the session: such
+continuations are plaintext, and a caller on the session that asks for one without opting
+into `rpcstream` gets an error (`RpcContinuation::ws`/`ws_authed`). A continuation that
+carries its own bidirectional protocol (`package.attach`, `RpcContinuation::socket_authed`)
+keeps a GUID for a session caller too; it requires a fresh exchange from the initiating
+identity for that exact GUID.
 
 The server obtains allowed signing names from `SignatureAuthContext`'s existing
 ingress policy. The request authority ranks an allowed candidate first; the verified
@@ -83,10 +90,12 @@ the server response to its identity, proof, ephemeral key and target.
 
 The server checks the route-derived target and expected peer before nonce consumption
 or callbacks. An RPC hello cannot authorize a continuation, or one GUID another.
-This also applies to server-first streams. RPC and GUID admission share the existing
-live `accept_nonce` clock/replay policy. `RequestReplayCheck` acquires its
-`SignatureAuthContext` owner weakly, when polled; it must not retain the context,
-copy clock/enrollment state or introduce a second nonce cache.
+RPC admission applies the live `accept_nonce` clock/replay policy. `RequestReplayCheck`
+acquires its `SignatureAuthContext` owner weakly, when polled; it must not retain the
+context, copy clock/enrollment state or introduce a second nonce cache. Continuation
+admission applies no clock or nonce check: its GUID is single-use and spent at the upgrade,
+so a replayed hello finds nothing to redeem, and it can never yield `clockSkew` or
+`reusedNonce`.
 
 A valid proof from an unregistered key completes admission but grants no permissions.
 It can call unauthenticated methods; protected methods check live registration and
@@ -95,26 +104,23 @@ connection. No callback receives unauthenticated plaintext as an admitted reques
 
 Each physical connection gets fresh DH keys, commitment and nonce. Client signing
 finishes before the 30-second network/admission deadline; provider handles may be reused,
-prepared hellos may not. The existing signed-timestamp freshness policy still applies while signing and
-connecting, and the server never relaxes it. Clients sign with the local clock plus any
-offset learned for that host.
+prepared hellos may not. The existing signed-timestamp freshness policy still applies to
+RPC admission while signing and connecting, and the server never relaxes it. Clients sign
+with the local clock.
 
 The server answers every admission failure with a reject record, logs its reason, and
 closes the connection. A handshake timeout, a lost connection or a server-side failure is
-not an admission decision and drops without a reply. On a `clockSkew` reject for the RPC
-target, the client signs one fresh hello, with a new ephemeral key and nonce, stamped with
-the reject's `timestamp`, on a new connection. Once that connection admits, the client
-remembers the offset for the host and signs later connections, continuations included, at
-the server's clock. A GUID continuation is spent by its first upgrade, so a continuation
-never reconnects; it reaches the server only after an RPC session to the same host, which
-has already learned any offset. A second `clockSkew`, or one on a continuation, fails with a
-message that the device and server clocks disagree. Any other reject fails the connection
+not an admission decision and drops without a reply. On a `clockSkew` reject, the client
+signs one fresh hello, with a new ephemeral key and nonce, stamped with the reject's
+`timestamp`, before opening one new connection; it remembers nothing for later connections.
+A second `clockSkew` fails with a message that the device and server clocks disagree. Any
+other reject fails the connection
 with that reason, worded from the client's own translations, never from server text. A
 connection that ends without a reject keeps the generic transport error. An unsynchronized
 server checks no timestamps and never sends `clockSkew`. A rejected timestamp never reaches
 the nonce cache. Rejects are unsigned: an on-path attacker on `ws://` can forge one, but
 could already drop the connection, and a forged `clockSkew` time only makes the client sign
-a hello bound to its own ephemeral key, remembered only if the real server admits it.
+a hello bound to its own ephemeral key.
 HTTP request proofs sign with the local clock. The server signs only after validating the
 initiation.
 

@@ -8,7 +8,7 @@ use futures::{FutureExt, StreamExt};
 use rpc_toolkit::{UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
 use url::Url;
 
-use super::signature::{RequestReplayCheck, SignatureAuthContext, request_identities};
+use super::signature::{SignatureAuthContext, request_identities};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::sign::AnyVerifyingKey;
@@ -21,7 +21,6 @@ pub struct SecureSession {
     peer: AnyVerifyingKey,
     address: InternedString,
     server_identity: ServerIdentity,
-    replay_check: RequestReplayCheck,
 }
 
 impl SecureSession {
@@ -35,6 +34,7 @@ impl SecureSession {
     }
 
     /// Admits a fresh encrypted continuation only for the initiating identity.
+    /// Applies no clock or nonce check: redeeming spends the single-use GUID.
     pub(crate) async fn accept(
         &self,
         socket: rpc_toolkit::BoxWebSocket,
@@ -48,7 +48,7 @@ impl SecureSession {
             incoming,
             &Target::Continuation(guid.clone()),
             Some(&self.peer),
-            |commitment| self.replay_check.check(commitment),
+            |_| async { Ok(()) },
         )
         .await?;
         Ok(socket)
@@ -163,7 +163,6 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
                 peer,
                 address,
                 server_identity,
-                replay_check,
             });
             Ok(UpgradedWebSocket {
                 context: Arc::new(scoped),

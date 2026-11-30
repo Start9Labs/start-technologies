@@ -179,10 +179,7 @@ async fn legacy_cli_continuations_and_resources_keep_prefixed_urls_and_bytes() {
     })
     .unwrap();
     let guid = crate::rpc_continuations::Guid::new();
-    let mut socket = ctx
-        .ws_continuation::<crate::context::RpcContext>(guid.clone())
-        .await
-        .unwrap();
+    let mut socket = ctx.attach_continuation(guid.clone()).await.unwrap();
     assert_eq!(
         socket.next().await.unwrap().unwrap().into_text().unwrap(),
         "legacy"
@@ -237,7 +234,7 @@ async fn configured_client_receives_a_bulk_private_index() {
 }
 
 #[tokio::test]
-async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
+async fn normal_cli_rpc_and_streams_stay_on_the_session_after_public_startup_reply() {
     use crate::context::{InitContext, RpcContext};
     let (_temp, registry, admin, _, _) = crate::registry::tests::fixture().await;
     let http_calls = Arc::new(AtomicUsize::new(0));
@@ -300,12 +297,18 @@ async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
             .get("secret")
             .is_some()
     );
-    let subscription = ctx
+    let refused = ctx
         .call_remote::<RpcContext>("db.subscribe", imbl_value::json!({"pointer":"/index"}))
         .await
+        .unwrap_err();
+    assert_eq!(refused.kind, crate::ErrorKind::InvalidRequest);
+    let mut subscription = ctx
+        .call_remote_stream::<patch_db::Revision, imbl_value::Value>(
+            "db.subscribe",
+            imbl_value::json!({"pointer":"/index"}),
+        )
+        .await
         .unwrap();
-    let guid = imbl_value::from_value(subscription["guid"].clone()).unwrap();
-    let mut socket = ctx.ws_continuation::<RpcContext>(guid).await.unwrap();
     let mut database: crate::registry::RegistryDatabase = registry.db.peek().await.de().unwrap();
     database.index.name = Some("after-admission".into());
     registry
@@ -313,15 +316,19 @@ async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
         .put(&patch_db::json_ptr::ROOT, &database)
         .await
         .unwrap();
-    let message = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        crate::util::net::tungstenite::next_text(&mut socket),
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let revision = subscription.items.next().await.unwrap().unwrap();
+            if serde_json::to_string(&revision)
+                .unwrap()
+                .contains("after-admission")
+            {
+                break;
+            }
+        }
+    })
     .await
-    .unwrap()
-    .unwrap()
     .unwrap();
-    assert!(message.contains("after-admission"));
     assert_eq!(http_calls.load(Ordering::Relaxed), 0);
 }
 
@@ -361,20 +368,14 @@ async fn all_startup_contexts_ignore_an_unavailable_stored_signer() {
         assert_eq!(value.unwrap().as_str(), Some("initializing"));
     }
     async fn check<C: crate::context::cli::CliWebSocketContext>(ctx: &CliContext) {
-        let subscription: crate::init::InitProgressRes = imbl_value::from_value(
-            ctx.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-                .await
-                .unwrap(),
+        let mut progress = C::stream_cli::<crate::progress::FullProgress, imbl_value::Value>(
+            ctx,
+            "init.subscribe",
+            imbl_value::json!({}),
         )
+        .await
         .unwrap();
-        let mut socket = ctx
-            .ws_continuation::<C>(subscription.guid.unwrap())
-            .await
-            .unwrap();
-        let snapshot: crate::progress::FullProgress =
-            crate::util::net::tungstenite::next_json(&mut socket)
-                .await
-                .unwrap();
+        let snapshot = progress.items.next().await.unwrap().unwrap();
         assert!(!snapshot.overall.is_complete());
     }
     check::<InitContext>(&ctx).await;
@@ -760,7 +761,7 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
     })
     .unwrap();
     let mut socket = legacy
-        .ws_continuation::<crate::context::RpcContext>(crate::rpc_continuations::Guid::new())
+        .attach_continuation(crate::rpc_continuations::Guid::new())
         .await
         .unwrap();
     use futures::StreamExt;

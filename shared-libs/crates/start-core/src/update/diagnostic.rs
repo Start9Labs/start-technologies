@@ -117,6 +117,9 @@ async fn run_update(
     trust: bool,
     rpc_stream: Option<rpc_toolkit::RpcStream<FullProgress>>,
 ) -> Result<UpdateSystemRes, Error> {
+    if report_progress && rpc_stream.is_none() {
+        RpcContinuation::require_legacy_caller(&ctx)?;
+    }
     let target_range = target.unwrap_or(VersionRange::Any);
     let client = Client::new();
 
@@ -192,8 +195,8 @@ async fn run_update(
             .add(
                 guid.clone(),
                 RpcContinuation::ws(
+                    &ctx,
                     WebSocketPolicy::Public,
-                    ctx.secure_session().cloned(),
                     move |ws| async move {
                         if let Err(e) = stream_progress(ws, tracker, done_rx).await {
                             tracing::error!(
@@ -204,7 +207,7 @@ async fn run_update(
                         }
                     },
                     Duration::from_secs(30),
-                ),
+                )?,
             )
             .await;
         Some(guid)

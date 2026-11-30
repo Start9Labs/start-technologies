@@ -1138,10 +1138,10 @@ pub async fn attach(
     ctx.rpc_continuations
         .add(
             guid.clone(),
-            RpcContinuation::ws_authed(
+            RpcContinuation::socket_authed(
+                &ctx,
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
                 move |mut ws| async move {
                     if let Err(e) = handler(&mut ws, cmd).await {
                         if !crate::util::net::is_ws_reset_without_close(&e) {
@@ -1272,7 +1272,7 @@ pub async fn cli_attach(
             }
         },
     )?;
-    let mut ws = context.ws_continuation::<RpcContext>(guid).await?;
+    let mut ws = context.attach_continuation(guid).await?;
 
     print!("\r");
     let (stdin_cancel, thread_cancel) = std::os::unix::net::UnixStream::pair()?;

@@ -38,7 +38,7 @@ or activation, it copies an existing `/run/startos/id.key.pem` into config atomi
 diagnostic updates. Initialization without a usable account copy defers admission until the
 database supplies it. Diagnostics never fail solely for lack of an identity: they use the
 available startup key with its admission scope, otherwise a signed `temporary: true` identity
-held only by that context. Browser normal-product encrypted RPC and continuations reject temporary peers before
+held only by that context. Browser normal-product encrypted RPC rejects temporary peers before
 sending application payloads, including reuse of a startup probe's session. Explicit setup,
 init and diagnostic clients may admit them; temporary peers never enter fingerprint history
 or identity-change notices. Registry CLI administration also rejects temporary peers before
@@ -63,12 +63,12 @@ existing `Guid`. The server verifies that intent before consuming a nonce or inv
 callback. Deployment prefixes do not change logical targets. Server-first continuations
 require this binding too; they cannot rely on a later client RPC to authorize admission.
 
-`SecureSession` stores the verified peer, selected name, server signer and weak
-`RequestReplayCheck` outside shared seeds. Its context factory acquires the existing
-nonce/clock owner only while a check runs. RPC and GUID admission call the same
-`signature::accept_nonce`; no replay cache, clock snapshot or enrollment state is copied.
-An unpolled check cannot keep the owner alive. WRT acquires both authentication and
-continuation owners weakly.
+`SecureSession` stores the verified peer, selected name and server signer outside shared
+seeds. RPC admission calls `signature::accept_nonce` through a weak `RequestReplayCheck`
+whose context factory acquires the existing nonce/clock owner only while a check runs; no
+replay cache, clock snapshot or enrollment state is copied, and an unpolled check cannot
+keep the owner alive. Continuation admission applies no clock or nonce check: its GUID is
+single-use. WRT acquires both authentication and continuation owners weakly.
 
 On Linux, `init::check_time_is_synchronized` reads the kernel with query-only `adjtimex`, matching systemd's `NTPSynchronized` maximum-error policy. Startup admission rereads this source without spawning a subprocess or caching a clock snapshot. Boot waiting, normal-context synchronization updates and root-CA dating share that owner.
 
@@ -151,8 +151,9 @@ Initial authorization rejection retains the existing interactive login workflow;
 or terminal error never replays the operation. `--no-progress` retains ordinary asynchronous
 update initiation. CLI state/setup/init/diagnostic calls use a client-lifetime ephemeral proof
 identity independently of stored keys; diagnostic local credentials retain their own
-precedence. `CliWebSocketContext` selects fresh same-peer, intended-GUID admission for
-startup and normal keyed continuations. Existing consumers retain their
+precedence. Native streams use `rpcstream` over the session through `CliWebSocketContext`;
+only `package.attach` redeems a GUID, with fresh same-peer, intended-GUID admission when the
+CLI signs its RPC. Existing consumers retain their
 streaming, output, cancellation and keepalive ownership. WRT log/update commands return
 GUIDs rather than adding native stream consumers; its HTTP RPC path remains `/rpc/v1`.
 
@@ -169,11 +170,15 @@ support-detection exchange. CLI administration retains its separate transport po
 
 ## Continuations, results and bounds
 
-`RpcContinuation::{ws,ws_authed}` capture optional session provenance. Secure-origin GUIDs
-require a fresh proof from the initiating identity for that exact GUID. A visible GUID
-alone cannot release application data. Legacy-origin GUIDs retain their original
-plaintext compatibility. One-shot redemption can still consume a known GUID on a failed
-attempt; it does not grant the initiating identity.
+`RpcContinuation::{ws,ws_authed}` continue a streamed response on a plaintext GUID for a
+legacy caller outside the encrypted session; they refuse a caller on the session, which
+streams over it with `rpcstream`. A handler with side effects checks
+`RpcContinuation::require_legacy_caller` before starting them. `RpcContinuation::socket_authed`
+continues a bidirectional protocol (`package.attach`) and captures the caller's session
+provenance: a session-origin GUID requires a fresh proof from the initiating identity for
+that exact GUID, and a visible GUID alone cannot release application data. One-shot
+redemption can still consume a known GUID on a failed attempt; it does not grant the
+initiating identity.
 
 `WebSocketFuture` owns revocation during both admission and callback. Public continuations
 retain 1 KiB input and 15-second writes; authenticated continuations retain bulk input and

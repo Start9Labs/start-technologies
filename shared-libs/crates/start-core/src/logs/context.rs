@@ -48,13 +48,13 @@ impl LogContext for RpcContext {
         policy: WebSocketPolicy,
         source: LogEntries,
     ) -> Result<RpcContinuation, Error> {
-        Ok(RpcContinuation::ws_authed(
+        RpcContinuation::ws_authed(
+            self,
             crate::auth::continuation_subscription(self, signer).await?,
             policy,
-            self.secure_session().cloned(),
             |socket| forward_log_socket(socket, source),
             Duration::from_secs(30),
-        ))
+        )
     }
 }
 
@@ -70,7 +70,7 @@ macro_rules! startup_logs {
             }
 
             async fn log_continuation(&self, _: Option<InternedString>, policy: WebSocketPolicy, source: LogEntries) -> Result<RpcContinuation, Error> {
-                Ok(RpcContinuation::ws(policy, self.secure_session().cloned(), |socket| forward_log_socket(socket, source), Duration::from_secs(30)))
+                RpcContinuation::ws(self, policy, |socket| forward_log_socket(socket, source), Duration::from_secs(30))
             }
         }
     )+};

@@ -99,15 +99,10 @@ async fn session_router_accepts_http2_extended_connect() {
     assert_eq!(response.status(), http::StatusCode::OK);
 }
 
-async fn encrypted(url: &Url, path: &str, signer: &Signer) -> EncryptedSocket {
-    let mut url = url.join(path).unwrap();
+async fn encrypted(url: &Url, signer: &Signer) -> EncryptedSocket {
+    let mut url = url.join(RpcSessionUpgrader::PATH).unwrap();
     url.set_scheme("ws").unwrap();
-    let target = if path == RpcSessionUpgrader::PATH {
-        Target::Rpc
-    } else {
-        Target::Continuation(path.rsplit('/').next().unwrap().parse().unwrap())
-    };
-    let prepared = PreparedClient::new(signer, "127.0.0.1", target)
+    let prepared = PreparedClient::new(signer, "127.0.0.1", Target::Rpc)
         .await
         .unwrap();
     EncryptedSocket::initiate(
@@ -135,39 +130,36 @@ async fn receive(socket: &mut EncryptedSocket) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn session_router_admits_scoped_rpc_and_its_same_peer_continuation() {
+async fn session_router_admits_scoped_rpc_and_streams_its_subscription() {
     let (_temp, ctx, admin, _, _) = crate::registry::tests::fixture().await;
     let (url, _task) = server(ctx.clone()).await;
-    let mut socket = encrypted(&url, RpcSessionUpgrader::PATH, &admin).await;
-    socket
-        .send(Message::Text(
-            serde_json::json!({"jsonrpc":"2.0", "id":7,
-        "method":"admin.reader.list", "params":{}})
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let reply = receive(&mut socket).await;
+    let mut socket = encrypted(&url, &admin).await;
+    let mut call = async |request: serde_json::Value| {
+        socket
+            .send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        receive(&mut socket).await
+    };
+    let reply = call(serde_json::json!({"jsonrpc":"2.0", "id":7,
+        "method":"admin.reader.list", "params":{}}))
+    .await;
     assert_eq!(reply["id"], 7);
     assert_eq!(reply["result"].as_object().unwrap().len(), 1, "{reply}");
-    socket
-        .send(Message::Text(
-            serde_json::json!({"jsonrpc":"2.0", "id":8,
-        "method":"db.subscribe", "params":{"pointer":"/index"}})
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    let reply = receive(&mut socket).await;
-    let guid = reply["result"]["guid"].as_str().unwrap();
-    let mut changes = encrypted(
-        &url,
-        &format!("{}/{guid}", RpcSessionUpgrader::PATH),
-        &admin,
+    let reply = call(serde_json::json!({"jsonrpc":"2.0", "id":8,
+        "method":"db.subscribe", "params":{"pointer":"/index"}}))
+    .await;
+    assert_eq!(
+        reply["error"]["code"],
+        crate::ErrorKind::InvalidRequest as i32,
+        "{reply}"
+    );
+    let reply = call(
+        serde_json::json!({"jsonrpc":"2.0", "rpcstream":"1.0", "id":9,
+        "method":"db.subscribe", "params":{"pointer":"/index"}}),
     )
     .await;
+    assert!(reply.get("error").is_none(), "{reply}");
     ctx.db
         .mutate(|db| {
             db.as_index_mut()
@@ -177,7 +169,9 @@ async fn session_router_admits_scoped_rpc_and_its_same_peer_continuation() {
         .await
         .result
         .unwrap();
-    assert!(receive(&mut changes).await.get("patch").is_some());
+    let event = receive(&mut socket).await;
+    assert_eq!(event["id"], 9, "{event}");
+    assert!(event["result"].get("patch").is_some(), "{event}");
 }
 
 #[tokio::test]
