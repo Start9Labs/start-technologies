@@ -6,7 +6,6 @@ import { auth, z } from '@start9labs/start-core'
 import { decodeFirst, encode } from '@start9labs/start-core/auth/cbor'
 import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
 import type {
-  Target,
   Message,
   Rejection,
 } from '@start9labs/start-core/osBindings/session'
@@ -113,7 +112,6 @@ export async function rejection(
 export async function prepareSession(
   signer: auth.RequestSigner,
   context: string,
-  target: Target,
   time?: number,
 ) {
   const dh = x25519.utils.randomPrivateKey()
@@ -121,7 +119,11 @@ export async function prepareSession(
   const body: Message = {
     protocol: profile.protocol,
     version: profile.version,
-    hello: { role: 'client', ephemeral, target },
+    hello: {
+      role: 'client',
+      ephemeral,
+      target: profile.rpcTarget,
+    },
   }
   const payload = encode(body)
   const proof = await signer.sign(context, payload, time)

@@ -98,7 +98,6 @@ async function framedSocket(
   const Constructor = sessionWebSocketConstructor(
     async () => ({ ...identity(), signal: lifetime.signal }),
     'server.test',
-    'rpc',
     Open,
     allowTemporaryIdentity,
   )
@@ -138,7 +137,6 @@ test('cancelling during signer preparation never constructs a WebSocket', async 
         resolve = done
       }),
     'server.test',
-    'rpc',
     Socket,
   )
   const socket = new Constructor('ws://server.test/rpc/v2')
@@ -164,7 +162,6 @@ test('plaintext downgrade never opens admission or exposes RPC data', async () =
   const Constructor = sessionWebSocketConstructor(
     async () => identity(),
     'server.test',
-    'rpc',
     Downgrade,
   )
   const socket = new Constructor('ws://server.test/rpc/v2?existing=kept')
@@ -379,7 +376,7 @@ function answeringServer(answers) {
   }
 }
 const serverTime = Date.UTC(2031, 0, 1)
-async function admitted(target, url, Server) {
+async function admitted(url, Server) {
   globalThis.preparedSessions = []
   globalThis.serverTime = serverTime
   Socket.instances = []
@@ -387,7 +384,6 @@ async function admitted(target, url, Server) {
     const Constructor = sessionWebSocketConstructor(
       async () => identity(),
       'server.test',
-      target,
       Server,
     )
     const socket = new Constructor(url)
@@ -401,7 +397,7 @@ async function admitted(target, url, Server) {
     return {
       opened,
       error,
-      signedAt: globalThis.preparedSessions.map(args => args[3]),
+      signedAt: globalThis.preparedSessions.map(args => args[2]),
       sockets: Socket.instances.length,
       writes: Socket.instances.map(socket => socket.writes.length),
     }
@@ -411,58 +407,32 @@ async function admitted(target, url, Server) {
   }
 }
 const nearNow = time => Math.abs(time - Date.now()) < 1_000
-const nearServer = time => Math.abs(time - serverTime) < 1_000
-const guid = 'A'.repeat(32)
 
-test('a clock-skew reject reconnects RPC once at the server clock, and later connections start there', async () => {
-  const first = await admitted(
-    'rpc',
-    'wss://learned.test/rpc/v2',
+test('a clock-skew reject reconnects once at the server clock', async () => {
+  const result = await admitted(
+    'wss://skewed.test/rpc/v2',
     answeringServer([[3], [1]]),
   )
-  assert.equal(first.opened, true)
-  assert.equal(first.sockets, 2)
-  assert.deepEqual(first.writes, [1, 1])
-  assert.ok(nearNow(first.signedAt[0]))
-  assert.equal(first.signedAt[1], serverTime)
-  const later = await admitted(
-    'rpc',
-    'wss://learned.test/rpc/v2',
-    answeringServer([[1]]),
-  )
-  assert.equal(later.sockets, 1)
-  assert.ok(nearServer(later.signedAt[0]))
+  assert.equal(result.opened, true)
+  assert.equal(result.sockets, 2)
+  assert.deepEqual(result.writes, [1, 1])
+  assert.ok(nearNow(result.signedAt[0]))
+  assert.equal(result.signedAt[1], serverTime)
 })
 
-test('a continuation never reconnects, and signs at the clock its host taught RPC', async () => {
-  const url = `wss://continuation.test/rpc/v2/${guid}`
-  const unlearned = await admitted(
-    { continuation: guid },
-    url,
-    answeringServer([[3], [1]]),
-  )
-  assert.equal(unlearned.opened, false)
-  assert.ok(unlearned.error instanceof SessionRejectedError)
-  assert.equal(unlearned.error.rejection.code, 'clockSkew')
-  assert.equal(unlearned.sockets, 1)
-  await admitted(
-    'rpc',
-    'wss://continuation.test/rpc/v2',
-    answeringServer([[3], [1]]),
-  )
-  const learned = await admitted(
-    { continuation: guid },
-    url,
+test('a later connection to the same host signs at the local clock again', async () => {
+  await admitted('wss://skewed.test/rpc/v2', answeringServer([[3], [1]]))
+  const later = await admitted(
+    'wss://skewed.test/rpc/v2',
     answeringServer([[1]]),
   )
-  assert.equal(learned.opened, true)
-  assert.equal(learned.sockets, 1)
-  assert.ok(nearServer(learned.signedAt[0]))
+  assert.equal(later.opened, true)
+  assert.equal(later.sockets, 1)
+  assert.ok(nearNow(later.signedAt[0]))
 })
 
 test('a second clock-skew reject fails without a third connection or blaming the device', async () => {
   const result = await admitted(
-    'rpc',
     'wss://moving.test/rpc/v2',
     answeringServer([[3], [3]]),
   )
@@ -475,7 +445,6 @@ test('a second clock-skew reject fails without a third connection or blaming the
 
 test('another reject reports its own reason without reconnecting', async () => {
   const result = await admitted(
-    'rpc',
     'wss://replayed.test/rpc/v2',
     answeringServer([[4]]),
   )
@@ -485,11 +454,10 @@ test('another reject reports its own reason without reconnecting', async () => {
   assert.equal(result.sockets, 1)
 })
 
-test('a connection dropped without a reject stays a transport failure and teaches no clock', async () => {
+test('a connection dropped without a reject stays a transport failure', async () => {
   for (const answers of [[undefined], [[3], undefined]]) {
     const count = answers.length
     const result = await admitted(
-      'rpc',
       'wss://dropped.test/rpc/v2',
       answeringServer(answers),
     )
@@ -497,10 +465,4 @@ test('a connection dropped without a reject stays a transport failure and teache
     assert.ok(!(result.error instanceof SessionRejectedError))
     assert.equal(result.sockets, count)
   }
-  const later = await admitted(
-    'rpc',
-    'wss://dropped.test/rpc/v2',
-    answeringServer([[1]]),
-  )
-  assert.ok(nearNow(later.signedAt[0]))
 })

@@ -20,7 +20,7 @@ import type { WebSocketSubject, WebSocketSubjectConfig } from 'rxjs/webSocket'
 
 import { RELATIVE_URL } from '../tokens/relative-url'
 import type { RPCOptions, RPCResponse } from '../types/rpc.types'
-import { AUTH_SIGNING_HOST, AuthKeyService } from './auth-key.service'
+import { AUTH_SIGNING_HOST } from './auth-key.service'
 import type { SessionSocketIdentity } from './session-websocket'
 import { withTimeout } from './http.service'
 import {
@@ -45,7 +45,6 @@ export class RpcSocketService {
   private readonly document = inject(DOCUMENT)
   private readonly relativeUrl = inject(RELATIVE_URL)
   private readonly context = inject(AUTH_SIGNING_HOST)
-  private readonly authKeys = inject(AuthKeyService)
   private readonly consoleLog = inject(RpcConsoleLog)
   private session?: {
     signal: AbortSignal
@@ -166,7 +165,6 @@ export class RpcSocketService {
         WebSocketCtor: sessionWebSocketConstructor(
           async () => ({ signer: lease.signer, signal }),
           this.context,
-          SESSION_PROFILE.identity.rpcTarget,
           undefined,
           true,
         ),
@@ -196,44 +194,8 @@ export class RpcSocketService {
     session?.abort.abort(new Error('RPC session disconnected'))
   }
 
-  /** Opens an encrypted continuation with the DOM event/lifetime contract. */
-  openSocket(guid: string): WebSocket {
-    const Constructor = this.constructorFor(guid)
-    return new Constructor(this.url(guid))
-  }
-
-  /** Redeems a continuation through encrypted admission. */
-  open<T>(
-    guid: string,
-    {
-      allowTemporaryIdentity = false,
-      ...config
-    }: Omit<WebSocketSubjectConfig<T>, 'url' | 'WebSocketCtor'> &
-      Pick<RpcSocketOptions, 'allowTemporaryIdentity'> = {},
-  ): WebSocketSubject<T> {
-    return webSocket<T>({
-      ...config,
-      url: this.url(guid),
-      WebSocketCtor: this.constructorFor(guid, allowTemporaryIdentity),
-    })
-  }
-
-  private url(guid?: string): string {
-    return rpcWebSocketUrl(
-      this.relativeUrl,
-      this.document.location.origin,
-      guid,
-    )
-  }
-
-  private constructorFor(guid: string, allowTemporaryIdentity = false) {
-    return sessionWebSocketConstructor(
-      () => this.authKeys.admissionLease(),
-      this.context,
-      { continuation: guid },
-      undefined,
-      allowTemporaryIdentity,
-    )
+  private url(): string {
+    return rpcWebSocketUrl(this.relativeUrl, this.document.location.origin)
   }
 }
 

@@ -1,8 +1,5 @@
 import { auth } from '@start9labs/start-core'
-import type {
-  Rejection,
-  Target,
-} from '@start9labs/start-core/osBindings/session'
+import type { Rejection } from '@start9labs/start-core/osBindings/session'
 import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
 import { pEvent } from 'p-event'
 
@@ -31,9 +28,6 @@ export class SessionRejectedError extends Error {
     super(REJECTION_MESSAGES[rejection.code])
   }
 }
-
-/** Milliseconds to add to this device's clock per host, learned from admitted RPC retries. */
-const serverClockOffsets = new Map<string, number>()
 
 export interface SessionSocketIdentity {
   readonly signer: auth.RequestSigner
@@ -97,7 +91,6 @@ function validateClosePayload(payload: Uint8Array): void {
 export function sessionWebSocketConstructor(
   prepare: () => Promise<SessionSocketIdentity>,
   context: string,
-  target: Target,
   Socket: typeof WebSocket = WebSocket,
   allowTemporaryIdentity = false,
 ): typeof WebSocket {
@@ -159,25 +152,20 @@ export function sessionWebSocketConstructor(
         () => this.fail(identity.signal.reason),
         { once: true, signal: this.lifetime.signal },
       )
-      const host = new URL(this.url).host
       let admitted
       try {
-        admitted = await this.admit(
-          identity,
-          protocols,
-          Date.now() + (serverClockOffsets.get(host) ?? 0),
-        )
+        admitted = await this.admit(identity, protocols, Date.now())
       } catch (error) {
         if (
           !(error instanceof SessionRejectedError) ||
-          error.rejection.code !== 'clockSkew' ||
-          target !== SESSION_PROFILE.identity.rpcTarget
+          error.rejection.code !== 'clockSkew'
         )
           throw error
-        const time = Number(error.rejection.timestamp) * 1000
-        const offset = time - Date.now()
-        admitted = await this.admit(identity, protocols, time)
-        if (admitted) serverClockOffsets.set(host, offset)
+        admitted = await this.admit(
+          identity,
+          protocols,
+          Number(error.rejection.timestamp) * 1000,
+        )
       }
       if (!admitted) return
       const { opened, raw } = admitted
@@ -228,12 +216,7 @@ export function sessionWebSocketConstructor(
       time: number,
     ) {
       const { prepareSession, rejection } = await import('./session-identity')
-      const prepared = await prepareSession(
-        identity.signer,
-        context,
-        target,
-        time,
-      )
+      const prepared = await prepareSession(identity.signer, context, time)
       if (this.readyState !== this.CONNECTING) return
       identity.signal.throwIfAborted()
       const signal = AbortSignal.any([

@@ -36,7 +36,6 @@ async function frozenClient(context) {
       },
     },
     fixture.context,
-    'rpc',
   )
 }
 
@@ -48,15 +47,13 @@ async function signedResponse(body) {
   )
 }
 
-test('opaque fresh initiation signs once per connection and binds exact GUID intent', async context => {
+test('opaque fresh initiation signs once per connection', async context => {
   const key = await auth.generateAuthKey()
   const sign = context.mock.method(crypto.subtle, 'sign')
   const exported = context.mock.method(crypto.subtle, 'exportKey')
   const signer = auth.requestSigner(key)
-  const one = await prepareSession(signer, fixture.context, {
-    continuation: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-  })
-  const two = await prepareSession(signer, fixture.context, 'rpc')
+  const one = await prepareSession(signer, fixture.context)
+  const two = await prepareSession(signer, fixture.context)
   assert.equal(sign.mock.callCount(), 2)
   assert.equal(key.privateKey.extractable, false)
   assert.ok(
@@ -82,9 +79,7 @@ test('opaque fresh initiation signs once per connection and binds exact GUID int
     b = await decode(two)
   assert.notDeepEqual(a.hello.ephemeral, b.hello.ephemeral)
   assert.notEqual(BigInt(a.nonce), BigInt(b.nonce))
-  assert.deepEqual(a.hello.target, {
-    continuation: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-  })
+  assert.equal(a.hello.target, 'rpc')
   assert.equal(b.hello.target, 'rpc')
 })
 
@@ -94,7 +89,6 @@ test('a hello proof carries the requested signing time', async () => {
   const prepared = await prepareSession(
     auth.requestSigner(key),
     fixture.context,
-    'rpc',
     time,
   )
   const body = await decodeFirst(prepared.message)

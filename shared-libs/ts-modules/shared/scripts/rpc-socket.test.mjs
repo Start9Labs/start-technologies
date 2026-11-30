@@ -741,19 +741,3 @@ test(
     assert.ok(socket.closed)
   },
 )
-
-test(
-  'DOM continuation sockets retain caller event handlers and close ownership',
-  { timeout: 3000 },
-  async context => {
-    const { service } = await fixture(context)
-    const socket = service.openSocket('continuation')
-    const closed = Promise.withResolvers()
-    socket.onclose = event => closed.resolve(event)
-    const native = await Socket.created.promise
-    assert.match(native.url, /\/rpc\/v2\/continuation$/)
-    socket.close()
-    await closed.promise
-    assert.ok(native.closed)
-  },
-)
