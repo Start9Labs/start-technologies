@@ -57,7 +57,9 @@ page, with no wrapper dialog; the extra key needs the options cast to
   on the device (`WA_IS_MOBILE`), not the breakpoint, and the content's `close` still closes it.
 - **Hints**: `[tuiHint]` (template content allowed), tuned globally via `tuiHintOptionsProvider`.
   It goes on the control, `<button [tuiHint]="…"><tui-icon … /></button>`, never on the icon
-  inside it, so the whole control shows it.
+  inside it, so the whole control shows it. With Taiga 5.35+, a phone shows a `button`'s or
+  `a`'s hint on `longtap` and leaves the tap to the control; leave `TuiHintHover` enabled. A
+  control with a `(longtap)` of its own, or inside a host that has one, gets both.
 - **Text from outside the app never reaches Taiga as a raw string.** Taiga renders string
   content — hint, dialog `label` and content, confirm, notification, `tui-error` — through
   `[innerHTML]`. Text a third party authors (a plugin's or package's descriptions, warnings,
