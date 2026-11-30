@@ -6,7 +6,7 @@ import { x25519 } from '@noble/curves/ed25519'
 import { decodeFirst, encode } from '@start9labs/start-core/auth/cbor'
 import './typescript-loader.mjs'
 
-const { prepareSession, retryTime } =
+const { prepareSession, rejection } =
   await import('../src/services/session-identity.ts')
 const fixture = JSON.parse(
   readFileSync(
@@ -113,31 +113,51 @@ test('a hello proof carries the requested signing time', async () => {
   )
 })
 
-test('a native retry answer yields the server clock and nothing else does', async () => {
-  const retry = Uint8Array.from(
-    Buffer.from(
-      'a36870726f746f636f6c7153746172742d5250432d53657373696f6e' +
-        '6776657273696f6e016568656c6c6fa264726f6c6565726574727969' +
-        '74696d657374616d701a713fb300',
-      'hex',
-    ),
-  )
-  assert.equal(await retryTime(retry), 1_900_000_000_000)
+const rejectRecords = [
+  [
+    { code: 'clockSkew', timestamp: 1_900_000_000 },
+    'a36870726f746f636f6c7153746172742d5250432d53657373696f6e' +
+      '6776657273696f6e016568656c6c6fa264726f6c656672656a656374' +
+      '66726561736f6ea264636f646569636c6f636b536b65776974696d65' +
+      '7374616d701a713fb300',
+  ],
+  [
+    { code: 'reusedNonce' },
+    'a36870726f746f636f6c7153746172742d5250432d53657373696f6e' +
+      '6776657273696f6e016568656c6c6fa264726f6c656672656a656374' +
+      '66726561736f6ea164636f64656b7265757365644e6f6e6365',
+  ],
+]
+
+test('native reject records decode to their reason', async () => {
+  for (const [reason, hex] of rejectRecords) {
+    const record = Uint8Array.from(Buffer.from(hex, 'hex'))
+    const decoded = await rejection(record)
+    assert.deepEqual(
+      {
+        ...decoded,
+        ...(decoded.timestamp && { timestamp: Number(decoded.timestamp) }),
+      },
+      reason,
+    )
+  }
+})
+
+test('nothing but an exact reject record reads as one', async () => {
+  const record = Uint8Array.from(Buffer.from(rejectRecords[1][1], 'hex'))
   assert.equal(
-    await retryTime(concatenate(retry, new Uint8Array([0]))),
+    await rejection(concatenate(record, new Uint8Array([0]))),
     undefined,
   )
-  assert.equal(await retryTime(server), undefined)
-  assert.equal(await retryTime(client), undefined)
-  const body = { ...(await decodeFirst(retry)).value }
-  assert.equal(
-    await retryTime(encode({ ...body, hello: { ...body.hello, extra: 1 } })),
-    undefined,
-  )
-  assert.equal(
-    await retryTime(encode({ ...body, protocol: 'Other' })),
-    undefined,
-  )
+  assert.equal(await rejection(server), undefined)
+  assert.equal(await rejection(client), undefined)
+  const body = { ...(await decodeFirst(record)).value }
+  for (const changed of [
+    { ...body, hello: { ...body.hello, extra: 1 } },
+    { ...body, hello: { ...body.hello, reason: { code: 'unknown' } } },
+    { ...body, protocol: 'Other' },
+  ])
+    assert.equal(await rejection(encode(changed)), undefined)
 })
 
 test('independent WebCrypto golden matches both directional records and full captured hellos', async context => {

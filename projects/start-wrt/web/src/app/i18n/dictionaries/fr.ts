@@ -605,5 +605,11 @@ export default {
   653: '{port} envoie chaque profil de sécurité au switch, étiqueté avec son ID de VLAN. Configurez les VLAN du switch avec ces ID.',
   654: '{profile} chevauche le réseau amont {network}',
   655: 'Le routeur peut perdre l’accès au réseau amont ou à Internet. Un réseau WAN plus spécifique peut aussi empêcher les appareils d’accéder à ce tableau de bord. Changez son sous-réseau pour un sous-réseau hors de ce réseau.',
-  656: "Le serveur a rejeté l'horloge de cet appareil ; vérifiez la date, l'heure et le fuseau horaire de cet appareil",
+  656: "Le serveur n'a pas pu lire la négociation de cette connexion",
+  657: 'Le serveur ne prend pas en charge le protocole de connexion de cette page ; rechargez la page',
+  658: "Le serveur n'a pas accepté la signature de cette connexion pour son adresse",
+  659: 'Cette connexion a été signée pour un autre point de terminaison',
+  660: "Cette connexion appartient à une autre clé d'appareil",
+  661: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
+  662: "L'horloge du serveur a changé pendant la connexion ; réessayez",
 } satisfies i18n

@@ -1113,5 +1113,11 @@ export default {
   1319: 'Chipset',
   1320: 'Capteur',
   1321: 'Aucun capteur de température trouvé',
-  1322: "Le serveur a rejeté l'horloge de cet appareil ; vérifiez la date, l'heure et le fuseau horaire de cet appareil",
+  1322: "Le serveur n'a pas pu lire la négociation de cette connexion",
+  1323: 'Le serveur ne prend pas en charge le protocole de connexion de cette page ; rechargez la page',
+  1324: "Le serveur n'a pas accepté la signature de cette connexion pour son adresse",
+  1325: 'Cette connexion a été signée pour un autre point de terminaison',
+  1326: "Cette connexion appartient à une autre clé d'appareil",
+  1327: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
+  1328: "L'horloge du serveur a changé pendant la connexion ; réessayez",
 } satisfies i18n

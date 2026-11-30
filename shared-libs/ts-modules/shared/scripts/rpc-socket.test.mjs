@@ -17,7 +17,7 @@ const { RPC_CONSOLE_LOG_GLOBAL, RpcConsoleLog } =
   await import('../src/services/rpc-console-log.ts')
 const { ServerIdentityService } =
   await import('../src/services/server-identity.service.ts')
-const { DeviceClockError } =
+const { SessionRejectedError } =
   await import('../src/services/session-websocket.ts')
 
 for (const name of ['CloseEvent', 'ErrorEvent'])
@@ -584,15 +584,16 @@ test('transport loss cancels two established streams, pending initialization and
   assert.equal((await fresh).name, 'AbortError')
 })
 
-test('a rejected device clock names the clock instead of the transport', async context => {
+test("a server's rejection names its reason instead of the transport", async context => {
   const { service, lease } = await streamFixture(context)
   const call = service.message(body, {}, lease).catch(error => error)
   const other = service.message(body, {}, lease).catch(error => error)
   await tick()
-  LogicalSocket.instances[0].fail(new DeviceClockError())
-  const clock = await call
-  network(clock)
-  assert.equal(clock.message, new DeviceClockError().message)
+  const rejected = new SessionRejectedError('invalidSignature')
+  LogicalSocket.instances[0].fail(rejected)
+  const failure = await call
+  network(failure)
+  assert.equal(failure.message, rejected.message)
   network(await other)
 })
 

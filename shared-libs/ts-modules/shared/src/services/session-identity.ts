@@ -5,7 +5,11 @@ import { sha256 } from '@noble/hashes/sha256'
 import { auth, z } from '@start9labs/start-core'
 import { decodeFirst, encode } from '@start9labs/start-core/auth/cbor'
 import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
-import type { Target, Message } from '@start9labs/start-core/osBindings/session'
+import type {
+  Target,
+  Message,
+  Rejection,
+} from '@start9labs/start-core/osBindings/session'
 import { Message as MessageSchema } from '@start9labs/start-core/osBindings/session.schemas'
 
 export { verifyingKeyFingerprint } from '@start9labs/start-core/auth/signature'
@@ -84,10 +88,10 @@ export interface SessionCipher {
   read(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>>
 }
 
-/** The server's clock in epoch milliseconds from an unsigned retry answer, else undefined. */
-export async function retryTime(
+/** The server's answer from an unsigned reject record, else undefined. */
+export async function rejection(
   response: Uint8Array,
-): Promise<number | undefined> {
+): Promise<Rejection | undefined> {
   if (response.length > maximum) return undefined
   try {
     const captured = await decodeFirst(response)
@@ -96,10 +100,10 @@ export async function retryTime(
     if (
       message.protocol !== profile.protocol ||
       message.version !== profile.version ||
-      message.hello.role !== 'retry'
+      message.hello.role !== 'reject'
     )
       return undefined
-    return Number(message.hello.timestamp) * 1000
+    return message.hello.reason
   } catch {
     return undefined
   }

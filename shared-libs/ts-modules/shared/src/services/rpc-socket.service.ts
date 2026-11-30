@@ -24,8 +24,8 @@ import { AUTH_SIGNING_HOST, AuthKeyService } from './auth-key.service'
 import type { SessionSocketIdentity } from './session-websocket'
 import { withTimeout } from './http.service'
 import {
-  DeviceClockError,
   SessionOpenEvent,
+  SessionRejectedError,
   assertServerIdentity,
   sessionWebSocketConstructor,
 } from './session-websocket'
@@ -237,10 +237,10 @@ export class RpcSocketService {
   }
 }
 
-function deviceClockError(cause: unknown): DeviceClockError | undefined {
+function sessionRejection(cause: unknown): SessionRejectedError | undefined {
   let value = cause
   while (value !== undefined) {
-    if (value instanceof DeviceClockError) return value
+    if (value instanceof SessionRejectedError) return value
     value =
       value instanceof Event
         ? (value as ErrorEvent).error
@@ -252,9 +252,9 @@ function deviceClockError(cause: unknown): DeviceClockError | undefined {
 }
 
 function transportError(cause: unknown) {
-  const clock = deviceClockError(cause)
+  const rejected = sessionRejection(cause)
   return Object.assign(
-    new Error(clock?.message ?? 'Encrypted RPC transport failed', { cause }),
+    new Error(rejected?.message ?? 'Encrypted RPC transport failed', { cause }),
     { code: 0 },
   )
 }

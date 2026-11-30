@@ -1,5 +1,8 @@
 import { auth } from '@start9labs/start-core'
-import type { Target } from '@start9labs/start-core/osBindings/session'
+import type {
+  Rejection,
+  Target,
+} from '@start9labs/start-core/osBindings/session'
 import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
 import { pEvent } from 'p-event'
 
@@ -10,13 +13,22 @@ const profile = SESSION_PROFILE.transport
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
-/** A server rejected a hello signed at its own clock. */
-export class DeviceClockError extends Error {
-  constructor(options?: ErrorOptions) {
-    super(
-      "The server rejected this device's clock; check this device's date, time and time zone",
-      options,
-    )
+const REJECTION_MESSAGES = {
+  malformed: "The server could not read this connection's handshake",
+  unsupportedProtocol:
+    "The server does not support this page's connection protocol; reload the page",
+  invalidSignature:
+    "The server did not accept this connection's signature for its address",
+  wrongTarget: 'This connection was signed for a different endpoint',
+  wrongPeer: 'This connection belongs to a different device key',
+  reusedNonce: 'The server refused a reused connection handshake; try again',
+  clockSkew: "The server's clock changed while connecting; try again",
+} satisfies Record<Rejection['code'], string>
+
+/** A server's refusal of a hello, worded by this client; a clock skew follows a retry. */
+export class SessionRejectedError extends Error {
+  constructor(readonly code: Rejection['code']) {
+    super(REJECTION_MESSAGES[code])
   }
 }
 
@@ -144,7 +156,7 @@ export function sessionWebSocketConstructor(
         () => this.fail(identity.signal.reason),
         { once: true, signal: this.lifetime.signal },
       )
-      const { prepareSession, retryTime } = await import('./session-identity')
+      const { prepareSession, rejection } = await import('./session-identity')
       let prepared = await prepareSession(identity.signer, context, target)
       if (this.readyState !== this.CONNECTING) return
       identity.signal.throwIfAborted()
@@ -168,23 +180,23 @@ export function sessionWebSocketConstructor(
           profile.maxHandshakeRecordBytes,
           signal,
         )
-        const time = await retryTime(response)
-        if (time !== undefined) {
+        let rejected = await rejection(response)
+        if (rejected?.code === 'clockSkew') {
           prepared = await prepareSession(
             identity.signer,
             context,
             target,
-            time,
+            Number(rejected.timestamp) * 1000,
           )
           signal.throwIfAborted()
           await raw.writeRecord(prepared.message, signal)
-          response = await raw
-            .readRecord(profile.maxHandshakeRecordBytes, signal)
-            .catch((cause: unknown) => {
-              signal.throwIfAborted()
-              throw new DeviceClockError({ cause })
-            })
+          response = await raw.readRecord(
+            profile.maxHandshakeRecordBytes,
+            signal,
+          )
+          rejected = await rejection(response)
         }
+        if (rejected) throw new SessionRejectedError(rejected.code)
         const secured = await prepared.finish(response)
         signal.throwIfAborted()
         assertServerIdentity(secured, allowTemporaryIdentity)

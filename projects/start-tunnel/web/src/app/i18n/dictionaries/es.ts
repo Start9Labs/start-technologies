@@ -138,7 +138,13 @@ const es: Record<number, string> = {
   133: 'Este navegador aún no está registrado',
   134: 'Cancelar',
   135: 'Continuar',
-  136: 'El servidor rechazó el reloj de este dispositivo; compruebe la fecha, la hora y la zona horaria de este dispositivo',
+  136: "El servidor no pudo leer la negociación de esta conexión",
+  137: "El servidor no admite el protocolo de conexión de esta página; vuelva a cargar la página",
+  138: "El servidor no aceptó la firma de esta conexión para su dirección",
+  139: "Esta conexión se firmó para otro punto de conexión",
+  140: "Esta conexión pertenece a otra clave de dispositivo",
+  141: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
+  142: "El reloj del servidor cambió durante la conexión; inténtelo de nuevo",
 }
 
 export default es

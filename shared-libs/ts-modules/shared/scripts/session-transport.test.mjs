@@ -13,8 +13,10 @@ registerHooks({
       format: 'module',
       shortCircuit: true,
       source: `
-      export async function retryTime(response) {
-        return response[0] === 3 ? globalThis.serverTime : undefined
+      export async function rejection(response) {
+        if (response[0] === 3)
+          return { code: 'clockSkew', timestamp: BigInt(globalThis.serverTime / 1000) }
+        if (response[0] === 4) return { code: 'reusedNonce' }
       }
       export async function prepareSession(...args) {
         globalThis.preparedSessions?.push(args)
@@ -30,7 +32,7 @@ registerHooks({
 })
 const { SessionWebSocketStream } =
   await import('../src/services/session-stream.ts')
-const { DeviceClockError, sessionWebSocketConstructor } =
+const { SessionRejectedError, sessionWebSocketConstructor } =
   await import('../src/services/session-websocket.ts')
 const profile = SESSION_PROFILE.transport
 for (const name of ['CloseEvent', 'ErrorEvent'])
@@ -415,7 +417,7 @@ for (const [name, target, url] of [
     `wss://server.test/rpc/v2/${'A'.repeat(32)}`,
   ],
 ])
-  test(`a retry answer re-signs ${name} once at the server clock on the same socket`, async () => {
+  test(`a clock-skew reject re-signs ${name} once at the server clock on the same socket`, async () => {
     const result = await admitted(target, url, retryingServer([[3], [1]]))
     assert.equal(result.opened, true)
     assert.deepEqual(result.signedAt, [undefined, Date.UTC(2031, 0, 1)])
@@ -423,25 +425,42 @@ for (const [name, target, url] of [
     assert.equal(result.writes, 2)
   })
 
-test('a rejected retried hello reports the device clock without a third hello', async () => {
+test('a second clock-skew reject names the server clock without a third hello', async () => {
   const result = await admitted(
     'rpc',
     'wss://server.test/rpc/v2',
-    retryingServer([[3], undefined]),
+    retryingServer([[3], [3]]),
   )
   assert.equal(result.opened, false)
-  assert.ok(result.error instanceof DeviceClockError)
+  assert.ok(result.error instanceof SessionRejectedError)
+  assert.equal(result.error.code, 'clockSkew')
+  assert.match(result.error.message, /server's clock changed/)
+  assert.doesNotMatch(result.error.message, /device/)
   assert.equal(result.signedAt.length, 2)
   assert.equal(result.writes, 2)
 })
 
-test('a dropped first hello is not re-signed', async () => {
+test('another reject reports its own reason without a retry', async () => {
   const result = await admitted(
     'rpc',
     'wss://server.test/rpc/v2',
-    retryingServer([undefined]),
+    retryingServer([[4]]),
   )
   assert.equal(result.opened, false)
-  assert.ok(!(result.error instanceof DeviceClockError))
+  assert.ok(result.error instanceof SessionRejectedError)
+  assert.equal(result.error.code, 'reusedNonce')
   assert.equal(result.signedAt.length, 1)
+  assert.equal(result.writes, 1)
 })
+
+for (const answers of [[undefined], [[3], undefined]])
+  test(`a connection dropped without a reject after ${answers.length} hello(s) stays a transport failure`, async () => {
+    const result = await admitted(
+      'rpc',
+      'wss://server.test/rpc/v2',
+      retryingServer(answers),
+    )
+    assert.equal(result.opened, false)
+    assert.ok(!(result.error instanceof SessionRejectedError))
+    assert.equal(result.signedAt.length, answers.length)
+  })
