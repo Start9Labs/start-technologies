@@ -22,15 +22,18 @@ const REJECTION_MESSAGES = {
   wrongTarget: 'This connection was signed for a different endpoint',
   wrongPeer: 'This connection belongs to a different device key',
   reusedNonce: 'The server refused a reused connection handshake; try again',
-  clockSkew: "The server's clock changed while connecting; try again",
+  clockSkew: "This device's clock no longer matches the server's; try again",
 } satisfies Record<Rejection['code'], string>
 
-/** A server's refusal of a hello, worded by this client; a clock skew follows a retry. */
+/** A server's refusal of a hello, worded by this client. */
 export class SessionRejectedError extends Error {
-  constructor(readonly code: Rejection['code']) {
-    super(REJECTION_MESSAGES[code])
+  constructor(readonly rejection: Rejection) {
+    super(REJECTION_MESSAGES[rejection.code])
   }
 }
+
+/** Milliseconds to add to this device's clock per host, learned from admitted RPC retries. */
+const serverClockOffsets = new Map<string, number>()
 
 export interface SessionSocketIdentity {
   readonly signer: auth.RequestSigner
@@ -156,55 +159,29 @@ export function sessionWebSocketConstructor(
         () => this.fail(identity.signal.reason),
         { once: true, signal: this.lifetime.signal },
       )
-      const { prepareSession, rejection } = await import('./session-identity')
-      let prepared = await prepareSession(identity.signer, context, target)
-      if (this.readyState !== this.CONNECTING) return
-      identity.signal.throwIfAborted()
-      const signal = AbortSignal.any([
-        identity.signal,
-        this.lifetime.signal,
-        AbortSignal.timeout(profile.handshakeTimeoutMs),
-      ])
-      const socket = (this.socket = new Socket(this.url, protocols))
-      const raw = (this.raw = new SessionWebSocketStream(socket))
-      const abort = () => raw.abort(new Error('Encrypted WebSocket aborted'))
-      signal.addEventListener('abort', abort, { once: true })
-      let opened: SessionOpenEvent
+      const host = new URL(this.url).host
+      let admitted
       try {
-        await pEvent(socket, 'open', {
-          signal,
-          rejectionEvents: ['error', 'close'],
-        })
-        await raw.writeRecord(prepared.message, signal)
-        let response = await raw.readRecord(
-          profile.maxHandshakeRecordBytes,
-          signal,
+        admitted = await this.admit(
+          identity,
+          protocols,
+          Date.now() + (serverClockOffsets.get(host) ?? 0),
         )
-        let rejected = await rejection(response)
-        if (rejected?.code === 'clockSkew') {
-          prepared = await prepareSession(
-            identity.signer,
-            context,
-            target,
-            Number(rejected.timestamp) * 1000,
-          )
-          signal.throwIfAborted()
-          await raw.writeRecord(prepared.message, signal)
-          response = await raw.readRecord(
-            profile.maxHandshakeRecordBytes,
-            signal,
-          )
-          rejected = await rejection(response)
-        }
-        if (rejected) throw new SessionRejectedError(rejected.code)
-        const secured = await prepared.finish(response)
-        signal.throwIfAborted()
-        assertServerIdentity(secured, allowTemporaryIdentity)
-        opened = new SessionOpenEvent(secured.peer, secured.temporary)
-        this.cipher = secured.cipher
-      } finally {
-        signal.removeEventListener('abort', abort)
+      } catch (error) {
+        if (
+          !(error instanceof SessionRejectedError) ||
+          error.rejection.code !== 'clockSkew' ||
+          target !== SESSION_PROFILE.identity.rpcTarget
+        )
+          throw error
+        const time = Number(error.rejection.timestamp) * 1000
+        const offset = time - Date.now()
+        admitted = await this.admit(identity, protocols, time)
+        if (admitted) serverClockOffsets.set(host, offset)
       }
+      if (!admitted) return
+      const { opened, raw } = admitted
+      const abort = () => raw.abort(new Error('Encrypted WebSocket aborted'))
       this.lifetime.signal.addEventListener('abort', abort, { once: true })
       this.readyState = this.OPEN
       this.dispatchEvent(opened)
@@ -241,6 +218,56 @@ export function sessionWebSocketConstructor(
               : new Uint8Array(payload).buffer
         else throw new Error('Invalid encrypted WebSocket message kind')
         this.dispatchEvent(new MessageEvent('message', { data }))
+      }
+    }
+
+    /** Opens one socket signed at the given epoch milliseconds; a server's reject throws. */
+    private async admit(
+      identity: SessionSocketIdentity,
+      protocols: string | string[] | undefined,
+      time: number,
+    ) {
+      const { prepareSession, rejection } = await import('./session-identity')
+      const prepared = await prepareSession(
+        identity.signer,
+        context,
+        target,
+        time,
+      )
+      if (this.readyState !== this.CONNECTING) return
+      identity.signal.throwIfAborted()
+      const signal = AbortSignal.any([
+        identity.signal,
+        this.lifetime.signal,
+        AbortSignal.timeout(profile.handshakeTimeoutMs),
+      ])
+      this.raw?.abort(new Error('Encrypted WebSocket refused'))
+      const socket = (this.socket = new Socket(this.url, protocols))
+      const raw = (this.raw = new SessionWebSocketStream(socket))
+      const abort = () => raw.abort(new Error('Encrypted WebSocket aborted'))
+      signal.addEventListener('abort', abort, { once: true })
+      try {
+        await pEvent(socket, 'open', {
+          signal,
+          rejectionEvents: ['error', 'close'],
+        })
+        await raw.writeRecord(prepared.message, signal)
+        const response = await raw.readRecord(
+          profile.maxHandshakeRecordBytes,
+          signal,
+        )
+        const rejected = await rejection(response)
+        if (rejected) throw new SessionRejectedError(rejected)
+        const secured = await prepared.finish(response)
+        signal.throwIfAborted()
+        assertServerIdentity(secured, allowTemporaryIdentity)
+        this.cipher = secured.cipher
+        return {
+          opened: new SessionOpenEvent(secured.peer, secured.temporary),
+          raw,
+        }
+      } finally {
+        signal.removeEventListener('abort', abort)
       }
     }
 

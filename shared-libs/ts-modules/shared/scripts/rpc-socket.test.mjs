@@ -589,7 +589,7 @@ test("a server's rejection names its reason instead of the transport", async con
   const call = service.message(body, {}, lease).catch(error => error)
   const other = service.message(body, {}, lease).catch(error => error)
   await tick()
-  const rejected = new SessionRejectedError('invalidSignature')
+  const rejected = new SessionRejectedError({ code: 'invalidSignature' })
   LogicalSocket.instances[0].fail(rejected)
   const failure = await call
   network(failure)

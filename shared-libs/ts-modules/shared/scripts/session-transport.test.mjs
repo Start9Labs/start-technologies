@@ -361,7 +361,8 @@ test('raw writes wait for bufferedAmount and abort without a retained drain task
   raw.abort(Error('test complete'))
 })
 
-function retryingServer(answers) {
+/** Each new socket answers its one hello with the next answer; undefined drops it. */
+function answeringServer(answers) {
   return class extends Socket {
     constructor(url) {
       super(url)
@@ -369,17 +370,18 @@ function retryingServer(answers) {
     }
     send(data) {
       super.send(data)
-      const answer = answers[this.writes.length - 1]
-      if (this.writes.length > answers.length) return
+      if (this.writes.length !== 1) return
+      const answer = answers.shift()
       queueMicrotask(() =>
         answer === undefined ? this.close() : this.receive(record(answer)),
       )
     }
   }
 }
+const serverTime = Date.UTC(2031, 0, 1)
 async function admitted(target, url, Server) {
   globalThis.preparedSessions = []
-  globalThis.serverTime = Date.UTC(2031, 0, 1)
+  globalThis.serverTime = serverTime
   Socket.instances = []
   try {
     const Constructor = sessionWebSocketConstructor(
@@ -401,66 +403,104 @@ async function admitted(target, url, Server) {
       error,
       signedAt: globalThis.preparedSessions.map(args => args[3]),
       sockets: Socket.instances.length,
-      writes: Socket.instances[0]?.writes.length,
+      writes: Socket.instances.map(socket => socket.writes.length),
     }
   } finally {
     delete globalThis.preparedSessions
     delete globalThis.serverTime
   }
 }
+const nearNow = time => Math.abs(time - Date.now()) < 1_000
+const nearServer = time => Math.abs(time - serverTime) < 1_000
+const guid = 'A'.repeat(32)
 
-for (const [name, target, url] of [
-  ['RPC', 'rpc', 'wss://server.test/rpc/v2'],
-  [
-    'a GUID continuation',
-    { continuation: 'A'.repeat(32) },
-    `wss://server.test/rpc/v2/${'A'.repeat(32)}`,
-  ],
-])
-  test(`a clock-skew reject re-signs ${name} once at the server clock on the same socket`, async () => {
-    const result = await admitted(target, url, retryingServer([[3], [1]]))
-    assert.equal(result.opened, true)
-    assert.deepEqual(result.signedAt, [undefined, Date.UTC(2031, 0, 1)])
-    assert.equal(result.sockets, 1)
-    assert.equal(result.writes, 2)
-  })
+test('a clock-skew reject reconnects RPC once at the server clock, and later connections start there', async () => {
+  const first = await admitted(
+    'rpc',
+    'wss://learned.test/rpc/v2',
+    answeringServer([[3], [1]]),
+  )
+  assert.equal(first.opened, true)
+  assert.equal(first.sockets, 2)
+  assert.deepEqual(first.writes, [1, 1])
+  assert.ok(nearNow(first.signedAt[0]))
+  assert.equal(first.signedAt[1], serverTime)
+  const later = await admitted(
+    'rpc',
+    'wss://learned.test/rpc/v2',
+    answeringServer([[1]]),
+  )
+  assert.equal(later.sockets, 1)
+  assert.ok(nearServer(later.signedAt[0]))
+})
 
-test('a second clock-skew reject names the server clock without a third hello', async () => {
+test('a continuation never reconnects, and signs at the clock its host taught RPC', async () => {
+  const url = `wss://continuation.test/rpc/v2/${guid}`
+  const unlearned = await admitted(
+    { continuation: guid },
+    url,
+    answeringServer([[3], [1]]),
+  )
+  assert.equal(unlearned.opened, false)
+  assert.ok(unlearned.error instanceof SessionRejectedError)
+  assert.equal(unlearned.error.rejection.code, 'clockSkew')
+  assert.equal(unlearned.sockets, 1)
+  await admitted(
+    'rpc',
+    'wss://continuation.test/rpc/v2',
+    answeringServer([[3], [1]]),
+  )
+  const learned = await admitted(
+    { continuation: guid },
+    url,
+    answeringServer([[1]]),
+  )
+  assert.equal(learned.opened, true)
+  assert.equal(learned.sockets, 1)
+  assert.ok(nearServer(learned.signedAt[0]))
+})
+
+test('a second clock-skew reject fails without a third connection or blaming the device', async () => {
   const result = await admitted(
     'rpc',
-    'wss://server.test/rpc/v2',
-    retryingServer([[3], [3]]),
+    'wss://moving.test/rpc/v2',
+    answeringServer([[3], [3]]),
   )
   assert.equal(result.opened, false)
   assert.ok(result.error instanceof SessionRejectedError)
-  assert.equal(result.error.code, 'clockSkew')
-  assert.match(result.error.message, /server's clock changed/)
-  assert.doesNotMatch(result.error.message, /device/)
-  assert.equal(result.signedAt.length, 2)
-  assert.equal(result.writes, 2)
+  assert.equal(result.error.rejection.code, 'clockSkew')
+  assert.match(result.error.message, /no longer matches the server's/)
+  assert.equal(result.sockets, 2)
 })
 
-test('another reject reports its own reason without a retry', async () => {
+test('another reject reports its own reason without reconnecting', async () => {
   const result = await admitted(
     'rpc',
-    'wss://server.test/rpc/v2',
-    retryingServer([[4]]),
+    'wss://replayed.test/rpc/v2',
+    answeringServer([[4]]),
   )
   assert.equal(result.opened, false)
   assert.ok(result.error instanceof SessionRejectedError)
-  assert.equal(result.error.code, 'reusedNonce')
-  assert.equal(result.signedAt.length, 1)
-  assert.equal(result.writes, 1)
+  assert.equal(result.error.rejection.code, 'reusedNonce')
+  assert.equal(result.sockets, 1)
 })
 
-for (const answers of [[undefined], [[3], undefined]])
-  test(`a connection dropped without a reject after ${answers.length} hello(s) stays a transport failure`, async () => {
+test('a connection dropped without a reject stays a transport failure and teaches no clock', async () => {
+  for (const answers of [[undefined], [[3], undefined]]) {
+    const count = answers.length
     const result = await admitted(
       'rpc',
-      'wss://server.test/rpc/v2',
-      retryingServer(answers),
+      'wss://dropped.test/rpc/v2',
+      answeringServer(answers),
     )
     assert.equal(result.opened, false)
     assert.ok(!(result.error instanceof SessionRejectedError))
-    assert.equal(result.signedAt.length, answers.length)
-  })
+    assert.equal(result.sockets, count)
+  }
+  const later = await admitted(
+    'rpc',
+    'wss://dropped.test/rpc/v2',
+    answeringServer([[1]]),
+  )
+  assert.ok(nearNow(later.signedAt[0]))
+})

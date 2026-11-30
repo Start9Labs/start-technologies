@@ -21,7 +21,7 @@ ingress policy. The request authority ranks an allowed candidate first; the veri
 proof determines the matched name. Dial-IP and proxy aliases do not change the
 client's selected signing identity. No query parameter selects a trusted context.
 
-A successful handshake has two binary records, or four after a clock-skew reject. Each
+A handshake has two binary records: a client hello and the server's answer. Each
 record has a two-byte big-endian length and exactly two consecutive CBOR objects: a body
 followed by a structured proof. A reject record is the one exception: a single unsigned
 body. A record has
@@ -94,24 +94,27 @@ authorization. Enrollment and revocation affect subsequent calls on the same ope
 connection. No callback receives unauthenticated plaintext as an admitted request.
 
 Each physical connection gets fresh DH keys, commitment and nonce. Client signing
-finishes before the 30-second network/admission deadline, except for the hello answering
-a clock-skew reject, which signs within it; provider handles may be reused, prepared hellos
-may not. The existing signed-timestamp freshness policy still applies while signing and
-connecting, and the server never relaxes it. Clients sign with the local clock.
+finishes before the 30-second network/admission deadline; provider handles may be reused,
+prepared hellos may not. The existing signed-timestamp freshness policy still applies while signing and
+connecting, and the server never relaxes it. Clients sign with the local clock plus any
+offset learned for that host.
 
 The server answers every admission failure with a reject record, logs its reason, and
 closes the connection. A handshake timeout, a lost connection or a server-side failure is
-not an admission decision and drops without a reply. The first `clockSkew` reject leaves
-the socket open for one more hello within the handshake deadline; the client signs one
-fresh hello, with a new ephemeral key and nonce, stamped with the reject's `timestamp`. The
-retry stays on the upgraded socket, so a GUID continuation survives it. A second
-`clockSkew` means the server's clock moved, and the client says so rather than blaming its
-own clock. Any other reject fails the connection with that reason, worded from the client's
-own translations, never from server text. A connection that ends without a reject keeps the
-generic transport error. An unsynchronized server checks no timestamps and never sends
-`clockSkew`. A rejected timestamp never reaches the nonce cache. Rejects are unsigned: an
-on-path attacker on `ws://` can forge one, but could already drop the connection, and a
-forged `clockSkew` time only makes the client sign a hello bound to its own ephemeral key.
+not an admission decision and drops without a reply. On a `clockSkew` reject for the RPC
+target, the client signs one fresh hello, with a new ephemeral key and nonce, stamped with
+the reject's `timestamp`, on a new connection. Once that connection admits, the client
+remembers the offset for the host and signs later connections, continuations included, at
+the server's clock. A GUID continuation is spent by its first upgrade, so a continuation
+never reconnects; it reaches the server only after an RPC session to the same host, which
+has already learned any offset. A second `clockSkew`, or one on a continuation, fails with a
+message that the device and server clocks disagree. Any other reject fails the connection
+with that reason, worded from the client's own translations, never from server text. A
+connection that ends without a reject keeps the generic transport error. An unsynchronized
+server checks no timestamps and never sends `clockSkew`. A rejected timestamp never reaches
+the nonce cache. Rejects are unsigned: an on-path attacker on `ws://` can forge one, but
+could already drop the connection, and a forged `clockSkew` time only makes the client sign
+a hello bound to its own ephemeral key, remembered only if the real server admits it.
 HTTP request proofs sign with the local clock. The server signs only after validating the
 initiation.
 

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 const object = <Shape extends z.core.$ZodLooseShape>(shape: Shape) =>
   z.object(shape).meta({ additionalProperties: true })
+const empty: z.ZodType<{}, {}> = /* @__PURE__ */ object({})
 const literal_0 = /* @__PURE__ */ z.union([z.bigint(), z.number().int().safe()])
 const literal_1 = /* @__PURE__ */ z.instanceof(Uint8Array)
 const literal_2 = /* @__PURE__ */ z.string()
@@ -35,42 +36,60 @@ export const Guid: typeof literal_2 = /* @__PURE__ */ literal_2.meta({
  */
 export const Rejection: z.ZodUnion<
   readonly [
-    z.ZodObject<{
-      /**
-       * Framing, CBOR, field, role or key material the protocol does not accept.
-       */
-      code: z.ZodLiteral<'malformed'>
-    }>,
-    z.ZodObject<{
-      /**
-       * A protocol name or version this server does not speak.
-       */
-      code: z.ZodLiteral<'unsupportedProtocol'>
-    }>,
-    z.ZodObject<{
-      /**
-       * A proof that verifies the captured body under none of this server's names.
-       */
-      code: z.ZodLiteral<'invalidSignature'>
-    }>,
-    z.ZodObject<{
-      /**
-       * A hello for a different endpoint than the one it reached.
-       */
-      code: z.ZodLiteral<'wrongTarget'>
-    }>,
-    z.ZodObject<{
-      /**
-       * A continuation hello from another identity than the one that opened it.
-       */
-      code: z.ZodLiteral<'wrongPeer'>
-    }>,
-    z.ZodObject<{
-      /**
-       * A nonce this server has already accepted.
-       */
-      code: z.ZodLiteral<'reusedNonce'>
-    }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * Framing, CBOR, field, role or key material the protocol does not accept.
+         */
+        code: z.ZodLiteral<'malformed'>
+      }>,
+      typeof empty
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A protocol name or version this server does not speak.
+         */
+        code: z.ZodLiteral<'unsupportedProtocol'>
+      }>,
+      typeof empty
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A proof that verifies the captured body under none of this server's names.
+         */
+        code: z.ZodLiteral<'invalidSignature'>
+      }>,
+      typeof empty
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A hello for a different endpoint than the one it reached.
+         */
+        code: z.ZodLiteral<'wrongTarget'>
+      }>,
+      typeof empty
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A continuation hello from another identity than the one that opened it.
+         */
+        code: z.ZodLiteral<'wrongPeer'>
+      }>,
+      typeof empty
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A nonce this server has already accepted.
+         */
+        code: z.ZodLiteral<'reusedNonce'>
+      }>,
+      typeof empty
+    >,
     z.ZodIntersection<
       z.ZodObject<{
         /**
@@ -89,58 +108,76 @@ export const Rejection: z.ZodUnion<
   ]
 > = /* @__PURE__ */ z
   .union([
-    object({
-      /**
-       * Framing, CBOR, field, role or key material the protocol does not accept.
-       */
-      code: z.literal('malformed').meta({
-        description:
-          'Framing, CBOR, field, role or key material the protocol does not accept.',
+    z.intersection(
+      object({
+        /**
+         * Framing, CBOR, field, role or key material the protocol does not accept.
+         */
+        code: z.literal('malformed').meta({
+          description:
+            'Framing, CBOR, field, role or key material the protocol does not accept.',
+        }),
       }),
-    }),
-    object({
-      /**
-       * A protocol name or version this server does not speak.
-       */
-      code: z.literal('unsupportedProtocol').meta({
-        description: 'A protocol name or version this server does not speak.',
+      empty,
+    ),
+    z.intersection(
+      object({
+        /**
+         * A protocol name or version this server does not speak.
+         */
+        code: z.literal('unsupportedProtocol').meta({
+          description: 'A protocol name or version this server does not speak.',
+        }),
       }),
-    }),
-    object({
-      /**
-       * A proof that verifies the captured body under none of this server's names.
-       */
-      code: z.literal('invalidSignature').meta({
-        description:
-          "A proof that verifies the captured body under none of this server's names.",
+      empty,
+    ),
+    z.intersection(
+      object({
+        /**
+         * A proof that verifies the captured body under none of this server's names.
+         */
+        code: z.literal('invalidSignature').meta({
+          description:
+            "A proof that verifies the captured body under none of this server's names.",
+        }),
       }),
-    }),
-    object({
-      /**
-       * A hello for a different endpoint than the one it reached.
-       */
-      code: z.literal('wrongTarget').meta({
-        description:
-          'A hello for a different endpoint than the one it reached.',
+      empty,
+    ),
+    z.intersection(
+      object({
+        /**
+         * A hello for a different endpoint than the one it reached.
+         */
+        code: z.literal('wrongTarget').meta({
+          description:
+            'A hello for a different endpoint than the one it reached.',
+        }),
       }),
-    }),
-    object({
-      /**
-       * A continuation hello from another identity than the one that opened it.
-       */
-      code: z.literal('wrongPeer').meta({
-        description:
-          'A continuation hello from another identity than the one that opened it.',
+      empty,
+    ),
+    z.intersection(
+      object({
+        /**
+         * A continuation hello from another identity than the one that opened it.
+         */
+        code: z.literal('wrongPeer').meta({
+          description:
+            'A continuation hello from another identity than the one that opened it.',
+        }),
       }),
-    }),
-    object({
-      /**
-       * A nonce this server has already accepted.
-       */
-      code: z.literal('reusedNonce').meta({
-        description: 'A nonce this server has already accepted.',
+      empty,
+    ),
+    z.intersection(
+      object({
+        /**
+         * A nonce this server has already accepted.
+         */
+        code: z.literal('reusedNonce').meta({
+          description: 'A nonce this server has already accepted.',
+        }),
       }),
-    }),
+      empty,
+    ),
     z.intersection(
       object({
         /**

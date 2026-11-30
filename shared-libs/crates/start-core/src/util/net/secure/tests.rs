@@ -823,32 +823,45 @@ async fn expected_peer_restriction_rejects_different_authenticated_identity() {
 
 type NonceCheck = Arc<dyn Fn(&RequestCommitment) -> Result<(), Error> + Send + Sync>;
 
+struct AdmissionServer {
+    url: String,
+    results: tokio::sync::mpsc::UnboundedReceiver<Result<(), Error>>,
+    _guard: ServerGuard,
+}
+
+impl AdmissionServer {
+    async fn result(&mut self) -> Result<(), Error> {
+        tokio::time::timeout(Duration::from_secs(3), self.results.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
 async fn admission_server(
     check: NonceCheck,
-) -> (
-    String,
-    tokio::sync::oneshot::Receiver<Result<(), Error>>,
-    ServerGuard,
-) {
-    let (done, completion) = tokio::sync::oneshot::channel();
-    let done = Arc::new(std::sync::Mutex::new(Some(done)));
+    context: &'static str,
+    target: Target,
+) -> AdmissionServer {
+    let (done, results) = tokio::sync::mpsc::unbounded_channel();
     let route = get(move |upgrade: axum::extract::ws::WebSocketUpgrade| {
         let done = done.clone();
         let check = check.clone();
+        let target = target.clone();
         async move {
             upgrade.on_upgrade(move |socket| async move {
                 let result = EncryptedSocket::accept(
                     Box::new(socket),
                     &signer(42).into(),
-                    &[CONTEXT.into()],
+                    &[context.into()],
                     NonZeroUsize::new(1024).unwrap(),
-                    &Target::Rpc,
+                    &target,
                     None,
                     |commitment| futures::future::ready(check(&commitment)),
                 )
                 .await
                 .map(|_| ());
-                done.lock().unwrap().take().unwrap().send(result).unwrap();
+                let _ = done.send(result);
             })
         }
     });
@@ -859,10 +872,16 @@ async fn admission_server(
             .await
             .unwrap();
     }));
-    (url, completion, guard)
+    AdmissionServer {
+        url,
+        results,
+        _guard: guard,
+    }
 }
 
-fn server_clock(skew: i64, seen: Arc<std::sync::Mutex<Vec<i64>>>) -> NonceCheck {
+type Seen = Arc<std::sync::Mutex<Vec<i64>>>;
+
+fn server_clock(skew: i64, seen: Seen) -> NonceCheck {
     Arc::new(move |commitment| {
         seen.lock().unwrap().push(commitment.timestamp);
         let now = crate::sign::commitment::request::unix_timestamp() + skew;
@@ -873,6 +892,13 @@ fn server_clock(skew: i64, seen: Arc<std::sync::Mutex<Vec<i64>>>) -> NonceCheck 
             .error(ErrorKind::InvalidSignature));
         }
         Ok(())
+    })
+}
+
+fn rejecting(rejection: Rejection, seen: Seen) -> NonceCheck {
+    Arc::new(move |commitment| {
+        seen.lock().unwrap().push(commitment.timestamp);
+        Err(rejection.clone().error(ErrorKind::InvalidSignature))
     })
 }
 
@@ -891,86 +917,89 @@ async fn initiate(url: &str) -> Result<(PeerIdentity, EncryptedSocket), Error> {
     .unwrap()
 }
 
-#[tokio::test]
-async fn a_hello_rejected_for_its_timestamp_is_signed_again_with_the_server_clock() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (url, completion, _server) = admission_server(server_clock(120, seen.clone())).await;
-    let (peer, _socket) = initiate(&url).await.unwrap();
-    assert_eq!(peer.key, signer(42).verifying_key().await.unwrap());
-    completion.await.unwrap().unwrap();
-    let seen = seen.lock().unwrap();
-    let now = crate::sign::commitment::request::unix_timestamp();
-    assert_eq!(seen.len(), 2);
-    assert!(seen[0].abs_diff(now) <= 2);
-    assert!(seen[1].abs_diff(now + 120) <= 2);
+async fn admit(
+    server: &AdmissionServer,
+    context: &str,
+    target: Target,
+) -> Result<(PeerIdentity, EncryptedSocket), Error> {
+    let url = server.url.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::middleware::auth::session::client::admit(&signer(41), context, target, || {
+            let url = url.clone();
+            async move { Ok(raw_socket(&url).await) }
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+fn near(timestamp: i64, skew: i64) -> bool {
+    timestamp.abs_diff(crate::sign::commitment::request::unix_timestamp() + skew) <= 2
 }
 
 #[tokio::test]
-async fn a_second_clock_rejection_names_the_server_clock_without_another_hello() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (url, completion, _server) = admission_server(Arc::new({
-        let seen = seen.clone();
-        move |commitment: &RequestCommitment| {
-            seen.lock().unwrap().push(commitment.timestamp);
-            Err(Rejection::ClockSkew {
-                timestamp: crate::util::serde::binary::Integer(commitment.timestamp + 120),
-            }
-            .error(ErrorKind::InvalidSignature))
-        }
-    }))
-    .await;
-    let error = initiate(&url).await.err().unwrap();
-    assert_eq!(
-        error.source.to_string(),
-        t!("util.net.secure.server-clock-changed")
-    );
+async fn a_skewed_hello_is_rejected_with_the_server_clock_then_closed() {
+    let seen = Seen::default();
+    let mut server = admission_server(server_clock(120, seen.clone()), CONTEXT, Target::Rpc).await;
+    let error = initiate(&server.url).await.err().unwrap();
+    let Some(Rejection::ClockSkew { timestamp }) = Rejection::of(&error) else {
+        panic!("expected clock skew, got {error}")
+    };
+    assert!(near(timestamp.0, 120));
     assert!(matches!(
-        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Rejection::of(&server.result().await.err().unwrap()),
         Some(Rejection::ClockSkew { .. })
     ));
-    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn another_rejection_reaches_the_client_with_its_reason_and_no_retry() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (url, completion, _server) = admission_server(Arc::new({
-        let calls = calls.clone();
-        move |_: &RequestCommitment| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err(Rejection::ReusedNonce {}.error(ErrorKind::InvalidSignature))
-        }
-    }))
+async fn another_rejection_reaches_the_client_with_its_reason() {
+    let seen = Seen::default();
+    let mut server = admission_server(
+        rejecting(Rejection::ReusedNonce {}, seen.clone()),
+        CONTEXT,
+        Target::Rpc,
+    )
     .await;
-    let error = initiate(&url).await.err().unwrap();
+    let error = initiate(&server.url).await.err().unwrap();
     assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce {}));
     assert_eq!(
-        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Rejection::of(&server.result().await.err().unwrap()),
         Some(&Rejection::ReusedNonce {})
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn unclassified_failures_and_dropped_connections_get_no_reject() {
-    let (url, completion, _server) = admission_server(Arc::new(|_: &RequestCommitment| {
-        Err(Error::new(
-            eyre!("server shutting down"),
-            ErrorKind::InvalidSignature,
-        ))
-    }))
+    let mut server = admission_server(
+        Arc::new(|_: &RequestCommitment| {
+            Err(Error::new(
+                eyre!("server shutting down"),
+                ErrorKind::InvalidSignature,
+            ))
+        }),
+        CONTEXT,
+        Target::Rpc,
+    )
     .await;
-    let error = initiate(&url).await.err().unwrap();
+    let error = initiate(&server.url).await.err().unwrap();
     assert!(Rejection::of(&error).is_none());
     assert_eq!(error.kind, ErrorKind::Network);
-    assert!(Rejection::of(&completion.await.unwrap().err().unwrap()).is_none());
+    assert!(Rejection::of(&server.result().await.err().unwrap()).is_none());
 }
 
 #[tokio::test]
 async fn a_malformed_record_is_rejected_as_malformed() {
-    let (url, completion, _server) =
-        admission_server(Arc::new(|_: &RequestCommitment| Ok(()))).await;
-    let mut socket = raw_socket(&url).await;
+    let mut server = admission_server(
+        Arc::new(|_: &RequestCommitment| Ok(())),
+        CONTEXT,
+        Target::Rpc,
+    )
+    .await;
+    let mut socket = raw_socket(&server.url).await;
     socket
         .send(Message::Binary(Bytes::from_static(&[0, 1, 0xff])))
         .await
@@ -985,7 +1014,101 @@ async fn a_malformed_record_is_rejected_as_malformed() {
         Some(Rejection::Malformed {})
     );
     assert_eq!(
-        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Rejection::of(&server.result().await.err().unwrap()),
         Some(&Rejection::Malformed {})
     );
+}
+
+#[tokio::test]
+async fn rpc_reconnects_once_at_the_server_clock_and_later_connections_start_there() {
+    let context = "skewed-rpc.test";
+    let seen = Seen::default();
+    let mut server = admission_server(server_clock(120, seen.clone()), context, Target::Rpc).await;
+    admit(&server, context, Target::Rpc).await.unwrap();
+    assert!(server.result().await.is_err());
+    server.result().await.unwrap();
+    admit(&server, context, Target::Rpc).await.unwrap();
+    server.result().await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(near(seen[0], 0));
+    assert!(near(seen[1], 120));
+    assert!(near(seen[2], 120));
+}
+
+#[tokio::test]
+async fn a_second_clock_rejection_fails_without_a_third_connection() {
+    let context = "moving-clock.test";
+    let seen = Seen::default();
+    let mut server = admission_server(
+        Arc::new({
+            let seen = seen.clone();
+            move |commitment: &RequestCommitment| {
+                seen.lock().unwrap().push(commitment.timestamp);
+                Err(Rejection::ClockSkew {
+                    timestamp: crate::util::serde::binary::Integer(commitment.timestamp + 120),
+                }
+                .error(ErrorKind::InvalidSignature))
+            }
+        }),
+        context,
+        Target::Rpc,
+    )
+    .await;
+    let error = admit(&server, context, Target::Rpc).await.err().unwrap();
+    assert_eq!(
+        error.source.to_string(),
+        t!("middleware.auth.session.client.clock-mismatch")
+    );
+    for _ in 0..2 {
+        assert!(server.result().await.is_err());
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_non_clock_rejection_never_reconnects() {
+    let context = "replayed.test";
+    let seen = Seen::default();
+    let mut server = admission_server(
+        rejecting(Rejection::ReusedNonce {}, seen.clone()),
+        context,
+        Target::Rpc,
+    )
+    .await;
+    let error = admit(&server, context, Target::Rpc).await.err().unwrap();
+    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce {}));
+    assert!(server.result().await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_continuation_signs_at_the_learned_server_clock_and_never_reconnects() {
+    let context = "continuation.test";
+    let guid = Target::Continuation(crate::rpc_continuations::Guid::new());
+    let seen = Seen::default();
+    let mut unlearned =
+        admission_server(server_clock(120, seen.clone()), context, guid.clone()).await;
+    let error = admit(&unlearned, context, guid.clone())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.source.to_string(),
+        t!("middleware.auth.session.client.clock-mismatch")
+    );
+    assert!(unlearned.result().await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let mut rpc = admission_server(server_clock(120, seen.clone()), context, Target::Rpc).await;
+    admit(&rpc, context, Target::Rpc).await.unwrap();
+    assert!(rpc.result().await.is_err());
+    rpc.result().await.unwrap();
+    let mut continuation =
+        admission_server(server_clock(120, seen.clone()), context, guid.clone()).await;
+    admit(&continuation, context, guid).await.unwrap();
+    continuation.result().await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(near(seen[3], 120));
 }

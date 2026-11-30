@@ -4824,6 +4824,13 @@ middleware.auth.request-body-too-large:
   fr_FR: "Le corps de la requête dépasse la taille maximale configurée"
   pl_PL: "Treść żądania przekracza skonfigurowany limit rozmiaru"
 
+middleware.auth.session.client.clock-mismatch:
+  en_US: "This device's clock no longer matches the server's; try again"
+  de_DE: "Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut"
+  es_ES: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo"
+  fr_FR: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez"
+  pl_PL: "Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie"
+
 middleware.auth.timestamp-not-within-30s:
   en_US: "timestamp not within 30s of now; check this device's clock and the server's clock"
   de_DE: "Zeitstempel nicht innerhalb von 30s der aktuellen Zeit; prüfen Sie die Uhr dieses Geräts und die des Servers"
@@ -5445,13 +5452,6 @@ util.rpc.unknown-scheme:
   pl_PL: "nieznany schemat: %{scheme}"
 
 # util/net.rs
-util.net.secure.server-clock-changed:
-  en_US: "The server's clock changed while connecting; try again"
-  de_DE: "Die Uhr des Servers hat sich während des Verbindungsaufbaus geändert; versuchen Sie es erneut"
-  es_ES: "El reloj del servidor cambió durante la conexión; inténtelo de nuevo"
-  fr_FR: "L'horloge du serveur a changé pendant la connexion ; réessayez"
-  pl_PL: "Zegar serwera zmienił się podczas łączenia; spróbuj ponownie"
-
 util.net.secure.invalid-message:
   en_US: "Invalid encrypted WebSocket message"
   de_DE: "Ungültige verschlüsselte WebSocket-Nachricht"

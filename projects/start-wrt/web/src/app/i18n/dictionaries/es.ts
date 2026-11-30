@@ -611,5 +611,5 @@ export default {
   659: 'Esta conexión se firmó para otro punto de conexión',
   660: 'Esta conexión pertenece a otra clave de dispositivo',
   661: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
-  662: 'El reloj del servidor cambió durante la conexión; inténtelo de nuevo',
+  662: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
 } satisfies i18n

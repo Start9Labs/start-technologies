@@ -1119,5 +1119,5 @@ export default {
   1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
   1326: 'To połączenie należy do innego klucza urządzenia',
   1327: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
-  1328: 'Zegar serwera zmienił się podczas łączenia; spróbuj ponownie',
+  1328: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
 } satisfies i18n

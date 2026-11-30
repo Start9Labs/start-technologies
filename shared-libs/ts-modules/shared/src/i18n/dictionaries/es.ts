@@ -1119,5 +1119,5 @@ export default {
   1325: 'Esta conexión se firmó para otro punto de conexión',
   1326: 'Esta conexión pertenece a otra clave de dispositivo',
   1327: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
-  1328: 'El reloj del servidor cambió durante la conexión; inténtelo de nuevo',
+  1328: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
 } satisfies i18n

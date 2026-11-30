@@ -611,5 +611,5 @@ export default {
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   660: 'Diese Verbindung gehört zu einem anderen Geräteschlüssel',
   661: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
-  662: 'Die Uhr des Servers hat sich während des Verbindungsaufbaus geändert; versuchen Sie es erneut',
+  662: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
 } satisfies i18n

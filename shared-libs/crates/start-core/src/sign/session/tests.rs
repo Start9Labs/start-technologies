@@ -209,7 +209,11 @@ async fn strict_admission_kinds_reject_signed_alternative_representations() {
         .await
         .err()
         .unwrap_or_else(|| panic!("alternative representation {case} was admitted"));
-        assert_eq!(Rejection::of(&error), Some(&Rejection::Malformed {}), "{case}");
+        assert_eq!(
+            Rejection::of(&error),
+            Some(&Rejection::Malformed {}),
+            "{case}"
+        );
     }
 }
 
@@ -639,8 +643,6 @@ struct WebCryptoRecord {
 
 fn fixture_client(fixture: &WebCryptoFixture) -> PreparedClient {
     PreparedClient {
-        signer: signer(1),
-        target: Target::Rpc,
         secret: StaticSecret::from(
             <[u8; 32]>::try_from(hex::decode(&fixture.client_private).unwrap()).unwrap(),
         ),
@@ -844,7 +846,9 @@ fn reject_reason_fields_are_strict() {
 async fn a_retried_initiation_is_fresh_and_signed_at_the_given_time() {
     let prepared = client(&signer(1)).await;
     let timestamp = unix_timestamp() + 3600;
-    let retried = prepared.retry(timestamp).await.unwrap();
+    let retried = PreparedClient::at(&signer(1), "server.test", Target::Rpc, timestamp)
+        .await
+        .unwrap();
     let (_, proof) = split_proof(retried.message());
     assert_eq!(proof.commitment.timestamp, timestamp);
     let (first, _) = split_proof(prepared.message());

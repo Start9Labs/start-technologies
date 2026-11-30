@@ -262,8 +262,6 @@ pub struct PeerIdentity {
 
 /// A single connection's signed initiation, prepared before network deadlines.
 pub struct PreparedClient {
-    signer: Signer,
-    target: Target,
     secret: StaticSecret,
     context: InternedString,
     message: Vec<u8>,
@@ -275,7 +273,8 @@ impl PreparedClient {
         Self::at(signer, context, target, unix_timestamp()).await
     }
 
-    async fn at(
+    /// As [`Self::new`], stamped with the given Unix seconds.
+    pub async fn at(
         signer: &Signer,
         context: &str,
         target: Target,
@@ -287,23 +286,16 @@ impl PreparedClient {
             context,
             Hello::Client {
                 ephemeral: ByteString(PublicKey::from(&secret).to_bytes()),
-                target: target.clone(),
+                target,
             },
             timestamp,
         )
         .await?;
         Ok(Self {
-            signer: signer.clone(),
-            target,
             secret,
             context: context.into(),
             message,
         })
-    }
-
-    /// A fresh initiation for the same signer and target, stamped with the server's clock.
-    pub async fn retry(&self, timestamp: i64) -> Result<Self, Error> {
-        Self::at(&self.signer, &self.context, self.target.clone(), timestamp).await
     }
 
     /// The signed client envelope, without the transport's length prefix.
