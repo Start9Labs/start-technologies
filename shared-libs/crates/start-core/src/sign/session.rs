@@ -65,14 +65,95 @@ enum Hello {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         temporary: bool,
     },
-    /// Unsigned server answer to a client hello rejected only for its timestamp.
-    Retry {
+    /// Unsigned server answer to a refused client hello.
+    Reject { reason: Rejection },
+}
+
+rpc_toolkit::reflect_ts!(Hello);
+
+/// Why a server refused a client hello.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
+#[serde(tag = "code", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Rejection {
+    /// Framing, CBOR, field, role or key material the protocol does not accept.
+    Malformed,
+    /// A protocol name or version this server does not speak.
+    UnsupportedProtocol,
+    /// A proof valid for none of the names this server answers to.
+    InvalidSignature,
+    /// A hello for a different endpoint than the one it reached.
+    WrongTarget,
+    /// A continuation hello from another identity than the one that opened it.
+    WrongPeer,
+    /// A nonce this server has already accepted.
+    ReusedNonce,
+    /// A timestamp outside the window of this server's synchronized clock.
+    /// The rejected nonce stays unrecorded.
+    ClockSkew {
         /// The server's clock in Unix seconds.
         timestamp: Integer<i64>,
     },
 }
 
-rpc_toolkit::reflect_ts!(Hello);
+rpc_toolkit::reflect_ts!(Rejection);
+rpc_toolkit::ts_export!(Rejection, namespaces = ["session"]);
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Malformed => t!("sign.session.malformed"),
+            Self::UnsupportedProtocol => t!("sign.session.unsupported-protocol"),
+            Self::InvalidSignature => t!("middleware.auth.invalid-request-signature"),
+            Self::WrongTarget => t!("sign.session.wrong-target"),
+            Self::WrongPeer => t!("sign.session.wrong-peer"),
+            Self::ReusedNonce => t!("middleware.auth.replay-attack-detected"),
+            Self::ClockSkew { .. } => t!("middleware.auth.timestamp-not-within-30s"),
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+impl Rejection {
+    /// The rejection behind an error, distinct from transport or server failures.
+    pub fn of(error: &Error) -> Option<&Self> {
+        error.source.downcast_ref()
+    }
+
+    pub(crate) fn error(self, kind: ErrorKind) -> Error {
+        Error::new(self, kind)
+    }
+
+    /// The unsigned record answering a refused hello.
+    pub(crate) fn record(&self) -> Result<Vec<u8>, Error> {
+        encode_body(Hello::Reject {
+            reason: self.clone(),
+        })
+    }
+
+    /// The server's answer from an unsigned reject record, else `None`.
+    pub fn from_record(response: &[u8]) -> Option<Self> {
+        if response.len() > MAX_HANDSHAKE_BYTES {
+            return None;
+        }
+        let mut reader = std::io::Cursor::new(response);
+        let message: Message = cbor::read(&mut reader).ok()?;
+        match message {
+            Message {
+                protocol,
+                version: VERSION,
+                hello: Hello::Reject { reason },
+            } if protocol == PROTOCOL && reader.position() as usize == response.len() => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn malformed() -> Error {
+    Rejection::Malformed.error(ErrorKind::InvalidSignature)
+}
 
 fn invalid() -> Error {
     Error::new(
@@ -120,20 +201,20 @@ async fn decode(
     contexts: &[InternedString],
 ) -> Result<(Hello, RequestProof, InternedString), Error> {
     if wire.len() > MAX_HANDSHAKE_BYTES {
-        return Err(invalid());
+        return Err(malformed());
     }
     let mut reader = std::io::Cursor::new(wire);
     let message: Message = cbor::read(&mut reader)?;
     let body_end = reader.position() as usize;
     let proof: BinaryRequestProof = cbor::read(&mut reader)?;
     if reader.position() as usize != wire.len() {
-        return Err(invalid());
+        return Err(malformed());
+    }
+    if message.protocol != PROTOCOL || message.version != VERSION {
+        return Err(Rejection::UnsupportedProtocol.error(ErrorKind::InvalidSignature));
     }
     let proof = RequestProof::from(proof);
     let context = proof.verify_commitment(&wire[..body_end], contexts).await?;
-    if message.protocol != PROTOCOL || message.version != VERSION {
-        return Err(invalid());
-    }
     Ok((message.hello, proof, context))
 }
 
@@ -176,32 +257,6 @@ impl From<Signer> for ServerIdentity {
 pub struct PeerIdentity {
     pub key: AnyVerifyingKey,
     pub temporary: bool,
-}
-
-/// The server's clock from an unsigned retry answer, else `None`.
-pub fn retry_timestamp(response: &[u8]) -> Option<i64> {
-    if response.len() > MAX_HANDSHAKE_BYTES {
-        return None;
-    }
-    let mut reader = std::io::Cursor::new(response);
-    let message: Message = cbor::read(&mut reader).ok()?;
-    match message {
-        Message {
-            protocol,
-            version: VERSION,
-            hello: Hello::Retry { timestamp },
-        } if protocol == PROTOCOL && reader.position() as usize == response.len() => {
-            Some(timestamp.0)
-        }
-        _ => None,
-    }
-}
-
-/// The unsigned answer inviting one hello signed at the server's clock.
-pub(crate) fn retry(timestamp: i64) -> Result<Vec<u8>, Error> {
-    encode_body(Hello::Retry {
-        timestamp: Integer(timestamp),
-    })
 }
 
 /// A single connection's signed initiation, prepared before network deadlines.
@@ -314,16 +369,18 @@ where
         context,
     ) = decode(request, contexts).await?
     else {
-        return Err(invalid());
+        return Err(malformed());
     };
-    if &target != expected_target || expected_peer.is_some_and(|expected| expected != &proof.signer)
-    {
-        return Err(invalid());
+    if &target != expected_target {
+        return Err(Rejection::WrongTarget.error(ErrorKind::InvalidSignature));
+    }
+    if expected_peer.is_some_and(|expected| expected != &proof.signer) {
+        return Err(Rejection::WrongPeer.error(ErrorKind::InvalidSignature));
     }
     let secret = ephemeral();
     let shared = secret.diffie_hellman(&PublicKey::from(remote.0));
     if !shared.was_contributory() {
-        return Err(invalid());
+        return Err(malformed());
     }
     accept_nonce(proof.commitment).await?;
     let response = encode(

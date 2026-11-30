@@ -1,14 +1,23 @@
 use super::*;
 use crate::sign::commitment::request::RequestProof;
 use crate::sign::commitment::request::binary::BinaryRequestProof;
+use crate::sign::session::Rejection;
 
-async fn rejected(url: &str, wire: &[u8]) {
+async fn rejected(url: &str, wire: &[u8], expected: Rejection) {
     let mut raw = raw_socket(url).await;
     let mut framed = (wire.len() as u16).to_be_bytes().to_vec();
     framed.extend_from_slice(wire);
     raw.send(LogicalMessage::Binary(framed.into()))
         .await
         .unwrap();
+    let Some(Ok(LogicalMessage::Binary(record))) =
+        tokio::time::timeout(Duration::from_secs(3), raw.next())
+            .await
+            .unwrap()
+    else {
+        panic!("expected a reject record")
+    };
+    assert_eq!(Rejection::from_record(&record[2..]), Some(expected));
     assert!(!matches!(
         tokio::time::timeout(Duration::from_secs(3), raw.next())
             .await
@@ -40,7 +49,7 @@ async fn replayed_rpc_initiation_is_rejected_by_the_live_admission_policy() {
     )
     .await
     .unwrap();
-    rejected(&secure_url(&url), &captured).await;
+    rejected(&secure_url(&url), &captured, Rejection::ReusedNonce).await;
 }
 
 #[tokio::test]
@@ -52,7 +61,12 @@ async fn rpc_intent_cannot_redeem_a_guid_or_burn_the_rpc_nonce() {
     let prepared = PreparedClient::new(&reader, "127.0.0.1", Target::Rpc)
         .await
         .unwrap();
-    rejected(&ws_url(&url, &format!("ws/rpc/{guid}")), prepared.message()).await;
+    rejected(
+        &ws_url(&url, &format!("ws/rpc/{guid}")),
+        prepared.message(),
+        Rejection::WrongTarget,
+    )
+    .await;
     EncryptedSocket::initiate(
         raw_socket(&secure_url(&url)).await,
         prepared,
@@ -79,6 +93,7 @@ async fn continuation_intent_rejects_a_different_guid_before_nonce_consumption()
     rejected(
         &ws_url(&url, &format!("ws/rpc/{other}")),
         prepared.message(),
+        Rejection::WrongTarget,
     )
     .await;
     let (_, mut stream) = EncryptedSocket::initiate(
@@ -123,5 +138,10 @@ async fn rpc_and_guid_admission_consume_the_same_nonce_cache() {
         .unwrap();
     let mut wire = body.to_vec();
     serde_cbor::ser::into_writer(&BinaryRequestProof::from(&header), &mut wire).unwrap();
-    rejected(&ws_url(&url, &format!("ws/rpc/{guid}")), &wire).await;
+    rejected(
+        &ws_url(&url, &format!("ws/rpc/{guid}")),
+        &wire,
+        Rejection::ReusedNonce,
+    )
+    .await;
 }

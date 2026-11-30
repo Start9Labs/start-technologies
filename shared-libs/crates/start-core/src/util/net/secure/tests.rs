@@ -867,7 +867,10 @@ fn server_clock(skew: i64, seen: Arc<std::sync::Mutex<Vec<i64>>>) -> NonceCheck 
         seen.lock().unwrap().push(commitment.timestamp);
         let now = crate::sign::commitment::request::unix_timestamp() + skew;
         if now.abs_diff(commitment.timestamp) > 30 {
-            return Err(Error::new(ClockSkew { now }, ErrorKind::InvalidSignature));
+            return Err(Rejection::ClockSkew {
+                timestamp: crate::util::serde::binary::Integer(now),
+            }
+            .error(ErrorKind::InvalidSignature));
         }
         Ok(())
     })
@@ -903,46 +906,86 @@ async fn a_hello_rejected_for_its_timestamp_is_signed_again_with_the_server_cloc
 }
 
 #[tokio::test]
-async fn a_second_timestamp_rejection_reports_the_device_clock_without_another_retry() {
+async fn a_second_clock_rejection_names_the_server_clock_without_another_hello() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (url, completion, _server) = admission_server(Arc::new({
         let seen = seen.clone();
         move |commitment: &RequestCommitment| {
             seen.lock().unwrap().push(commitment.timestamp);
-            Err(Error::new(
-                ClockSkew {
-                    now: commitment.timestamp + 120,
-                },
-                ErrorKind::InvalidSignature,
-            ))
+            Err(Rejection::ClockSkew {
+                timestamp: crate::util::serde::binary::Integer(commitment.timestamp + 120),
+            }
+            .error(ErrorKind::InvalidSignature))
         }
     }))
     .await;
     let error = initiate(&url).await.err().unwrap();
     assert_eq!(
         error.source.to_string(),
-        t!("util.net.secure.clock-rejected")
+        t!("util.net.secure.server-clock-changed")
     );
-    assert!(ClockSkew::of(&completion.await.unwrap().err().unwrap()).is_some());
+    assert!(matches!(
+        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Some(Rejection::ClockSkew { .. })
+    ));
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn other_admission_rejections_get_no_retry_answer() {
+async fn another_rejection_reaches_the_client_with_its_reason_and_no_retry() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (url, completion, _server) = admission_server(Arc::new({
         let calls = calls.clone();
         move |_: &RequestCommitment| {
             calls.fetch_add(1, Ordering::SeqCst);
-            Err(Error::new(eyre!("replayed"), ErrorKind::InvalidSignature))
+            Err(Rejection::ReusedNonce.error(ErrorKind::InvalidSignature))
         }
     }))
     .await;
     let error = initiate(&url).await.err().unwrap();
-    assert_ne!(
-        error.source.to_string(),
-        t!("util.net.secure.clock-rejected")
+    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce));
+    assert_eq!(
+        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Some(&Rejection::ReusedNonce)
     );
-    assert!(ClockSkew::of(&completion.await.unwrap().err().unwrap()).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unclassified_failures_and_dropped_connections_get_no_reject() {
+    let (url, completion, _server) = admission_server(Arc::new(|_: &RequestCommitment| {
+        Err(Error::new(
+            eyre!("server shutting down"),
+            ErrorKind::InvalidSignature,
+        ))
+    }))
+    .await;
+    let error = initiate(&url).await.err().unwrap();
+    assert!(Rejection::of(&error).is_none());
+    assert_eq!(error.kind, ErrorKind::Network);
+    assert!(Rejection::of(&completion.await.unwrap().err().unwrap()).is_none());
+}
+
+#[tokio::test]
+async fn a_malformed_record_is_rejected_as_malformed() {
+    let (url, completion, _server) =
+        admission_server(Arc::new(|_: &RequestCommitment| Ok(()))).await;
+    let mut socket = raw_socket(&url).await;
+    socket
+        .send(Message::Binary(Bytes::from_static(&[0, 1, 0xff])))
+        .await
+        .unwrap();
+    let mut records = HandshakeRecords::new();
+    let response = tokio::time::timeout(Duration::from_secs(3), records.receive(&mut socket))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Rejection::from_record(&response),
+        Some(Rejection::Malformed)
+    );
+    assert_eq!(
+        Rejection::of(&completion.await.unwrap().err().unwrap()),
+        Some(&Rejection::Malformed)
+    );
 }

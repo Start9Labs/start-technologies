@@ -31,6 +31,148 @@ export const Guid: typeof literal_2 = /* @__PURE__ */ literal_2.meta({
 })
 
 /**
+ * Why a server refused a client hello.
+ */
+export const Rejection: z.ZodUnion<
+  readonly [
+    z.ZodObject<{
+      /**
+       * Framing, CBOR, field, role or key material the protocol does not accept.
+       */
+      code: z.ZodLiteral<'malformed'>
+    }>,
+    z.ZodObject<{
+      /**
+       * A protocol name or version this server does not speak.
+       */
+      code: z.ZodLiteral<'unsupportedProtocol'>
+    }>,
+    z.ZodObject<{
+      /**
+       * A proof valid for none of the names this server answers to.
+       */
+      code: z.ZodLiteral<'invalidSignature'>
+    }>,
+    z.ZodObject<{
+      /**
+       * A hello for a different endpoint than the one it reached.
+       */
+      code: z.ZodLiteral<'wrongTarget'>
+    }>,
+    z.ZodObject<{
+      /**
+       * A continuation hello from another identity than the one that opened it.
+       */
+      code: z.ZodLiteral<'wrongPeer'>
+    }>,
+    z.ZodObject<{
+      /**
+       * A nonce this server has already accepted.
+       */
+      code: z.ZodLiteral<'reusedNonce'>
+    }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A timestamp outside the window of this server's synchronized clock.
+         * The rejected nonce stays unrecorded.
+         */
+        code: z.ZodLiteral<'clockSkew'>
+      }>,
+      z.ZodObject<{
+        /**
+         * The server's clock in Unix seconds.
+         */
+        timestamp: typeof literal_0
+      }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    object({
+      /**
+       * Framing, CBOR, field, role or key material the protocol does not accept.
+       */
+      code: z.literal('malformed').meta({
+        description:
+          'Framing, CBOR, field, role or key material the protocol does not accept.',
+      }),
+    }),
+    object({
+      /**
+       * A protocol name or version this server does not speak.
+       */
+      code: z.literal('unsupportedProtocol').meta({
+        description: 'A protocol name or version this server does not speak.',
+      }),
+    }),
+    object({
+      /**
+       * A proof valid for none of the names this server answers to.
+       */
+      code: z.literal('invalidSignature').meta({
+        description:
+          'A proof valid for none of the names this server answers to.',
+      }),
+    }),
+    object({
+      /**
+       * A hello for a different endpoint than the one it reached.
+       */
+      code: z.literal('wrongTarget').meta({
+        description:
+          'A hello for a different endpoint than the one it reached.',
+      }),
+    }),
+    object({
+      /**
+       * A continuation hello from another identity than the one that opened it.
+       */
+      code: z.literal('wrongPeer').meta({
+        description:
+          'A continuation hello from another identity than the one that opened it.',
+      }),
+    }),
+    object({
+      /**
+       * A nonce this server has already accepted.
+       */
+      code: z.literal('reusedNonce').meta({
+        description: 'A nonce this server has already accepted.',
+      }),
+    }),
+    z.intersection(
+      object({
+        /**
+         * A timestamp outside the window of this server's synchronized clock.
+         * The rejected nonce stays unrecorded.
+         */
+        code: z.literal('clockSkew').meta({
+          description:
+            "A timestamp outside the window of this server's synchronized clock.\nThe rejected nonce stays unrecorded.",
+        }),
+      }),
+      object({
+        /**
+         * The server's clock in Unix seconds.
+         */
+        timestamp: literal_0
+          .meta({
+            description:
+              'A CBOR integer whose JavaScript decoder may return a bigint.',
+          })
+          .meta({
+            description: "The server's clock in Unix seconds.",
+          }),
+      }),
+    ),
+  ])
+  .meta({
+    id: 'Rejection',
+    description: 'Why a server refused a client hello.',
+  })
+
+/**
  * Binary request proofs retain the generic commitment domain, not HTTP header framing.
  */
 export const BinaryRequestProof: z.ZodObject<{
@@ -104,16 +246,11 @@ export const Hello: z.ZodUnion<
     z.ZodIntersection<
       z.ZodObject<{
         /**
-         * Unsigned server answer to a client hello rejected only for its timestamp.
+         * Unsigned server answer to a refused client hello.
          */
-        role: z.ZodLiteral<'retry'>
+        role: z.ZodLiteral<'reject'>
       }>,
-      z.ZodObject<{
-        /**
-         * The server's clock in Unix seconds.
-         */
-        timestamp: typeof literal_0
-      }>
+      z.ZodObject<{ reason: typeof Rejection }>
     >,
   ]
 > = /* @__PURE__ */ z
@@ -145,26 +282,13 @@ export const Hello: z.ZodUnion<
     z.intersection(
       object({
         /**
-         * Unsigned server answer to a client hello rejected only for its timestamp.
+         * Unsigned server answer to a refused client hello.
          */
-        role: z.literal('retry').meta({
-          description:
-            'Unsigned server answer to a client hello rejected only for its timestamp.',
+        role: z.literal('reject').meta({
+          description: 'Unsigned server answer to a refused client hello.',
         }),
       }),
-      object({
-        /**
-         * The server's clock in Unix seconds.
-         */
-        timestamp: literal_0
-          .meta({
-            description:
-              'A CBOR integer whose JavaScript decoder may return a bigint.',
-          })
-          .meta({
-            description: "The server's clock in Unix seconds.",
-          }),
-      }),
+      object({ reason: Rejection }),
     ),
   ])
   .meta({

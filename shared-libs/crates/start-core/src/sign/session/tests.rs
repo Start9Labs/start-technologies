@@ -29,19 +29,24 @@ async fn accept_rpc(key: &Signer, wire: &[u8]) -> (AnyVerifyingKey, Vec<u8>, Ses
     (peer, response, cipher)
 }
 
-async fn reject_before_nonce(wire: &[u8], context: &str, peer: Option<&AnyVerifyingKey>) {
-    assert!(
-        accept(
-            &signer(2).into(),
-            &[context.into()],
-            wire,
-            &Target::Rpc,
-            peer,
-            |_| async { panic!("invalid initiation reached nonce policy") }
-        )
-        .await
-        .is_err()
-    );
+async fn reject_before_nonce(
+    wire: &[u8],
+    context: &str,
+    peer: Option<&AnyVerifyingKey>,
+    expected: Rejection,
+) {
+    let error = accept(
+        &signer(2).into(),
+        &[context.into()],
+        wire,
+        &Target::Rpc,
+        peer,
+        |_| async { panic!("invalid initiation reached nonce policy") },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(Rejection::of(&error), Some(&expected));
 }
 
 fn split_proof(wire: &[u8]) -> (&[u8], RequestProof) {
@@ -193,19 +198,18 @@ async fn strict_admission_kinds_reject_signed_alternative_representations() {
         let proof = RequestProof::sign_commitment(&key, &wire_body, "server.test")
             .await
             .unwrap();
-        assert!(
-            accept(
-                &signer(2).into(),
-                &["server.test".into()],
-                &with_proof(&wire_body, &proof),
-                &Target::Rpc,
-                None,
-                |_| async { Ok(()) }
-            )
-            .await
-            .is_err(),
-            "alternative representation {case} was admitted"
-        );
+        let error = accept(
+            &signer(2).into(),
+            &["server.test".into()],
+            &with_proof(&wire_body, &proof),
+            &Target::Rpc,
+            None,
+            |_| async { Ok(()) },
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("alternative representation {case} was admitted"));
+        assert_eq!(Rejection::of(&error), Some(&Rejection::Malformed), "{case}");
     }
 }
 
@@ -239,7 +243,7 @@ async fn strict_admission_kinds_also_apply_to_proof_metadata() {
         }
         let mut wire = body.to_vec();
         serde_cbor::ser::into_writer(&value, &mut wire).unwrap();
-        reject_before_nonce(&wire, "server.test", None).await;
+        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed).await;
     }
 }
 
@@ -298,18 +302,18 @@ async fn two_messages_authenticate_both_identities_and_both_record_directions() 
 async fn missing_or_unconfigured_ingress_identities_fail_before_nonce_consumption() {
     let client = client(&signer(25)).await;
     for contexts in [vec![], vec!["other.test".into()]] {
-        assert!(
-            accept(
-                &signer(26).into(),
-                &contexts,
-                client.message(),
-                &Target::Rpc,
-                None,
-                |_| async { panic!("unconfigured context reached nonce policy") }
-            )
-            .await
-            .is_err()
-        );
+        let error = accept(
+            &signer(26).into(),
+            &contexts,
+            client.message(),
+            &Target::Rpc,
+            None,
+            |_| async { panic!("unconfigured context reached nonce policy") },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(Rejection::of(&error), Some(&Rejection::InvalidSignature));
     }
 }
 
@@ -415,13 +419,29 @@ async fn server_response_cannot_be_replayed_into_another_connection() {
 async fn context_role_and_protocol_are_authenticated() {
     let key = signer(10);
     let client = client(&key).await;
-    reject_before_nonce(client.message(), "other.test", None).await;
+    reject_before_nonce(
+        client.message(),
+        "other.test",
+        None,
+        Rejection::InvalidSignature,
+    )
+    .await;
     for changed in [
         resign(client.message(), &key, |message| message.version += 1).await,
         resign(client.message(), &key, |message| {
             message.protocol = "other protocol".into()
         })
         .await,
+    ] {
+        reject_before_nonce(
+            &changed,
+            "server.test",
+            None,
+            Rejection::UnsupportedProtocol,
+        )
+        .await;
+    }
+    for changed in [
         resign(client.message(), &key, |message| {
             message.hello = Hello::Server {
                 ephemeral: ByteString([1; 32]),
@@ -430,8 +450,14 @@ async fn context_role_and_protocol_are_authenticated() {
             }
         })
         .await,
+        resign(client.message(), &key, |message| {
+            message.hello = Hello::Reject {
+                reason: Rejection::ReusedNonce,
+            }
+        })
+        .await,
     ] {
-        reject_before_nonce(&changed, "server.test", None).await;
+        reject_before_nonce(&changed, "server.test", None, Rejection::Malformed).await;
     }
 }
 
@@ -443,6 +469,7 @@ async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
         client.message(),
         "server.test",
         Some(&signer(14).verifying_key().await.unwrap()),
+        Rejection::WrongPeer,
     )
     .await;
     let low_order = resign(client.message(), &key, |message| {
@@ -452,7 +479,7 @@ async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
         };
     })
     .await;
-    reject_before_nonce(&low_order, "server.test", None).await;
+    reject_before_nonce(&low_order, "server.test", None, Rejection::Malformed).await;
 }
 
 #[tokio::test]
@@ -469,18 +496,18 @@ async fn signed_intent_cannot_be_redirected_between_rpc_and_continuations_or_bet
         let client = PreparedClient::new(&key, "server.test", intent)
             .await
             .unwrap();
-        assert!(
-            accept(
-                &signer(23).into(),
-                &["server.test".into()],
-                client.message(),
-                &actual,
-                Some(&peer),
-                |_| async { panic!("wrong target reached nonce policy") }
-            )
-            .await
-            .is_err()
-        );
+        let error = accept(
+            &signer(23).into(),
+            &["server.test".into()],
+            client.message(),
+            &actual,
+            Some(&peer),
+            |_| async { panic!("wrong target reached nonce policy") },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(Rejection::of(&error), Some(&Rejection::WrongTarget));
     }
     let client = PreparedClient::new(&key, "server.test", a.clone())
         .await
@@ -535,9 +562,21 @@ async fn body_and_identity_substitution_fail_proof_verification() {
     let mut changed = Vec::new();
     serde_cbor::ser::into_writer(&reordered, &mut changed).unwrap();
     assert_ne!(changed, body);
-    reject_before_nonce(&with_proof(&changed, &proof), "server.test", None).await;
+    reject_before_nonce(
+        &with_proof(&changed, &proof),
+        "server.test",
+        None,
+        Rejection::InvalidSignature,
+    )
+    .await;
     proof.signer = signer(19).verifying_key().await.unwrap();
-    reject_before_nonce(&with_proof(body, &proof), "server.test", None).await;
+    reject_before_nonce(
+        &with_proof(body, &proof),
+        "server.test",
+        None,
+        Rejection::InvalidSignature,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -711,7 +750,7 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
     let client = client(&key).await;
     let mut trailing = client.message().to_vec();
     trailing.push(0xf6);
-    reject_before_nonce(&trailing, "server.test", None).await;
+    reject_before_nonce(&trailing, "server.test", None, Rejection::Malformed).await;
     let (body, _) = split_proof(client.message());
     for duplicate in [false, true] {
         let mut value: serde_cbor::Value = serde_cbor::de::from_reader(body).unwrap();
@@ -727,7 +766,13 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
         let proof = RequestProof::sign_commitment(&key, &body, "server.test")
             .await
             .unwrap();
-        reject_before_nonce(&with_proof(&body, &proof), "server.test", None).await;
+        reject_before_nonce(
+            &with_proof(&body, &proof),
+            "server.test",
+            None,
+            Rejection::Malformed,
+        )
+        .await;
     }
 }
 
@@ -738,22 +783,27 @@ async fn malformed_and_oversized_envelopes_do_not_reach_replay_policy() {
         b"{\"payload\":\"bad\",\"proof\":\"\"}".to_vec(),
         b"{}".to_vec(),
     ] {
-        reject_before_nonce(&wire, "server.test", None).await;
+        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed).await;
     }
     assert_eq!(wire_profile()["version"], VERSION);
 }
 
 #[tokio::test]
-async fn a_retry_answer_carries_the_server_clock_and_nothing_else() {
-    let timestamp = i64::MAX - 7;
-    let answer = retry(timestamp).unwrap();
-    assert_eq!(retry_timestamp(&answer), Some(timestamp));
-    assert_eq!(retry_timestamp(&[answer.as_slice(), &[0]].concat()), None);
+async fn a_reject_record_is_unsigned_and_nothing_else_reads_as_one() {
+    let rejection = Rejection::ClockSkew {
+        timestamp: Integer(i64::MAX - 7),
+    };
+    let record = rejection.record().unwrap();
+    assert_eq!(Rejection::from_record(&record), Some(rejection));
+    assert_eq!(
+        Rejection::from_record(&[record.as_slice(), &[0]].concat()),
+        None
+    );
     let prepared = client(&signer(1)).await;
-    assert_eq!(retry_timestamp(prepared.message()), None);
+    assert_eq!(Rejection::from_record(prepared.message()), None);
     let (_, response, _) = accept_rpc(&signer(2), prepared.message()).await;
-    assert_eq!(retry_timestamp(&response), None);
-    assert!(client(&signer(1)).await.finish(&answer).await.is_err());
+    assert_eq!(Rejection::from_record(&response), None);
+    assert!(client(&signer(1)).await.finish(&record).await.is_err());
 }
 
 #[tokio::test]
@@ -772,14 +822,32 @@ async fn a_retried_initiation_is_fresh_and_signed_at_the_given_time() {
 }
 
 #[test]
-fn a_retry_answer_matches_the_browser_golden() {
-    assert_eq!(
-        retry(1_900_000_000).unwrap(),
-        hex::decode(concat!(
-            "a36870726f746f636f6c7153746172742d5250432d53657373696f6e",
-            "6776657273696f6e016568656c6c6fa264726f6c6565726574727969",
-            "74696d657374616d701a713fb300",
-        ))
-        .unwrap()
-    );
+fn reject_records_match_the_browser_golden() {
+    for (rejection, hex) in [
+        (
+            Rejection::ClockSkew {
+                timestamp: Integer(1_900_000_000),
+            },
+            concat!(
+                "a36870726f746f636f6c7153746172742d5250432d53657373696f6e",
+                "6776657273696f6e016568656c6c6fa264726f6c656672656a656374",
+                "66726561736f6ea264636f646569636c6f636b536b65776974696d65",
+                "7374616d701a713fb300",
+            ),
+        ),
+        (
+            Rejection::ReusedNonce,
+            concat!(
+                "a36870726f746f636f6c7153746172742d5250432d53657373696f6e",
+                "6776657273696f6e016568656c6c6fa264726f6c656672656a656374",
+                "66726561736f6ea164636f64656b7265757365644e6f6e6365",
+            ),
+        ),
+    ] {
+        assert_eq!(
+            hex::encode(rejection.record().unwrap()),
+            hex,
+            "{rejection:?}"
+        );
+    }
 }

@@ -12,11 +12,12 @@ use tokio_util::codec::length_delimited::Builder;
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec};
 
 use super::{MAX_CLOSE_PAYLOAD_BYTES, MAX_CLOSE_REASON_BYTES};
-use crate::middleware::auth::signature::ClockSkew;
 use crate::prelude::*;
 use crate::sign::AnyVerifyingKey;
 use crate::sign::commitment::request::RequestCommitment;
-use crate::sign::session::{PeerIdentity, PreparedClient, ServerIdentity, SessionCipher, Target};
+use crate::sign::session::{
+    PeerIdentity, PreparedClient, Rejection, ServerIdentity, SessionCipher, Target,
+};
 
 /// Logical RPC response limit before framing and encryption overhead.
 pub const DEFAULT_RPC_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
@@ -121,11 +122,28 @@ fn retaining_decoder(header: usize, maximum: usize) -> LengthDelimitedCodec {
         .new_codec()
 }
 
-fn clock_rejected() -> Error {
-    Error::new(
-        eyre!("{}", t!("util.net.secure.clock-rejected")),
-        ErrorKind::InvalidSignature,
-    )
+fn malformed_handshake() -> Error {
+    Rejection::Malformed.error(ErrorKind::InvalidRequest)
+}
+
+/// The client's error for a server's refusal after any clock-skew retry.
+fn refused(rejection: Rejection) -> Error {
+    match rejection {
+        Rejection::ClockSkew { .. } => Error::new(
+            eyre!("{}", t!("util.net.secure.server-clock-changed")),
+            ErrorKind::InvalidSignature,
+        ),
+        rejection => rejection.error(ErrorKind::InvalidSignature),
+    }
+}
+
+fn log_rejection(rejection: &Rejection) {
+    match rejection {
+        Rejection::Malformed | Rejection::UnsupportedProtocol => {
+            tracing::debug!(?rejection, "refused encrypted session hello")
+        }
+        _ => tracing::info!(?rejection, "refused encrypted session hello"),
+    }
 }
 
 fn invalid_message() -> Error {
@@ -294,7 +312,7 @@ impl HandshakeRecords {
             if let Some(mut record) = self
                 .decoder
                 .decode(&mut self.buffered)
-                .map_err(|_| invalid_message())?
+                .map_err(|_| malformed_handshake())?
             {
                 record.advance(RECORD_HEADER);
                 return Ok(record.to_vec());
@@ -310,7 +328,7 @@ impl HandshakeRecords {
                         ErrorKind::Network,
                     ));
                 }
-                _ => return Err(invalid_message()),
+                _ => return Err(malformed_handshake()),
             }
         }
     }
@@ -357,7 +375,8 @@ impl EncryptedSocket {
 
     /// Completes the initiator exchange before returning the verified remote identity.
     /// Preparing the identity separately keeps interactive signing outside the handshake deadline,
-    /// except for the one re-signing a server's retry answer asks for.
+    /// except for the one re-signing a server's clock-skew rejection asks for.
+    /// A server's rejection fails with its reason; a connection that ends without one does not.
     pub async fn initiate(
         mut socket: BoxWebSocket,
         prepared: PreparedClient,
@@ -367,16 +386,17 @@ impl EncryptedSocket {
             let mut records = HandshakeRecords::new();
             send_handshake(&mut socket, prepared.message()).await?;
             let mut response = records.receive(&mut socket).await?;
-            let prepared = match crate::sign::session::retry_timestamp(&response) {
-                Some(timestamp) => {
-                    let retried = prepared.retry(timestamp).await?;
+            let prepared = match Rejection::from_record(&response) {
+                Some(Rejection::ClockSkew { timestamp }) => {
+                    let retried = prepared.retry(timestamp.0).await?;
                     send_handshake(&mut socket, retried.message()).await?;
-                    response = records
-                        .receive(&mut socket)
-                        .await
-                        .map_err(|_| clock_rejected())?;
+                    response = records.receive(&mut socket).await?;
+                    if let Some(rejection) = Rejection::from_record(&response) {
+                        return Err(refused(rejection));
+                    }
                     retried
                 }
+                Some(rejection) => return Err(refused(rejection)),
                 None => prepared,
             };
             let (peer, state) = prepared.finish(&response).await?;
@@ -387,7 +407,8 @@ impl EncryptedSocket {
     }
 
     /// Completes the responder exchange, optionally restricting the admitted peer identity.
-    /// A hello rejected only as [`ClockSkew`] gets an unsigned retry answer and one more hello.
+    /// Every refused hello gets an unsigned reject record, then the connection closes.
+    /// The first [`Rejection::ClockSkew`] leaves the socket open for one more hello.
     pub async fn accept<F, Fut>(
         mut socket: BoxWebSocket,
         identity: &ServerIdentity,
@@ -405,28 +426,32 @@ impl EncryptedSocket {
             let mut records = HandshakeRecords::new();
             let mut retried = false;
             let (peer, context, response, state) = loop {
-                let request = records.receive(&mut socket).await?;
-                let error = match crate::sign::session::accept(
-                    identity,
-                    contexts,
-                    &request,
-                    target,
-                    expected,
-                    &accept_nonce,
-                )
-                .await
-                {
-                    Ok(accepted) => break accepted,
+                let error = match records.receive(&mut socket).await {
+                    Ok(request) => match crate::sign::session::accept(
+                        identity,
+                        contexts,
+                        &request,
+                        target,
+                        expected,
+                        &accept_nonce,
+                    )
+                    .await
+                    {
+                        Ok(accepted) => break accepted,
+                        Err(error) => error,
+                    },
                     Err(error) => error,
                 };
-                match ClockSkew::of(&error) {
-                    Some(skew) if !retried => {
-                        retried = true;
-                        send_handshake(&mut socket, &crate::sign::session::retry(skew.now)?)
-                            .await?;
-                    }
-                    _ => return Err(error),
+                let Some(rejection) = Rejection::of(&error) else {
+                    return Err(error);
+                };
+                log_rejection(rejection);
+                send_handshake(&mut socket, &rejection.record()?).await?;
+                if retried || !matches!(rejection, Rejection::ClockSkew { .. }) {
+                    let _ = socket.close().await;
+                    return Err(error);
                 }
+                retried = true;
             };
             send_handshake(&mut socket, &response).await?;
             Ok((peer, context, Self::new(socket, state, records, incoming)))

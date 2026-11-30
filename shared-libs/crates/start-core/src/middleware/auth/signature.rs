@@ -28,7 +28,9 @@ use crate::prelude::*;
 use crate::rpc_continuations::OpenAuthedContinuations;
 use crate::sign::commitment::Commitment;
 use crate::sign::commitment::request::RequestCommitment;
+use crate::sign::session::Rejection;
 use crate::sign::{AnySignature, AnySigningKey, AnyVerifyingKey, Signer};
+use crate::util::serde::binary::Integer;
 use crate::util::sync::SyncMutex;
 
 pub const AUTH_SIG_HEADER: &str = "X-Start-Auth-Sig";
@@ -461,10 +463,7 @@ impl NonceCache {
         }
         // Replay errors must not trigger key-revocation logout.
         if !self.seen.insert(nonce) {
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.replay-attack-detected")),
-                ErrorKind::InvalidSignature,
-            ));
+            return Err(Rejection::ReusedNonce.error(ErrorKind::InvalidSignature));
         }
         if now.is_none() {
             while self.order.len() >= MAX_UNTIMED_NONCES {
@@ -524,10 +523,7 @@ async fn verify_request_signature_with_address<C: SignatureAuthContext>(
                 contexts = ?identities,
                 "request signature failed verification for every known server identity"
             );
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.invalid-request-signature")),
-                ErrorKind::Authorization,
-            ));
+            return Err(Rejection::InvalidSignature.error(ErrorKind::Authorization));
         };
         address
     };
@@ -587,29 +583,6 @@ impl RequestReplayCheck {
 #[path = "signature/replay_tests.rs"]
 mod replay_tests;
 
-/// The source of an `accept_nonce` rejection for a timestamp outside the synchronized window.
-/// The rejected nonce stays unrecorded.
-#[derive(Debug)]
-pub struct ClockSkew {
-    /// This server's clock in Unix seconds when it rejected the timestamp.
-    pub now: i64,
-}
-
-impl std::fmt::Display for ClockSkew {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&t!("middleware.auth.timestamp-not-within-30s"))
-    }
-}
-
-impl std::error::Error for ClockSkew {}
-
-impl ClockSkew {
-    /// The skew behind an admission rejection, distinct from replay or a bad proof.
-    pub fn of(error: &Error) -> Option<&Self> {
-        error.source.downcast_ref()
-    }
-}
-
 async fn accept_nonce<C: SignatureAuthContext>(
     context: &C,
     commitment: &RequestCommitment,
@@ -617,7 +590,10 @@ async fn accept_nonce<C: SignatureAuthContext>(
     let now = if context.clock_synced().await {
         let now = crate::sign::commitment::request::unix_timestamp();
         if now.abs_diff(commitment.timestamp) > SIG_TIME_GRACE_PERIOD_SECS / 2 {
-            return Err(Error::new(ClockSkew { now }, ErrorKind::InvalidSignature));
+            return Err(Rejection::ClockSkew {
+                timestamp: Integer(now),
+            }
+            .error(ErrorKind::InvalidSignature));
         }
         Some(now)
     } else {

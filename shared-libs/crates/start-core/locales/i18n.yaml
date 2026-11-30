@@ -4201,6 +4201,34 @@ sign.gpg.invalid-public-key:
   fr_FR: "Utilisez une clé publique de signature Ed25519 au format PEM ou GPG"
   pl_PL: "Użyj publicznego klucza podpisującego Ed25519 w formacie PEM lub GPG"
 
+sign.session.malformed:
+  en_US: "malformed encrypted connection handshake"
+  de_DE: "fehlerhafter Handshake der verschlüsselten Verbindung"
+  es_ES: "negociación de conexión cifrada mal formada"
+  fr_FR: "négociation de connexion chiffrée mal formée"
+  pl_PL: "nieprawidłowe uzgadnianie szyfrowanego połączenia"
+
+sign.session.unsupported-protocol:
+  en_US: "unsupported encrypted connection protocol or version; update this client or the server"
+  de_DE: "nicht unterstütztes Protokoll oder nicht unterstützte Version der verschlüsselten Verbindung; aktualisieren Sie diesen Client oder den Server"
+  es_ES: "protocolo o versión de conexión cifrada no compatible; actualice este cliente o el servidor"
+  fr_FR: "protocole ou version de connexion chiffrée non pris en charge ; mettez à jour ce client ou le serveur"
+  pl_PL: "nieobsługiwany protokół lub wersja szyfrowanego połączenia; zaktualizuj tego klienta lub serwer"
+
+sign.session.wrong-peer:
+  en_US: "this continuation belongs to a different key than the one that signed this connection"
+  de_DE: "diese Fortsetzung gehört zu einem anderen Schlüssel als dem, der diese Verbindung signiert hat"
+  es_ES: "esta continuación pertenece a una clave distinta de la que firmó esta conexión"
+  fr_FR: "cette continuation appartient à une autre clé que celle qui a signé cette connexion"
+  pl_PL: "ta kontynuacja należy do innego klucza niż ten, który podpisał to połączenie"
+
+sign.session.wrong-target:
+  en_US: "the encrypted connection handshake was signed for a different endpoint"
+  de_DE: "der Handshake der verschlüsselten Verbindung wurde für einen anderen Endpunkt signiert"
+  es_ES: "la negociación de la conexión cifrada se firmó para otro punto de conexión"
+  fr_FR: "la négociation de la connexion chiffrée a été signée pour un autre point de terminaison"
+  pl_PL: "uzgadnianie szyfrowanego połączenia zostało podpisane dla innego punktu końcowego"
+
 service.exec.failed:
   en_US: "Command exited with code %{code}"
   de_DE: "Befehl wurde mit Code %{code} beendet"
@@ -5417,12 +5445,12 @@ util.rpc.unknown-scheme:
   pl_PL: "nieznany schemat: %{scheme}"
 
 # util/net.rs
-util.net.secure.clock-rejected:
-  en_US: "The server rejected this device's clock; check this device's date, time and time zone"
-  de_DE: "Der Server hat die Uhr dieses Geräts abgelehnt; prüfen Sie Datum, Uhrzeit und Zeitzone dieses Geräts"
-  es_ES: "El servidor rechazó el reloj de este dispositivo; compruebe la fecha, la hora y la zona horaria de este dispositivo"
-  fr_FR: "Le serveur a rejeté l'horloge de cet appareil ; vérifiez la date, l'heure et le fuseau horaire de cet appareil"
-  pl_PL: "Serwer odrzucił zegar tego urządzenia; sprawdź datę, godzinę i strefę czasową tego urządzenia"
+util.net.secure.server-clock-changed:
+  en_US: "The server's clock changed while connecting; try again"
+  de_DE: "Die Uhr des Servers hat sich während des Verbindungsaufbaus geändert; versuchen Sie es erneut"
+  es_ES: "El reloj del servidor cambió durante la conexión; inténtelo de nuevo"
+  fr_FR: "L'horloge du serveur a changé pendant la connexion ; réessayez"
+  pl_PL: "Zegar serwera zmienił się podczas łączenia; spróbuj ponownie"
 
 util.net.secure.invalid-message:
   en_US: "Invalid encrypted WebSocket message"
