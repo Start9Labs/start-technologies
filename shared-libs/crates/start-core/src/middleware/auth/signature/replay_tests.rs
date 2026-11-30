@@ -41,7 +41,7 @@ async fn weak_validator_survives_request_scope_and_shares_the_request_nonce_cach
     let second = verified(RequestCommitment::for_bytes(b"hello")).await;
     accept_nonce(&context, &second).await.unwrap();
     let replayed = check.check(second).await.unwrap_err();
-    assert_eq!(Rejection::of(&replayed), Some(&Rejection::ReusedNonce));
+    assert_eq!(Rejection::of(&replayed), Some(&Rejection::ReusedNonce {}));
 }
 
 #[tokio::test]

@@ -72,21 +72,22 @@ enum Hello {
 rpc_toolkit::reflect_ts!(Hello);
 
 /// Why a server refused a client hello.
+// Serde ignores unknown fields on internally tagged unit variants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
 #[serde(tag = "code", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Rejection {
     /// Framing, CBOR, field, role or key material the protocol does not accept.
-    Malformed,
+    Malformed {},
     /// A protocol name or version this server does not speak.
-    UnsupportedProtocol,
+    UnsupportedProtocol {},
     /// A proof that verifies the captured body under none of this server's names.
-    InvalidSignature,
+    InvalidSignature {},
     /// A hello for a different endpoint than the one it reached.
-    WrongTarget,
+    WrongTarget {},
     /// A continuation hello from another identity than the one that opened it.
-    WrongPeer,
+    WrongPeer {},
     /// A nonce this server has already accepted.
-    ReusedNonce,
+    ReusedNonce {},
     /// A timestamp outside the window of this server's synchronized clock.
     /// The rejected nonce stays unrecorded.
     ClockSkew {
@@ -101,12 +102,12 @@ rpc_toolkit::ts_export!(Rejection, namespaces = ["session"]);
 impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&match self {
-            Self::Malformed => t!("sign.session.malformed"),
-            Self::UnsupportedProtocol => t!("sign.session.unsupported-protocol"),
-            Self::InvalidSignature => t!("middleware.auth.invalid-request-signature"),
-            Self::WrongTarget => t!("sign.session.wrong-target"),
-            Self::WrongPeer => t!("sign.session.wrong-peer"),
-            Self::ReusedNonce => t!("middleware.auth.replay-attack-detected"),
+            Self::Malformed {} => t!("sign.session.malformed"),
+            Self::UnsupportedProtocol {} => t!("sign.session.unsupported-protocol"),
+            Self::InvalidSignature {} => t!("middleware.auth.invalid-request-signature"),
+            Self::WrongTarget {} => t!("sign.session.wrong-target"),
+            Self::WrongPeer {} => t!("sign.session.wrong-peer"),
+            Self::ReusedNonce {} => t!("middleware.auth.replay-attack-detected"),
             Self::ClockSkew { .. } => t!("middleware.auth.timestamp-not-within-30s"),
         })
     }
@@ -152,7 +153,7 @@ impl Rejection {
 }
 
 fn malformed() -> Error {
-    Rejection::Malformed.error(ErrorKind::InvalidSignature)
+    Rejection::Malformed {}.error(ErrorKind::InvalidSignature)
 }
 
 fn invalid() -> Error {
@@ -211,7 +212,7 @@ async fn decode(
         return Err(malformed());
     }
     if message.protocol != PROTOCOL || message.version != VERSION {
-        return Err(Rejection::UnsupportedProtocol.error(ErrorKind::InvalidSignature));
+        return Err(Rejection::UnsupportedProtocol {}.error(ErrorKind::InvalidSignature));
     }
     let proof = RequestProof::from(proof);
     let context = proof.verify_commitment(&wire[..body_end], contexts).await?;
@@ -372,10 +373,10 @@ where
         return Err(malformed());
     };
     if &target != expected_target {
-        return Err(Rejection::WrongTarget.error(ErrorKind::InvalidSignature));
+        return Err(Rejection::WrongTarget {}.error(ErrorKind::InvalidSignature));
     }
     if expected_peer.is_some_and(|expected| expected != &proof.signer) {
-        return Err(Rejection::WrongPeer.error(ErrorKind::InvalidSignature));
+        return Err(Rejection::WrongPeer {}.error(ErrorKind::InvalidSignature));
     }
     let secret = ephemeral();
     let shared = secret.diffie_hellman(&PublicKey::from(remote.0));

@@ -168,10 +168,11 @@ impl RequestProof {
                     .is_ok()
             })
             .ok_or_else(|| {
-                crate::sign::session::Rejection::InvalidSignature.error(ErrorKind::InvalidSignature)
+                crate::sign::session::Rejection::InvalidSignature {}
+                    .error(ErrorKind::InvalidSignature)
             })?;
         self.commitment.verify_bytes(body).await.map_err(|_| {
-            crate::sign::session::Rejection::InvalidSignature.error(ErrorKind::InvalidSignature)
+            crate::sign::session::Rejection::InvalidSignature {}.error(ErrorKind::InvalidSignature)
         })?;
         Ok(context.clone())
     }

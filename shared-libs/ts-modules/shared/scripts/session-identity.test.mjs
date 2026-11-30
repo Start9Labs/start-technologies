@@ -154,6 +154,13 @@ test('nothing but an exact reject record reads as one', async () => {
   const body = { ...(await decodeFirst(record)).value }
   for (const changed of [
     { ...body, hello: { ...body.hello, extra: 1 } },
+    {
+      ...body,
+      hello: {
+        ...body.hello,
+        reason: { ...body.hello.reason, extra: 1 },
+      },
+    },
     { ...body, hello: { ...body.hello, reason: { code: 'unknown' } } },
     { ...body, protocol: 'Other' },
   ])

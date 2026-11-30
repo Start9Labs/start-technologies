@@ -463,7 +463,7 @@ impl NonceCache {
         }
         // Replay errors must not trigger key-revocation logout.
         if !self.seen.insert(nonce) {
-            return Err(Rejection::ReusedNonce.error(ErrorKind::InvalidSignature));
+            return Err(Rejection::ReusedNonce {}.error(ErrorKind::InvalidSignature));
         }
         if now.is_none() {
             while self.order.len() >= MAX_UNTIMED_NONCES {
@@ -523,7 +523,7 @@ async fn verify_request_signature_with_address<C: SignatureAuthContext>(
                 contexts = ?identities,
                 "request signature failed verification for every known server identity"
             );
-            return Err(Rejection::InvalidSignature.error(ErrorKind::Authorization));
+            return Err(Rejection::InvalidSignature {}.error(ErrorKind::Authorization));
         };
         address
     };

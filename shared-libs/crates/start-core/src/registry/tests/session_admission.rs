@@ -49,7 +49,7 @@ async fn replayed_rpc_initiation_is_rejected_by_the_live_admission_policy() {
     )
     .await
     .unwrap();
-    rejected(&secure_url(&url), &captured, Rejection::ReusedNonce).await;
+    rejected(&secure_url(&url), &captured, Rejection::ReusedNonce {}).await;
 }
 
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn rpc_intent_cannot_redeem_a_guid_or_burn_the_rpc_nonce() {
     rejected(
         &ws_url(&url, &format!("ws/rpc/{guid}")),
         prepared.message(),
-        Rejection::WrongTarget,
+        Rejection::WrongTarget {},
     )
     .await;
     EncryptedSocket::initiate(
@@ -93,7 +93,7 @@ async fn continuation_intent_rejects_a_different_guid_before_nonce_consumption()
     rejected(
         &ws_url(&url, &format!("ws/rpc/{other}")),
         prepared.message(),
-        Rejection::WrongTarget,
+        Rejection::WrongTarget {},
     )
     .await;
     let (_, mut stream) = EncryptedSocket::initiate(
@@ -141,7 +141,7 @@ async fn rpc_and_guid_admission_consume_the_same_nonce_cache() {
     rejected(
         &ws_url(&url, &format!("ws/rpc/{guid}")),
         &wire,
-        Rejection::ReusedNonce,
+        Rejection::ReusedNonce {},
     )
     .await;
 }

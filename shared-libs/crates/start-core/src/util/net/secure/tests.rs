@@ -938,15 +938,15 @@ async fn another_rejection_reaches_the_client_with_its_reason_and_no_retry() {
         let calls = calls.clone();
         move |_: &RequestCommitment| {
             calls.fetch_add(1, Ordering::SeqCst);
-            Err(Rejection::ReusedNonce.error(ErrorKind::InvalidSignature))
+            Err(Rejection::ReusedNonce {}.error(ErrorKind::InvalidSignature))
         }
     }))
     .await;
     let error = initiate(&url).await.err().unwrap();
-    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce));
+    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce {}));
     assert_eq!(
         Rejection::of(&completion.await.unwrap().err().unwrap()),
-        Some(&Rejection::ReusedNonce)
+        Some(&Rejection::ReusedNonce {})
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -982,10 +982,10 @@ async fn a_malformed_record_is_rejected_as_malformed() {
         .unwrap();
     assert_eq!(
         Rejection::from_record(&response),
-        Some(Rejection::Malformed)
+        Some(Rejection::Malformed {})
     );
     assert_eq!(
         Rejection::of(&completion.await.unwrap().err().unwrap()),
-        Some(&Rejection::Malformed)
+        Some(&Rejection::Malformed {})
     );
 }

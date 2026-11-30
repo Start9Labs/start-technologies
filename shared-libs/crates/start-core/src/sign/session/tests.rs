@@ -209,7 +209,7 @@ async fn strict_admission_kinds_reject_signed_alternative_representations() {
         .await
         .err()
         .unwrap_or_else(|| panic!("alternative representation {case} was admitted"));
-        assert_eq!(Rejection::of(&error), Some(&Rejection::Malformed), "{case}");
+        assert_eq!(Rejection::of(&error), Some(&Rejection::Malformed {}), "{case}");
     }
 }
 
@@ -243,7 +243,7 @@ async fn strict_admission_kinds_also_apply_to_proof_metadata() {
         }
         let mut wire = body.to_vec();
         serde_cbor::ser::into_writer(&value, &mut wire).unwrap();
-        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed).await;
+        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed {}).await;
     }
 }
 
@@ -313,7 +313,7 @@ async fn missing_or_unconfigured_ingress_identities_fail_before_nonce_consumptio
         .await
         .err()
         .unwrap();
-        assert_eq!(Rejection::of(&error), Some(&Rejection::InvalidSignature));
+        assert_eq!(Rejection::of(&error), Some(&Rejection::InvalidSignature {}));
     }
 }
 
@@ -423,7 +423,7 @@ async fn context_role_and_protocol_are_authenticated() {
         client.message(),
         "other.test",
         None,
-        Rejection::InvalidSignature,
+        Rejection::InvalidSignature {},
     )
     .await;
     for changed in [
@@ -437,7 +437,7 @@ async fn context_role_and_protocol_are_authenticated() {
             &changed,
             "server.test",
             None,
-            Rejection::UnsupportedProtocol,
+            Rejection::UnsupportedProtocol {},
         )
         .await;
     }
@@ -452,12 +452,12 @@ async fn context_role_and_protocol_are_authenticated() {
         .await,
         resign(client.message(), &key, |message| {
             message.hello = Hello::Reject {
-                reason: Rejection::ReusedNonce,
+                reason: Rejection::ReusedNonce {},
             }
         })
         .await,
     ] {
-        reject_before_nonce(&changed, "server.test", None, Rejection::Malformed).await;
+        reject_before_nonce(&changed, "server.test", None, Rejection::Malformed {}).await;
     }
 }
 
@@ -469,7 +469,7 @@ async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
         client.message(),
         "server.test",
         Some(&signer(14).verifying_key().await.unwrap()),
-        Rejection::WrongPeer,
+        Rejection::WrongPeer {},
     )
     .await;
     let low_order = resign(client.message(), &key, |message| {
@@ -479,7 +479,7 @@ async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
         };
     })
     .await;
-    reject_before_nonce(&low_order, "server.test", None, Rejection::Malformed).await;
+    reject_before_nonce(&low_order, "server.test", None, Rejection::Malformed {}).await;
 }
 
 #[tokio::test]
@@ -507,7 +507,7 @@ async fn signed_intent_cannot_be_redirected_between_rpc_and_continuations_or_bet
         .await
         .err()
         .unwrap();
-        assert_eq!(Rejection::of(&error), Some(&Rejection::WrongTarget));
+        assert_eq!(Rejection::of(&error), Some(&Rejection::WrongTarget {}));
     }
     let client = PreparedClient::new(&key, "server.test", a.clone())
         .await
@@ -566,7 +566,7 @@ async fn body_and_identity_substitution_fail_proof_verification() {
         &with_proof(&changed, &proof),
         "server.test",
         None,
-        Rejection::InvalidSignature,
+        Rejection::InvalidSignature {},
     )
     .await;
     proof.signer = signer(19).verifying_key().await.unwrap();
@@ -574,7 +574,7 @@ async fn body_and_identity_substitution_fail_proof_verification() {
         &with_proof(body, &proof),
         "server.test",
         None,
-        Rejection::InvalidSignature,
+        Rejection::InvalidSignature {},
     )
     .await;
 }
@@ -750,7 +750,7 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
     let client = client(&key).await;
     let mut trailing = client.message().to_vec();
     trailing.push(0xf6);
-    reject_before_nonce(&trailing, "server.test", None, Rejection::Malformed).await;
+    reject_before_nonce(&trailing, "server.test", None, Rejection::Malformed {}).await;
     let (body, _) = split_proof(client.message());
     for duplicate in [false, true] {
         let mut value: serde_cbor::Value = serde_cbor::de::from_reader(body).unwrap();
@@ -770,7 +770,7 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
             &with_proof(&body, &proof),
             "server.test",
             None,
-            Rejection::Malformed,
+            Rejection::Malformed {},
         )
         .await;
     }
@@ -783,7 +783,7 @@ async fn malformed_and_oversized_envelopes_do_not_reach_replay_policy() {
         b"{\"payload\":\"bad\",\"proof\":\"\"}".to_vec(),
         b"{}".to_vec(),
     ] {
-        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed).await;
+        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed {}).await;
     }
     assert_eq!(wire_profile()["version"], VERSION);
 }
@@ -804,6 +804,40 @@ async fn a_reject_record_is_unsigned_and_nothing_else_reads_as_one() {
     let (_, response, _) = accept_rpc(&signer(2), prepared.message()).await;
     assert_eq!(Rejection::from_record(&response), None);
     assert!(client(&signer(1)).await.finish(&record).await.is_err());
+}
+
+#[test]
+fn reject_reason_fields_are_strict() {
+    use serde_cbor::Value;
+
+    for reason in [
+        Rejection::Malformed {},
+        Rejection::UnsupportedProtocol {},
+        Rejection::InvalidSignature {},
+        Rejection::WrongTarget {},
+        Rejection::WrongPeer {},
+        Rejection::ReusedNonce {},
+        Rejection::ClockSkew {
+            timestamp: Integer(1_900_000_000),
+        },
+    ] {
+        let record = reason.record().unwrap();
+        assert_eq!(Rejection::from_record(&record), Some(reason.clone()));
+        let mut message: Value = serde_cbor::de::from_reader(record.as_slice()).unwrap();
+        for copies in 1..=2 {
+            let Value::Map(fields) = cbor_field(cbor_field(&mut message, "hello"), "reason") else {
+                panic!("expected reason map")
+            };
+            fields.push((Value::Text("extra".into()), Value::Integer(1.into())));
+            let mut changed = Vec::new();
+            serde_cbor::ser::into_writer(&message, &mut changed).unwrap();
+            assert_eq!(
+                Rejection::from_record(&changed),
+                None,
+                "{reason:?}, {copies} extra field(s)"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -836,7 +870,7 @@ fn reject_records_match_the_browser_golden() {
             ),
         ),
         (
-            Rejection::ReusedNonce,
+            Rejection::ReusedNonce {},
             concat!(
                 "a36870726f746f636f6c7153746172742d5250432d53657373696f6e",
                 "6776657273696f6e016568656c6c6fa264726f6c656672656a656374",

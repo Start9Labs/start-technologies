@@ -123,7 +123,7 @@ fn retaining_decoder(header: usize, maximum: usize) -> LengthDelimitedCodec {
 }
 
 fn malformed_handshake() -> Error {
-    Rejection::Malformed.error(ErrorKind::InvalidRequest)
+    Rejection::Malformed {}.error(ErrorKind::InvalidRequest)
 }
 
 /// The client's error for a server's refusal after any clock-skew retry.
@@ -139,7 +139,7 @@ fn refused(rejection: Rejection) -> Error {
 
 fn log_rejection(rejection: &Rejection) {
     match rejection {
-        Rejection::Malformed | Rejection::UnsupportedProtocol => {
+        Rejection::Malformed {} | Rejection::UnsupportedProtocol {} => {
             tracing::debug!(?rejection, "refused encrypted session hello")
         }
         _ => tracing::info!(?rejection, "refused encrypted session hello"),
