@@ -2568,7 +2568,8 @@ port assignments set with `access-point.set-ports`. An access point's radios kee
 and use automatic channel selection without DFS channels. A digest of all payloads decides whether the generation advances
 (`/etc/startwrt/sync.json`), so a
 change anywhere reaches every live access point within seconds with no hook in the code that
-made it. An access point behind the current generation is pushed to over the tunnel. A push whose
+made it. A generation below one an access point applied, as after restoring a backup, advances
+past it. An access point behind the current generation is pushed to over the tunnel. A push whose
 request fails is confirmed by the access point's next status report if it applied the payload
 anyway; otherwise it is reported as failed and retried after 30 s. An access point that is dark
 reopens only once it has applied the main router's current generation. Status calls and pushes run

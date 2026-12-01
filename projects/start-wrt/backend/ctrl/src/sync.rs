@@ -167,6 +167,20 @@ pub fn floor_generation(generation: u64, registry: &[AccessPoint]) -> u64 {
         .fold(generation, u64::max)
 }
 
+/// Moves the state to the generation to announce. Returns whether it moved.
+///
+/// A generation raised to the floor is issued anew above it: the payload an
+/// access point applied there may differ from the current one.
+fn advance(state: &mut State, digest: String, registry: &[AccessPoint]) -> bool {
+    let floor = floor_generation(state.generation, registry);
+    if floor == state.generation && state.digest == digest {
+        return false;
+    }
+    state.generation = floor + 1;
+    state.digest = digest;
+    true
+}
+
 /// Copies what `tick` learned about an access point onto the registry entry
 /// read afresh after it, so the registry is not held locked across the calls.
 /// Returns whether anything changed.
@@ -298,10 +312,7 @@ pub async fn tick(
     let inputs = gather().await?;
     let (snapshots, digest) = build_all(&inputs, registry);
     let mut state = load_state();
-    state.generation = floor_generation(state.generation, registry);
-    if state.digest != digest {
-        state.generation += 1;
-        state.digest = digest;
+    if advance(&mut state, digest, registry) {
         save_state(&state).await?;
         tracing::info!(
             "sync: configuration changed; generation {}",
@@ -406,6 +417,20 @@ mod tests {
         s.generation_applied = 11;
         assert_eq!(floor_generation(0, &[s.clone()]), 11);
         assert_eq!(floor_generation(12, &[s]), 12);
+    }
+
+    #[test]
+    fn generation_moves_only_on_a_change_or_a_floor_raise() {
+        let mut s = ap();
+        s.generation_applied = 7;
+        let mut state = State {
+            generation: 7,
+            digest: "d".into(),
+        };
+        assert!(!advance(&mut state, "d".into(), &[s.clone()]));
+        assert_eq!(state.generation, 7);
+        assert!(advance(&mut state, "e".into(), &[s]));
+        assert_eq!(state.generation, 8);
     }
 
     #[test]
@@ -609,5 +634,21 @@ mod tests {
             build(&inputs(), &s, 0).ports,
             BTreeMap::from([("eth0".to_string(), Some(1))])
         );
+    }
+
+    #[test]
+    fn a_restored_lower_generation_issues_one_above_what_was_applied() {
+        let mut s = ap();
+        s.generation_applied = 11;
+        let mut state = State {
+            generation: 4,
+            digest: "d".into(),
+        };
+        assert!(advance(&mut state, "d".into(), &[s.clone()]));
+        assert_eq!(state.generation, 12);
+        assert!(!advance(&mut state, "d".into(), &[s.clone()]));
+        assert_eq!(state.generation, 12);
+        assert!(advance(&mut state, "e".into(), &[s]));
+        assert_eq!((state.generation, state.digest.as_str()), (13, "e"));
     }
 }
