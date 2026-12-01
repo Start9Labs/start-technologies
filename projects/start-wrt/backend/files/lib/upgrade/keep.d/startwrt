@@ -19,6 +19,5 @@
 /etc/startwrt/ipv6_neighbors.json
 # The persistent system log (system.log_file) and its rotated half.
 /var/log/
-# Stock /etc/config saved aside at first adopt (package mode) — the only copy
-# of the router's pre-StartWRT configuration, and what a revert restores from.
+# A package install's copy of the router's pre-StartWRT configuration.
 /etc/startwrt/stock-config/

@@ -1318,3 +1318,33 @@ fn test_map_list_rewrites_and_drops() {
     assert!(out.contains("'[::]:8080'"), "{out}");
     assert!(!out.contains("listen_https"), "{out}");
 }
+
+#[test]
+fn test_words_reads_option_and_list_spellings() {
+    let arena = Arena::new();
+    let text = "config zone\n\toption network 'lan guest'\n\
+                config zone\n\tlist network 'lan'\n\tlist network 'guest'\n";
+    let cfg = parse_one(&arena, text);
+
+    assert_eq!(cfg.sections[0].words("network"), ["lan", "guest"]);
+    assert_eq!(cfg.sections[1].words("network"), ["lan", "guest"]);
+    assert!(cfg.sections[0].words("device").is_empty());
+}
+
+#[test]
+fn test_option_to_list_respells_each_word() {
+    let arena = Arena::new();
+    let text = "config uhttpd main\n\toption listen_http '0.0.0.0:80 [::]:80'\n\
+                \toption home '/www'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert!(section.option_to_list("listen_http"));
+    assert!(!section.option_to_list("listen_http"));
+    assert_eq!(section.list("listen_http"), ["0.0.0.0:80", "[::]:80"]);
+    assert!(section.option("listen_http").is_none());
+
+    let out = normalize(cfg.dump_str());
+    assert!(out.contains("list listen_http '0.0.0.0:80'"), "{out}");
+    assert!(out.contains("option home '/www'"), "{out}");
+}

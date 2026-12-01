@@ -584,6 +584,7 @@ pub fn main_api<C: CtrlContext + Clone>() -> ParentHandler<C> {
         .subcommand("backup", backup::backup::<C>())
         .subcommand("diagnostics", diagnostics::diagnostics::<C>())
         .subcommand("config", config_check::config::<C>())
+        .subcommand("adopt", adopt::adopt::<C>())
 }
 
 /// Spawn a command with stdio redirected to /dev/null and wait for the

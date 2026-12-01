@@ -197,13 +197,15 @@ Enrolls nothing. Bootstrap possession works on ordinary HTTP through the shared 
 struct SetInitialPasswordParams {
     /// Minimum 12 characters, as for auth.set-password.
     password: PasswordType, // string within admitted RPC, or legacy EncryptedWire
-    /// IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+    /// IANA timezone name, e.g. "America/New_York". An unknown name, or any name
+    /// on a router not yet adopted (§ 19), is skipped.
     timezone: Option<String>,
 }
 // Response: null
 // Backend: decrypts the password, writes the root hash to /etc/shadow, revokes
-// every enrolled key, applies the timezone, disables the captive portal across
-// all dnsmasq instances. Subnet-triggered reconciliation cannot undo this cleanup.
+// every enrolled key, applies the timezone (except in guest mode, § 19), disables
+// the captive portal across all dnsmasq instances. Subnet-triggered reconciliation
+// cannot undo this cleanup.
 ```
 
 ---
@@ -229,12 +231,14 @@ struct SystemInfoResponse {
     theme: String,  // "dark" | "light" | "system"
     remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
+    image_install: bool,  // wire: `imageInstall`; true only on a StartWRT firmware image
 }
 ```
 
 ### `system.newer-versions`
 
 No auth required. Queries the Start9 registry for OS versions newer than the running firmware.
+A package install (§ 19) gets an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -257,7 +261,8 @@ verifies BLAKE3 hash + Ed25519 signatures, then runs `sysupgrade`.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
-update, and revoking the requesting key ends observation.
+update, and revoking the requesting key ends observation. Refused on a package
+install (§ 19).
 
 ```rust
 // Request:
@@ -309,6 +314,7 @@ type Progress = null | boolean | { done: number; total: number | null; units: st
 // Response: null
 // Backend: runs `firstboot -y` (wipes the overlay), then reboots after a short
 // delay so the response can reach the client
+// Errors: InvalidRequest on a package install (§ 19)
 ```
 
 ### `system.set-preferences`
@@ -2261,9 +2267,15 @@ No auth required — polled by the setup wizard.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetupStatusRes {
-    /// True when booted from removable media (setup wizard mode); wire: `setupMode`
+    /// True when a StartWRT firmware image booted from removable media (setup
+    /// wizard mode); wire: `setupMode`
     setup_mode: bool,
     disk: DiskState,
+    /// A package install the user hasn't opted into (guest mode): after login the
+    /// UI routes to the opt-in screen (§ 19). Here rather than on `adopt.status`
+    /// because routing needs it before a session exists. Turns false once
+    /// `adopt.apply` has finished applying.
+    guest: bool,
 }
 
 #[derive(Serialize)]
@@ -2278,7 +2290,7 @@ struct DiskState {
 
 ### `setup.flash`
 
-Public setup command requiring a typed response stream. `FlashParams` carries `mode`, `password: PasswordType` and optional `timezone`; unwrapped passwords require completed encrypted admission. Initial success is null, items are `SetupEvent` progress, and the final null confirms the actual provisioning result. Progress counters are not completion.
+Public setup command requiring a typed response stream, refused outside setup mode. `FlashParams` carries `mode`, `password: PasswordType` and optional `timezone`; unwrapped passwords require completed encrypted admission. Initial success is null, items are `SetupEvent` progress, and the final null confirms the actual provisioning result. Progress counters are not completion.
 
 The daemon's exclusion gate is shared with legacy `POST /api/setup/flash`. Accepted work retains that gate through worker completion; observation cancellation or transport loss never aborts firmware writes. No observer retries the command automatically. The non-Send operation reuses start-core's `make_send` runtime owner. Legacy NDJSON adapts the same operation result into Complete/Error events; typed RPC carries its outcome in the terminal instead. Legacy HTTP still requires JWE for passwords and retains the public-key endpoint. Unwrapped HTTP inputs return an NDJSON error before work starts.
 
@@ -2522,23 +2534,124 @@ struct ConfigCheck {
 
 ---
 
+## 19. Adopt (package installs)
+
+The opt-in for a StartWRT package installed on stock OpenWrt. A router where
+apk lists the package, that is not a StartWRT firmware image and has not been
+adopted, is in **guest mode**:
+the postinst has moved LuCI to loopback :8080 (`startwrt-cli prepare`), and the
+daemon serves the UI on `http://router.lan/`, proxies every other Host to LuCI,
+and runs none of the boot reconcilers. In guest mode every RPC other than
+`auth.*`, `setup.status`, `adopt.status`, `adopt.apply`, `system.info` and
+`system.get-timezones` fails with `InvalidRequest`. Both methods require a
+session (the router's root password), and a StartWRT firmware image refuses both
+with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
+adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
+then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
+the HTTP→HTTPS redirect.
+
+### `adopt.status`
+
+A dry run of adoption against the current `/etc/config` with every remediable
+conflict resolved — so it lists exactly what `apply { resolveConflicts: true }`
+would do: what it would change (remedies included), what it warns about, and
+every **conflict** — a requirement the router's configuration contradicts.
+Before a package install's first adopt, `changes` also lists what adopting changes beyond the
+configuration edits: the firewall includes it links in, and how StartWRT then runs
+the router (`backend/ctrl/src/adopt/effects.rs`). Settings of the user's own that
+StartWRT would override — reservation names it cannot use, a DHCP event script,
+firewall access to the router from the WAN, forward rules a port forward bypasses —
+are conflicts at the first adopt only, as are a LAN whose IPv6 announcement options
+are already set to something else and a SmartDNS configuration of the user's own
+at `/etc/smartdns/smartdns.conf` (area `smartdns`; confirming saves it with the
+snapshot). A first adopt on a router whose root account
+has no password lists a `password` conflict with no remedy. Nothing is written.
+
+```rust
+// Request: {}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdoptStatusRes {
+    mode: String,              // "apk" | "" (unstamped)
+    adopted: bool,
+    guest: bool,               // daemon is serving the opt-in screen
+    current_lan: Option<Ipv4Addr>, // LAN address now (None: the `lan` interface has none / is missing)
+    lan: Option<Ipv4Addr>,     // LAN address after apply; ≠ current_lan only when a remedy readdresses it
+    changes: Vec<AdoptChange>, // { file, what }: a config file, or the area a change outside one touches
+    warnings: Vec<String>,
+    conflicts: Vec<Conflict>,
+    /// A conflict has no `remedy`: `apply` refuses even with `resolveConflicts`.
+    blocked: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Conflict {
+    file: String,        // "network" | "dhcp" | … | "password" | "smartdns"
+    found: String,       // what the router has
+    requirement: String, // what StartWRT needs, and why
+    /// What `apply { resolveConflicts: true }` replaces it with; `None` = fix by hand.
+    remedy: Option<String>,
+}
+```
+
+### `adopt.apply`
+
+The opt-in; one apply runs at a time. Asserts the requirement set
+(`backend/ctrl/src/adopt/assert.rs`), links the firewall includes and reloads the
+services whose config changed. A first adopt also brings the stock-config
+snapshot taken at install up to date (every saved file but `uhttpd` and `luci`),
+applies the migrations a removed install's record leaves pending (reloading
+network, firewall, dnsmasq and odhcpd when any applied) and records the opt-in
+(`startwrt.install.adopted`) last. The daemon then runs
+the boot reconcilers it skipped and leaves guest mode — `setup.status.guest`
+turns false — **without restarting**, so the response arrives. A client that
+loses its connection mid-apply reads the outcome from `setup.status`.
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdoptApplyReq {
+    /// The user's confirmation to replace every listed conflict with its `remedy`.
+    /// Without it, any conflict fails the call and nothing is written.
+    #[serde(default)]
+    resolve_conflicts: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdoptApplyRes {
+    /// The LAN address afterwards. Differs from `status.currentLan` only when
+    /// a conflict was resolved by readdressing (to 192.168.0.1/24) — the
+    /// client's next request must go to the new address.
+    lan: Option<Ipv4Addr>,
+    changes: Vec<AdoptChange>,
+    warnings: Vec<String>,
+}
+// Errors: InvalidRequest listing the unresolved conflicts (resolveConflicts
+// false, or a conflict with no remedy); nothing is written.
+```
+
+---
+
 ## HTTP Routes
 
 Every RPC method above uses JSON-RPC 2.0 through **`/rpc/v2`** for keyed browser/CLI sessions, or **`POST /rpc/v1`** for anonymous and compatibility callers.
 The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 
-| Route                                              | Method                                  | Auth                                                                                                                                     | Purpose                                                                                         |
-| -------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `/rpc/v2`                                          | WebSocket GET / HTTP/2 extended CONNECT | Signed-DH admission + live authorization (see § 1)                                                                                       | Encrypted JSON-RPC for keyed browser and CLI calls                                              |
-| `/rpc/v1`                                          | POST                                    | Request signature or local token (see § 1)                                                                                               | JSON-RPC 2.0 compatibility/anonymous endpoint                                                   |
-| `/rest/rpc/{guid}`                                 | GET/POST                                | GUID capability (one-shot)                                                                                                               | RPC continuation: binary download (backup, diagnostics) / upload (restore); 64 MiB body limit   |
-| `/rpc/v2/{guid}`                                   | WebSocket                               | Single-use GUID capability + fresh signed-DH hello for that GUID from any identity valid for the server's names; no clock or nonce check | Encrypted legacy streaming: update progress (`system.update`), live logs (`system.logs-follow`) |
-| `/ws/rpc/{guid}`                                   | WebSocket                               | Same single-use GUID capability                                                                                                          | Plaintext legacy streaming                                                                      |
-| `/api/setup/flash`                                 | POST                                    | None (setup wizard)                                                                                                                      | Streams NDJSON `SetupEvent` progress while flashing the eMMC; one flash at a time               |
-| `/static/local-root-ca.crt`                        | GET                                     | None                                                                                                                                     | Root CA certificate download                                                                    |
-| `/static/local-root-ca.mobileconfig`               | GET                                     | None                                                                                                                                     | Root CA as an Apple configuration profile                                                       |
-| `/cgi-bin/*`, `/luci-static/*`, `/ubus`, `/ubus/*` | any                                     | LuCI's own; HTTPS only                                                                                                                   | Reverse proxy to uhttpd (LuCI) on localhost:8080; `/luci` redirects to `/cgi-bin/luci`          |
-| everything else                                    | any                                     | None                                                                                                                                     | Embedded web UI                                                                                 |
+| Route                                              | Method                                  | Auth                                                                                                                                     | Purpose                                                                                                                |
+| -------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `/rpc/v2`                                          | WebSocket GET / HTTP/2 extended CONNECT | Signed-DH admission + live authorization (see § 1)                                                                                       | Encrypted JSON-RPC for keyed browser and CLI calls                                                                     |
+| `/rpc/v1`                                          | POST                                    | Request signature or local token (see § 1)                                                                                               | JSON-RPC 2.0 compatibility/anonymous endpoint                                                                          |
+| `/rest/rpc/{guid}`                                 | GET/POST                                | GUID capability (one-shot)                                                                                                               | RPC continuation: binary download (backup, diagnostics) / upload (restore); 64 MiB body limit                          |
+| `/rpc/v2/{guid}`                                   | WebSocket                               | Single-use GUID capability + fresh signed-DH hello for that GUID from any identity valid for the server's names; no clock or nonce check | Encrypted legacy streaming: update progress (`system.update`), live logs (`system.logs-follow`)                        |
+| `/ws/rpc/{guid}`                                   | WebSocket                               | Same single-use GUID capability                                                                                                          | Plaintext legacy streaming                                                                                             |
+| `/api/setup/flash`                                 | POST                                    | None (setup wizard)                                                                                                                      | Streams NDJSON `SetupEvent` progress while flashing the eMMC; one flash at a time                                      |
+| `/static/local-root-ca.crt`                        | GET                                     | None                                                                                                                                     | Root CA certificate download                                                                                           |
+| `/static/local-root-ca.mobileconfig`               | GET                                     | None                                                                                                                                     | Root CA as an Apple configuration profile                                                                              |
+| `/cgi-bin/*`, `/luci-static/*`, `/ubus`, `/ubus/*` | any                                     | LuCI's own; HTTPS only, except in guest mode (§ 19)                                                                                      | Reverse proxy to uhttpd (LuCI) on localhost:8080; `/luci` redirects to `/cgi-bin/luci`                                 |
+| everything else                                    | any                                     | None                                                                                                                                     | Embedded web UI. In guest mode (§ 19) only for Host `router.lan`; every other Host is proxied to LuCI at the same path |
 
 ---
 
@@ -2639,8 +2752,10 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `diagnostics.create`                | Diagnostics     |                             |
 | `dns.injected-list`                 | DNS Injection   |                             |
 | `config.check`                      | Config Check    |                             |
+| `adopt.status`                      | Adopt           | Dry run                     |
+| `adopt.apply`                       | Adopt           | The opt-in                  |
 
-**Totals:** 85 RPC methods across 18 categories, plus the HTTP/WebSocket routes
+**Totals:** 87 RPC methods across 19 categories, plus the HTTP/WebSocket routes
 table above and the deprecated generic endpoints below.
 
 ---

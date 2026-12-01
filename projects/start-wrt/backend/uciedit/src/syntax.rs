@@ -360,6 +360,52 @@ impl<'a> Section<'a> {
             .collect()
     }
 
+    /// Every word of a value, whichever of `option` and `list` spells it.
+    pub fn words(&self, name: &str) -> Vec<String> {
+        self.lines
+            .iter()
+            .flat_map(|line| match line {
+                Line::Option { option, value, .. } if option.as_str() == name => value
+                    .as_str()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+                Line::List { list, item, .. } if list.as_str() == name => {
+                    vec![item.as_str().into_owned()]
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Respells an `option` as one `list` item per word; returns whether anything changed.
+    pub fn option_to_list(&mut self, name: &str) -> bool {
+        let Some(at) = self.lines.iter().position(
+            |line| matches!(line, Line::Option { option, .. } if option.as_str() == name),
+        ) else {
+            return false;
+        };
+        let Line::Option { value, .. } = &self.lines[at] else {
+            return false;
+        };
+        let words: Vec<String> = value
+            .as_str()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let arena = self.arena;
+        let items: Vec<Line<'a>> = words
+            .into_iter()
+            .map(|word| Line::List {
+                list: Token::from_str(arena.alloc(name.to_string()).as_str(), arena),
+                item: Token::from_string(word, arena),
+                comment: LineComment::None,
+            })
+            .collect();
+        self.lines.splice(at..=at, items);
+        true
+    }
+
     /// Skips an item already present.
     pub fn push_list(&mut self, name: &str, item: impl fmt::Display) -> bool {
         let item = item.to_string();

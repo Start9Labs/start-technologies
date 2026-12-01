@@ -19,7 +19,7 @@ use crate::progress::{FullProgress, FullProgressTracker, ProgressUnits};
 use crate::registry::device_info::DeviceInfo;
 use crate::registry::os::{asset_for_platform, OsVersionInfo, SIG_CONTEXT};
 use crate::registry::{self};
-use crate::{CtrlContext, ServerContext};
+use crate::ServerContext;
 
 #[cfg(test)]
 mod tests;
@@ -98,12 +98,10 @@ pub async fn update_system(
             progress: None,
         })
     };
-    // A registry update is a firmware `sysupgrade`. In package mode the
-    // firmware belongs to the board's own OpenWrt, and the image we would
-    // flash is a different device's — refuse rather than brick it.
-    if !crate::adopt::registry_updates_apply(&ctx.uci_root()).await {
+    if !crate::adopt::is_image_install() {
         return Err(Error::other(
-            "this router runs StartWRT as an OpenWrt package — update it with              `apk add` instead of a firmware image",
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
         ));
     }
 
@@ -298,7 +296,7 @@ fn progress_until_done(
     )
 }
 
-// Must match `keep.d/startwrt` in `build/stage-files.sh`.
+// Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
 fn write_pending_marker(target_ver: &str) {

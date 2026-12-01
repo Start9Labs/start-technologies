@@ -16,20 +16,19 @@ use crate::ssl::ROUTER_HOSTNAME;
 
 const CAPTIVE_CONF_NAME: &str = "captive-portal.conf";
 const CAPTIVE_LOCK_PATH: &str = "/var/lock/startwrt-captive.lock";
+const GUEST_CONF_NAME: &str = "startwrt-guest.conf";
+
+/// Resolves only `router.lan`; every other name keeps resolving normally. A
+/// host record answers other types with NODATA rather than NXDOMAIN.
+fn guest_content(lan: std::net::Ipv4Addr) -> String {
+    format!(
+        "host-record={host},{lan}\ndhcp-option=114,http://{host}/\n",
+        host = crate::adopt::GUEST_HOST
+    )
+}
 
 fn captive_content(lan: std::net::Ipv4Addr) -> String {
     format!("address=/#/{lan}\naddress=/#/::\ndhcp-option=114,http://{lan}/\n")
-}
-
-/// The LAN's address, else the factory default.
-async fn lan_address() -> std::net::Ipv4Addr {
-    let lan = async {
-        let bytes = uciedit::read_all("/etc/config", &["network"]).await.ok()?;
-        let arena = uciedit::Arena::new();
-        let cfgs = bytes.parse(&arena).ok()?;
-        crate::profiles::get_lan_ip(&cfgs)
-    };
-    lan.await.unwrap_or(std::net::Ipv4Addr::new(192, 168, 0, 1))
 }
 
 /// Caches configured DNS hijacking, independently of dnsmasq process availability.
@@ -86,9 +85,13 @@ fn lan_instance(mut instances: Vec<(String, String)>) -> Option<(String, String)
 }
 
 fn active_instances(instances: Vec<(String, String)>) -> Vec<(String, String)> {
+    instances_with(CAPTIVE_CONF_NAME, instances)
+}
+
+fn instances_with(drop_in: &str, instances: Vec<(String, String)>) -> Vec<(String, String)> {
     instances
         .into_iter()
-        .filter(|(_, dir)| Path::new(dir).join(CAPTIVE_CONF_NAME).exists())
+        .filter(|(_, dir)| Path::new(dir).join(drop_in).exists())
         .collect()
 }
 
@@ -123,7 +126,7 @@ async fn enable_dns_hijack() -> Result<(), Error> {
             .map_err(|e| Error::new(eyre!("failed to create {dir}: {e}"), ErrorKind::Filesystem))?;
     }
 
-    let content = captive_content(lan_address().await);
+    let content = captive_content(crate::profiles::read_lan_ip(Path::new("/etc/config")).await);
     let changed = fs::read_to_string(&conf).ok().as_deref() != Some(content.as_str());
     if changed {
         fs::write(&conf, content).map_err(|e| {
@@ -161,17 +164,68 @@ async fn disable_dns_hijack() -> Result<(), Error> {
     Ok(())
 }
 
+/// Publishes `router.lan` for the opt-in screen. Idempotent.
+/// Follows the LAN address; a LAN without a static one announces nothing.
+pub async fn enable_guest_portal() -> Result<(), Error> {
+    let Some(lan) = crate::profiles::configured_lan_ip(Path::new("/etc/config")).await else {
+        return disable_guest_portal().await;
+    };
+    let (instance, dir) = find_dnsmasq_conf_dir()?;
+    let conf = Path::new(&dir).join(GUEST_CONF_NAME);
+    let content = guest_content(lan);
+    if fs::read_to_string(&conf).ok().as_deref() == Some(content.as_str()) {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)
+        .map_err(|e| Error::new(eyre!("failed to create {dir}: {e}"), ErrorKind::Filesystem))?;
+    fs::write(&conf, content).map_err(|e| {
+        Error::new(
+            eyre!("failed to write {}: {e}", conf.display()),
+            ErrorKind::Filesystem,
+        )
+    })?;
+    let restarted = restart_dnsmasq(&instance).await;
+    if restarted.is_err() {
+        // The next call writes it again and retries the restart.
+        let _ = fs::remove_file(&conf);
+    }
+    restarted
+}
+
+/// Withdraws the guest announcement from every instance.
+pub async fn disable_guest_portal() -> Result<(), Error> {
+    let announced = instances_with(
+        GUEST_CONF_NAME,
+        crate::devices::generated_dnsmasq_instance_option("conf-dir"),
+    );
+    for (instance, dir) in announced {
+        let conf = Path::new(&dir).join(GUEST_CONF_NAME);
+        fs::remove_file(&conf).map_err(|e| {
+            Error::new(
+                eyre!("failed to remove {}: {e}", conf.display()),
+                ErrorKind::Filesystem,
+            )
+        })?;
+        restart_dnsmasq(&instance).await?;
+    }
+    Ok(())
+}
+
 /// Check if the admin (root) password has been set in /etc/shadow.
 ///
 /// Synchronous version of the check in auth.rs — reads /etc/shadow directly.
 pub fn is_admin_password_set() -> Result<bool, Error> {
-    let shadow = fs::read_to_string("/etc/shadow").map_err(|e| {
+    admin_password_set_at(Path::new("/etc/shadow"))
+}
+
+pub(crate) fn admin_password_set_at(shadow: &Path) -> Result<bool, Error> {
+    let contents = fs::read_to_string(shadow).map_err(|e| {
         Error::new(
-            eyre!("failed to read /etc/shadow: {e}"),
+            eyre!("failed to read {}: {e}", shadow.display()),
             ErrorKind::Filesystem,
         )
     })?;
-    Ok(root_password_set(&shadow))
+    Ok(root_password_set(&contents))
 }
 
 pub(crate) fn root_password_set(shadow: &str) -> bool {
@@ -309,6 +363,21 @@ mod tests {
     use axum::body::Body;
 
     use super::*;
+
+    #[test]
+    fn guest_content_announces_only_the_wizard_host() {
+        let conf = guest_content(std::net::Ipv4Addr::new(192, 168, 1, 1));
+        assert!(
+            conf.contains("host-record=router.lan,192.168.1.1\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("address="), "{conf}");
+        assert!(
+            conf.contains("dhcp-option=114,http://router.lan/\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("/#/"), "{conf}");
+    }
 
     #[test]
     fn dropins_remain_discoverable_when_the_lan_instance_changes() {

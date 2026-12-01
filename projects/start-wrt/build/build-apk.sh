@@ -2,7 +2,10 @@
 set -eo pipefail
 
 # Usage: build-apk.sh --pin     writes the SDK pin to build/openwrt-sdk-version
-#        STARTWRT_PREBUILT=<aarch64 binary> STARTWRT_VERSION=<version> OUT=<.apk> build-apk.sh
+#        STARTWRT_PREBUILT=<aarch64 binary> STARTWRT_VERSION=<version> \
+#          STARTWRT_PKGARCHES="<OpenWrt package architectures>" OUT_PREFIX=<path prefix> build-apk.sh
+#        Writes <OUT_PREFIX><architecture>.apk for each architecture.
+#        A relative STARTWRT_PREBUILT is taken from the repo root.
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -18,7 +21,7 @@ RELEASE_BASE="https://downloads.openwrt.org/releases/$OPENWRT_VERSION/$SDK_TARGE
 if [ "$1" = "--pin" ]; then
 	echo "==> Resolving SDK for OpenWrt $OPENWRT_VERSION ($SDK_TARGET_PATH)..."
 	sums=$(curl -fsSL "$RELEASE_BASE/sha256sums")
-	line=$(echo "$sums" | grep -E ' \*?openwrt-sdk-.*\.tar\.(xz|zst)$' | head -1)
+	line=$(echo "$sums" | grep -E ' \*?openwrt-sdk-.*\.tar\.(xz|zst)$' | head -1 || true)
 	if [ -z "$line" ]; then
 		echo "ERROR: no openwrt-sdk tarball in $RELEASE_BASE/sha256sums" >&2
 		exit 1
@@ -40,13 +43,25 @@ if [ -z "$STARTWRT_SDK_URL" ] || [ -z "$STARTWRT_SDK_SHA256" ]; then
 	echo "ERROR: SDK pin is empty — run '$PROJECT_DIR/build/build-apk.sh --pin' first" >&2
 	exit 1
 fi
+case "$STARTWRT_PREBUILT" in
+"" | /*) ;;
+*) STARTWRT_PREBUILT="$ROOT/$STARTWRT_PREBUILT" ;;
+esac
 if [ -z "$STARTWRT_PREBUILT" ] || [ ! -f "$STARTWRT_PREBUILT" ]; then
 	echo "ERROR: STARTWRT_PREBUILT must point at the cross-built startwrt binary" >&2
 	echo "       (make start-wrt-aarch64 builds it)" >&2
 	exit 1
 fi
-if [ -z "$OUT" ]; then
-	echo "ERROR: OUT must name the destination .apk path" >&2
+if [ -z "$STARTWRT_VERSION" ]; then
+	echo "ERROR: STARTWRT_VERSION must name the package version" >&2
+	exit 1
+fi
+if [ -z "$STARTWRT_PKGARCHES" ]; then
+	echo "ERROR: STARTWRT_PKGARCHES must list the OpenWrt package architectures to label" >&2
+	exit 1
+fi
+if [ -z "$OUT_PREFIX" ]; then
+	echo "ERROR: OUT_PREFIX must name the destination path up to the architecture" >&2
 	exit 1
 fi
 
@@ -81,22 +96,39 @@ if [ ! -f "$STAMP" ]; then
 fi
 
 # --- 2. Wire in our package + build ---
-ln -sfn "$ROOT/$PROJECT_DIR/package/startwrt" "$SDK_ROOT/package/startwrt"
+# A package outside the SDK records its absolute path as the apk's origin.
+rm -rf "$SDK_ROOT/package/startwrt"
+cp -r "$ROOT/$PROJECT_DIR/package/startwrt" "$SDK_ROOT/package/startwrt"
 
-echo "==> Building startwrt apk (version $STARTWRT_VERSION)..."
+# The SDK's top-level make repackages every kernel module the package depends on.
+sdk_make() {
+	make -C "$SDK_ROOT/package/startwrt" TOPDIR="$ROOT/$SDK_ROOT" "$@" \
+		STARTWRT_SRC="$ROOT/$PROJECT_DIR" \
+		STARTWRT_PREBUILT="$STARTWRT_PREBUILT" \
+		STARTWRT_VERSION="$STARTWRT_VERSION" \
+		STARTWRT_PKGARCH="$arch" >/dev/null
+}
 make -C "$SDK_ROOT" defconfig >/dev/null
-make -C "$SDK_ROOT" "package/startwrt/compile" -j"$(nproc)" \
-	STARTWRT_SRC="$ROOT/$PROJECT_DIR" \
-	STARTWRT_PREBUILT="$ROOT/$STARTWRT_PREBUILT" \
-	STARTWRT_VERSION="$STARTWRT_VERSION"
+mkdir -p "$(dirname "$OUT_PREFIX")"
+for arch in $STARTWRT_PKGARCHES; do
+	echo "==> Building startwrt apk for $arch (version $STARTWRT_VERSION)..."
+	# The SDK's stamps cover package/startwrt alone, and its file name omits the architecture.
+	sdk_make clean
+	sdk_make compile
 
-# --- 3. Collect the artifact ---
-apk=$(find "$SDK_ROOT/bin/packages" -name "startwrt-${STARTWRT_VERSION}*.apk" | head -1)
-if [ -z "$apk" ]; then
-	echo "ERROR: SDK build produced no startwrt .apk under $SDK_ROOT/bin/packages" >&2
-	exit 1
-fi
-mkdir -p "$(dirname "$OUT")"
-cp "$apk" "$OUT"
-echo "==> $OUT"
+	# --- 3. Collect the artifact ---
+	mapfile -t apks < <(find "$SDK_ROOT/bin/packages" -name "startwrt-${STARTWRT_VERSION}-r*.apk")
+	if [ "${#apks[@]}" -ne 1 ]; then
+		echo "ERROR: expected one startwrt-$STARTWRT_VERSION .apk under $SDK_ROOT/bin/packages, found ${#apks[@]}" >&2
+		[ "${#apks[@]}" -eq 0 ] || printf "       %s\n" "${apks[@]}" >&2
+		exit 1
+	fi
+	labelled=$("$SDK_ROOT/staging_dir/host/bin/apk" adbdump "${apks[0]}" | sed -n 's/^  arch: //p')
+	if [ "$labelled" != "$arch" ]; then
+		echo "ERROR: ${apks[0]} is labelled '$labelled', not $arch" >&2
+		exit 1
+	fi
+	cp "${apks[0]}" "$OUT_PREFIX$arch.apk"
+	echo "==> $OUT_PREFIX$arch.apk"
+done
 echo "    Sideload: make start-wrt-apk-update STARTWRT_REMOTE=root@<router>"

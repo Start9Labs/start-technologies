@@ -17,7 +17,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 /
 ├── backend/             # Rust crates (members of the root Cargo workspace)
 │   ├── ctrl/            # RPC server + CLI binary ("startwrt")
-│   ├── files/           # Static payload shared by the image and the apk (init scripts, inittab, keep.d)
+│   ├── files/           # Static files the image stages whole and the apk installs in part (init scripts, keep.d)
 │   ├── uciedit/         # UCI config parser/writer library
 │   ├── uciedit_macros/  # #[derive(TypedSection)] proc macro
 │   ├── firstboot_config/# Factory-default UCI configs (staged into the image)
@@ -147,8 +147,8 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 | `make start-wrt-image`                          | Full build: stage → OpenWrt image → `results/`                                     |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
 | `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
-| `make start-wrt-apk`                            | aarch64 binary → apk for stock OpenWrt (`build/build-apk.sh`, pinned upstream SDK) |
-| `make start-wrt-apk-update STARTWRT_REMOTE=…`   | Sideload the apk onto a stock-OpenWrt router (`apk add --allow-untrusted`)         |
+| `make start-wrt-apk`                            | aarch64 binary → one apk per aarch64 package architecture (`build/build-apk.sh`)   |
+| `make start-wrt-apk-update STARTWRT_REMOTE=…`   | Sideload the router's apk onto stock OpenWrt (`apk add --allow-untrusted`)         |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 
 ### Deployment
