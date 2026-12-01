@@ -8,17 +8,17 @@ HTTP server on ports 80 (HTTP) and 443 (HTTPS, if TLS setup succeeds). JSON-RPC 
 
 Additional routes:
 
-| Route                                     | Purpose                                                                                                 |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `POST /api/setup/flash`                   | Legacy NDJSON flash observation                                                                         |
-| `GET\|POST /rest/rpc/{guid}`              | Continuation endpoint for backup/restore/diagnostics (64 MiB limit)                                     |
-| `GET /rpc/v2/{guid}`                      | Encrypted GUID WebSocket continuation (update progress, live logs)                                      |
-| `GET /ws/rpc/{guid}`                      | Plaintext redemption of the same single-use GUID capability                                             |
-| `GET /luci`                               | Convenience redirect to `/cgi-bin/luci`                                                                 |
-| `GET /static/local-root-ca.crt`           | Root CA certificate download (no auth)                                                                  |
-| `GET /static/local-root-ca.mobileconfig`  | Root CA as an Apple configuration profile (no auth)                                                     |
-| `/cgi-bin/*`, `/luci-static/*`, `/ubus/*` | LuCI reverse proxy (localhost:8080), HTTPS only                                                         |
-| Fallback                                  | Serves embedded web UI via `include_dir`                                                                |
+| Route                                     | Purpose                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------- |
+| `POST /api/setup/flash`                   | Legacy NDJSON flash observation                                     |
+| `GET\|POST /rest/rpc/{guid}`              | Continuation endpoint for backup/restore/diagnostics (64 MiB limit) |
+| `GET /rpc/v2/{guid}`                      | Encrypted GUID WebSocket continuation (update progress, live logs)  |
+| `GET /ws/rpc/{guid}`                      | Plaintext redemption of the same single-use GUID capability         |
+| `GET /luci`                               | Convenience redirect to `/cgi-bin/luci`                             |
+| `GET /static/local-root-ca.crt`           | Root CA certificate download (no auth)                              |
+| `GET /static/local-root-ca.mobileconfig`  | Root CA as an Apple configuration profile (no auth)                 |
+| `/cgi-bin/*`, `/luci-static/*`, `/ubus/*` | LuCI reverse proxy (localhost:8080), HTTPS only                     |
+| Fallback                                  | Serves embedded web UI via `include_dir`                            |
 
 Beside the wildcard listeners, port control binds the SNI demux to the WAN IPv4 on 443 while hostname routes hold it (SO_REUSEPORT; the kernel delivers a connection to the most specific bound socket).
 
