@@ -1,0 +1,39 @@
+# Accessing the BIOS
+
+How to open the firmware setup screen and the one-time boot menu on each Start9 server, and which settings Start9 changes from the manufacturer's defaults. You rarely need either: a Start9 server boots a USB installer on its own and comes configured from the factory.
+
+## Before you start
+
+Connect a monitor and a wired USB keyboard. A Bluetooth keyboard does not work before the operating system loads. Power the server off, then press the key for your model repeatedly from the moment you power it on. If StartOS starts instead, power off and try again, pressing sooner.
+
+## Server One
+
+The Server One (6600H), Server One (2026) and Server One (2024) all use AMI firmware with the same keys:
+
+| Key   | Opens                                                                  |
+| ----- | ---------------------------------------------------------------------- |
+| `Del` | BIOS setup                                                             |
+| `F7`  | One-time boot menu: pick a drive to boot once, such as a USB installer |
+| `F4`  | Save and exit, from inside setup                                       |
+
+On some keyboards the function keys need `Fn` held down, so save and exit is `Fn`+`F4`.
+
+Start9 changes this setting from the manufacturer's default: **Advanced > AC Loss Control > Always On**, so the server turns itself back on after a power outage. If you load the BIOS defaults, set it back to **Always On** before you save.
+
+## Server One (2023)
+
+The Server One (2023) is an Intel NUC.
+
+| Key   | Opens                            |
+| ----- | -------------------------------- |
+| `F2`  | BIOS setup                       |
+| `F10` | One-time boot menu               |
+| `F10` | Save and exit, from inside setup |
+
+If StartOS starts before the boot menu appears, use the power button instead: with the server off, hold the power button for three seconds and release it. A menu of keys appears; press `F10` there.
+
+The settings Start9 changes from Intel's defaults, such as powering back on after a power failure and booting USB devices first, are listed in the last steps of [Server One (2023) Firmware](firmware-one-2023.md#bios-update-steps).
+
+## Server Pure
+
+The Server Pure runs PureBoot, which has no settings screen. Press `Esc` while it powers on to open the PureBoot Basic Boot Menu, which is also where [Server Pure Firmware](firmware-pure.md) updates start. You do not need it to install StartOS: PureBoot boots a USB drive whenever one is plugged in.
