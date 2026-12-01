@@ -651,4 +651,5 @@ export const ENGLISH: Record<string, number> = {
   'The WAN port reaches the Internet, but no main StartWRT router answers on it.': 697,
   'The WAN port has a cable, but no Internet connection and no main StartWRT router.': 698,
   'To make this router an access point, connect its WAN port to a trunk port on your main router. To make it your main router, create a password below.': 699,
+  'Not serving': 700,
 }

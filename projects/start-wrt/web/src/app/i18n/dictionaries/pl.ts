@@ -646,4 +646,5 @@ export default {
   697: 'Port WAN ma dostęp do Internetu, ale żaden główny router StartWRT na nim nie odpowiada.',
   698: 'Port WAN ma podłączony kabel, ale nie ma połączenia z Internetem ani głównego routera StartWRT.',
   699: 'Aby ten router był punktem dostępowym, podłącz jego port WAN do portu trunk w routerze głównym. Aby był routerem głównym, utwórz hasło poniżej.',
+  700: 'Nieaktywny',
 } satisfies i18n

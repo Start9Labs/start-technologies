@@ -2230,7 +2230,32 @@ export class MockApiService extends ApiService {
       ],
       version: '1.4.0',
       needsUpdate: false,
+      dark: false,
       behind: false,
+      newer: false,
+    },
+    {
+      name: 'attic',
+      publicKey: 'mock-key-attic=',
+      mgmtAddress: '10.42.3.2',
+      generationApplied: 3,
+      lastSeen: Math.floor(Date.now() / 1000) - 2,
+      endpoint: '[fe80::2%br-lan.4094]:51899',
+      port: 'eth3',
+      live: true,
+      dark: true,
+      ports: { eth0: null },
+      inventory: {
+        ports: [
+          { name: 'eth0', uplink: false, link: false },
+          { name: 'eth1', uplink: true, link: true },
+        ],
+        radios: [{ name: 'radio0', phy: 'phy0', bands: ['2g', '5g'] }],
+      },
+      clients: [],
+      version: '1.3.0',
+      needsUpdate: true,
+      behind: true,
       newer: false,
     },
     {
@@ -2317,6 +2342,7 @@ export class MockApiService extends ApiService {
       if (next.live) {
         next.version = target
         next.needsUpdate = false
+        next.dark = false
         next.behind = false
         delete next.update
       } else {

@@ -646,4 +646,5 @@ export default {
   697: 'Der WAN-Anschluss erreicht das Internet, aber kein StartWRT-Hauptrouter antwortet dort.',
   698: 'Am WAN-Anschluss steckt ein Kabel, aber es gibt weder Internet noch einen StartWRT-Hauptrouter.',
   699: 'Um diesen Router als Zugangspunkt zu nutzen, verbinde seinen WAN-Anschluss mit einem Trunk-Port deines Hauptrouters. Um ihn zu deinem Hauptrouter zu machen, lege unten ein Passwort fest.',
+  700: 'Inaktiv',
 } satisfies i18n

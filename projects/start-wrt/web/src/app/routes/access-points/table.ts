@@ -40,13 +40,22 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
             <strong>{{ item.name }}</strong>
           </td>
           <td tuiTd>
-            <span
-              tuiBadge
-              size="s"
-              [appearance]="item.live ? 'positive' : 'negative'"
-            >
-              {{ (item.live ? 'In contact' : 'Out of contact') | i18n }}
-            </span>
+            @if (!item.live) {
+              <span tuiBadge size="s" appearance="negative">
+                {{ 'Out of contact' | i18n }}
+              </span>
+            } @else if (item.dark) {
+              <span tuiBadge size="s" appearance="warning">
+                {{ 'Not serving' | i18n }}
+              </span>
+              @if (item.needsUpdate) {
+                <div class="g-secondary">{{ 'Update required' | i18n }}</div>
+              }
+            } @else {
+              <span tuiBadge size="s" appearance="positive">
+                {{ 'In contact' | i18n }}
+              </span>
+            }
             <div class="g-secondary">
               {{ 'Generation' | i18n }} {{ item.generationApplied }}
             </div>
