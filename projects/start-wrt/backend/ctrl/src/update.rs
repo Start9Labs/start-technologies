@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -10,12 +11,15 @@ use startos::middleware::auth::session::{SecureSession, SessionContext};
 use startos::registry::asset::RegistryAsset;
 use startos::rpc_continuations::RevocationSubscription;
 use startos::sign::commitment::blake3::Blake3Commitment;
+use startos::util::future::NonDetachingJoinHandle;
 use startos::util::io::create_file;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::OwnedMutexGuard;
+use tokio_util::sync::CancellationToken;
 
 use crate::continuations::{Guid, RpcContinuation, WebSocketPolicy};
-use crate::error::Error;
+use crate::prelude::*;
 use crate::progress::{FullProgress, FullProgressTracker, ProgressUnits};
 use crate::registry::device_info::DeviceInfo;
 use crate::registry::os::{asset_for_platform, OsVersionInfo, SIG_CONTEXT};
@@ -23,7 +27,7 @@ use crate::registry::{self};
 use crate::ServerContext;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Debug, Deserialize, Serialize, clap::Parser, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +90,42 @@ async fn fetch_versions_for(
 
 pub type Asset = RegistryAsset<Blake3Commitment>;
 
+/// The longest a mirror may go without sending.
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Divided across a mirror's addresses.
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn firmware_client(idle: Duration) -> Result<reqwest::Client, Error> {
+    reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(idle)
+        .build()
+        .map_err(|e| Error::other(format!("building the firmware client: {e}")))
+}
+
+/// Held from an update's request until it fails, and from sysupgrade's
+/// hand-off until the daemon exits.
+static IN_FLIGHT: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Default::default);
+
+/// Written only under [`begin_update`]; sysupgrade flashes it in place.
+pub(crate) const IMAGE_PATH: &str = "/tmp/startwrt-update.bin";
+
+/// Refuses while another firmware update on this router may still write or
+/// flash its image.
+pub(crate) fn begin_update() -> Result<OwnedMutexGuard<()>, Error> {
+    IN_FLIGHT.clone().try_lock_owned().map_err(|_| {
+        Error::new(
+            eyre!("update already in progress"),
+            ErrorKind::InvalidRequest,
+        )
+    })
+}
+
+/// Whether [`begin_update`] would refuse.
+pub(crate) fn update_in_progress() -> bool {
+    IN_FLIGHT.try_lock().is_err()
+}
+
 /// The requested version, or else the newest offered, with its signature-checked
 /// image for the device's platform. `None` when nothing newer is offered.
 async fn select(
@@ -134,13 +174,19 @@ pub async fn fetch_image(
     let (_, asset) = select(registry, Some(target), &device)
         .await?
         .ok_or_else(|| Error::other(format!("requested version {target} not available")))?;
-    download_firmware(&reqwest::Client::new(), &asset, dst, |_| {}).await?;
+    download_firmware(
+        &firmware_client(DOWNLOAD_IDLE_TIMEOUT)?,
+        &asset,
+        dst,
+        |_| {},
+    )
+    .await?;
     Ok(asset)
 }
 
-/// Flashes an image already checked against its commitment; returns only if
-/// sysupgrade did not reboot.
-pub async fn flash(path: &Path, target: &str) -> Result<(), Error> {
+/// Flashes an image already checked against its commitment. `Ok` once procd
+/// has taken it.
+pub async fn flash(path: &Path, target: &str, in_flight: OwnedMutexGuard<()>) -> Result<(), Error> {
     crate::activity::log(
         "system",
         "update",
@@ -148,11 +194,12 @@ pub async fn flash(path: &Path, target: &str) -> Result<(), Error> {
         &format!("Applying update to v{target}"),
         None,
     );
-    sysupgrade(path, target, false).await
+    sysupgrade(path, target, false, in_flight).await
 }
 
 /// Revoking the requesting key ends observation on both transports.
 /// Canceling observation does not cancel an accepted update.
+/// Refuses while another update is in progress.
 pub async fn update_system(
     HandlerArgs {
         context: ctx,
@@ -167,6 +214,7 @@ pub async fn update_system(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
+    let in_flight = begin_update()?;
     let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
         if let Some(stream) = rpc_stream {
             let _ = stream.close(Ok::<_, Error>(()));
@@ -197,7 +245,7 @@ pub async fn update_system(
     let mut apply_phase = tracker.add_phase("Applying update".into(), Some(1));
 
     let subscription = startos::auth::continuation_subscription(&ctx, signer).await?;
-    let client = reqwest::Client::new();
+    let client = firmware_client(DOWNLOAD_IDLE_TIMEOUT)?;
     let target_ver_for_task = target_ver.clone();
     let tracker_for_task = tracker.clone();
     let done = tokio::spawn(async move {
@@ -208,6 +256,7 @@ pub async fn update_system(
             asset,
             &target_ver,
             update_access_points,
+            in_flight,
             &mut download_phase,
             &mut verify_phase,
             &mut apply_phase,
@@ -328,7 +377,8 @@ fn write_pending_marker(target_ver: &str, access_points: bool) {
     }
 }
 
-fn clear_pending_marker() {
+/// Forgets the update this boot followed.
+pub fn clear_pending_marker() {
     let _ = std::fs::remove_file(PENDING_UPDATE_MARKER);
 }
 
@@ -338,17 +388,23 @@ pub fn update_pending() -> bool {
     Path::new(PENDING_UPDATE_MARKER).exists()
 }
 
+/// Whether this boot follows an update whose access points are yet to be
+/// queued to follow it.
+pub fn access_points_requested() -> bool {
+    std::fs::read_to_string(PENDING_UPDATE_MARKER)
+        .is_ok_and(|s| requests_access_points(&s, env!("CARGO_PKG_VERSION")))
+}
+
 /// Logs a pending update's boot outcome in Activity during daemon startup.
+/// A marker asking for the access points stays until
+/// [`crate::fleet_update::resume`] has queued them.
 pub fn check_pending_update_marker() {
-    let (target, access_points) = match std::fs::read_to_string(PENDING_UPDATE_MARKER) {
-        Ok(s) => parse_marker(&s),
-        Err(_) => return,
+    let Ok(content) = std::fs::read_to_string(PENDING_UPDATE_MARKER) else {
+        return;
     };
+    let (target, _) = parse_marker(&content);
     let current = env!("CARGO_PKG_VERSION");
     if target == current {
-        if access_points {
-            crate::fleet_update::after_main_update();
-        }
         crate::activity::log(
             "system",
             "update",
@@ -365,7 +421,15 @@ pub fn check_pending_update_marker() {
             Some("version mismatch after reboot"),
         );
     }
-    clear_pending_marker();
+    if !requests_access_points(&content, current) {
+        clear_pending_marker();
+    }
+}
+
+/// Whether the marker asks for the access points to follow the version booted.
+fn requests_access_points(content: &str, current: &str) -> bool {
+    let (target, access_points) = parse_marker(content);
+    access_points && target == current
 }
 
 /// The target version, and whether the access points follow.
@@ -418,11 +482,12 @@ async fn do_update(
     asset: Asset,
     target_ver: &str,
     access_points: bool,
+    in_flight: OwnedMutexGuard<()>,
     download_phase: &mut crate::progress::PhaseProgressTrackerHandle,
     verify_phase: &mut crate::progress::PhaseProgressTrackerHandle,
     apply_phase: &mut crate::progress::PhaseProgressTrackerHandle,
 ) -> Result<(), Error> {
-    let firmware_path = Path::new("/tmp/firmware.bin");
+    let firmware_path = Path::new(IMAGE_PATH);
 
     download_firmware(client, &asset, firmware_path, |bytes_written| {
         download_phase.set_done(bytes_written);
@@ -442,24 +507,87 @@ async fn do_update(
         &format!("Applying update to v{target_ver}"),
         None,
     );
-    sysupgrade(firmware_path, target_ver, access_points).await?;
+    sysupgrade(firmware_path, target_ver, access_points, in_flight).await?;
     apply_phase.complete();
 
     Ok(())
 }
 
-/// Returns only if sysupgrade did not reboot.
-async fn sysupgrade(path: &Path, target_ver: &str, access_points: bool) -> Result<(), Error> {
+/// `Ok` once procd has taken the image.
+async fn sysupgrade(
+    path: &Path,
+    target_ver: &str,
+    access_points: bool,
+    in_flight: OwnedMutexGuard<()>,
+) -> Result<(), Error> {
     write_pending_marker(target_ver, access_points);
+    let (shutdown, _listener) = stop_signal();
     // `sysupgrade` must survive cancellation of the daemon's update task.
-    let status = Command::new("sysupgrade").arg(path).status().await;
-    clear_pending_marker();
-    let status = status.map_err(|e| Error::other(format!("spawning sysupgrade: {e}")))?;
-    if !status.success() {
-        return Err(Error::other(format!(
-            "sysupgrade exited with code {}",
-            status.code().unwrap_or(-1)
-        )));
-    }
-    Ok(())
+    let mut sysupgrade = Command::new("sysupgrade");
+    sysupgrade.arg(path);
+    run_sysupgrade(
+        sysupgrade,
+        Path::new(PENDING_UPDATE_MARKER),
+        in_flight,
+        &shutdown,
+    )
+    .await
+}
+
+/// Cancelled once the daemon receives SIGTERM or SIGINT, until the listener drops.
+fn stop_signal() -> (CancellationToken, Option<NonDetachingJoinHandle<()>>) {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let shutdown = CancellationToken::new();
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        return (shutdown, None);
+    };
+    let stop = shutdown.clone();
+    let listener = tokio::spawn(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        stop.cancel();
+    });
+    (shutdown, Some(listener.into()))
+}
+
+/// sysupgrade's exit when ubusd stops during its `ubus call`.
+const UBUS_CONNECTION_FAILED: i32 = 246;
+/// The longest a sysupgrade that lost ubusd waits for the daemon's shutdown.
+const HANDOFF_GRACE: Duration = Duration::from_secs(2);
+
+/// Treats a zero exit, or losing ubusd during the daemon's shutdown, as procd's hand-off.
+/// A hand-off keeps the marker and holds the update lock until the daemon exits.
+async fn run_sysupgrade(
+    mut sysupgrade: Command,
+    marker: &Path,
+    in_flight: OwnedMutexGuard<()>,
+    shutdown: &CancellationToken,
+) -> Result<(), Error> {
+    let error = match sysupgrade.status().await {
+        Ok(status) => {
+            if status.success()
+                || (status.code() == Some(UBUS_CONNECTION_FAILED)
+                    && tokio::time::timeout(HANDOFF_GRACE, shutdown.cancelled())
+                        .await
+                        .is_ok())
+            {
+                std::mem::forget(in_flight);
+                return Ok(());
+            }
+            Error::other(format!(
+                "sysupgrade exited with code {}",
+                status.code().unwrap_or(-1)
+            ))
+        }
+        Err(e) => Error::other(format!("spawning sysupgrade: {e}")),
+    };
+    let _ = std::fs::remove_file(marker);
+    drop(in_flight);
+    Err(error)
 }

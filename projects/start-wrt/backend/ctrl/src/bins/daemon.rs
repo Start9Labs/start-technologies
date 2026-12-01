@@ -361,6 +361,8 @@ async fn inner_main() -> Result<(), Error> {
         crate::adoption::start();
         crate::liveness::start();
         crate::control::start();
+        // Must follow check_pending_update_marker.
+        crate::fleet_update::resume();
     }
 
     if !setup_mode {

@@ -36,7 +36,6 @@ const FIRMWARE_PATH: &str = "/firmware";
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Sending an image over the tunnel.
 const FIRMWARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const FIRMWARE_FILE: &str = "/tmp/firmware.bin";
 
 static RUNNING: Mutex<bool> = Mutex::new(false);
 /// The main router's current generation, as its last status call since
@@ -138,7 +137,8 @@ pub struct FirmwareOrder {
 rpc_toolkit::reflect_ts!(FirmwareOrder);
 
 /// Takes the order once its signatures check; the image follows on
-/// `PUT /firmware`. Status reports the outcome until the reboot.
+/// `PUT /firmware`. Status reports the outcome until the reboot. An order whose
+/// image never arrived is replaced.
 #[instrument(skip_all)]
 async fn update_handler(
     _ctx: ServerContext,
@@ -149,12 +149,7 @@ async fn update_handler(
         .validate_all(crate::registry::os::SIG_CONTEXT, None)?;
     let mut current = AP_UPDATE.lock().unwrap();
     let mut pending = ORDER.lock().unwrap();
-    // An order whose image never arrived is replaced.
-    if pending.is_none()
-        && current
-            .as_ref()
-            .is_some_and(|u| u.state == ApUpdateState::Updating)
-    {
+    if crate::update::update_in_progress() {
         return Err(Error::new(
             eyre!("an update is already running"),
             ErrorKind::InvalidRequest,
@@ -170,14 +165,20 @@ async fn update_handler(
 }
 
 /// The ordered image: written to `/tmp`, checked against the order's
-/// commitment, then flashed after the reply.
+/// commitment, then flashed after the reply. Refused while an earlier image may
+/// still be flashing.
 async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
     use axum::http::StatusCode;
 
+    let in_flight = match crate::update::begin_update() {
+        Ok(in_flight) => in_flight,
+        Err(e) => return (StatusCode::CONFLICT, format!("{:#}", e.source)).into_response(),
+    };
     let Some(order) = ORDER.lock().unwrap().take() else {
         return (StatusCode::CONFLICT, "no update ordered").into_response();
     };
-    if let Err(e) = receive_firmware(body, &order.asset).await {
+    let path = std::path::Path::new(crate::update::IMAGE_PATH);
+    if let Err(e) = receive_firmware(body, &order.asset, path).await {
         let message = format!("{:#}", e.source);
         update_failed(&order.target_version, &message);
         return (StatusCode::BAD_REQUEST, message).into_response();
@@ -188,8 +189,7 @@ async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
             .build()
             .expect("update runtime")
             .block_on(async {
-                let path = std::path::Path::new(FIRMWARE_FILE);
-                if let Err(e) = crate::update::flash(path, &order.target_version).await {
+                if let Err(e) = crate::update::flash(path, &order.target_version, in_flight).await {
                     update_failed(&order.target_version, &format!("{:#}", e.source));
                 }
             });
@@ -200,11 +200,11 @@ async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
 async fn receive_firmware(
     body: axum::body::Body,
     asset: &crate::update::Asset,
+    path: &std::path::Path,
 ) -> Result<(), Error> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let path = std::path::Path::new(FIRMWARE_FILE);
     let mut file = tokio::fs::File::create(path)
         .await
         .with_kind(ErrorKind::Filesystem)?;
@@ -679,6 +679,30 @@ mod tests {
         );
         assert_eq!(phy_for_path("soc/pcie/0002:01:00.0+2", &phys), None);
         assert_eq!(phy_for_path("soc/other", &phys), None);
+    }
+
+    #[tokio::test]
+    async fn an_image_is_refused_while_an_earlier_one_may_still_be_flashing() {
+        let order = FirmwareOrder {
+            target_version: "1.3.1".into(),
+            asset: crate::update::tests::asset(Vec::new()).await,
+        };
+        let flashing = crate::update::begin_update().unwrap();
+        let refused = update_handler(ServerContext::default(), DeserializeStdin(order.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+        *ORDER.lock().unwrap() = Some(order.clone());
+        let response = firmware_handler(axum::body::Body::from("image")).await;
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        assert!(ORDER.lock().unwrap().is_some(), "the order stays pending");
+
+        drop(flashing);
+        update_handler(ServerContext::default(), DeserializeStdin(order))
+            .await
+            .unwrap();
+        *ORDER.lock().unwrap() = None;
+        *AP_UPDATE.lock().unwrap() = None;
     }
 
     #[tokio::test]

@@ -6,8 +6,8 @@
 //! for, sent its image, and waited for again until it reports the new version;
 //! only then does the next start, so the others' coverage overlaps the one
 //! rebooting. The queue lives in the registry (`update` on each entry), so the
-//! Access Points page shows it and a request made while a sequence runs joins
-//! it.
+//! Access Points page shows it, a request made while a sequence runs joins it,
+//! and it survives a restart of the main router.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -26,11 +26,11 @@ const POLL: Duration = Duration::from_secs(5);
 const CONTACT_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long an access point may take to download, flash and come back.
 const RETURN_WAIT: Duration = Duration::from_secs(15 * 60);
-/// How long a main router stays up on its new version before it updates its
-/// access points.
-pub const SETTLE: Duration = Duration::from_secs(3 * 60);
+/// How long a main router stays up before it updates an access point.
+const SETTLE: Duration = Duration::from_secs(3 * 60);
 /// Where the images live during a sequence: tmpfs.
 const IMAGE_DIR: &str = "/tmp/startwrt-fleet";
+const REMOVED: &str = "removed from the main router";
 
 static RUNNING: Mutex<bool> = Mutex::new(false);
 
@@ -44,6 +44,21 @@ pub fn behind(ap: &AccessPoint, target: &str) -> bool {
     ap.needs_update
         || (!ap.version.is_empty()
             && crate::system::cmp_versions(&ap.version, target) == Ordering::Less)
+}
+
+/// Queued or updating.
+fn pending(ap: &AccessPoint) -> bool {
+    ap.update
+        .as_ref()
+        .is_some_and(|u| u.state != ApUpdateState::Failed)
+}
+
+fn queued(target: &str) -> Option<ApUpdate> {
+    Some(ApUpdate {
+        target: target.to_string(),
+        state: ApUpdateState::Queued,
+        message: None,
+    })
 }
 
 /// Marks `names`, or every access point behind `target` when empty, as queued.
@@ -74,28 +89,20 @@ pub fn mark_queued(
             ));
         }
     }
-    let mut queued = Vec::new();
+    let mut names_queued = Vec::new();
     for ap in registry.iter_mut() {
         let chosen = if names.is_empty() {
             behind(ap, target)
         } else {
             names.contains(&ap.name)
         };
-        let pending = ap
-            .update
-            .as_ref()
-            .is_some_and(|u| u.state != ApUpdateState::Failed);
-        if !chosen || pending {
+        if !chosen || pending(ap) {
             continue;
         }
-        ap.update = Some(ApUpdate {
-            target: target.to_string(),
-            state: ApUpdateState::Queued,
-            message: None,
-        });
-        queued.push(ap.name.clone());
+        ap.update = queued(target);
+        names_queued.push(ap.name.clone());
     }
-    Ok(queued)
+    Ok(names_queued)
 }
 
 /// Queues access points and runs the sequence unless one is running.
@@ -126,11 +133,20 @@ pub async fn start(names: Vec<String>) -> Result<Vec<String>, Error> {
     Ok(queued)
 }
 
-/// After the main router booted the version it updated to with "also update
-/// access points": wait for it to settle, then update every access point behind
-/// it.
-pub fn after_main_update() {
+/// Continues the queue at daemon start. After an update of the main router
+/// with "also update access points", first queues every access point behind it.
+pub fn resume() {
+    let requested = crate::update::access_points_requested();
     if access_points::load_role().role != RouterRole::Main {
+        if requested {
+            crate::update::clear_pending_marker();
+        }
+        return;
+    }
+    if !requested {
+        if access_points::load_registry().iter().any(pending) {
+            ensure_running();
+        }
         return;
     }
     std::thread::spawn(|| {
@@ -139,9 +155,12 @@ pub fn after_main_update() {
             .build()
             .expect("fleet update runtime")
             .block_on(async {
-                tokio::time::sleep(SETTLE).await;
-                if let Err(e) = start(Vec::new()).await {
-                    tracing::warn!("fleet update: access points not queued: {e}");
+                match start(Vec::new()).await {
+                    Ok(_) => crate::update::clear_pending_marker(),
+                    Err(e) => tracing::warn!("fleet update: access points not queued: {e}"),
+                }
+                if access_points::load_registry().iter().any(pending) {
+                    ensure_running();
                 }
             });
     });
@@ -197,8 +216,15 @@ trait Fleet {
 
     fn registry(&self) -> Vec<AccessPoint>;
     async fn set_update(&self, name: &str, update: Option<ApUpdate>);
+    /// Returns once the main router has been up for [`SETTLE`].
+    async fn settle(&self);
     async fn status(&self, addr: IpAddr, name: &str) -> Result<TunnelStatus, Error>;
-    async fn image(&mut self, platform: &str, from: &str) -> Result<Self::Image, String>;
+    async fn image(
+        &mut self,
+        platform: &str,
+        target: &str,
+        from: &str,
+    ) -> Result<Self::Image, String>;
     /// Sends the order, then the image; `Ok` once the access point has checked it.
     async fn deliver(&self, addr: IpAddr, target: &str, image: &Self::Image) -> Result<(), Error>;
     fn log(&self, success: bool, summary: &str, detail: Option<&str>);
@@ -206,47 +232,64 @@ trait Fleet {
     fn finish(&self) -> bool;
 }
 
-/// One image per board for the sequence, fetched when the first access point
-/// on that board needs it.
+/// One image per board and version for the sequence, fetched when the first
+/// access point on that board needs it.
 struct Images {
     registry: String,
-    target: String,
-    fetched: BTreeMap<String, Result<(crate::update::Asset, PathBuf), String>>,
+    dir: PathBuf,
+    fetched: BTreeMap<(String, String), Result<(crate::update::Asset, PathBuf), String>>,
 }
 
 impl Images {
+    /// A kept image is reused only while it still matches its commitment.
     async fn get(
         &mut self,
         platform: &str,
+        target: &str,
         from: &str,
     ) -> Result<(crate::update::Asset, PathBuf), String> {
-        if let Some(r) = self.fetched.get(platform) {
-            return r.clone();
+        let key = (platform.to_string(), target.to_string());
+        match self.fetched.get(&key) {
+            Some(Ok((asset, path))) => {
+                if asset.commitment.verify_file(path).await.is_ok() {
+                    return Ok((asset.clone(), path.clone()));
+                }
+            }
+            Some(Err(e)) => return Err(e.clone()),
+            None => {}
         }
         let file: String = platform
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let path = PathBuf::from(IMAGE_DIR).join(format!("{}-{file}.bin", self.target));
+        let path = self.dir.join(format!("{target}-{file}.bin"));
         let r = async {
-            tokio::fs::create_dir_all(IMAGE_DIR)
+            tokio::fs::create_dir_all(&self.dir)
                 .await
-                .map_err(|e| format!("{IMAGE_DIR}: {e}"))?;
-            crate::update::fetch_image(&self.registry, &self.target, platform, from, &path)
+                .map_err(|e| format!("{}: {e}", self.dir.display()))?;
+            crate::update::fetch_image(&self.registry, target, platform, from, &path)
                 .await
                 .map_err(|e| format!("fetching the image for {platform}: {:#}", e.source))
         }
         .await
         .map(|asset| (asset, path));
-        self.fetched.insert(platform.to_string(), r.clone());
+        self.fetched.insert(key, r.clone());
         r
     }
 }
 
 impl Drop for Images {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(IMAGE_DIR);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn uptime() -> Duration {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .map(Duration::from_secs_f64)
+        .unwrap_or_default()
 }
 
 /// The registry on disk and the access points over their tunnels.
@@ -272,12 +315,21 @@ impl Fleet for Live {
         }
     }
 
+    async fn settle(&self) {
+        tokio::time::sleep(SETTLE.saturating_sub(uptime())).await;
+    }
+
     async fn status(&self, addr: IpAddr, _name: &str) -> Result<TunnelStatus, Error> {
         crate::control::status(addr, crate::sync::current_generation()).await
     }
 
-    async fn image(&mut self, platform: &str, from: &str) -> Result<Self::Image, String> {
-        self.images.get(platform, from).await
+    async fn image(
+        &mut self,
+        platform: &str,
+        target: &str,
+        from: &str,
+    ) -> Result<Self::Image, String> {
+        self.images.get(platform, target, from).await
     }
 
     async fn deliver(
@@ -310,7 +362,7 @@ async fn run() {
         images: Images {
             registry: crate::system::read_registry_url()
                 .unwrap_or_else(|| crate::system::DEFAULT_REGISTRY_URL.to_string()),
-            target: target.to_string(),
+            dir: PathBuf::from(IMAGE_DIR),
             fetched: BTreeMap::new(),
         },
     };
@@ -318,7 +370,17 @@ async fn run() {
 }
 
 /// Works through the queued access points one at a time until none is left.
+/// One a restart left updating is queued again.
 async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
+    for ap in fleet.registry() {
+        if ap
+            .update
+            .is_some_and(|u| u.state == ApUpdateState::Updating)
+        {
+            fleet.set_update(&ap.name, queued(target)).await;
+        }
+    }
+    let mut settled = false;
     loop {
         let Some(name) = next_queued(&fleet.registry()) else {
             if fleet.finish() {
@@ -326,6 +388,10 @@ async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
             }
             continue;
         };
+        if !settled {
+            fleet.settle().await;
+            settled = true;
+        }
         match update_one(fleet, &name, target).await {
             Ok(()) => {
                 fleet.set_update(&name, None).await;
@@ -377,7 +443,7 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
     let deadline = Instant::now() + CONTACT_WAIT;
     let (addr, version): (IpAddr, String) = loop {
         let Some(ap) = fleet.registry().into_iter().find(|s| s.name == name) else {
-            return Err(Stop::Skip("removed from the main router".into()));
+            return Err(Stop::Skip(REMOVED.into()));
         };
         if !behind(&ap, target) {
             return Ok(());
@@ -399,7 +465,10 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         .ok()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(crate::registry::device_info::detect_platform);
-    let image = fleet.image(&platform, &version).await.map_err(Stop::Skip)?;
+    let image = fleet
+        .image(&platform, target, &version)
+        .await
+        .map_err(Stop::Skip)?;
     fleet
         .set_update(
             name,
@@ -417,6 +486,9 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
     let deadline = Instant::now() + RETURN_WAIT;
     loop {
         tokio::time::sleep(POLL).await;
+        if !fleet.registry().iter().any(|s| s.name == name) {
+            return Err(Stop::Skip(REMOVED.into()));
+        }
         if let Ok(status) = fleet.status(addr, name).await {
             if caught_up(&status.version, status.needs_update, target) {
                 return Ok(());
@@ -523,6 +595,8 @@ mod tests {
         ComesBackUnreadable,
         NeverReturns,
         OutOfContact,
+        /// Unpaired once its image is sent.
+        Unpaired,
     }
 
     /// Writing the image before the reboot, then the reboot itself.
@@ -544,6 +618,7 @@ mod tests {
         returned: Mutex<BTreeMap<String, Instant>>,
         broken_platforms: Vec<String>,
         log: Mutex<Vec<(bool, String, Option<String>)>>,
+        booted: Instant,
     }
 
     const FROM: &str = "1.3.0";
@@ -577,6 +652,7 @@ mod tests {
                 returned: Mutex::new(BTreeMap::new()),
                 broken_platforms: Vec::new(),
                 log: Mutex::new(Vec::new()),
+                booted: Instant::now(),
             }
         }
 
@@ -654,6 +730,10 @@ mod tests {
             }
         }
 
+        async fn settle(&self) {
+            tokio::time::sleep_until(self.booted + SETTLE).await;
+        }
+
         async fn status(&self, addr: IpAddr, _name: &str) -> Result<TunnelStatus, Error> {
             let ap = self.ap(addr);
             let mut status = TunnelStatus {
@@ -682,7 +762,9 @@ mod tests {
                 status.update = updating;
                 return Ok(status);
             }
-            if elapsed < FLASH + REBOOT || ap.script == Script::NeverReturns {
+            if elapsed < FLASH + REBOOT
+                || matches!(ap.script, Script::NeverReturns | Script::Unpaired)
+            {
                 return Err(unreachable());
             }
             match ap.script {
@@ -701,7 +783,12 @@ mod tests {
             Ok(status)
         }
 
-        async fn image(&mut self, platform: &str, _from: &str) -> Result<String, String> {
+        async fn image(
+            &mut self,
+            platform: &str,
+            _target: &str,
+            _from: &str,
+        ) -> Result<String, String> {
             if self.broken_platforms.iter().any(|p| p == platform) {
                 return Err(format!("fetching the image for {platform}: 404 Not Found"));
             }
@@ -722,6 +809,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((ap.name.clone(), Instant::now()));
+            if ap.script == Script::Unpaired {
+                let name = ap.name.clone();
+                self.registry.lock().unwrap().retain(|s| s.name != name);
+            }
             Ok(())
         }
 
@@ -853,6 +944,127 @@ mod tests {
         assert!(log[0]
             .1
             .contains("the access points after it were not updated"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_sent_until_the_main_router_has_settled() {
+        let mut sim = Sim::new(&[("a", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert!(sim.delivered_at("a").unwrap() >= sim.booted + SETTLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_a_restart_left_updating_is_updated_with_the_rest() {
+        use Script::*;
+        let mut sim = Sim::new(&[("a", K1, Good), ("b", K1, Good)]);
+        sim.registry.lock().unwrap()[0].update = Some(ApUpdate {
+            target: "1.3.0".into(),
+            state: ApUpdateState::Updating,
+            message: None,
+        });
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert_eq!(sim.update_of("a"), None);
+        assert_eq!(sim.update_of("b"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_unpaired_while_updating_is_skipped_and_the_rest_continue() {
+        use Script::*;
+        let mut sim = Sim::new(&[("a", K1, Unpaired), ("b", K1, Good)]);
+        let took = simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert!(sim.registry().iter().all(|s| s.name != "a"));
+        assert_eq!(sim.update_of("b"), None);
+        assert!(took < RETURN_WAIT);
+        let log = sim.log.lock().unwrap();
+        assert_eq!(log[0].2.as_deref(), Some(REMOVED));
+    }
+
+    async fn registry_serving(
+        platform: &str,
+        target: &str,
+    ) -> (
+        Images,
+        crate::update::Asset,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tempfile::TempDir,
+        startos::util::future::NonDetachingJoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::routing::{get, post};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asset =
+            crate::update::tests::asset(vec![format!("{base}/firmware").parse().unwrap()]).await;
+        let info = serde_json::to_value(crate::registry::os::OsVersionInfo {
+            source_version: "*".parse().unwrap(),
+            squashfs: BTreeMap::from([(platform.into(), asset.clone())]),
+            ..Default::default()
+        })
+        .unwrap();
+        let target = target.to_string();
+        let downloads = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = downloads.clone();
+        let router = axum::Router::new()
+            .route(
+                "/firmware",
+                get(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async { crate::update::tests::FIRMWARE }
+                }),
+            )
+            .route(
+                "/rpc/v0",
+                post(move |axum::Json(request): axum::Json<serde_json::Value>| {
+                    let result = serde_json::Value::Object(serde_json::Map::from_iter([(
+                        target.clone(),
+                        info.clone(),
+                    )]));
+                    async move {
+                        axum::Json(serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "result": result,
+                        }))
+                    }
+                }),
+            );
+        let server =
+            startos::util::future::NonDetachingJoinHandle::from(tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            }));
+        let dir = tempfile::tempdir().unwrap();
+        let images = Images {
+            registry: base,
+            dir: dir.path().join("images"),
+            fetched: BTreeMap::new(),
+        };
+        (images, asset, downloads, dir, server)
+    }
+
+    #[tokio::test]
+    async fn a_kept_image_that_no_longer_matches_is_fetched_again() {
+        use std::sync::atomic::Ordering;
+
+        let (mut images, asset, downloads, _dir, _server) = registry_serving(K1, TO).await;
+        let (_, path) = images.get(K1, TO, FROM).await.unwrap();
+        images.get(K1, TO, FROM).await.unwrap();
+        assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
+        std::fs::write(&path, b"tampered").unwrap();
+        let (_, again) = images.get(K1, TO, FROM).await.unwrap();
+        assert_eq!(downloads.load(Ordering::SeqCst), 2);
+        asset.commitment.verify_file(&again).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn images_are_kept_per_version() {
+        let (mut images, _, _, _dir, _server) = registry_serving(K1, TO).await;
+        images.get(K1, TO, FROM).await.unwrap();
+        assert!(images.get(K1, "1.3.2", FROM).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

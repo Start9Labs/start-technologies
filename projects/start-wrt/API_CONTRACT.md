@@ -2588,7 +2588,9 @@ name, `format` the newest payload format the access point reads, `update` its ow
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as
 `PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
-flashed with `sysupgrade` after the reply; a failure shows in `status`). The access point reads its inventory
+flashed with `sysupgrade` after the reply; a failure shows in `status`. While an earlier image may
+still be flashing, from its arrival until it fails or the access point restarts, the order is refused
+(`InvalidRequest`) and the image with 409). The access point reads its inventory
 from the kernel: ports from `/sys/class/net` with link state, radios from its wireless config's
 `path` resolved to a phy and the bands `iw phy` lists, so a stale `wifi-device` with no phy is
 absent. The main router keeps the clients in the registry and, while that access point is in contact, the device list shows such a device as, for
@@ -2603,13 +2605,17 @@ access point told of a newer format, by `status` or `apply`, writes `/etc/startw
 dark with its tunnel up; the main router marks it `needsUpdate` and stops pushing to it. Older firmware
 that reads the format keeps serving. `access-point.update` queues access points (`AccessPoint.update`
 `{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
-them: wait up to 10 minutes for the access point to be in contact, fetch the main router's own
-version for the access point's platform from the main router's update source (once per board per
-sequence, kept in RAM and checked against its signatures and commitment), send the tunnel `update`
-and the image, then poll `status` until it reports that version (up to 15
+them, starting once the main router has been up 3 minutes: wait up to 10 minutes for the access
+point to be in contact, fetch the main router's own version for the access point's platform from the
+main router's update source (once per board and version per sequence, kept in RAM and checked against
+its signatures and commitment, and fetched again when the kept copy no longer matches it; a download fails after 60 seconds without
+data), send the
+tunnel `update` and the image, then poll `status` until it reports that version (up to 15
 minutes) before starting the next. A failure the access point reports before rebooting marks that
-one failed and moves on; one that restarts on an older version or does not come back marks it and
-every one still queued as failed and stops.
+one failed and moves on, and unpairing one during its update moves on too; one that restarts on an older version
+or does not come back marks it and every one still queued as failed and stops. The queue survives a
+restart of the main router, which resumes it at boot and queues again one it left updating; the
+request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and
 its firewall admits only the management tunnel and adoption traffic on the backhaul. The main router
