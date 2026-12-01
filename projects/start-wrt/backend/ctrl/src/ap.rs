@@ -568,16 +568,11 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     if !accept_generation(role.generation, snapshot.generation)? {
         return Ok(());
     }
-    let unchanged = load_payload().is_some_and(|last| same_settings(&last, snapshot));
-    if !unchanged {
-        rewrite("/etc/config", |cfgs| {
-            write_snapshot(cfgs, snapshot, &uplink, serving())
-        })
-        .await?;
+    commit_payload(&STORE, snapshot, &uplink, || async {
         crate::bridge_filters::set_ap_ra_allow(&snapshot.ra_allow).await?;
-        reload_all().await?;
-        persist_payload(snapshot).await?;
-    }
+        reload_all().await
+    })
+    .await?;
     access_points::persist_generation(snapshot.generation).await?;
     crate::activity::log(
         "access-point",
@@ -597,14 +592,73 @@ pub fn same_settings(a: &SyncSnapshot, b: &SyncSnapshot) -> bool {
     } == *b
 }
 
-fn load_payload() -> Option<SyncSnapshot> {
-    std::fs::read_to_string(PAYLOAD_PATH)
+/// Where an access point keeps its configs and the payload it applied last.
+struct Store<'p> {
+    config: &'p str,
+    payload: &'p str,
+}
+
+const STORE: Store<'static> = Store {
+    config: "/etc/config",
+    payload: PAYLOAD_PATH,
+};
+
+fn load_payload(store: &Store) -> Option<SyncSnapshot> {
+    std::fs::read_to_string(store.payload)
         .ok()
         .and_then(|c| serde_json::from_str(&c).ok())
 }
 
-async fn persist_payload(snapshot: &SyncSnapshot) -> Result<(), Error> {
-    access_points::persist_json(PAYLOAD_PATH, snapshot).await
+/// Writes a payload under the current serving state and records it once its
+/// reload succeeds. A payload matching the recorded one writes nothing. The
+/// caller must hold STATE_LOCK.
+async fn commit_payload<R>(
+    store: &Store<'_>,
+    snapshot: &SyncSnapshot,
+    uplink: &str,
+    reload: impl FnOnce() -> R,
+) -> Result<(), Error>
+where
+    R: std::future::Future<Output = Result<(), Error>>,
+{
+    if load_payload(store).is_some_and(|last| same_settings(&last, snapshot)) {
+        return Ok(());
+    }
+    rewrite(store.config, |cfgs| {
+        write_snapshot(cfgs, snapshot, uplink, serving())
+    })
+    .await?;
+    reload().await?;
+    access_points::persist_json(store.payload, snapshot).await
+}
+
+/// Writes the serving state and publishes it once its reload succeeds. The
+/// reload runs even when the configs already match. The caller must hold
+/// STATE_LOCK.
+async fn commit_serving<R>(
+    store: &Store<'_>,
+    uplink: &str,
+    serve: bool,
+    reload: impl FnOnce() -> R,
+) -> Result<(), Error>
+where
+    R: std::future::Future<Output = Result<(), Error>>,
+{
+    let payload = load_payload(store);
+    if serve && payload.is_none() {
+        return Err(Error::new(
+            eyre!("an access point needs an applied payload before serving"),
+            ErrorKind::Uninitialized,
+        ));
+    }
+    rewrite(store.config, |cfgs| match (&payload, serve) {
+        (Some(p), true) => write_snapshot(cfgs, p, uplink, true),
+        _ => write_dark(cfgs, uplink),
+    })
+    .await?;
+    reload().await?;
+    record_serving(serve);
+    Ok(())
 }
 
 /// Reads, edits and writes `configs`, retrying when another writer got there
@@ -644,10 +698,9 @@ fn render(cfgs: &Configs) -> String {
 pub async fn set_serving(serve: bool) -> Result<(), Error> {
     let _guard = STATE_LOCK.lock().await;
     let role = access_points::load_role();
-    let payload = load_payload();
-    if serve && (!role.is_adopted() || payload.is_none()) {
+    if serve && !role.is_adopted() {
         return Err(Error::new(
-            eyre!("an adopted access point needs an applied payload before serving"),
+            eyre!("only an adopted access point serves"),
             ErrorKind::Uninitialized,
         ));
     }
@@ -657,14 +710,7 @@ pub async fn set_serving(serve: bool) -> Result<(), Error> {
             ErrorKind::Uninitialized,
         ));
     };
-    rewrite("/etc/config", |cfgs| match (&payload, serve) {
-        (Some(p), true) => write_snapshot(cfgs, p, &uplink, true),
-        _ => write_dark(cfgs, &uplink),
-    })
-    .await?;
-    reload_all().await?;
-    record_serving(serve);
-    Ok(())
+    commit_serving(&STORE, &uplink, serve, reload_all).await
 }
 
 /// Writes an access point's UCI dark before netifd starts, whatever it was
@@ -1045,5 +1091,187 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         assert!(same_settings(&a, &b));
         b.passwords.pop();
         assert!(!same_settings(&a, &b));
+    }
+
+    /// Serializes the tests that publish the process-wide serving state.
+    static SERVING_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn store(dir: &tempfile::TempDir) -> (String, String) {
+        (
+            dir.path().to_str().unwrap().to_string(),
+            dir.path()
+                .join("ap-payload.json")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        )
+    }
+
+    fn failed() -> Error {
+        Error::new(eyre!("wifi: exit status: 1"), ErrorKind::Network)
+    }
+
+    #[tokio::test]
+    async fn a_payload_whose_reload_fails_is_not_recorded() {
+        let _serving = SERVING_TESTS.lock().await;
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
+        let reloads = std::sync::atomic::AtomicUsize::new(0);
+        let reload_ok = || async {
+            reloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        };
+        let err = commit_payload(&store, &snapshot(), "eth1", || async { Err(failed()) }).await;
+        assert!(err.is_err());
+        assert!(
+            load_payload(&store).is_none(),
+            "nothing recorded on failure"
+        );
+
+        commit_payload(&store, &snapshot(), "eth1", reload_ok)
+            .await
+            .unwrap();
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "retried"
+        );
+        assert_eq!(load_payload(&store), Some(snapshot()));
+
+        let mut next = snapshot();
+        next.generation += 1;
+        commit_payload(&store, &next, "eth1", reload_ok)
+            .await
+            .unwrap();
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "matching settings reload nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_darkening_whose_reload_fails_is_retried_and_not_published() {
+        let _serving = SERVING_TESTS.lock().await;
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
+        commit_payload(&store, &snapshot(), "eth1", || async { Ok(()) })
+            .await
+            .unwrap();
+        commit_serving(&store, "eth1", true, || async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(serving());
+
+        let err = commit_serving(&store, "eth1", false, || async { Err(failed()) }).await;
+        assert!(err.is_err());
+        assert!(serving(), "still serving at runtime");
+
+        let reloads = std::sync::atomic::AtomicUsize::new(0);
+        commit_serving(&store, "eth1", false, || async {
+            reloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "reloaded though the configs were already dark"
+        );
+        assert!(!serving());
+    }
+
+    #[tokio::test]
+    async fn serving_needs_an_applied_payload() {
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
+        assert!(commit_serving(&store, "eth1", true, || async { Ok(()) })
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_darkening_waits_for_a_payload_mid_reload_and_wins() {
+        let _serving = SERVING_TESTS.lock().await;
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async move {
+                let dir = fixture().await;
+                let (config, payload) = store(&dir);
+                commit_payload(
+                    &Store {
+                        config: &config,
+                        payload: &payload,
+                    },
+                    &snapshot(),
+                    "eth1",
+                    || async { Ok(()) },
+                )
+                .await
+                .unwrap();
+                record_serving(true);
+                let (release, held) = tokio::sync::oneshot::channel::<()>();
+                let (started, reloading) = tokio::sync::oneshot::channel::<()>();
+                let (c1, p1) = (config.clone(), payload.clone());
+                let apply = tokio::task::spawn_local(async move {
+                    let _guard = STATE_LOCK.lock().await;
+                    let mut next = snapshot();
+                    next.generation += 1;
+                    next.passwords.pop();
+                    commit_payload(
+                        &Store {
+                            config: &c1,
+                            payload: &p1,
+                        },
+                        &next,
+                        "eth1",
+                        || async {
+                            let _ = started.send(());
+                            let _ = held.await;
+                            Ok(())
+                        },
+                    )
+                    .await
+                });
+                reloading.await.unwrap();
+                let (c2, p2) = (config.clone(), payload.clone());
+                let darken = tokio::task::spawn_local(async move {
+                    let _guard = STATE_LOCK.lock().await;
+                    commit_serving(
+                        &Store {
+                            config: &c2,
+                            payload: &p2,
+                        },
+                        "eth1",
+                        false,
+                        || async { Ok(()) },
+                    )
+                    .await
+                });
+                tokio::task::yield_now().await;
+                assert!(!darken.is_finished(), "a darkening waits for the apply");
+                release.send(()).unwrap();
+                apply.await.unwrap().unwrap();
+                darken.await.unwrap().unwrap();
+                assert!(!serving());
+                let arena = Arena::new();
+                let cfgs = parse_all(&config, &arena, CONFIGS).await.unwrap();
+                assert_eq!(radio_disabled(&cfgs), vec![true]);
+                assert!(!port_up(&cfgs, "eth0"));
+            })
+            .await;
     }
 }
