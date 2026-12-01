@@ -171,16 +171,14 @@ pub fn can_publish(
     version: &VersionString,
 ) -> Result<bool, Error> {
     Ok(db.as_admins().de()?.contains(signer)
-        || db
-            .as_index()
-            .as_package()
-            .as_packages()
-            .as_idx(id)
-            .or_not_found(id)?
-            .as_authorized()
-            .de()?
-            .get(signer)
-            .map_or(false, |v| version.satisfies(v)))
+        || version.satisfies(
+            &db.as_index()
+                .as_package()
+                .as_packages()
+                .as_idx(id)
+                .or_not_found(id)?
+                .published_by(signer)?,
+        ))
 }
 
 #[derive(Debug, Deserialize, Serialize, Parser)]
@@ -383,22 +381,10 @@ pub async fn remove_package(
     let rev = ctx
         .db
         .mutate(|db| {
-            let is_admin = db.as_admins().de()?.contains(&signer_guid);
-            let is_authorized = is_admin
-                || db
-                    .as_index()
-                    .as_package()
-                    .as_packages()
-                    .as_idx(&id)
-                    .or_not_found(&id)?
-                    .as_authorized()
-                    .de()?
-                    .get(&signer_guid)
-                    .map_or(false, |v| {
-                        version
-                            .as_ref()
-                            .map_or(true, |version| version.satisfies(v))
-                    });
+            let is_authorized = match &version {
+                Some(version) => can_publish(db, &signer_guid, &id, version)?,
+                None => db.as_admins().de()?.contains(&signer_guid),
+            };
             if is_authorized {
                 if let Some(version) = &version {
                     if let Some(package) = db
@@ -681,18 +667,7 @@ pub async fn remove_mirror(
 
     ctx.db
         .mutate(|db| {
-            if db.as_admins().de()?.contains(&signer_guid)
-                || db
-                    .as_index()
-                    .as_package()
-                    .as_packages()
-                    .as_idx(&id)
-                    .or_not_found(&id)?
-                    .as_authorized()
-                    .de()?
-                    .get(&signer_guid)
-                    .map_or(false, |v| version.satisfies(v))
-            {
+            if can_publish(db, &signer_guid, &id, &version)? {
                 if let Some(package) = db
                     .as_index_mut()
                     .as_package_mut()

@@ -48,7 +48,7 @@ rpc_toolkit::ts_export!(ExportPackageVersionParams, namespaces = [""]);
 #[serde(rename_all = "camelCase")]
 pub struct PackageVersionExport {
     /// The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-    /// the package's publishers.
+    /// the version's publishers.
     pub info: PackageVersionInfo,
     /// The reader directory entries the s9pks list. Null for requesters who cannot see reader
     /// lists.
@@ -80,11 +80,14 @@ pub async fn export_package_version(
         .as_idx(&version)
         .ok_or_else(not_found)?
         .clone();
-    if !visible.retain_visible(reader.as_ref(), package.is_publisher(reader.as_ref())?)? {
+    if !visible.retain_visible(
+        reader.as_ref(),
+        package.is_publisher(reader.as_ref(), &version)?,
+    )? {
         return Err(not_found());
     }
     let info = visible.de()?;
-    if !package.is_managed_by(reader.as_ref())? {
+    if !package.is_managed_by(reader.as_ref(), &version)? {
         return Ok(PackageVersionExport {
             info,
             readers: None,

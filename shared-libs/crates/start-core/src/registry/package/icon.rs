@@ -277,13 +277,13 @@ fn icon_cache_control(
 ) -> Result<Option<&'static str>, Error> {
     let mut private_access = false;
     for (_, package) in index.as_packages().as_entries()? {
-        let publisher = package.is_publisher(reader)?;
-        for (_, version) in package.as_versions().as_entries()? {
+        for (v, version) in package.as_versions().as_entries()? {
             if version_icons(version)?.contains(path) {
                 if version.is_visible_to(None, false)? {
                     return Ok(Some(ICON_CACHE_CONTROL));
                 }
-                private_access |= version.is_visible_to(reader, publisher)?;
+                private_access |=
+                    version.is_visible_to(reader, package.is_publisher(reader, &v)?)?;
             }
         }
     }

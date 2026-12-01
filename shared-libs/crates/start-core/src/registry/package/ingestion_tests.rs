@@ -1011,3 +1011,106 @@ async fn http_metadata_never_discovers_endorsements_and_reuses_exact_position() 
     assert!(package.as_archive().contents().source_end() < bytes.len() as u64);
     task.abort();
 }
+
+#[tokio::test]
+async fn package_signers_act_only_within_their_version_range() {
+    use crate::registry::package::add::{RemovePackageParams, remove_package};
+    use crate::registry::package::index::ReaderParams;
+    use crate::registry::package::index::tests::version_info_signed_by;
+    use crate::registry::package::version::{ExportPackageVersionParams, export_package_version};
+    use crate::s9pk::merkle_archive::source::encrypted::KeyStreamInfo;
+
+    let admin = AnyVerifyingKey::Ed25519(SigningKey::from_bytes(&[12; 32]).verifying_key());
+    let scoped = AnyVerifyingKey::Ed25519(SigningKey::from_bytes(&[16; 32]).verifying_key());
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(temp.path().into(), admin.clone()).await;
+    let id: crate::PackageId = "scoped".parse().unwrap();
+    let old: crate::util::VersionString = "1.0.0:0".parse().unwrap();
+    let new: crate::util::VersionString = "2.0.0:0".parse().unwrap();
+    let (_, mut info) = version_info_signed_by(1);
+    info.s9pks[0].1.private = Some(KeyStreamInfo {
+        key: crate::util::serde::Base64([5; 32]),
+        iv: crate::util::serde::Base64([6; 16]),
+    });
+    ctx.db
+        .mutate(|db| {
+            let signer = db.as_index_mut().as_signers_mut().add_signer(&SignerInfo {
+                name: "Scoped publisher".into(),
+                contact: vec![],
+                keys: [scoped.clone()].into(),
+                gpg_exports: Default::default(),
+            })?;
+            let package = db
+                .as_index_mut()
+                .as_package_mut()
+                .as_packages_mut()
+                .upsert(&id, || Ok(Default::default()))?;
+            package
+                .as_authorized_mut()
+                .insert(&signer, &">=2.0.0".parse().unwrap())?;
+            package.as_versions_mut().insert(&old, &info)?;
+            package.as_versions_mut().insert(&new, &info)
+        })
+        .await
+        .result
+        .unwrap();
+    let remove = |signer: &AnyVerifyingKey, version: Option<&crate::util::VersionString>| {
+        remove_package(
+            ctx.clone(),
+            RemovePackageParams {
+                id: id.clone(),
+                version: version.cloned(),
+                sighash: None,
+                force: true,
+                signer: Some(signer.clone()),
+            },
+        )
+    };
+    let export = |version: &crate::util::VersionString| {
+        export_package_version(
+            ctx.clone(),
+            ExportPackageVersionParams {
+                id: id.clone(),
+                version: version.clone(),
+                reader: ReaderParams {
+                    signer: Some(scoped.clone()),
+                },
+            },
+        )
+    };
+
+    assert_eq!(export(&old).await.unwrap_err().kind, ErrorKind::NotFound);
+    let exported = export(&new).await.unwrap();
+    assert!(exported.info.s9pks[0].1.private.is_some());
+    assert!(exported.readers.is_some());
+
+    for version in [None, Some(&old)] {
+        assert_eq!(
+            remove(&scoped, version).await.unwrap_err().kind,
+            ErrorKind::Authorization
+        );
+    }
+    remove(&scoped, Some(&new)).await.unwrap();
+    let packages = ctx
+        .db
+        .peek()
+        .await
+        .as_index()
+        .de()
+        .unwrap()
+        .package
+        .packages;
+    assert_eq!(packages[&id].versions.keys().collect::<Vec<_>>(), [&old]);
+
+    remove(&admin, None).await.unwrap();
+    let packages = ctx
+        .db
+        .peek()
+        .await
+        .as_index()
+        .de()
+        .unwrap()
+        .package
+        .packages;
+    assert!(!packages.contains_key(&id));
+}

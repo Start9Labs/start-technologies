@@ -170,16 +170,16 @@ Package and OS asset ingestion accept a default-empty `signatures` map alongside
 Each package s9pk `RegistryAsset` carries an optional `private` keystream (`KeyStreamInfo`,
 AES-256-CTR with a 128-bit counter) and `readers`, IDs from the admin-only `index.readers`
 directory of labeled keys. A null keystream means plaintext hosting and public visibility. One
-visibility primitive in `registry/package/index.rs` admits a private s9pk to admins, the package's
-authorized publishers, and its readers; versions left without s9pks and packages left without
+visibility primitive in `registry/package/index.rs` admits a private s9pk to admins, the signers
+authorized for its version, and its readers; versions left without s9pks and packages left without
 versions are hidden. Browsing endpoints, mirrors, and stored-icon references use it, and
-projections drop reader lists for everyone but admins and the package's publishers, and the reader
+projections drop reader lists for everyone but admins and the version's publishers, and the reader
 directory for non-admins. `package.add` decrypts each URL
 with the submitted keystream before verifying it; `add-mirror` uses the stored keystream.
 `RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS keeps keystreams in its
 private synced index and strips them from the UI-readable registry cache. `package.version.export` returns a
 version as the requester sees it, with the reader-directory entries it lists for admins and the
-package's publishers. Promotion reads it, forwards each keystream, and registers missing reader keys on the
+version's publishers. Promotion reads it, forwards each keystream, and registers missing reader keys on the
 destination with their labels. Migration
 `m_05_s9pk_access` removes the earlier package-level policy. Invalid resource proofs retain
 anonymous access to public icons; inaccessible private-only icons return 404.
