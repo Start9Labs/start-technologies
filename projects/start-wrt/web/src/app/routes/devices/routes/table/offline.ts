@@ -1,12 +1,12 @@
 import { Component, inject, input } from '@angular/core'
 import { RouterLink } from '@angular/router'
-import { TuiTable } from '@taiga-ui/addon-table'
+import { TuiTable, TuiTableDirective } from '@taiga-ui/addon-table'
 import { TuiButton, TuiLink } from '@taiga-ui/core'
 import { TuiChip } from '@taiga-ui/kit'
 import { Placeholder } from 'src/app/components/placeholder'
 import { DataUsageMbPipe } from 'src/app/routes/devices/data-usage.pipe'
 import { DevicesService } from 'src/app/routes/devices/service'
-import { DeviceTableItem } from 'src/app/routes/devices/utils'
+import { DEVICE_SORTERS, DeviceTableItem } from 'src/app/routes/devices/utils'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
 @Component({
@@ -17,10 +17,10 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     </caption>
     <thead>
       <tr>
-        <th tuiTh [sorter]="'name' | tuiSorter">{{ 'Name' | i18n }}</th>
-        <th tuiTh>{{ 'MAC' | i18n }}</th>
-        <th tuiTh>{{ 'IP' | i18n }}</th>
-        <th tuiTh>{{ 'Data (MB)' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.name">{{ 'Name' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.mac">{{ 'MAC' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.ip">{{ 'IP' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.data">{{ 'Data (MB)' | i18n }}</th>
         <th tuiTh></th>
       </tr>
     </thead>
@@ -107,11 +107,20 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     i18nPipe,
   ],
   host: { class: 'g-table' },
+  hostDirectives: [TuiTableDirective],
 })
 export class DevicesOffline {
   private readonly service = inject(DevicesService)
 
+  protected readonly sorters = DEVICE_SORTERS
+
   readonly devicesOffline = input<readonly DeviceTableItem[]>([])
+
+  constructor() {
+    inject<TuiTableDirective<DeviceTableItem>>(TuiTableDirective).sorter.set(
+      DEVICE_SORTERS.name,
+    )
+  }
 
   async onForget(mac: string) {
     await this.service.forget(mac)

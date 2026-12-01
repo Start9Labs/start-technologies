@@ -1107,4 +1107,17 @@ export const ENGLISH: Record<string, number> = {
   'Last synced': 1312,
   'just now': 1313,
   'Enter your master password to continue.': 1314,
+  'Processor': 1315,
+  'Graphics': 1316, // as in, a graphics card
+  'Storage drive': 1317,
+  'Network adapter': 1318,
+  'Chipset': 1319,
+  'Sensor': 1320, // as in, a temperature sensor
+  'No temperature sensors found': 1321,
+  "The server could not read this connection's handshake": 1322,
+  "The server does not support this page's connection protocol; reload the page": 1323,
+  "The server did not accept this connection's signature for its address": 1324,
+  "This connection was signed for a different endpoint": 1325,
+  "The server refused a reused connection handshake; try again": 1326,
+  "This device's clock no longer matches the server's; try again": 1327,
 }

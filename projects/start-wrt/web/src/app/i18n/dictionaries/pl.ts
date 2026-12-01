@@ -604,5 +604,11 @@ export default {
   653: '{port} wysyła każdy profil bezpieczeństwa do przełącznika oznaczony jego identyfikatorem VLAN. Skonfiguruj sieci VLAN przełącznika z użyciem tych identyfikatorów.',
   654: '{profile} nakłada się na sieć nadrzędną {network}',
   655: 'Router może stracić dostęp do sieci nadrzędnej lub Internetu. Bardziej szczegółowa sieć WAN może też uniemożliwić urządzeniom dostęp do tego panelu. Zmień jego podsieć na leżącą poza tą siecią.',
-  656: 'Dane (MB)',
+  656: 'Serwer nie mógł odczytać uzgadniania tego połączenia',
+  657: 'Serwer nie obsługuje protokołu połączenia tej strony; odśwież stronę',
+  658: 'Serwer nie zaakceptował podpisu tego połączenia dla swojego adresu',
+  659: 'To połączenie zostało podpisane dla innego punktu końcowego',
+  660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
+  661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  662: 'Dane (MB)',
 } satisfies i18n

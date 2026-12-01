@@ -4141,13 +4141,7 @@ export const Api = {
           _FINAL: /* @__PURE__ */ z.null(),
         },
         update: {
-          _PARAMS: /* @__PURE__ */ z.intersection(
-            z.intersection(
-              object({ format: IoFormat.nullable().default(() => null) }),
-              empty,
-            ),
-            UpdateSystemParams,
-          ),
+          _PARAMS: /* @__PURE__ */ UpdateSystemParams,
           _RETURN: /* @__PURE__ */ UpdateSystemRes,
           _ITEM: /* @__PURE__ */ FullProgress,
           _FINAL: /* @__PURE__ */ z.null(),
