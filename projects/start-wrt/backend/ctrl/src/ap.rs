@@ -11,7 +11,8 @@
 //! radio is disabled and every access port's device is disabled, so netifd and
 //! hostapd bring nothing up at boot until the daemon decides to serve
 //! (`liveness`). An access point in the role boots dark (`boot_dark`). The
-//! recorded payload and generation denote successfully reloaded configuration.
+//! recorded payload denotes successfully reloaded configuration. Its absence
+//! requires a full apply even at the last recorded generation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -524,16 +525,15 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot, serve: bool) -> R
     Ok(())
 }
 
-/// Whether a payload may be applied over what was applied last: never an
-/// older one, and the same one has nothing to do.
-pub fn accept_generation(applied: u64, incoming: u64) -> Result<bool, Error> {
+/// Whether a payload needs applying; older generations are refused.
+pub fn accept_generation(applied: u64, incoming: u64, needs_sync: bool) -> Result<bool, Error> {
     use std::cmp::Ordering::*;
     match incoming.cmp(&applied) {
         Less => Err(Error::new(
             eyre!("generation {incoming} is older than the applied {applied}"),
             ErrorKind::InvalidRequest,
         )),
-        Equal => Ok(false),
+        Equal => Ok(needs_sync),
         Greater => Ok(true),
     }
 }
@@ -565,7 +565,7 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
             ErrorKind::InvalidRequest,
         ));
     }
-    if !accept_generation(role.generation, snapshot.generation)? {
+    if !accept_generation(role.generation, snapshot.generation, needs_sync())? {
         return Ok(());
     }
     commit_payload(&STORE, snapshot, &uplink, || async {
@@ -609,9 +609,13 @@ fn load_payload(store: &Store) -> Option<SyncSnapshot> {
         .and_then(|c| serde_json::from_str(&c).ok())
 }
 
-/// Writes a payload under the current serving state and records it once its
-/// reload succeeds. A payload matching the recorded one writes nothing. The
-/// caller must hold STATE_LOCK.
+/// Requires a full apply, including at the last recorded generation.
+pub(crate) fn needs_sync() -> bool {
+    load_payload(&STORE).is_none()
+}
+
+/// A mutation invalidates the cached payload until its reload succeeds.
+/// The caller must hold STATE_LOCK.
 async fn commit_payload<R>(
     store: &Store<'_>,
     snapshot: &SyncSnapshot,
@@ -623,6 +627,16 @@ where
 {
     if load_payload(store).is_some_and(|last| same_settings(&last, snapshot)) {
         return Ok(());
+    }
+    match tokio::fs::remove_file(store.payload).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Error::new(
+                eyre!("invalidate payload: {e}"),
+                ErrorKind::Filesystem,
+            ))
+        }
     }
     rewrite(store.config, |cfgs| {
         write_snapshot(cfgs, snapshot, uplink, serving())
@@ -923,9 +937,11 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
 
     #[test]
     fn generations_only_move_forward() {
-        assert!(accept_generation(3, 4).unwrap());
-        assert!(!accept_generation(3, 3).unwrap());
-        assert!(accept_generation(3, 2).is_err());
+        assert!(accept_generation(3, 4, false).unwrap());
+        assert!(!accept_generation(3, 3, false).unwrap());
+        assert!(accept_generation(3, 3, true).unwrap());
+        assert!(accept_generation(3, 2, false).is_err());
+        assert!(accept_generation(3, 2, true).is_err());
     }
 
     #[tokio::test]
@@ -1152,6 +1168,119 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
             1,
             "matching settings reload nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn reverting_settings_after_a_failed_apply_rewrites_the_partial_configuration() {
+        let _serving = SERVING_TESTS.lock().await;
+        let _state = STATE_LOCK.lock().await;
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
+        record_serving(false);
+        let original = snapshot();
+        commit_payload(&store, &original, "eth1", || async { Ok(()) })
+            .await
+            .unwrap();
+        commit_serving(&store, "eth1", true, || async { Ok(()) })
+            .await
+            .unwrap();
+
+        let mut failed_update = original.clone();
+        failed_update.generation += 1;
+        failed_update.ports.insert("eth0".into(), Some(1));
+        assert!(
+            commit_payload(&store, &failed_update, "eth1", || async { Err(failed()) })
+                .await
+                .is_err()
+        );
+        assert!(load_payload(&store).is_none());
+
+        let mut reverted = original;
+        reverted.generation += 2;
+        let reloaded = std::sync::atomic::AtomicBool::new(false);
+        commit_payload(&store, &reverted, "eth1", || async {
+            reloaded.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(reloaded.load(Ordering::SeqCst));
+        assert_eq!(load_payload(&store), Some(reverted));
+        let arena = Arena::new();
+        let cfgs = parsed(&dir, &arena).await;
+        let guest = cfgs["network"]
+            .sections
+            .iter()
+            .find_map(|s| s.get::<NetworkBridgeVlan>().ok().filter(|v| v.vlan == 101))
+            .unwrap();
+        assert_eq!(
+            guest
+                .ports
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["eth1:t", "eth0:u*"]
+        );
+        record_serving(false);
+    }
+
+    #[tokio::test]
+    async fn a_partial_resume_is_darkened_when_contact_is_lost() {
+        use crate::liveness::{ApGate, ApReading, RESUME_AFTER, TICK};
+
+        let _serving = SERVING_TESTS.lock().await;
+        let _state = STATE_LOCK.lock().await;
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
+        record_serving(false);
+        commit_payload(&store, &snapshot(), "eth1", || async { Ok(()) })
+            .await
+            .unwrap();
+        let now = std::time::Instant::now();
+        let mut gate = ApGate::default();
+        let live = ApReading {
+            live: true,
+            announced: 3,
+            applied: 3,
+            ..Default::default()
+        };
+        gate.step(&live, now);
+        assert_eq!(gate.step(&live, now + RESUME_AFTER), Some(true));
+        assert!(
+            commit_serving(&store, "eth1", true, || async { Err(failed()) })
+                .await
+                .is_err()
+        );
+        gate.revert();
+        assert!(!serving());
+        let arena = Arena::new();
+        let cfgs = parsed(&dir, &arena).await;
+        assert_eq!(radio_disabled(&cfgs), vec![false]);
+        assert!(port_up(&cfgs, "eth0"));
+
+        let lost = ApReading {
+            applied: 3,
+            ..Default::default()
+        };
+        let serve = gate
+            .step(&lost, now + RESUME_AFTER + TICK)
+            .expect("partial resume needs a darkening");
+        assert!(!serve);
+        commit_serving(&store, "eth1", serve, || async { Ok(()) })
+            .await
+            .unwrap();
+        let arena = Arena::new();
+        let cfgs = parsed(&dir, &arena).await;
+        assert_eq!(radio_disabled(&cfgs), vec![true]);
+        assert!(!port_up(&cfgs, "eth0"));
     }
 
     #[tokio::test]

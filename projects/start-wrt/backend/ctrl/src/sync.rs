@@ -304,9 +304,13 @@ pub fn current_generation() -> u64 {
     load_state().generation
 }
 
+fn needs_push(applied: u64, current: u64, needs_sync: bool) -> bool {
+    applied < current || (applied == current && needs_sync)
+}
+
 /// One tick: rebuild, bump the generation if anything changed, read each live
-/// access point's status, and push to those behind. `live` names the access
-/// points whose tunnel is up. Returns whether the registry changed.
+/// access point's status, and push to those behind or requesting a full apply.
+/// `live` names the access points whose tunnel is up. Returns whether the registry changed.
 pub async fn tick(
     registry: &mut [AccessPoint],
     live: &BTreeSet<String>,
@@ -334,7 +338,7 @@ pub async fn tick(
         let Ok(addr) = ap.mgmt_address.parse::<IpAddr>() else {
             continue;
         };
-        match crate::control::status(addr, generation).await {
+        let needs_sync = match crate::control::status(addr, generation).await {
             Ok(status) => {
                 if ap.generation_applied != status.generation {
                     ap.generation_applied = status.generation;
@@ -363,19 +367,22 @@ pub async fn tick(
                 if clear_stale_failure(ap) {
                     changed = true;
                 }
-                if let Some(delivered) = pusher.confirmed(&ap.name, ap.generation_applied) {
-                    log_pushed(&ap.name, delivered);
+                if !status.needs_sync {
+                    if let Some(delivered) = pusher.confirmed(&ap.name, ap.generation_applied) {
+                        log_pushed(&ap.name, delivered);
+                    }
                 }
                 if status.format < SYNC_FORMAT {
                     continue;
                 }
+                status.needs_sync
             }
             Err(e) => {
                 tracing::debug!("sync: status of '{}': {e}", ap.name);
                 continue;
             }
-        }
-        if ap.generation_applied >= generation {
+        };
+        if !needs_push(ap.generation_applied, generation, needs_sync) {
             continue;
         }
         let now = Instant::now();
@@ -415,6 +422,15 @@ mod tests {
             phy: "phy0".into(),
             bands: bands.iter().map(|b| b.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn an_incomplete_apply_requests_a_push_at_the_current_generation() {
+        assert!(!needs_push(5, 5, false));
+        assert!(needs_push(5, 5, true));
+        assert!(needs_push(4, 5, false));
+        assert!(!needs_push(6, 5, false));
+        assert!(!needs_push(6, 5, true));
     }
 
     #[test]

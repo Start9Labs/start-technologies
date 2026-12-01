@@ -2568,7 +2568,8 @@ every boot, so nothing serves before the daemon has confirmed contact. The main 
 the trunk: it passes every profile VLAN whether or not an access point is in contact, as it does
 for a switch alone. Its 5 s liveness loop records which access points are in contact and through
 which trunk port, found from the bridge FDB on the backhaul VLAN. Each end echoes the other's tunnel address every 5 s, so "quiet" means the peer is gone,
-not that WireGuard's keepalive scheduling fell silent on one side.
+not that WireGuard's keepalive scheduling fell silent on one side. A failed serving transition is
+unconfirmed: it must reconcile even when the desired state returns to its last published value.
 
 **Config sync.** Every 5 s the main router rebuilds each access point's payload from its own
 Wi-Fi settings (SSID, country, every password with the VLAN of its profile, whether each band is
@@ -2587,10 +2588,12 @@ with the registry unlocked, so a slow access point never holds up `adopt`, `set-
 **Tunnel API.** An adopted access point serves JSON-RPC at `http://<its tunnel address>:8720/rpc`
 and answers only the main router's tunnel address. Methods: `apply` (params: a `SyncSnapshot`; refuses a
 `format` newer than its firmware reads and a generation older than the applied one, treats the
-same generation as done, and records a newer generation whose settings match the last payload's
-without rewriting anything; a payload applied while dark is written dark. The saved payload and applied
-generation acknowledge successfully reloaded configuration), `status` (params `{ mainGeneration, mainFormat }`; returns
-`TunnelStatus { generation, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
+same generation as done while its cached payload is valid, and records a newer generation whose settings
+match that payload without rewriting anything; a payload applied while dark is written dark. A mutation
+invalidates the cached payload before writing configuration and restores it after a successful reload.
+An incomplete apply reports `needsSync`, accepts a full apply at the last committed generation, and
+counts as behind for the serving gate), `status` (params `{ mainGeneration, mainFormat }`; returns
+`TunnelStatus { generation, needsSync, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
 update, platform }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
 `{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port

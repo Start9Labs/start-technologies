@@ -74,8 +74,6 @@ fn tunnel_api() -> ParentHandler<ServerContext> {
         .subcommand("update", from_fn_async(update_handler).no_display())
 }
 
-/// The main router's payload; an older generation is refused, the applied one
-/// is a no-op.
 #[instrument(skip_all)]
 async fn apply(
     _ctx: ServerContext,
@@ -114,6 +112,7 @@ async fn status_handler(_ctx: ServerContext, p: StatusParams) -> Result<TunnelSt
     let uplink = role.uplink.unwrap_or_default();
     Ok(TunnelStatus {
         generation: role.generation,
+        needs_sync: crate::ap::needs_sync(),
         tunnel_live,
         dark,
         inventory: inventory(&uplink),

@@ -406,10 +406,13 @@ pub struct ApReading {
 /// since contact resumed and this access point has applied it, and its
 /// firmware reads the payload format. It goes dark as soon as the tunnel is
 /// dark, the format is unreadable, or it has been behind the announced
-/// generation for [`BEHIND_LIMIT`]. It starts dark.
+/// generation for [`BEHIND_LIMIT`]. It starts dark. A failed transition leaves
+/// runtime state uncertain until another write succeeds.
 #[derive(Debug, Default)]
 pub struct ApGate {
     serving: bool,
+    previous: bool,
+    unconfirmed: bool,
     live_since: Option<Instant>,
     behind_since: Option<Instant>,
 }
@@ -419,7 +422,7 @@ impl ApGate {
         self.serving
     }
 
-    /// The serving state to write, when it changes.
+    /// The desired state when changed or still unconfirmed.
     pub fn step(&mut self, r: &ApReading, now: Instant) -> Option<bool> {
         if r.live {
             self.live_since.get_or_insert(now);
@@ -441,15 +444,18 @@ impl ApGate {
             } else {
                 !behind && held(self.live_since, RESUME_AFTER)
             };
-        (serve != self.serving).then(|| {
+        (serve != self.serving || self.unconfirmed).then(|| {
+            self.previous = self.serving;
             self.serving = serve;
+            self.unconfirmed = false;
             serve
         })
     }
 
-    /// Records a write that failed: the previous state stays in force.
+    /// A failed transition requires reconciliation even when the desired state reverses.
     pub fn revert(&mut self) {
-        self.serving = !self.serving;
+        self.serving = self.previous;
+        self.unconfirmed = true;
     }
 }
 
@@ -496,7 +502,11 @@ impl ApSide {
             live,
             needs_update: crate::ap::needs_update(),
             announced: crate::control::main_generation(),
-            applied: role.generation,
+            applied: if crate::ap::needs_sync() {
+                0
+            } else {
+                role.generation
+            },
         };
         let Some(serve) = self.gate.step(&reading, now) else {
             return;
@@ -691,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_leaves_the_previous_state_in_force() {
+    fn a_failed_write_keeps_the_previous_published_state() {
         let t0 = Instant::now();
         let mut g = ApGate::default();
         g.step(&reading(true, 3, 3), t0);
@@ -703,6 +713,26 @@ mod tests {
             Some(true),
             "retried on the next tick"
         );
+    }
+
+    #[test]
+    fn a_failed_resume_is_reconciled_dark_after_contact_is_lost() {
+        let t0 = Instant::now();
+        let mut gate = ApGate::default();
+        gate.step(&reading(true, 3, 3), t0);
+        assert_eq!(
+            gate.step(&reading(true, 3, 3), t0 + RESUME_AFTER),
+            Some(true)
+        );
+        gate.revert();
+        assert!(!gate.serving());
+
+        let lost = reading(false, 0, 3);
+        assert_eq!(gate.step(&lost, t0 + RESUME_AFTER + TICK), Some(false));
+        gate.revert();
+        assert!(!gate.serving());
+        assert_eq!(gate.step(&lost, t0 + RESUME_AFTER + 2 * TICK), Some(false));
+        assert_eq!(gate.step(&lost, t0 + RESUME_AFTER + 3 * TICK), None);
     }
 
     #[test]

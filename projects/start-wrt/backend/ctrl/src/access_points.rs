@@ -190,6 +190,9 @@ rpc_toolkit::reflect_ts!(RadioInfo);
 pub struct TunnelStatus {
     /// The generation it applied last.
     pub generation: u64,
+    /// An incomplete apply requires a full push, including at this generation.
+    #[serde(default)]
+    pub needs_sync: bool,
     pub tunnel_live: bool,
     pub dark: Option<bool>,
     pub inventory: Inventory,
