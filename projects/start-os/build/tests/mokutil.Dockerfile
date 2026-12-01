@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y mokutil nodejs 
     && cp /usr/bin/mokutil /unpatched-mokutil \
     && dpkg-query -W -f='${binary:Package}\n' > /packages.before \
     && cp -a /etc/apt/sources.list.d /apt-sources.before
+COPY projects/start-os/build/image-recipe/with-debian-source /with-debian-source
 COPY projects/start-os/build/image-recipe/mokutil /mokutil-source
 COPY projects/start-os/build/tests/mokutil-install-test.sh /mokutil-install-test.sh
 RUN /mokutil-install-test.sh /mokutil-source/install

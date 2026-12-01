@@ -243,6 +243,7 @@ fi
 
 mkdir -p config/includes.chroot/usr/src/startos-image-build/mokutil
 cp -a "$SOURCE_DIR/mokutil/." config/includes.chroot/usr/src/startos-image-build/mokutil/
+cp "$SOURCE_DIR/with-debian-source" config/includes.chroot/usr/src/startos-image-build/with-debian-source
 cp "$SOURCE_DIR/setup-user" config/includes.chroot/usr/src/startos-image-build/setup-user
 
 cat > config/hooks/normal/9000-install-startos.hook.chroot << EOF
