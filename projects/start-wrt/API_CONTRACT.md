@@ -259,6 +259,13 @@ result, or the update's error; `progress` is then null. Other callers receive a 
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation.
 
+One update runs at a time: a second request, or an image an access point is sent over its
+management tunnel (§19), is refused with "update already in progress" while a download or
+`sysupgrade` may still be writing. The image is written to `/tmp/startwrt-update.bin`; its
+download fails after 30 s without a connection or 60 s without data. A `sysupgrade` that exits
+0, or loses ubusd (exit 246) while the daemon is being stopped for the flash, has handed off:
+the update stays held until the daemon exits.
+
 ```rust
 // Request:
 #[derive(Deserialize)]
