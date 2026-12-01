@@ -57,7 +57,6 @@ async fn serve_protocol_peer(
                 .add(
                     guid.clone(),
                     RpcContinuation::ws_authed(
-                        &ctx,
                         RevocationSubscription::never(),
                         WebSocketPolicy::Public,
                         move |mut ws| async move {

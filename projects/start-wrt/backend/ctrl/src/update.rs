@@ -191,7 +191,7 @@ pub async fn update_system(
         ctx.continuations
             .add(
                 guid.clone(),
-                legacy_progress_continuation(&ctx, subscription, tracker),
+                legacy_progress_continuation(subscription, tracker),
             )
             .await;
         Some(guid.to_string())
@@ -206,12 +206,10 @@ pub async fn update_system(
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 
 fn legacy_progress_continuation(
-    ctx: &ServerContext,
     subscription: RevocationSubscription,
     tracker: FullProgressTracker,
 ) -> RpcContinuation {
     RpcContinuation::ws_authed(
-        ctx,
         subscription,
         WebSocketPolicy::Authenticated,
         move |mut ws| async move {

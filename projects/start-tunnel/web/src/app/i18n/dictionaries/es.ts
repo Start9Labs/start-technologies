@@ -142,9 +142,8 @@ const es: Record<number, string> = {
   137: "El servidor no admite el protocolo de conexión de esta página; vuelva a cargar la página",
   138: "El servidor no aceptó la firma de esta conexión para su dirección",
   139: "Esta conexión se firmó para otro punto de conexión",
-  140: "Esta conexión pertenece a otra clave de dispositivo",
-  141: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
-  142: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
+  140: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
+  141: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
 }
 
 export default es

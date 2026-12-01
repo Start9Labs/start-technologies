@@ -614,7 +614,6 @@ export const ENGLISH: Record<string, number> = {
   "The server does not support this page's connection protocol; reload the page": 657,
   "The server did not accept this connection's signature for its address": 658,
   "This connection was signed for a different endpoint": 659,
-  "This connection belongs to a different device key": 660,
-  "The server refused a reused connection handshake; try again": 661,
-  "This device's clock no longer matches the server's; try again": 662,
+  "The server refused a reused connection handshake; try again": 660,
+  "This device's clock no longer matches the server's; try again": 661,
 }

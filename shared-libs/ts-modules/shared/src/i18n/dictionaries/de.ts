@@ -1117,7 +1117,6 @@ export default {
   1323: 'Der Server unterstützt das Verbindungsprotokoll dieser Seite nicht; laden Sie die Seite neu',
   1324: 'Der Server hat die Signatur dieser Verbindung für seine Adresse nicht akzeptiert',
   1325: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
-  1326: 'Diese Verbindung gehört zu einem anderen Geräteschlüssel',
-  1327: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
-  1328: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
+  1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
 } satisfies i18n

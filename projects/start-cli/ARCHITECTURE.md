@@ -59,7 +59,7 @@ CLI `state`, setup, initialization and diagnostics use a client-lifetime proof i
 independently of stored keys; diagnostic local-cookie authorization retains its own namespace.
 Streams use `rpcstream` over the session, selected from the originating context; only
 `package.attach` redeems a GUID continuation, encrypted on `/rpc/v2/<guid>` with fresh
-same-peer admission when it signs, else plaintext on `/ws/rpc/<guid>`. Stream
+admission when it signs, else plaintext on `/ws/rpc/<guid>`. Stream
 consumers retain lifecycle ownership and require application completion rather than EOF.
 Commands without a remote handler (`s9pk`, `init-key`, `pubkey`, `util`) execute locally. The `registry`
 and `tunnel` groups can target a separate registry/tunnel host via `--registry`/`--tunnel`.

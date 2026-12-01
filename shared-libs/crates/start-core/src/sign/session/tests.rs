@@ -20,7 +20,6 @@ async fn accept_rpc(key: &Signer, wire: &[u8]) -> (AnyVerifyingKey, Vec<u8>, Ses
         &["server.test".into()],
         wire,
         &Target::Rpc,
-        None,
         |_| async { Ok(()) },
     )
     .await
@@ -29,18 +28,12 @@ async fn accept_rpc(key: &Signer, wire: &[u8]) -> (AnyVerifyingKey, Vec<u8>, Ses
     (peer, response, cipher)
 }
 
-async fn reject_before_nonce(
-    wire: &[u8],
-    context: &str,
-    peer: Option<&AnyVerifyingKey>,
-    expected: Rejection,
-) {
+async fn reject_before_nonce(wire: &[u8], context: &str, expected: Rejection) {
     let error = accept(
         &signer(2).into(),
         &[context.into()],
         wire,
         &Target::Rpc,
-        peer,
         |_| async { panic!("invalid initiation reached nonce policy") },
     )
     .await
@@ -105,7 +98,6 @@ async fn temporary_identity_scope_is_authenticated_for_rpc_and_continuations() {
                 &["server.test".into()],
                 client.message(),
                 &target,
-                None,
                 |_| async { Ok(()) },
             )
             .await
@@ -203,7 +195,6 @@ async fn strict_admission_kinds_reject_signed_alternative_representations() {
             &["server.test".into()],
             &with_proof(&wire_body, &proof),
             &Target::Rpc,
-            None,
             |_| async { Ok(()) },
         )
         .await
@@ -247,7 +238,7 @@ async fn strict_admission_kinds_also_apply_to_proof_metadata() {
         }
         let mut wire = body.to_vec();
         serde_cbor::ser::into_writer(&value, &mut wire).unwrap();
-        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed {}).await;
+        reject_before_nonce(&wire, "server.test", Rejection::Malformed {}).await;
     }
 }
 
@@ -275,7 +266,6 @@ async fn two_messages_authenticate_both_identities_and_both_record_directions() 
         &["other.test".into(), "server.test".into()],
         client.message(),
         &Target::Rpc,
-        None,
         |_| async {
             called.store(true, Ordering::SeqCst);
             Ok(())
@@ -311,7 +301,6 @@ async fn missing_or_unconfigured_ingress_identities_fail_before_nonce_consumptio
             &contexts,
             client.message(),
             &Target::Rpc,
-            None,
             |_| async { panic!("unconfigured context reached nonce policy") },
         )
         .await
@@ -399,7 +388,6 @@ async fn full_width_nonce_reaches_the_existing_replay_policy_without_precision_l
         &["server.test".into()],
         client.message(),
         &Target::Rpc,
-        None,
         |proof| async move {
             assert_eq!(proof.nonce, u64::MAX);
             Ok(())
@@ -426,7 +414,6 @@ async fn context_role_and_protocol_are_authenticated() {
     reject_before_nonce(
         client.message(),
         "other.test",
-        None,
         Rejection::InvalidSignature {},
     )
     .await;
@@ -437,13 +424,7 @@ async fn context_role_and_protocol_are_authenticated() {
         })
         .await,
     ] {
-        reject_before_nonce(
-            &changed,
-            "server.test",
-            None,
-            Rejection::UnsupportedProtocol {},
-        )
-        .await;
+        reject_before_nonce(&changed, "server.test", Rejection::UnsupportedProtocol {}).await;
     }
     for changed in [
         resign(client.message(), &key, |message| {
@@ -461,21 +442,14 @@ async fn context_role_and_protocol_are_authenticated() {
         })
         .await,
     ] {
-        reject_before_nonce(&changed, "server.test", None, Rejection::Malformed {}).await;
+        reject_before_nonce(&changed, "server.test", Rejection::Malformed {}).await;
     }
 }
 
 #[tokio::test]
-async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
+async fn contributory_dh_is_checked_before_nonce_policy() {
     let key = signer(12);
     let client = client(&key).await;
-    reject_before_nonce(
-        client.message(),
-        "server.test",
-        Some(&signer(14).verifying_key().await.unwrap()),
-        Rejection::WrongPeer {},
-    )
-    .await;
     let low_order = resign(client.message(), &key, |message| {
         message.hello = Hello::Client {
             ephemeral: ByteString([0; 32]),
@@ -483,13 +457,12 @@ async fn expected_peer_and_contributory_dh_are_checked_before_nonce_policy() {
         };
     })
     .await;
-    reject_before_nonce(&low_order, "server.test", None, Rejection::Malformed {}).await;
+    reject_before_nonce(&low_order, "server.test", Rejection::Malformed {}).await;
 }
 
 #[tokio::test]
 async fn signed_intent_cannot_be_redirected_between_rpc_and_continuations_or_between_guids() {
     let key = signer(22);
-    let peer = key.verifying_key().await.unwrap();
     let a = Target::Continuation(Guid::new());
     let b = Target::Continuation(Guid::new());
     for (intent, actual) in [
@@ -505,7 +478,6 @@ async fn signed_intent_cannot_be_redirected_between_rpc_and_continuations_or_bet
             &["server.test".into()],
             client.message(),
             &actual,
-            Some(&peer),
             |_| async { panic!("wrong target reached nonce policy") },
         )
         .await
@@ -521,7 +493,6 @@ async fn signed_intent_cannot_be_redirected_between_rpc_and_continuations_or_bet
         &["server.test".into()],
         client.message(),
         &a,
-        Some(&peer),
         |_| async { Ok(()) },
     )
     .await
@@ -546,7 +517,6 @@ async fn replay_policy_rejection_cannot_produce_a_session() {
             &["server.test".into()],
             client.message(),
             &Target::Rpc,
-            None,
             |_| async { Err(invalid()) }
         )
         .await
@@ -569,7 +539,6 @@ async fn body_and_identity_substitution_fail_proof_verification() {
     reject_before_nonce(
         &with_proof(&changed, &proof),
         "server.test",
-        None,
         Rejection::InvalidSignature {},
     )
     .await;
@@ -577,7 +546,6 @@ async fn body_and_identity_substitution_fail_proof_verification() {
     reject_before_nonce(
         &with_proof(body, &proof),
         "server.test",
-        None,
         Rejection::InvalidSignature {},
     )
     .await;
@@ -686,7 +654,6 @@ async fn native_server_accepts_webcrypto_identity_and_request_commitment() {
         &[fixture.context.as_str().into()],
         &fixture.client,
         &Target::Rpc,
-        None,
         |proof| async move {
             assert_eq!(proof.nonce, u64::MAX);
             Ok(())
@@ -752,7 +719,7 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
     let client = client(&key).await;
     let mut trailing = client.message().to_vec();
     trailing.push(0xf6);
-    reject_before_nonce(&trailing, "server.test", None, Rejection::Malformed {}).await;
+    reject_before_nonce(&trailing, "server.test", Rejection::Malformed {}).await;
     let (body, _) = split_proof(client.message());
     for duplicate in [false, true] {
         let mut value: serde_cbor::Value = serde_cbor::de::from_reader(body).unwrap();
@@ -771,7 +738,6 @@ async fn extra_objects_unknown_fields_and_duplicate_fields_fail_before_nonce_pol
         reject_before_nonce(
             &with_proof(&body, &proof),
             "server.test",
-            None,
             Rejection::Malformed {},
         )
         .await;
@@ -785,7 +751,7 @@ async fn malformed_and_oversized_envelopes_do_not_reach_replay_policy() {
         b"{\"payload\":\"bad\",\"proof\":\"\"}".to_vec(),
         b"{}".to_vec(),
     ] {
-        reject_before_nonce(&wire, "server.test", None, Rejection::Malformed {}).await;
+        reject_before_nonce(&wire, "server.test", Rejection::Malformed {}).await;
     }
     assert_eq!(wire_profile()["version"], VERSION);
 }
@@ -817,7 +783,6 @@ fn reject_reason_fields_are_strict() {
         Rejection::UnsupportedProtocol {},
         Rejection::InvalidSignature {},
         Rejection::WrongTarget {},
-        Rejection::WrongPeer {},
         Rejection::ReusedNonce {},
         Rejection::ClockSkew {
             timestamp: Integer(1_900_000_000),

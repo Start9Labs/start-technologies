@@ -609,7 +609,6 @@ export default {
   657: 'Der Server unterstützt das Verbindungsprotokoll dieser Seite nicht; laden Sie die Seite neu',
   658: 'Der Server hat die Signatur dieser Verbindung für seine Adresse nicht akzeptiert',
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
-  660: 'Diese Verbindung gehört zu einem anderen Geräteschlüssel',
-  661: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
-  662: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
+  661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
 } satisfies i18n

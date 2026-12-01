@@ -1117,7 +1117,6 @@ export default {
   1323: 'Serwer nie obsługuje protokołu połączenia tej strony; odśwież stronę',
   1324: 'Serwer nie zaakceptował podpisu tego połączenia dla swojego adresu',
   1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
-  1326: 'To połączenie należy do innego klucza urządzenia',
-  1327: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
-  1328: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
+  1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
 } satisfies i18n

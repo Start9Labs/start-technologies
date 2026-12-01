@@ -14,10 +14,9 @@ use futures::{Future, FutureExt, Stream, TryStreamExt};
 use imbl_value::InternedString;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
-use crate::middleware::auth::session::{ContinuationAdmission, SessionContext};
+use crate::middleware::auth::session::ContinuationAdmission;
 #[allow(unused_imports)]
 use crate::prelude::*;
-use crate::sign::AnyVerifyingKey;
 use crate::util::future::TimedResource;
 
 pub type WebSocket = crate::util::net::WebSocket<rpc_toolkit::BoxWebSocket>;
@@ -151,12 +150,6 @@ impl Future for RestFuture {
 }
 pub type RestHandler = Box<dyn FnOnce(Request) -> RestFuture + Send>;
 
-fn issuer(origin: &impl SessionContext) -> Option<AnyVerifyingKey> {
-    origin
-        .secure_session()
-        .map(|session| session.peer().clone())
-}
-
 fn session_killed() -> Error {
     Error::new(eyre!("session killed"), ErrorKind::Authorization)
 }
@@ -193,7 +186,6 @@ pub enum WebSocketPolicy {
 pub struct WebSocketHandler {
     callback: WebSocketCallback,
     policy: WebSocketPolicy,
-    issuer: Option<AnyVerifyingKey>,
     kill: Option<RevocationSubscription>,
 }
 impl WebSocketHandler {
@@ -227,13 +219,12 @@ impl WebSocketHandler {
             kill: self.kill,
             fut: async move {
                 let socket: rpc_toolkit::BoxWebSocket = match admission {
-                    Some(admission) => match admission
-                        .accept(Box::new(socket), incoming, &guid, self.issuer.as_ref())
-                        .await
-                    {
-                        Ok(socket) => Box::new(socket),
-                        Err(_) => return,
-                    },
+                    Some(admission) => {
+                        match admission.accept(Box::new(socket), incoming, &guid).await {
+                            Ok(socket) => Box::new(socket),
+                            Err(_) => return,
+                        }
+                    }
                     None => Box::new(socket),
                 };
                 let mut socket = WebSocket::new(socket);
@@ -266,13 +257,7 @@ impl RpcContinuation {
         ))
     }
     /// A WebSocket continuation, redeemable in plaintext or through encrypted admission.
-    /// An issuer on the encrypted session is the only identity its encrypted redemption admits.
-    pub fn ws<F, Fut>(
-        origin: &impl SessionContext,
-        policy: WebSocketPolicy,
-        handler: F,
-        timeout: Duration,
-    ) -> Self
+    pub fn ws<F, Fut>(policy: WebSocketPolicy, handler: F, timeout: Duration) -> Self
     where
         F: FnOnce(WebSocket) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -281,7 +266,6 @@ impl RpcContinuation {
             WebSocketHandler {
                 callback: Box::new(|ws| handler(ws).boxed()),
                 policy,
-                issuer: issuer(origin),
                 kill: None,
             },
             timeout,
@@ -307,7 +291,6 @@ impl RpcContinuation {
     }
     /// As [`Self::ws`], ending the socket when the subscription's session is revoked.
     pub fn ws_authed<F, Fut>(
-        origin: &impl SessionContext,
         subscription: RevocationSubscription,
         policy: WebSocketPolicy,
         handler: F,
@@ -321,7 +304,6 @@ impl RpcContinuation {
             WebSocketHandler {
                 callback: Box::new(|ws| handler(ws).boxed()),
                 policy,
-                issuer: issuer(origin),
                 kill: Some(subscription),
             },
             timeout,
@@ -496,9 +478,6 @@ pub(crate) mod websocket_tests {
     use super::*;
     use crate::util::future::NonDetachingJoinHandle;
 
-    pub(crate) struct LegacyCaller;
-    impl SessionContext for LegacyCaller {}
-
     pub(crate) async fn serve(cont: RpcContinuation) -> (String, NonDetachingJoinHandle<()>) {
         let continuations = Arc::new(RpcContinuations::new());
         let guid = Guid::new();
@@ -562,7 +541,6 @@ pub(crate) mod websocket_tests {
     #[tokio::test]
     async fn unauthenticated_frame_limit_and_one_shot_upgrade() {
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             echo,
             Duration::from_secs(30),
@@ -585,7 +563,6 @@ pub(crate) mod websocket_tests {
     #[tokio::test]
     async fn unauthenticated_message_limit_covers_fragmented_frames() {
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             echo,
             Duration::from_secs(30),
@@ -612,7 +589,6 @@ pub(crate) mod websocket_tests {
     async fn authenticated_local_session_retains_bulk_frames_and_revocation() {
         let open = Arc::new(OpenAuthedContinuations::new());
         let (url, _server) = serve(RpcContinuation::ws_authed(
-            &LegacyCaller,
             open.subscribe_to_kill(None::<&str>),
             WebSocketPolicy::Authenticated,
             echo,
@@ -636,7 +612,6 @@ pub(crate) mod websocket_tests {
     #[tokio::test]
     async fn authenticated_nonrevocable_continuations_retain_bulk_frames() {
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),
@@ -658,7 +633,6 @@ pub(crate) mod websocket_tests {
     async fn revocation_tracking_does_not_exempt_public_continuations_from_limits() {
         let open = Arc::new(OpenAuthedContinuations::new());
         let (url, _server) = serve(RpcContinuation::ws_authed(
-            &LegacyCaller,
             open.subscribe_to_kill("public"),
             WebSocketPolicy::Public,
             echo,
@@ -681,7 +655,6 @@ pub(crate) mod websocket_tests {
     #[tokio::test]
     async fn unauthenticated_outbound_bulk_remains_allowed() {
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             |mut socket| async move {
                 socket
@@ -704,7 +677,6 @@ pub(crate) mod websocket_tests {
             let (pending_send, pending_recv) = oneshot::channel();
             let (done_send, done_recv) = oneshot::channel();
             let (url, _server) = serve(RpcContinuation::ws(
-                &LegacyCaller,
                 WebSocketPolicy::Public,
                 move |mut socket| async move {
                     let message =
@@ -749,7 +721,6 @@ pub(crate) mod websocket_tests {
         let (started_send, started_recv) = oneshot::channel();
         let (done_send, mut done_recv) = oneshot::channel();
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             move |mut socket| async move {
                 let mut receive = Box::pin(socket.recv());
@@ -787,7 +758,6 @@ pub(crate) mod websocket_tests {
     async fn unauthenticated_successful_send_resets_deadline() {
         let (next_send, next_recv) = oneshot::channel();
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             move |mut socket| async move {
                 socket
@@ -825,7 +795,6 @@ pub(crate) mod websocket_tests {
         let (pending_send, pending_recv) = oneshot::channel();
         let (dropped_send, mut dropped_recv) = oneshot::channel::<()>();
         let (url, _server) = serve(RpcContinuation::ws_authed(
-            &LegacyCaller,
             open.subscribe_to_kill(Some("key")),
             WebSocketPolicy::Authenticated,
             move |mut socket| async move {
@@ -858,7 +827,6 @@ pub(crate) mod websocket_tests {
         let (started_send, started_recv) = oneshot::channel();
         let (done_send, done_recv) = oneshot::channel();
         let (url, _server) = serve(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Public,
             move |socket| async move {
                 let mut close = Box::pin(socket.normal_close("complete"));
@@ -888,12 +856,7 @@ pub(crate) mod websocket_tests {
         continuations
             .add(
                 guid.clone(),
-                RpcContinuation::ws(
-                    &LegacyCaller,
-                    WebSocketPolicy::Public,
-                    echo,
-                    Duration::from_secs(1),
-                ),
+                RpcContinuation::ws(WebSocketPolicy::Public, echo, Duration::from_secs(1)),
             )
             .await;
         tokio::task::yield_now().await;

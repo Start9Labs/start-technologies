@@ -286,7 +286,7 @@ fn continuation_url(url: &Url, guid: &str) -> String {
 }
 
 #[tokio::test]
-async fn secure_origin_guid_admits_its_issuer_encrypted_and_any_plaintext_holder() {
+async fn session_issued_guid_admits_any_holder_encrypted_or_plaintext() {
     let (_temp, ctx, _admin, reader, _) = fixture().await;
     let (url, _task) = session_server(ctx.clone()).await;
     let mut socket = encrypted(&secure_url(&url), &reader).await;
@@ -298,18 +298,13 @@ async fn secure_origin_guid_admits_its_issuer_encrypted_and_any_plaintext_holder
     )
     .await
     .unwrap();
-    let error = EncryptedSocket::initiate(
+    let (_, mut other) = EncryptedSocket::initiate(
         raw_socket(&continuation_url(&url, &guid)).await,
         prepared,
-        NonZeroUsize::new(1024).unwrap(),
+        NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     )
     .await
-    .err()
     .unwrap();
-    assert_eq!(
-        crate::sign::session::Rejection::of(&error),
-        Some(&crate::sign::session::Rejection::WrongPeer {})
-    );
     let guid = subscribe(&mut socket).await;
     let mut same = encrypted(&continuation_url(&url, &guid), &reader).await;
     let guid = subscribe(&mut socket).await;
@@ -317,8 +312,10 @@ async fn secure_origin_guid_admits_its_issuer_encrypted_and_any_plaintext_holder
         .await
         .unwrap();
     revoke_private_reader(&ctx).await;
-    let revision = receive(&mut same).await;
-    assert!(revision.get("patch").is_some(), "{revision}");
+    for socket in [&mut other, &mut same] {
+        let revision = receive(socket).await;
+        assert!(revision.get("patch").is_some(), "{revision}");
+    }
     let frame = tokio::time::timeout(Duration::from_secs(5), plain.next())
         .await
         .unwrap()

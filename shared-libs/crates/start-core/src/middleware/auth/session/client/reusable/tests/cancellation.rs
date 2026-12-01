@@ -51,7 +51,6 @@ impl WebSocketUpgrader<CancelContext> for EncryptedUpgrader {
                 &["server.test".into()],
                 options.max_message_size,
                 &Target::Rpc,
-                None,
                 |_| async { Ok(()) },
             )
             .await

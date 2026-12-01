@@ -7,7 +7,7 @@ use tokio_tungstenite::tungstenite::Message as WireMessage;
 
 use super::*;
 use crate::registry::context::RegistryContext;
-use crate::rpc_continuations::websocket_tests::{LegacyCaller, echo};
+use crate::rpc_continuations::websocket_tests::echo;
 use crate::rpc_continuations::{OpenAuthedContinuations, RpcContinuation, WebSocketPolicy};
 use crate::sign::session::{PreparedClient, Rejection};
 use crate::sign::{AnySigningKey, Signer};
@@ -46,13 +46,6 @@ impl Fixture {
         }
     }
 
-    async fn on_session(&self) -> OnSession {
-        OnSession(SecureSession {
-            peer: self.issuer.verifying_key().await.unwrap(),
-            address: ADDRESS.into(),
-        })
-    }
-
     async fn issue(&self, continuation: RpcContinuation) -> Guid {
         let guid = Guid::new();
         self.context
@@ -70,12 +63,11 @@ impl Fixture {
         format!("{}{}/{guid}", self.host, RpcContinuations::LEGACY_WS_PATH)
     }
 
-    async fn observed(&self, origin: &impl SessionContext) -> (Guid, Arc<AtomicBool>) {
+    async fn observed(&self) -> (Guid, Arc<AtomicBool>) {
         let called = Arc::new(AtomicBool::new(false));
         let observer = called.clone();
         let guid = self
             .issue(RpcContinuation::ws(
-                origin,
                 WebSocketPolicy::Authenticated,
                 move |_| async move {
                     observer.store(true, Ordering::SeqCst);
@@ -84,13 +76,6 @@ impl Fixture {
             ))
             .await;
         (guid, called)
-    }
-}
-
-struct OnSession(SecureSession);
-impl SessionContext for OnSession {
-    fn secure_session(&self) -> Option<&SecureSession> {
-        Some(&self.0)
     }
 }
 
@@ -140,7 +125,6 @@ async fn secured_public_continuations_preserve_exact_plaintext_budget() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
-            &fixture.on_session().await,
             WebSocketPolicy::Public,
             echo,
             Duration::from_secs(30),
@@ -165,7 +149,6 @@ async fn secured_authenticated_continuations_preserve_text_and_binary_bulk() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
-            &fixture.on_session().await,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),
@@ -188,7 +171,6 @@ async fn revocation_cancels_the_pending_encrypted_handshake_before_callback() {
     let observer = called.clone();
     let guid = fixture
         .issue(RpcContinuation::ws_authed(
-            &fixture.on_session().await,
             open.subscribe_to_kill("client"),
             WebSocketPolicy::Authenticated,
             move |_| async move {
@@ -214,7 +196,6 @@ async fn encrypted_continuation_admission_ignores_the_clock() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
-            &fixture.on_session().await,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),
@@ -233,29 +214,10 @@ async fn encrypted_continuation_admission_ignores_the_clock() {
 }
 
 #[tokio::test]
-async fn encrypted_redemption_of_a_session_issued_guid_admits_only_its_issuer() {
-    let fixture = Fixture::new().await;
-    let (guid, called) = fixture.observed(&fixture.on_session().await).await;
-    let other: Signer = AnySigningKey::generate().into();
-    let error = initiate(
-        &fixture.encrypted_url(&guid),
-        &other,
-        Target::Continuation(guid.clone()),
-        crate::sign::commitment::request::unix_timestamp(),
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(Rejection::of(&error), Some(&Rejection::WrongPeer {}));
-    assert!(!called.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
 async fn encrypted_continuation_refuses_another_target() {
     let fixture = Fixture::new().await;
-    let origin = fixture.on_session().await;
     for target in [Target::Rpc, Target::Continuation(Guid::new())] {
-        let (guid, called) = fixture.observed(&origin).await;
+        let (guid, called) = fixture.observed().await;
         let error = initiate(
             &fixture.encrypted_url(&guid),
             &fixture.issuer,
@@ -273,7 +235,7 @@ async fn encrypted_continuation_refuses_another_target() {
 #[tokio::test]
 async fn encrypted_route_refuses_plaintext() {
     let fixture = Fixture::new().await;
-    let (guid, called) = fixture.observed(&fixture.on_session().await).await;
+    let (guid, called) = fixture.observed().await;
     let mut raw = raw_socket(&fixture.encrypted_url(&guid)).await;
     raw.send(Message::Text("not an encrypted handshake".into()))
         .await
@@ -292,7 +254,6 @@ async fn plaintext_route_redeems_a_session_issued_guid() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
-            &fixture.on_session().await,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),
@@ -318,10 +279,8 @@ async fn plaintext_route_redeems_a_session_issued_guid() {
 #[tokio::test]
 async fn a_guid_is_redeemed_once_across_both_routes() {
     let fixture = Fixture::new().await;
-    let origin = fixture.on_session().await;
     let issue = || {
         fixture.issue(RpcContinuation::ws(
-            &origin,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),
@@ -348,11 +307,10 @@ async fn a_guid_is_redeemed_once_across_both_routes() {
 }
 
 #[tokio::test]
-async fn a_guid_issued_outside_the_session_admits_any_identity_encrypted() {
+async fn encrypted_redemption_admits_any_identity_holding_the_guid() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
-            &LegacyCaller,
             WebSocketPolicy::Authenticated,
             echo,
             Duration::from_secs(30),

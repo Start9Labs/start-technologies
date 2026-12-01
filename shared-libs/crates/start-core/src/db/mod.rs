@@ -549,7 +549,6 @@ pub async fn subscribe(
         .add(
             guid.clone(),
             RpcContinuation::ws_authed(
-                &ctx,
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
                 |mut ws| async move {

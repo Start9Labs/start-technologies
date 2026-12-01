@@ -1118,7 +1118,6 @@ export const ENGLISH: Record<string, number> = {
   "The server does not support this page's connection protocol; reload the page": 1323,
   "The server did not accept this connection's signature for its address": 1324,
   "This connection was signed for a different endpoint": 1325,
-  "This connection belongs to a different device key": 1326,
-  "The server refused a reused connection handshake; try again": 1327,
-  "This device's clock no longer matches the server's; try again": 1328,
+  "The server refused a reused connection handshake; try again": 1326,
+  "This device's clock no longer matches the server's; try again": 1327,
 }

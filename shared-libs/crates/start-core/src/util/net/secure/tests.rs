@@ -74,7 +74,6 @@ async fn states() -> (SessionCipher, SessionCipher) {
         &[CONTEXT.into()],
         prepared.message(),
         &Target::Rpc,
-        None,
         |_| async { Ok(()) },
     )
     .await
@@ -450,7 +449,6 @@ async fn silent_handshake_is_bounded() {
         &[CONTEXT.into()],
         NonZeroUsize::new(1024).unwrap(),
         &Target::Rpc,
-        None,
         |_| async { Ok(()) },
     )
     .await;
@@ -486,17 +484,12 @@ impl WebSocketUpgrader<PeerContext> for SecureUpgrade {
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<PeerContext>, axum::Error>> {
         async move {
-            let expected = signer(41)
-                .verifying_key()
-                .await
-                .map_err(|error| axum::Error::new(error.source))?;
             let (peer, _, socket) = EncryptedSocket::accept(
                 Box::new(socket),
                 &signer(42).into(),
                 &[CONTEXT.into()],
                 options.max_message_size,
                 &Target::Rpc,
-                Some(&expected),
                 |_| async { Ok(()) },
             )
             .await
@@ -586,7 +579,6 @@ async fn closing_server(
                     &[CONTEXT.into()],
                     NonZeroUsize::new(1024).unwrap(),
                     &Target::Rpc,
-                    None,
                     |_| async { Ok(()) },
                 )
                 .await
@@ -799,28 +791,6 @@ async fn completed_channel_rejects_plaintext_before_rpc_dispatch() {
     assert_eq!(context.calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
-async fn expected_peer_restriction_rejects_different_authenticated_identity() {
-    let (url, context, _server) = server().await;
-    let prepared = PreparedClient::new(&signer(43), CONTEXT, Target::Rpc)
-        .await
-        .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            EncryptedSocket::initiate(
-                raw_socket(&url).await,
-                prepared,
-                NonZeroUsize::new(1024).unwrap(),
-            )
-        )
-        .await
-        .unwrap()
-        .is_err()
-    );
-    assert_eq!(context.calls.load(Ordering::SeqCst), 0);
-}
-
 type NonceCheck = Arc<dyn Fn(&RequestCommitment) -> Result<(), Error> + Send + Sync>;
 
 struct AdmissionServer {
@@ -856,7 +826,6 @@ async fn admission_server(
                     &[context.into()],
                     NonZeroUsize::new(1024).unwrap(),
                     &target,
-                    None,
                     |commitment| futures::future::ready(check(&commitment)),
                 )
                 .await

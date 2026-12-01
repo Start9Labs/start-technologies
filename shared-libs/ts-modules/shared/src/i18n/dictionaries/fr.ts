@@ -1117,7 +1117,6 @@ export default {
   1323: 'Le serveur ne prend pas en charge le protocole de connexion de cette page ; rechargez la page',
   1324: "Le serveur n'a pas accepté la signature de cette connexion pour son adresse",
   1325: 'Cette connexion a été signée pour un autre point de terminaison',
-  1326: "Cette connexion appartient à une autre clé d'appareil",
-  1327: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
-  1328: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
+  1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
 } satisfies i18n

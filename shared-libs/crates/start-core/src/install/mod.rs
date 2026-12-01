@@ -320,7 +320,6 @@ pub async fn sideload(
             .add(
                 progress.clone(),
                 RpcContinuation::ws_authed(
-                    &ctx,
                     crate::auth::continuation_subscription(&ctx, signer).await?,
                     WebSocketPolicy::Authenticated,
                     move |socket| async move {

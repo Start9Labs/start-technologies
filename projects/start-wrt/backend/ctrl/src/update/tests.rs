@@ -254,7 +254,7 @@ async fn revocation_closes_legacy_update_progress_while_update_is_active() {
         .continuations
         .add(
             guid.clone(),
-            legacy_progress_continuation(&context, subscription, tracker.clone()),
+            legacy_progress_continuation(subscription, tracker.clone()),
         )
         .await;
 

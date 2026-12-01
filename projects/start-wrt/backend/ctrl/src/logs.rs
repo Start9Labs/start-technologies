@@ -92,7 +92,6 @@ async fn follow(
         .add(
             guid.clone(),
             RpcContinuation::ws_authed(
-                &ctx,
                 subscription,
                 WebSocketPolicy::Authenticated,
                 stream_logs,

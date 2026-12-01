@@ -75,15 +75,6 @@ export const Rejection: z.ZodUnion<
     z.ZodIntersection<
       z.ZodObject<{
         /**
-         * A continuation hello from another identity than the one that opened it.
-         */
-        code: z.ZodLiteral<'wrongPeer'>
-      }>,
-      typeof empty
-    >,
-    z.ZodIntersection<
-      z.ZodObject<{
-        /**
          * A nonce this server has already accepted.
          */
         code: z.ZodLiteral<'reusedNonce'>
@@ -151,18 +142,6 @@ export const Rejection: z.ZodUnion<
         code: z.literal('wrongTarget').meta({
           description:
             'A hello for a different endpoint than the one it reached.',
-        }),
-      }),
-      empty,
-    ),
-    z.intersection(
-      object({
-        /**
-         * A continuation hello from another identity than the one that opened it.
-         */
-        code: z.literal('wrongPeer').meta({
-          description:
-            'A continuation hello from another identity than the one that opened it.',
         }),
       }),
       empty,

@@ -17,7 +17,6 @@ const REJECTION_MESSAGES = {
   invalidSignature:
     "The server did not accept this connection's signature for its address",
   wrongTarget: 'This connection was signed for a different endpoint',
-  wrongPeer: 'This connection belongs to a different device key',
   reusedNonce: 'The server refused a reused connection handshake; try again',
   clockSkew: "This device's clock no longer matches the server's; try again",
 } satisfies Record<Rejection['code'], string>

@@ -609,7 +609,6 @@ export default {
   657: 'Le serveur ne prend pas en charge le protocole de connexion de cette page ; rechargez la page',
   658: "Le serveur n'a pas accepté la signature de cette connexion pour son adresse",
   659: 'Cette connexion a été signée pour un autre point de terminaison',
-  660: "Cette connexion appartient à une autre clé d'appareil",
-  661: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
-  662: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  660: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
+  661: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
 } satisfies i18n

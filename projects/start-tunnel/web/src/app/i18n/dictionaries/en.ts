@@ -151,9 +151,8 @@ export const ENGLISH: Record<string, number> = {
   "The server does not support this page's connection protocol; reload the page": 137,
   "The server did not accept this connection's signature for its address": 138,
   "This connection was signed for a different endpoint": 139,
-  "This connection belongs to a different device key": 140,
-  "The server refused a reused connection handshake; try again": 141,
-  "This device's clock no longer matches the server's; try again": 142,
+  "The server refused a reused connection handshake; try again": 140,
+  "This device's clock no longer matches the server's; try again": 141,
 }
 
 export default ENGLISH

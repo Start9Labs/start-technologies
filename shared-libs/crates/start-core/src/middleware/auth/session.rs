@@ -57,14 +57,13 @@ impl ContinuationAdmission {
         }
     }
 
-    /// Admits a fresh encrypted continuation for this exact GUID, from its issuer when recorded.
+    /// Admits a fresh encrypted continuation for this exact GUID.
     /// Applies no clock or nonce check: redeeming spends the single-use GUID.
     pub(crate) async fn accept(
         self,
         socket: rpc_toolkit::BoxWebSocket,
         incoming: NonZeroUsize,
         guid: &Guid,
-        issuer: Option<&AnyVerifyingKey>,
     ) -> Result<EncryptedSocket, Error> {
         let (_, _, socket) = EncryptedSocket::accept(
             socket,
@@ -72,7 +71,6 @@ impl ContinuationAdmission {
             &self.contexts,
             incoming,
             &Target::Continuation(guid.clone()),
-            issuer,
             |_| async { Ok(()) },
         )
         .await?;
@@ -213,7 +211,6 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
                 &allowed,
                 options.max_message_size,
                 &Target::Rpc,
-                None,
                 |commitment| replay_check.check(commitment),
             )
             .await

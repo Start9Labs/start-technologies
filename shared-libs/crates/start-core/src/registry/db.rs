@@ -324,7 +324,6 @@ async fn legacy_subscription(
         .add(
             guid.clone(),
             RpcContinuation::ws(
-                ctx,
                 WebSocketPolicy::Public,
                 |mut ws| async move {
                     if let Err(e) = async {

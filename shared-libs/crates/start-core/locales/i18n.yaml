@@ -4215,13 +4215,6 @@ sign.session.unsupported-protocol:
   fr_FR: "protocole ou version de connexion chiffrée non pris en charge ; mettez à jour ce client ou le serveur"
   pl_PL: "nieobsługiwany protokół lub wersja szyfrowanego połączenia; zaktualizuj tego klienta lub serwer"
 
-sign.session.wrong-peer:
-  en_US: "this continuation belongs to a different key than the one that signed this connection"
-  de_DE: "diese Fortsetzung gehört zu einem anderen Schlüssel als dem, der diese Verbindung signiert hat"
-  es_ES: "esta continuación pertenece a una clave distinta de la que firmó esta conexión"
-  fr_FR: "cette continuation appartient à une autre clé que celle qui a signé cette connexion"
-  pl_PL: "ta kontynuacja należy do innego klucza niż ten, który podpisał to połączenie"
-
 sign.session.wrong-target:
   en_US: "the encrypted connection handshake was signed for a different endpoint"
   de_DE: "der Handshake der verschlüsselten Verbindung wurde für einen anderen Endpunkt signiert"

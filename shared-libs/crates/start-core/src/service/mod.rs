@@ -1139,7 +1139,6 @@ pub async fn attach(
         .add(
             guid.clone(),
             RpcContinuation::ws_authed(
-                &ctx,
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
                 move |mut ws| async move {

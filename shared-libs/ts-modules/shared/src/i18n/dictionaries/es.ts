@@ -1117,7 +1117,6 @@ export default {
   1323: 'El servidor no admite el protocolo de conexión de esta página; vuelva a cargar la página',
   1324: 'El servidor no aceptó la firma de esta conexión para su dirección',
   1325: 'Esta conexión se firmó para otro punto de conexión',
-  1326: 'Esta conexión pertenece a otra clave de dispositivo',
-  1327: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
-  1328: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
+  1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
 } satisfies i18n

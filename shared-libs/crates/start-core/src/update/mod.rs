@@ -161,7 +161,6 @@ pub async fn update_system(
             .add(
                 guid.clone(),
                 RpcContinuation::ws_authed(
-                    &ctx,
                     crate::auth::continuation_subscription(&ctx, signer).await?,
                     WebSocketPolicy::Authenticated,
                     move |socket| async move {

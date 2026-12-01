@@ -609,7 +609,6 @@ export default {
   657: 'Serwer nie obsługuje protokołu połączenia tej strony; odśwież stronę',
   658: 'Serwer nie zaakceptował podpisu tego połączenia dla swojego adresu',
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
-  660: 'To połączenie należy do innego klucza urządzenia',
-  661: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
-  662: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
+  661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
 } satisfies i18n

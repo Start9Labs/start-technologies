@@ -16,9 +16,8 @@ responses included (`rpcstream`), travels over that connection. HTTP authenticat
 remains independent.
 
 A GUID continuation is redeemed at the client's choice of route: `/rpc/v2/<guid>` requires a
-fresh encrypted exchange for that exact GUID, and `/ws/rpc/<guid>` is plaintext. A GUID
-issued to a caller on the encrypted session admits only that identity on the encrypted
-route. `package.attach`, a bidirectional protocol, is the one continuation that is not
+fresh encrypted exchange for that exact GUID from any identity, and `/ws/rpc/<guid>` is
+plaintext; the GUID's entropy is the capability. `package.attach`, a bidirectional protocol, is the one continuation that is not
 deprecated; every streamed response is also available as an `rpcstream` on the session.
 
 The server obtains allowed signing names from `SignatureAuthContext`'s existing
@@ -55,7 +54,6 @@ Each body has `protocol: "Start-RPC-Session"`, `version: 1` and a `hello` map:
    - `invalidSignature`: a proof valid for none of the server's allowed names, or not
      covering the captured body;
    - `wrongTarget`: a target other than the route's;
-   - `wrongPeer`: a continuation hello from another identity than the one that opened it;
    - `reusedNonce`: a nonce already accepted;
    - `clockSkew`, with `timestamp`, the server's clock in Unix seconds as a CBOR integer.
 
@@ -86,7 +84,7 @@ The receiver rejects invalid proofs, protocol/version/role and noncontributory D
 The client also checks `clientHello` against the complete initiation it sent, binding
 the server response to its identity, proof, ephemeral key and target.
 
-The server checks the route-derived target and expected peer before nonce consumption
+The server checks the route-derived target before nonce consumption
 or callbacks. An RPC hello cannot authorize a continuation, or one GUID another.
 RPC admission applies the live `accept_nonce` clock/replay policy. `RequestReplayCheck`
 acquires its `SignatureAuthContext` owner weakly, when polled; it must not retain the

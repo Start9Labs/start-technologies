@@ -392,7 +392,6 @@ impl EncryptedSocket {
         contexts: &[InternedString],
         incoming: NonZeroUsize,
         target: &Target,
-        expected: Option<&AnyVerifyingKey>,
         accept_nonce: F,
     ) -> Result<(AnyVerifyingKey, InternedString, Self), Error>
     where
@@ -403,15 +402,8 @@ impl EncryptedSocket {
             let mut records = HandshakeRecords::new();
             let accepted = match records.receive(&mut socket).await {
                 Ok(request) => {
-                    crate::sign::session::accept(
-                        identity,
-                        contexts,
-                        &request,
-                        target,
-                        expected,
-                        accept_nonce,
-                    )
-                    .await
+                    crate::sign::session::accept(identity, contexts, &request, target, accept_nonce)
+                        .await
                 }
                 Err(error) => Err(error),
             };

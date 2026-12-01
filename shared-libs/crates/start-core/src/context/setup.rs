@@ -238,7 +238,6 @@ impl SetupContext {
             };
         }
         let continuation = RpcContinuation::ws(
-            self,
             WebSocketPolicy::Public,
             |ws| async move {
                 if let Err(e) = crate::progress::forward_progress(ws, source).await {

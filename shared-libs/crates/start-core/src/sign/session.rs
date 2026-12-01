@@ -84,8 +84,6 @@ pub enum Rejection {
     InvalidSignature {},
     /// A hello for a different endpoint than the one it reached.
     WrongTarget {},
-    /// A continuation hello from another identity than the one that opened it.
-    WrongPeer {},
     /// A nonce this server has already accepted.
     ReusedNonce {},
     /// A timestamp outside the window of this server's synchronized clock.
@@ -106,7 +104,6 @@ impl std::fmt::Display for Rejection {
             Self::UnsupportedProtocol {} => t!("sign.session.unsupported-protocol"),
             Self::InvalidSignature {} => t!("middleware.auth.invalid-request-signature"),
             Self::WrongTarget {} => t!("sign.session.wrong-target"),
-            Self::WrongPeer {} => t!("sign.session.wrong-peer"),
             Self::ReusedNonce {} => t!("middleware.auth.replay-attack-detected"),
             Self::ClockSkew { .. } => t!("middleware.auth.timestamp-not-within-30s"),
         })
@@ -346,7 +343,6 @@ pub async fn accept<F, Fut>(
     contexts: &[InternedString],
     request: &[u8],
     expected_target: &Target,
-    expected_peer: Option<&AnyVerifyingKey>,
     accept_nonce: F,
 ) -> Result<(AnyVerifyingKey, InternedString, Vec<u8>, SessionCipher), Error>
 where
@@ -366,9 +362,6 @@ where
     };
     if &target != expected_target {
         return Err(Rejection::WrongTarget {}.error(ErrorKind::InvalidSignature));
-    }
-    if expected_peer.is_some_and(|expected| expected != &proof.signer) {
-        return Err(Rejection::WrongPeer {}.error(ErrorKind::InvalidSignature));
     }
     let secret = ephemeral();
     let shared = secret.diffie_hellman(&PublicKey::from(remote.0));
