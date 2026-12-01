@@ -65,7 +65,7 @@
     "@taiga-ui/cdk": "5.35.0",
     "@taiga-ui/core": "5.35.0",
     "@taiga-ui/dompurify": "5.0.1",
-    "@taiga-ui/event-plugins": "5.2.0",
+    "@taiga-ui/event-plugins": "5.2.1",
     "@taiga-ui/experimental": "5.35.0",
     "@taiga-ui/i18n": "5.35.0",
     "@taiga-ui/icons": "5.35.0",
