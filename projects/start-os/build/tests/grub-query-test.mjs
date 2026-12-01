@@ -287,6 +287,20 @@ test('output directory symlinks reject before evaluating configuration', t => {
   fs.symlinkSync(f.root, f.output)
   rejected(f, f.run(), /cannot open Linux query directory/)
 })
+test('dedicated query executable rejects ordinary emulator operation', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  const result = spawnSync(
+    binary,
+    ['--root=host', `--directory=${f.root}`, '--device-map=/dev/null'],
+    {
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+  rejected(f, result, /requires --query-linux/)
+})
 test('query refuses kexec mode before evaluating configuration', t => {
   const f = fixture(t)
   f.config(f.entries)

@@ -67,17 +67,22 @@ SPDX-License-Identifier: GPL-3.0-or-later
      case OPT_MEMDISK:
        arguments->mem_disk = arg;
        break;
-@@ -218,6 +230,9 @@
+@@ -218,6 +230,14 @@
        exit(1);
      }
  
-+  if (grub_emu_query_active () && grub_util_get_kexecute ())
++  if (!grub_emu_query_active ())
++    {
++      fprintf (stderr, "Linux query requires --query-linux\n");
++      exit (EXIT_FAILURE);
++    }
++  if (grub_util_get_kexecute ())
 +    grub_util_error ("Linux query cannot use kexec");
 +
    if (arguments.mem_disk)
      {
        memdisk_size = ALIGN_UP(grub_util_get_image_size (arguments.mem_disk), 512);
-@@ -286,5 +301,7 @@
+@@ -286,5 +306,7 @@
  
    grub_machine_fini (GRUB_LOADER_FLAG_NORETURN);
  

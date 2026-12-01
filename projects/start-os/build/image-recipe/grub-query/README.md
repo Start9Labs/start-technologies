@@ -1,6 +1,7 @@
 # Native GRUB Linux query
 
-`read-only-query.patch` extends GNU GRUB's emulator with `--query-linux DIR`.
+`read-only-query.patch` provides a GNU GRUB query executable requiring
+`--query-linux DIR`; ordinary emulator operation is rejected.
 Its parser, evaluator, menu selection, submenu scopes and file readers remain
 GRUB's. Menu display and query share the native default-entry selector.
 The Linux query loader retains the selected file and expanded arguments until
