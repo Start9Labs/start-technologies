@@ -130,7 +130,7 @@ start-cli registry package vulnerability add <PACKAGE_ID> <VULNERABILITY_ID> \
 - `--circumstances` and `--impact` are short descriptions of when an exploit applies and what it can do.
 - `--stop-recommended` tells StartOS to recommend stopping the service until it is updated out of the affected range.
 
-The CLI signs the vulnerability with your identity key, binding the signature to the package and the vulnerability ID. StartOS shows a vulnerability only when a key the user trusts for packages signed it. Another authorized signer can cosign by running the same command with identical fields. Changing any field replaces the vulnerability and drops its signatures, and only an admin or one of its current signers can do that. The same rule applies to `start-cli registry package vulnerability remove <PACKAGE_ID> <VULNERABILITY_ID>`. Cosigning makes that key a current signer, including authority to replace or withdraw the entire specification.
+The CLI signs the vulnerability with your identity key, binding the signature to the package and the vulnerability ID. StartOS shows a vulnerability only when a key the user trusts for packages signed it. Another authorized signer can cosign by running the same command with identical fields. Changing any field replaces the vulnerability and drops its signatures. That needs an admin, or the agreement of every current signer: a key that is not an admin can do it only while it is the vulnerability's sole signer. The same rule applies to `start-cli registry package vulnerability remove <PACKAGE_ID> <VULNERABILITY_ID>`. Once another key cosigns, neither signer can rewrite or withdraw the vulnerability without an admin.
 
 ### Mirrors
 
