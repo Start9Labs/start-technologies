@@ -49,9 +49,10 @@ export const AdoptParams: z.ZodObject<{
    */
   address: z.ZodString
   /**
-   * The access point's registry name. An existing entry of that name is
-   * replaced: an access point re-adopted after a factory reset keeps its
-   * name.
+   * The access point's registry name: 1 to 11 lowercase letters, digits
+   * and dashes. An existing entry of that name whose access point is out of
+   * contact is replaced: an access point re-adopted after a factory reset
+   * keeps its name.
    */
   name: z.ZodString
   /**
@@ -66,13 +67,14 @@ export const AdoptParams: z.ZodObject<{
     description: "A candidate's address as `candidates` lists it.",
   }),
   /**
-   * The access point's registry name. An existing entry of that name is
-   * replaced: an access point re-adopted after a factory reset keeps its
-   * name.
+   * The access point's registry name: 1 to 11 lowercase letters, digits
+   * and dashes. An existing entry of that name whose access point is out of
+   * contact is replaced: an access point re-adopted after a factory reset
+   * keeps its name.
    */
   name: z.string().meta({
     description:
-      "The access point's registry name. An existing entry of that name is\nreplaced: an access point re-adopted after a factory reset keeps its\nname.",
+      "The access point's registry name: 1 to 11 lowercase letters, digits\nand dashes. An existing entry of that name whose access point is out of\ncontact is replaced: an access point re-adopted after a factory reset\nkeeps its name.",
   }),
   /**
    * The candidate's sticker Wi-Fi password, or its adoption code.

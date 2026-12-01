@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
@@ -14,17 +15,21 @@ use uciedit::openwrt::NetworkInterface;
 use uciedit::{dump_all, parse_all, Arena, Configs};
 
 use super::proof::{b64, Adopter, AttemptGuard, Reject, Secret, TunnelSpec};
-use super::{bind, encode, if_index, if_name, parse_ip, Message, Present, MAX_DATAGRAM, PORT};
+use super::{
+    bind, encode, from_peer, if_index, if_name, parse_ip, Message, Present, MAX_DATAGRAM, PORT,
+};
 use crate::access_points::{self, AccessPoint};
 use crate::prelude::*;
 use crate::wg::WgKey;
-use crate::ServerContext;
+use crate::{CtrlContext, ServerContext};
 
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(5);
 const CANDIDATE_TTL: Duration = Duration::from_secs(30);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 const LISTEN_PORT_BASE: u16 = 51900;
+/// The most candidates the main router remembers at once.
+const MAX_CANDIDATES: usize = 32;
 
 struct Seen {
     present: Present,
@@ -75,11 +80,13 @@ pub(super) async fn run() -> Result<(), Error> {
     let announce = encode(&Message::Announce);
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
     let mut buf = vec![0u8; MAX_DATAGRAM];
+    let mut backhaul = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                if let Some(iface) = backhaul_interface() {
-                    let Some(idx) = if_index(&iface) else { continue };
+                let iface = backhaul_interface();
+                backhaul = iface.as_deref().and_then(if_index);
+                if let (Some(iface), Some(idx)) = (iface, backhaul) {
                     let dst = SocketAddrV6::new(ALL_NODES, PORT, 0, idx);
                     if let Err(e) = link.socket.send_to(&announce, dst).await {
                         tracing::debug!("adoption: announce on {iface}: {e}");
@@ -88,13 +95,13 @@ pub(super) async fn run() -> Result<(), Error> {
             }
             r = link.socket.recv_from(&mut buf) => {
                 let Ok((n, SocketAddr::V6(src))) = r else { continue };
-                if !src.ip().is_unicast_link_local() {
+                if !from_peer(&src, backhaul) {
                     continue;
                 }
                 let Ok(msg) = serde_json::from_slice::<Message>(&buf[..n]) else { continue };
                 match msg {
                     Message::Present(p) => {
-                        link.candidates.lock().unwrap().insert(src, Seen { present: p, at: Instant::now() });
+                        record_candidate(&mut link.candidates.lock().unwrap(), src, p, Instant::now());
                     }
                     m @ (Message::Offer(_) | Message::Accept(_) | Message::Reject(_)) => {
                         if let Some(tx) = link.pending.lock().unwrap().remove(&src) {
@@ -106,6 +113,21 @@ pub(super) async fn run() -> Result<(), Error> {
             }
         }
     }
+}
+
+/// Records a candidate's presentation. Expired entries go first; a new
+/// candidate beyond [`MAX_CANDIDATES`] is dropped.
+fn record_candidate(
+    seen: &mut BTreeMap<SocketAddrV6, Seen>,
+    src: SocketAddrV6,
+    present: Present,
+    now: Instant,
+) {
+    seen.retain(|_, s| now.duration_since(s.at) < CANDIDATE_TTL);
+    if seen.len() >= MAX_CANDIDATES && !seen.contains_key(&src) {
+        return;
+    }
+    seen.insert(src, Seen { present, at: now });
 }
 
 /// A router waiting to be adopted, as the main router sees it.
@@ -166,9 +188,10 @@ pub async fn candidates(_ctx: ServerContext) -> Result<Vec<Candidate>, Error> {
 pub struct AdoptParams {
     /// A candidate's address as `candidates` lists it.
     address: String,
-    /// The access point's registry name. An existing entry of that name is
-    /// replaced: an access point re-adopted after a factory reset keeps its
-    /// name.
+    /// The access point's registry name: 1 to 11 lowercase letters, digits
+    /// and dashes. An existing entry of that name whose access point is out of
+    /// contact is replaced: an access point re-adopted after a factory reset
+    /// keeps its name.
     name: String,
     /// The candidate's sticker Wi-Fi password, or its adoption code.
     #[clap(long)]
@@ -200,14 +223,9 @@ fn parse_candidate_address(s: &str) -> Result<SocketAddrV6, Error> {
     Ok(SocketAddrV6::new(ip, PORT, 0, idx))
 }
 
-/// The first UDP port from `base` no WireGuard interface listens on.
+/// The first UDP port from `base` WireGuard does not hold.
 fn next_free_listen_port(cfgs: &Configs<'_>, base: u16) -> u16 {
-    let used: Vec<u16> = cfgs["network"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<crate::vpn_server::WgInterface>().ok())
-        .filter_map(|w| w.listen_port)
-        .collect();
+    let used = crate::vpn_server::wireguard_ports(cfgs, None);
     (base..=u16::MAX)
         .find(|p| !used.contains(p))
         .unwrap_or(base)
@@ -217,29 +235,77 @@ fn next_free_listen_port(cfgs: &Configs<'_>, base: u16) -> u16 {
 /// provisioned.
 fn existing_main_end(cfgs: &Configs<'_>, access_point: &str) -> Option<(String, u16)> {
     let interface = crate::mgmt_tunnel::ap_interface_name(access_point);
-    let wg = cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(interface.as_str()))
-        .and_then(|s| s.get::<crate::vpn_server::WgInterface>().ok())?;
-    let addr = wg.addresses.first()?.split('/').next()?.to_string();
-    Some((addr, wg.listen_port?))
+    let end = crate::mgmt_tunnel::main_ends(cfgs)
+        .into_iter()
+        .find(|e| e.interface == interface)?;
+    Some((end.address?.addr().to_string(), end.listen_port?))
 }
 
-/// The lowest tunnel subnet no access point in the registry uses.
-fn free_transit_index(registry: &[AccessPoint]) -> Result<u8, Error> {
+/// The lowest tunnel subnet no access point in the registry uses and no
+/// occupied network overlaps.
+fn free_transit_index(registry: &[AccessPoint], occupied: &[Ipv4Net]) -> Result<u8, Error> {
     let used: BTreeSet<u8> = registry
         .iter()
         .filter_map(|s| s.mgmt_address.parse::<std::net::Ipv4Addr>().ok())
         .filter(|a| a.octets()[..2] == access_points::TRANSIT_BASE)
         .map(|a| a.octets()[2])
         .collect();
-    (1..=u8::MAX).find(|i| !used.contains(i)).ok_or_else(|| {
-        Error::new(
-            eyre!("no free management tunnel address is left"),
-            ErrorKind::InvalidRequest,
-        )
-    })
+    (1..=u8::MAX)
+        .filter(|i| !used.contains(i))
+        .find(|i| {
+            let subnet = Ipv4Net::new(access_points::transit_addrs(*i).0, 24)
+                .expect("a /24")
+                .trunc();
+            !occupied.iter().any(|o| crate::subnets::overlap(*o, subnet))
+        })
+        .ok_or_else(|| {
+            Error::new(
+                eyre!("no free management tunnel address is left"),
+                ErrorKind::InvalidRequest,
+            )
+        })
+}
+
+/// Refuses a name whose access point is in contact.
+fn check_name_free(registry: &[AccessPoint], name: &str) -> Result<(), Error> {
+    if registry.iter().any(|s| s.name == name && s.live) {
+        return Err(Error::new(
+            eyre!("access point '{name}' is in contact; remove it before adopting another under its name"),
+            ErrorKind::Duplicate,
+        ));
+    }
+    Ok(())
+}
+
+/// The registry with an adopted access point recorded. It replaces an
+/// out-of-contact entry of its name and takes over that entry's port
+/// assignments.
+fn with_adopted(registry: &[AccessPoint], adopted: AccessPoint) -> Result<Vec<AccessPoint>, Error> {
+    check_name_free(registry, &adopted.name)?;
+    let ports = registry
+        .iter()
+        .find(|s| s.name == adopted.name)
+        .map(|s| s.ports.clone())
+        .unwrap_or_default();
+    let mut next = registry.to_vec();
+    access_points::remove_access_point(&mut next, &adopted.name);
+    access_points::add_access_point(&mut next, AccessPoint { ports, ..adopted })?;
+    Ok(next)
+}
+
+/// Writes the main router's end of one tunnel.
+async fn provision(end: &crate::mgmt_tunnel::MainEnd<'_>) -> Result<(), Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall", "system"]).await?;
+        crate::mgmt_tunnel::provision_main_end(&mut cfgs, &arena, end)?;
+        crate::mgmt_tunnel::ensure_main_ntp_server(&mut cfgs)?;
+        match dump_all("/etc/config", cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            r => return r.map_err(Error::from),
+        }
+    }
 }
 
 /// Sends `msg` to the candidate and waits for its answer.
@@ -296,8 +362,9 @@ fn refused(link: &MainLink, target: SocketAddrV6, name: &str, r: Reject) -> Erro
 }
 
 #[instrument(skip_all)]
-pub async fn adopt(_ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, Error> {
+pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, Error> {
     access_points::ensure_main()?;
+    access_points::validate_name(&p.name)?;
     let link = main_link()?;
     let target = parse_candidate_address(&p.address)?;
     let iface = if_name(target.scope_id()).unwrap_or_default();
@@ -325,22 +392,24 @@ pub async fn adopt(_ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse,
     }
     let registry_guard = access_points::REGISTRY_LOCK.lock().await;
     let registry = access_points::load_registry();
+    check_name_free(&registry, &p.name)?;
     // A same-name re-adoption keeps the tunnel's addresses and port.
     let existing = registry.iter().find(|s| s.name == p.name);
-    let (listen_port, main_existing) = {
+    let (listen_port, main_existing, occupied) = {
         let arena = Arena::new();
-        let cfgs = parse_all("/etc/config", &arena, &["network"]).await?;
+        let cfgs = parse_all("/etc/config", &arena, &["network", "startwrt"]).await?;
         let current = existing.and_then(|_| existing_main_end(&cfgs, &p.name));
         let port = current
             .as_ref()
             .map(|c| c.1)
             .unwrap_or_else(|| next_free_listen_port(&cfgs, LISTEN_PORT_BASE));
-        (port, current.map(|c| c.0))
+        let occupied = crate::subnets::Subnets::of(&cfgs).occupied(ctx.wan_ipv4_networks());
+        (port, current.map(|c| c.0), occupied)
     };
     let (main_default, ap_default) = match (existing, main_existing) {
         (Some(e), Some(addr)) => (addr, e.mgmt_address.clone()),
         _ => {
-            let (m, a) = access_points::transit_addrs(free_transit_index(&registry)?);
+            let (m, a) = access_points::transit_addrs(free_transit_index(&registry, &occupied)?);
             (m.to_string(), a.to_string())
         }
     };
@@ -385,47 +454,34 @@ pub async fn adopt(_ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse,
     let main_private_key = b64(main_key.as_ref());
     let main_addr = parse_ip(&tunnel.main_tunnel_addr)?;
     let access_point_addr = parse_ip(&tunnel.access_point_tunnel_addr)?;
-    {
-        let arena = Arena::new();
-        let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall", "system"]).await?;
-        crate::mgmt_tunnel::provision_main_end(
-            &mut cfgs,
-            &arena,
-            &crate::mgmt_tunnel::MainEnd {
-                access_point: &p.name,
-                main_addr,
-                access_point_addr,
-                access_point_public_key: &access_point_key,
-                preshared_key: &preshared_key,
-                listen_port,
-                main_private_key: &main_private_key,
-            },
-        )?;
-        crate::mgmt_tunnel::ensure_main_ntp_server(&mut cfgs)?;
-        dump_all("/etc/config", cfgs).await?;
-    }
-    crate::mgmt_tunnel::reload_services().await;
-    let mut registry = registry;
-    // A saved configuration: re-adopting a name keeps its port
-    // assignments; everything else the new router reports afresh.
-    let saved_ports = registry
-        .iter()
-        .find(|s| s.name == p.name)
-        .map(|s| s.ports.clone())
-        .unwrap_or_default();
-    access_points::remove_access_point(&mut registry, &p.name);
-    access_points::add_access_point(
-        &mut registry,
+    let next = with_adopted(
+        &registry,
         AccessPoint {
             name: p.name.clone(),
             public_key: access_point_key.clone(),
             mgmt_address: tunnel.access_point_tunnel_addr.clone(),
-            ports: saved_ports,
             ..Default::default()
         },
     )?;
-    access_points::persist_registry(&registry).await?;
+    access_points::persist_registry(&next).await?;
+    let provisioned = provision(&crate::mgmt_tunnel::MainEnd {
+        access_point: &p.name,
+        main_addr,
+        access_point_addr,
+        access_point_public_key: &access_point_key,
+        preshared_key: &preshared_key,
+        listen_port,
+        main_private_key: &main_private_key,
+    })
+    .await;
+    if let Err(e) = provisioned {
+        if let Err(restore) = access_points::persist_registry(&registry).await {
+            tracing::error!("adoption: registry not restored after a failed adoption: {restore}");
+        }
+        return Err(e);
+    }
     drop(registry_guard);
+    crate::mgmt_tunnel::reload_services().await;
     // Datagrams can be lost; the candidate ignores repeats once it has switched.
     for _ in 0..3 {
         let _ = link.socket.send_to(&encode(&Message::Done), target).await;
@@ -459,16 +515,95 @@ mod tests {
 
     #[test]
     fn transit_index_follows_the_registry() {
-        assert_eq!(free_transit_index(&[]).unwrap(), 1);
-        assert_eq!(free_transit_index(&[ap("10.42.1.2")]).unwrap(), 2);
+        assert_eq!(free_transit_index(&[], &[]).unwrap(), 1);
+        assert_eq!(free_transit_index(&[ap("10.42.1.2")], &[]).unwrap(), 2);
         // A freed subnet is taken again before a new one.
         assert_eq!(
-            free_transit_index(&[ap("10.42.3.2"), ap("10.42.1.2")]).unwrap(),
+            free_transit_index(&[ap("10.42.3.2"), ap("10.42.1.2")], &[]).unwrap(),
             2
         );
-        assert_eq!(free_transit_index(&[ap("192.168.130.2")]).unwrap(), 1);
+        assert_eq!(free_transit_index(&[ap("192.168.130.2")], &[]).unwrap(), 1);
         let full: Vec<_> = (1..=u8::MAX).map(|i| ap(&format!("10.42.{i}.2"))).collect();
-        assert!(free_transit_index(&full).is_err());
+        assert!(free_transit_index(&full, &[]).is_err());
+    }
+
+    #[test]
+    fn transit_index_skips_occupied_networks() {
+        let net = |s: &str| s.parse::<Ipv4Net>().unwrap();
+        // A profile on 10.42.1.0/24 and a WAN address on 10.42.2.0/23.
+        let occupied = [net("10.42.1.0/24"), net("10.42.2.7/23")];
+        assert_eq!(free_transit_index(&[], &occupied).unwrap(), 4);
+        assert!(free_transit_index(&[], &[net("10.42.0.0/16")]).is_err());
+    }
+
+    fn present(key: &str) -> Present {
+        Present {
+            access_point_key: key.into(),
+            version: String::new(),
+            has_sticker: false,
+            model: String::new(),
+            lan_mac: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_candidate_list_is_bounded() {
+        let now = Instant::now();
+        let mut seen = BTreeMap::new();
+        let src =
+            |i: u16| SocketAddrV6::new(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, i), PORT, 0, 2);
+        for i in 0..(MAX_CANDIDATES as u16 + 10) {
+            record_candidate(&mut seen, src(i), present("k"), now);
+        }
+        assert_eq!(seen.len(), MAX_CANDIDATES);
+        // A known candidate still refreshes at the cap.
+        record_candidate(&mut seen, src(0), present("k2"), now);
+        assert_eq!(seen[&src(0)].present.access_point_key, "k2");
+        // Expired ones make room.
+        let later = now + CANDIDATE_TTL;
+        record_candidate(&mut seen, src(500), present("k"), later);
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn a_name_in_contact_is_not_taken_over() {
+        let mut live = ap("10.42.1.2");
+        live.name = "garage".into();
+        live.live = true;
+        let adopted = AccessPoint {
+            name: "garage".into(),
+            public_key: "new".into(),
+            mgmt_address: "10.42.1.2".into(),
+            ..Default::default()
+        };
+        let err = with_adopted(std::slice::from_ref(&live), adopted.clone()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Duplicate);
+        assert!(check_name_free(std::slice::from_ref(&live), "garage").is_err());
+
+        let mut saved = live.clone();
+        saved.live = false;
+        saved.ports = BTreeMap::from([("eth0".into(), Some(101))]);
+        let next = with_adopted(std::slice::from_ref(&saved), adopted.clone()).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].public_key, "new");
+        assert_eq!(next[0].ports, saved.ports);
+    }
+
+    #[test]
+    fn a_duplicate_key_is_refused_before_anything_is_written() {
+        let mut other = ap("10.42.1.2");
+        other.name = "attic".into();
+        other.public_key = "same".into();
+        let adopted = AccessPoint {
+            name: "garage".into(),
+            public_key: "same".into(),
+            mgmt_address: "10.42.2.2".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            with_adopted(&[other], adopted).unwrap_err().kind,
+            ErrorKind::Duplicate
+        );
     }
 
     #[test]
@@ -489,9 +624,17 @@ mod tests {
              \toption listen_port '51900'\n",
         )
         .unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config vpn_server\n\toption interface 'wg_guest'\n\toption profile_interface 'guest'\n\
+             \toption label 'Guest'\n\toption listen_port '51901'\n\toption endpoint 'example.com'\n",
+        )
+        .unwrap();
         let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, &["network"]).await.unwrap();
-        assert_eq!(next_free_listen_port(&cfgs, 51900), 51901);
+        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(next_free_listen_port(&cfgs, 51900), 51902);
         assert_eq!(next_free_listen_port(&cfgs, 51950), 51950);
     }
 }

@@ -13,7 +13,7 @@ use uciedit::{dump_all, parse_all, Arena, Configs};
 
 use super::proof::{self, b64, generate_code, AttemptGuard, Responder, Secret};
 use super::{
-    adoptable, bind, encode, if_index, main_router, parse_ip, read_trimmed, Message, Present,
+    adoptable, bind, encode, from_peer, if_index, parse_ip, read_trimmed, Message, Present,
     MAX_DATAGRAM, PORT,
 };
 use crate::access_points::{self, RouterRole};
@@ -33,33 +33,13 @@ enum CandidateEnd {
 }
 
 pub(super) fn start() {
-    {
-        // Provisioning holds a uciedit `Arena` across awaits (!Send).
-        if let Err(e) = std::thread::Builder::new()
-            .name("adoption".into())
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("adoption runtime")
-                    .block_on(async {
-                        match run_candidate().await {
-                            Ok(CandidateEnd::Adopted) => {}
-                            Ok(CandidateEnd::BecameMain) => {
-                                if let Err(e) = main_router::run().await {
-                                    tracing::error!("adoption: main router listener failed: {e}");
-                                }
-                            }
-                            Err(e) => {
-                                tracing::error!("adoption: candidate listener failed: {e}")
-                            }
-                        }
-                    });
-            })
-        {
-            tracing::error!("adoption: failed to start candidate thread: {e}");
+    super::spawn(|| async {
+        match run_candidate().await {
+            Ok(CandidateEnd::Adopted) => {}
+            Ok(CandidateEnd::BecameMain) => super::run_main().await,
+            Err(e) => tracing::error!("adoption: candidate listener failed: {e}"),
         }
-    }
+    });
 }
 
 struct CandidateState {
@@ -193,14 +173,23 @@ fn ensure_candidate_firewall_rule(cfgs: &mut Configs<'_>) -> Result<bool, Error>
     Ok(true)
 }
 
-async fn run_candidate() -> Result<CandidateEnd, Error> {
-    let (secret, has_sticker, code) = match crate::eeprom::read_wifi_password()? {
-        Some(p) => (Secret::new(p), true, None),
-        None => {
+/// The candidate's secret, whether it is the sticker password, and the code
+/// its page shows. An unreadable EEPROM falls back to a code.
+fn candidate_secret(sticker: Result<Option<String>, Error>) -> (Secret, bool, Option<String>) {
+    match sticker {
+        Ok(Some(p)) => (Secret::new(p), true, None),
+        failed => {
+            if let Err(e) = failed {
+                tracing::warn!("adoption: sticker password unreadable, showing a code: {e}");
+            }
             let c = generate_code();
             (Secret::new(c.clone()), false, Some(c))
         }
-    };
+    }
+}
+
+async fn run_candidate() -> Result<CandidateEnd, Error> {
+    let (secret, has_sticker, code) = candidate_secret(crate::eeprom::read_wifi_password());
     let (wan, lan_mac) = {
         let arena = Arena::new();
         let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall"]).await?;
@@ -350,7 +339,7 @@ async fn next_message(
         let Ok(Ok((n, SocketAddr::V6(src)))) = received else {
             continue;
         };
-        if !src.ip().is_unicast_link_local() || Some(src.scope_id()) != if_index(wan) {
+        if !from_peer(&src, if_index(wan)) {
             continue;
         }
         if let Ok(msg) = serde_json::from_slice::<Message>(&buf[..n]) {
@@ -360,23 +349,37 @@ async fn next_message(
 }
 
 /// Takes down the WAN rule a fresh router opened to hear a main router.
-async fn remove_candidate_firewall_rule() {
-    let arena = Arena::new();
-    let Ok(mut cfgs) = parse_all("/etc/config", &arena, &["firewall"]).await else {
-        return;
-    };
-    let before = cfgs["firewall"].sections.len();
-    cfgs["firewall"]
-        .sections
-        .retain(|s| s.name().as_deref() != Some(CANDIDATE_RULE_SECTION));
-    if cfgs["firewall"].sections.len() == before {
-        return;
+pub(super) async fn remove_candidate_firewall_rule() {
+    match remove_candidate_rule_at(std::path::Path::new("/etc/config")).await {
+        Ok(true) => {
+            let _ = crate::run_quiet_async(
+                tokio::process::Command::new("/etc/init.d/firewall").arg("reload"),
+            )
+            .await;
+        }
+        Ok(false) => {}
+        Err(e) => tracing::error!("adoption: WAN adoption rule not removed: {e}"),
     }
-    if dump_all("/etc/config", cfgs).await.is_ok() {
-        let _ = crate::run_quiet_async(
-            tokio::process::Command::new("/etc/init.d/firewall").arg("reload"),
-        )
-        .await;
+}
+
+/// Whether the rule was there to remove.
+async fn remove_candidate_rule_at(root: &std::path::Path) -> Result<bool, Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(root, &arena, &["firewall"]).await?;
+        let before = cfgs["firewall"].sections.len();
+        cfgs["firewall"]
+            .sections
+            .retain(|s| s.name().as_deref() != Some(CANDIDATE_RULE_SECTION));
+        if cfgs["firewall"].sections.len() == before {
+            return Ok(false);
+        }
+        match dump_all(root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(e) => return Err(e.into()),
+            Ok(()) => return Ok(true),
+        }
     }
 }
 
@@ -484,6 +487,35 @@ mod tests {
         assert_eq!(rule.src, "wan");
         assert_eq!(rule.dest_port.as_deref(), Some("8719"));
         assert_eq!(rule.family.as_deref(), Some("ipv6"));
+    }
+
+    #[tokio::test]
+    async fn the_candidate_rule_is_removed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("network"), "").unwrap();
+        std::fs::write(dir.path().join("firewall"), "").unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "firewall"])
+            .await
+            .unwrap();
+        assert!(ensure_candidate_firewall_rule(&mut cfgs).unwrap());
+        dump_all(dir.path(), cfgs).await.unwrap();
+        assert!(remove_candidate_rule_at(dir.path()).await.unwrap());
+        assert!(!remove_candidate_rule_at(dir.path()).await.unwrap());
+        let firewall = std::fs::read_to_string(dir.path().join("firewall")).unwrap();
+        assert!(!firewall.contains(CANDIDATE_RULE_NAME), "{firewall}");
+    }
+
+    #[test]
+    fn an_unreadable_sticker_falls_back_to_a_code() {
+        let (_, has_sticker, code) =
+            candidate_secret(Err(Error::new(eyre!("no EEPROM"), ErrorKind::Filesystem)));
+        assert!(!has_sticker);
+        assert_eq!(code.map(|c| c.len()), Some(super::super::CODE_LEN));
+        let (_, has_sticker, code) = candidate_secret(Ok(Some("sticker".into())));
+        assert!(has_sticker && code.is_none());
+        let (_, has_sticker, code) = candidate_secret(Ok(None));
+        assert!(!has_sticker && code.is_some());
     }
 
     #[tokio::test]

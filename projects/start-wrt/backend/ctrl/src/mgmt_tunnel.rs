@@ -13,12 +13,15 @@
 
 use std::net::IpAddr;
 
-use uciedit::openwrt::{FirewallRule, FirewallTarget, Timeserver};
+use ipnet::Ipv4Net;
+use uciedit::openwrt::{FirewallTarget, Timeserver};
 use uciedit::{Arena, Configs, Line, LineComment, Section, Token, TypedSection};
 
 use crate::backhaul::{ensure_udp_rule, ensure_zone, remove_zone, BACKHAUL_ZONE};
 use crate::prelude::*;
-use crate::vpn_server::WgInterface;
+use crate::vpn_server::{
+    remove_wireguard_firewall_rule, wireguard_rule_name, wireguard_rule_section_name, WgInterface,
+};
 
 /// The main router's zone holding every management tunnel.
 pub const AP_ZONE: &str = "ap_mgmt";
@@ -32,9 +35,44 @@ pub const KEEPALIVE: &str = "25";
 /// local client of the main router's dnsmasq.
 const PREFIX_LEN: u8 = 24;
 
-/// Linux `IFNAMSIZ` caps the result at 15 characters.
+const AP_INTERFACE_PREFIX: &str = "ap_";
+
+/// The main router's interface for one access point's tunnel, and the stem of
+/// every UCI identifier derived from it. For a name
+/// [`crate::access_points::validate_name`] accepts, it is a valid libuci
+/// section name (`[A-Za-z0-9_]`) and fits Linux `IFNAMSIZ` (15 characters).
 pub fn ap_interface_name(access_point: &str) -> String {
-    format!("ap_{access_point}")
+    format!("{AP_INTERFACE_PREFIX}{}", access_point.replace('-', "_"))
+}
+
+/// The main router's end of one provisioned tunnel, as its network config
+/// records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionedMainEnd {
+    pub interface: String,
+    pub address: Option<Ipv4Net>,
+    pub listen_port: Option<u16>,
+}
+
+/// Every management tunnel the main router's network config holds.
+pub fn main_ends(cfgs: &Configs) -> Vec<ProvisionedMainEnd> {
+    cfgs["network"]
+        .sections
+        .iter()
+        .filter(|s| s.ty() == "interface")
+        .filter_map(|s| {
+            let interface = s.name()?.to_string();
+            if !interface.starts_with(AP_INTERFACE_PREFIX) {
+                return None;
+            }
+            let wg = s.get::<WgInterface>().ok().filter(|w| w.is_wireguard())?;
+            Some(ProvisionedMainEnd {
+                interface,
+                address: wg.addresses.iter().find_map(|a| a.parse().ok()),
+                listen_port: wg.listen_port,
+            })
+        })
+        .collect()
 }
 
 fn host_cidr(addr: IpAddr) -> String {
@@ -51,11 +89,26 @@ fn tunnel_cidr(addr: IpAddr) -> String {
     }
 }
 
-fn wg_rule_names(interface: &str) -> (String, String) {
-    (
-        format!("allow_wireguard_{interface}"),
-        format!("Allow-WireGuard-{interface}"),
+/// Admits a tunnel's listen port from the backhaul.
+fn ensure_listen_rule(cfgs: &mut Configs, interface: &str, port: u16) -> Result<(), Error> {
+    ensure_udp_rule(
+        cfgs,
+        &wireguard_rule_section_name(interface),
+        &wireguard_rule_name(interface),
+        BACKHAUL_ZONE,
+        port,
     )
+}
+
+/// Admits every provisioned main end's listen port from the backhaul. The
+/// backhaul zone's rules go with the zone; a returning backhaul calls this.
+pub fn restore_listen_rules(cfgs: &mut Configs) -> Result<(), Error> {
+    for end in main_ends(cfgs) {
+        if let Some(port) = end.listen_port {
+            ensure_listen_rule(cfgs, &end.interface, port)?;
+        }
+    }
+    Ok(())
 }
 
 fn set_interface(
@@ -192,9 +245,7 @@ pub fn provision_main_end<'a>(
         },
     )?;
     ensure_zone(cfgs, AP_ZONE, FirewallTarget::ACCEPT, &interface)?;
-    let (section, name) = wg_rule_names(&interface);
-    ensure_udp_rule(cfgs, &section, &name, BACKHAUL_ZONE, end.listen_port)?;
-    Ok(())
+    ensure_listen_rule(cfgs, &interface, end.listen_port)
 }
 
 /// Removes the main router's end of one access point's tunnel.
@@ -205,11 +256,7 @@ pub fn remove_main_end(cfgs: &mut Configs, access_point: &str) -> Result<(), Err
         s.ty() != peer_type
             && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
     });
-    let (_, rule_name) = wg_rule_names(&interface);
-    cfgs["firewall"].sections.retain(|s| {
-        !s.get::<uciedit::openwrt::FirewallRule>()
-            .is_ok_and(|r| r.name == rule_name)
-    });
+    remove_wireguard_firewall_rule(cfgs, &interface)?;
     for section in &mut cfgs["firewall"].sections {
         let Ok(mut zone) = section.get::<uciedit::openwrt::FirewallZone>() else {
             continue;
@@ -267,8 +314,7 @@ pub fn provision_ap_end<'a>(
         },
     )?;
     ensure_zone(cfgs, MAIN_ZONE, FirewallTarget::ACCEPT, MAIN_INTERFACE)?;
-    let (section, name) = wg_rule_names(MAIN_INTERFACE);
-    ensure_udp_rule(cfgs, &section, &name, BACKHAUL_ZONE, AP_LISTEN_PORT)?;
+    ensure_listen_rule(cfgs, MAIN_INTERFACE, AP_LISTEN_PORT)?;
     set_ap_timeserver(cfgs, end.main_addr)?;
     Ok(())
 }
@@ -313,10 +359,7 @@ pub fn remove_ap_end(cfgs: &mut Configs) -> Result<(), Error> {
         s.ty() != peer_type
             && !(s.ty() == "interface" && s.name().as_deref() == Some(MAIN_INTERFACE))
     });
-    let (_, rule_name) = wg_rule_names(MAIN_INTERFACE);
-    cfgs["firewall"]
-        .sections
-        .retain(|s| !s.get::<FirewallRule>().is_ok_and(|r| r.name == rule_name));
+    remove_wireguard_firewall_rule(cfgs, MAIN_INTERFACE)?;
     remove_zone(cfgs, MAIN_ZONE);
     set_timeserver(cfgs, |t| {
         t.server.clear();
@@ -373,6 +416,7 @@ pub async fn reload_services() {
 
 #[cfg(test)]
 mod tests {
+    use uciedit::openwrt::FirewallRule;
     use uciedit::parse_all;
 
     use super::*;
@@ -473,6 +517,51 @@ mod tests {
             .find(|z| z.name == AP_ZONE)
             .unwrap();
         assert!(zone.network.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dashed_name_writes_only_libuci_section_names() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        let name = "a-b-c-d-e-f";
+        crate::access_points::validate_name(name).unwrap();
+        let interface = ap_interface_name(name);
+        assert!(interface.len() <= 15, "{interface}");
+        provision_main_end(
+            &mut cfgs,
+            &arena,
+            &MainEnd {
+                access_point: name,
+                ..main_end()
+            },
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        for config in ALL {
+            for section in &cfgs[*config].sections {
+                names.extend(section.name().map(|n| n.to_string()));
+                names.push(section.ty().to_string());
+            }
+        }
+        assert!(names.contains(&interface));
+        for n in &names {
+            assert!(
+                n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{n}"
+            );
+        }
+        assert_eq!(
+            main_ends(&cfgs),
+            [ProvisionedMainEnd {
+                interface: interface.clone(),
+                address: Some("10.42.1.1/24".parse().unwrap()),
+                listen_port: Some(51900),
+            }]
+        );
+        remove_main_end(&mut cfgs, name).unwrap();
+        assert!(main_ends(&cfgs).is_empty());
     }
 
     #[tokio::test]

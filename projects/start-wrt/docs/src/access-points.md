@@ -43,7 +43,7 @@ Run exactly one cable path between any two boxes. An access point's ports are sw
 
 To remove an access point, click **Remove** on its row. It stops serving its devices and waits to be adopted again, by this or another main router. To use it as a main router instead, factory reset it.
 
-To replace one, adopt the new router and choose the old one's entry under **Or take over a saved configuration**: the new access point takes over the old one's name and port assignments. To drop a saved configuration you no longer need, click **Remove** on its row.
+To replace one, adopt the new router and choose the old one's entry under **Or take over a saved configuration**: the new access point takes over the old one's name and port assignments. Only an access point that is out of contact can be replaced this way. To drop a saved configuration you no longer need, click **Remove** on its row.
 
 ## Not Yet Available
 

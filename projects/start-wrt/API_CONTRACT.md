@@ -1687,7 +1687,9 @@ struct VpnServerConfig {
     endpoint: String,
     private_key: Option<String>,
 }
-// Response: null
+// Response: null. InvalidValue for a listen_port 0 or one another WireGuard interface listens
+// on or another inbound VPN server is configured with, an access point's management tunnel
+// included.
 ```
 
 ### `vpn-server.delete`
@@ -2078,7 +2080,7 @@ about to save. Each added or moved `/24`:
 
 - stays inside the LAN network block; the LAN itself must be an RFC 1918
   selection (`InvalidRequest`);
-- holds no other profile's `/24` (`SubnetCollision`);
+- holds no other profile's `/24` and no access point management tunnel's `/24` (`SubnetCollision`);
 - leaves no DHCP reservation in the `/24` it moved off (`DhcpStaticHostsInSubnet`).
 
 Subnets the write leaves unchanged always pass, so an already conflicting
@@ -2626,9 +2628,10 @@ point's RPC server or web interface; the main router manages it only through the
 port, opening UDP 8719 from link-local addresses there, so one that hears a main router joins it
 instead of becoming one; its setup page says so and shows the adoption code
 (`access-point.adoption.code`, answered without a session while uninitialized). Once the router
-has a password it stops listening, removes that rule and announces as a main router instead.
-Re-adopting a name whose entry is still in the registry takes over that saved configuration's port
-assignments; removing the entry (`access-point.unpair`) revokes it. An access point becomes a main
+has a password it stops listening, removes that rule and announces as a main router instead; a
+main router with a password removes a leftover rule when the daemon starts.
+Re-adopting a name whose entry is still in the registry and out of contact takes over that saved
+configuration's port assignments; removing the entry (`access-point.unpair`) revokes it. An access point becomes a main
 router again only through a factory reset: its configs have no WAN, no addresses and no DHCP.
 
 ### `access-point.get-role`
@@ -2657,10 +2660,11 @@ struct RoleMarker {
 #[serde(rename_all = "camelCase")]
 struct SetRoleRequest { role: String } // "main" | "access-point" (case and hyphens ignored)
 // Response: null
-// Backend: writes /etc/startwrt/role.json (0600) with the role alone. An access point set
-//          this way waits to be adopted; adoption fills in the rest. Setting "main" on a router
-//          in the access point role is refused (InvalidRequest): only a factory reset makes it
-//          a main router again.
+// Backend: writes /etc/startwrt/role.json (0600) with the role alone; the current role is a
+//          no-op. An access point set this way waits to be adopted; adoption fills in the rest.
+//          Refused (InvalidRequest): "accessPoint" on a router that has a password, and "main"
+//          on an access point that was ever adopted (one with an uplink or main key on record),
+//          which only a factory reset makes a main router again.
 ```
 
 ### `access-point.list`
@@ -2696,7 +2700,7 @@ struct AccessPointListing {
     newer: bool,                // newer firmware than the main router
 }
 // Response: Vec<AccessPointListing>. `behind` and `newer` are computed on read, never persisted.
-// Main router only (Authorization error on an access point). `endpoint`, `port`, `live` and
+// Main router only (InvalidRequest on an access point). `endpoint`, `port`, `live` and
 // `lastSeen` are written by the daemon's liveness loop, at most once a minute while
 // nothing changes.
 ```
@@ -2810,7 +2814,8 @@ struct Candidate {
     lastSeenSecs: u64,
 }
 // Vec<Candidate>. Routers waiting to be adopted that answered the main router's link-local
-// announcement on the backhaul VLAN of a trunk port within the last 30 s. `model` and `lanMac` are
+// announcement from UDP 8719 on the backhaul VLAN of a trunk port within the last 30 s, at most
+// 32 at once. `model` and `lanMac` are
 // what each router reports, unverified, to tell two waiting routers apart.
 ```
 
@@ -2821,12 +2826,13 @@ struct Candidate {
 #[serde(rename_all = "camelCase")]
 struct AdoptParams {
     address: String,                     // as `candidates` lists it
-    name: String,                        // registry name, at most 11 characters; an existing
-                                         // entry of that name is replaced
+    name: String,                        // registry name: 1 to 11 lowercase letters, digits and
+                                         // dashes; an existing entry of that name is replaced
+                                         // unless its access point is in contact
     secret: String,                      // sticker Wi-Fi password, or the code its page shows
 }
 // Response:
-struct AdoptResponse { name: String, accessPointKey: String, interface: String } // "ap_<name>"
+struct AdoptResponse { name: String, accessPointKey: String, interface: String } // "ap_<name>", dashes as underscores
 // Main router only. Runs the adoption exchange with the candidate over link-local UDP 8719:
 // hello -> offer -> confirm -> accept -> done. The offer carries the candidate's key and
 // challenge and no proof. The main router proves first, in confirm: a keyed hash under the
@@ -2842,13 +2848,17 @@ struct AdoptResponse { name: String, accessPointKey: String, interface: String }
 // offline: the exchange is as strong as the secret.
 // Refused (InvalidRequest) while the main router has no Wi-Fi country: the country travels in the
 // payload. The tunnel takes the lowest free 10.42.<n>.0/24 (main router .1, access point .2)
-// and the first free listen port from 51900; re-adopting a name already in the registry keeps
-// that tunnel's addresses and port. The access point puts its uplink into its bridge, drops its
+// that no profile, LAN, tunnel or WAN network overlaps, and the first listen port from 51900 no
+// WireGuard interface or inbound VPN server holds; re-adopting a name already in the registry
+// keeps that tunnel's addresses and port. A failure provisioning the tunnel leaves the registry
+// as it was. The access point puts its uplink into its bridge, drops its
 // WAN and LAN addressing, and dials the main router through the backhaul VLAN while listening on
 // UDP 51899 for the main router's own handshakes, with its default route, resolver and time source
 // inside the tunnel. A released access point is adopted again the same way, on its backhaul.
-// Errors: IncorrectPassword (wrong secret; the message says how many attempts remain),
-// RateLimited (5 failures -> 60 s cooldown, on either side), Timeout (no answer in 5 s).
+// Errors: InvalidRequest (a name outside the rule), Duplicate (the name's access point is in
+// contact, or the candidate's key is already adopted), IncorrectPassword (wrong secret; the
+// message says how many attempts remain), RateLimited (5 failures -> 60 s cooldown, on either
+// side), Timeout (no answer in 5 s).
 ```
 
 ### `access-point.adoption.code`
@@ -2859,7 +2869,7 @@ struct AdoptResponse { name: String, accessPointKey: String, interface: String }
 struct CodeResponse {
     waiting: bool,        // this router is listening for a main router on its uplink port
     hasSticker: bool,     // the sticker Wi-Fi password is the secret; no code is shown
-    code: Option<String>, // 16-character adoption code for a board with no sticker password;
+    code: Option<String>, // 16-character adoption code for a board with no readable sticker password;
                           // valid until adopted or the daemon restarts
     heardMain: bool,      // a main router announced itself on that port
     link: bool,           // a cable with a link is in that port

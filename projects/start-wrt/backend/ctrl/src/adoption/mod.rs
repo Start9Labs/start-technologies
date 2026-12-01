@@ -19,7 +19,7 @@ mod candidate;
 mod main_router;
 mod proof;
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use imbl_value::Value;
 pub use proof::{generate_code, Secret, TunnelSpec, ATTEMPT_LIMIT, CODE_LEN, COOLDOWN};
@@ -71,19 +71,42 @@ pub fn start() {
     let role = access_points::load_role();
     match role.role {
         RouterRole::Main if has_no_password() => candidate::start(),
-        RouterRole::Main => {
-            tokio::spawn(async {
-                if let Err(e) = main_router::run().await {
-                    tracing::error!("adoption: main router listener failed: {e}");
-                }
-            });
-        }
+        RouterRole::Main => spawn(|| async {
+            candidate::remove_candidate_firewall_rule().await;
+            run_main().await;
+        }),
         RouterRole::AccessPoint if role.main_key.is_none() => candidate::start(),
         RouterRole::AccessPoint => {}
     }
 }
 
-fn has_no_password() -> bool {
+/// Runs one side of adoption on a thread of its own: uciedit's `Arena` is
+/// held across awaits (!Send).
+fn spawn<F>(task: impl FnOnce() -> F + Send + 'static)
+where
+    F: std::future::Future<Output = ()>,
+{
+    if let Err(e) = std::thread::Builder::new()
+        .name("adoption".into())
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("adoption runtime")
+                .block_on(task())
+        })
+    {
+        tracing::error!("adoption: failed to start its thread: {e}");
+    }
+}
+
+async fn run_main() {
+    if let Err(e) = main_router::run().await {
+        tracing::error!("adoption: main router listener failed: {e}");
+    }
+}
+
+pub(crate) fn has_no_password() -> bool {
     crate::auth::get_shadow_hash(std::path::Path::new(crate::auth::SHADOW_PATH), "root")
         .ok()
         .flatten()
@@ -113,6 +136,12 @@ async fn bind() -> Result<UdpSocket, Error> {
     sock.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)).into())
         .with_kind(ErrorKind::Network)?;
     UdpSocket::from_std(sock.into()).with_kind(ErrorKind::Network)
+}
+
+/// Whether a datagram comes from the adoption port of a link-local peer on
+/// the interface the listener serves.
+fn from_peer(src: &SocketAddrV6, scope: Option<u32>) -> bool {
+    src.ip().is_unicast_link_local() && src.port() == PORT && Some(src.scope_id()) == scope
 }
 
 fn read_trimmed(path: &str) -> String {
@@ -172,6 +201,17 @@ fn parse_ip(s: &str) -> Result<std::net::IpAddr, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_adoption_port_of_a_link_local_peer_on_the_served_interface_counts() {
+        let ll: Ipv6Addr = "fe80::1".parse().unwrap();
+        assert!(from_peer(&SocketAddrV6::new(ll, PORT, 0, 7), Some(7)));
+        assert!(!from_peer(&SocketAddrV6::new(ll, PORT, 0, 8), Some(7)));
+        assert!(!from_peer(&SocketAddrV6::new(ll, PORT, 0, 7), None));
+        assert!(!from_peer(&SocketAddrV6::new(ll, 40000, 0, 7), Some(7)));
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert!(!from_peer(&SocketAddrV6::new(global, PORT, 0, 7), Some(7)));
+    }
 
     #[test]
     fn messages_are_adjacently_tagged() {

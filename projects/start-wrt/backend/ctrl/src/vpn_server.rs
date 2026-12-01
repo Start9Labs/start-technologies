@@ -75,6 +75,26 @@ pub struct UciVpnServer {
     pub endpoint: String,
 }
 
+/// The UDP ports WireGuard holds: every interface's listen port and every
+/// inbound VPN server's configured port, enabled or not. Reads `network` and
+/// `startwrt`. Every allocator or validator of a WireGuard listen port
+/// consults it.
+pub(crate) fn wireguard_ports(cfgs: &Configs, except_interface: Option<&str>) -> BTreeSet<u16> {
+    let other = |name: &str| Some(name) != except_interface;
+    let listening = cfgs["network"].sections.iter().filter_map(|s| {
+        let name = s.name()?;
+        let wg = s.get::<WgInterface>().ok().filter(|w| w.is_wireguard())?;
+        other(&name).then_some(wg.listen_port).flatten()
+    });
+    let servers = cfgs["startwrt"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<UciVpnServer>().ok())
+        .filter(|meta| other(&meta.interface))
+        .map(|meta| meta.listen_port);
+    listening.chain(servers).collect()
+}
+
 // === Public API Types ===
 
 /// Peer configuration for VPN server
@@ -1160,15 +1180,7 @@ pub async fn set(
             })?;
         let profile_name = profile_id.fullname.clone();
 
-        // Check for listen port conflicts with other VPN servers
-        let port_conflict = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnServer>().ok())
-            .any(|meta| {
-                meta.listen_port == config.listen_port && meta.interface != wg_interface_name
-            });
-        if port_conflict {
+        if wireguard_ports(&cfgs, Some(&wg_interface_name)).contains(&config.listen_port) {
             return Err(Error::new(
                 eyre!(
                     "invalid listen_port: {} (already in use)",
@@ -2268,12 +2280,12 @@ fn remove_from_firewall_zones(cfgs: &mut Configs, wg_interface_name: &str) -> Re
 }
 
 /// Firewall rule name for a WireGuard VPN server (used in the 'name' option)
-fn wireguard_rule_name(wg_interface_name: &str) -> String {
+pub(crate) fn wireguard_rule_name(wg_interface_name: &str) -> String {
     format!("Allow-WireGuard-{}", wg_interface_name)
 }
 
 /// UCI section name for the firewall rule (must be alphanumeric/underscore only)
-fn wireguard_rule_section_name(wg_interface_name: &str) -> String {
+pub(crate) fn wireguard_rule_section_name(wg_interface_name: &str) -> String {
     format!("allow_wireguard_{}", wg_interface_name)
 }
 
@@ -2284,52 +2296,13 @@ fn ensure_wireguard_firewall_rule(
     wg_interface_name: &str,
     listen_port: u16,
 ) -> Result<(), Error> {
-    use uciedit::openwrt::{FirewallRule, FirewallTarget};
-
-    let rule_name = wireguard_rule_name(wg_interface_name);
-    let port_str = listen_port.to_string();
-
-    // Check if rule already exists and update it
-    for section in &mut cfgs["firewall"].sections {
-        let Ok(mut rule) = section.get::<FirewallRule>() else {
-            continue;
-        };
-
-        if rule.name == rule_name {
-            // Update existing rule with new port if changed
-            rule.dest_port = Some(port_str.clone());
-            section.set(&rule)?;
-            return Ok(());
-        }
-    }
-
-    // Create new rule
-    let rule = FirewallRule {
-        name: rule_name.clone(),
-        src: "wan".to_string(),
-        src_ip: None,
-        src_mac: None,
-        src_port: None,
-        dest: None,
-        dest_ip: None,
-        dest_port: Some(port_str),
-        proto: vec!["udp".to_string()],
-        icmp_type: Vec::new(),
-        target: FirewallTarget::ACCEPT,
-        family: None,
-        enabled: None,
-        set_mark: None,
-        _pp_id: None,
-        _pp_mac: None,
-        _apf_label: None,
-        _pp_hairpin: None,
-    };
-
-    // Use a valid UCI section name (alphanumeric and underscores only)
-    let section_name = wireguard_rule_section_name(wg_interface_name);
-    cfgs["firewall"].append(&rule, Some(&section_name))?;
-
-    Ok(())
+    crate::backhaul::ensure_udp_rule(
+        cfgs,
+        &wireguard_rule_section_name(wg_interface_name),
+        &wireguard_rule_name(wg_interface_name),
+        crate::wan::WAN_INTERFACE,
+        listen_port,
+    )
 }
 
 /// Remove the firewall rule for a WireGuard VPN server.
@@ -3057,6 +3030,41 @@ config dhcp 'guest'
         assert_eq!(rule.dest_port.as_deref(), Some("51820"));
         assert_eq!(rule.proto, vec!["udp"]);
         assert_eq!(rule.target, uciedit::openwrt::FirewallTarget::ACCEPT);
+    }
+
+    #[tokio::test]
+    async fn wireguard_ports_cover_tunnels_and_disabled_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "config interface 'ap_garage'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\
+             \toption listen_port '51900'\n\n\
+             config interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\
+             \toption listen_port '51820'\n\n\
+             config interface 'wg_guest'\n\toption proto 'wireguard'\n\toption private_key 'k'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config vpn_server\n\toption interface 'wg_lan'\n\toption profile_interface 'lan'\n\
+             \toption label 'LAN'\n\toption listen_port '51820'\n\toption endpoint 'example.com'\n\n\
+             config vpn_server\n\toption interface 'wg_guest'\n\toption profile_interface 'guest'\n\
+             \toption label 'Guest'\n\toption listen_port '51821'\n\toption endpoint 'example.com'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(
+            wireguard_ports(&cfgs, None),
+            BTreeSet::from([51820, 51821, 51900])
+        );
+        // An inbound VPN server cannot take a management tunnel's port, and
+        // keeps its own.
+        let taken = wireguard_ports(&cfgs, Some("wg_lan"));
+        assert!(taken.contains(&51900));
+        assert!(!taken.contains(&51820));
     }
 
     #[tokio::test]

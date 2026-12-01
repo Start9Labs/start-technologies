@@ -267,8 +267,8 @@ pub fn ensure_icmpv6_rule(cfgs: &mut Configs, zone: &str) -> Result<(), Error> {
 }
 
 /// The main router's backhaul: present on its VLAN while any trunk port
-/// exists, gone otherwise. Management tunnels keep their own accept rules on
-/// the zone.
+/// exists, gone otherwise. A present backhaul admits every provisioned
+/// management tunnel's listen port.
 pub fn sync_main_backhaul(
     cfgs: &mut Configs,
     bridge: &str,
@@ -290,6 +290,7 @@ pub fn sync_main_backhaul(
             BACKHAUL_ZONE,
             crate::adoption::PORT,
         )?;
+        crate::mgmt_tunnel::restore_listen_rules(cfgs)?;
     } else {
         remove_zone(cfgs, BACKHAUL_ZONE);
         remove_backhaul_interface(cfgs);
@@ -398,6 +399,61 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
             [member("eth2", false).to_string()]
         );
         assert!(!add_to_trunks(&mut cfgs).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_returning_backhaul_readmits_every_management_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        tokio::fs::write(dir.path().join("system"), "")
+            .await
+            .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "firewall", "system"])
+            .await
+            .unwrap();
+        sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).unwrap();
+        for (name, index, port) in [("garage", 1, 51900), ("attic-2", 2, 51901)] {
+            let (main_addr, access_point_addr) = crate::access_points::transit_addrs(index);
+            crate::mgmt_tunnel::provision_main_end(
+                &mut cfgs,
+                &arena,
+                &crate::mgmt_tunnel::MainEnd {
+                    access_point: name,
+                    main_addr: main_addr.into(),
+                    access_point_addr: access_point_addr.into(),
+                    access_point_public_key: "APKEY=",
+                    preshared_key: "PSK=",
+                    listen_port: port,
+                    main_private_key: "MAINPRIV=",
+                },
+            )
+            .unwrap();
+        }
+        let listen_rules = |cfgs: &Configs| {
+            let mut rules: Vec<(String, Option<String>)> = cfgs["firewall"]
+                .sections
+                .iter()
+                .filter_map(|s| s.get::<FirewallRule>().ok())
+                .filter(|r| r.name.starts_with("Allow-WireGuard-") && r.src == BACKHAUL_ZONE)
+                .map(|r| (r.name, r.dest_port))
+                .collect();
+            rules.sort();
+            rules
+        };
+        let provisioned = listen_rules(&cfgs);
+        assert_eq!(provisioned.len(), 2);
+
+        sync_main_backhaul(&mut cfgs, "br-lan", None).unwrap();
+        assert!(listen_rules(&cfgs).is_empty());
+        sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).unwrap();
+        assert_eq!(
+            listen_rules(&cfgs),
+            [
+                ("Allow-WireGuard-ap_attic_2".into(), Some("51901".into())),
+                ("Allow-WireGuard-ap_garage".into(), Some("51900".into())),
+            ]
+        );
     }
 
     #[tokio::test]

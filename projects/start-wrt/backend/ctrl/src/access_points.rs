@@ -396,19 +396,16 @@ pub struct SetRoleParams {
 rpc_toolkit::reflect_ts!(SetRoleParams);
 
 /// Writes the marker alone; an access point set this way waits to be adopted.
-/// An access point never turns back into a main router this way: its configs
-/// have no WAN, no addresses and no DHCP, so only a factory reset restores one.
 #[instrument(skip_all)]
 pub async fn set_role(
     _ctx: ServerContext,
     SetRoleParams { role }: SetRoleParams,
 ) -> Result<(), Error> {
     let role = parse_role(&role)?;
-    if role == RouterRole::Main && load_role().role == RouterRole::AccessPoint {
-        return Err(Error::new(
-            eyre!("an access point becomes a main router only through a factory reset"),
-            ErrorKind::InvalidRequest,
-        ));
+    let current = load_role();
+    check_role_change(&current, role, !crate::adoption::has_no_password())?;
+    if current.role == role {
+        return Ok(());
     }
     persist_json(
         ROLE_PATH,
@@ -733,15 +730,68 @@ fn parse_role(s: &str) -> Result<RouterRole, Error> {
     }
 }
 
-/// Main-router-only operations refuse on an access point.
+/// Main-router-only operations refuse on an access point with
+/// InvalidRequest. Authorization logs the web out.
 pub(crate) fn ensure_main() -> Result<(), Error> {
-    if load_role().role == RouterRole::AccessPoint {
+    require_main(load_role().role)
+}
+
+fn require_main(role: RouterRole) -> Result<(), Error> {
+    if role == RouterRole::AccessPoint {
         return Err(Error::new(
             eyre!("this operation is only available on a main router"),
-            ErrorKind::Authorization,
+            ErrorKind::InvalidRequest,
         ));
     }
     Ok(())
+}
+
+/// A router the access point role has not reconfigured returns to main; only
+/// a router with no password takes the access point role.
+fn check_role_change(
+    current: &RoleMarker,
+    to: RouterRole,
+    has_password: bool,
+) -> Result<(), Error> {
+    let reconfigured = current.main_key.is_some() || current.uplink.is_some();
+    match to {
+        RouterRole::Main if current.role == RouterRole::AccessPoint && reconfigured => {
+            Err(Error::new(
+                eyre!("an access point becomes a main router only through a factory reset"),
+                ErrorKind::InvalidRequest,
+            ))
+        }
+        RouterRole::AccessPoint if current.role == RouterRole::Main && has_password => {
+            Err(Error::new(
+                eyre!("a router with a password cannot become an access point; factory reset it first"),
+                ErrorKind::InvalidRequest,
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The longest access point name: `ap_` and the name fill Linux `IFNAMSIZ`.
+pub const NAME_MAX_LEN: usize = 11;
+
+/// Accepts 1 to [`NAME_MAX_LEN`] lowercase letters, digits and dashes, the
+/// rule the adoption dialog enforces. A name never holds `_`, which keeps
+/// [`crate::mgmt_tunnel::ap_interface_name`] injective.
+pub fn validate_name(name: &str) -> Result<(), Error> {
+    let valid = (1..=NAME_MAX_LEN).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::new(
+            eyre!(
+                "an access point name is 1 to {NAME_MAX_LEN} lowercase letters, digits and dashes"
+            ),
+            ErrorKind::InvalidRequest,
+        ))
+    }
 }
 
 pub(crate) fn add_access_point(list: &mut Vec<AccessPoint>, ap: AccessPoint) -> Result<(), Error> {
@@ -864,6 +914,61 @@ mod tests {
         let old: RoleMarker = serde_json::from_str(r#"{"role":"accessPoint"}"#).unwrap();
         assert_eq!(old.generation, 0);
         assert!(old.uplink.is_none());
+    }
+
+    #[test]
+    fn names_follow_the_dialog_rule() {
+        for ok in ["garage", "a", "attic-2", "abcdefghijk", "0-9"] {
+            assert!(validate_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "Garage",
+            "attic_2",
+            "abcdefghijkl",
+            "a b",
+            "café",
+            "ap.1",
+        ] {
+            assert!(validate_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn main_only_refusals_do_not_end_the_session() {
+        assert!(require_main(RouterRole::Main).is_ok());
+        assert_eq!(
+            require_main(RouterRole::AccessPoint).unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn role_changes() {
+        let main = RoleMarker::default();
+        let waiting = RoleMarker {
+            role: RouterRole::AccessPoint,
+            ..Default::default()
+        };
+        let adopted = RoleMarker {
+            role: RouterRole::AccessPoint,
+            main_key: Some("KEY=".into()),
+            uplink: Some("eth1".into()),
+            ..Default::default()
+        };
+        let released = RoleMarker {
+            role: RouterRole::AccessPoint,
+            uplink: Some("eth1".into()),
+            ..Default::default()
+        };
+        assert!(check_role_change(&main, RouterRole::AccessPoint, false).is_ok());
+        assert!(check_role_change(&main, RouterRole::AccessPoint, true).is_err());
+        assert!(check_role_change(&waiting, RouterRole::Main, false).is_ok());
+        assert!(check_role_change(&waiting, RouterRole::Main, true).is_ok());
+        assert!(check_role_change(&adopted, RouterRole::Main, false).is_err());
+        assert!(check_role_change(&released, RouterRole::Main, false).is_err());
+        assert!(check_role_change(&adopted, RouterRole::AccessPoint, true).is_ok());
+        assert!(check_role_change(&main, RouterRole::Main, true).is_ok());
     }
 
     #[test]
