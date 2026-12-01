@@ -50,6 +50,7 @@
 - [Connecting a Managed Switch](managed-switch.md)
 - [Wi-Fi](wifi.md)
 - [Wi-Fi Blackout](wifi-schedules.md)
+- [Access Points](access-points.md)
 - [Inbound VPNs](inbound-vpn.md)
 
 ---

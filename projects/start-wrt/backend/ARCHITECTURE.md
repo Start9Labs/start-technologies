@@ -116,6 +116,13 @@ published-ports         # Port forwarding rules
 
 ssh-keys                # SSH public key management
 
+access-point            # Thin access points (API_CONTRACT §19)
+  ├─ get-role / set-role / status
+  ├─ list / unpair / set-ports / update
+  └─ adoption
+       ├─ candidates / adopt   # Main router
+       └─ code                 # Access point, before adoption
+
 activity                # Activity log (list, delete, clear)
 
 backup                  # Backup create/restore (via continuations)
@@ -162,11 +169,30 @@ Creates `WifiStation` (password entries) and `WifiVlan` (VLAN mapping) sections 
 
 ### ethernet.rs — Ethernet Port Assignment
 
-Maps physical ports to profiles via bridge VLAN assignments on the LAN bridge (`br-lan`). Also manages WAN port designation (which port is the uplink). Reads/writes `NetworkBridgeVlan` and `NetworkVlanPort` in the `network` UCI config. USB ports reach the bridge through `usb_ports.rs`, and a request that omits a recorded USB port keeps its profile. An Ethernet port can instead be a trunk, tagged in every profile's VLAN for a managed switch downstream.
+Maps physical ports to profiles via bridge VLAN assignments on the LAN bridge (`br-lan`). Also manages WAN port designation (which port is the uplink). Reads/writes `NetworkBridgeVlan` and `NetworkVlanPort` in the `network` UCI config. USB ports reach the bridge through `usb_ports.rs`, and a request that omits a recorded USB port keeps its profile. An Ethernet port can instead be a trunk, tagged in every profile's VLAN for a managed switch or an access point downstream; while any trunk exists, `backhaul.rs` keeps the access-point backhaul untagged on every trunk.
 
 ### trunk.rs — Trunk Ports
 
 Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs that belong to no profile are ignored) and builds a port's membership in a profile's VLAN. Shared by `ethernet.rs`, which reads and writes trunks, and `profiles.rs`, which tags trunks into each new profile's VLAN.
+
+### Thin access points
+
+A main router adopts other StartWRT routers as access points over a trunk (`API_CONTRACT.md` §19). The role is a setting (`/etc/startwrt/role.json`); one binary serves both roles.
+
+| Module              | Purpose                                                                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_points.rs`  | Router role, the main router's access-point registry, and the sync payload types                                                                                                            |
+| `backhaul.rs`       | The untagged backhaul VLAN on trunks and on an access point's uplink: its number (highest free tag, recorded as the `backhaul` interface's device), interface, zone and rules               |
+| `adoption/`         | Adoption on the backhaul: `main_router.rs` announces and adopts; `candidate.rs` waits (on a fresh router's WAN port until it has a password); `proof.rs` is the exchange, main router first |
+| `mgmt_tunnel.rs`    | The WireGuard management tunnel, both ends; endpoint re-scoping when an access point's backhaul moves                                                                                       |
+| `control.rs`        | The access point's JSON-RPC inside the tunnel (`apply`, `status`, `release`, `update` + `PUT /firmware`)                                                                                    |
+| `sync.rs`           | Builds each access point's payload, numbers generations, pushes and retries over the tunnels with the registry unlocked                                                                     |
+| `ap.rs`             | What an access point writes to its own configs from a payload; nothing survives that the payload does not name                                                                              |
+| `liveness.rs`       | Tunnel liveness at both ends: the main router records contact and trunk port; an access point goes dark and reopens. The main router does not gate the trunk.                               |
+| `fleet_update.rs`   | Updates access points to the main router's version, one at a time                                                                                                                           |
+| `bridge_filters.rs` | The access point's variant of the DHCP guard (needs `kmod-nft-bridge`)                                                                                                                      |
+
+`migrate.rs`'s `AddTrunkBackhaul` gives a trunk saved by a release without access points its backhaul at boot.
 
 ### vpn_server.rs / vpn_client.rs — VPN Management
 

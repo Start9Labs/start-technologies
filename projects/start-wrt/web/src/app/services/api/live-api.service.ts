@@ -86,6 +86,13 @@ import {
   BackupRestoreRes,
   DiagnosticsCreateRes,
   WanOverlap,
+  AccessPoint,
+  AccessPointAdopt,
+  AccessPointAdopted,
+  AccessPointCandidate,
+  AccessPointSetPorts,
+  AccessPointUpdate,
+  AdoptionCode,
 } from './api.service'
 import type { RpcStreamOptions } from '@start9labs/start-core'
 import { RpcService } from '../rpc.service'
@@ -458,6 +465,42 @@ export class LiveApiService extends ApiService {
 
   async ethernetGet(): Promise<EthernetConfig> {
     return this.rpc.request({ method: 'ethernet.get', params: {} })
+  }
+
+  async accessPointList(): Promise<AccessPoint[]> {
+    return this.rpc.request({ method: 'access-point.list', params: {} })
+  }
+
+  async accessPointUnpair(params: { name: string }): Promise<null> {
+    return this.rpc.request({ method: 'access-point.unpair', params })
+  }
+
+  async accessPointSetPorts(params: AccessPointSetPorts): Promise<null> {
+    return this.rpc.request({ method: 'access-point.set-ports', params })
+  }
+
+  async accessPointUpdate(params: AccessPointUpdate): Promise<string[]> {
+    return this.rpc.request({ method: 'access-point.update', params })
+  }
+
+  async accessPointCandidates(): Promise<AccessPointCandidate[]> {
+    return this.rpc.request({
+      method: 'access-point.adoption.candidates',
+      params: {},
+    })
+  }
+
+  async accessPointAdopt(
+    params: AccessPointAdopt,
+  ): Promise<AccessPointAdopted> {
+    return this.rpc.request({ method: 'access-point.adoption.adopt', params })
+  }
+
+  async accessPointAdoptionCode(): Promise<AdoptionCode> {
+    return this.rpc.request({
+      method: 'access-point.adoption.code',
+      params: {},
+    })
   }
 
   async ethernetSet(params: EthernetSetConfig): Promise<EthernetSetResult> {

@@ -108,8 +108,11 @@ export type ActivityDeleteParamsInput = z.input<
 >
 export type ActivityEntry = z.output<typeof schemas.ActivityEntry>
 export type ActivityListParamsInput = z.input<typeof schemas.ActivityListParams>
+export type AdoptParamsInput = z.input<typeof schemas.AdoptParams>
+export type AdoptResponse = z.output<typeof schemas.AdoptResponse>
 export type AnyVerifyingKeyInput = z.input<typeof schemas.AnyVerifyingKey>
 export type ApChannel = z.output<typeof schemas.ApChannel>
+export type ApUpdateState = z.output<typeof schemas.ApUpdateState>
 
 /**
  * One automatic port use for the published-ports UI.
@@ -122,7 +125,22 @@ export type BackupRestoreParamsInput = z.input<
 export type BlackoutSetResult = z.output<typeof schemas.BlackoutSetResult>
 export type BlackoutWindow = z.output<typeof schemas.BlackoutWindow>
 export type BlackoutWindowInput = z.input<typeof schemas.BlackoutWindow>
+
+/**
+ * A router waiting to be adopted, as the main router sees it.
+ */
+export type Candidate = z.output<typeof schemas.Candidate>
 export type CheckInitializedRes = z.output<typeof schemas.CheckInitializedRes>
+
+/**
+ * A device on an access point: which port or radio it is on, and its VLAN.
+ */
+export type ClientInfo = z.output<typeof schemas.ClientInfo>
+
+/**
+ * What the pre-adoption page shows.
+ */
+export type CodeResponse = z.output<typeof schemas.CodeResponse>
 export type ConfigProblem = z.output<typeof schemas.ConfigProblem>
 
 /**
@@ -224,18 +242,30 @@ export type PeerRenameArgsInput = z.input<typeof schemas.PeerRenameArgs>
 export type PeerSetDnsInjectionArgsInput = z.input<
   typeof schemas.PeerSetDnsInjectionArgs
 >
+export type PortInfo = z.output<typeof schemas.PortInfo>
 export type ProfileId = z.output<typeof schemas.ProfileId>
 export type ProfileIdOptInput = z.input<typeof schemas.ProfileIdOpt>
 export type ProgressUnits = z.output<typeof schemas.ProgressUnits>
 export type Protocol = z.output<typeof schemas.Protocol>
 export type ProtocolInput = z.input<typeof schemas.Protocol>
 export type PublishedPortStatus = z.output<typeof schemas.PublishedPortStatus>
+
+/**
+ * A radio by its wireless-config name, with the bands its phy serves.
+ */
+export type RadioInfo = z.output<typeof schemas.RadioInfo>
 export type RemoveUsbPortRequestInput = z.input<
   typeof schemas.RemoveUsbPortRequest
 >
 export type ResetPasswordParamsInput = z.input<
   typeof schemas.ResetPasswordParams
 >
+
+/**
+ * A router with no marker is a main router. An adopted router is an access
+ * point of its main router.
+ */
+export type RouterRole = z.output<typeof schemas.RouterRole>
 export type ScheduleGetParamsInput = z.input<typeof schemas.ScheduleGetParams>
 export type ScheduleWindow = z.output<typeof schemas.ScheduleWindow>
 export type ScheduleWindowInput = z.input<typeof schemas.ScheduleWindow>
@@ -247,7 +277,9 @@ export type SetAutoForwardRequestInput = z.input<
 >
 export type SetDnsInjectionReqInput = z.input<typeof schemas.SetDnsInjectionReq>
 export type SetFileArgsInput = z.input<typeof schemas.SetFileArgs>
+export type SetPortsParamsInput = z.input<typeof schemas.SetPortsParams>
 export type SetPreferencesReqInput = z.input<typeof schemas.SetPreferencesReq>
+export type SetRoleParamsInput = z.input<typeof schemas.SetRoleParams>
 export type SetRouterAdvertisementsReqInput = z.input<
   typeof schemas.SetRouterAdvertisementsReq
 >
@@ -263,6 +295,8 @@ export type SshKeyAddParamsInput = z.input<typeof schemas.SshKeyAddParams>
 export type SshKeyDeleteParamsInput = z.input<typeof schemas.SshKeyDeleteParams>
 export type SshKeyResponse = z.output<typeof schemas.SshKeyResponse>
 export type SystemInfoResponse = z.output<typeof schemas.SystemInfoResponse>
+export type UnpairParamsInput = z.input<typeof schemas.UnpairParams>
+export type UpdateParamsInput = z.input<typeof schemas.UpdateParams>
 export type UpdateSystemParamsInput = z.input<typeof schemas.UpdateSystemParams>
 export type UpdateSystemRes = z.output<typeof schemas.UpdateSystemRes>
 export type UsbPortStatus = z.output<typeof schemas.UsbPortStatus>
@@ -298,6 +332,11 @@ export type ActivityListResponse = z.output<typeof schemas.ActivityListResponse>
 export type AddKeyParamsInput = z.input<typeof schemas.AddKeyParams>
 
 /**
+ * An access point's firmware update.
+ */
+export type ApUpdate = z.output<typeof schemas.ApUpdate>
+
+/**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeys = z.output<typeof schemas.AuthKeys>
@@ -321,6 +360,12 @@ export type EthernetInfo = z.output<typeof schemas.EthernetInfo>
 export type EthernetSetRequestInput = z.input<typeof schemas.EthernetSetRequest>
 export type EthernetSetResult = z.output<typeof schemas.EthernetSetResult>
 export type FollowLogsRes = z.output<typeof schemas.FollowLogsRes>
+
+/**
+ * An access point's hardware as it reports it: no assumed port count, and
+ * radios from the kernel, not from its wireless config.
+ */
+export type Inventory = z.output<typeof schemas.Inventory>
 export type LoginParamsInput = z.input<typeof schemas.LoginParams>
 export type LogsResponse = z.output<typeof schemas.LogsResponse>
 export type OutboundVpn = z.output<typeof schemas.OutboundVpn>
@@ -348,6 +393,11 @@ export type Progress = z.output<typeof schemas.Progress>
 export type PublishedPort = z.output<typeof schemas.PublishedPort>
 export type PublishedPortInputInput = z.input<typeof schemas.PublishedPortInput>
 export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
+
+/**
+ * Persisted role marker (`/etc/startwrt/role.json`).
+ */
+export type RoleMarker = z.output<typeof schemas.RoleMarker>
 export type ScheduleWindowsInput = z.input<typeof schemas.ScheduleWindows>
 export type SetArgsInput = z.input<typeof schemas.SetArgs>
 export type SetupStatusRes = z.output<typeof schemas.SetupStatusRes>
@@ -381,6 +431,12 @@ export type WanPortCollision = z.output<typeof schemas.WanPortCollision>
  */
 export type WifiSetRequestInput = z.input<typeof schemas.WifiSetRequest>
 export type WifiSetResult = z.output<typeof schemas.WifiSetResult>
+
+/**
+ * One access point the main router has adopted
+ * (`/etc/startwrt/access-points.json`).
+ */
+export type AccessPoint = z.output<typeof schemas.AccessPoint>
 
 /**
  * `wifi.blackout-set` request: the blackout windows plus a confirmation flag.
@@ -423,4 +479,5 @@ export type WifiRegulatory = z.output<typeof schemas.WifiRegulatory>
  * Snapshot of overall + per-phase progress, sent over WebSocket.
  */
 export type FullProgress = z.output<typeof schemas.FullProgress>
+export type StatusResponse = z.output<typeof schemas.StatusResponse>
 export type Api = RpcSchemaTree<typeof schemas.Api>

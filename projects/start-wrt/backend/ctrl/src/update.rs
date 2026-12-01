@@ -34,6 +34,10 @@ pub struct UpdateSystemParams {
     pub registry: Option<String>,
     #[arg(long)]
     pub target_version: Option<String>,
+    /// On a main router, updates its access points to the same version once it is back.
+    #[arg(long)]
+    #[serde(default)]
+    pub update_access_points: bool,
     #[arg(skip)]
     #[visit(ts(skip))]
     #[serde(rename = "__Auth_signer")]
@@ -51,13 +55,18 @@ rpc_toolkit::reflect_ts!(UpdateSystemRes);
 
 /// Uses the router's device identity for registry compatibility.
 pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVersionInfo>, Error> {
-    let device_info = DeviceInfo::load()?;
-    let device_info_header = device_info.to_header_value()?;
+    fetch_versions_for(registry_url, &DeviceInfo::load()?).await
+}
+
+async fn fetch_versions_for(
+    registry_url: &str,
+    device: &DeviceInfo,
+) -> Result<BTreeMap<String, OsVersionInfo>, Error> {
+    let device_info_header = device.to_header_value()?;
     let client = reqwest::Client::new();
 
-    let current_version = env!("CARGO_PKG_VERSION");
     let params = serde_json::json!({
-        "sourceVersion": current_version,
+        "sourceVersion": device.os.version,
     });
 
     let result = registry::call_registry_rpc(
@@ -75,6 +84,73 @@ pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVer
     Ok(versions)
 }
 
+pub type Asset = RegistryAsset<Blake3Commitment>;
+
+/// The requested version, or else the newest offered, with its signature-checked
+/// image for the device's platform. `None` when nothing newer is offered.
+async fn select(
+    registry: &str,
+    target: Option<&str>,
+    device: &DeviceInfo,
+) -> Result<Option<(String, Asset)>, Error> {
+    let platform = &device.os.platform;
+    let versions = fetch_versions_for(registry, device).await?;
+    let (target_ver, version_info) = match target {
+        Some(target) => {
+            let info = versions
+                .get(target)
+                .ok_or_else(|| Error::other(format!("requested version {target} not available")))?;
+            (target.to_string(), info)
+        }
+        None => match versions
+            .iter()
+            .max_by(|(a, _), (b, _)| crate::system::cmp_versions(a, b))
+        {
+            Some((ver, info)) => (ver.clone(), info),
+            None => return Ok(None),
+        },
+    };
+    let asset = asset_for_platform(version_info, platform)
+        .ok_or_else(|| {
+            Error::other(format!(
+                "no asset for platform '{platform}' in version {target_ver}"
+            ))
+        })?
+        .clone();
+    asset.validate_all(SIG_CONTEXT, None)?;
+    Ok(Some((target_ver, asset)))
+}
+
+/// Downloads another router's image of a version, checked against its
+/// signatures and commitment: what a main router pushes to an access point.
+pub async fn fetch_image(
+    registry: &str,
+    target: &str,
+    platform: &str,
+    from: &str,
+    dst: &Path,
+) -> Result<Asset, Error> {
+    let device = DeviceInfo::for_router(from, platform);
+    let (_, asset) = select(registry, Some(target), &device)
+        .await?
+        .ok_or_else(|| Error::other(format!("requested version {target} not available")))?;
+    download_firmware(&reqwest::Client::new(), &asset, dst, |_| {}).await?;
+    Ok(asset)
+}
+
+/// Flashes an image already checked against its commitment; returns only if
+/// sysupgrade did not reboot.
+pub async fn flash(path: &Path, target: &str) -> Result<(), Error> {
+    crate::activity::log(
+        "system",
+        "update",
+        true,
+        &format!("Applying update to v{target}"),
+        None,
+    );
+    sysupgrade(path, target, false).await
+}
+
 /// Revoking the requesting key ends observation on both transports.
 /// Canceling observation does not cancel an accepted update.
 pub async fn update_system(
@@ -84,6 +160,7 @@ pub async fn update_system(
             UpdateSystemParams {
                 registry,
                 target_version,
+                update_access_points,
                 signer,
             },
         rpc_stream,
@@ -99,42 +176,17 @@ pub async fn update_system(
             progress: None,
         })
     };
-    let platform = DeviceInfo::load()?.os.platform;
     let registry = registry.unwrap_or_else(|| {
         crate::system::read_registry_url()
             .unwrap_or_else(|| crate::system::DEFAULT_REGISTRY_URL.to_string())
     });
 
-    let versions = fetch_versions(&registry).await?;
-
-    if versions.is_empty() {
+    let Some((target_ver, asset)) =
+        select(&registry, target_version.as_deref(), &DeviceInfo::load()?).await?
+    else {
         return none(rpc_stream);
-    }
-
-    let (target_ver, version_info) = if let Some(ref target) = target_version {
-        let info = versions
-            .get(target)
-            .ok_or_else(|| Error::other(format!("requested version {target} not available")))?;
-        (target.clone(), info)
-    } else {
-        let Some((ver, info)) = versions
-            .iter()
-            .max_by(|(a, _), (b, _)| crate::system::cmp_versions(a, b))
-        else {
-            return none(rpc_stream);
-        };
-        (ver.clone(), info)
     };
 
-    let asset = asset_for_platform(version_info, &platform)
-        .ok_or_else(|| {
-            Error::other(format!(
-                "no asset for platform '{platform}' in version {target_ver}"
-            ))
-        })?
-        .clone();
-
-    asset.validate_all(SIG_CONTEXT, None)?;
     let tracker = FullProgressTracker::new();
     let mut download_phase = tracker.add_phase("Downloading firmware".into(), Some(100));
     // Configure totals and units after starting the phase.
@@ -155,6 +207,7 @@ pub async fn update_system(
             &client,
             asset,
             &target_ver,
+            update_access_points,
             &mut download_phase,
             &mut verify_phase,
             &mut apply_phase,
@@ -258,11 +311,19 @@ fn progress_until_done(
 // Must match `keep.d/startwrt` in `build/stage-files.sh`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
-fn write_pending_marker(target_ver: &str) {
+/// The marker's line asking the main router to then update its access points.
+const ACCESS_POINTS_LINE: &str = "access-points";
+
+fn write_pending_marker(target_ver: &str, access_points: bool) {
     if let Some(dir) = Path::new(PENDING_UPDATE_MARKER).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(PENDING_UPDATE_MARKER, target_ver) {
+    let content = if access_points {
+        format!("{target_ver}\n{ACCESS_POINTS_LINE}\n")
+    } else {
+        target_ver.to_string()
+    };
+    if let Err(e) = std::fs::write(PENDING_UPDATE_MARKER, content) {
         tracing::warn!("failed to write pending-update marker: {e}");
     }
 }
@@ -279,12 +340,15 @@ pub fn update_pending() -> bool {
 
 /// Logs a pending update's boot outcome in Activity during daemon startup.
 pub fn check_pending_update_marker() {
-    let target = match std::fs::read_to_string(PENDING_UPDATE_MARKER) {
-        Ok(s) => s.trim().to_string(),
+    let (target, access_points) = match std::fs::read_to_string(PENDING_UPDATE_MARKER) {
+        Ok(s) => parse_marker(&s),
         Err(_) => return,
     };
     let current = env!("CARGO_PKG_VERSION");
     if target == current {
+        if access_points {
+            crate::fleet_update::after_main_update();
+        }
         crate::activity::log(
             "system",
             "update",
@@ -302,6 +366,13 @@ pub fn check_pending_update_marker() {
         );
     }
     clear_pending_marker();
+}
+
+/// The target version, and whether the access points follow.
+fn parse_marker(content: &str) -> (String, bool) {
+    let mut lines = content.lines().map(str::trim);
+    let target = lines.next().unwrap_or_default().to_string();
+    (target, lines.any(|l| l == ACCESS_POINTS_LINE))
 }
 
 async fn download_firmware(
@@ -344,8 +415,9 @@ async fn download_firmware(
 
 async fn do_update(
     client: &reqwest::Client,
-    asset: RegistryAsset<Blake3Commitment>,
+    asset: Asset,
     target_ver: &str,
+    access_points: bool,
     download_phase: &mut crate::progress::PhaseProgressTrackerHandle,
     verify_phase: &mut crate::progress::PhaseProgressTrackerHandle,
     apply_phase: &mut crate::progress::PhaseProgressTrackerHandle,
@@ -370,9 +442,17 @@ async fn do_update(
         &format!("Applying update to v{target_ver}"),
         None,
     );
-    write_pending_marker(target_ver);
+    sysupgrade(firmware_path, target_ver, access_points).await?;
+    apply_phase.complete();
+
+    Ok(())
+}
+
+/// Returns only if sysupgrade did not reboot.
+async fn sysupgrade(path: &Path, target_ver: &str, access_points: bool) -> Result<(), Error> {
+    write_pending_marker(target_ver, access_points);
     // `sysupgrade` must survive cancellation of the daemon's update task.
-    let status = Command::new("sysupgrade").arg(firmware_path).status().await;
+    let status = Command::new("sysupgrade").arg(path).status().await;
     clear_pending_marker();
     let status = status.map_err(|e| Error::other(format!("spawning sysupgrade: {e}")))?;
     if !status.success() {
@@ -381,7 +461,5 @@ async fn do_update(
             status.code().unwrap_or(-1)
         )));
     }
-    apply_phase.complete();
-
     Ok(())
 }

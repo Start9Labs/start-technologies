@@ -46,6 +46,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
+    Migration::AddTrunkBackhaul,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +89,8 @@ enum Migration {
     SplitAutomaticForwardTransports,
     /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
     RankWanBehindProfiles,
+    /// Earlier releases carried managed-switch trunks with no backhaul.
+    AddTrunkBackhaul,
 }
 
 impl Migration {
@@ -115,6 +118,7 @@ impl Migration {
                     .map(|_| ())
             }
             Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::AddTrunkBackhaul => add_trunk_backhaul(root).await,
         }
     }
 
@@ -156,6 +160,9 @@ impl Migration {
             Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
             Migration::RankWanBehindProfiles => {
                 "keep devices able to reach the router when a profile shares the upstream network"
+            }
+            Migration::AddTrunkBackhaul => {
+                "let access points connect through ports delegated to a managed switch"
             }
         }
     }
@@ -576,6 +583,15 @@ async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn add_trunk_backhaul(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "firewall"]).await?;
+    if crate::backhaul::add_to_trunks(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
@@ -895,6 +911,28 @@ config forwarding
             .position(|m| std::mem::discriminant(m) == std::mem::discriminant(&migration))
             .unwrap();
         format!("{index}\n")
+    }
+
+    #[tokio::test]
+    async fn every_earlier_migration_done_still_gives_a_trunk_its_backhaul() {
+        let dir = router(Some(&pending(Migration::AddTrunkBackhaul)), true);
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\n\
+config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\n\
+config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
+config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 'eth0:t'\n",
+        );
+        write(&dir, "etc/config/firewall", "");
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root(dir.path()), &arena, &["network"])
+            .await
+            .unwrap();
+        assert_eq!(crate::backhaul::recorded_vlan(&cfgs, "br-lan"), Some(4094));
     }
 
     #[tokio::test]

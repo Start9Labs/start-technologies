@@ -235,6 +235,16 @@ async fn firmware_download_rejects_invalid_commitments_and_unavailable_mirrors()
         .is_err());
 }
 
+#[test]
+fn marker_carries_the_access_point_choice() {
+    assert_eq!(parse_marker("1.3.1"), ("1.3.1".into(), false));
+    assert_eq!(parse_marker("1.3.1\n"), ("1.3.1".into(), false));
+    assert_eq!(
+        parse_marker("1.3.1\naccess-points\n"),
+        ("1.3.1".into(), true)
+    );
+}
+
 #[tokio::test]
 async fn revocation_closes_legacy_update_progress_while_update_is_active() {
     use startos::middleware::auth::signature::SignatureAuthorizationContext;

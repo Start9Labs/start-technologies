@@ -39,6 +39,14 @@ pub struct WgInterface {
     /// (1420 on a clean 1500-byte path).
     #[uci(default)]
     pub mtu: Option<u16>,
+    /// Skips netifd's host route to the endpoint. Set for a link-local
+    /// endpoint, which is on-link and which netifd's endpoint parsing takes
+    /// the interface down over.
+    #[uci(default)]
+    pub nohostroute: Option<bool>,
+    /// Resolvers netifd hands the system while the interface is up.
+    #[uci(default)]
+    pub dns: Vec<String>,
 }
 
 impl WgInterface {
@@ -2153,6 +2161,8 @@ fn set_wireguard_interface(
             addresses,
             disabled: None,
             mtu: None,
+            nohostroute: None,
+            dns: Vec::new(),
         };
         cfgs["network"].append(&new_iface, Some(interface_name))?;
     }
@@ -2304,6 +2314,7 @@ fn ensure_wireguard_firewall_rule(
         dest_ip: None,
         dest_port: Some(port_str),
         proto: vec!["udp".to_string()],
+        icmp_type: Vec::new(),
         target: FirewallTarget::ACCEPT,
         family: None,
         enabled: None,

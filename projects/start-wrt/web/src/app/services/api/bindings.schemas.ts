@@ -43,6 +43,58 @@ export const ActivityListParams: z.ZodObject<{
 }).meta({
   id: 'ActivityListParams',
 })
+export const AdoptParams: z.ZodObject<{
+  /**
+   * A candidate's address as `candidates` lists it.
+   */
+  address: z.ZodString
+  /**
+   * The access point's registry name. An existing entry of that name is
+   * replaced: an access point re-adopted after a factory reset keeps its
+   * name.
+   */
+  name: z.ZodString
+  /**
+   * The candidate's sticker Wi-Fi password, or its adoption code.
+   */
+  secret: z.ZodString
+}> = /* @__PURE__ */ object({
+  /**
+   * A candidate's address as `candidates` lists it.
+   */
+  address: z.string().meta({
+    description: "A candidate's address as `candidates` lists it.",
+  }),
+  /**
+   * The access point's registry name. An existing entry of that name is
+   * replaced: an access point re-adopted after a factory reset keeps its
+   * name.
+   */
+  name: z.string().meta({
+    description:
+      "The access point's registry name. An existing entry of that name is\nreplaced: an access point re-adopted after a factory reset keeps its\nname.",
+  }),
+  /**
+   * The candidate's sticker Wi-Fi password, or its adoption code.
+   */
+  secret: z.string().meta({
+    description:
+      "The candidate's sticker Wi-Fi password, or its adoption code.",
+  }),
+}).meta({
+  id: 'AdoptParams',
+})
+export const AdoptResponse: z.ZodObject<{
+  name: z.ZodString
+  accessPointKey: z.ZodString
+  interface: z.ZodString
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  accessPointKey: z.string(),
+  interface: z.string(),
+}).meta({
+  id: 'AdoptResponse',
+})
 export const AnyVerifyingKey: typeof literal_0 = /* @__PURE__ */ literal_0.meta(
   {
     id: 'AnyVerifyingKey',
@@ -64,6 +116,13 @@ export const ApChannel: z.ZodObject<{
   }),
 }).meta({
   id: 'ApChannel',
+})
+export const ApUpdateState: z.ZodEnum<{
+  queued: 'queued'
+  updating: 'updating'
+  failed: 'failed'
+}> = /* @__PURE__ */ z.enum(['queued', 'updating', 'failed']).meta({
+  id: 'ApUpdateState',
 })
 
 /**
@@ -229,10 +288,163 @@ export const BlackoutWindow: z.ZodObject<{
 }).meta({
   id: 'BlackoutWindow',
 })
+
+/**
+ * A router waiting to be adopted, as the main router sees it.
+ */
+export const Candidate: z.ZodObject<{
+  /**
+   * Link-local address with its interface, e.g. `fe80::1%br-lan.1`.
+   */
+  address: z.ZodString
+  interface: z.ZodString
+  accessPointKey: z.ZodString
+  version: z.ZodString
+  hasSticker: z.ZodBoolean
+  /**
+   * The board model the router reports, e.g. `spacemit k1-x deb1 board`.
+   */
+  model: z.ZodString
+  /**
+   * The MAC address the router reports for its LAN bridge.
+   */
+  lanMac: z.ZodString
+  lastSeenSecs: z.ZodInt
+}> = /* @__PURE__ */ object({
+  /**
+   * Link-local address with its interface, e.g. `fe80::1%br-lan.1`.
+   */
+  address: z.string().meta({
+    description:
+      'Link-local address with its interface, e.g. `fe80::1%br-lan.1`.',
+  }),
+  interface: z.string(),
+  accessPointKey: z.string(),
+  version: z.string(),
+  hasSticker: z.boolean(),
+  /**
+   * The board model the router reports, e.g. `spacemit k1-x deb1 board`.
+   */
+  model: z.string().meta({
+    description:
+      'The board model the router reports, e.g. `spacemit k1-x deb1 board`.',
+  }),
+  /**
+   * The MAC address the router reports for its LAN bridge.
+   */
+  lanMac: z.string().meta({
+    description: 'The MAC address the router reports for its LAN bridge.',
+  }),
+  lastSeenSecs: z.int(),
+}).meta({
+  id: 'Candidate',
+  description: 'A router waiting to be adopted, as the main router sees it.',
+})
 export const CheckInitializedRes: z.ZodObject<{ initialized: z.ZodBoolean }> =
   /* @__PURE__ */ object({ initialized: z.boolean() }).meta({
     id: 'CheckInitializedRes',
   })
+
+/**
+ * A device on an access point: which port or radio it is on, and its VLAN.
+ */
+export const ClientInfo: z.ZodObject<{
+  /**
+   * Upper-case.
+   */
+  mac: z.ZodString
+  /**
+   * A port name, or a Wi-Fi band label such as `Wi-Fi 2.4GHz`.
+   */
+  via: z.ZodString
+  vlan: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Upper-case.
+   */
+  mac: z.string().meta({
+    description: 'Upper-case.',
+  }),
+  /**
+   * A port name, or a Wi-Fi band label such as `Wi-Fi 2.4GHz`.
+   */
+  via: z.string().meta({
+    description: 'A port name, or a Wi-Fi band label such as `Wi-Fi 2.4GHz`.',
+  }),
+  vlan: z
+    .int()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'ClientInfo',
+  description:
+    'A device on an access point: which port or radio it is on, and its VLAN.',
+})
+
+/**
+ * What the pre-adoption page shows.
+ */
+export const CodeResponse: z.ZodObject<{
+  /**
+   * Listening for a main router.
+   */
+  waiting: z.ZodBoolean
+  /**
+   * The sticker Wi-Fi password is the secret; no code is shown.
+   */
+  hasSticker: z.ZodBoolean
+  code: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * A main router announced itself on the port it listens on.
+   */
+  heardMain: z.ZodBoolean
+  /**
+   * A cable with a link is in that port.
+   */
+  link: z.ZodBoolean
+  /**
+   * The router has a default route.
+   */
+  internet: z.ZodBoolean
+}> = /* @__PURE__ */ object({
+  /**
+   * Listening for a main router.
+   */
+  waiting: z.boolean().meta({
+    description: 'Listening for a main router.',
+  }),
+  /**
+   * The sticker Wi-Fi password is the secret; no code is shown.
+   */
+  hasSticker: z.boolean().meta({
+    description: 'The sticker Wi-Fi password is the secret; no code is shown.',
+  }),
+  code: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * A main router announced itself on the port it listens on.
+   */
+  heardMain: z.boolean().meta({
+    description: 'A main router announced itself on the port it listens on.',
+  }),
+  /**
+   * A cable with a link is in that port.
+   */
+  link: z.boolean().meta({
+    description: 'A cable with a link is in that port.',
+  }),
+  /**
+   * The router has a default route.
+   */
+  internet: z.boolean().meta({
+    description: 'The router has a default route.',
+  }),
+}).meta({
+  id: 'CodeResponse',
+  description: 'What the pre-adoption page shows.',
+})
 export const ConfigProblem: z.ZodEnum<{
   syntax: 'syntax'
   value: 'value'
@@ -1079,6 +1291,17 @@ export const PeerSetDnsInjectionArgs: z.ZodObject<{
 }).meta({
   id: 'PeerSetDnsInjectionArgs',
 })
+export const PortInfo: z.ZodObject<{
+  name: z.ZodString
+  uplink: z.ZodBoolean
+  link: z.ZodBoolean
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  uplink: z.boolean(),
+  link: z.boolean(),
+}).meta({
+  id: 'PortInfo',
+})
 export const ProfileId: z.ZodObject<{
   fullname: z.ZodString
   interface: z.ZodString
@@ -1133,6 +1356,31 @@ export const PublishedPortStatus: z.ZodEnum<{
   .meta({
     id: 'PublishedPortStatus',
   })
+
+/**
+ * A radio by its wireless-config name, with the bands its phy serves.
+ */
+export const RadioInfo: z.ZodObject<{
+  name: z.ZodString
+  phy: z.ZodString
+  /**
+   * `2g`, `5g`, `6g`.
+   */
+  bands: z.ZodArray<z.ZodString>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  phy: z.string(),
+  /**
+   * `2g`, `5g`, `6g`.
+   */
+  bands: z.array(z.string()).meta({
+    description: '`2g`, `5g`, `6g`.',
+  }),
+}).meta({
+  id: 'RadioInfo',
+  description:
+    'A radio by its wireless-config name, with the bands its phy serves.',
+})
 export const RemoveUsbPortRequest: z.ZodObject<{
   /**
    * The port's name among `usb_ports`.
@@ -1156,6 +1404,19 @@ export const ResetPasswordParams: z.ZodObject<{
   newPassword: z.string(),
 }).meta({
   id: 'ResetPasswordParams',
+})
+
+/**
+ * A router with no marker is a main router. An adopted router is an access
+ * point of its main router.
+ */
+export const RouterRole: z.ZodEnum<{
+  main: 'main'
+  accessPoint: 'accessPoint'
+}> = /* @__PURE__ */ z.enum(['main', 'accessPoint']).meta({
+  id: 'RouterRole',
+  description:
+    'A router with no marker is a main router. An adopted router is an access\npoint of its main router.',
 })
 export const ScheduleGetParams: z.ZodObject<{ interface: z.ZodString }> =
   /* @__PURE__ */ object({ interface: z.string() }).meta({
@@ -1264,6 +1525,23 @@ export const SetFileArgs: z.ZodObject<{
 }).meta({
   id: 'SetFileArgs',
 })
+export const SetPortsParams: z.ZodObject<{
+  name: z.ZodString
+  /**
+   * Access port assignments as `<port>=<vlan>` or `<port>=off`.
+   */
+  ports: z.ZodArray<z.ZodString>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  /**
+   * Access port assignments as `<port>=<vlan>` or `<port>=off`.
+   */
+  ports: z.array(z.string()).meta({
+    description: 'Access port assignments as `<port>=<vlan>` or `<port>=off`.',
+  }),
+}).meta({
+  id: 'SetPortsParams',
+})
 export const SetPreferencesReq: z.ZodObject<{
   language: z.ZodDefault<z.ZodNullable<z.ZodString>>
   theme: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -1283,6 +1561,21 @@ export const SetPreferencesReq: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'SetPreferencesReq',
+})
+export const SetRoleParams: z.ZodObject<{
+  /**
+   * "main" or "access-point".
+   */
+  role: z.ZodString
+}> = /* @__PURE__ */ object({
+  /**
+   * "main" or "access-point".
+   */
+  role: z.string().meta({
+    description: '"main" or "access-point".',
+  }),
+}).meta({
+  id: 'SetRoleParams',
 })
 export const SetRouterAdvertisementsReq: z.ZodObject<{
   mac: z.ZodString
@@ -1418,9 +1711,38 @@ export const SystemInfoResponse: z.ZodObject<{
 }).meta({
   id: 'SystemInfoResponse',
 })
+export const UnpairParams: z.ZodObject<{ name: z.ZodString }> =
+  /* @__PURE__ */ object({ name: z.string() }).meta({
+    id: 'UnpairParams',
+  })
+export const UpdateParams: z.ZodObject<{
+  /**
+   * Access points to update; none means every one older than the main
+   * router.
+   */
+  names: z.ZodDefault<z.ZodArray<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Access points to update; none means every one older than the main
+   * router.
+   */
+  names: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description:
+        'Access points to update; none means every one older than the main\nrouter.',
+    }),
+}).meta({
+  id: 'UpdateParams',
+})
 export const UpdateSystemParams: z.ZodObject<{
   registry: z.ZodDefault<z.ZodNullable<z.ZodString>>
   targetVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * On a main router, updates its access points to the same version once it is back.
+   */
+  updateAccessPoints: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   registry: z
     .string()
@@ -1430,6 +1752,16 @@ export const UpdateSystemParams: z.ZodObject<{
     .string()
     .nullable()
     .default(() => null),
+  /**
+   * On a main router, updates its access points to the same version once it is back.
+   */
+  updateAccessPoints: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'On a main router, updates its access points to the same version once it is back.',
+    }),
 }).meta({
   id: 'UpdateSystemParams',
 })
@@ -1724,6 +2056,38 @@ export const AddKeyParams: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'AddKeyParams',
+})
+
+/**
+ * An access point's firmware update.
+ */
+export const ApUpdate: z.ZodObject<{
+  /**
+   * The version it is updating to: the main router's.
+   */
+  target: z.ZodString
+  state: typeof ApUpdateState
+  /**
+   * Why it failed.
+   */
+  message: z.ZodOptional<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  /**
+   * The version it is updating to: the main router's.
+   */
+  target: z.string().meta({
+    description: "The version it is updating to: the main router's.",
+  }),
+  state: ApUpdateState,
+  /**
+   * Why it failed.
+   */
+  message: z.string().nullable().optional().meta({
+    description: 'Why it failed.',
+  }),
+}).meta({
+  id: 'ApUpdate',
+  description: "An access point's firmware update.",
 })
 
 /**
@@ -2115,7 +2479,8 @@ export const EthernetInfo: z.ZodIntersection<
       z.ZodObject<{
         profile: z.ZodDefault<z.ZodNullable<typeof ProfileId>>
         /**
-         * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+         * Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed
+         * switch or a StartWRT access point behind it; has no profile of its own.
          */
         trunk: z.ZodDefault<z.ZodBoolean>
       }>
@@ -2142,14 +2507,15 @@ export const EthernetInfo: z.ZodIntersection<
         object({
           profile: ProfileId.nullable().default(() => null),
           /**
-           * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+           * Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed
+           * switch or a StartWRT access point behind it; has no profile of its own.
            */
           trunk: z
             .boolean()
             .default(() => false)
             .meta({
               description:
-                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+                "Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed\nswitch or a StartWRT access point behind it; has no profile of its own.",
             }),
         }),
       ),
@@ -2174,7 +2540,8 @@ export const EthernetSetRequest: z.ZodIntersection<
       z.ZodObject<{
         profile: z.ZodDefault<z.ZodNullable<typeof ProfileIdOpt>>
         /**
-         * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+         * Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed
+         * switch or a StartWRT access point behind it; has no profile of its own.
          */
         trunk: z.ZodDefault<z.ZodBoolean>
       }>
@@ -2194,14 +2561,15 @@ export const EthernetSetRequest: z.ZodIntersection<
         object({
           profile: ProfileIdOpt.nullable().default(() => null),
           /**
-           * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+           * Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed
+           * switch or a StartWRT access point behind it; has no profile of its own.
            */
           trunk: z
             .boolean()
             .default(() => false)
             .meta({
               description:
-                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+                "Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed\nswitch or a StartWRT access point behind it; has no profile of its own.",
             }),
         }),
       ),
@@ -2246,6 +2614,22 @@ export const FollowLogsRes: z.ZodObject<{
     }),
 }).meta({
   id: 'FollowLogsRes',
+})
+
+/**
+ * An access point's hardware as it reports it: no assumed port count, and
+ * radios from the kernel, not from its wireless config.
+ */
+export const Inventory: z.ZodObject<{
+  ports: z.ZodArray<typeof PortInfo>
+  radios: z.ZodArray<typeof RadioInfo>
+}> = /* @__PURE__ */ object({
+  ports: z.array(PortInfo),
+  radios: z.array(RadioInfo),
+}).meta({
+  id: 'Inventory',
+  description:
+    "An access point's hardware as it reports it: no assumed port count, and\nradios from the kernel, not from its wireless config.",
 })
 export const LoginParams: z.ZodObject<{
   password: z.ZodString
@@ -2631,6 +3015,93 @@ export const RemoveKeyParams: z.ZodObject<{
   keys: z.ZodArray<typeof AnyVerifyingKey>
 }> = /* @__PURE__ */ object({ keys: z.array(AnyVerifyingKey) }).meta({
   id: 'RemoveKeyParams',
+})
+
+/**
+ * Persisted role marker (`/etc/startwrt/role.json`).
+ */
+export const RoleMarker: z.ZodObject<{
+  role: typeof RouterRole
+  /**
+   * On an access point, the main router's link-local endpoint with its
+   * interface.
+   */
+  mainEndpoint: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * On an access point, the main router's WireGuard public key (base64)
+   * pinned at adoption. An access point with none waits to be adopted.
+   */
+  mainKey: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * On an access point, the main router's address inside the management
+   * tunnel.
+   */
+  mainAddress: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * On an access point, the name the main router adopted it under.
+   */
+  name: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * On an access point, the port that carries the trunk to the main router.
+   */
+  uplink: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * On an access point, the sync generation applied last (0 = none).
+   */
+  generation: z.ZodDefault<z.ZodInt>
+}> = /* @__PURE__ */ object({
+  role: RouterRole,
+  /**
+   * On an access point, the main router's link-local endpoint with its
+   * interface.
+   */
+  mainEndpoint: z.string().nullable().optional().meta({
+    description:
+      "On an access point, the main router's link-local endpoint with its\ninterface.",
+  }),
+  /**
+   * On an access point, the main router's WireGuard public key (base64)
+   * pinned at adoption. An access point with none waits to be adopted.
+   */
+  mainKey: z.string().nullable().optional().meta({
+    description:
+      "On an access point, the main router's WireGuard public key (base64)\npinned at adoption. An access point with none waits to be adopted.",
+  }),
+  /**
+   * On an access point, the main router's address inside the management
+   * tunnel.
+   */
+  mainAddress: z.string().nullable().optional().meta({
+    description:
+      "On an access point, the main router's address inside the management\ntunnel.",
+  }),
+  /**
+   * On an access point, the name the main router adopted it under.
+   */
+  name: z.string().nullable().optional().meta({
+    description:
+      'On an access point, the name the main router adopted it under.',
+  }),
+  /**
+   * On an access point, the port that carries the trunk to the main router.
+   */
+  uplink: z.string().nullable().optional().meta({
+    description:
+      'On an access point, the port that carries the trunk to the main router.',
+  }),
+  /**
+   * On an access point, the sync generation applied last (0 = none).
+   */
+  generation: z
+    .int()
+    .default(() => 0)
+    .meta({
+      description:
+        'On an access point, the sync generation applied last (0 = none).',
+    }),
+}).meta({
+  id: 'RoleMarker',
+  description: 'Persisted role marker (`/etc/startwrt/role.json`).',
 })
 export const ScheduleWindows: z.ZodObject<{
   interface: z.ZodString
@@ -3188,6 +3659,192 @@ export const WifiSetResult: z.ZodObject<{
 })
 
 /**
+ * One access point the main router has adopted
+ * (`/etc/startwrt/access-points.json`).
+ */
+export const AccessPoint: z.ZodObject<{
+  /**
+   * Admin-facing label (unique).
+   */
+  name: z.ZodString
+  /**
+   * The access point's WireGuard public key (base64), pinned at adoption.
+   */
+  publicKey: z.ZodString
+  /**
+   * The access point's address inside its management tunnel.
+   */
+  mgmtAddress: z.ZodString
+  /**
+   * The config generation this access point last acknowledged (0 = never).
+   */
+  generationApplied: z.ZodDefault<z.ZodInt>
+  /**
+   * Unix seconds of last successful contact (0 = never).
+   */
+  lastSeen: z.ZodDefault<z.ZodInt>
+  /**
+   * Where its tunnel last handshaked from, as `wg` prints it; the main
+   * router re-pins it after a reload so it can initiate.
+   */
+  endpoint: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * The main router's trunk port its tunnel comes through, while it is live.
+   */
+  port: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * Its tunnel is receiving traffic.
+   */
+  live: z.ZodDefault<z.ZodBoolean>
+  /**
+   * Access ports by name: the profile VLAN each carries untagged, or none.
+   * Set by the admin (`set-ports`); carried in every payload.
+   */
+  ports: z.ZodDefault<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodInt>>>
+  /**
+   * What it reported last: its ports and radios.
+   */
+  inventory: z.ZodOptional<z.ZodNullable<typeof Inventory>>
+  /**
+   * The devices on it, as it reported them last.
+   */
+  clients: z.ZodDefault<z.ZodArray<typeof ClientInfo>>
+  /**
+   * Its firmware version, as it reported it last.
+   */
+  version: z.ZodDefault<z.ZodString>
+  /**
+   * It cannot read the main router's payload format and is dark until
+   * updated.
+   */
+  needsUpdate: z.ZodDefault<z.ZodBoolean>
+  /**
+   * Its firmware update, from queued until it is back on the new version.
+   */
+  update: z.ZodOptional<z.ZodNullable<typeof ApUpdate>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Admin-facing label (unique).
+   */
+  name: z.string().meta({
+    description: 'Admin-facing label (unique).',
+  }),
+  /**
+   * The access point's WireGuard public key (base64), pinned at adoption.
+   */
+  publicKey: z.string().meta({
+    description:
+      "The access point's WireGuard public key (base64), pinned at adoption.",
+  }),
+  /**
+   * The access point's address inside its management tunnel.
+   */
+  mgmtAddress: z.string().meta({
+    description: "The access point's address inside its management tunnel.",
+  }),
+  /**
+   * The config generation this access point last acknowledged (0 = never).
+   */
+  generationApplied: z
+    .int()
+    .default(() => 0)
+    .meta({
+      description:
+        'The config generation this access point last acknowledged (0 = never).',
+    }),
+  /**
+   * Unix seconds of last successful contact (0 = never).
+   */
+  lastSeen: z
+    .int()
+    .default(() => 0)
+    .meta({
+      description: 'Unix seconds of last successful contact (0 = never).',
+    }),
+  /**
+   * Where its tunnel last handshaked from, as `wg` prints it; the main
+   * router re-pins it after a reload so it can initiate.
+   */
+  endpoint: z.string().nullable().optional().meta({
+    description:
+      'Where its tunnel last handshaked from, as `wg` prints it; the main\nrouter re-pins it after a reload so it can initiate.',
+  }),
+  /**
+   * The main router's trunk port its tunnel comes through, while it is live.
+   */
+  port: z.string().nullable().optional().meta({
+    description:
+      "The main router's trunk port its tunnel comes through, while it is live.",
+  }),
+  /**
+   * Its tunnel is receiving traffic.
+   */
+  live: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description: 'Its tunnel is receiving traffic.',
+    }),
+  /**
+   * Access ports by name: the profile VLAN each carries untagged, or none.
+   * Set by the admin (`set-ports`); carried in every payload.
+   */
+  ports: z
+    .record(z.string(), z.int().nullable())
+    .default(() => ({}))
+    .meta({
+      description:
+        'Access ports by name: the profile VLAN each carries untagged, or none.\nSet by the admin (`set-ports`); carried in every payload.',
+    }),
+  /**
+   * What it reported last: its ports and radios.
+   */
+  inventory: Inventory.nullable().optional().meta({
+    description: 'What it reported last: its ports and radios.',
+  }),
+  /**
+   * The devices on it, as it reported them last.
+   */
+  clients: z
+    .array(ClientInfo)
+    .default(() => [])
+    .meta({
+      description: 'The devices on it, as it reported them last.',
+    }),
+  /**
+   * Its firmware version, as it reported it last.
+   */
+  version: z
+    .string()
+    .default(() => '')
+    .meta({
+      description: 'Its firmware version, as it reported it last.',
+    }),
+  /**
+   * It cannot read the main router's payload format and is dark until
+   * updated.
+   */
+  needsUpdate: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "It cannot read the main router's payload format and is dark until\nupdated.",
+    }),
+  /**
+   * Its firmware update, from queued until it is back on the new version.
+   */
+  update: ApUpdate.nullable().optional().meta({
+    description:
+      'Its firmware update, from queued until it is back on the new version.',
+  }),
+}).meta({
+  id: 'AccessPoint',
+  description:
+    'One access point the main router has adopted\n(`/etc/startwrt/access-points.json`).',
+})
+
+/**
  * `wifi.blackout-set` request: the blackout windows plus a confirmation flag.
  * A window covering the router's current time turns Wi-Fi off as soon as it is
  * saved, for every device on it. When the flag is false, `blackout-set` applies
@@ -3350,9 +4007,174 @@ export const FullProgress: z.ZodObject<{
   id: 'FullProgress',
   description: 'Snapshot of overall + per-phase progress, sent over WebSocket.',
 })
+export const StatusResponse: z.ZodObject<{
+  role: typeof RouterRole
+  mainEndpoint: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  uplink: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  generation: z.ZodInt
+  /**
+   * On an access point: its management tunnel is receiving traffic.
+   */
+  tunnelLive: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
+  /**
+   * On an access point: SSIDs down and access ports cut; unset
+   * before the first reading.
+   */
+  dark: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
+  accessPoints: z.ZodArray<typeof AccessPoint>
+}> = /* @__PURE__ */ object({
+  role: RouterRole,
+  mainEndpoint: z
+    .string()
+    .nullable()
+    .default(() => null),
+  uplink: z
+    .string()
+    .nullable()
+    .default(() => null),
+  generation: z.int(),
+  /**
+   * On an access point: its management tunnel is receiving traffic.
+   */
+  tunnelLive: z
+    .boolean()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'On an access point: its management tunnel is receiving traffic.',
+    }),
+  /**
+   * On an access point: SSIDs down and access ports cut; unset
+   * before the first reading.
+   */
+  dark: z
+    .boolean()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'On an access point: SSIDs down and access ports cut; unset\nbefore the first reading.',
+    }),
+  accessPoints: z.array(AccessPoint),
+}).meta({
+  id: 'StatusResponse',
+})
 export const Api = {
   _PARAMS: /* @__PURE__ */ empty,
   _CHILDREN: {
+    'access-point': {
+      _PARAMS: /* @__PURE__ */ empty,
+      _CHILDREN: {
+        adoption: {
+          _PARAMS: /* @__PURE__ */ empty,
+          _CHILDREN: {
+            adopt: {
+              _PARAMS: /* @__PURE__ */ z.intersection(
+                z.intersection(
+                  object({ format: IoFormat.nullable().default(() => null) }),
+                  empty,
+                ),
+                AdoptParams,
+              ),
+              _RETURN: /* @__PURE__ */ AdoptResponse,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
+            candidates: {
+              _PARAMS: /* @__PURE__ */ z.intersection(
+                z.intersection(
+                  object({ format: IoFormat.nullable().default(() => null) }),
+                  empty,
+                ),
+                empty,
+              ),
+              _RETURN: /* @__PURE__ */ z.array(Candidate),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
+            code: {
+              _PARAMS: /* @__PURE__ */ z.intersection(
+                z.intersection(
+                  object({ format: IoFormat.nullable().default(() => null) }),
+                  empty,
+                ),
+                empty,
+              ),
+              _RETURN: /* @__PURE__ */ CodeResponse,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
+          },
+        },
+        'get-role': {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ RoleMarker,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        list: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ z.array(AccessPoint),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'set-ports': {
+          _PARAMS: /* @__PURE__ */ SetPortsParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'set-role': {
+          _PARAMS: /* @__PURE__ */ SetRoleParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        status: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ StatusResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        unpair: {
+          _PARAMS: /* @__PURE__ */ UnpairParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        update: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            UpdateParams,
+          ),
+          _RETURN: /* @__PURE__ */ z.array(z.string()),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+      },
+    },
     activity: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {

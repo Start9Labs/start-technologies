@@ -268,6 +268,9 @@ struct UpdateSystemParams {
     /// `https://startwrt-registry.start9.com`.
     registry: Option<String>,
     target_version: Option<String>, // wire: `targetVersion` (default: latest)
+    /// On a main router: once it has booted the target and stayed up 3 minutes,
+    /// update its access points to it one at a time (`access-point.update`).
+    update_access_points: bool, // wire: `updateAccessPoints` (default: false)
 }
 
 // Response:
@@ -778,8 +781,9 @@ struct LanIpv6SetRequest {
 struct Port<Id = ProfileId> {
     /// Security profile assigned to this port, if any. Always `None` on a trunk.
     profile: Option<Id>,
-    /// Trunk: the port carries every profile as a tagged VLAN and no untagged
-    /// traffic, for a managed switch that assigns its own ports to profiles.
+    /// Trunk: the port carries every profile as a tagged VLAN, for a managed
+    /// switch that assigns its own ports to profiles, a StartWRT access point
+    /// (§19), or both. Its only untagged traffic is the access-point backhaul.
     /// Defaults to `false` when omitted in a request.
     trunk: bool,
 }
@@ -862,6 +866,15 @@ struct EthernetSetResult {
 // a trunk is not a profile change (its devices keep the VLAN the switch gives
 // them); a trunk returning to a profile is, and the preview places each device
 // behind it in the VLAN the switch tagged it with.
+// A trunk also carries the access-point backhaul (§19) untagged: a VLAN of no
+// profile, IPv6 link-local only, reaching only the adoption listener and the
+// management tunnel. Its number is the highest tag no bridge VLAN holds when
+// the first trunk is set (4094 unless a profile has it), recorded as the
+// `backhaul` interface's device (`<bridge>.<vlan>`) and kept while any trunk
+// exists; the backhaul goes with the last trunk. A
+// port is reported as a trunk when it is tagged in every profile VLAN and
+// untagged in none; the backhaul membership does not count. A router upgraded
+// from a release whose trunks had no backhaul gets one at boot.
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
 // port, or on a USB port.
 ```
@@ -2522,6 +2535,314 @@ struct ConfigCheck {
 
 ---
 
+## 19. Access Points
+
+Router **role**, the main router's **access-point registry**, adoption, and the sync payload an
+access point applies. A StartWRT router can be configured as a StartWRT-AP (the role is a setting,
+not a different product). An access point is thin: it routes nothing and holds nothing the main
+router has not pushed. It hangs off a tagged trunk from the main router and is managed over one
+WireGuard management tunnel. The trunk is the managed-switch trunk (`ethernet.set` with
+`trunk: true`, §6), so an access point can sit on it directly or behind a managed switch. Adoption
+and the tunnel run over the trunk's untagged backhaul VLAN.
+
+Not yet supported, planned as later additions: renaming an adopted access point (its name is
+fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an
+access point (each of its access ports carries one profile VLAN untagged, or none).
+
+The access point fails closed: one whose tunnel has gone quiet for 45 s takes its Wi-Fi
+down and cuts its access ports until the tunnel has held for 10 s. The main router does not gate
+the trunk: it passes every profile VLAN whether or not an access point is in contact, as it does
+for a switch alone. Its 5 s liveness loop records which access points are in contact and through
+which trunk port, found from the bridge FDB on the backhaul VLAN. Each end echoes the other's tunnel address every 5 s, so "quiet" means the peer is gone,
+not that WireGuard's keepalive scheduling fell silent on one side.
+
+**Config sync.** Every 5 s the main router rebuilds each access point's payload from its own
+Wi-Fi settings (SSID, country, every password with the VLAN of its profile), its profiles, the
+port assignments set with `access-point.set-ports`. An access point's radios keep their own band
+and use automatic channel selection. A digest of all payloads decides whether the generation advances
+(`/etc/startwrt/sync.json`), so a
+change anywhere reaches every live access point within seconds with no hook in the code that
+made it. An access point behind the current generation is pushed to over the tunnel. A push whose
+request fails is confirmed by the access point's next status report if it applied the payload
+anyway; otherwise it is reported as failed and retried after 30 s. An access point that is dark
+reopens only once it has applied the main router's current generation. Status calls and pushes run
+with the registry unlocked, so a slow access point never holds up `adopt`, `set-ports` or `unpair`.
+
+**Tunnel API.** An adopted access point serves JSON-RPC at `http://<its tunnel address>:8720/rpc`
+and answers only the main router's tunnel address. Methods: `apply` (params: a `SyncSnapshot`; refuses a
+`format` newer than its firmware reads and a generation older than the applied one, treats the
+same generation as done), `status` (params `{ mainGeneration, mainFormat }`; returns
+`TunnelStatus { generation, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
+update, platform }`, where
+`clients` lists every device the access point's bridge learned on a port other than its uplink as
+`{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
+name, `format` the newest payload format the access point reads, `update` its own firmware update while one runs or after one failed, and `platform` its board),
+`release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
+the image's signed registry metadata: refused unless its signatures check; the image follows as
+`PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
+flashed with `sysupgrade` after the reply; a failure shows in `status`). The access point reads its inventory
+from the kernel: ports from `/sys/class/net` with link state, radios from its wireless config's
+`path` resolved to a phy and the bands `iw phy` lists, so a stale `wifi-device` with no phy is
+absent. The main router keeps the clients in the registry and the device list shows such a device as, for
+example, `Wi-Fi 2.4GHz (garage)` or `Ethernet (garage)` instead of Ethernet on the main router's trunk
+port. The main router answers NTP and DNS on its end of every tunnel and forwards nothing for an access
+point: its firmware arrives through the tunnel `update`.
+
+**Fleet updates.** Every payload carries `format`, the main router's `SYNC_FORMAT`, raised only when
+an access point that ignored a new field would serve something the main router's settings forbid. An
+access point told of a newer format, by `status` or `apply`, writes `/etc/startwrt/needs-update`
+(outside the sysupgrade keep list, so new firmware starts without it), refuses the payload and goes
+dark with its tunnel up; the main router marks it `needsUpdate` and stops pushing to it. Older firmware
+that reads the format keeps serving. `access-point.update` queues access points (`AccessPoint.update`
+`{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
+them: wait up to 10 minutes for the access point to be in contact, fetch the main router's own
+version for the access point's platform from the main router's update source (once per board per
+sequence, kept in RAM and checked against its signatures and commitment), send the tunnel `update`
+and the image, then poll `status` until it reports that version (up to 15
+minutes) before starting the next. A failure the access point reports before rebooting marks that
+one failed and moves on; one that restarts on an older version or does not come back marks it and
+every one still queued as failed and stops.
+
+**Reaching an access point.** An adopted access point has no address on any profile network, and
+its firewall admits only the management tunnel and adoption traffic on the backhaul. The main router
+has no forwarding into the tunnel zone, so nothing but the main router itself reaches an access
+point's RPC server or web interface; the main router manages it only through the tunnel API above.
+
+**Fresh and reset routers.** A router with no password yet runs the candidate listener on its WAN
+port, opening UDP 8719 from link-local addresses there, so one that hears a main router joins it
+instead of becoming one; its setup page says so and shows the adoption code
+(`access-point.adoption.code`, answered without a session while uninitialized). Once the router
+has a password it stops listening, removes that rule and announces as a main router instead.
+Re-adopting a name whose entry is still in the registry takes over that saved configuration's port
+assignments; removing the entry (`access-point.unpair`) revokes it. An access point becomes a main
+router again only through a factory reset: its configs have no WAN, no addresses and no DHCP.
+
+### `access-point.get-role`
+
+```rust
+// Request: {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoleMarker {
+    role: RouterRole,              // "main" | "accessPoint"
+    mainEndpoint: Option<String>, // access point: the main router's link-local endpoint, "<addr>%<iface>"
+    mainKey: Option<String>,      // access point: the main router's WireGuard public key pinned at adoption
+    mainAddress: Option<String>,  // access point: the main router's address inside the management tunnel
+    name: Option<String>,         // access point: the name the main router adopted it under
+    uplink: Option<String>,       // access point: the port that carries the trunk
+    generation: u64,              // access point: the sync generation applied last (0 = none)
+}
+// Response: RoleMarker  (a router with no marker reads as "main")
+```
+
+### `access-point.set-role`
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetRoleRequest { role: String } // "main" | "access-point" (case and hyphens ignored)
+// Response: null
+// Backend: writes /etc/startwrt/role.json (0600) with the role alone. An access point set
+//          this way waits to be adopted; adoption fills in the rest. Setting "main" on a router
+//          in the access point role is refused (InvalidRequest): only a factory reset makes it
+//          a main router again.
+```
+
+### `access-point.list`
+
+```rust
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccessPoint {
+    name: String,               // admin label (unique)
+    publicKey: String,          // the access point's WireGuard public key (base64), pinned at adoption
+    mgmtAddress: String,        // its address inside the management tunnel
+    generationApplied: u64,     // config generation last acked (0 = never)
+    lastSeen: i64,              // unix seconds of last contact (0 = never)
+    endpoint: Option<String>,   // where its tunnel last handshaked from, as `wg` prints it
+    port: Option<String>,       // the main router's trunk port its tunnel comes through, while live
+    live: bool,                 // its tunnel is receiving traffic
+    ports: BTreeMap<String, Option<u16>>, // access port -> profile VLAN untagged, or null for off
+    inventory: Option<Inventory>,          // what it reported last
+    clients: Vec<ClientInfo>,              // its devices, as it reported them last
+    version: String,                       // its firmware, as it reported it last
+    needsUpdate: bool,                     // it cannot read the main router's payload format; dark until updated
+    update: Option<ApUpdate>,              // its firmware update, queued until back on the new version
+}
+struct ApUpdate { target: String, state: String, message: Option<String> } // "queued" | "updating" | "failed"
+struct ClientInfo { mac: String, via: String, vlan: Option<u16> }
+struct Inventory { ports: Vec<PortInfo>, radios: Vec<RadioInfo> }
+struct PortInfo { name: String, uplink: bool, link: bool }
+struct RadioInfo { name: String, phy: String, bands: Vec<String> } // "2g" | "5g" | "6g"
+// Response: Vec<AccessPoint>
+// Main router only (Authorization error on an access point). `endpoint`, `port`, `live` and
+// `lastSeen` are written by the daemon's liveness loop, at most once a minute while
+// nothing changes.
+```
+
+### `access-point.unpair`
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnpairRequest { name: String }
+// Response: null. Main router only (NotFound if the name is not adopted). Tells the access point
+// over the tunnel that it is released (UDP 8720 at its tunnel address, 2 s wait; an access
+// point that does not answer learns the same from its tunnel never coming back), then
+// removes the registry entry and the main router's end of the management tunnel (interface, peer,
+// accept rule). The released
+// access point drops its tunnel, keeps its base layout, stays dark and answers the
+// next main router on its backhaul VLAN as a candidate.
+```
+
+### `access-point.status`
+
+```rust
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusResponse {
+    role: RouterRole,
+    mainEndpoint: Option<String>,
+    uplink: Option<String>,
+    generation: u64,
+    tunnelLive: Option<bool>,   // access point: its tunnel is receiving traffic
+    dark: Option<bool>,         // access point: Wi-Fi down and access ports cut;
+                                // null before the first reading
+    accessPoints: Vec<AccessPoint>,
+}
+// Response: StatusResponse
+```
+
+### `access-point.set-ports`
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPortsRequest {
+    name: String,
+    ports: Vec<String>,  // "<port>=<vlan>" or "<port>=off"
+}
+// Response: null. Main router only. NotFound for an unknown name; InvalidRequest for a VLAN no
+// profile carries, a port the access point has not reported, or its uplink. Replaces the
+// access point's assignments; the next sync tick carries them.
+```
+
+### `access-point.update`
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRequest {
+    names: Vec<String>,  // CLI: --name, repeatable; empty = every access point behind the main router
+}
+// Response: Vec<String>, the names queued. Main router only. NotFound for an unknown name;
+// InvalidRequest for a named access point that is not behind the main router (older firmware, or
+// `needsUpdate`). One already queued or updating stays as it is; a failed one is queued again.
+// Updates run one at a time to the main router's own version (Fleet updates, above).
+```
+
+### The sync payload
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSnapshot {
+    generation: u64,                       // monotonic; an older one is refused
+    format: u32,                           // the main router's SYNC_FORMAT; a newer one than the AP reads is refused
+    ssid: String,
+    broadcastSeparately: bool,             // 5 GHz radios broadcast "<ssid>-5G"
+    country: Option<String>,               // regulatory country; unset = world
+    profiles: Vec<ProfileSpec>,            // { fullname, interface, vlanTag }
+    passwords: Vec<PasswordSpec>,          // { label, key, vlanTag }
+    ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off
+}
+// Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
+// access point rewrites network (the uplink tagged on every profile VLAN and untagged on the
+// backhaul VLAN, an address-less interface per profile, access ports), wireless (SSID,
+// per-password dynamic VLAN, wifi-vlan per profile, radios enabled in the payload's country) and
+// firewall (no LAN or WAN zone), then reloads network, firewall, dnsmasq and wifi.
+```
+
+### `access-point.adoption.candidates`
+
+```rust
+// Params: none. Main router only.
+// Response:
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    address: String,        // link-local address with interface, e.g. "fe80::1%br-lan.4094"
+    interface: String,
+    accessPointKey: String,   // the candidate's WireGuard public key (base64), as it presents it
+    version: String,
+    hasSticker: bool,       // true: the secret is its sticker Wi-Fi password; false: a code
+    model: String,          // its board model, e.g. "spacemit k1-x deb1 board"; "" if unknown
+    lanMac: String,         // its LAN bridge's MAC address, uppercase; "" if unknown
+    lastSeenSecs: u64,
+}
+// Vec<Candidate>. Routers waiting to be adopted that answered the main router's link-local
+// announcement on the backhaul VLAN of a trunk port within the last 30 s. `model` and `lanMac` are
+// what each router reports, unverified, to tell two waiting routers apart.
+```
+
+### `access-point.adoption.adopt`
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdoptParams {
+    address: String,                     // as `candidates` lists it
+    name: String,                        // registry name, at most 11 characters; an existing
+                                         // entry of that name is replaced
+    secret: String,                      // sticker Wi-Fi password, or the code its page shows
+}
+// Response:
+struct AdoptResponse { name: String, accessPointKey: String, interface: String } // "ap_<name>"
+// Main router only. Runs the adoption exchange with the candidate over link-local UDP 8719:
+// hello -> offer -> confirm -> accept -> done. The offer carries the candidate's key and
+// challenge and no proof. The main router proves first, in confirm: a keyed hash under the
+// secret over both challenges, both WireGuard keys and the tunnel it dictates. The candidate
+// answers accept, its own proof over the same, only once that verifies. The main router then
+// records the access point and provisions its end of the management tunnel (listening on the
+// backhaul zone, answering NTP), and only after that sends done; the candidate switches on done,
+// so a failure on the main router's side leaves it a candidate rather than adopted by a main
+// router that has no record of it. A host posing as a main router therefore gets nothing
+// derived from the secret, and each wrong guess costs it a candidate attempt; a host posing as a
+// candidate sees the main router's proof only when the admin picks it and types a secret. Both
+// proofs cross the wire, so whoever records a real adoption can test guesses against them
+// offline: the exchange is as strong as the secret.
+// Refused (InvalidRequest) while the main router has no Wi-Fi country: the country travels in the
+// payload. The tunnel takes the lowest free 10.42.<n>.0/24 (main router .1, access point .2)
+// and the first free listen port from 51900; re-adopting a name already in the registry keeps
+// that tunnel's addresses and port. The access point puts its uplink into its bridge, drops its
+// WAN and LAN addressing, and dials the main router through the backhaul VLAN while listening on
+// UDP 51899 for the main router's own handshakes, with its default route, resolver and time source
+// inside the tunnel. A released access point is adopted again the same way, on its backhaul.
+// Errors: IncorrectPassword (wrong secret; the message says how many attempts remain),
+// RateLimited (5 failures -> 60 s cooldown, on either side), Timeout (no answer in 5 s).
+```
+
+### `access-point.adoption.code`
+
+```rust
+// Params: none.
+// Response:
+struct CodeResponse {
+    waiting: bool,        // this router is listening for a main router on its uplink port
+    hasSticker: bool,     // the sticker Wi-Fi password is the secret; no code is shown
+    code: Option<String>, // 16-character adoption code for a board with no sticker password;
+                          // valid until adopted or the daemon restarts
+    heardMain: bool,      // a main router announced itself on that port
+    link: bool,           // a cable with a link is in that port
+    internet: bool,       // the router has a default route
+}
+// What a fresh or reset router's setup page shows. Answered without a session;
+// `waiting` is false once the router has a password or has been adopted.
+```
+
+---
+
 ## HTTP Routes
 
 Every RPC method above uses JSON-RPC 2.0 through **`/rpc/v2`** for keyed browser/CLI sessions, or **`POST /rpc/v1`** for anonymous and compatibility callers.
@@ -2638,8 +2959,18 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `diagnostics.create`                | Diagnostics     |                             |
 | `dns.injected-list`                 | DNS Injection   |                             |
 | `config.check`                      | Config Check    |                             |
+| `access-point.get-role`             | Access Points   |                             |
+| `access-point.set-role`             | Access Points   |                             |
+| `access-point.status`               | Access Points   |                             |
+| `access-point.list`                 | Access Points   | Main router only            |
+| `access-point.set-ports`            | Access Points   | Main router only            |
+| `access-point.unpair`               | Access Points   | Main router only            |
+| `access-point.update`               | Access Points   | Main router only            |
+| `access-point.adoption.candidates`  | Access Points   | Main router only            |
+| `access-point.adoption.adopt`       | Access Points   | Main router only            |
+| `access-point.adoption.code`        | Access Points   | No auth while uninitialized |
 
-**Totals:** 85 RPC methods across 18 categories, plus the HTTP/WebSocket routes
+**Totals:** 95 RPC methods across 19 categories, plus the HTTP/WebSocket routes
 table above and the deprecated generic endpoints below.
 
 ---

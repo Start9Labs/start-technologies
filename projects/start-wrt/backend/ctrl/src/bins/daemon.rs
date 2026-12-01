@@ -96,6 +96,12 @@ fn root_ca_response(
     }
 }
 
+async fn reload_firewall() {
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
+            .await;
+}
+
 /// Sets up the CA and the HTTPS certificate store. `None` serves HTTP alone.
 async fn init_tls(ctx: ServerContext) -> Option<crate::tls::RouterTlsHandler> {
     if let Err(e) = ssl::ensure_root_ca().await {
@@ -143,6 +149,9 @@ async fn inner_main() -> Result<(), Error> {
         server_identity,
     };
 
+    // Adopted, not merely in the role: a candidate behaves as a router until a
+    // main router takes it.
+    let is_access_point = crate::access_points::load_role().is_adopted();
     if setup_mode {
         tracing::info!("setup mode detected (booted from removable media)");
 
@@ -178,6 +187,16 @@ async fn inner_main() -> Result<(), Error> {
             if let Err(e) = crate::captive::enable_captive_portal().await {
                 tracing::error!("captive portal setup failed: {e}");
             }
+        }
+    } else if is_access_point {
+        // An access point holds nothing the main router does not push.
+        crate::update::check_pending_update_marker();
+        // The guard variant lives under /usr/share, which an upgrade replaces.
+        let uplink = crate::access_points::load_role().uplink.unwrap_or_default();
+        match crate::bridge_filters::sync_ap(&uplink).await {
+            Ok(true) => reload_firewall().await,
+            Ok(false) => {}
+            Err(e) => tracing::error!("Access point bridge filters not written: {e}"),
         }
     } else {
         // Normal mode: restore WiFi + manage captive portal state
@@ -310,7 +329,7 @@ async fn inner_main() -> Result<(), Error> {
 
     let tls = init_tls(ctx.clone()).await;
 
-    if !setup_mode {
+    if !setup_mode && !is_access_point {
         // The IGD UUID derives from the initialized root CA.
         // Configure reply diversion before constructing the SNI demux.
         startos::net::transparent::set_divert_config(startos::net::transparent::DivertConfig {
@@ -335,6 +354,11 @@ async fn inner_main() -> Result<(), Error> {
         if crate::dns_inject::DNS_INJECT.set(di.clone()).is_ok() {
             tokio::spawn(crate::dns_inject::run(di));
         }
+    }
+    if !setup_mode {
+        crate::adoption::start();
+        crate::liveness::start();
+        crate::control::start();
     }
 
     if !setup_mode {

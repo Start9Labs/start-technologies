@@ -242,6 +242,15 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 /etc/startwrt/ipv6_neighbors.json
 # The persistent system log (system.log_file) and its rotated half.
 /var/log/
+# Router role. Absent, load_role() reads as a main router, so an access point
+# that updated would boot as a main router and start serving its own LAN.
+/etc/startwrt/role.json
+# Adopted access points. The main router is the only holder of these records;
+# losing them orphans every access point from the authoritative side.
+/etc/startwrt/access-points.json
+# The main router's sync generation. Lost, it restarts at one and every access
+# point refuses the payload as older than what it applied.
+/etc/startwrt/sync.json
 KEEPEOF
 
 echo "==> Staging complete."
