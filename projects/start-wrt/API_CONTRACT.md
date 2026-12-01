@@ -2713,12 +2713,15 @@ struct AccessPointListing {
 struct UnpairRequest { name: String }
 // Response: null. Main router only (NotFound if the name is not adopted). Tells the access point
 // over the tunnel that it is released (UDP 8720 at its tunnel address, 2 s wait; an access
-// point that does not answer learns the same from its tunnel never coming back), then
+// point that does not answer stays dark with its tunnel down), then
 // removes the registry entry and the main router's end of the management tunnel (interface, peer,
 // accept rule). The released
 // access point drops its tunnel, its stored payload and every Wi-Fi key and profile network
 // the main router pushed, keeps its base layout dark, and answers the next main router on its
-// backhaul VLAN as a candidate.
+// backhaul VLAN as a candidate. An adopted access point whose tunnel is down answers as a
+// candidate too, with `adoptedKey`, its tunnel's public key: the main router holding that key
+// does not list it, and any other main router, or this one once it has removed the entry, can
+// adopt it again.
 ```
 
 ### `access-point.status`

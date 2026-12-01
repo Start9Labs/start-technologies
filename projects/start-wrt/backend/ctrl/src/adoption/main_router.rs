@@ -162,10 +162,15 @@ pub async fn candidates(_ctx: ServerContext) -> Result<Vec<Candidate>, Error> {
     access_points::ensure_main()?;
     let link = main_link()?;
     let now = Instant::now();
+    let adopted: BTreeSet<String> = access_points::load_registry()
+        .into_iter()
+        .map(|ap| ap.public_key)
+        .collect();
     let mut seen = link.candidates.lock().unwrap();
     seen.retain(|_, s| now.duration_since(s.at) < CANDIDATE_TTL);
     Ok(seen
         .iter()
+        .filter(|(_, s)| waiting(&s.present, &adopted))
         .map(|(addr, s)| {
             let interface = if_name(addr.scope_id()).unwrap_or_default();
             Candidate {
@@ -180,6 +185,15 @@ pub async fn candidates(_ctx: ServerContext) -> Result<Vec<Candidate>, Error> {
             }
         })
         .collect())
+}
+
+/// Whether a router that answered is waiting to be adopted: not one of this
+/// main router's own access points, out of contact for a moment.
+fn waiting(present: &Present, adopted: &BTreeSet<String>) -> bool {
+    present
+        .adopted_key
+        .as_ref()
+        .is_none_or(|k| !adopted.contains(k))
 }
 
 #[derive(Deserialize, Serialize, Parser, visit_rs::VisitFields)]
@@ -486,6 +500,7 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
     for _ in 0..3 {
         let _ = link.socket.send_to(&encode(&Message::Done), target).await;
     }
+    link.candidates.lock().unwrap().remove(&target);
     crate::activity::log(
         "access-point",
         "adopt",
@@ -543,7 +558,24 @@ mod tests {
             has_sticker: false,
             model: String::new(),
             lan_mac: String::new(),
+            adopted_key: None,
         }
+    }
+
+    #[test]
+    fn a_routers_own_access_points_are_not_listed_as_waiting() {
+        let adopted = BTreeSet::from(["mine".to_string()]);
+        assert!(waiting(&present("k"), &adopted));
+        let ours = Present {
+            adopted_key: Some("mine".into()),
+            ..present("k")
+        };
+        assert!(!waiting(&ours, &adopted), "out of contact, not removed");
+        let removed = Present {
+            adopted_key: Some("forgotten".into()),
+            ..present("k")
+        };
+        assert!(waiting(&removed, &adopted), "removed while out of contact");
     }
 
     #[test]

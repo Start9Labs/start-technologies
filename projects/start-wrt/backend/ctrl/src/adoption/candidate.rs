@@ -32,14 +32,43 @@ enum CandidateEnd {
     BecameMain,
 }
 
+/// Once, for the life of the daemon. An access point listens again with a
+/// fresh key after each adoption.
 pub(super) fn start() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     super::spawn(|| async {
-        match run_candidate().await {
-            Ok(CandidateEnd::Adopted) => {}
-            Ok(CandidateEnd::BecameMain) => super::run_main().await,
-            Err(e) => tracing::error!("adoption: candidate listener failed: {e}"),
+        loop {
+            match run_candidate().await {
+                Ok(CandidateEnd::Adopted) => continue,
+                Ok(CandidateEnd::BecameMain) => break super::run_main().await,
+                Err(e) => {
+                    tracing::error!("adoption: candidate listener failed: {e}");
+                    tokio::time::sleep(ADOPTABLE_CHECK_EVERY * 6).await;
+                }
+            }
         }
     });
+}
+
+/// The public key of the management tunnel this router holds, if adopted.
+fn adopted_key() -> Option<String> {
+    if !access_points::load_role().is_adopted() {
+        return None;
+    }
+    let arena = Arena::new();
+    let file = std::fs::File::open("/etc/config/network").ok()?;
+    let network = uciedit::Config::parse_io(&arena, file).ok()?;
+    let wg = network
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(crate::mgmt_tunnel::MAIN_INTERFACE))?
+        .get::<crate::vpn_server::WgInterface>()
+        .ok()?;
+    let key = WgKey::try_from(wg.private_key.as_str()).ok()?;
+    Some(b64(key.public_key().as_bytes()))
 }
 
 struct CandidateState {
@@ -222,6 +251,7 @@ async fn run_candidate() -> Result<CandidateEnd, Error> {
         has_sticker,
         model: read_trimmed("/tmp/sysinfo/model"),
         lan_mac,
+        adopted_key: None,
     };
     *CANDIDATE.lock().unwrap() = Some(CandidateState {
         code,
@@ -237,6 +267,10 @@ async fn run_candidate() -> Result<CandidateEnd, Error> {
     loop {
         let Received::Message(msg, src) = next_message(&socket, &mut buf, &wan, adoptable).await
         else {
+            if access_points::load_role().role == RouterRole::AccessPoint {
+                verified = None;
+                continue;
+            }
             tracing::info!(
                 "adoption: this router has a password now; no longer waiting to be adopted"
             );
@@ -250,7 +284,10 @@ async fn run_candidate() -> Result<CandidateEnd, Error> {
                 if let Some(s) = CANDIDATE.lock().unwrap().as_mut() {
                     s.heard = Some(now);
                 }
-                Message::Present(present.clone())
+                Message::Present(Present {
+                    adopted_key: adopted_key(),
+                    ..present.clone()
+                })
             }
             Message::Hello(h) => {
                 verified = None;

@@ -362,7 +362,6 @@ async fn release_self() -> Result<(), Error> {
         "Released by the main router; waiting to be adopted again",
         None,
     );
-    crate::adoption::start();
     Ok(())
 }
 

@@ -60,13 +60,18 @@ struct Present {
     /// What the router reports, to tell waiting routers apart.
     model: String,
     lan_mac: String,
+    /// The public key of the management tunnel it holds, while a main router
+    /// has adopted it; that main router does not list it as waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopted_key: Option<String>,
 }
 
 /// Starts the side of adoption this router's role calls for. A main router
-/// announces and listens for candidates; an unadopted access point waits to be
-/// adopted, and so does a router with no password yet: a fresh or reset router
-/// that hears a main router on its uplink joins it instead of becoming one.
-/// Once such a router gets a password it stops waiting and starts announcing.
+/// announces and listens for candidates; an access point waits to be adopted
+/// for as long as it is in the role, and so does a router with no password
+/// yet: a fresh or reset router that hears a main router on its uplink joins it
+/// instead of becoming one. Once such a router gets a password it stops waiting
+/// and starts announcing.
 pub fn start() {
     let role = access_points::load_role();
     match role.role {
@@ -75,8 +80,7 @@ pub fn start() {
             candidate::remove_candidate_firewall_rule().await;
             run_main().await;
         }),
-        RouterRole::AccessPoint if role.main_key.is_none() => candidate::start(),
-        RouterRole::AccessPoint => {}
+        RouterRole::AccessPoint => candidate::start(),
     }
 }
 
@@ -113,12 +117,14 @@ pub(crate) fn has_no_password() -> bool {
         .is_none()
 }
 
-/// Whether this router may still be adopted: an access point no main router
-/// has taken yet, or a main router that has no password.
+/// Whether this router may be adopted: an access point no main router holds,
+/// one whose main router has been out of contact long enough to darken it,
+/// or a main router that has no password. An access point removed while out
+/// of contact never hears that it was, so it stays adoptable while dark.
 fn adoptable() -> bool {
     let role = access_points::load_role();
     match role.role {
-        RouterRole::AccessPoint => role.main_key.is_none(),
+        RouterRole::AccessPoint => !role.is_adopted() || !crate::liveness::ap_status().0,
         RouterRole::Main => has_no_password(),
     }
 }
