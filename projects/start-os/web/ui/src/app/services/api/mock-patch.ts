@@ -787,6 +787,11 @@ export const mockPatchData: DataModel = {
     epp: 'balance_power',
     ram: 8 * 1024 * 1024 * 1024,
     devices: [],
+    smbios: {
+      productName: 'Yi6000',
+      biosVendor: 'American Megatrends International, LLC.',
+      biosVersion: 'SparkLP0073',
+    },
     kiosk: true,
     language: 'en_US',
     keyboard: {

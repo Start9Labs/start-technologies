@@ -22,6 +22,41 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
           <div tuiSubtitle>{{ server.version }}</div>
         </div>
       </div>
+      @if (server.smbios.productName; as model) {
+        <div tuiCell>
+          <div tuiTitle>
+            <strong>{{ 'Model' | i18n }}</strong>
+            <div tuiSubtitle tuiFade>{{ model }}</div>
+          </div>
+          <button
+            tuiIconButton
+            appearance="icon"
+            iconStart="@tui.copy"
+            (click)="copyService.copy(model)"
+          >
+            {{ 'Copy' | i18n }}
+          </button>
+        </div>
+      }
+      @if (server.smbios.biosVersion; as version) {
+        <div tuiCell>
+          <div tuiTitle>
+            <strong>{{ 'BIOS' | i18n }}</strong>
+            <div tuiSubtitle tuiFade>{{ version }}</div>
+            @if (server.smbios.biosVendor; as vendor) {
+              <div tuiSubtitle tuiFade>{{ vendor }}</div>
+            }
+          </div>
+          <button
+            tuiIconButton
+            appearance="icon"
+            iconStart="@tui.copy"
+            (click)="copyService.copy(version)"
+          >
+            {{ 'Copy' | i18n }}
+          </button>
+        </div>
+      }
       <div tuiCell>
         <div tuiTitle>
           <strong>{{ 'Git hash' | i18n }}</strong>

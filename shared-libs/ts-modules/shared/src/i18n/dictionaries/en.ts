@@ -1120,4 +1120,5 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 1325,
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
+  'BIOS': 1328,
 }
