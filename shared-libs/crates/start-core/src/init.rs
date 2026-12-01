@@ -579,7 +579,6 @@ pub async fn init_progress(
             guid.clone(),
             RpcContinuation::ws(
                 WebSocketPolicy::Public,
-                ctx.secure_session().cloned(),
                 |ws| async move {
                     let result = match observers.subscribe() {
                         Ok(observer) => {

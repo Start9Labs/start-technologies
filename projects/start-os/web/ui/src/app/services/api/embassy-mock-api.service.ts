@@ -10,7 +10,6 @@ import {
   pauseFor,
   registryUrl,
   sameUrl,
-  withAbortSignal,
   RPCErrorDetails,
   SetLanguageParams,
 } from '@start9labs/shared'
@@ -41,20 +40,7 @@ import {
   ReplaceOperation,
   Revision,
 } from 'patch-db-client'
-import {
-  defer,
-  endWith,
-  finalize,
-  from,
-  interval,
-  map,
-  Observable,
-  shareReplay,
-  startWith,
-  Subject,
-  switchMap,
-} from 'rxjs'
-import { WebSocketSubject } from 'rxjs/webSocket'
+import { defer, interval, Observable, Subject, switchMap } from 'rxjs'
 import {
   BackupTargetEntry,
   DataModel,
@@ -91,7 +77,6 @@ import {
   ServerBindingSetAddressEnabledReq,
   ServerBindingSetGuaWanReq,
   ServerState,
-  WebsocketConfig,
 } from './api.types'
 import { ApiService, FileUploadOptions } from './embassy-api.service'
 import type { StartupApiService } from './startup-api.service'
@@ -2226,47 +2211,6 @@ export class MockApiService extends ApiService implements StartupApiService {
     }
 
     return icons[id] || FALLBACK_ICON
-  }
-
-  openWebsocket$<T>(
-    guid: string,
-    config: WebsocketConfig<T> = {},
-  ): Observable<T> {
-    if (guid === 'db-guid') {
-      return this.mockWsSource$.pipe<any>(
-        shareReplay({ bufferSize: 1, refCount: true }),
-      ) as WebSocketSubject<T>
-    } else if (guid === 'logs-guid') {
-      return withAbortSignal(signal => this.logEntries(signal)).pipe(
-        map((entry, index) => {
-          if (index === 0) config.openObserver?.next(new Event(''))
-          return entry
-        }),
-      ) as Observable<T>
-    } else if (guid === 'init-progress-guid') {
-      return from(this.initProgress()).pipe(
-        startWith(PROGRESS),
-      ) as WebSocketSubject<T>
-    } else if (guid === 'sideload-progress-guid') {
-      config.openObserver?.next(new Event(''))
-      return from(this.initProgress()).pipe(
-        startWith(PROGRESS),
-      ) as WebSocketSubject<T>
-    } else if (guid === 'update-progress-guid') {
-      return from(this.initProgress()).pipe(
-        startWith(PROGRESS),
-        endWith(null),
-        finalize(() =>
-          config.closeObserver?.next(new CloseEvent('close', { code: 1000 })),
-        ),
-      ) as WebSocketSubject<T>
-    } else if (guid === 'metrics-guid') {
-      return withAbortSignal(signal =>
-        this.metricsEntries(signal),
-      ) as Observable<T>
-    } else {
-      throw new Error('invalid guid type')
-    }
   }
 
   // state

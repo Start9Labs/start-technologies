@@ -14,7 +14,8 @@ use url::Url;
 use crate::middleware::auth::signature::rpc_request_body;
 use crate::prelude::*;
 use crate::sign::Signer;
-use crate::sign::session::{PeerIdentity, PreparedClient, Target};
+use crate::sign::commitment::request::unix_timestamp;
+use crate::sign::session::{PeerIdentity, PreparedClient, Rejection, Target};
 use crate::util::net::secure::{DEFAULT_RPC_RESPONSE_LIMIT, EncryptedSocket, wire_message_size};
 use crate::util::net::tungstenite::reqwest_transport;
 
@@ -53,16 +54,6 @@ async fn upgrade(
     Ok(reqwest_transport(socket))
 }
 
-/// Opens a legacy socket with the caller's HTTP/1-only network client.
-pub async fn legacy(client: &Client, url: Url) -> Result<BoxWebSocket, Error> {
-    tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        upgrade(client, url, HeaderMap::new(), DEFAULT_RPC_RESPONSE_LIMIT),
-    )
-    .await
-    .with_kind(ErrorKind::Network)?
-}
-
 /// Returns the verified peer and socket after completed encrypted admission.
 /// The selected hostname supplies HTTP authority; the URL selects the dial address.
 pub async fn connect(
@@ -83,34 +74,60 @@ pub async fn connect(
             .parse::<http::HeaderValue>()
             .with_kind(ErrorKind::ParseUrl)?,
     );
-    admit(
-        signer,
-        address,
-        target,
+    admit(signer, address, target, || {
         upgrade(
             client,
-            url,
-            headers,
+            url.clone(),
+            headers.clone(),
             wire_message_size(NonZeroUsize::new(DEFAULT_RPC_RESPONSE_LIMIT).unwrap()).get(),
-        ),
-    )
+        )
+    })
     .await
 }
 
-pub(crate) async fn admit(
+/// Signs at the local clock. A [`Rejection::ClockSkew`] on RPC dials once more, signed at the
+/// server's reported time before the new connection opens. Continuation admission checks no clock.
+pub(crate) async fn admit<F, Fut>(
     signer: &Signer,
     address: &str,
     target: Target,
-    upgrade: impl Future<Output = Result<BoxWebSocket, Error>>,
-) -> Result<(PeerIdentity, EncryptedSocket), Error> {
-    let prepared = PreparedClient::new(signer, address, target).await?;
-    let limit = NonZeroUsize::new(DEFAULT_RPC_RESPONSE_LIMIT).unwrap();
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let socket = upgrade.await?;
-        EncryptedSocket::initiate(socket, prepared, limit).await
+    upgrade: F,
+) -> Result<(PeerIdentity, EncryptedSocket), Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<BoxWebSocket, Error>>,
+{
+    let attempt = |timestamp: i64| {
+        let target = target.clone();
+        let upgrade = &upgrade;
+        async move {
+            let prepared = PreparedClient::at(signer, address, target, timestamp).await?;
+            let limit = NonZeroUsize::new(DEFAULT_RPC_RESPONSE_LIMIT).unwrap();
+            tokio::time::timeout(CONNECT_TIMEOUT, async {
+                EncryptedSocket::initiate(upgrade().await?, prepared, limit).await
+            })
+            .await
+            .with_kind(ErrorKind::Network)?
+        }
+    };
+    let error = match attempt(unix_timestamp()).await {
+        Err(error) => error,
+        admitted => return admitted,
+    };
+    let (Target::Rpc, Some(Rejection::ClockSkew { timestamp })) = (&target, Rejection::of(&error))
+    else {
+        return Err(error);
+    };
+    attempt(timestamp.0).await.map_err(|error| {
+        if matches!(Rejection::of(&error), Some(Rejection::ClockSkew { .. })) {
+            Error::new(
+                eyre!("{}", t!("middleware.auth.session.client.clock-mismatch")),
+                ErrorKind::InvalidSignature,
+            )
+        } else {
+            error
+        }
     })
-    .await
-    .with_kind(ErrorKind::Network)?
 }
 
 pub(crate) fn request_body(method: &str, params: Value) -> Result<String, RpcError> {
