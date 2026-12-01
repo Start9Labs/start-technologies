@@ -283,6 +283,38 @@ async fn divert_infra(ipv6: bool) -> Result<bool, Error> {
     Ok(repaired)
 }
 
+/// Logs each repair and each change between re-assert success and failure.
+pub struct DivertRepairLog {
+    owner: &'static str,
+    healthy: bool,
+}
+
+impl DivertRepairLog {
+    pub fn new(owner: &'static str) -> Self {
+        DivertRepairLog {
+            owner,
+            healthy: true,
+        }
+    }
+
+    pub fn record(&mut self, reasserted: Result<bool, Error>) {
+        let owner = self.owner;
+        match &reasserted {
+            Ok(true) => {
+                tracing::warn!("{owner} reply-path divert infra was missing; re-installed")
+            }
+            Ok(false) if !self.healthy => {
+                tracing::info!("{owner} reply-path divert re-assert recovered")
+            }
+            Err(e) if self.healthy => {
+                tracing::warn!("{owner} reply-path divert re-assert failed: {e}")
+            }
+            _ => {}
+        }
+        self.healthy = reasserted.is_ok();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

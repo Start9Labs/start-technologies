@@ -21,7 +21,9 @@ use crate::net::dns::{
 };
 use crate::net::dns_update::forwarding_catalog;
 use crate::net::dns_update::rfc2136::{DnsInjector, InjectingHandler, fallback_info};
-use crate::net::transparent::{ensure_udp_divert_infra, transparent_connect, transparent_udp};
+use crate::net::transparent::{
+    DivertRepairLog, ensure_udp_divert_infra, transparent_connect, transparent_udp,
+};
 use crate::prelude::*;
 use crate::tunnel::wg::{DnsConfig, WgServer};
 use crate::util::future::NonDetachingJoinHandle;
@@ -143,27 +145,10 @@ async fn install_divert() {
 /// Installs the relay reply path whenever it is missing while a subnet relays.
 fn spawn_divert_repair() -> NonDetachingJoinHandle<()> {
     tokio::spawn(async {
-        let mut healthy = true;
+        let mut divert = DivertRepairLog::new("DNS relay");
         loop {
             tokio::time::sleep(DIVERT_REPAIR_INTERVAL).await;
-            match ensure_udp_divert_infra().await {
-                Ok(repaired) => {
-                    if repaired {
-                        tracing::warn!(
-                            "DNS relay reply-path divert infra was missing; re-installed"
-                        );
-                    } else if !healthy {
-                        tracing::info!("DNS relay reply-path divert re-assert recovered");
-                    }
-                    healthy = true;
-                }
-                Err(e) => {
-                    if healthy {
-                        tracing::warn!("DNS relay reply-path divert re-assert failed: {e}");
-                    }
-                    healthy = false;
-                }
-            }
+            divert.record(ensure_udp_divert_infra().await);
         }
     })
     .into()
