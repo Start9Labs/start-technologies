@@ -2690,7 +2690,12 @@ struct ClientInfo { mac: String, via: String, vlan: Option<u16> }
 struct Inventory { ports: Vec<PortInfo>, radios: Vec<RadioInfo> }
 struct PortInfo { name: String, uplink: bool, link: bool }
 struct RadioInfo { name: String, phy: String, bands: Vec<String> } // "2g" | "5g" | "6g"
-// Response: Vec<AccessPoint>
+struct AccessPointListing {
+    ...AccessPoint,             // flattened
+    behind: bool,               // older firmware than the main router (semver, prereleases included) or needsUpdate; what `update` accepts
+    newer: bool,                // newer firmware than the main router
+}
+// Response: Vec<AccessPointListing>. `behind` and `newer` are computed on read, never persisted.
 // Main router only (Authorization error on an access point). `endpoint`, `port`, `live` and
 // `lastSeen` are written by the daemon's liveness loop, at most once a minute while
 // nothing changes.

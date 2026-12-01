@@ -4008,6 +4008,49 @@ export const WifiRegulatory: z.ZodObject<{
 })
 
 /**
+ * An adopted access point compared with the main router's firmware.
+ * Computed on read and never persisted.
+ */
+export const AccessPointListing: z.ZodIntersection<
+  z.ZodObject<{
+    /**
+     * It runs older firmware than the main router or cannot read its
+     * payload format. `access-point.update` accepts only such an access point.
+     */
+    behind: z.ZodBoolean
+    /**
+     * It runs newer firmware than the main router.
+     */
+    newer: z.ZodBoolean
+  }>,
+  typeof AccessPoint
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      /**
+       * It runs older firmware than the main router or cannot read its
+       * payload format. `access-point.update` accepts only such an access point.
+       */
+      behind: z.boolean().meta({
+        description:
+          'It runs older firmware than the main router or cannot read its\npayload format. `access-point.update` accepts only such an access point.',
+      }),
+      /**
+       * It runs newer firmware than the main router.
+       */
+      newer: z.boolean().meta({
+        description: 'It runs newer firmware than the main router.',
+      }),
+    }),
+    AccessPoint,
+  )
+  .meta({
+    id: 'AccessPointListing',
+    description:
+      "An adopted access point compared with the main router's firmware.\nComputed on read and never persisted.",
+  })
+
+/**
  * Snapshot of overall + per-phase progress, sent over WebSocket.
  */
 export const FullProgress: z.ZodObject<{
@@ -4140,7 +4183,7 @@ export const Api = {
             ),
             empty,
           ),
-          _RETURN: /* @__PURE__ */ z.array(AccessPoint),
+          _RETURN: /* @__PURE__ */ z.array(AccessPointListing),
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },

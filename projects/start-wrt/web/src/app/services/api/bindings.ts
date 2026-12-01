@@ -476,6 +476,12 @@ export type VpnServers = z.output<typeof schemas.VpnServers>
 export type WifiRegulatory = z.output<typeof schemas.WifiRegulatory>
 
 /**
+ * An adopted access point compared with the main router's firmware.
+ * Computed on read and never persisted.
+ */
+export type AccessPointListing = z.output<typeof schemas.AccessPointListing>
+
+/**
  * Snapshot of overall + per-phase progress, sent over WebSocket.
  */
 export type FullProgress = z.output<typeof schemas.FullProgress>

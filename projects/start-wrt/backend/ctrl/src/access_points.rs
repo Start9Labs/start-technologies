@@ -432,9 +432,36 @@ pub async fn set_role(
 }
 
 #[instrument(skip_all)]
-pub async fn list(_ctx: ServerContext) -> Result<Vec<AccessPoint>, Error> {
+pub async fn list(_ctx: ServerContext) -> Result<Vec<AccessPointListing>, Error> {
     ensure_main()?;
-    Ok(load_registry())
+    Ok(listing(load_registry(), env!("CARGO_PKG_VERSION")))
+}
+
+/// An adopted access point compared with the main router's firmware.
+/// Computed on read and never persisted.
+#[derive(Clone, Debug, Serialize, Deserialize, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessPointListing {
+    #[serde(flatten)]
+    pub access_point: AccessPoint,
+    /// It runs older firmware than the main router or cannot read its
+    /// payload format. `access-point.update` accepts only such an access point.
+    pub behind: bool,
+    /// It runs newer firmware than the main router.
+    pub newer: bool,
+}
+rpc_toolkit::reflect_ts!(AccessPointListing);
+
+fn listing(registry: Vec<AccessPoint>, main_version: &str) -> Vec<AccessPointListing> {
+    registry
+        .into_iter()
+        .map(|ap| AccessPointListing {
+            behind: crate::fleet_update::behind(&ap, main_version),
+            newer: crate::system::cmp_versions(&ap.version, main_version)
+                == std::cmp::Ordering::Greater,
+            access_point: ap,
+        })
+        .collect()
 }
 
 #[derive(Deserialize, Serialize, Parser, visit_rs::VisitFields)]
@@ -751,6 +778,33 @@ mod tests {
             mgmt_address: "10.42.1.2".to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn listing_compares_prereleases_by_semver() {
+        let version = |v: &str| AccessPoint {
+            version: v.to_string(),
+            ..ap(v, "k")
+        };
+        let flags = |v: &str| {
+            let l = listing(vec![version(v)], "1.4.0").remove(0);
+            (l.behind, l.newer)
+        };
+        assert_eq!(flags("1.4.0-beta.2"), (true, false));
+        assert_eq!(flags("1.4.0"), (false, false));
+        assert_eq!(flags("1.4.1-beta.1"), (false, true));
+        assert_eq!(flags(""), (false, false));
+        let l = listing(vec![version("1.4.0-beta.2")], "1.4.0-beta.10").remove(0);
+        assert!(l.behind && !l.newer);
+    }
+
+    #[test]
+    fn listing_serializes_flat() {
+        let l = listing(vec![ap("garage", "k")], "1.4.0").remove(0);
+        let json = serde_json::to_value(&l).unwrap();
+        assert_eq!(json["name"], "garage");
+        assert_eq!(json["behind"], false);
+        assert_eq!(json["newer"], false);
     }
 
     #[test]

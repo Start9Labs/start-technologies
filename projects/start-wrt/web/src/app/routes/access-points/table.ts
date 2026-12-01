@@ -57,11 +57,11 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
               <span tuiBadge size="s" appearance="negative">
                 {{ 'Update required' | i18n }}
               </span>
-            } @else if (service.behind(item)) {
+            } @else if (item.behind) {
               <span tuiBadge size="s" appearance="warning">
                 {{ 'Update available' | i18n }}
               </span>
-            } @else if (service.newer(item)) {
+            } @else if (item.newer) {
               <span tuiBadge size="s" appearance="neutral">
                 {{ 'Newer than the main router' | i18n }}
               </span>

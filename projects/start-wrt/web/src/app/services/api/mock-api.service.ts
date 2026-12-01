@@ -3,7 +3,6 @@ import { inject, Injectable } from '@angular/core'
 import type { RpcStreamOptions } from '@start9labs/start-core'
 import { pauseFor, RPCErrorDetails, RpcError } from '@start9labs/shared'
 import { GIT_HASH } from 'src/app/utils/workspace-config'
-import { compareVersions } from 'src/app/utils/versions'
 import {
   ApiService,
   ConfigCheck,
@@ -352,6 +351,10 @@ export class MockApiService extends ApiService {
     await pauseFor(500, options?.signal)
     const target = params.targetVersion ?? '1.5.0'
     this.mockSystemInfo.version = target
+    this.mockAccessPoints.forEach(s => {
+      s.behind = s.needsUpdate || s.version !== target
+      s.newer = false
+    })
     return {
       initial: { target, progress: null },
       items: (async function* () {
@@ -2227,6 +2230,8 @@ export class MockApiService extends ApiService {
       ],
       version: '1.4.0',
       needsUpdate: false,
+      behind: false,
+      newer: false,
     },
     {
       name: 'shed',
@@ -2239,6 +2244,8 @@ export class MockApiService extends ApiService {
       clients: [],
       version: '1.3.0',
       needsUpdate: true,
+      behind: true,
+      newer: false,
     },
   ]
 
@@ -2287,7 +2294,7 @@ export class MockApiService extends ApiService {
     const queued = this.mockAccessPoints.filter(
       s =>
         (!params.names?.length || params.names.includes(s.name)) &&
-        (s.needsUpdate || compareVersions(s.version, target) < 0) &&
+        s.behind &&
         s.update?.state !== 'queued' &&
         s.update?.state !== 'updating',
     )
@@ -2310,6 +2317,7 @@ export class MockApiService extends ApiService {
       if (next.live) {
         next.version = target
         next.needsUpdate = false
+        next.behind = false
         delete next.update
       } else {
         next.update = { target, state: 'failed', message: 'out of contact' }
@@ -2357,6 +2365,8 @@ export class MockApiService extends ApiService {
         clients: [],
         version: '',
         needsUpdate: false,
+        behind: false,
+        newer: false,
       })
     return {
       name: params.name,
