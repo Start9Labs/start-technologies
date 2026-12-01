@@ -156,7 +156,7 @@ async fn legacy_cli_continuations_and_resources_keep_prefixed_urls_and_bytes() {
     use futures::StreamExt;
     let app = Router::new()
         .route(
-            "/rpc/v2/{guid}",
+            "/ws/rpc/{guid}",
             get(|upgrade: WebSocketUpgrade| async move {
                 upgrade.on_upgrade(|mut socket| async move {
                     socket.send(Message::Text("legacy".into())).await.unwrap();
@@ -234,7 +234,7 @@ async fn configured_client_receives_a_bulk_private_index() {
 }
 
 #[tokio::test]
-async fn normal_cli_rpc_and_streams_stay_on_the_session_after_public_startup_reply() {
+async fn normal_cli_rpc_guids_and_streams_stay_encrypted_after_public_startup_reply() {
     use crate::context::{InitContext, RpcContext};
     let (_temp, registry, admin, _, _) = crate::registry::tests::fixture().await;
     let http_calls = Arc::new(AtomicUsize::new(0));
@@ -297,11 +297,12 @@ async fn normal_cli_rpc_and_streams_stay_on_the_session_after_public_startup_rep
             .get("secret")
             .is_some()
     );
-    let refused = ctx
+    let issued = ctx
         .call_remote::<RpcContext>("db.subscribe", imbl_value::json!({"pointer":"/index"}))
         .await
-        .unwrap_err();
-    assert_eq!(refused.kind, crate::ErrorKind::InvalidRequest);
+        .unwrap();
+    let guid = imbl_value::from_value(issued["guid"].clone()).unwrap();
+    let mut continuation = ctx.attach_continuation(guid).await.unwrap();
     let mut subscription = ctx
         .call_remote_stream::<patch_db::Revision, imbl_value::Value>(
             "db.subscribe",
@@ -316,6 +317,15 @@ async fn normal_cli_rpc_and_streams_stay_on_the_session_after_public_startup_rep
         .put(&patch_db::json_ptr::ROOT, &database)
         .await
         .unwrap();
+    let message = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::util::net::tungstenite::next_text(&mut continuation),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(message.contains("after-admission"));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let revision = subscription.items.next().await.unwrap().unwrap();
@@ -604,7 +614,7 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
             }),
         )
         .route(
-            "/legacy/rpc/v2/{guid}",
+            "/legacy/ws/rpc/{guid}",
             axum::routing::get(|upgrade: axum::extract::ws::WebSocketUpgrade| async move {
                 upgrade.on_upgrade(|mut socket| async move {
                     socket

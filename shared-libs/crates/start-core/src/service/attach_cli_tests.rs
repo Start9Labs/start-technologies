@@ -56,7 +56,7 @@ async fn serve_protocol_peer(
             ctx.rpc_continuations
                 .add(
                     guid.clone(),
-                    RpcContinuation::socket_authed(
+                    RpcContinuation::ws_authed(
                         &ctx,
                         RevocationSubscription::never(),
                         WebSocketPolicy::Public,

@@ -187,13 +187,13 @@ async fn unredeemed_initialization_guid_does_not_delay_retirement_or_allow_new_o
     let cli =
         CliContext::init(ClientConfig::try_parse_from(["test", "-H", &host]).unwrap()).unwrap();
     legacy_init_guid(&host).await;
-    assert_eq!(
+    let initial: crate::init::InitProgressRes = from_value(
         cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
             .await
-            .unwrap_err()
-            .kind,
-        ErrorKind::InvalidRequest
-    );
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(initial.guid.is_some());
     let retirement = ctx.complete_and_retire(Ok(()));
     tokio::pin!(retirement);
     assert!(futures::poll!(retirement.as_mut()).is_ready());

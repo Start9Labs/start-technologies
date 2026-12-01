@@ -152,8 +152,8 @@ or terminal error never replays the operation. `--no-progress` retains ordinary 
 update initiation. CLI state/setup/init/diagnostic calls use a client-lifetime ephemeral proof
 identity independently of stored keys; diagnostic local credentials retain their own
 precedence. Native streams use `rpcstream` over the session through `CliWebSocketContext`;
-only `package.attach` redeems a GUID, with fresh same-peer, intended-GUID admission when the
-CLI signs its RPC. Existing consumers retain their
+only `package.attach` redeems a GUID: on `/rpc/v2/<guid>` with fresh same-peer, intended-GUID
+admission when the CLI signs its RPC, else plaintext on `/ws/rpc/<guid>`. Existing consumers retain their
 streaming, output, cancellation and keepalive ownership. WRT log/update commands return
 GUIDs rather than adding native stream consumers; its HTTP RPC path remains `/rpc/v1`.
 
@@ -170,15 +170,14 @@ support-detection exchange. CLI administration retains its separate transport po
 
 ## Continuations, results and bounds
 
-`RpcContinuation::{ws,ws_authed}` continue a streamed response on a plaintext GUID for a
-legacy caller outside the encrypted session; they refuse a caller on the session, which
-streams over it with `rpcstream`. A handler with side effects checks
-`RpcContinuation::require_legacy_caller` before starting them. `RpcContinuation::socket_authed`
-continues a bidirectional protocol (`package.attach`) and captures the caller's session
-provenance: a session-origin GUID requires a fresh proof from the initiating identity for
-that exact GUID, and a visible GUID alone cannot release application data. One-shot
-redemption can still consume a known GUID on a failed attempt; it does not grant the
-initiating identity.
+`RpcContinuation::{ws,ws_authed}` record the issuing request's session peer. The route
+chooses the transport at redemption: `redeem_encrypted_continuation` serves
+`/rpc/v2/<guid>` with a fresh proof for that exact GUID, from the issuing identity when the
+GUID was issued on the session, and `redeem_plaintext_continuation` serves `/ws/rpc/<guid>`.
+Encrypted continuation admission applies no clock or nonce check. `package.attach` is the
+one continuation that is not deprecated; other streamed responses are also `rpcstream`s.
+One-shot redemption can still consume a known GUID on a failed attempt; it does not grant
+the issuing identity.
 
 `WebSocketFuture` owns revocation during both admission and callback. Public continuations
 retain 1 KiB input and 15-second writes; authenticated continuations retain bulk input and

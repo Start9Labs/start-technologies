@@ -15,13 +15,11 @@ A client opens one encrypted connection to `/rpc/v2`, and every call on it, stre
 responses included (`rpcstream`), travels over that connection. HTTP authentication
 remains independent.
 
-GUID continuations use `/rpc/v2/<guid>`; `/ws/rpc/<guid>` remains a compatibility alias.
-A streamed response continues on a GUID only for a legacy caller outside the session: such
-continuations are plaintext, and a caller on the session that asks for one without opting
-into `rpcstream` gets an error (`RpcContinuation::ws`/`ws_authed`). A continuation that
-carries its own bidirectional protocol (`package.attach`, `RpcContinuation::socket_authed`)
-keeps a GUID for a session caller too; it requires a fresh exchange from the initiating
-identity for that exact GUID.
+A GUID continuation is redeemed at the client's choice of route: `/rpc/v2/<guid>` requires a
+fresh encrypted exchange for that exact GUID, and `/ws/rpc/<guid>` is plaintext. A GUID
+issued to a caller on the encrypted session admits only that identity on the encrypted
+route. `package.attach`, a bidirectional protocol, is the one continuation that is not
+deprecated; every streamed response is also available as an `rpcstream` on the session.
 
 The server obtains allowed signing names from `SignatureAuthContext`'s existing
 ingress policy. The request authority ranks an allowed candidate first; the verified

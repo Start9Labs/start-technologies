@@ -247,9 +247,6 @@ pub async fn sideload(
         ..
     }: HandlerArgs<RpcContext, SideloadParams, rpc_toolkit::Empty, FullProgress>,
 ) -> Result<SideloadResponse, Error> {
-    if rpc_stream.is_none() {
-        RpcContinuation::require_legacy_caller(&ctx)?;
-    }
     let progress_tracker = FullProgressTracker::new();
     let (upload, file) = upload(
         &ctx,
@@ -332,7 +329,7 @@ pub async fn sideload(
                         }
                     },
                     Duration::from_secs(600),
-                )?,
+                ),
             )
             .await;
         Some(progress)

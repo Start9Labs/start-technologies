@@ -596,7 +596,7 @@ pub async fn init_progress(
                     }
                 },
                 Duration::from_secs(30),
-            )?,
+            ),
         )
         .await;
     Ok(InitProgressRes {

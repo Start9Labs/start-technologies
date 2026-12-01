@@ -701,7 +701,7 @@ pub async fn subscribe(
                     }
                 },
                 Duration::from_secs(30),
-            )?,
+            ),
         )
         .await;
 

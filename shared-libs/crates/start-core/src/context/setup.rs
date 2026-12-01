@@ -237,7 +237,7 @@ impl SetupContext {
                 guid: None,
             };
         }
-        let Ok(continuation) = RpcContinuation::ws(
+        let continuation = RpcContinuation::ws(
             self,
             WebSocketPolicy::Public,
             |ws| async move {
@@ -252,12 +252,7 @@ impl SetupContext {
                 }
             },
             Duration::from_secs(30),
-        ) else {
-            return SetupProgress {
-                progress,
-                guid: None,
-            };
-        };
+        );
         let guid = Guid::new();
         self.rpc_continuations.add(guid.clone(), continuation).await;
 

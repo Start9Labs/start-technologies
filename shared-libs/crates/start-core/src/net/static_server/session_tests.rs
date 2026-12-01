@@ -99,10 +99,15 @@ async fn session_router_accepts_http2_extended_connect() {
     assert_eq!(response.status(), http::StatusCode::OK);
 }
 
-async fn encrypted(url: &Url, signer: &Signer) -> EncryptedSocket {
-    let mut url = url.join(RpcSessionUpgrader::PATH).unwrap();
+async fn encrypted(url: &Url, path: &str, signer: &Signer) -> EncryptedSocket {
+    let mut url = url.join(path).unwrap();
     url.set_scheme("ws").unwrap();
-    let prepared = PreparedClient::new(signer, "127.0.0.1", Target::Rpc)
+    let target = if path == RpcSessionUpgrader::PATH {
+        Target::Rpc
+    } else {
+        Target::Continuation(path.rsplit('/').next().unwrap().parse().unwrap())
+    };
+    let prepared = PreparedClient::new(signer, "127.0.0.1", target)
         .await
         .unwrap();
     EncryptedSocket::initiate(
@@ -130,10 +135,10 @@ async fn receive(socket: &mut EncryptedSocket) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn session_router_admits_scoped_rpc_and_streams_its_subscription() {
+async fn session_router_admits_scoped_rpc_its_same_peer_continuation_and_its_stream() {
     let (_temp, ctx, admin, _, _) = crate::registry::tests::fixture().await;
     let (url, _task) = server(ctx.clone()).await;
-    let mut socket = encrypted(&url, &admin).await;
+    let mut socket = encrypted(&url, RpcSessionUpgrader::PATH, &admin).await;
     let mut call = async |request: serde_json::Value| {
         socket
             .send(Message::Text(request.to_string().into()))
@@ -149,17 +154,19 @@ async fn session_router_admits_scoped_rpc_and_streams_its_subscription() {
     let reply = call(serde_json::json!({"jsonrpc":"2.0", "id":8,
         "method":"db.subscribe", "params":{"pointer":"/index"}}))
     .await;
-    assert_eq!(
-        reply["error"]["code"],
-        crate::ErrorKind::InvalidRequest as i32,
-        "{reply}"
-    );
+    let guid = reply["result"]["guid"].as_str().unwrap().to_owned();
     let reply = call(
         serde_json::json!({"jsonrpc":"2.0", "rpcstream":"1.0", "id":9,
         "method":"db.subscribe", "params":{"pointer":"/index"}}),
     )
     .await;
     assert!(reply.get("error").is_none(), "{reply}");
+    let mut changes = encrypted(
+        &url,
+        &format!("{}/{guid}", RpcSessionUpgrader::PATH),
+        &admin,
+    )
+    .await;
     ctx.db
         .mutate(|db| {
             db.as_index_mut()
@@ -169,13 +176,14 @@ async fn session_router_admits_scoped_rpc_and_streams_its_subscription() {
         .await
         .result
         .unwrap();
+    assert!(receive(&mut changes).await.get("patch").is_some());
     let event = receive(&mut socket).await;
     assert_eq!(event["id"], 9, "{event}");
     assert!(event["result"].get("patch").is_some(), "{event}");
 }
 
 #[tokio::test]
-async fn session_router_keeps_legacy_http_and_plaintext_guid_routes() {
+async fn session_router_redeems_legacy_http_guids_on_both_routes() {
     let (_temp, ctx, _, _, _) = crate::registry::tests::fixture().await;
     let (url, _task) = server(ctx.clone()).await;
     assert_eq!(RpcSessionUpgrader::PATH, "/rpc/v2");
@@ -187,10 +195,7 @@ async fn session_router_keeps_legacy_http_and_plaintext_guid_routes() {
     assert!(
         matches!(error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == StatusCode::NOT_FOUND)
     );
-    for path in [
-        RpcSessionUpgrader::PATH,
-        crate::rpc_continuations::RpcContinuations::LEGACY_WS_PATH,
-    ] {
+    let issue = async || {
         let reply: serde_json::Value = reqwest::Client::new()
             .post(url.join("rpc/v1").unwrap())
             .json(&serde_json::json!({"method":"db.subscribe", "params":{"pointer":"/index"}}))
@@ -200,34 +205,49 @@ async fn session_router_keeps_legacy_http_and_plaintext_guid_routes() {
             .json()
             .await
             .unwrap();
-        let guid = reply["result"]["guid"].as_str().unwrap();
-        let mut url = url.join(&format!("{path}/{guid}")).unwrap();
-        url.set_scheme("ws").unwrap();
-        let (mut changes, _) = tokio_tungstenite::connect_async(url.as_str())
-            .await
-            .unwrap();
+        reply["result"]["guid"].as_str().unwrap().to_owned()
+    };
+    let mutate = async |name: &str| {
         ctx.db
-            .mutate(|db| {
-                db.as_index_mut()
-                    .as_name_mut()
-                    .ser(&Some(format!("legacy{path}")))
-            })
+            .mutate(|db| db.as_index_mut().as_name_mut().ser(&Some(name.to_owned())))
             .await
             .result
             .unwrap();
-        let message = tokio::time::timeout(Duration::from_secs(3), changes.next())
-            .await
+    };
+    let guid = issue().await;
+    let mut plaintext = url
+        .join(&format!(
+            "{}/{guid}",
+            crate::rpc_continuations::RpcContinuations::LEGACY_WS_PATH
+        ))
+        .unwrap();
+    plaintext.set_scheme("ws").unwrap();
+    let (mut changes, _) = tokio_tungstenite::connect_async(plaintext.as_str())
+        .await
+        .unwrap();
+    mutate("plaintext").await;
+    let message = tokio::time::timeout(Duration::from_secs(3), changes.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let WireMessage::Text(text) = message else {
+        panic!("expected plaintext revision")
+    };
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&text)
             .unwrap()
-            .unwrap()
-            .unwrap();
-        let WireMessage::Text(text) = message else {
-            panic!("expected plaintext revision")
-        };
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&text)
-                .unwrap()
-                .get("patch")
-                .is_some()
-        );
-    }
+            .get("patch")
+            .is_some()
+    );
+    let guid = issue().await;
+    let stranger: Signer = crate::sign::AnySigningKey::generate().into();
+    let mut changes = encrypted(
+        &url,
+        &format!("{}/{guid}", RpcSessionUpgrader::PATH),
+        &stranger,
+    )
+    .await;
+    mutate("encrypted").await;
+    assert!(receive(&mut changes).await.get("patch").is_some());
 }

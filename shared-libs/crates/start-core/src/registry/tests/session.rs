@@ -87,6 +87,17 @@ fn secure_url(url: &Url) -> String {
     ws_url(url, "secure")
 }
 
+async fn subscribe(socket: &mut EncryptedSocket) -> String {
+    let result = call(socket, json!({"jsonrpc":"2.0","id":11,"method":"db.subscribe","params":{"pointer":"/index","osVersion":"0.4.1.3"}})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert!(
+        result["result"]["dump"]["value"]["package"]["packages"]
+            .get("secret")
+            .is_some()
+    );
+    result["result"]["guid"].as_str().unwrap().to_string()
+}
+
 async fn revoke_private_reader(ctx: &RegistryContext) {
     crate::registry::tests::revoke_secret_reader(ctx).await
 }
@@ -203,10 +214,11 @@ async fn non_object_subscription_params_are_rejected_without_losing_the_encrypte
     }
     let reply = call(
         &mut socket,
-        json!({"jsonrpc":"2.0","rpcstream":"1.0","id":12,"method":"db.subscribe"}),
+        json!({"jsonrpc":"2.0","id":12,"method":"db.subscribe"}),
     )
     .await;
     assert!(reply.get("error").is_none(), "{reply}");
+    assert!(reply["result"]["guid"].is_string(), "{reply}");
     let reply = call(
         &mut socket,
         json!({"jsonrpc":"2.0","id":13,"method":"index","params":{}}),
@@ -260,6 +272,63 @@ async fn membership_and_package_access_remain_live_on_an_admitted_socket() {
     assert_eq!(
         call(&mut admin_socket, request).await["error"]["code"],
         json!(ErrorKind::Authorization as i32)
+    );
+}
+
+fn continuation_url(url: &Url, guid: &str) -> String {
+    ws_url(
+        url,
+        &format!(
+            "{}/{guid}",
+            RpcSessionUpgrader::PATH.trim_start_matches('/')
+        ),
+    )
+}
+
+#[tokio::test]
+async fn secure_origin_guid_admits_its_issuer_encrypted_and_any_plaintext_holder() {
+    let (_temp, ctx, _admin, reader, _) = fixture().await;
+    let (url, _task) = session_server(ctx.clone()).await;
+    let mut socket = encrypted(&secure_url(&url), &reader).await;
+    let guid = subscribe(&mut socket).await;
+    let prepared = PreparedClient::new(
+        &signer(33),
+        "127.0.0.1",
+        Target::Continuation(guid.parse().unwrap()),
+    )
+    .await
+    .unwrap();
+    let error = EncryptedSocket::initiate(
+        raw_socket(&continuation_url(&url, &guid)).await,
+        prepared,
+        NonZeroUsize::new(1024).unwrap(),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        crate::sign::session::Rejection::of(&error),
+        Some(&crate::sign::session::Rejection::WrongPeer {})
+    );
+    let guid = subscribe(&mut socket).await;
+    let mut same = encrypted(&continuation_url(&url, &guid), &reader).await;
+    let guid = subscribe(&mut socket).await;
+    let (mut plain, _) = tokio_tungstenite::connect_async(ws_url(&url, &format!("ws/rpc/{guid}")))
+        .await
+        .unwrap();
+    revoke_private_reader(&ctx).await;
+    let revision = receive(&mut same).await;
+    assert!(revision.get("patch").is_some(), "{revision}");
+    let frame = tokio::time::timeout(Duration::from_secs(5), plain.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        serde_json::from_str::<Value>(frame.to_text().unwrap())
+            .unwrap()
+            .get("patch")
+            .is_some()
     );
 }
 

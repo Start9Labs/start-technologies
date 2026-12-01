@@ -855,13 +855,6 @@ bins.tunnel.error-updating-webserver-bind:
   pl_PL: "błąd podczas aktualizacji powiązania serwera WWW: %{error}"
 
 # s9pk/init.rs
-rpc-continuations.stream-on-session:
-  en_US: "This request arrived over the encrypted RPC session; request its response as an rpcstream instead of a continuation"
-  de_DE: "Diese Anfrage kam über die verschlüsselte RPC-Sitzung; fordern Sie ihre Antwort als rpcstream statt als Fortsetzung an"
-  es_ES: "Esta solicitud llegó por la sesión RPC cifrada; solicite su respuesta como rpcstream en lugar de una continuación"
-  fr_FR: "Cette requête est arrivée par la session RPC chiffrée ; demandez sa réponse sous forme de rpcstream plutôt que de continuation"
-  pl_PL: "To żądanie przyszło przez szyfrowaną sesję RPC; zażądaj odpowiedzi jako rpcstream zamiast kontynuacji"
-
 s9pk.init.cloning-guide:
   en_US: "Cloning the Start9 monorepo (packaging guide, SDK and OS source)…"
   de_DE: "Start9-Monorepo wird geklont (Paketierungsleitfaden, SDK- und OS-Quellcode)…"

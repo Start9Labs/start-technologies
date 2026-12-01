@@ -97,7 +97,7 @@ async fn follow(
                 WebSocketPolicy::Authenticated,
                 stream_logs,
                 Duration::from_secs(30),
-            )?,
+            ),
         )
         .await;
     Ok(FollowLogsRes { guid: Some(guid) })

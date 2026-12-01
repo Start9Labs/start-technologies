@@ -1138,7 +1138,7 @@ pub async fn attach(
     ctx.rpc_continuations
         .add(
             guid.clone(),
-            RpcContinuation::socket_authed(
+            RpcContinuation::ws_authed(
                 &ctx,
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,

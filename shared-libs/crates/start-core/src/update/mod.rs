@@ -109,9 +109,6 @@ pub async fn update_system(
         ..
     }: HandlerArgs<RpcContext, UpdateSystemParams, rpc_toolkit::Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
-    if progress && rpc_stream.is_none() {
-        RpcContinuation::require_legacy_caller(&ctx)?;
-    }
     if ctx
         .db
         .peek()
@@ -179,7 +176,7 @@ pub async fn update_system(
                         }
                     },
                     Duration::from_secs(30),
-                )?,
+                ),
             )
             .await;
         Some(guid)

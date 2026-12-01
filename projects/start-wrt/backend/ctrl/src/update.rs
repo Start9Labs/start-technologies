@@ -89,9 +89,6 @@ pub async fn update_system(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
-    if rpc_stream.is_none() {
-        RpcContinuation::require_legacy_caller(&ctx)?;
-    }
     let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
         if let Some(stream) = rpc_stream {
             let _ = stream.close(Ok::<_, Error>(()));
@@ -194,7 +191,7 @@ pub async fn update_system(
         ctx.continuations
             .add(
                 guid.clone(),
-                legacy_progress_continuation(&ctx, subscription, tracker)?,
+                legacy_progress_continuation(&ctx, subscription, tracker),
             )
             .await;
         Some(guid.to_string())
@@ -212,7 +209,7 @@ fn legacy_progress_continuation(
     ctx: &ServerContext,
     subscription: RevocationSubscription,
     tracker: FullProgressTracker,
-) -> Result<RpcContinuation, Error> {
+) -> RpcContinuation {
     RpcContinuation::ws_authed(
         ctx,
         subscription,
@@ -240,7 +237,6 @@ fn legacy_progress_continuation(
         },
         Duration::from_secs(600),
     )
-    .map_err(Error::from)
 }
 
 /// Yields snapshots through the final one, then the update's failure, if any.

@@ -277,7 +277,7 @@ pub async fn subscribe(
         Ok(SubscribeIndexResult::Stream(start))
     } else {
         let (dump, sub) = subscription(&mirror.db, Some(pointer)).await?;
-        let guid = legacy_subscription(&context, mirror, sub).await?;
+        let guid = legacy_subscription(&context, mirror, sub).await;
         Ok(SubscribeIndexResult::Continuation(SubscribeRes {
             dump,
             guid,
@@ -318,7 +318,7 @@ async fn legacy_subscription(
     ctx: &RegistryContext,
     mirror: Arc<IndexMirror>,
     mut sub: JsonSubscriber,
-) -> Result<Guid, Error> {
+) -> Guid {
     let guid = Guid::new();
     ctx.rpc_continuations
         .add(
@@ -362,11 +362,11 @@ async fn legacy_subscription(
                     }
                 },
                 Duration::from_secs(30),
-            )?,
+            ),
         )
         .await;
 
-    Ok(guid)
+    guid
 }
 
 #[cfg(test)]

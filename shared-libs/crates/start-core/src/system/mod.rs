@@ -716,7 +716,7 @@ pub async fn metrics_follow(
                     ws.close_result(result).await.log_err();
                 },
                 Duration::from_secs(30),
-            )?,
+            ),
         )
         .await;
     Ok(MetricsFollowResponse {
