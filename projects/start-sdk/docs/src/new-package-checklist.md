@@ -55,6 +55,8 @@ The scaffold names its arbitrary ids `example-*` (`example-volume`, `example-ima
 - Write `instructions.md` (per [Writing Instructions](writing-instructions.md)).
 - Fill in `UPDATING.md` — what "upstream" means for this package, where the pin lives, and how
   to bump it.
+- Fill in `SECURITY.md` with your security contact, and enable private vulnerability reporting
+  on the repository (see [Project Structure](project-structure.md#securitymd)).
 - Replace the comment in `AGENTS.md` with this package's own instructions, or delete it. A
   simple package needs none.
 

@@ -52,6 +52,7 @@ my-service-startos/
 ├── package-lock.json
 ├── .prettierrc             # One line pointing at the SDK's Prettier config
 ├── README.md               # Service documentation (see Writing READMEs)
+├── SECURITY.md             # How to report a vulnerability in this package
 ├── tsconfig.json
 ├── UPDATING.md             # Per-package upstream-version tracking
 └── upstream-project/       # Git submodule (optional)
@@ -365,6 +366,14 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 **Every package has one.** When the upstream is frozen, or the package builds only its own code, it says so and still covers every image it pins.
 
 **It holds the recipe and nothing else.** A fact the bump depends on stays: a carried patch that must keep applying, a cadence rule that decides whether to bump at all, a constraint between two pins. Everything else goes: this guide's rules, which it never restates; how to test a bump, which belongs to the reviewer and to the PR that needed it; how the package works, which is `README.md`; why it was built that way, which is the commit history; and repo mechanics a bump doesn't touch, which are `AGENTS.md`.
+
+### SECURITY.md
+
+How to report a vulnerability in this package privately: an address you read, an OpenPGP key if you have one, and GitHub's private vulnerability reporting, which you enable under the repository's **Settings → Security**. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+
+It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
+
+A package in the Start9 Community Registry keeps the template's line naming <security@start9.com> as the fallback when the developer doesn't answer. Delete that line for a package distributed only through your own registry.
 
 ## assets/
 

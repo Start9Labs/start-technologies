@@ -29,7 +29,7 @@ The community registries, in promotion order:
 
 ### Initial Submission
 
-1. **Email <submissions@start9.com>** with a link to your public GitHub repository.
+1. **Email <submissions@start9.com>** with a link to your public GitHub repository. Its `SECURITY.md` must name a contact you read; Start9 points vulnerability reports for your package there.
 2. Start9 **forks** your repo into the [Start9-Community GitHub organization](https://github.com/Start9-Community) and reviews it against this guide — correctness, conformance, docs, localization, CI. The review lands as a pull request on the fork, so you see every change before it merges.
 3. **The fork is the upstream from that point on.** Anything left for you to fix, and every later version, is a PR against the fork — not your original repo.
 
