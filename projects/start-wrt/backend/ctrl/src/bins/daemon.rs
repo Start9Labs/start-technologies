@@ -149,9 +149,10 @@ async fn inner_main() -> Result<(), Error> {
         server_identity,
     };
 
-    // Adopted, not merely in the role: a candidate behaves as a router until a
-    // main router takes it.
-    let is_access_point = crate::access_points::load_role().is_adopted();
+    // In the role, adopted or not: a released access point holds no WAN, no
+    // addresses and no DHCP, and serves nothing until a main router takes it.
+    let is_access_point =
+        crate::access_points::load_role().role == crate::access_points::RouterRole::AccessPoint;
     if setup_mode {
         tracing::info!("setup mode detected (booted from removable media)");
 
@@ -192,11 +193,12 @@ async fn inner_main() -> Result<(), Error> {
         // An access point holds nothing the main router does not push.
         crate::update::check_pending_update_marker();
         // The guard variant lives under /usr/share, which an upgrade replaces.
-        let uplink = crate::access_points::load_role().uplink.unwrap_or_default();
-        match crate::bridge_filters::sync_ap(&uplink).await {
-            Ok(true) => reload_firewall().await,
-            Ok(false) => {}
-            Err(e) => tracing::error!("Access point bridge filters not written: {e}"),
+        if let Some(uplink) = crate::access_points::load_role().uplink {
+            match crate::bridge_filters::sync_ap(&uplink).await {
+                Ok(true) => reload_firewall().await,
+                Ok(false) => {}
+                Err(e) => tracing::error!("Access point bridge filters not written: {e}"),
+            }
         }
     } else {
         // Normal mode: restore WiFi + manage captive portal state

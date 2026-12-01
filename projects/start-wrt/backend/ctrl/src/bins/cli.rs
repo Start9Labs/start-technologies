@@ -36,6 +36,14 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
+        Some("access-point-boot") => {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::ap::boot_dark("/etc/config")) {
+                eprintln!("access-point-boot failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("verify") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
             if let Err(e) = rt.block_on(crate::verify::run_verify()) {

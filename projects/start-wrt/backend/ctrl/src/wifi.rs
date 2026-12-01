@@ -1899,7 +1899,7 @@ async fn wait_for_radio_setup() {
     }
 }
 
-async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
+pub(crate) async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
     let windows = parse_windows(&read_blackout_windows(uci_root).await?);
     let (day, minute) = crate::profiles::chrono_now().await;
     Ok(windows_contain_now(&windows, day, minute))

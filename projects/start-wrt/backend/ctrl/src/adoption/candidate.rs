@@ -400,6 +400,7 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
             .or_else(|| access_points::load_role().uplink)
             .ok_or_else(|| Error::new(eyre!("no uplink port known"), ErrorKind::Network))?;
         crate::ap::write_base_layout(&mut cfgs, &uplink, &Default::default())?;
+        crate::ap::write_released(&mut cfgs, &uplink)?;
         let device = crate::backhaul::interface_device(&cfgs, crate::backhaul::BACKHAUL_INTERFACE)
             .ok_or_else(|| Error::new(eyre!("no backhaul written"), ErrorKind::Network))?;
         endpoint = format!("{main_ip}%{device}");
@@ -434,7 +435,6 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/sysntpd").arg("restart"))
             .await;
-    crate::liveness::start();
     crate::control::start();
     Ok(())
 }

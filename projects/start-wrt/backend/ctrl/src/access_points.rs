@@ -94,6 +94,10 @@ pub struct AccessPoint {
     /// Its tunnel is receiving traffic.
     #[serde(default)]
     pub live: bool,
+    /// It reported its radios off and access ports cut; unset before it
+    /// reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<bool>,
     /// Access ports by name: the profile VLAN each carries untagged, or none.
     /// Set by the admin (`set-ports`); carried in every payload.
     #[serde(default)]
@@ -236,8 +240,38 @@ pub struct SyncSnapshot {
     pub passwords: Vec<PasswordSpec>,
     /// Access ports by name: the profile VLAN each carries untagged, or none.
     pub ports: BTreeMap<String, Option<u16>>,
+    /// The main router's Wi-Fi settings by band (`2g`, `5g`, `6g`). A band it
+    /// does not list stays off.
+    #[serde(default)]
+    pub bands: BTreeMap<String, BandPolicy>,
+    /// The main router's Wi-Fi blackout schedule is in a window: every radio is
+    /// off.
+    #[serde(default)]
+    pub blackout: bool,
 }
 rpc_toolkit::reflect_ts!(SyncSnapshot);
+
+impl SyncSnapshot {
+    pub fn band(&self, band: &str) -> BandPolicy {
+        self.bands.get(band).copied().unwrap_or_default()
+    }
+
+    /// Whether radios on this band transmit while the access point serves.
+    pub fn radio_on(&self, band: &str) -> bool {
+        !self.blackout && self.band(band).enabled
+    }
+}
+
+/// One band's Wi-Fi settings on the main router.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct BandPolicy {
+    pub enabled: bool,
+    pub hidden: bool,
+}
+rpc_toolkit::reflect_ts!(BandPolicy);
 
 /// A profile as its VLAN crosses the trunk.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
@@ -633,7 +667,7 @@ pub(crate) async fn persist_generation(generation: u64) -> Result<(), Error> {
     persist_role(&role).await
 }
 
-async fn persist_json<T: Serialize>(path: &str, value: &T) -> Result<(), Error> {
+pub(crate) async fn persist_json<T: Serialize>(path: &str, value: &T) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt;
 
     let content = serde_json::to_string_pretty(value)
@@ -817,6 +851,14 @@ mod tests {
                 vlan_tag: 101,
             }],
             ports: BTreeMap::from([("eth0".into(), Some(101)), ("eth2".into(), None)]),
+            bands: BTreeMap::from([(
+                "5g".into(),
+                BandPolicy {
+                    enabled: true,
+                    hidden: true,
+                },
+            )]),
+            blackout: true,
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"vlanTag\":101"));

@@ -39,7 +39,8 @@ const FIRMWARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const FIRMWARE_FILE: &str = "/tmp/firmware.bin";
 
 static RUNNING: Mutex<bool> = Mutex::new(false);
-/// The main router's current generation, as its last status call said it.
+/// The main router's current generation, as its last status call since
+/// contact resumed said it; 0 before one.
 static MAIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// This access point's own firmware update, once the main router has ordered
 /// one.
@@ -47,9 +48,15 @@ static AP_UPDATE: Mutex<Option<ApUpdate>> = Mutex::new(None);
 /// The image the main router ordered, until it arrives.
 static ORDER: Mutex<Option<FirmwareOrder>> = Mutex::new(None);
 
-/// The generation the main router last announced; 0 before any contact.
+/// The generation the main router announced since contact resumed; 0 before.
 pub fn main_generation() -> u64 {
     MAIN_GENERATION.load(Ordering::Relaxed)
+}
+
+/// Contact is lost: what the main router announced before says nothing about
+/// what it holds now.
+pub fn forget_main_generation() {
+    MAIN_GENERATION.store(0, Ordering::Relaxed);
 }
 
 fn main_address() -> Option<IpAddr> {
@@ -326,23 +333,28 @@ async fn only_the_main_router(
     next.run(req).await
 }
 
-/// Back to a candidate: the tunnel goes, the base layout stays, and the
-/// candidate listener answers the next main router on the backhaul.
+/// Back to a candidate: the tunnel goes, the base layout stays dark with the
+/// former main router's keys gone, and the candidate listener answers the next
+/// main router on the backhaul.
 async fn release_self() -> Result<(), Error> {
+    let mut role = access_points::load_role();
+    if let Some(uplink) = &role.uplink {
+        crate::ap::release(uplink).await?;
+    }
     {
         let arena = Arena::new();
         let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall", "system"]).await?;
         crate::mgmt_tunnel::remove_ap_end(&mut cfgs)?;
         dump_all("/etc/config", cfgs).await?;
     }
-    let mut role = access_points::load_role();
     role.main_key = None;
     role.main_endpoint = None;
     role.main_address = None;
     role.generation = 0;
     access_points::persist_role(&role).await?;
-    MAIN_GENERATION.store(0, Ordering::Relaxed);
+    forget_main_generation();
     crate::mgmt_tunnel::reload_services().await;
+    crate::ap::reload_all().await;
     crate::activity::log(
         "access-point",
         "released",

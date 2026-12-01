@@ -6,6 +6,11 @@
 //! password, port assignment and the country is the main router's last
 //! payload. An interface, VLAN or Wi-Fi network the payload did not name is
 //! removed on apply.
+//!
+//! Serving is a state of its UCI, not of the running system: while dark, every
+//! radio is disabled and every access port's device is disabled, so netifd and
+//! hostapd bring nothing up at boot until the daemon decides to serve
+//! (`liveness`). An access point in the role boots dark (`boot_dark`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +18,7 @@ use uciedit::openwrt::{
     DeviceType, FirewallTarget, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
     WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode, WifiStation, WifiVlan,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs};
+use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
 
 use crate::access_points::{self, RouterRole, SyncSnapshot};
 use crate::backhaul::{
@@ -31,6 +36,17 @@ const ADMIN_INTERFACE: &str = "lan";
 /// Present while the main router's payload format is newer than this firmware
 /// reads. Outside the sysupgrade keep list: new firmware starts without it.
 const NEEDS_UPDATE_PATH: &str = "/etc/startwrt/needs-update";
+/// The payload applied last, which a resume writes back. Holds Wi-Fi keys.
+const PAYLOAD_PATH: &str = "/etc/startwrt/ap-payload.json";
+const CONFIGS: &[&str] = &["network", "firewall", "dhcp", "wireless"];
+
+/// A port's netifd device; `enabled '0'` keeps its link down.
+#[derive(Debug, TypedSection)]
+#[uci(ty = "device")]
+struct PortDevice {
+    name: String,
+    enabled: Option<bool>,
+}
 
 /// The main router's payload needs newer firmware than this.
 pub fn needs_update() -> bool {
@@ -209,11 +225,95 @@ pub fn write_base_layout(
     Ok(())
 }
 
-/// Every profile VLAN, every access port, every Wi-Fi password, from the payload.
+fn is_wireless_port(port: &str) -> bool {
+    port.starts_with("wlan") || port.starts_with("phy")
+}
+
+/// The bridge's ports other than the uplink and the radios.
+fn access_ports(cfgs: &Configs, uplink: &str) -> Result<Vec<String>, Error> {
+    let bridge = bridge_name(cfgs)?;
+    Ok(cfgs["network"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<NetworkDevice>().ok())
+        .filter(|d| d.ty == Some(DeviceType::BRIDGE) && d.name == bridge)
+        .flat_map(|d| d.ports)
+        .filter(|p| p != uplink && !is_wireless_port(p))
+        .collect())
+}
+
+fn set_port_enabled(cfgs: &mut Configs, port: &str, enabled: bool) -> Result<(), Error> {
+    for section in &mut cfgs["network"].sections {
+        let Ok(mut dev) = section.get::<PortDevice>() else {
+            continue;
+        };
+        if dev.name != port || section.get::<NetworkDevice>().is_ok_and(|d| d.ty.is_some()) {
+            continue;
+        }
+        if dev.enabled != Some(enabled) {
+            dev.enabled = Some(enabled);
+            section.set(&dev)?;
+        }
+        return Ok(());
+    }
+    if !enabled {
+        cfgs["network"].append(
+            &PortDevice {
+                name: port.to_string(),
+                enabled: Some(false),
+            },
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+/// Dark: every radio disabled and every access port's link down. Written at
+/// adoption, at boot, on release, and whenever the access point stops serving.
+pub fn write_dark(cfgs: &mut Configs, uplink: &str) -> Result<(), Error> {
+    for port in access_ports(cfgs, uplink)? {
+        set_port_enabled(cfgs, &port, false)?;
+    }
+    for section in &mut cfgs["wireless"].sections {
+        let Some(mut device) = section.get_typed::<WifiDevice>()? else {
+            continue;
+        };
+        if !device.disabled {
+            device.disabled = true;
+            section.set(&device)?;
+        }
+    }
+    Ok(())
+}
+
+/// Dark, with every Wi-Fi key and profile network the last payload wrote gone:
+/// a released access point serves nothing of its former main router.
+pub fn write_released(cfgs: &mut Configs, uplink: &str) -> Result<(), Error> {
+    write_dark(cfgs, uplink)?;
+    cfgs["wireless"]
+        .sections
+        .retain(|s| s.ty() != "wifi-station" && s.ty() != "wifi-vlan");
+    for section in &mut cfgs["wireless"].sections {
+        let Some(mut iface) = section.get_typed::<WifiInterface>()? else {
+            continue;
+        };
+        if iface.mode == WifiMode::AP {
+            iface.key = None;
+            iface.dynamic_vlan = WifiDynamicVlan::REQUIRED;
+            section.set(&iface)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every profile VLAN, every access port, every Wi-Fi password, from the
+/// payload. A port or radio carries traffic only when `serve` is set;
+/// otherwise the result is dark.
 pub fn write_snapshot(
     cfgs: &mut Configs,
     snapshot: &SyncSnapshot,
     uplink: &str,
+    serve: bool,
 ) -> Result<(), Error> {
     let tags: BTreeSet<u16> = snapshot.profiles.iter().map(|p| p.vlan_tag).collect();
     write_base_layout(cfgs, uplink, &tags)?;
@@ -245,7 +345,7 @@ pub fn write_snapshot(
         let wireless: Vec<String> = dev
             .ports
             .iter()
-            .filter(|p| p.starts_with("wlan") || p.starts_with("phy"))
+            .filter(|p| is_wireless_port(p))
             .cloned()
             .collect();
         dev.ports = std::iter::once(uplink.to_string())
@@ -297,11 +397,18 @@ pub fn write_snapshot(
         let Some(name) = s.name() else { return true };
         kept.contains(&*name)
     });
-    write_wireless(cfgs, snapshot)?;
+    write_wireless(cfgs, snapshot, serve)?;
+    if serve {
+        for (port, tag) in &snapshot.ports {
+            set_port_enabled(cfgs, port, tag.is_some())?;
+        }
+    } else {
+        write_dark(cfgs, uplink)?;
+    }
     Ok(())
 }
 
-fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot) -> Result<(), Error> {
+fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot, serve: bool) -> Result<(), Error> {
     let admin_key = snapshot
         .passwords
         .iter()
@@ -330,7 +437,8 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot) -> Result<(), Err
             })?
             .to_string();
         ap_ifaces.push((name, iface.device.clone()));
-        let five_ghz = bands.get(&iface.device).is_some_and(|b| b == "5g");
+        let band = bands.get(&iface.device).map(String::as_str).unwrap_or("");
+        let five_ghz = band == "5g";
         iface.ssid = if snapshot.broadcast_separately && five_ghz {
             format!("{}-5G", snapshot.ssid)
         } else {
@@ -343,7 +451,7 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot) -> Result<(), Err
         } else {
             WifiDynamicVlan::REQUIRED
         };
-        iface.hidden = false;
+        iface.hidden = snapshot.band(band).hidden;
         iface.maxassoc = None;
         section.set(&iface)?;
     }
@@ -357,10 +465,11 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot) -> Result<(), Err
         if !ap_ifaces.iter().any(|(_, dev)| *dev == name) {
             continue;
         }
-        device.disabled = false;
+        device.disabled = !(serve && snapshot.radio_on(&device.band));
         device.country = snapshot.country.clone();
         // Each radio picks the clearest channel it hears.
         device.channel = uciedit::openwrt::WifiChannel::Auto;
+        device.acs_exclude_dfs = Some(true);
         section.set(&device)?;
     }
     cfgs["wireless"]
@@ -445,24 +554,14 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     if !accept_generation(role.generation, snapshot.generation)? {
         return Ok(());
     }
-    let mut retries = 4;
-    loop {
-        let arena = Arena::new();
-        let mut cfgs = parse_all(
-            "/etc/config",
-            &arena,
-            &["network", "firewall", "dhcp", "wireless"],
-        )
+    let unchanged = load_payload().is_some_and(|last| same_settings(&last, snapshot));
+    if !unchanged {
+        persist_payload(snapshot).await?;
+        let serve = crate::liveness::serving();
+        rewrite("/etc/config", |cfgs| {
+            write_snapshot(cfgs, snapshot, &uplink, serve)
+        })
         .await?;
-        write_snapshot(&mut cfgs, snapshot, &uplink)?;
-        match dump_all("/etc/config", cfgs).await {
-            Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
-                retries -= 1;
-                continue;
-            }
-            Err(e) => return Err(e.into()),
-            Ok(()) => break,
-        }
     }
     access_points::persist_generation(snapshot.generation).await?;
     crate::activity::log(
@@ -472,17 +571,117 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
         &format!("Applied configuration generation {}", snapshot.generation),
         None,
     );
-    std::thread::spawn(|| {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("reload runtime")
-            .block_on(async {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                reload_all().await;
-            });
-    });
+    if !unchanged {
+        std::thread::spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("reload runtime")
+                .block_on(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    reload_all().await;
+                });
+        });
+    }
     Ok(())
+}
+
+/// Whether two payloads write the same configuration; the generation aside.
+pub fn same_settings(a: &SyncSnapshot, b: &SyncSnapshot) -> bool {
+    SyncSnapshot {
+        generation: b.generation,
+        ..a.clone()
+    } == *b
+}
+
+fn load_payload() -> Option<SyncSnapshot> {
+    std::fs::read_to_string(PAYLOAD_PATH)
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+}
+
+async fn persist_payload(snapshot: &SyncSnapshot) -> Result<(), Error> {
+    access_points::persist_json(PAYLOAD_PATH, snapshot).await
+}
+
+/// Reads, edits and writes `configs`, retrying when another writer got there
+/// first. Returns whether anything changed.
+async fn rewrite(
+    root: &str,
+    edit: impl for<'a> Fn(&mut Configs<'a>) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(root, &arena, CONFIGS).await?;
+        let before = render(&cfgs);
+        edit(&mut cfgs)?;
+        if render(&cfgs) == before {
+            return Ok(false);
+        }
+        match dump_all(root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(e) => return Err(e.into()),
+            Ok(()) => return Ok(true),
+        }
+    }
+}
+
+fn render(cfgs: &Configs) -> String {
+    CONFIGS
+        .iter()
+        .flat_map(|c| cfgs[*c].sections.iter())
+        .flat_map(|s| s.lines.iter().map(|l| l.to_string()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Writes the serving state into UCI and reloads what it changed. Serving
+/// writes the last payload back; with none on record the result stays dark.
+pub async fn set_serving(serve: bool) -> Result<(), Error> {
+    let Some(uplink) = access_points::load_role().uplink else {
+        return Err(Error::new(
+            eyre!("this access point has no uplink on record"),
+            ErrorKind::Uninitialized,
+        ));
+    };
+    let payload = load_payload();
+    let changed = rewrite("/etc/config", |cfgs| match (&payload, serve) {
+        (Some(p), true) => write_snapshot(cfgs, p, &uplink, true),
+        _ => write_dark(cfgs, &uplink),
+    })
+    .await?;
+    if changed {
+        reload_all().await;
+    }
+    Ok(())
+}
+
+/// Writes an access point's UCI dark before netifd starts, whatever it was
+/// serving when it went down. A router outside the role is left alone.
+pub async fn boot_dark(root: &str) -> Result<(), Error> {
+    let role = access_points::load_role();
+    if role.role != RouterRole::AccessPoint {
+        return Ok(());
+    }
+    let Some(uplink) = role.uplink else {
+        return Ok(());
+    };
+    rewrite(root, |cfgs| write_dark(cfgs, &uplink)).await?;
+    Ok(())
+}
+
+/// Released: dark, with the former main router's keys and the stored payload
+/// gone.
+pub async fn release(uplink: &str) -> Result<(), Error> {
+    rewrite("/etc/config", |cfgs| write_released(cfgs, uplink)).await?;
+    match tokio::fs::remove_file(PAYLOAD_PATH).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::new(
+            eyre!("remove {PAYLOAD_PATH}: {e}"),
+            ErrorKind::Filesystem,
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Network before Wi-Fi: hostapd attaches its interfaces to the bridge after
@@ -565,6 +764,14 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
                 },
             ],
             ports: BTreeMap::from([("eth0".to_string(), Some(101))]),
+            bands: BTreeMap::from([(
+                "2g".to_string(),
+                crate::access_points::BandPolicy {
+                    enabled: true,
+                    hidden: false,
+                },
+            )]),
+            blackout: false,
         }
     }
 
@@ -622,7 +829,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         )
         .await
         .unwrap();
-        write_snapshot(&mut cfgs, &snapshot(), "eth1").unwrap();
+        write_snapshot(&mut cfgs, &snapshot(), "eth1", true).unwrap();
         let net = dump(&cfgs, "network");
         assert!(net.contains("option vlan '101'"), "{net}");
         assert!(net.contains("list ports 'eth0:u*'"), "{net}");
@@ -668,9 +875,155 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         .unwrap();
         let mut s = snapshot();
         s.ports.insert("eth0".into(), Some(7));
-        assert!(write_snapshot(&mut cfgs, &s, "eth1").is_err());
+        assert!(write_snapshot(&mut cfgs, &s, "eth1", true).is_err());
         let mut s = snapshot();
         s.ports.insert("eth1".into(), None);
-        assert!(write_snapshot(&mut cfgs, &s, "eth1").is_err());
+        assert!(write_snapshot(&mut cfgs, &s, "eth1", true).is_err());
+    }
+
+    async fn parsed<'a>(dir: &tempfile::TempDir, arena: &'a Arena) -> Configs<'a> {
+        parse_all(dir.path(), arena, CONFIGS).await.unwrap()
+    }
+
+    /// netifd brings a device up unless it says `enabled '0'`.
+    fn port_up(cfgs: &Configs, port: &str) -> bool {
+        cfgs["network"]
+            .sections
+            .iter()
+            .filter(|s| s.get::<NetworkDevice>().is_ok_and(|d| d.ty.is_none()))
+            .filter_map(|s| s.get::<PortDevice>().ok())
+            .find(|d| d.name == port)
+            .and_then(|d| d.enabled)
+            != Some(false)
+    }
+
+    fn radio_disabled(cfgs: &Configs) -> Vec<bool> {
+        cfgs["wireless"]
+            .sections
+            .iter()
+            .filter_map(|s| s.get_typed::<WifiDevice>().ok().flatten())
+            .map(|d| d.disabled)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_payload_written_dark_serves_nothing_until_served() {
+        let dir = fixture().await;
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        write_snapshot(&mut cfgs, &snapshot(), "eth1", false).unwrap();
+        assert_eq!(radio_disabled(&cfgs), vec![true]);
+        assert!(!port_up(&cfgs, "eth0"));
+        assert!(port_up(&cfgs, "eth1"), "the uplink stays up");
+        let wl = dump(&cfgs, "wireless");
+        assert!(wl.contains("option key 'guestpassword'"), "{wl}");
+
+        write_snapshot(&mut cfgs, &snapshot(), "eth1", true).unwrap();
+        assert_eq!(radio_disabled(&cfgs), vec![false]);
+        assert!(port_up(&cfgs, "eth0"));
+
+        write_dark(&mut cfgs, "eth1").unwrap();
+        assert_eq!(radio_disabled(&cfgs), vec![true]);
+        assert!(!port_up(&cfgs, "eth0"));
+    }
+
+    #[tokio::test]
+    async fn an_unassigned_access_port_stays_down_while_serving() {
+        let dir = fixture().await;
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        let mut s = snapshot();
+        s.ports.insert("eth2".into(), None);
+        write_snapshot(&mut cfgs, &s, "eth1", true).unwrap();
+        assert!(port_up(&cfgs, "eth0"));
+        assert!(!port_up(&cfgs, "eth2"));
+    }
+
+    #[tokio::test]
+    async fn adoption_leaves_the_factory_wifi_off_and_keyless() {
+        let dir = fixture().await;
+        tokio::fs::write(
+            dir.path().join("wireless"),
+            "config wifi-device 'radio0'\n\toption type 'mac80211'\n\toption band '2g'\n\toption channel '1'\n\toption disabled '0'\n\n\
+             config wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'StartWRT'\n\toption encryption 'psk2'\n\toption key 'stickerpassword'\n",
+        )
+        .await
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        write_base_layout(&mut cfgs, "eth1", &BTreeSet::new()).unwrap();
+        write_released(&mut cfgs, "eth1").unwrap();
+        assert_eq!(radio_disabled(&cfgs), vec![true]);
+        assert!(!port_up(&cfgs, "eth0"));
+        let wl = dump(&cfgs, "wireless");
+        assert!(!wl.contains("stickerpassword"), "{wl}");
+    }
+
+    #[tokio::test]
+    async fn release_drops_every_key_and_profile_network() {
+        let dir = fixture().await;
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        write_snapshot(&mut cfgs, &snapshot(), "eth1", true).unwrap();
+        write_released(&mut cfgs, "eth1").unwrap();
+        let wl = dump(&cfgs, "wireless");
+        assert!(!wl.contains("password"), "{wl}");
+        assert!(
+            !wl.contains("wifi-station") && !wl.contains("wifi-vlan"),
+            "{wl}"
+        );
+        assert_eq!(radio_disabled(&cfgs), vec![true]);
+        assert!(!port_up(&cfgs, "eth0"));
+    }
+
+    #[tokio::test]
+    async fn the_main_routers_wifi_policy_reaches_each_band() {
+        let dir = fixture().await;
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        let mut s = snapshot();
+        s.bands.get_mut("2g").unwrap().hidden = true;
+        write_snapshot(&mut cfgs, &s, "eth1", true).unwrap();
+        let wl = dump(&cfgs, "wireless");
+        assert!(wl.contains("option hidden '1'"), "{wl}");
+        assert!(wl.contains("option acs_exclude_dfs '1'"), "{wl}");
+        assert_eq!(radio_disabled(&cfgs), vec![false]);
+
+        s.bands.get_mut("2g").unwrap().enabled = false;
+        write_snapshot(&mut cfgs, &s, "eth1", true).unwrap();
+        assert_eq!(
+            radio_disabled(&cfgs),
+            vec![true],
+            "Wi-Fi off on the main router"
+        );
+
+        let mut s = snapshot();
+        s.blackout = true;
+        write_snapshot(&mut cfgs, &s, "eth1", true).unwrap();
+        assert_eq!(
+            radio_disabled(&cfgs),
+            vec![true],
+            "inside a blackout window"
+        );
+        assert!(port_up(&cfgs, "eth0"), "ports are not Wi-Fi");
+
+        let mut s = snapshot();
+        s.bands.clear();
+        write_snapshot(&mut cfgs, &s, "eth1", true).unwrap();
+        assert_eq!(
+            radio_disabled(&cfgs),
+            vec![true],
+            "a band the main router lacks"
+        );
+    }
+
+    #[test]
+    fn a_new_generation_of_the_same_settings_is_the_same() {
+        let a = snapshot();
+        let mut b = snapshot();
+        b.generation = 9;
+        assert!(same_settings(&a, &b));
+        b.passwords.pop();
+        assert!(!same_settings(&a, &b));
     }
 }

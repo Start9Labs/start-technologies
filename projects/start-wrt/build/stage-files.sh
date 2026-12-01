@@ -218,6 +218,19 @@ start() {
 MIGRATEEOF
 chmod +x "${FILES_DIR}/etc/init.d/startwrt-migrate"
 
+# An access point boots dark: radios and access ports stay down until the
+# daemon has confirmed its settings with the main router.
+cat > "${FILES_DIR}/etc/init.d/startwrt-access-point" << 'APEOF'
+#!/bin/sh /etc/rc.common
+
+START=16
+
+start() {
+    /usr/bin/startwrt-cli access-point-boot 2>&1 | logger -t startwrt-access-point
+}
+APEOF
+chmod +x "${FILES_DIR}/etc/init.d/startwrt-access-point"
+
 # sysupgrade keep.d — additional files to include in config backups
 mkdir -p "${FILES_DIR}/lib/upgrade/keep.d"
 cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
@@ -251,6 +264,8 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 # The main router's sync generation. Lost, it restarts at one and every access
 # point refuses the payload as older than what it applied.
 /etc/startwrt/sync.json
+# An access point's last payload, which it writes back when it resumes serving.
+/etc/startwrt/ap-payload.json
 KEEPEOF
 
 echo "==> Staging complete."

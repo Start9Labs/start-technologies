@@ -16,7 +16,7 @@
 //! two to three minutes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::access_points::{self, RouterRole};
@@ -127,15 +127,10 @@ fn probe(addr: &str) {
 
 static RUNNING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
-/// Starts the loop this router's role calls for, once. On its own thread:
-/// adoption calls this from a runtime that ends with the exchange.
+/// Starts the loop, once. Each tick follows the role on record, so a router
+/// adopted or released while it runs switches sides without a restart. On its
+/// own thread: adoption calls this from a runtime that ends with the exchange.
 pub fn start() {
-    let role = access_points::load_role();
-    let run: fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = match role.role {
-        RouterRole::Main => || Box::pin(run_main()),
-        RouterRole::AccessPoint if role.main_key.is_some() => || Box::pin(run_ap()),
-        RouterRole::AccessPoint => return,
-    };
     {
         let mut running = RUNNING.lock().unwrap();
         if *running {
@@ -156,6 +151,22 @@ pub fn start() {
     {
         tracing::error!("liveness: failed to start thread: {e}");
         *RUNNING.lock().unwrap() = false;
+    }
+}
+
+async fn run() {
+    let mut main = MainSide::default();
+    let mut ap = ApSide::default();
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let role = access_points::load_role();
+        match role.role {
+            RouterRole::Main => main.tick().await,
+            RouterRole::AccessPoint if role.is_adopted() => ap.tick(&role).await,
+            RouterRole::AccessPoint => ap.reset(),
+        }
     }
 }
 
@@ -223,36 +234,67 @@ async fn repin_endpoint(interface: &str, public_key: &str, endpoint: &str) {
     }
 }
 
-async fn run_main() {
-    let mut monitors: BTreeMap<String, Monitor> = BTreeMap::new();
-    let mut pusher = crate::sync::Pusher::default();
-    let mut tick = tokio::time::interval(TICK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_persist = Instant::now();
-    loop {
-        tick.tick().await;
+/// The endpoint `wg` reported, with its scope moved to `device`.
+pub fn rescope_endpoint(endpoint: &str, device: &str) -> Option<String> {
+    let (host, port) = endpoint.strip_prefix('[')?.split_once("]:")?;
+    let (ip, scope) = host.split_once('%')?;
+    (scope != device).then(|| format!("[{ip}%{device}]:{port}"))
+}
+
+fn backhaul_device() -> Option<String> {
+    let arena = uciedit::Arena::new();
+    let file = std::fs::File::open("/etc/config/network").ok()?;
+    let network = uciedit::Config::parse_io(&arena, file).ok()?;
+    network
+        .sections
+        .iter()
+        .find(|s| {
+            s.ty() == "interface"
+                && s.name().as_deref() == Some(crate::backhaul::BACKHAUL_INTERFACE)
+        })
+        .and_then(|s| s.get::<uciedit::openwrt::NetworkInterface>().ok())
+        .map(|i| i.device)
+}
+
+#[derive(Default)]
+struct MainSide {
+    monitors: BTreeMap<String, Monitor>,
+    pusher: crate::sync::Pusher,
+    last_persist: Option<Instant>,
+}
+
+impl MainSide {
+    async fn tick(&mut self) {
         let now = Instant::now();
         let now_unix = unix_now();
+        let backhaul = backhaul_device();
         let _guard = access_points::REGISTRY_LOCK.lock().await;
         let mut registry = access_points::load_registry();
-        monitors.retain(|name, _| registry.iter().any(|s| s.name == *name));
+        self.monitors
+            .retain(|name, _| registry.iter().any(|s| s.name == *name));
         let mut changed = false;
         for ap in &mut registry {
             let interface = crate::mgmt_tunnel::ap_interface_name(&ap.name);
             probe(&ap.mgmt_address);
             let obs = observe_interface(&interface).await;
-            let live =
-                monitors
-                    .entry(ap.name.clone())
-                    .or_default()
-                    .observe(obs.as_ref(), now, now_unix);
+            let live = self.monitors.entry(ap.name.clone()).or_default().observe(
+                obs.as_ref(),
+                now,
+                now_unix,
+            );
+            if let (Some(ep), Some(device)) = (&ap.endpoint, &backhaul) {
+                if let Some(moved) = rescope_endpoint(ep, device) {
+                    ap.endpoint = Some(moved);
+                    changed = true;
+                }
+            }
             match obs.as_ref().and_then(|o| o.endpoint.as_deref()) {
-                Some(ep) if ap.endpoint.as_deref() != Some(ep) => {
+                Some(ep) if ap.endpoint.as_deref() != Some(ep) && live => {
                     ap.endpoint = Some(ep.to_string());
                     changed = true;
                 }
-                Some(_) => {}
-                None => {
+                Some(_) if live => {}
+                _ => {
                     if let (Some(ep), true) = (&ap.endpoint, obs.is_some()) {
                         repin_endpoint(&interface, &ap.public_key, ep).await;
                     }
@@ -289,11 +331,14 @@ async fn run_main() {
                 ap.last_seen = now_unix as i64;
             }
         }
-        if changed || (registry.iter().any(|s| s.live) && last_persist.elapsed() > PERSIST_EVERY) {
+        let persist_due = self
+            .last_persist
+            .is_none_or(|t| t.elapsed() > PERSIST_EVERY);
+        if changed || (registry.iter().any(|s| s.live) && persist_due) {
             if let Err(e) = access_points::persist_registry(&registry).await {
                 tracing::error!("liveness: registry not saved: {e}");
             }
-            last_persist = Instant::now();
+            self.last_persist = Some(Instant::now());
         }
         drop(_guard);
 
@@ -304,7 +349,7 @@ async fn run_main() {
             .filter(|s| s.live)
             .map(|s| s.name.clone())
             .collect();
-        match crate::sync::tick(&mut registry, &live_names, &mut pusher).await {
+        match crate::sync::tick(&mut registry, &live_names, &mut self.pusher).await {
             Ok(true) => {
                 let _guard = access_points::REGISTRY_LOCK.lock().await;
                 let mut fresh = access_points::load_registry();
@@ -328,120 +373,170 @@ async fn run_main() {
 
 // ── Access point ────────────────────────────────────────────────────────────
 
-const STATE_UNKNOWN: u8 = 0;
-const STATE_UP: u8 = 1;
-const STATE_DARK: u8 = 2;
-static AP_STATE: AtomicU8 = AtomicU8::new(STATE_UNKNOWN);
-static TUNNEL_LIVE: AtomicU8 = AtomicU8::new(0);
+/// Behind the generation the main router announced for this long, an access
+/// point that serves goes dark.
+pub const BEHIND_LIMIT: Duration = THRESHOLD;
+
+static SERVING: AtomicBool = AtomicBool::new(false);
+static TUNNEL_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether this access point's UCI serves: radios up and access ports linked.
+pub fn serving() -> bool {
+    SERVING.load(Ordering::Relaxed)
+}
 
 /// What an access point's status reports: whether its tunnel is live, and
-/// whether it is dark (`None` before the first reading).
+/// whether it is dark.
 pub fn ap_status() -> (bool, Option<bool>) {
-    let dark = match AP_STATE.load(Ordering::Relaxed) {
-        STATE_UP => Some(false),
-        STATE_DARK => Some(true),
-        _ => None,
-    };
-    (TUNNEL_LIVE.load(Ordering::Relaxed) == 1, dark)
+    (TUNNEL_LIVE.load(Ordering::Relaxed), Some(!serving()))
 }
 
-/// The main router has said which generation is current and this access point
-/// has applied it. Before the first status call nothing is known, and the
-/// access point stays dark (a tunnel alone is not enough).
-fn reconciled() -> bool {
-    let main_gen = crate::control::main_generation();
-    main_gen > 0 && access_points::load_role().generation >= main_gen
+/// One reading of what decides whether an access point may serve.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApReading {
+    /// The management tunnel receives traffic.
+    pub live: bool,
+    /// This firmware cannot read the main router's payload format.
+    pub needs_update: bool,
+    /// The generation the main router announced since contact resumed; 0 before.
+    pub announced: u64,
+    /// The generation this access point applied last.
+    pub applied: u64,
 }
 
-/// Bridge ports that are neither the uplink nor a radio.
-pub fn access_ports(uplink: &str) -> Vec<String> {
-    let bridge = crate::ethernet::DEFAULT_LAN_BRIDGE;
-    std::fs::read_dir(format!("/sys/class/net/{bridge}/brif"))
-        .map(|d| {
-            d.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n != uplink && !n.starts_with("wlan") && !n.starts_with("phy"))
-                .collect()
+/// When an access point may serve. It serves only while its tunnel has been
+/// live for [`RESUME_AFTER`], the main router has announced its generation
+/// since contact resumed and this access point has applied it, and its
+/// firmware reads the payload format. It goes dark as soon as the tunnel is
+/// dark, the format is unreadable, or it has been behind the announced
+/// generation for [`BEHIND_LIMIT`]. It starts dark.
+#[derive(Debug, Default)]
+pub struct ApGate {
+    serving: bool,
+    live_since: Option<Instant>,
+    behind_since: Option<Instant>,
+}
+
+impl ApGate {
+    pub fn serving(&self) -> bool {
+        self.serving
+    }
+
+    /// The serving state to write, when it changes.
+    pub fn step(&mut self, r: &ApReading, now: Instant) -> Option<bool> {
+        if r.live {
+            self.live_since.get_or_insert(now);
+        } else {
+            self.live_since = None;
+        }
+        let behind = r.announced == 0 || r.applied < r.announced;
+        if behind {
+            self.behind_since.get_or_insert(now);
+        } else {
+            self.behind_since = None;
+        }
+        let held =
+            |since: Option<Instant>, d: Duration| since.is_some_and(|t| now.duration_since(t) >= d);
+        let serve = r.live
+            && !r.needs_update
+            && if self.serving {
+                !held(self.behind_since, BEHIND_LIMIT)
+            } else {
+                !behind && held(self.live_since, RESUME_AFTER)
+            };
+        (serve != self.serving).then(|| {
+            self.serving = serve;
+            serve
         })
-        .unwrap_or_default()
-}
+    }
 
-async fn set_ports(ports: &[String], state: &str) {
-    for port in ports {
-        let _ = crate::run_quiet_async(
-            tokio::process::Command::new("ip").args(["link", "set", "dev", port, state]),
-        )
-        .await;
+    /// Records a write that failed: the previous state stays in force.
+    pub fn revert(&mut self) {
+        self.serving = !self.serving;
     }
 }
 
-/// Lost the main router, or it sends a payload this firmware cannot read.
-async fn go_dark(uplink: &str, needs_update: bool) {
-    let message = if needs_update {
+#[derive(Default)]
+struct ApSide {
+    main_key: Option<String>,
+    monitor: Monitor,
+    gate: ApGate,
+    /// UCI has been written dark since this side started.
+    settled: bool,
+}
+
+impl ApSide {
+    fn reset(&mut self) {
+        *self = Self::default();
+        SERVING.store(false, Ordering::Relaxed);
+        TUNNEL_LIVE.store(false, Ordering::Relaxed);
+    }
+
+    async fn tick(&mut self, role: &access_points::RoleMarker) {
+        if self.main_key != role.main_key {
+            self.reset();
+            self.main_key = role.main_key.clone();
+        }
+        if !self.settled {
+            match crate::ap::set_serving(false).await {
+                Ok(()) => self.settled = true,
+                Err(e) => {
+                    tracing::error!("liveness: could not write dark: {e}");
+                    return;
+                }
+            }
+        }
+        let now = Instant::now();
+        if let Some(main) = role.main_address.as_deref() {
+            probe(main);
+        }
+        let obs = observe_interface(crate::mgmt_tunnel::MAIN_INTERFACE).await;
+        let live = self.monitor.observe(obs.as_ref(), now, unix_now());
+        TUNNEL_LIVE.store(live, Ordering::Relaxed);
+        if !live {
+            crate::control::forget_main_generation();
+        }
+        let reading = ApReading {
+            live,
+            needs_update: crate::ap::needs_update(),
+            announced: crate::control::main_generation(),
+            applied: role.generation,
+        };
+        let Some(serve) = self.gate.step(&reading, now) else {
+            return;
+        };
+        if let Err(e) = crate::ap::set_serving(serve).await {
+            tracing::error!("liveness: could not write the serving state: {e}");
+            self.gate.revert();
+            return;
+        }
+        SERVING.store(serve, Ordering::Relaxed);
+        log_gate(serve, &reading);
+    }
+}
+
+fn log_gate(serve: bool, r: &ApReading) {
+    let message = if serve {
+        "The main router is back: Wi-Fi on and access ports restored"
+    } else if r.needs_update {
         "The main router's configuration needs newer firmware: Wi-Fi off and access ports cut until this access point is updated"
+    } else if r.live {
+        "Configuration from the main router is not applied: Wi-Fi off and access ports cut until it is"
     } else {
         "Lost the main router: Wi-Fi off and access ports cut until it is back"
     };
-    tracing::warn!("liveness: {message}");
-    let _ = crate::run_quiet_async(tokio::process::Command::new("wifi").arg("down")).await;
-    set_ports(&access_ports(uplink), "down").await;
-    crate::activity::log("access-point", "dark", false, message, None);
-}
-
-async fn resume(uplink: &str) {
-    tracing::info!("liveness: the main router is back; SSIDs up, access ports restored");
-    set_ports(&access_ports(uplink), "up").await;
-    let _ = crate::run_quiet_async(tokio::process::Command::new("wifi").arg("up")).await;
+    if serve {
+        tracing::info!("liveness: {message}");
+    } else {
+        tracing::warn!("liveness: {message}");
+    }
     crate::activity::log(
         "access-point",
-        "resumed",
-        true,
-        "The main router is back: Wi-Fi on and access ports restored",
+        if serve { "resumed" } else { "dark" },
+        serve,
+        message,
         None,
     );
-}
-
-async fn run_ap() {
-    let role = access_points::load_role();
-    let uplink = role.uplink.unwrap_or_default();
-    let main_address = role.main_address.unwrap_or_default();
-    let mut monitor = Monitor::default();
-    let mut tick = tokio::time::interval(TICK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut live_since: Option<Instant> = None;
-    loop {
-        tick.tick().await;
-        let now = Instant::now();
-        if !main_address.is_empty() {
-            probe(&main_address);
-        }
-        let obs = observe_interface(crate::mgmt_tunnel::MAIN_INTERFACE).await;
-        let live = monitor.observe(obs.as_ref(), now, unix_now());
-        TUNNEL_LIVE.store(live as u8, Ordering::Relaxed);
-        let needs_update = crate::ap::needs_update();
-        let serve = live && !needs_update;
-        match AP_STATE.load(Ordering::Relaxed) {
-            STATE_UP if !serve => {
-                go_dark(&uplink, needs_update).await;
-                AP_STATE.store(STATE_DARK, Ordering::Relaxed);
-            }
-            STATE_UP => {}
-            STATE_DARK if serve => {
-                let since = *live_since.get_or_insert(now);
-                if now.duration_since(since) >= RESUME_AFTER && reconciled() {
-                    resume(&uplink).await;
-                    AP_STATE.store(STATE_UP, Ordering::Relaxed);
-                    live_since = None;
-                }
-            }
-            STATE_DARK => live_since = None,
-            _ if serve => AP_STATE.store(STATE_UP, Ordering::Relaxed),
-            _ => {
-                go_dark(&uplink, needs_update).await;
-                AP_STATE.store(STATE_DARK, Ordering::Relaxed);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -516,5 +611,115 @@ mod tests {
                    18:66:96:a2:62:8c dev br-lan vlan 4094 master br-lan permanent\n";
         assert_eq!(fdb_port(fdb, "02:00:00:00:00:01").as_deref(), Some("eth0"));
         assert_eq!(fdb_port(fdb, "18:66:96:a2:62:8c"), None);
+    }
+
+    fn reading(live: bool, announced: u64, applied: u64) -> ApReading {
+        ApReading {
+            live,
+            needs_update: false,
+            announced,
+            applied,
+        }
+    }
+
+    #[test]
+    fn an_access_point_serves_only_once_contact_holds_and_it_has_caught_up() {
+        let t0 = Instant::now();
+        let mut g = ApGate::default();
+        assert!(!g.serving(), "it starts dark");
+        assert_eq!(g.step(&reading(true, 0, 5), t0), None);
+        // A tunnel alone is not enough: nothing announced since contact resumed.
+        assert_eq!(g.step(&reading(true, 0, 5), t0 + RESUME_AFTER * 3), None);
+        // Announced but not applied.
+        assert_eq!(g.step(&reading(true, 6, 5), t0 + RESUME_AFTER * 4), None);
+        assert_eq!(
+            g.step(&reading(true, 6, 6), t0 + RESUME_AFTER * 5),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn contact_must_hold_before_an_access_point_resumes() {
+        let t0 = Instant::now();
+        let mut g = ApGate::default();
+        assert_eq!(g.step(&reading(true, 3, 3), t0), None);
+        assert_eq!(g.step(&reading(true, 3, 3), t0 + TICK), None);
+        assert_eq!(g.step(&reading(true, 3, 3), t0 + RESUME_AFTER), Some(true));
+        // Losing the tunnel darkens at once.
+        assert_eq!(
+            g.step(&reading(false, 0, 3), t0 + RESUME_AFTER + TICK),
+            Some(false)
+        );
+        // And the clock restarts when it comes back.
+        let back = t0 + RESUME_AFTER + 2 * TICK;
+        assert_eq!(g.step(&reading(true, 3, 3), back), None);
+        assert_eq!(
+            g.step(&reading(true, 3, 3), back + RESUME_AFTER),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_access_point_left_behind_goes_dark() {
+        let t0 = Instant::now();
+        let mut g = ApGate::default();
+        g.step(&reading(true, 3, 3), t0);
+        assert_eq!(g.step(&reading(true, 3, 3), t0 + RESUME_AFTER), Some(true));
+        let bumped = t0 + RESUME_AFTER + TICK;
+        // A new generation the access point has not applied yet: it keeps
+        // serving while the push lands.
+        assert_eq!(g.step(&reading(true, 4, 3), bumped), None);
+        assert_eq!(g.step(&reading(true, 4, 3), bumped + TICK), None);
+        // Still behind past the limit: dark.
+        assert_eq!(
+            g.step(&reading(true, 4, 3), bumped + BEHIND_LIMIT),
+            Some(false)
+        );
+        // Applying it brings it back once contact has held.
+        assert_eq!(
+            g.step(&reading(true, 4, 4), bumped + BEHIND_LIMIT + TICK),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_payload_format_keeps_an_access_point_dark() {
+        let t0 = Instant::now();
+        let mut g = ApGate::default();
+        let r = ApReading {
+            needs_update: true,
+            ..reading(true, 3, 3)
+        };
+        g.step(&r, t0);
+        assert_eq!(g.step(&r, t0 + RESUME_AFTER * 2), None);
+        assert!(!g.serving());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_state_in_force() {
+        let t0 = Instant::now();
+        let mut g = ApGate::default();
+        g.step(&reading(true, 3, 3), t0);
+        assert_eq!(g.step(&reading(true, 3, 3), t0 + RESUME_AFTER), Some(true));
+        g.revert();
+        assert!(!g.serving());
+        assert_eq!(
+            g.step(&reading(true, 3, 3), t0 + RESUME_AFTER + TICK),
+            Some(true),
+            "retried on the next tick"
+        );
+    }
+
+    #[test]
+    fn a_learned_endpoint_follows_the_backhaul() {
+        assert_eq!(
+            rescope_endpoint("[fe80::1%br-lan.4094]:51899", "br-lan.4093").as_deref(),
+            Some("[fe80::1%br-lan.4093]:51899")
+        );
+        assert_eq!(
+            rescope_endpoint("[fe80::1%br-lan.4094]:51899", "br-lan.4094"),
+            None
+        );
+        assert_eq!(rescope_endpoint("10.0.0.2:51899", "br-lan.4094"), None);
     }
 }

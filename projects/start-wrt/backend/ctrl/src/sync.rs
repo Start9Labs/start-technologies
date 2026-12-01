@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::access_points::{
-    AccessPoint, ApUpdateState, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
+    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
 };
 use crate::ap::ADMIN_VLAN;
 use crate::prelude::*;
@@ -55,6 +55,8 @@ async fn save_state(state: &State) -> Result<(), Error> {
 pub struct Inputs {
     pub wifi: Wifi<ProfileId>,
     pub profiles: Vec<ProfileId>,
+    /// The Wi-Fi blackout schedule is in a window.
+    pub blackout: bool,
 }
 
 async fn gather() -> Result<Inputs, Error> {
@@ -65,7 +67,29 @@ async fn gather() -> Result<Inputs, Error> {
         let cfgs = uciedit::parse_all("/etc/config", &arena, &["startwrt"]).await?;
         crate::profiles::list_config(ctx, &cfgs)?
     };
-    Ok(Inputs { wifi, profiles })
+    let blackout = crate::wifi::inside_window(std::path::Path::new("/etc/config")).await?;
+    Ok(Inputs {
+        wifi,
+        profiles,
+        blackout,
+    })
+}
+
+/// Each band's settings across the main router's radios: on while any radio
+/// on it is, hidden unless an enabled one broadcasts.
+fn band_policies(wifi: &Wifi<ProfileId>) -> BTreeMap<String, BandPolicy> {
+    let mut bands: BTreeMap<String, BandPolicy> = BTreeMap::new();
+    for radio in wifi.radios.values() {
+        let policy = bands.entry(radio.band.clone()).or_insert(BandPolicy {
+            enabled: false,
+            hidden: true,
+        });
+        if radio.enabled {
+            policy.enabled = true;
+            policy.hidden &= !radio.broadcast;
+        }
+    }
+    bands
 }
 
 // ── Payload ─────────────────────────────────────────────────────────────────
@@ -114,6 +138,8 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
             })
             .map(|(n, v)| (n.clone(), *v))
             .collect(),
+        bands: band_policies(&inputs.wifi),
+        blackout: inputs.blackout,
     }
 }
 
@@ -152,18 +178,21 @@ pub fn merge_status(into: &mut AccessPoint, from: &AccessPoint) -> bool {
         into.clients.clone(),
         into.version.clone(),
         into.needs_update,
+        into.dark,
     );
     into.generation_applied = into.generation_applied.max(from.generation_applied);
     into.inventory = from.inventory.clone();
     into.clients = from.clients.clone();
     into.version = from.version.clone();
     into.needs_update = from.needs_update;
+    into.dark = from.dark;
     let after = (
         into.generation_applied,
         into.inventory.clone(),
         into.clients.clone(),
         into.version.clone(),
         into.needs_update,
+        into.dark,
     );
     clear_stale_failure(into) | (before != after)
 }
@@ -306,6 +335,10 @@ pub async fn tick(
                 }
                 if ap.needs_update != status.needs_update {
                     ap.needs_update = status.needs_update;
+                    changed = true;
+                }
+                if ap.dark != status.dark {
+                    ap.dark = status.dark;
                     changed = true;
                 }
                 if clear_stale_failure(ap) {
@@ -481,6 +514,7 @@ mod tests {
                 passwords,
             },
             profiles: vec![admin, guest],
+            blackout: false,
         }
     }
 
@@ -537,5 +571,28 @@ mod tests {
         let mut i2 = inputs();
         i2.wifi.ssid = "Other".into();
         assert_ne!(build_all(&i2, &[ap()]).1, digest);
+    }
+
+    #[test]
+    fn each_band_follows_the_main_routers_radios() {
+        let mut i = inputs();
+        let policy = band_policies(&i.wifi);
+        assert_eq!(
+            policy.get("2g"),
+            Some(&BandPolicy {
+                enabled: true,
+                hidden: false
+            })
+        );
+        assert_eq!(policy.get("5g"), None);
+        let r = i.wifi.radios.get_mut("radio0").unwrap();
+        r.broadcast = false;
+        assert!(band_policies(&i.wifi)["2g"].hidden);
+        let r = i.wifi.radios.get_mut("radio0").unwrap();
+        r.enabled = false;
+        assert!(!band_policies(&i.wifi)["2g"].enabled);
+        i.blackout = true;
+        let (snaps, _) = build_all(&i, &[ap()]);
+        assert!(snaps[0].blackout);
     }
 }
