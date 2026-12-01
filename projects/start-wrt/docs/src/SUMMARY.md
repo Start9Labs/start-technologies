@@ -6,7 +6,7 @@
 
 - [Overview](overview.md)
 
-# US Customers
+# Wi-Fi Module
 
 - [Installing the Wi-Fi Module](wifi-module.md)
 
