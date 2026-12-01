@@ -2768,6 +2768,7 @@ struct SyncSnapshot {
     ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off; never a VLAN missing from profiles
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
+    raAllow: Vec<String>,                  // MACs whose router advertisements the AP's guard forwards, as the main router's does
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
 // access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and

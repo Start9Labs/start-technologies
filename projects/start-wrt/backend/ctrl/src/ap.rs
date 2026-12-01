@@ -562,6 +562,7 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
             write_snapshot(cfgs, snapshot, &uplink, serve)
         })
         .await?;
+        crate::bridge_filters::set_ap_ra_allow(&snapshot.ra_allow).await?;
     }
     access_points::persist_generation(snapshot.generation).await?;
     crate::activity::log(
@@ -772,6 +773,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
                 },
             )]),
             blackout: false,
+            ra_allow: Vec::new(),
         }
     }
 

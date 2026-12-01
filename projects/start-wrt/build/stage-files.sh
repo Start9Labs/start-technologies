@@ -266,6 +266,8 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 /etc/startwrt/sync.json
 # An access point's last payload, which it writes back when it resumes serving.
 /etc/startwrt/ap-payload.json
+# The router advertisements an access point's guard forwards, from that payload.
+/etc/startwrt/ap-ra-allow
 KEEPEOF
 
 echo "==> Staging complete."

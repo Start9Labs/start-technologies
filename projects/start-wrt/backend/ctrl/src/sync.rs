@@ -147,6 +147,7 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
             .collect(),
         bands: band_policies(&inputs.wifi),
         blackout: inputs.blackout,
+        ra_allow: inputs.ra_allow.clone(),
     }
 }
 

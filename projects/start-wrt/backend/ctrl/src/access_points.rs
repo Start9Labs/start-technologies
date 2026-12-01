@@ -248,6 +248,10 @@ pub struct SyncSnapshot {
     /// off.
     #[serde(default)]
     pub blackout: bool,
+    /// Devices whose router advertisements the access point forwards;
+    /// lower-case MACs.
+    #[serde(default)]
+    pub ra_allow: Vec<String>,
 }
 rpc_toolkit::reflect_ts!(SyncSnapshot);
 
@@ -859,6 +863,7 @@ mod tests {
                 },
             )]),
             blackout: true,
+            ra_allow: vec!["02:00:00:00:00:01".into()],
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"vlanTag\":101"));
