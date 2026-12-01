@@ -394,6 +394,8 @@ Reference these in `main.ts` mounts by the volume ID you chose.
 
 To support user-managed local folders, attached drives and network shares, declare `sharedVolumes: true` separately. This enables user-selected grants rather than adding sources to package-owned `volumes`. See [Shared Volumes](shared-volumes.md) for optional mounting, reactive grants and backup ownership.
 
+Every service can read its own resource use from StartOS; a monitoring service declares `systemMetrics: true` to also read host, every service's and UPS metrics. See [System Metrics](system-metrics.md).
+
 ## Dependencies
 
 Define dependencies in `startos/dependencies.ts` with `sdk.Dependency.required` or `sdk.Dependency.optional`, and pass the resulting `sdk.Dependencies.of()` builder to `buildManifest({ versionGraph, manifest, dependencies, i18n })`. See [Dependencies](dependencies.md) for base requirements and runtime narrowing.

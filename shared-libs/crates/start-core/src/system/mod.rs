@@ -35,6 +35,7 @@ use crate::{MAIN_DATA, PACKAGE_DATA};
 
 mod disk_health;
 pub(crate) mod log_level;
+pub(crate) mod prometheus;
 mod temperature;
 pub(crate) mod trust_ca;
 
