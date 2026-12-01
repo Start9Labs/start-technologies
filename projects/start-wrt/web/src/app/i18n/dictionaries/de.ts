@@ -605,4 +605,10 @@ export default {
   653: '{port} sendet jedes Sicherheitsprofil mit seiner VLAN-ID getaggt an den Switch. Richten Sie die VLANs des Switches mit diesen IDs ein.',
   654: '{profile} überschneidet sich mit dem vorgelagerten Netzwerk {network}',
   655: 'Der Router kann den Zugang zum vorgelagerten Netzwerk oder zum Internet verlieren. Ein spezifischeres WAN-Netzwerk kann auch Geräten den Zugriff auf dieses Dashboard verwehren. Ändern Sie sein Subnetz in eines außerhalb dieses Netzwerks.',
+  656: 'Der Server konnte den Handshake dieser Verbindung nicht lesen',
+  657: 'Der Server unterstützt das Verbindungsprotokoll dieser Seite nicht; laden Sie die Seite neu',
+  658: 'Der Server hat die Signatur dieser Verbindung für seine Adresse nicht akzeptiert',
+  659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
+  660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
+  661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
 } satisfies i18n

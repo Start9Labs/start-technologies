@@ -38,7 +38,7 @@ or activation, it copies an existing `/run/startos/id.key.pem` into config atomi
 diagnostic updates. Initialization without a usable account copy defers admission until the
 database supplies it. Diagnostics never fail solely for lack of an identity: they use the
 available startup key with its admission scope, otherwise a signed `temporary: true` identity
-held only by that context. Browser normal-product encrypted RPC and continuations reject temporary peers before
+held only by that context. Browser normal-product encrypted RPC rejects temporary peers before
 sending application payloads, including reuse of a startup probe's session. Explicit setup,
 init and diagnostic clients may admit them; temporary peers never enter fingerprint history
 or identity-change notices. Registry CLI administration also rejects temporary peers before
@@ -63,12 +63,12 @@ existing `Guid`. The server verifies that intent before consuming a nonce or inv
 callback. Deployment prefixes do not change logical targets. Server-first continuations
 require this binding too; they cannot rely on a later client RPC to authorize admission.
 
-`SecureSession` stores the verified peer, selected name, server signer and weak
-`RequestReplayCheck` outside shared seeds. Its context factory acquires the existing
-nonce/clock owner only while a check runs. RPC and GUID admission call the same
-`signature::accept_nonce`; no replay cache, clock snapshot or enrollment state is copied.
-An unpolled check cannot keep the owner alive. WRT acquires both authentication and
-continuation owners weakly.
+`SecureSession` stores the verified peer and selected name outside shared seeds. RPC admission
+calls `signature::accept_nonce` through a weak `RequestReplayCheck` whose context factory
+acquires the existing nonce/clock owner only while a check runs; no
+replay cache, clock snapshot or enrollment state is copied, and an unpolled check cannot
+keep the owner alive. Continuation admission applies no clock or nonce check: its GUID is
+single-use. WRT acquires both authentication and continuation owners weakly.
 
 On Linux, `init::check_time_is_synchronized` reads the kernel with query-only `adjtimex`, matching systemd's `NTPSynchronized` maximum-error policy. Startup admission rereads this source without spawning a subprocess or caching a clock snapshot. Boot waiting, normal-context synchronization updates and root-CA dating share that owner.
 
@@ -151,10 +151,12 @@ Initial authorization rejection retains the existing interactive login workflow;
 or terminal error never replays the operation. `--no-progress` retains ordinary asynchronous
 update initiation. CLI state/setup/init/diagnostic calls use a client-lifetime ephemeral proof
 identity independently of stored keys; diagnostic local credentials retain their own
-precedence. `CliWebSocketContext` selects fresh same-peer, intended-GUID admission for
-startup and normal keyed continuations. Existing consumers retain their
-streaming, output, cancellation and keepalive ownership. WRT log/update commands return
-GUIDs rather than adding native stream consumers; its HTTP RPC path remains `/rpc/v1`.
+precedence. Native streams use `rpcstream` over the session through `CliWebSocketContext`;
+only `package.attach` redeems a GUID, always on `/rpc/v2/<guid>` with fresh intended-GUID
+admission; no current client redeems a plaintext GUID, which `/ws/rpc/<guid>` keeps for older
+clients. Existing consumers retain their streaming, output, cancellation and keepalive
+ownership. The WRT CLI's `system update` streams its progress the same way; its HTTP RPC
+path remains `/rpc/v1`.
 
 Backend registry discovery, cache misses and grouped subscriptions share the existing
 reloadable SOCKS client. A legacy HTTP 200 without upgrading, or upgrade HTTP 404/405/501, selects signed HTTP compatibility for
@@ -169,11 +171,13 @@ support-detection exchange. CLI administration retains its separate transport po
 
 ## Continuations, results and bounds
 
-`RpcContinuation::{ws,ws_authed}` capture optional session provenance. Secure-origin GUIDs
-require a fresh proof from the initiating identity for that exact GUID. A visible GUID
-alone cannot release application data. Legacy-origin GUIDs retain their original
-plaintext compatibility. One-shot redemption can still consume a known GUID on a failed
-attempt; it does not grant the initiating identity.
+The route chooses a continuation's transport at redemption: `redeem_encrypted_continuation`
+serves `/rpc/v2/<guid>` with a fresh proof for that exact GUID from any identity, and
+`redeem_plaintext_continuation` serves `/ws/rpc/<guid>`. The GUID's entropy is the
+capability.
+Encrypted continuation admission applies no clock or nonce check. `package.attach` is the
+one continuation that is not deprecated; other streamed responses are also `rpcstream`s.
+One-shot redemption can still consume a known GUID on a failed attempt.
 
 `WebSocketFuture` owns revocation during both admission and callback. Public continuations
 retain 1 KiB input and 15-second writes; authenticated continuations retain bulk input and
@@ -226,7 +230,7 @@ HKDF-SHA256 and AES-256-GCM on both HTTP and HTTPS. Browser randomness comes fro
 secure-context `crypto.randomUUID`. Persisted enrollment keys remain nonextractable WebCrypto
 keys. Missing-key startup admission uses an opaque, unpersisted Ed25519 `RequestSigner`, sharing
 the existing commitment/proof owner rather than an enrolled-key shape. Setup/state/init/diagnostic
-browser calls and GUIDs use that admission lease; their peers never enter normal-product advisory
+browser calls use that admission lease; their peers never enter normal-product advisory
 history. Normal product API owners attach verified-open observers, including on healthy reuse
 and authorization rejection. A key/provider lease may persist; each
 connection needs fresh DH/nonce/proof data. Existing RxJS refcounts, key-rotation/logout
@@ -247,8 +251,8 @@ retain that progress GUID. Legacy GUID consumers retain their wire format while 
 that completion owner. Authenticated observers retain the
 signer's revocation lifetime.
 
-Normal keyed browser RPC and secure-origin GUIDs cannot downgrade from unauthenticated
-state replies or failed admission. Startup/state/init/diagnostic callers use
+Normal keyed browser RPC cannot downgrade from unauthenticated state replies or failed
+admission. Startup/state/init/diagnostic callers use
 their explicitly selected transport contracts, with legacy HTTP callers still supported.
 Resource HTTP headers, MCP and firmware metadata retain
 their separate owners. Application encryption does not protect unrelated HTTP resources.

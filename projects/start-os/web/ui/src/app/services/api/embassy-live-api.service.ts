@@ -1,4 +1,4 @@
-import type { ApiClient, Params, WebsocketConfig } from './api.types'
+import type { ApiClient, Params } from './api.types'
 import { DOCUMENT, inject, Service } from '@angular/core'
 import { blake3 } from '@noble/hashes/blake3'
 import {
@@ -28,7 +28,6 @@ import {
 } from 'patch-db-client'
 import { catchError } from 'rxjs'
 import type { Observable } from 'rxjs'
-import type { WebSocketSubject } from 'rxjs/webSocket'
 import { PATCH_CACHE } from 'src/app/services/patch-db/patch-db-source'
 import { AuthService } from '../auth.service'
 import { DataModel } from '../patch-db/data-model'
@@ -127,21 +126,6 @@ export class LiveApiService extends ApiService {
     return URL.createObjectURL(
       new Blob([body], { type: headers.get('content-type') || '' }),
     )
-  }
-
-  openWebsocket$<T>(
-    guid: string,
-    config: WebsocketConfig<T> = {},
-  ): WebSocketSubject<T> {
-    return this.sockets.open<T>(guid, {
-      ...config,
-      openObserver: {
-        next: event => {
-          this.identity.openObserver.next(event)
-          config.openObserver?.next(event)
-        },
-      },
-    })
   }
 
   override watchDb$(

@@ -14,7 +14,6 @@ use tracing::instrument;
 
 pub mod diagnostic;
 pub(crate) mod signer_files;
-pub mod signers;
 
 #[cfg(test)]
 mod signature_tests;
@@ -163,7 +162,6 @@ pub async fn update_system(
                 RpcContinuation::ws_authed(
                     crate::auth::continuation_subscription(&ctx, signer).await?,
                     WebSocketPolicy::Authenticated,
-                    ctx.secure_session().cloned(),
                     move |socket| async move {
                         if let Err(error) =
                             forward_progress(socket, crate::progress::progress_with_null(source))
