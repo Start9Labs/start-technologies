@@ -2,9 +2,10 @@
 //!
 //! The nft include `13-startwrt-dns-update-divert.nft` redirects UDP UPDATE
 //! packets and every TCP connection arriving on a gateway's port 53 to the
-//! per-profile listeners here. UDP queries stay with dnsmasq; a TCP
-//! connection's queries pass through to it. Accepted records are rendered
-//! into per-profile addn-hosts files that dnsmasq re-reads on SIGHUP.
+//! per-profile listeners here, and refuses any other profile or WireGuard
+//! arrival on their ports. UDP queries stay with dnsmasq; a TCP connection's
+//! queries pass through to it. Accepted records are rendered into per-profile
+//! addn-hosts files that dnsmasq re-reads on SIGHUP.
 //!
 //! Only a LAN device or an inbound WireGuard peer holding the permission may
 //! publish. `policy` decides two tiers. A TSIG-signed UPDATE (a peer, key
@@ -1432,6 +1433,31 @@ mod tests {
             assert!(rule.ends_with(&wg_target), "{rule}");
             assert!(rule.starts_with("iifname \"wg_*\" "), "{rule}");
         }
+    }
+
+    #[test]
+    fn profile_arrivals_reach_listener_ports_only_through_the_divert() {
+        let include = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+        let chain = include
+            .split("chain startwrt_dns_update_guard {")
+            .nth(1)
+            .expect("guard chain");
+        let chain = &chain[..chain.find("\n}").expect("guard chain end")];
+        let mut rules = chain.lines().map(str::trim).filter(|l| !l.is_empty());
+        assert_eq!(
+            rules.next(),
+            Some("type filter hook input priority filter - 1; policy accept;")
+        );
+        let from = r#"iifname { "br-lan*", "wg_*" }"#;
+        let ports = format!("dport {{ {DNS_UPDATE_PORT_LAN}, {DNS_UPDATE_PORT_WG} }}");
+        let not_redirected = "ct direction original ct status & dnat == 0 counter reject";
+        assert_eq!(
+            rules.collect::<Vec<_>>(),
+            [
+                format!("{from} tcp {ports} {not_redirected} with tcp reset"),
+                format!("{from} udp {ports} {not_redirected}"),
+            ]
+        );
     }
 
     /// A directory with one permitted LAN device and one WireGuard peer.

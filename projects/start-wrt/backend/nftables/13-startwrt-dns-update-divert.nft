@@ -12,6 +12,9 @@
 # gateway on a profile, the server address on `wg_*`. Priority -101 runs
 # ahead of fw4's dstnat (-100), including the per-profile DNS-Override DNAT.
 #
+# A profile or WireGuard arrival reaches the listener ports only through the
+# divert. The guard runs ahead of fw4's input chain.
+#
 # `redirect` needs kmod-nft-nat (build/openwrt.diffconfig); without it fw4
 # loads no ruleset at all.
 chain startwrt_dns_update_divert {
@@ -20,4 +23,10 @@ chain startwrt_dns_update_divert {
 	iifname "br-lan*" meta nfproto ipv4 fib daddr . iif type local udp dport 53 @th,81,4 == 5 limit rate 20/second burst 50 packets counter redirect to :9553
 	iifname "wg_*" meta nfproto ipv4 fib daddr type local tcp dport 53 counter redirect to :9554
 	iifname "br-lan*" meta nfproto ipv4 fib daddr . iif type local tcp dport 53 counter redirect to :9553
+}
+
+chain startwrt_dns_update_guard {
+	type filter hook input priority filter - 1; policy accept;
+	iifname { "br-lan*", "wg_*" } tcp dport { 9553, 9554 } ct direction original ct status & dnat == 0 counter reject with tcp reset
+	iifname { "br-lan*", "wg_*" } udp dport { 9553, 9554 } ct direction original ct status & dnat == 0 counter reject
 }
