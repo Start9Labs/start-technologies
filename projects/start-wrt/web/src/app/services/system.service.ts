@@ -75,23 +75,25 @@ export class SystemService {
     }
 
     try {
-      const [info, newerVersions, accessPoints] = await Promise.all([
-        this.api.systemInfo(),
+      const [newerVersions] = await Promise.all([
         this.api.systemNewerVersions(),
-        this.api.accessPointList().catch(() => []),
+        this.refresh(),
       ])
 
-      this.setInfo(info)
       this.newerVersions.set(newerVersions)
       this.updateAvailable.set(newerVersions.length > 0)
-      this.hasAccessPoints.set(accessPoints.length > 0)
     } catch (e) {
       console.error('Failed to fetch system info:', e)
     }
   }
 
   async refresh(): Promise<void> {
-    this.setInfo(await this.api.systemInfo())
+    const [info, accessPoints] = await Promise.all([
+      this.api.systemInfo(),
+      this.api.accessPointList().catch(() => []),
+    ])
+    this.setInfo(info)
+    this.hasAccessPoints.set(accessPoints.length > 0)
   }
 
   private setInfo(info: SystemInfoRes): void {
@@ -111,7 +113,7 @@ export class SystemService {
     try {
       stream = await this.api.systemUpdate({
         targetVersion,
-        updateAccessPoints: this.hasAccessPoints() && this.updateAccessPoints(),
+        updateAccessPoints: this.updateAccessPoints(),
       })
     } catch (e) {
       this.updating.set(false)
