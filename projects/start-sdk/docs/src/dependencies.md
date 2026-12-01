@@ -19,7 +19,7 @@ const bitcoin = sdk.Dependency.required('bitcoind', {
 export const dependencies = sdk.Dependencies.of().addDependency(bitcoin)
 ```
 
-Pass `dependencies` to `buildManifest(versionGraph, sdkManifest, dependencies)` in `startos/index.ts` and to `sdk.setupInit(..., dependencies, ...)` in `startos/init/index.ts`.
+Pass `dependencies` to `buildManifest({ versionGraph, manifest, dependencies, i18n })` in `startos/index.ts` and to `sdk.setupInit(..., dependencies, ...)` in `startos/init/index.ts`.
 
 The base is serializable at pack time, without effects: every dependency needs a description (which may be `null`), inline title and icon, version range, kind, and health checks when `kind` is `running`. Write `'*'` when any version is accepted. Name multi-flavor dependencies generically: for `bitcoind`, use **Bitcoin**, not Bitcoin Core or Bitcoin Knots. The base is the loosest requirement the service accepts in any configuration.
 
@@ -76,5 +76,11 @@ StartOS reports unsatisfied runtime dependencies, but their declaration does not
 ## Reaching a Dependency
 
 Resolve its live address with `sdk.host.getBridgeAddress`, as described in [Service-to-Service Networking](service-to-service.md). For a volume mount, use `.mountDependency({ dependencyId, volumeId, subpath, mountpoint, readonly: true })` in the `Mounts` chain. A missing dependency volume makes the mount fail, and so does a missing `subpath` on a read-only mount; a read-write mount creates the missing `subpath` as a folder on the dependency's volume.
+
+Raising `versionRange` to the release that adds a volume you mount is not enough on its own: the range doesn't hold your start, so against an older dependency the mount fails with an opaque error. Guard it — read `sdk.getServiceManifest(effects, id, (m) => m?.volumes.includes('public')).const()` in `setupMain`, and while it is `false` mount nothing and return a single failing health check that names the service to update. The `.const()` restarts `main` once it is.
+
+### Publishing credentials for dependents
+
+When dependents need your credential (an RPC cookie, a macaroon, a rune, an API key), publish it on a `public` volume rather than leaving them to mount the volume your data lives on (see [Mount Volumes from Another Service](recipe-mount-dependency.md)). Declare `public` in the manifest's `volumes`, write each credential there through a temp file and a `rename`, and export the volume id and file names from `startos/utils.ts`. Where the credential has scopes, publish each as its own subpath (`public/admin`, `public/readonly`) so a dependent mounts only the tier it needs. A credential that is regenerated on every start — bitcoind's cookie — is removed at the top of `main`, so a stale copy never outlives the daemon, and needs no backup; one generated once, like a [proxy-gate key](recipe-dependent-auth.md), is backed up so a restore doesn't strand its dependents. Reference: [bitcoin-core](https://github.com/Start9Labs/bitcoin-core-startos) (`rpcVolumeId` in `startos/utils.ts`, the publish in `startos/main.ts`).
 
 The normal init order is `restoreInit -> versionGraph -> setInterfaces -> actions -> dependencies -> setup`. Put `actions` before `dependencies` when `withInit` creates tasks for registered actions.

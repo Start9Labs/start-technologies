@@ -3,12 +3,15 @@ import * as T from '@start9labs/start-core/types'
 import * as cp from 'child_process'
 import { promisify } from 'util'
 import { Buffer } from 'node:buffer'
+import { posix } from 'node:path'
 import { once } from '@start9labs/start-core/util/once'
 import { Drop } from '@start9labs/start-core/util/Drop'
 import { logErrorOnce } from '@start9labs/start-core/util/logErrorOnce'
 import { Mounts } from '../mainFn/Mounts'
 import { FileMounts } from './fileMounts'
 import { jsonEnv } from './jsonEnv'
+import { onLeaveUntil } from './onLeaveUntil'
+import { PathQueue } from './PathQueue'
 
 export const execFile = promisify(cp.execFile)
 const False = () => false
@@ -18,7 +21,7 @@ export type ExecOptions = {
   /** How long to wait before SIGKILL, in ms (default 30000). `null` waits as long as the command takes — use it whenever the runtime is set by the size of the data or the speed of a disk. */
   timeout?: number | null
   /** Aborting SIGKILLs the process */
-  abort?: AbortController
+  abort?: AbortController | AbortSignal
 }
 
 const TIMES_TO_WAIT_FOR_PROC = 100
@@ -375,51 +378,6 @@ export const SubContainer = {
 }
 
 /**
- * Live eager subcontainers grouped by the effects context that created them.
- * Any still alive when that context leaves (e.g. a subcontainer created in
- * `main` but never explicitly destroyed) is torn down via the armed
- * `onLeaveContext` hook instead of lingering until GC runs its `Drop`
- * finalizer.
- *
- * One hook is armed per distinct effects object — on the first subcontainer
- * created under it — and each subcontainer removes itself on destroy, so
- * repeated short-lived containers (`withTemp`, per-poll health checks) don't
- * accumulate registrations. Destroying via `destroy()` keeps the hold model
- * intact: a container still held by a running daemon defers teardown until
- * the daemon's own context-leave releases it.
- */
-const contextLiveSubcontainers = new WeakMap<
-  T.Effects,
-  Set<SubContainerEager<any, any>>
->()
-
-function registerForContextCleanup(
-  effects: T.Effects,
-  sub: SubContainerEager<any, any>,
-): void {
-  let live = contextLiveSubcontainers.get(effects)
-  if (!live) {
-    live = new Set()
-    contextLiveSubcontainers.set(effects, live)
-    effects.onLeaveContext(() => {
-      const remaining = contextLiveSubcontainers.get(effects)
-      if (!remaining) return
-      for (const c of [...remaining]) {
-        c.destroy().catch(e => console.error(e))
-      }
-    })
-  }
-  live.add(sub)
-}
-
-function unregisterFromContextCleanup(
-  effects: T.Effects,
-  sub: SubContainerEager<any, any>,
-): void {
-  contextLiveSubcontainers.get(effects)?.delete(sub)
-}
-
-/**
  * Want to limit what we can do in a container, so we want to launch a container with a specific image and the mounts.
  *
  * Eager subcontainer: its filesystem and leader process exist from
@@ -438,9 +396,16 @@ export class SubContainerEager<
   private destroyRequested = false
   private holdCount = 0
   private teardown: Promise<void> | null = null
+  /**
+   * Withdraws this container from its creating context's teardown. Until
+   * withdrawn, leaving that context calls {@link destroy}, which waits for
+   * outstanding holds.
+   */
+  private releaseContextCleanup = () => {}
   private readonly fileMounts = new FileMounts()
   private sharedMounts = false
   private sharedVolumeDependency = false
+  private readonly sharedVolumeQueue = new PathQueue()
 
   private leader: cp.ChildProcess
   private leaderExited: boolean = false
@@ -526,7 +491,9 @@ export class SubContainerEager<
       guid,
       identity,
     )
-    registerForContextCleanup(effects, res)
+    res.releaseContextCleanup = onLeaveUntil(effects, () => {
+      res.destroy().catch(e => console.error(e))
+    })
 
     try {
       onCreate?.(res)
@@ -597,11 +564,7 @@ export class SubContainerEager<
           options.readonly,
         )
         if (isFile) {
-          if (!this.sharedMounts) {
-            // Exec namespaces become slaves of this tree and receive its rebinds.
-            await execFile('mount', ['--make-rshared', this.rootfs])
-            this.sharedMounts = true
-          }
+          await this.shareMounts()
           let staged = false
           await this.fileMounts.add(from, path, async signal => {
             if (!staged) {
@@ -660,6 +623,13 @@ export class SubContainerEager<
     return this
   }
 
+  private async shareMounts(): Promise<void> {
+    if (!this.sharedMounts) {
+      await execFile('mount', ['--make-rshared', this.rootfs])
+      this.sharedMounts = true
+    }
+  }
+
   /** @internal Includes unsuccessful optional shared-volume mount attempts. */
   get dependsOnSharedVolumes(): boolean {
     return this.sharedVolumeDependency
@@ -678,11 +648,20 @@ export class SubContainerEager<
       )
     }
     this.sharedVolumeDependency = true
-    await prepBind(null, this.subpath(options.mountpoint), 'directory')
-    return this.effects.mountSharedVolume({
-      ...options,
-      subcontainer: this.guid,
-    })
+    const release = this.hold()
+    const target = posix.join(this.rootfs, options.mountpoint)
+    try {
+      return await this.sharedVolumeQueue.run(target, async () => {
+        await prepBind(null, target, 'directory')
+        await this.shareMounts()
+        return this.effects.mountSharedVolume({
+          ...options,
+          subcontainer: this.guid,
+        })
+      })
+    } finally {
+      await release()
+    }
   }
 
   /**
@@ -722,19 +701,18 @@ export class SubContainerEager<
   }
 
   /**
-   * Detach from the creating context's `onLeaveContext` cleanup — drops this
-   * subcontainer from its context's live set so a context-leave no longer
-   * destroys it. The caller becomes responsible for calling {@link destroy}.
-   * Idempotent.
+   * Detach from the creating context's `onLeaveContext` cleanup, so a
+   * context-leave no longer destroys this subcontainer. The caller becomes
+   * responsible for calling {@link destroy}. Idempotent.
    */
   detach(): void {
-    unregisterFromContextCleanup(this.effects, this)
+    this.releaseContextCleanup()
   }
 
   private _destroyImmediate(): Promise<void> {
     return (this.teardown ??= (async () => {
       this.destroyed = true
-      unregisterFromContextCleanup(this.effects, this)
+      this.releaseContextCleanup()
       const guid = this.guid
       await this.fileMounts.close()
       await this.killLeader()
@@ -796,6 +774,7 @@ export class SubContainerEager<
       .catch(() => '{}')
       .then(JSON.parse)
     const { timeout = 30000, abort, ...spawnOptions } = options ?? {}
+    const abortSignal = abort instanceof AbortController ? abort.signal : abort
     const prepared = commandOptions(imageMeta, this.imageId, spawnOptions)
     const child = cp.spawn(
       'start-container',
@@ -822,7 +801,7 @@ export class SubContainerEager<
       }
       const cleanup = () => {
         clearTimeout(killTimeout)
-        abort?.signal.removeEventListener('abort', kill)
+        abortSignal?.removeEventListener('abort', kill)
       }
       const fail = (error: Error) => {
         cleanup()
@@ -861,8 +840,8 @@ export class SubContainerEager<
           kill()
         }, timeout)
       }
-      abort?.signal.addEventListener('abort', kill, { once: true })
-      if (abort?.signal.aborted) kill()
+      abortSignal?.addEventListener('abort', kill, { once: true })
+      if (abortSignal?.aborted) kill()
       // EOF-reading commands require closed stdin, including empty input.
       // Completion is observed before stdin closes, which can end the command.
       try {

@@ -27,6 +27,11 @@ export const long = {
 }
 ```
 
+If neither the requested locale nor a same-language translation is available,
+StartOS and registries use the package's default locale: the `DEFAULT_LANG` given
+to `setupI18n` in `startos/i18n`. `buildManifest()` reads it from the `i18n`
+passed in `startos/index.ts`.
+
 ### How long each one may be
 
 |         | limit           |
@@ -146,7 +151,7 @@ Use when an image exists on Docker Hub or another registry:
 images: {
   main: {
     source: {
-      dockerTag: 'nginx:1.25',
+      dockerTag: 'nginx:1.25.5',
     },
     arch: ['x86_64', 'aarch64'],
   },
@@ -357,11 +362,11 @@ Services can define multiple images. Each image needs its own `arch` field:
 ```typescript
 images: {
   app: {
-    source: { dockerTag: 'myapp:latest' },
+    source: { dockerTag: 'myapp:2.4.1' },
     arch: ['x86_64', 'aarch64'],
   },
   db: {
-    source: { dockerTag: 'postgres:15' },
+    source: { dockerTag: 'postgres:15.10' },
     arch: ['x86_64', 'aarch64'],
   },
 },
@@ -391,4 +396,4 @@ To support user-managed local folders, attached drives and network shares, decla
 
 ## Dependencies
 
-Define dependencies in `startos/dependencies.ts` with `sdk.Dependency.required` or `sdk.Dependency.optional`, and pass the resulting `sdk.Dependencies.of()` builder to `buildManifest(versionGraph, sdkManifest, dependencies)`. See [Dependencies](dependencies.md) for base requirements and runtime narrowing.
+Define dependencies in `startos/dependencies.ts` with `sdk.Dependency.required` or `sdk.Dependency.optional`, and pass the resulting `sdk.Dependencies.of()` builder to `buildManifest({ versionGraph, manifest, dependencies, i18n })`. See [Dependencies](dependencies.md) for base requirements and runtime narrowing.

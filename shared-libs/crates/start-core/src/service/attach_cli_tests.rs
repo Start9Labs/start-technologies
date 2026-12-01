@@ -12,12 +12,11 @@ use tokio::io::AsyncWriteExt;
 use super::AttachParams;
 use crate::context::InitContext;
 use crate::context::config::ServerConfig;
-use crate::middleware::auth::session::SessionContext;
 use crate::net::dns::DnsController;
 use crate::net::static_server::{UiContext, local_hosts_only, session_rpc_router};
 use crate::net::web_server::{Acceptor, WebServer};
 use crate::prelude::*;
-use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
+use crate::rpc_continuations::{Guid, RevocationSubscription, RpcContinuation, WebSocketPolicy};
 use crate::util::sync::Watch;
 
 #[derive(Clone, Copy, Debug)]
@@ -57,9 +56,9 @@ async fn serve_protocol_peer(
             ctx.rpc_continuations
                 .add(
                     guid.clone(),
-                    RpcContinuation::ws(
+                    RpcContinuation::ws_authed(
+                        RevocationSubscription::never(),
                         WebSocketPolicy::Public,
-                        ctx.secure_session().cloned(),
                         move |mut ws| async move {
                             use axum::extract::ws::{CloseFrame, Message};
                             let mut input = Vec::new();

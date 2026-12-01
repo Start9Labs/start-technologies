@@ -59,6 +59,15 @@ pub fn info_api<C: Context>() -> ParentHandler<C, WithIoFormat<Empty>> {
                 .with_about("about.set-registry-description"),
         )
         .subcommand(
+            "set-default-locale",
+            from_fn_async(set_default_locale)
+                .with_metadata(WRITES_INDEX, Value::Bool(true))
+                .with_metadata("admin", Value::Bool(true))
+                .no_display()
+                .with_about("about.set-registry-default-locale")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
             "set-icon",
             from_fn_async(set_icon)
                 .with_metadata(WRITES_INDEX, Value::Bool(true))
@@ -80,6 +89,9 @@ pub struct RegistryInfo {
     pub icon: Option<DataUrl<'static>>,
     /// Markdown, shown above the registry's services.
     pub description: Option<LocaleString>,
+    /// `FullIndex::default_locale`.
+    #[serde(default)]
+    pub default_locale: Option<InternedString>,
     pub categories: BTreeMap<InternedString, Category>,
     /// Registry-selected signers, not an assertion of trust.
     #[serde(default)]
@@ -94,28 +106,37 @@ pub async fn get_info(ctx: RegistryContext) -> Result<RegistryInfo, Error> {
 }
 
 pub(crate) fn from_index(index: &Model<FullIndex>) -> Result<RegistryInfo, Error> {
-    let index = index.de()?;
-    let trust_signers = proposed_signers(&index);
-    Ok(RegistryInfo {
-        name: index.name,
-        icon: index.icon,
-        description: index.description,
-        categories: index.package.categories,
-        trust_signers,
-    })
+    Ok(from_value(info_value(index)?)?)
 }
 
-fn proposed_signers(index: &FullIndex) -> BTreeMap<Guid, SignerInfo> {
-    index
-        .trust_signers
-        .iter()
-        .filter_map(|id| {
-            index
-                .signers
-                .get(id)
-                .map(|signer| (id.clone(), signer.clone()))
-        })
-        .collect()
+/// `RegistryInfo` copied from the index's own values, without deserializing them.
+pub(crate) fn info_value(index: &Model<FullIndex>) -> Result<Value, Error> {
+    use patch_db::ModelExt;
+    let value = index.as_value();
+    let field = |name: &str| value.get(name).cloned().unwrap_or(Value::Null);
+    let trusted: BTreeSet<Guid> = index.as_trust_signers().de()?;
+    let signers = index.as_signers().as_value().as_object();
+    let trust_signers = signers
+        .into_iter()
+        .flat_map(|signers| signers.iter())
+        .filter(|(id, _)| id.parse::<Guid>().is_ok_and(|id| trusted.contains(&id)))
+        .map(|(id, signer)| (id.clone(), signer.clone()))
+        .collect::<imbl_value::InOMap<_, _>>();
+    Ok([
+        ("name", field("name")),
+        ("icon", field("icon")),
+        ("description", field("description")),
+        ("defaultLocale", field("defaultLocale")),
+        (
+            "categories",
+            index.as_package().as_categories().as_value().clone(),
+        ),
+        ("trustSigners", trust_signers.into()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (InternedString::intern(key), value))
+    .collect::<imbl_value::InOMap<_, _>>()
+    .into())
 }
 
 #[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
@@ -171,6 +192,42 @@ pub async fn set_name(
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| db.as_index_mut().as_name_mut().ser(&Some(name)))
+        .await
+        .result
+}
+
+#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+#[serde(rename_all = "camelCase")]
+pub struct SetDefaultLocaleParams {
+    #[arg(
+        help = "help.arg.registry-default-locale",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    pub default_locale: Option<InternedString>,
+    #[arg(long, help = "help.arg.clear-registry-default-locale")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    pub clear: bool,
+}
+
+rpc_toolkit::reflect_ts!(SetDefaultLocaleParams);
+rpc_toolkit::ts_export!(SetDefaultLocaleParams, namespaces = [""]);
+
+pub async fn set_default_locale(
+    ctx: RegistryContext,
+    SetDefaultLocaleParams { default_locale, .. }: SetDefaultLocaleParams,
+) -> Result<(), Error> {
+    ctx.db
+        .mutate(|db| {
+            db.as_index_mut()
+                .as_default_locale_mut()
+                .ser(&default_locale)
+        })
         .await
         .result
 }
@@ -338,6 +395,12 @@ mod tests {
                 .is_empty()
         );
         assert!(SetTrustSignersParams::try_parse_from(["set-trust-signers", "invalid"]).is_err());
+    }
+
+    fn proposed_signers(index: &FullIndex) -> BTreeMap<Guid, SignerInfo> {
+        from_index(&Model::new(index).unwrap())
+            .unwrap()
+            .trust_signers
     }
 
     #[test]

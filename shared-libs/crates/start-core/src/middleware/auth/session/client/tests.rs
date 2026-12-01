@@ -64,7 +64,7 @@ async fn actual_cli_reuses_connections_after_application_errors_and_scopes_heade
         assert_eq!(result.is_err(), method == "registry.missing-method");
     }
     assert_eq!(upgrades.load(Ordering::SeqCst), 1);
-    let ws = super::RpcSessionUpgrader::url(url).unwrap();
+    let ws = RpcSessionUpgrader::url(url).unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("x-instance", "other".parse().unwrap());
     ctx.rpc_client
@@ -95,19 +95,19 @@ async fn actual_cli_reuses_connections_after_application_errors_and_scopes_heade
 }
 
 #[test]
-fn rpc_endpoint_replacement_retains_prefix_query_and_ipv6() {
-    for (source, expected) in [
+fn session_endpoint_retains_prefix_query_and_ipv6() {
+    for (base, expected) in [
         (
-            "https://registry.test/prefix/rpc/v0?keep=value",
+            "https://registry.test/prefix?keep=value",
             "wss://registry.test/prefix/rpc/v2?keep=value",
         ),
         (
-            "http://[2001:db8::1]:5959/rpc/v1",
+            "http://[2001:db8::1]:5959/",
             "ws://[2001:db8::1]:5959/rpc/v2",
         ),
     ] {
         assert_eq!(
-            super::websocket_url(source.parse().unwrap())
+            RpcSessionUpgrader::url(base.parse().unwrap())
                 .unwrap()
                 .as_str(),
             expected
@@ -134,29 +134,77 @@ fn http_rpc_urls_share_versioned_prefix_and_query_normalization() {
         })
         .unwrap();
         assert_eq!(
-            ctx.rpc_url().unwrap().as_str(),
+            crate::util::net::rpc_url(
+                ctx.base_url.get().unwrap(),
+                crate::context::cli::SERVER_HTTP_RPC_VERSION
+            )
+            .unwrap()
+            .as_str(),
             "https://registry.test/prefix/rpc/v1?keep=value"
         );
         assert_eq!(
-            super::RpcSessionUpgrader::url(url).unwrap().as_str(),
+            RpcSessionUpgrader::url(url).unwrap().as_str(),
             "wss://registry.test/prefix/rpc/v2?keep=value"
         );
     }
 }
 
-#[tokio::test]
-async fn legacy_cli_continuations_and_resources_keep_prefixed_urls_and_bytes() {
-    use axum::extract::ws::{Message, WebSocketUpgrade};
-    use axum::routing::get;
+async fn issue_attached(registry: &RegistryContext) -> crate::rpc_continuations::Guid {
+    use crate::rpc_continuations::{RpcContinuation, WebSocketPolicy};
+    let guid = crate::rpc_continuations::Guid::new();
+    registry
+        .rpc_continuations
+        .add(
+            guid.clone(),
+            RpcContinuation::ws(
+                WebSocketPolicy::Authenticated,
+                |mut socket| async move {
+                    socket
+                        .send(axum::extract::ws::Message::Text("attached".into()))
+                        .await
+                        .unwrap();
+                },
+                std::time::Duration::from_secs(30),
+            ),
+        )
+        .await;
+    guid
+}
+
+async fn assert_attached(ctx: &CliContext, guid: crate::rpc_continuations::Guid) {
     use futures::StreamExt;
+    let mut socket = ctx.attach_continuation(guid).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap().into_text().unwrap(),
+        "attached"
+    );
+}
+
+#[tokio::test]
+async fn keyless_cli_continuations_and_resources_keep_prefixed_urls_and_bytes() {
+    use axum::extract::Path;
+    use axum::routing::get;
+    let (_temp, registry, _, _, _) = crate::registry::tests::fixture().await;
+    let guid = issue_attached(&registry).await;
+    let redeemer = registry.clone();
     let app = Router::new()
         .route(
-            "/rpc/v2/{guid}",
-            get(|upgrade: WebSocketUpgrade| async move {
-                upgrade.on_upgrade(|mut socket| async move {
-                    socket.send(Message::Text("legacy".into())).await.unwrap();
-                })
-            }),
+            &format!("{}/{{guid}}", RpcSessionUpgrader::PATH),
+            get(
+                move |Path(guid): Path<crate::rpc_continuations::Guid>,
+                      request: axum::extract::Request| {
+                    let registry = redeemer.clone();
+                    async move {
+                        crate::middleware::auth::session::redeem_encrypted_continuation(
+                            &registry,
+                            &registry.rpc_continuations,
+                            guid,
+                            request,
+                        )
+                        .await
+                    }
+                },
+            ),
         )
         .route(
             "/rest/rpc/{guid}",
@@ -169,19 +217,12 @@ async fn legacy_cli_continuations_and_resources_keep_prefixed_urls_and_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let ctx = CliContext::init(ClientConfig {
         host: Some(url.as_str().parse().unwrap()),
-        id_key_path: Some(temp.path().join("uninitialized-legacy-key")),
+        id_key_path: Some(temp.path().join("uninitialized-key")),
         ..Default::default()
     })
     .unwrap();
-    let guid = crate::rpc_continuations::Guid::new();
-    let mut socket = ctx
-        .ws_continuation::<crate::context::RpcContext>(guid.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        socket.next().await.unwrap().unwrap().into_text().unwrap(),
-        "legacy"
-    );
+    assert_attached(&ctx, guid.clone()).await;
+    assert!(ctx.id_key.get().is_none());
     let mut headers = HeaderMap::new();
     headers.insert("x-fixture", "resource".parse().unwrap());
     let captured = b"\xef\xbb\xbf{\"id\":18446744073709551615}";
@@ -232,7 +273,7 @@ async fn configured_client_receives_a_bulk_private_index() {
 }
 
 #[tokio::test]
-async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
+async fn normal_cli_rpc_guids_and_streams_stay_encrypted_after_public_startup_reply() {
     use crate::context::{InitContext, RpcContext};
     let (_temp, registry, admin, _, _) = crate::registry::tests::fixture().await;
     let http_calls = Arc::new(AtomicUsize::new(0));
@@ -295,12 +336,19 @@ async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
             .get("secret")
             .is_some()
     );
-    let subscription = ctx
+    let issued = ctx
         .call_remote::<RpcContext>("db.subscribe", imbl_value::json!({"pointer":"/index"}))
         .await
         .unwrap();
-    let guid = imbl_value::from_value(subscription["guid"].clone()).unwrap();
-    let mut socket = ctx.ws_continuation::<RpcContext>(guid).await.unwrap();
+    let guid = imbl_value::from_value(issued["guid"].clone()).unwrap();
+    let mut continuation = ctx.attach_continuation(guid).await.unwrap();
+    let mut subscription = ctx
+        .call_remote_stream::<patch_db::Revision, imbl_value::Value>(
+            "db.subscribe",
+            imbl_value::json!({"pointer":"/index"}),
+        )
+        .await
+        .unwrap();
     let mut database: crate::registry::RegistryDatabase = registry.db.peek().await.de().unwrap();
     database.index.name = Some("after-admission".into());
     registry
@@ -310,13 +358,26 @@ async fn normal_cli_rpc_and_guid_stay_encrypted_after_public_startup_reply() {
         .unwrap();
     let message = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        crate::util::net::tungstenite::next_text(&mut socket),
+        crate::util::net::tungstenite::next_text(&mut continuation),
     )
     .await
     .unwrap()
     .unwrap()
     .unwrap();
     assert!(message.contains("after-admission"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let revision = subscription.items.next().await.unwrap().unwrap();
+            if serde_json::to_string(&revision)
+                .unwrap()
+                .contains("after-admission")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(http_calls.load(Ordering::Relaxed), 0);
 }
 
@@ -356,20 +417,14 @@ async fn all_startup_contexts_ignore_an_unavailable_stored_signer() {
         assert_eq!(value.unwrap().as_str(), Some("initializing"));
     }
     async fn check<C: crate::context::cli::CliWebSocketContext>(ctx: &CliContext) {
-        let subscription: crate::init::InitProgressRes = imbl_value::from_value(
-            ctx.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-                .await
-                .unwrap(),
+        let mut progress = C::stream_cli::<crate::progress::FullProgress, imbl_value::Value>(
+            ctx,
+            "init.subscribe",
+            imbl_value::json!({}),
         )
+        .await
         .unwrap();
-        let mut socket = ctx
-            .ws_continuation::<C>(subscription.guid.unwrap())
-            .await
-            .unwrap();
-        let snapshot: crate::progress::FullProgress =
-            crate::util::net::tungstenite::next_json(&mut socket)
-                .await
-                .unwrap();
+        let snapshot = progress.items.next().await.unwrap().unwrap();
         assert!(!snapshot.overall.is_complete());
     }
     check::<InitContext>(&ctx).await;
@@ -404,7 +459,7 @@ async fn diagnostic_recovery_without_a_persistent_key_is_encrypted_and_advertise
     let (peer, mut socket) = super::connect(
         &reqwest::Client::new(),
         &signer,
-        super::RpcSessionUpgrader::url(url.clone()).unwrap(),
+        RpcSessionUpgrader::url(url.clone()).unwrap(),
         "127.0.0.1",
         crate::sign::session::Target::Rpc,
         HeaderMap::new(),
@@ -444,23 +499,23 @@ async fn actual_registry_cli_dispatch_and_promotion_use_encrypted_admission() {
     let (ctx, _identity) = cli(&url, admin);
     let result = <CliContext as CallRemote<RegistryContext>>::call_remote(
         &ctx,
-        "registry.package.access.get",
+        "registry.admin.reader.list",
         Default::default(),
-        imbl_value::json!({"id":"secret"}),
+        imbl_value::json!({}),
         rpc_toolkit::Empty {},
     )
     .await
     .unwrap();
-    assert_eq!(result["private"].as_bool(), Some(true));
+    assert_eq!(result.as_object().map(|r| r.len()), Some(1));
     let result = crate::registry::package::promote::call_registry(
         &ctx,
-        crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
-        "package.access.get",
-        imbl_value::json!({"id":"secret"}),
+        url.clone(),
+        "admin.reader.list",
+        imbl_value::json!({}),
     )
     .await
     .unwrap();
-    assert_eq!(result["private"].as_bool(), Some(true));
+    assert_eq!(result.as_object().map(|r| r.len()), Some(1));
 }
 
 #[tokio::test]
@@ -499,14 +554,14 @@ async fn registry_cli_websocket_keeps_the_configured_http_proxy() {
     ctx.id_key.set(admin).unwrap();
     let response = <CliContext as CallRemote<RegistryContext>>::call_remote(
         &ctx,
-        "registry.package.access.get",
+        "registry.admin.reader.list",
         Default::default(),
-        imbl_value::json!({"id":"secret"}),
+        imbl_value::json!({}),
         rpc_toolkit::Empty {},
     )
     .await
     .unwrap();
-    assert_eq!(response["private"].as_bool(), Some(true));
+    assert_eq!(response.as_object().map(|r| r.len()), Some(1));
     let headers = request.await.unwrap();
     assert!(headers.starts_with("GET http://"), "{headers}");
     assert!(headers.contains("/nested/rpc/v2 "), "{headers}");
@@ -554,14 +609,14 @@ async fn registry_cli_websocket_keeps_socks_remote_dns() {
     ctx.id_key.set(admin).unwrap();
     let response = <CliContext as CallRemote<RegistryContext>>::call_remote(
         &ctx,
-        "registry.package.access.get",
+        "registry.admin.reader.list",
         Default::default(),
-        imbl_value::json!({"id":"secret"}),
+        imbl_value::json!({}),
         rpc_toolkit::Empty {},
     )
     .await
     .unwrap();
-    assert_eq!(response["private"].as_bool(), Some(true));
+    assert_eq!(response.as_object().map(|r| r.len()), Some(1));
 }
 
 #[tokio::test]
@@ -583,6 +638,7 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
     let observed = calls.clone();
     let refuse = Arc::new(AtomicBool::new(false));
     let refusing = refuse.clone();
+    let attached = issue_attached(&registry).await;
     let root = crate::registry::registry_router(registry);
     let app = Router::new()
         .merge(root.clone())
@@ -595,17 +651,6 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
                     observed.fetch_add(1, Ordering::Relaxed);
                     axum::Json(serde_json::json!({"jsonrpc":"2.0","id":0,"result":false}))
                 }
-            }),
-        )
-        .route(
-            "/legacy/rpc/v2/{guid}",
-            axum::routing::get(|upgrade: axum::extract::ws::WebSocketUpgrade| async move {
-                upgrade.on_upgrade(|mut socket| async move {
-                    socket
-                        .send(axum::extract::ws::Message::Text("legacy".into()))
-                        .await
-                        .unwrap();
-                })
             }),
         )
         .layer(axum::middleware::from_fn(
@@ -651,9 +696,9 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
     assert!(
         crate::registry::package::promote::call_registry(
             &rejected,
-            crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
-            "package.access.get",
-            imbl_value::json!({"id":"secret"}),
+            url.clone(),
+            "admin.reader.list",
+            imbl_value::json!({}),
         )
         .await
         .is_err()
@@ -673,13 +718,13 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
     trusted.id_key.set(admin.clone()).unwrap();
     let result = crate::registry::package::promote::call_registry(
         &trusted,
-        crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
-        "package.access.get",
-        imbl_value::json!({"id":"secret"}),
+        url.clone(),
+        "admin.reader.list",
+        imbl_value::json!({}),
     )
     .await
     .unwrap();
-    assert_eq!(result["private"].as_bool(), Some(true));
+    assert_eq!(result.as_object().map(|r| r.len()), Some(1));
     let ordinary = trusted
         .client
         .post(crate::registry::package::promote::registry_rpc_url(&url).unwrap())
@@ -739,30 +784,21 @@ async fn websocket_client_retains_ca_and_insecure_policy_without_altering_ordina
     insecure.id_key.set(admin).unwrap();
     let result = crate::registry::package::promote::call_registry(
         &insecure,
-        crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
-        "package.access.get",
-        imbl_value::json!({"id":"secret"}),
+        url.clone(),
+        "admin.reader.list",
+        imbl_value::json!({}),
     )
     .await
     .unwrap();
-    assert_eq!(result["private"].as_bool(), Some(true));
-    let legacy_url = format!("https://localhost:{}/legacy/", url.port().unwrap());
-    let legacy = CliContext::init(ClientConfig {
-        host: Some(legacy_url.parse().unwrap()),
-        id_key_path: Some(_temp.path().join("uninitialized-legacy-key")),
+    assert_eq!(result.as_object().map(|r| r.len()), Some(1));
+    let keyless = CliContext::init(ClientConfig {
+        host: Some(url.as_str().parse().unwrap()),
+        id_key_path: Some(_temp.path().join("uninitialized-key")),
         insecure: true,
         ..Default::default()
     })
     .unwrap();
-    let mut socket = legacy
-        .ws_continuation::<crate::context::RpcContext>(crate::rpc_continuations::Guid::new())
-        .await
-        .unwrap();
-    use futures::StreamExt;
-    assert_eq!(
-        socket.next().await.unwrap().unwrap().into_text().unwrap(),
-        "legacy"
-    );
+    assert_attached(&keyless, attached).await;
 }
 
 #[tokio::test]
@@ -784,7 +820,7 @@ async fn secure_registry_refusal_never_sends_a_plaintext_rpc() {
     let (ctx, _identity) = cli(&url, admin);
     let result = crate::registry::package::promote::call_registry(
         &ctx,
-        crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
+        url.clone(),
         "package.index",
         imbl_value::json!({}),
     )
@@ -1162,10 +1198,9 @@ async fn missing_identity_keeps_public_http_but_malformed_identity_fails_closed(
         ctx.id_key().unwrap_err().kind,
         crate::ErrorKind::Uninitialized
     );
-    let endpoint = crate::registry::package::promote::registry_rpc_url(&url).unwrap();
     let result = crate::registry::context::call_cli(
         &ctx,
-        endpoint.clone(),
+        &url,
         HeaderMap::new(),
         "127.0.0.1",
         "package.index",
@@ -1178,7 +1213,7 @@ async fn missing_identity_keeps_public_http_but_malformed_identity_fails_closed(
     assert!(
         crate::registry::context::call_cli(
             &ctx,
-            endpoint,
+            &url,
             HeaderMap::new(),
             "127.0.0.1",
             "package.index",
@@ -1212,7 +1247,7 @@ async fn local_bearer_keeps_the_http_and_exact_header_contract() {
     );
     let result = crate::registry::context::call_cli(
         &ctx,
-        crate::registry::package::promote::registry_rpc_url(&url).unwrap(),
+        &url,
         headers,
         "127.0.0.1",
         "package.index",

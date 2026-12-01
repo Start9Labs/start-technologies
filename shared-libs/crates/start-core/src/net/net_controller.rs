@@ -17,6 +17,7 @@ use tracing::instrument;
 use crate::db::model::Database;
 use crate::db::model::public::NetworkInterfaceInfo;
 use crate::hostname::ServerHostname;
+use crate::net::acme::AcmeIssuance;
 use crate::net::dns::DnsController;
 use crate::net::dns_update::{DnsUpdateController, spawn_server_mdns_injection};
 use crate::net::forward::{
@@ -505,8 +506,8 @@ fn retired_hosts<'a>(held: impl Iterator<Item = &'a HostId>, current: &Hosts) ->
 
 #[derive(Debug)]
 enum ProxyHandle {
-    Tls { _owner: Arc<()> },
-    Plaintext { _server: PlainHttpProxy },
+    Tls { owner: Arc<()> },
+    Plaintext { server: PlainHttpProxy },
 }
 
 #[derive(Default, Debug)]
@@ -678,7 +679,12 @@ impl NetServiceData {
                                 .iter()
                                 .find(|a| a.address == addr_info.hostname)
                                 .and_then(|a| a.public.as_ref())
-                                .and_then(|p| p.acme.clone())
+                                .and_then(|p| {
+                                    Some(AcmeIssuance {
+                                        provider: p.acme.clone()?,
+                                        gateway: p.gateway.clone(),
+                                    })
+                                })
                         },
                         ..target.clone()
                     },
@@ -988,32 +994,43 @@ impl NetServiceData {
             .cloned()
             .collect::<BTreeSet<_>>();
         for key in all {
-            let mut prev = binds.vhosts.remove(&key);
+            let prev = binds.vhosts.remove(&key);
             if let Some(target) = vhosts.remove(&key) {
-                prev = prev.filter(|(t, _)| t == &target);
-                binds.vhosts.insert(
-                    key.clone(),
-                    if let Some(prev) = prev {
-                        prev
-                    } else {
-                        (
-                            target.clone(),
-                            if http_ports.contains(&key.1) {
-                                ProxyHandle::Plaintext {
-                                    _server: ctrl.vhost.plaintext_proxy(key.1, target),
-                                }
-                            } else {
-                                ProxyHandle::Tls {
-                                    _owner: ctrl.vhost.add(
-                                        key.0,
-                                        key.1,
-                                        DynVHostTarget::new(target),
-                                    )?,
-                                }
-                            },
-                        )
+                let plaintext = http_ports.contains(&key.1);
+                let handle = match prev {
+                    Some((prev, handle)) if prev == target => handle,
+                    Some((prev, ProxyHandle::Tls { owner })) if !plaintext => ProxyHandle::Tls {
+                        owner: ctrl.vhost.replace(
+                            key.0.clone(),
+                            key.1,
+                            &DynVHostTarget::new(prev),
+                            owner,
+                            DynVHostTarget::new(target.clone()),
+                        )?,
                     },
-                );
+                    Some((_, ProxyHandle::Plaintext { server }))
+                        if plaintext && server.retarget(&target) =>
+                    {
+                        ProxyHandle::Plaintext { server }
+                    }
+                    prev => {
+                        drop(prev);
+                        if plaintext {
+                            ProxyHandle::Plaintext {
+                                server: ctrl.vhost.plaintext_proxy(key.1, target.clone()),
+                            }
+                        } else {
+                            ProxyHandle::Tls {
+                                owner: ctrl.vhost.add(
+                                    key.0.clone(),
+                                    key.1,
+                                    DynVHostTarget::new(target.clone()),
+                                )?,
+                            }
+                        }
+                    }
+                };
+                binds.vhosts.insert(key, (target, handle));
             } else {
                 if let Some((_, handle)) = prev {
                     let tls = matches!(handle, ProxyHandle::Tls { .. });
@@ -1981,6 +1998,49 @@ mod tests {
         );
     }
 
+    fn bridge_name(gateways: &[&str]) -> HostnameInfo {
+        HostnameInfo {
+            ssl: true,
+            public: false,
+            hostname: InternedString::intern(crate::net::forward::START9_BRIDGE_HOSTNAME),
+            port: Some(8443),
+            metadata: HostnameMetadata::PrivateDomain {
+                gateways: gateways.iter().map(|g| gw(g)).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_bridge_name_routes_bridge_and_loopback_traffic_by_sni() {
+        let ifaces = OrdMap::from_iter([(
+            gw("lxcbr0"),
+            NetworkInterfaceInfo {
+                ip_info: Some(Arc::new(IpInfo {
+                    subnets: ["10.0.3.1/24".parse::<IpNet>().unwrap()]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )]);
+        let name = bridge_name(&["lxcbr0"]);
+        let bridge = lan_ip("10.0.3.1", true, 8443, "lxcbr0");
+        let loopback = lan_ip("127.0.0.1", true, 8443, "lo");
+        let enabled = BTreeSet::from([&name, &bridge, &loopback]);
+        let mut vhosts = BTreeMap::new();
+        add_named_vhosts(&mut vhosts, &enabled, 8443, &ifaces, |_, _| {
+            proxy_target(&[])
+        });
+        let target = &vhosts[&(Some(name.hostname.clone()), 8443, false)];
+        assert_eq!(
+            target.private,
+            BTreeSet::from([ip("10.0.3.1"), ip("127.0.0.1")]),
+        );
+        assert!(target.public_v4.is_empty());
+        assert!(target.public_v6.is_empty());
+    }
+
     #[test]
     fn a_forwarded_port_admits_its_enabled_lan_ips_alone() {
         let eth = GatewayId::from(InternedString::intern("eth0"));
@@ -2213,6 +2273,9 @@ mod tests {
         assert!(lan_ip("fd00:3::1", true, 443, "lxcbr0").is_internal());
         assert!(lan_ip("127.0.0.1", true, 443, "lo").is_internal());
         assert!(lan_ip("::1", true, 443, "lo").is_internal());
+        assert!(bridge_name(&["lxcbr0"]).is_internal());
+        assert!(!bridge_name(&["lxcbr0", "eth0"]).is_internal());
+        assert!(!bridge_name(&[]).is_internal());
 
         assert!(!lan_ip("192.168.1.5", true, 443, "eth0").is_internal());
         assert!(

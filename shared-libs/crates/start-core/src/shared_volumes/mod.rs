@@ -2,19 +2,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
+use clap::{Parser, Subcommand};
+use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 
 use crate::PackageId;
+use crate::mcp::{EFFECT, Effect};
 
+pub(crate) mod access;
 pub mod mounts;
 pub mod source;
 #[cfg(target_os = "linux")]
 pub(crate) mod watch;
-use crate::context::RpcContext;
-use crate::disk::mount::filesystem::cifs::Cifs;
+use crate::context::{CliContext, RpcContext};
+use crate::disk::mount::filesystem::cifs::{Cifs, CifsUpdatePasswordArgs};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::util::serde::HandlerExtSerde;
 
 /// A 32-character uppercase base32 volume identity.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, VisitFields)]
@@ -54,6 +58,12 @@ impl FromStr for SharedVolumeId {
             ..error
         })
     }
+}
+
+pub(crate) fn parse_id(value: &str) -> Result<SharedVolumeId, String> {
+    value
+        .parse::<SharedVolumeId>()
+        .map_err(|error| error.to_string())
 }
 
 impl From<SharedVolumeId> for String {
@@ -132,6 +142,12 @@ pub struct SharedVolumeGrant {
     pub readonly: bool,
 }
 
+impl SharedVolumeGrant {
+    pub(crate) fn allows(&self, readonly: bool) -> bool {
+        readonly || !self.readonly
+    }
+}
+
 rpc_toolkit::reflect_ts!(SharedVolumeGrant);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
@@ -149,6 +165,7 @@ rpc_toolkit::reflect_ts!(SharedVolumeAvailability);
 #[serde(rename_all = "camelCase")]
 #[model = "Model<Self>"]
 pub struct SharedVolume {
+    /// A unique single folder name; services mount a volume at a path matching it.
     pub name: String,
     pub source: SharedVolumeSource,
     pub grants: BTreeMap<PackageId, SharedVolumeGrant>,
@@ -167,7 +184,7 @@ impl SharedVolume {
     }
 }
 
-pub(crate) fn managed_local_paths(
+pub(crate) fn local_volume_paths(
     database: &crate::db::model::DatabaseModel,
 ) -> Result<Vec<PathBuf>, Error> {
     let mut paths = Vec::new();
@@ -176,6 +193,13 @@ pub(crate) fn managed_local_paths(
             paths.push(local_path(crate::PACKAGE_DATA, &id));
         }
     }
+    Ok(paths)
+}
+
+pub(crate) fn managed_local_paths(
+    database: &crate::db::model::DatabaseModel,
+) -> Result<Vec<PathBuf>, Error> {
+    let mut paths = local_volume_paths(database)?;
     for (id, target) in database.as_public().as_backup_targets().as_entries()? {
         if matches!(target.as_source().de()?, SharedVolumeSource::Local) {
             paths.push(crate::backup::target::catalog::local_path(
@@ -195,9 +219,13 @@ pub(crate) fn recover_pending_deletions(
     if let Some(saved) = private.get("retainedSharedVolumes") {
         let pending: BTreeMap<SharedVolumeId, String> = from_value(saved.clone())?;
         for (id, name) in pending {
-            volumes
-                .entry(id)
-                .or_insert_with(|| SharedVolume::new(name, SharedVolumeSource::Local));
+            if volumes.contains_key(&id) {
+                continue;
+            }
+            let name = unused_name(&folder_name(&name), |name| {
+                volumes.values().any(|volume| volume.name == name)
+            });
+            volumes.insert(id, SharedVolume::new(name, SharedVolumeSource::Local));
         }
     }
     Ok(())
@@ -244,7 +272,7 @@ impl SharedVolume {
         readonly: bool,
     ) -> Result<(), Error> {
         let grant = capable.then(|| self.grants.get(package)).flatten();
-        if grant.is_some_and(|grant| readonly || !grant.readonly) {
+        if grant.is_some_and(|grant| grant.allows(readonly)) {
             Ok(())
         } else {
             Err(access_denied())
@@ -261,36 +289,130 @@ pub(crate) fn access_denied() -> Error {
 
 pub fn handler<C: Context>() -> ParentHandler<C> {
     ParentHandler::new()
-        .subcommand("create", from_fn_async(create).no_cli())
-        .subcommand("rename", from_fn_async(rename).no_cli())
-        .subcommand("update-cifs", from_fn_async(update_cifs).no_cli())
-        .subcommand("set-grant", from_fn_async(set_grant).no_cli())
-        .subcommand("remove", from_fn_async(remove).no_cli())
-        .subcommand("inspect", from_fn_async(inspect).no_cli())
+        .subcommand(
+            "list",
+            from_fn_async(list)
+                .with_metadata(EFFECT, Effect::Read.into())
+                .with_display_serializable()
+                .with_about("about.list-shared-volumes")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "create",
+            from_fn_async(create)
+                .with_metadata(EFFECT, Effect::Write.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "create",
+            from_fn_async(cli_create::<SharedVolumeId>)
+                .no_ts()
+                .with_about("about.create-shared-volume"),
+        )
+        .subcommand(
+            "rename",
+            from_fn_async(rename)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_display()
+                .with_about("about.rename-shared-volume")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "update-cifs",
+            from_fn_async(update_cifs)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "update-cifs",
+            from_fn_async(cli_update_cifs)
+                .no_ts()
+                .no_display()
+                .with_about("about.update-cifs-shared-volume"),
+        )
+        .subcommand(
+            "set-grant",
+            from_fn_async(set_grant)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "set-grant",
+            from_fn_async(cli_set_grant)
+                .no_ts()
+                .no_display()
+                .with_about("about.set-shared-volume-grant"),
+        )
+        .subcommand(
+            "remove",
+            from_fn_async(remove)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_display()
+                .with_about("about.remove-shared-volume")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "inspect",
+            from_fn_async(inspect)
+                .with_metadata(EFFECT, Effect::Write.into())
+                .with_display_serializable()
+                .with_about("about.inspect-shared-volume")
+                .with_call_remote::<CliContext>(),
+        )
 }
 
-#[derive(Deserialize, Serialize, VisitVariants)]
+pub async fn list(ctx: RpcContext) -> Result<BTreeMap<SharedVolumeId, SharedVolume>, Error> {
+    ctx.db.peek().await.as_public().as_shared_volumes().de()
+}
+
+#[derive(Deserialize, Serialize, Subcommand, VisitVariants)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
 pub enum CreateSharedVolumeSource {
+    #[command(about = "about.create-local-shared-volume")]
     Local,
+    #[command(about = "about.create-disk-shared-volume")]
     Disk {
+        #[arg(help = "help.arg.shared-volume-logicalname")]
         logicalname: PathBuf,
+        #[arg(long, default_value = "/", help = "help.arg.shared-volume-disk-path")]
         #[serde(default)]
         path: PathBuf,
     },
+    #[command(about = "about.create-cifs-shared-volume")]
     Cifs(Cifs),
 }
 
 rpc_toolkit::reflect_ts!(CreateSharedVolumeSource);
 
-#[derive(Deserialize, Serialize, VisitFields)]
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
 #[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
 pub struct CreateSharedVolumeParams {
+    #[arg(help = "help.arg.shared-volume-name")]
     pub name: String,
+    #[command(subcommand)]
     pub source: CreateSharedVolumeSource,
 }
 
 rpc_toolkit::reflect_ts!(CreateSharedVolumeParams);
+
+/// Fronts a create method taking `CreateSharedVolumeParams`, prompting for a CIFS password.
+pub(crate) async fn cli_create<Id: serde::de::DeserializeOwned>(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        mut params,
+        ..
+    }: HandlerArgs<CliContext, CreateSharedVolumeParams>,
+) -> Result<Id, Error> {
+    if let CreateSharedVolumeSource::Cifs(cifs) = &mut params.source {
+        cifs.password = crate::disk::mount::filesystem::cifs::read_password()?;
+    }
+    context.call_fronted(parent_method, method, &params).await
+}
 
 pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
     if name.trim().is_empty() {
@@ -302,11 +424,85 @@ pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn is_folder_name(name: &str) -> bool {
+    !matches!(name, "." | "..") && !name.contains(['/', '\0'])
+}
+
+fn validate_volume_name(name: &str) -> Result<(), Error> {
+    validate_name(name)?;
+    if !is_folder_name(name) {
+        return Err(Error::new(
+            eyre!(t!("shared-volumes.name-not-folder")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+/// A valid volume name derived from a stored one that may predate validation.
+pub(crate) fn folder_name(name: &str) -> String {
+    let name = name.replace(['/', '\0'], "-");
+    if name.trim().is_empty() || !is_folder_name(&name) {
+        "Volume".into()
+    } else {
+        name
+    }
+}
+
+/// Fails when a volume other than the excepted one holds the name.
+fn ensure_name_available(
+    volumes: &Model<BTreeMap<SharedVolumeId, SharedVolume>>,
+    except: Option<&SharedVolumeId>,
+    name: &str,
+) -> Result<(), Error> {
+    for (id, volume) in volumes.as_entries()? {
+        if except != Some(&id) && volume.as_name().de()? == name {
+            return Err(Error::new(
+                eyre!(t!("shared-volumes.name-taken", name = name)),
+                ErrorKind::Duplicate,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The name, or its first ` (N)` variant from 2 up that is not taken.
+pub(crate) fn unused_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{name} ({n})"))
+        .find(|candidate| !taken(candidate))
+        .expect("unbounded suffixes")
+}
+
+/// Inserts a volume under a valid name suffixed past every name already registered.
+pub(crate) fn insert_with_unused_name(
+    volumes: &mut Model<BTreeMap<SharedVolumeId, SharedVolume>>,
+    id: &SharedVolumeId,
+    mut volume: SharedVolume,
+) -> Result<(), Error> {
+    let taken = volumes
+        .as_entries()?
+        .into_iter()
+        .map(|(_, volume)| volume.as_name().de())
+        .collect::<Result<BTreeSet<String>, _>>()?;
+    volume.name = unused_name(&folder_name(&volume.name), |name| taken.contains(name));
+    volumes.insert(id, &volume)?;
+    Ok(())
+}
+
 pub async fn create(
     ctx: RpcContext,
     CreateSharedVolumeParams { name, source }: CreateSharedVolumeParams,
 ) -> Result<SharedVolumeId, Error> {
-    validate_name(&name)?;
+    validate_volume_name(&name)?;
+    ensure_name_available(
+        ctx.db.peek().await.as_public().as_shared_volumes(),
+        None,
+        &name,
+    )?;
     let id = SharedVolumeId::new();
     let (source, credentials) = match source {
         CreateSharedVolumeSource::Local => {
@@ -332,6 +528,7 @@ pub async fn create(
                     .as_shared_volume_credentials_mut()
                     .insert(&id, credentials)?;
             }
+            ensure_name_available(db.as_public().as_shared_volumes(), None, &name)?;
             db.as_public_mut()
                 .as_shared_volumes_mut()
                 .insert(&id, &SharedVolume::new(name, source))?;
@@ -347,10 +544,14 @@ pub async fn create(
     Ok(id)
 }
 
-#[derive(Deserialize, Serialize, VisitFields)]
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
 #[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
 pub struct RenameSharedVolumeParams {
+    #[arg(help = "help.arg.shared-volume-id", value_parser = parse_id)]
     pub id: SharedVolumeId,
+    #[arg(help = "help.arg.shared-volume-name")]
     pub name: String,
 }
 
@@ -360,9 +561,10 @@ pub async fn rename(
     ctx: RpcContext,
     RenameSharedVolumeParams { id, name }: RenameSharedVolumeParams,
 ) -> Result<(), Error> {
-    validate_name(&name)?;
+    validate_volume_name(&name)?;
     ctx.db
         .mutate(|db| {
+            ensure_name_available(db.as_public().as_shared_volumes(), Some(&id), &name)?;
             db.as_public_mut()
                 .as_shared_volumes_mut()
                 .as_idx_mut(&id)
@@ -374,19 +576,56 @@ pub async fn rename(
         .result
 }
 
-#[derive(Deserialize, Serialize, VisitFields)]
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
 #[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
 pub struct UpdateCifsSharedVolumeParams {
+    #[arg(help = "help.arg.shared-volume-id", value_parser = parse_id)]
     pub id: SharedVolumeId,
+    #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
+    #[arg(help = "help.arg.cifs-username")]
     pub username: String,
     /// Omitted keeps the stored password; empty clears it.
+    #[arg(skip)]
     #[serde(default)]
     pub password: Option<String>,
 }
 
 rpc_toolkit::reflect_ts!(UpdateCifsSharedVolumeParams);
+
+#[derive(Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
+pub struct CliUpdateCifsSharedVolumeParams {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub update: UpdateCifsSharedVolumeParams,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub password: CifsUpdatePasswordArgs,
+}
+
+async fn cli_update_cifs(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params:
+            CliUpdateCifsSharedVolumeParams {
+                mut update,
+                password,
+            },
+        ..
+    }: HandlerArgs<CliContext, CliUpdateCifsSharedVolumeParams>,
+) -> Result<(), Error> {
+    update.password = password.read()?;
+    context.call_fronted(parent_method, method, &update).await
+}
 
 pub async fn update_cifs(
     ctx: RpcContext,
@@ -454,6 +693,49 @@ pub struct SetSharedVolumeGrantParams {
 
 rpc_toolkit::reflect_ts!(SetSharedVolumeGrantParams);
 
+#[derive(Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
+pub struct CliSetSharedVolumeGrantParams {
+    #[arg(help = "help.arg.shared-volume-id", value_parser = parse_id)]
+    pub id: SharedVolumeId,
+    #[arg(help = "help.arg.package-id")]
+    pub package_id: PackageId,
+    #[arg(long, help = "help.arg.shared-volume-grant-readonly")]
+    pub readonly: bool,
+    #[arg(
+        long,
+        conflicts_with = "readonly",
+        help = "help.arg.shared-volume-grant-revoke"
+    )]
+    pub revoke: bool,
+}
+
+async fn cli_set_grant(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params:
+            CliSetSharedVolumeGrantParams {
+                id,
+                package_id,
+                readonly,
+                revoke,
+            },
+        ..
+    }: HandlerArgs<CliContext, CliSetSharedVolumeGrantParams>,
+) -> Result<(), Error> {
+    let params = SetSharedVolumeGrantParams {
+        id,
+        package_id,
+        grant: (!revoke).then_some(SharedVolumeGrant { readonly }),
+    };
+    context.call_fronted(parent_method, method, &params).await
+}
+
+/// Applies grant intent before best-effort retirement of incompatible staging sources.
 pub async fn set_grant(
     ctx: RpcContext,
     SetSharedVolumeGrantParams {
@@ -462,28 +744,48 @@ pub async fn set_grant(
         grant,
     }: SetSharedVolumeGrantParams,
 ) -> Result<(), Error> {
+    tokio::spawn(set_grant_owned(ctx, id, package_id, grant))
+        .await
+        .with_kind(ErrorKind::Cancelled)?
+}
+
+fn validate_grant(
+    db: &crate::db::model::DatabaseModel,
+    id: &SharedVolumeId,
+    package_id: &PackageId,
+    grant: Option<&SharedVolumeGrant>,
+) -> Result<(), Error> {
     use crate::db::model::package::ManifestPreference;
-    let service = ctx.services.get(&package_id).await;
-    let mut mounts = if let Some(service) = service.as_ref() {
-        Some(service.shared_volume_mounts().lock().await)
-    } else {
-        None
-    };
+    if grant.is_some()
+        && !db
+            .as_public()
+            .as_package_data()
+            .as_idx(package_id)
+            .or_not_found(package_id)?
+            .as_state_info()
+            .as_manifest(ManifestPreference::Old)
+            .as_shared_volumes()
+            .de()?
+    {
+        return Err(access_denied());
+    }
+    db.as_public()
+        .as_shared_volumes()
+        .as_idx(id)
+        .or_not_found(id)?;
+    Ok(())
+}
+
+async fn set_grant_owned(
+    ctx: RpcContext,
+    id: SharedVolumeId,
+    package_id: PackageId,
+    grant: Option<SharedVolumeGrant>,
+) -> Result<(), Error> {
+    let management = ctx.shared_volume_access.management.write().await;
     ctx.db
         .mutate(|db| {
-            if grant.is_some()
-                && !db
-                    .as_public()
-                    .as_package_data()
-                    .as_idx(&package_id)
-                    .or_not_found(&package_id)?
-                    .as_state_info()
-                    .as_manifest(ManifestPreference::Old)
-                    .as_shared_volumes()
-                    .de()?
-            {
-                return Err(access_denied());
-            }
+            validate_grant(db, &id, &package_id, grant.as_ref())?;
             let volume = db
                 .as_public_mut()
                 .as_shared_volumes_mut()
@@ -498,50 +800,50 @@ pub async fn set_grant(
         })
         .await
         .result?;
-    if let Some(mounts) = &mut mounts {
-        mounts.reconcile_grant(&id, grant.as_ref())?;
-    }
-    Ok(())
+    let result = ctx
+        .shared_volume_access
+        .reconcile_grant(&package_id, &id, grant.as_ref())
+        .await;
+    drop(management);
+    result
 }
 
-#[derive(Deserialize, Serialize, VisitFields)]
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
 #[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
 pub struct SharedVolumeParams {
+    #[arg(help = "help.arg.shared-volume-id", value_parser = parse_id)]
     pub id: SharedVolumeId,
 }
 
 rpc_toolkit::reflect_ts!(SharedVolumeParams);
 
-/// Revokes local grants before detachment; failed deletion keeps the registration.
+/// Revokes future access before staging cleanup; failed local deletion keeps the registration.
 pub async fn remove(
     ctx: RpcContext,
     SharedVolumeParams { id }: SharedVolumeParams,
 ) -> Result<(), Error> {
-    let (source, packages) = ctx.db.mutate(|db| prepare_removal(db, &id)).await.result?;
-    let mut errors = ErrorCollection::new();
-    for package_id in &packages {
-        let service = ctx.services.get(package_id).await;
-        if let Some(service) = service.as_ref() {
-            errors.handle(
-                service
-                    .shared_volume_mounts()
-                    .lock()
-                    .await
-                    .reconcile_grant(&id, None),
-            );
-        }
-    }
-    errors.into_result()?;
+    tokio::spawn(remove_owned(ctx, id))
+        .await
+        .with_kind(ErrorKind::Cancelled)?
+}
+
+async fn remove_owned(ctx: RpcContext, id: SharedVolumeId) -> Result<(), Error> {
+    let management = ctx.shared_volume_access.management.write().await;
+    let source = ctx.db.mutate(|db| prepare_removal(db, &id)).await.result?;
+    ctx.shared_volume_access.remove_volume(&id).await?;
     if matches!(source, Some(SharedVolumeSource::Local)) {
         delete_local_volume(&ctx.db, &id, Path::new(crate::PACKAGE_DATA)).await?;
     }
+    drop(management);
     Ok(())
 }
 
 fn prepare_removal(
     db: &mut crate::db::model::DatabaseModel,
     id: &SharedVolumeId,
-) -> Result<(Option<SharedVolumeSource>, BTreeSet<PackageId>), Error> {
+) -> Result<Option<SharedVolumeSource>, Error> {
     let source = db
         .as_public()
         .as_shared_volumes()
@@ -558,7 +860,7 @@ fn prepare_removal(
     } else {
         remove_definition(db, id)?;
     }
-    Ok((source, db.as_public().as_package_data().keys()?))
+    Ok(source)
 }
 
 async fn delete_local_volume(
@@ -567,10 +869,11 @@ async fn delete_local_volume(
     package_data: &Path,
 ) -> Result<(), Error> {
     use crate::disk::mount::filesystem::ReadOnly;
-    use crate::disk::mount::filesystem::bind::Bind;
     use crate::disk::mount::guard::TmpMountGuard;
     let path = local_path(package_data, id);
-    let _unused = TmpMountGuard::reserve_unmounted(&Bind::new(&path), ReadOnly).await?;
+    let _unused =
+        TmpMountGuard::reserve_unmounted(&source::SourceFilesystem::local(path.clone()), ReadOnly)
+            .await?;
     crate::util::btrfs::delete_volume_root(&path).await?;
     database.mutate(|db| remove_definition(db, id)).await.result
 }
@@ -653,6 +956,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cli_volume_ids_use_the_guid_contract() {
+        let id = SharedVolumeId::new();
+        assert_eq!(parse_id(id.as_ref()).unwrap(), id);
+        assert!(parse_id("7cb12a88-783d-4909-9923-d5eb47c7e01f").is_err());
+    }
+
+    #[test]
+    fn create_cli_selects_the_source_and_omits_the_cifs_password() {
+        let params = CreateSharedVolumeParams::try_parse_from([
+            "create", "Media", "cifs", "nas", "/share", "media",
+        ])
+        .unwrap();
+        assert_eq!(
+            to_value(&params).unwrap(),
+            serde_json::from_str::<Value>(
+                r#"{"name":"Media","source":{"kind":"cifs","hostname":"nas","path":"/share","username":"media","password":null}}"#
+            )
+            .unwrap()
+        );
+        let params =
+            CreateSharedVolumeParams::try_parse_from(["create", "Photos", "disk", "/dev/sdb1"])
+                .unwrap();
+        let CreateSharedVolumeSource::Disk { path, .. } = params.source else {
+            panic!("expected a disk source");
+        };
+        assert_eq!(mounts::confined_relative(&path).unwrap(), PathBuf::new());
+        assert!(CreateSharedVolumeParams::try_parse_from(["create", "Photos"]).is_err());
+    }
+
+    #[test]
+    fn update_cifs_cli_keeps_the_rpc_param_shape() {
+        let id = SharedVolumeId::new();
+        let params = CliUpdateCifsSharedVolumeParams::try_parse_from([
+            "update-cifs",
+            id.as_ref(),
+            "nas",
+            "/share",
+            "media",
+            "--keep-password",
+        ])
+        .unwrap();
+        assert!(params.password.keep_password);
+        assert_eq!(params.update.password, None);
+        assert_eq!(params.update.id, id);
+    }
+
+    #[test]
+    fn set_grant_cli_revokes_or_grants() {
+        let id = SharedVolumeId::new();
+        let parse = |args: &[&str]| {
+            CliSetSharedVolumeGrantParams::try_parse_from(
+                ["set-grant", id.as_ref(), "hello-world"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--readonly"]).unwrap().readonly);
+        assert!(parse(&["--revoke"]).unwrap().revoke);
+        assert!(parse(&["--readonly", "--revoke"]).is_err());
+    }
+
+    #[test]
     fn ids_are_base32_guids_not_paths_or_names() {
         let id = SharedVolumeId::new();
         assert!(Guid::from(id.as_ref()).is_some());
@@ -714,7 +1079,7 @@ mod tests {
                 cifs.to_string(): {"password":"secret"}
             } }
         })).unwrap());
-        let (source, _) = prepare_removal(&mut db, &local).unwrap();
+        let source = prepare_removal(&mut db, &local).unwrap();
         assert!(matches!(source, Some(SharedVolumeSource::Local)));
         prepare_removal(&mut db, &cifs).unwrap();
         prepare_removal(&mut db, &disk).unwrap();
@@ -757,6 +1122,10 @@ mod tests {
                 }
             }
         }));
+        assert_eq!(
+            local_volume_paths(&database).unwrap(),
+            vec![local_path(crate::PACKAGE_DATA, &volume)]
+        );
         let paths: BTreeSet<_> = managed_local_paths(&database)
             .unwrap()
             .into_iter()
@@ -794,6 +1163,76 @@ mod tests {
             volume.inspection.availability,
             SharedVolumeAvailability::Unknown
         );
+        let retained = SharedVolumeId::new();
+        recover_pending_deletions(
+            &mut volumes,
+            &imbl_value::json!({
+                "retainedSharedVolumes": { retained.to_string(): "Photos" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(volumes[&id].name, "Photos");
+        assert_eq!(volumes[&retained].name, "Photos (2)");
+    }
+
+    #[test]
+    fn names_must_work_as_single_folder_names() {
+        for name in ["Photos", "My .photos", "...", "Photos (2)", ".hidden"] {
+            assert!(validate_volume_name(name).is_ok(), "{name:?}");
+            assert_eq!(folder_name(name), name);
+        }
+        for name in ["media/photos", "/", ".", "..", "a\0b", "", "  "] {
+            let error = validate_volume_name(name).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest, "{name:?}");
+            assert!(validate_volume_name(&folder_name(name)).is_ok(), "{name:?}");
+        }
+        assert_eq!(folder_name("media/photos"), "media-photos");
+        assert_eq!(folder_name(".."), "Volume");
+    }
+
+    #[test]
+    fn names_are_unique_across_volumes() {
+        use crate::db::model::DatabaseModel;
+        let photos = SharedVolumeId::new();
+        let music = SharedVolumeId::new();
+        let mut db = DatabaseModel::from(imbl_value::json!({
+            "public": { "sharedVolumes": {
+                photos.to_string(): to_value(&SharedVolume::new("Photos".into(), SharedVolumeSource::Local)).unwrap(),
+                music.to_string(): to_value(&SharedVolume::new("Music".into(), SharedVolumeSource::Local)).unwrap(),
+            } }
+        }));
+        let volumes = db.as_public().as_shared_volumes();
+        let taken = ensure_name_available(volumes, None, "Photos").unwrap_err();
+        assert_eq!(taken.kind, ErrorKind::Duplicate);
+        assert!(ensure_name_available(volumes, Some(&music), "Photos").is_err());
+        assert!(ensure_name_available(volumes, Some(&photos), "Photos").is_ok());
+        assert!(ensure_name_available(volumes, None, "photos").is_ok());
+        assert!(ensure_name_available(volumes, None, "Photos ").is_ok());
+
+        let restored = SharedVolumeId::new();
+        let again = SharedVolumeId::new();
+        for id in [&restored, &again] {
+            insert_with_unused_name(
+                db.as_public_mut().as_shared_volumes_mut(),
+                id,
+                SharedVolume::new("Photos".into(), SharedVolumeSource::Local),
+            )
+            .unwrap();
+        }
+        let volumes = db.as_public().as_shared_volumes().de().unwrap();
+        assert_eq!(volumes[&photos].name, "Photos");
+        assert_eq!(volumes[&restored].name, "Photos (2)");
+        assert_eq!(volumes[&again].name, "Photos (3)");
+
+        let legacy = SharedVolumeId::new();
+        insert_with_unused_name(
+            db.as_public_mut().as_shared_volumes_mut(),
+            &legacy,
+            SharedVolume::new("media/photos".into(), SharedVolumeSource::Local),
+        )
+        .unwrap();
+        let volumes = db.as_public().as_shared_volumes().de().unwrap();
+        assert_eq!(volumes[&legacy].name, "media-photos");
     }
 
     async fn deletion_database(
@@ -883,7 +1322,7 @@ mod tests {
         tokio::fs::write(path.join("sentinel"), b"managed contents")
             .await
             .unwrap();
-        let filesystem = source::SourceFilesystem::Local(path.clone());
+        let filesystem = source::SourceFilesystem::local(path.clone());
         let held = TmpMountGuard::mount(&filesystem, ReadOnly).await.unwrap();
         database
             .mutate(|db| prepare_removal(db, &id))
