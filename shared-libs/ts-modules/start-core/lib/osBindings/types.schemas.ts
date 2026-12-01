@@ -7060,7 +7060,7 @@ export const PackageInfo: z.ZodObject<{
 export const PackageVersionExport: z.ZodObject<{
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: typeof PackageVersionInfo
   /**
@@ -7073,11 +7073,11 @@ export const PackageVersionExport: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: PackageVersionInfo.meta({
     description:
-      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe package's publishers.",
+      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe version's publishers.",
   }),
   /**
    * The reader directory entries the s9pks list. Null for requesters who cannot see reader
