@@ -242,7 +242,7 @@ export class AccessPointsTable {
 
   onPortChange(item: AccessPoint, port: string, vlan: number | null) {
     if ((item.ports[port] ?? null) === vlan) return
-    this.service.setPorts(item.name, { ...item.ports, [port]: vlan })
+    this.service.setPort(item.name, port, vlan)
   }
 
   remove(item: AccessPoint) {

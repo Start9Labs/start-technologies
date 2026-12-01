@@ -16,6 +16,7 @@ export class AccessPointsService extends FormService<AccessPoint[]> {
 
   readonly candidates = signal<AccessPointCandidate[]>([])
   readonly profiles = signal<ProfileId[]>([])
+  private portsSaved: Promise<unknown> = Promise.resolve()
 
   async load(): Promise<AccessPoint[]> {
     const [list, candidates, profiles] = await Promise.all([
@@ -60,22 +61,26 @@ export class AccessPointsService extends FormService<AccessPoint[]> {
     )
   }
 
-  setPorts(
-    name: string,
-    ports: Record<string, number | null>,
-  ): Promise<boolean> {
-    return this.actions.run(
-      async () => {
-        await this.api.accessPointSetPorts({
-          name,
-          ports: Object.entries(ports).map(
-            ([port, vlan]) => `${port}=${vlan === null ? 'off' : vlan}`,
-          ),
-        })
-        await this.refreshAndWait()
-      },
-      { success: this.i18n.transform('Port assignments saved') },
+  /** Saves run in order; each sends every assignment as the previous save left them. */
+  setPort(name: string, port: string, vlan: number | null): Promise<boolean> {
+    const saved = this.portsSaved.then(() =>
+      this.actions.run(
+        async () => {
+          const ports = {
+            ...this.data()?.find(s => s.name === name)?.ports,
+            [port]: vlan,
+          }
+          await this.api.accessPointSetPorts({
+            name,
+            ports: Object.entries(ports).map(([p, v]) => `${p}=${v ?? 'off'}`),
+          })
+          await this.refreshAndWait()
+        },
+        { success: this.i18n.transform('Port assignments saved') },
+      ),
     )
+    this.portsSaved = saved
+    return saved
   }
 
   /** Updates `names`, or every access point behind the main router, one at a time. */
