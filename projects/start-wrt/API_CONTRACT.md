@@ -2591,7 +2591,7 @@ the image's signed registry metadata: refused unless its signatures check; the i
 flashed with `sysupgrade` after the reply; a failure shows in `status`). The access point reads its inventory
 from the kernel: ports from `/sys/class/net` with link state, radios from its wireless config's
 `path` resolved to a phy and the bands `iw phy` lists, so a stale `wifi-device` with no phy is
-absent. The main router keeps the clients in the registry and the device list shows such a device as, for
+absent. The main router keeps the clients in the registry and, while that access point is in contact, the device list shows such a device as, for
 example, `Wi-Fi 2.4GHz (garage)` or `Ethernet (garage)` instead of Ethernet on the main router's trunk
 port. The main router answers NTP and DNS on its end of every tunnel and forwards nothing for an access
 point: its firmware arrives through the tunnel `update`.

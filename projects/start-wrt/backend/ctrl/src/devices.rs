@@ -1566,6 +1566,27 @@ pub(crate) async fn prod_ipv6_neighbors() {
     }
 }
 
+/// Where each device behind an access point connects, by MAC, as an access
+/// point in contact reports it.
+fn access_point_clients(
+    registry: Vec<crate::access_points::AccessPoint>,
+) -> HashMap<String, String> {
+    registry
+        .into_iter()
+        .filter(|s| s.live)
+        .flat_map(|s| {
+            s.clients.into_iter().map(move |c| {
+                let via = if c.via.starts_with("Wi-Fi") {
+                    c.via
+                } else {
+                    "Ethernet".to_string()
+                };
+                (c.mac, format!("{via} ({})", s.name))
+            })
+        })
+        .collect()
+}
+
 #[instrument(skip_all)]
 pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     // --- Phase 1: IPv6 multicast discovery (~1s) ---
@@ -1620,21 +1641,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     );
 
     let (wifi_clients, wifi_ports) = wifi_result;
-    // Devices behind an access point reach the bridge through its trunk
-    // port; the access point reports where they really are.
-    let access_point_clients: HashMap<String, String> = crate::access_points::load_registry()
-        .into_iter()
-        .flat_map(|s| {
-            s.clients.into_iter().map(move |c| {
-                let via = if c.via.starts_with("Wi-Fi") {
-                    c.via
-                } else {
-                    "Ethernet".to_string()
-                };
-                (c.mac, format!("{via} ({})", s.name))
-            })
-        })
-        .collect();
+    let access_point_clients = access_point_clients(crate::access_points::load_registry());
     let fdb_by_mac = fdb_result;
     let initial_arp = parse_arp_output(&arp_output);
 
@@ -2848,6 +2855,35 @@ fn days_to_ymd(days: u64) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_access_points_in_contact_locate_their_clients() {
+        use crate::access_points::{AccessPoint, ClientInfo};
+        let client = |mac: &str, via: &str| ClientInfo {
+            mac: mac.into(),
+            via: via.into(),
+            vlan: None,
+        };
+        let live = AccessPoint {
+            name: "Den".into(),
+            live: true,
+            clients: vec![client("AA:00:00:00:00:01", "Wi-Fi 5GHz")],
+            ..Default::default()
+        };
+        let dark = AccessPoint {
+            name: "Attic".into(),
+            live: false,
+            clients: vec![client("AA:00:00:00:00:02", "eth0")],
+            ..Default::default()
+        };
+        assert_eq!(
+            access_point_clients(vec![live, dark]),
+            HashMap::from([(
+                "AA:00:00:00:00:01".to_string(),
+                "Wi-Fi 5GHz (Den)".to_string()
+            )])
+        );
+    }
 
     #[tokio::test]
     async fn current_leases_keep_the_serving_instance() {
