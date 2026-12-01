@@ -871,12 +871,16 @@ Repair a disk from diagnostic mode.
 
 Low-level access to the system database.
 
-### `start-cli db dump [-p <POINTER>] [PATH]`
+### `start-cli db dump [-p] [PATH]`
 
-Dump database contents, optionally filtered by JSON pointer.
+Dump the server's public database.
 
-- `-p, --pointer <PTR>` — JSON pointer to a specific value
+- `-p, --include-private` — Include the private database, which holds secrets such as keys and password hashes
 - `--format` — Output format
+- `PATH` — Read a database file directly instead of the running server. The whole file is dumped, private data included.
+
+> [!WARNING]
+> Never share a dump made with `-p` or `PATH`. Both contain secrets.
 
 ### `start-cli db apply <EXPR> [PATH]`
 

@@ -4263,6 +4263,27 @@ sign.gpg.invalid-public-key:
   fr_FR: "Utilisez une clé publique de signature Ed25519 au format PEM ou GPG"
   pl_PL: "Użyj publicznego klucza podpisującego Ed25519 w formacie PEM lub GPG"
 
+sign.session.malformed:
+  en_US: "malformed encrypted connection handshake"
+  de_DE: "fehlerhafter Handshake der verschlüsselten Verbindung"
+  es_ES: "negociación de conexión cifrada mal formada"
+  fr_FR: "négociation de connexion chiffrée mal formée"
+  pl_PL: "nieprawidłowe uzgadnianie szyfrowanego połączenia"
+
+sign.session.unsupported-protocol:
+  en_US: "unsupported encrypted connection protocol or version; update this client or the server"
+  de_DE: "nicht unterstütztes Protokoll oder nicht unterstützte Version der verschlüsselten Verbindung; aktualisieren Sie diesen Client oder den Server"
+  es_ES: "protocolo o versión de conexión cifrada no compatible; actualice este cliente o el servidor"
+  fr_FR: "protocole ou version de connexion chiffrée non pris en charge ; mettez à jour ce client ou le serveur"
+  pl_PL: "nieobsługiwany protokół lub wersja szyfrowanego połączenia; zaktualizuj tego klienta lub serwer"
+
+sign.session.wrong-target:
+  en_US: "the encrypted connection handshake was signed for a different endpoint"
+  de_DE: "der Handshake der verschlüsselten Verbindung wurde für einen anderen Endpunkt signiert"
+  es_ES: "la negociación de la conexión cifrada se firmó para otro punto de conexión"
+  fr_FR: "la négociation de la connexion chiffrée a été signée pour un autre point de terminaison"
+  pl_PL: "uzgadnianie szyfrowanego połączenia zostało podpisane dla innego punktu końcowego"
+
 service.exec.failed:
   en_US: "Command exited with code %{code}"
   de_DE: "Befehl wurde mit Code %{code} beendet"
@@ -4857,6 +4878,13 @@ middleware.auth.request-body-too-large:
   es_ES: "El cuerpo de la solicitud supera el límite de tamaño configurado"
   fr_FR: "Le corps de la requête dépasse la taille maximale configurée"
   pl_PL: "Treść żądania przekracza skonfigurowany limit rozmiaru"
+
+middleware.auth.session.client.clock-mismatch:
+  en_US: "This device's clock no longer matches the server's; try again"
+  de_DE: "Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut"
+  es_ES: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo"
+  fr_FR: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez"
+  pl_PL: "Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie"
 
 middleware.auth.timestamp-not-within-30s:
   en_US: "timestamp not within 30s of now; check this device's clock and the server's clock"

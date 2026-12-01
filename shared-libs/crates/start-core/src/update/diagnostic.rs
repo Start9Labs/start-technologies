@@ -195,7 +195,6 @@ async fn run_update(
                 guid.clone(),
                 RpcContinuation::ws(
                     WebSocketPolicy::Public,
-                    ctx.secure_session().cloned(),
                     move |ws| async move {
                         if let Err(e) = stream_progress(ws, tracker, done_rx).await {
                             tracing::error!(
