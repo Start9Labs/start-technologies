@@ -373,8 +373,6 @@ How to report a vulnerability in this package privately: an address you read, an
 
 It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
-A package in the Start9 Community Registry keeps the template's line naming <security@start9.com> as the fallback when the developer doesn't answer. Delete that line for a package distributed only through your own registry.
-
 ## assets/
 
 Stores supplementary files and scripts needed by the service, such as configuration generators or entrypoint scripts. **Required** -- the `assets/` directory must exist and contain at least one file for git to track it and for the build to succeed, so it carries a `.gitkeep` even when the package has no assets of its own. Keep the `.gitkeep` when you add real assets; it costs nothing and keeps every package's layout identical.

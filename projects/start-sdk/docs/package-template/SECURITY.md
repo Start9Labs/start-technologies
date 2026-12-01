@@ -19,11 +19,6 @@ Report privately, never in a public issue, pull request or discussion:
 - Email:
 - GitHub: the **Report a vulnerability** button on this repository's **Security** tab.
 
-<!-- TODO: keep this line for a package in the Start9 Community Registry; delete it otherwise. -->
-
-If you get no answer within 14 days, email <security@start9.com>, which publishes this package
-and will pass your report on.
-
 Include:
 
 - The package version exactly as StartOS shows it, such as `1.2.3:0`.
