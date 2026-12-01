@@ -94,8 +94,10 @@ fn band_policies(wifi: &Wifi<ProfileId>) -> BTreeMap<String, BandPolicy> {
 
 // ── Payload ─────────────────────────────────────────────────────────────────
 
-/// One access point's payload at `generation`.
+/// One access point's payload at `generation`. A port on a VLAN no profile
+/// carries goes out unassigned.
 fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
+    let tags: BTreeSet<u16> = inputs.profiles.iter().map(|p| p.vlan_tag).collect();
     let known_ports: Option<BTreeSet<&str>> = ap.inventory.as_ref().map(|i| {
         i.ports
             .iter()
@@ -136,7 +138,7 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
                     .as_ref()
                     .map_or(true, |k| k.contains(name.as_str()))
             })
-            .map(|(n, v)| (n.clone(), *v))
+            .map(|(n, v)| (n.clone(), v.filter(|t| tags.contains(t))))
             .collect(),
         bands: band_policies(&inputs.wifi),
         blackout: inputs.blackout,
@@ -594,5 +596,18 @@ mod tests {
         i.blackout = true;
         let (snaps, _) = build_all(&i, &[ap()]);
         assert!(snaps[0].blackout);
+    }
+
+    #[test]
+    fn a_port_on_a_vlan_no_profile_carries_goes_out_unassigned() {
+        let mut s = ap();
+        s.ports.insert("eth0".into(), Some(102));
+        let snapshot = build(&inputs(), &s, 0);
+        assert_eq!(snapshot.ports, BTreeMap::from([("eth0".to_string(), None)]));
+        s.ports.insert("eth0".into(), Some(1));
+        assert_eq!(
+            build(&inputs(), &s, 0).ports,
+            BTreeMap::from([("eth0".to_string(), Some(1))])
+        );
     }
 }

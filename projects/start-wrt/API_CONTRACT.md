@@ -2733,7 +2733,8 @@ struct SetPortsRequest {
 }
 // Response: null. Main router only. NotFound for an unknown name; InvalidRequest for a VLAN no
 // profile carries, a port the access point has not reported, or its uplink. Replaces the
-// access point's assignments; the next sync tick carries them.
+// access point's assignments; the next sync tick carries them. Deleting a profile turns its
+// ports off.
 ```
 
 ### `access-point.update`
@@ -2763,7 +2764,7 @@ struct SyncSnapshot {
     country: Option<String>,               // regulatory country; unset = world
     profiles: Vec<ProfileSpec>,            // { fullname, interface, vlanTag }
     passwords: Vec<PasswordSpec>,          // { label, key, vlanTag }
-    ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off
+    ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off; never a VLAN missing from profiles
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
 }
