@@ -16,7 +16,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
 
-use crate::net::dns::{DNS_RESPONSE_BUFFER_SIZE, name_server_socket_addr, parse_resolv_conf};
+use crate::net::dns::{
+    DNS_RESPONSE_BUFFER_SIZE, name_server_socket_addr, parse_resolv_conf, servfail,
+};
 use crate::net::dns_update::forwarding_catalog;
 use crate::net::dns_update::rfc2136::{DnsInjector, InjectingHandler, fallback_info};
 use crate::net::transparent::{ensure_udp_divert_infra, transparent_connect, transparent_udp};
@@ -74,7 +76,7 @@ impl DnsProxyController {
             }
         }
 
-        let mut divert_ready = None;
+        let mut relaying = false;
         let mut listeners = BTreeMap::new();
         for (subnet, config) in &server.subnets.0 {
             let upstreams = match resolve_upstreams(&config.dns).await {
@@ -89,18 +91,14 @@ impl DnsProxyController {
                 tracing::warn!("no DNS upstreams for subnet {subnet}; proxy not started");
                 continue;
             }
-            let mut devices = if config.dns_preserve_source {
+            let devices = if config.dns_preserve_source {
                 origin_devices(*subnet, &upstreams)
             } else {
                 Vec::new()
             };
-            if !devices.is_empty() {
-                if divert_ready.is_none() {
-                    divert_ready = Some(install_divert().await);
-                }
-                if divert_ready == Some(false) {
-                    devices.clear();
-                }
+            if !devices.is_empty() && !relaying {
+                relaying = true;
+                install_divert().await;
             }
             // The server's v6 on the subnet's delegated prefix, so v6-sourced
             // queries and RFC 2136 UPDATEs are served too. Best-effort: a v6
@@ -119,7 +117,7 @@ impl DnsProxyController {
             }
         }
         self.listeners.mutate(|l| *l = listeners);
-        let repair = (divert_ready == Some(true)).then(spawn_divert_repair);
+        let repair = relaying.then(spawn_divert_repair);
         self.divert_repair.mutate(|r| *r = repair);
         Ok(())
     }
@@ -134,22 +132,15 @@ async fn resolve_upstreams(config: &DnsConfig) -> Result<Vec<SocketAddr>, Error>
     }
 }
 
-/// Installs reply diversion for relayed queries. False keeps forwarding from the
-/// proxy's own address.
-async fn install_divert() -> bool {
-    match ensure_udp_divert_infra().await {
-        Ok(_) => true,
-        Err(e) => {
-            tracing::warn!(
-                "DNS relay reply-path diversion failed; forwarding from the proxy's address: {e}"
-            );
-            tracing::debug!("{e:?}");
-            false
-        }
+/// Installs reply diversion for relayed queries. Relays fail while it is missing.
+async fn install_divert() {
+    if let Err(e) = ensure_udp_divert_infra().await {
+        tracing::warn!("DNS relay reply-path diversion failed: {e}");
+        tracing::debug!("{e:?}");
     }
 }
 
-/// Re-installs the relay reply path if it disappears while a subnet relays.
+/// Installs the relay reply path whenever it is missing while a subnet relays.
 fn spawn_divert_repair() -> NonDetachingJoinHandle<()> {
     tokio::spawn(async {
         let mut healthy = true;
@@ -200,8 +191,8 @@ fn origin_devices(subnet: Ipv4Net, upstreams: &[SocketAddr]) -> Vec<SocketAddrV4
 }
 
 /// Forwards a subnet's queries. A peer's query is relayed from the peer's own
-/// address to the first of `devices` that answers; other queries, and queries
-/// no device answers, go to `fallback`.
+/// address to the first of the other `devices` that answers; a query with no
+/// such device goes to `fallback`.
 struct OriginForwarder {
     subnet: Ipv4Net,
     devices: Vec<SocketAddrV4>,
@@ -235,15 +226,21 @@ impl RequestHandler for OriginForwarder {
         request: &Request,
         response_handle: R,
     ) -> ResponseInfo {
-        for (origin, device) in self.relay_targets(request.src()) {
+        let mut targets = self.relay_targets(request.src()).peekable();
+        if targets.peek().is_none() {
+            return self
+                .fallback
+                .handle_request::<R, T>(request, response_handle)
+                .await;
+        }
+        for (origin, device) in targets {
             match relay(origin, device, request).await {
                 Ok(reply) => return send_reply(request, response_handle, reply).await,
                 Err(e) => tracing::debug!("DNS relay from {origin} to {device} failed: {e}"),
             }
         }
-        self.fallback
-            .handle_request::<R, T>(request, response_handle)
-            .await
+        // A failed relay must not fall back to the proxy's source.
+        servfail(request, response_handle).await
     }
 }
 
@@ -415,6 +412,12 @@ async fn bind_proxy(
 
 #[cfg(test)]
 mod tests {
+    use hickory_server::net::NetError;
+    use hickory_server::net::runtime::TokioTime;
+    use hickory_server::proto::op::{Query, ResponseCode};
+    use hickory_server::proto::rr::{Name, Record, RecordType};
+    use hickory_server::zone_handler::MessageResponse;
+
     use super::*;
 
     fn subnet() -> Ipv4Net {
@@ -464,6 +467,51 @@ mod tests {
         assert_eq!(targets("10.59.0.13:4000"), vec![(*first.ip(), second)]);
         for src in ["10.59.0.1:4000", "10.59.1.3:4000", "[fd00::3]:4000"] {
             assert!(targets(src).is_empty(), "{src}");
+        }
+    }
+
+    #[derive(Clone)]
+    struct HeaderOnly;
+
+    #[async_trait::async_trait]
+    impl ResponseHandler for HeaderOnly {
+        async fn send_response<'a>(
+            &mut self,
+            response: MessageResponse<
+                '_,
+                'a,
+                impl Iterator<Item = &'a Record> + Send + 'a,
+                impl Iterator<Item = &'a Record> + Send + 'a,
+                impl Iterator<Item = &'a Record> + Send + 'a,
+                impl Iterator<Item = &'a Record> + Send + 'a,
+            >,
+        ) -> Result<ResponseInfo, NetError> {
+            Ok(fallback_info(*response.metadata()))
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_relays_do_not_fall_back_to_the_proxy_source() {
+        let forwarder = OriginForwarder {
+            subnet: "127.0.0.1/8".parse().unwrap(),
+            devices: vec!["127.0.0.13:9".parse().unwrap()],
+            fallback: Catalog::new(),
+        };
+        let mut query = Message::query();
+        query.add_query(Query::query(
+            Name::from_ascii("example.test.").unwrap(),
+            RecordType::A,
+        ));
+        let query = query.to_vec().unwrap();
+        for (src, code) in [
+            ("127.0.0.3:4000", ResponseCode::ServFail),
+            ("127.0.0.1:4000", ResponseCode::Refused),
+        ] {
+            let request = Request::from_bytes(query.clone(), addr(src), Protocol::Udp).unwrap();
+            let info = forwarder
+                .handle_request::<_, TokioTime>(&request, HeaderOnly)
+                .await;
+            assert_eq!(info.response_code, code, "{src}");
         }
     }
 

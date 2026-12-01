@@ -23,7 +23,7 @@ This chooses the _upstream_ resolver the subnet uses. It is separate from the pr
 
 For **Device** or **Custom** DNS, enable **Pass device addresses to the DNS server** to let a resolver identify each asking device by its IPv4 tunnel address, for example for per-device filtering or query logs. This applies when every configured upstream is an IPv4 address on the same subnet. The setting is off by default; enable it after configuring the resolver to accept queries from the devices' addresses.
 
-If relaying fails, StartTunnel forwards the query from the subnet's server address instead. IPv6-sourced queries also use that address. When the resolver is the only upstream, its own queries use the server address too.
+Relayed queries always reach the resolver from the asking device's address, so a query the resolver drops or doesn't answer fails. IPv6-sourced queries reach the resolver from the subnet's server address, and so do the resolver's own queries when it is the only upstream.
 
 ## Outbound IP
 
