@@ -369,7 +369,7 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 
 ### SECURITY.md
 
-How to report a vulnerability in this package privately: an address you read, an OpenPGP key if you have one, and GitHub's private vulnerability reporting, which you enable under the repository's **Settings → Security**. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+How to report a vulnerability in this package privately: an email address you read, and an OpenPGP key if you have one. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
 
 It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
