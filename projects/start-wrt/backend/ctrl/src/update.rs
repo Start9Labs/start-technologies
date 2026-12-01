@@ -213,7 +213,11 @@ pub async fn cli_update_system(
         ..
     }: HandlerArgs<crate::CliContext, UpdateSystemParams>,
 ) -> Result<(), Error> {
-    let method = parent_method.into_iter().chain(method).collect::<Vec<_>>().join(".");
+    let method = parent_method
+        .into_iter()
+        .chain(method)
+        .collect::<Vec<_>>()
+        .join(".");
     let response = context
         .stream::<startos::progress::FullProgress, ()>(&method, raw_params)
         .await?;
@@ -225,8 +229,11 @@ pub async fn cli_update_system(
             println!("No updates available");
         }
         Some(version) => {
-            startos::progress::with_cli_progress(response.items, &format!("Updating to v{version}"))
-                .await?;
+            startos::progress::with_cli_progress(
+                response.items,
+                &format!("Updating to v{version}"),
+            )
+            .await?;
             println!("Update complete; restart to apply it");
         }
     }
