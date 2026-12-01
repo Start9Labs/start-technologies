@@ -36,4 +36,4 @@ The settings Start9 changes from Intel's defaults, such as powering back on afte
 
 ## Server Pure
 
-The Server Pure runs PureBoot, which has no settings screen. Press `Esc` while it powers on to open the PureBoot Basic Boot Menu, which is also where [Server Pure Firmware](firmware-pure.md) updates start. You do not need it to install StartOS: PureBoot boots a USB drive whenever one is plugged in.
+The Server Pure runs PureBoot. Press `Esc` while it powers on to open the PureBoot Basic Boot Menu. Its settings and tools, including the firmware updates described in [Server Pure Firmware](firmware-pure.md), are under **Options**. You do not need it to install StartOS: PureBoot boots a USB drive whenever one is plugged in.
