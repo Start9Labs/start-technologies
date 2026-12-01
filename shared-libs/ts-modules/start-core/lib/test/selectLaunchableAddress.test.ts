@@ -343,4 +343,13 @@ describe('selectLaunchableAddress', () => {
       ).toBe('')
     },
   )
+
+  test('launches the bridge name from a session on the server', () => {
+    const bridgeName = hostname('startos.internal', {
+      metadata: { kind: 'private-domain', gateways: ['lxcbr0'] },
+    })
+    expect(select(undefined, 'localhost', [bridgeName])).toBe(
+      'https://startos.internal/app?from=startos',
+    )
+  })
 })

@@ -1,5 +1,5 @@
 import { Host, HostnameInfo, ServiceInterface } from '../osBindings'
-import { filledAddress } from './filledAddress'
+import { Filled, filledAddress } from './filledAddress'
 
 export type LauncherAccess = {
   accessType:
@@ -34,7 +34,7 @@ function isResolvable(
   return accessType !== 'tor' || h.public
 }
 
-/** The URL the launch button opens. Never a loopback, link-local or bridge address; empty when none remains. */
+/** The URL the launch button opens. Off the server, never a loopback, link-local or bridge address. */
 export function selectLaunchableAddress(
   ui: ServiceInterface,
   host: Host,
@@ -43,7 +43,8 @@ export function selectLaunchableAddress(
   const addresses = filledAddress(host, ui.addressInfo)
   if (!addresses.hostnames.length) return ''
 
-  const reachable = addresses.nonLocal
+  const reachable: Filled =
+    access.accessType === 'localhost' ? addresses : addresses.nonLocal
 
   const preferredOrigin = origin(ui.preferredLauncherAddress)
   if (preferredOrigin) {
