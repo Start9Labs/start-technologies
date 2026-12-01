@@ -61,11 +61,10 @@ Each body has `protocol: "Start-RPC-Session"`, `version: 1` and a `hello` map:
    The checks that produce these classify the failure with the `Rejection` type; signed
    HTTP reports the same failures through it.
 
-Temporary identities must not enter fingerprint history. Normal browser encrypted RPC and
-continuations reject them before sending application payloads; only explicit setup/init/diagnostic
-clients may accept them without warning or recording them. Secure-origin continuations retain
-the server identity's classification. Older clients reject the unfamiliar temporary field;
-committed-account handshakes retain their existing shape.
+Temporary identities must not enter fingerprint history. Normal browser encrypted RPC
+rejects them before sending application payloads; only explicit setup/init/diagnostic
+clients may accept them without warning or recording them. Older clients reject the unfamiliar
+temporary field; committed-account handshakes retain their existing shape.
 
 The proof map contains:
 

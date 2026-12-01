@@ -63,9 +63,9 @@ existing `Guid`. The server verifies that intent before consuming a nonce or inv
 callback. Deployment prefixes do not change logical targets. Server-first continuations
 require this binding too; they cannot rely on a later client RPC to authorize admission.
 
-`SecureSession` stores the verified peer, selected name and server signer outside shared
-seeds. RPC admission calls `signature::accept_nonce` through a weak `RequestReplayCheck`
-whose context factory acquires the existing nonce/clock owner only while a check runs; no
+`SecureSession` stores the verified peer and selected name outside shared seeds. RPC admission
+calls `signature::accept_nonce` through a weak `RequestReplayCheck` whose context factory
+acquires the existing nonce/clock owner only while a check runs; no
 replay cache, clock snapshot or enrollment state is copied, and an unpolled check cannot
 keep the owner alive. Continuation admission applies no clock or nonce check: its GUID is
 single-use. WRT acquires both authentication and continuation owners weakly.
@@ -230,7 +230,7 @@ HKDF-SHA256 and AES-256-GCM on both HTTP and HTTPS. Browser randomness comes fro
 secure-context `crypto.randomUUID`. Persisted enrollment keys remain nonextractable WebCrypto
 keys. Missing-key startup admission uses an opaque, unpersisted Ed25519 `RequestSigner`, sharing
 the existing commitment/proof owner rather than an enrolled-key shape. Setup/state/init/diagnostic
-browser calls and GUIDs use that admission lease; their peers never enter normal-product advisory
+browser calls use that admission lease; their peers never enter normal-product advisory
 history. Normal product API owners attach verified-open observers, including on healthy reuse
 and authorization rejection. A key/provider lease may persist; each
 connection needs fresh DH/nonce/proof data. Existing RxJS refcounts, key-rotation/logout
@@ -251,8 +251,8 @@ retain that progress GUID. Legacy GUID consumers retain their wire format while 
 that completion owner. Authenticated observers retain the
 signer's revocation lifetime.
 
-Normal keyed browser RPC and secure-origin GUIDs cannot downgrade from unauthenticated
-state replies or failed admission. Startup/state/init/diagnostic callers use
+Normal keyed browser RPC cannot downgrade from unauthenticated state replies or failed
+admission. Startup/state/init/diagnostic callers use
 their explicitly selected transport contracts, with legacy HTTP callers still supported.
 Resource HTTP headers, MCP and firmware metadata retain
 their separate owners. Application encryption does not protect unrelated HTTP resources.
