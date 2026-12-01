@@ -2549,17 +2549,23 @@ Not yet supported, planned as later additions: renaming an adopted access point 
 fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an
 access point (each of its access ports carries one profile VLAN untagged, or none).
 
-The access point fails closed: one whose tunnel has gone quiet for 45 s takes its Wi-Fi
-down and cuts its access ports until the tunnel has held for 10 s. The main router does not gate
+The access point fails closed. It serves (radios up, access ports linked) only while its tunnel
+has held for 10 s, the main router has announced its current generation since contact resumed,
+the access point has applied it, and its firmware reads the payload format. It goes dark as soon
+as its tunnel has been quiet for 45 s or the format is unreadable, and when it has stayed behind
+the announced generation for 45 s. Dark is written into its UCI (every radio `disabled`, every
+access port's device `enabled '0'`), and an init step before netifd writes an access point dark at
+every boot, so nothing serves before the daemon has confirmed contact. The main router does not gate
 the trunk: it passes every profile VLAN whether or not an access point is in contact, as it does
 for a switch alone. Its 5 s liveness loop records which access points are in contact and through
 which trunk port, found from the bridge FDB on the backhaul VLAN. Each end echoes the other's tunnel address every 5 s, so "quiet" means the peer is gone,
 not that WireGuard's keepalive scheduling fell silent on one side.
 
 **Config sync.** Every 5 s the main router rebuilds each access point's payload from its own
-Wi-Fi settings (SSID, country, every password with the VLAN of its profile), its profiles, the
+Wi-Fi settings (SSID, country, every password with the VLAN of its profile, whether each band is
+on and broadcasts, and whether its Wi-Fi blackout schedule is in a window), its profiles, the
 port assignments set with `access-point.set-ports`. An access point's radios keep their own band
-and use automatic channel selection. A digest of all payloads decides whether the generation advances
+and use automatic channel selection without DFS channels. A digest of all payloads decides whether the generation advances
 (`/etc/startwrt/sync.json`), so a
 change anywhere reaches every live access point within seconds with no hook in the code that
 made it. An access point behind the current generation is pushed to over the tunnel. A push whose
@@ -2571,7 +2577,8 @@ with the registry unlocked, so a slow access point never holds up `adopt`, `set-
 **Tunnel API.** An adopted access point serves JSON-RPC at `http://<its tunnel address>:8720/rpc`
 and answers only the main router's tunnel address. Methods: `apply` (params: a `SyncSnapshot`; refuses a
 `format` newer than its firmware reads and a generation older than the applied one, treats the
-same generation as done), `status` (params `{ mainGeneration, mainFormat }`; returns
+same generation as done, and records a newer generation whose settings match the last payload's
+without rewriting anything; a payload applied while dark is written dark), `status` (params `{ mainGeneration, mainFormat }`; returns
 `TunnelStatus { generation, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
 update, platform }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
@@ -2668,6 +2675,7 @@ struct AccessPoint {
     clients: Vec<ClientInfo>,              // its devices, as it reported them last
     version: String,                       // its firmware, as it reported it last
     needsUpdate: bool,                     // it cannot read the main router's payload format; dark until updated
+    dark: Option<bool>,                    // it reported its radios off and access ports cut; null before it reported
     update: Option<ApUpdate>,              // its firmware update, queued until back on the new version
 }
 struct ApUpdate { target: String, state: String, message: Option<String> } // "queued" | "updating" | "failed"
@@ -2692,8 +2700,9 @@ struct UnpairRequest { name: String }
 // point that does not answer learns the same from its tunnel never coming back), then
 // removes the registry entry and the main router's end of the management tunnel (interface, peer,
 // accept rule). The released
-// access point drops its tunnel, keeps its base layout, stays dark and answers the
-// next main router on its backhaul VLAN as a candidate.
+// access point drops its tunnel, its stored payload and every Wi-Fi key and profile network
+// the main router pushed, keeps its base layout dark, and answers the next main router on its
+// backhaul VLAN as a candidate.
 ```
 
 ### `access-point.status`
@@ -2707,8 +2716,7 @@ struct StatusResponse {
     uplink: Option<String>,
     generation: u64,
     tunnelLive: Option<bool>,   // access point: its tunnel is receiving traffic
-    dark: Option<bool>,         // access point: Wi-Fi down and access ports cut;
-                                // null before the first reading
+    dark: Option<bool>,         // access point: Wi-Fi down and access ports cut
     accessPoints: Vec<AccessPoint>,
 }
 // Response: StatusResponse
@@ -2756,12 +2764,18 @@ struct SyncSnapshot {
     profiles: Vec<ProfileSpec>,            // { fullname, interface, vlanTag }
     passwords: Vec<PasswordSpec>,          // { label, key, vlanTag }
     ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off
+    bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
+    blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
-// access point rewrites network (the uplink tagged on every profile VLAN and untagged on the
-// backhaul VLAN, an address-less interface per profile, access ports), wireless (SSID,
-// per-password dynamic VLAN, wifi-vlan per profile, radios enabled in the payload's country) and
-// firewall (no LAN or WAN zone), then reloads network, firewall, dnsmasq and wifi.
+// access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and
+// rewrites network (the uplink tagged on every profile VLAN and untagged on the backhaul VLAN,
+// an address-less interface per profile, access ports), wireless (SSID, per-password dynamic
+// VLAN, wifi-vlan per profile, radios in the payload's country, each band's radios on and
+// broadcasting as the payload says) and firewall (no LAN or WAN zone), then reloads network,
+// firewall, dnsmasq and wifi. While dark it writes the same with every radio disabled and every
+// access port's device disabled; resuming writes the stored payload back. A port assigned no
+// profile stays disabled.
 ```
 
 ### `access-point.adoption.candidates`

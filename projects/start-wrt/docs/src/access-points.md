@@ -4,7 +4,7 @@ One or more StartWRT routers can extend your network as access points: each broa
 
 ## How It Works
 
-The access point holds no settings of its own. Your Wi-Fi network name and passwords, your Wi-Fi country, your profiles and its port assignments are all chosen on the main router and pushed to the access point within seconds of any change. Each of its radios picks the clearest channel it hears on its own. A device keeps its profile and its address as it moves between the main router and an access point, and devices on the same profile find each other across both.
+The access point holds no settings of its own. Your Wi-Fi network name and passwords, your Wi-Fi country, which bands are on and whether they broadcast, your Wi-Fi blackout schedule, your profiles and its port assignments are all chosen on the main router and pushed to the access point within seconds of any change. Each of its radios picks the clearest channel it hears on its own. A device keeps its profile and its address as it moves between the main router and an access point, and devices on the same profile find each other across both.
 
 The two routers are joined by one Ethernet cable, from a main-router port set to **Delegate** to the access point's WAN port, either directly or through a [managed switch](managed-switch.md#an-access-point-behind-the-switch). That cable carries every profile, plus an encrypted connection the main router uses to manage the access point.
 
@@ -25,7 +25,7 @@ Devices behind an access point appear on the [Devices](devices.md) page under th
 
 ## When an Access Point Loses Contact
 
-An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected.
+An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It also starts with its Wi-Fi off and its ports cut after a restart, and goes dark if it cannot apply a change for about 45 seconds. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected.
 
 If an access point stays out of contact, check its power and the cable to the main router or switch, and on a switch, that its port is set up as described in [An Access Point Behind the Switch](managed-switch.md#an-access-point-behind-the-switch). An access point has no settings page of its own. If unplugging its power for a few seconds does not bring it back, factory reset it with its reset button and adopt it again under the same name: it takes over its saved port assignments.
 
