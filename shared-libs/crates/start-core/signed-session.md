@@ -17,7 +17,8 @@ remains independent.
 
 A GUID continuation is redeemed at the client's choice of route: `/rpc/v2/<guid>` requires a
 fresh encrypted exchange for that exact GUID from any identity, and `/ws/rpc/<guid>` is
-plaintext; the GUID's entropy is the capability. `package.attach`, a bidirectional protocol, is the one continuation that is not
+plaintext, kept for older clients; no current client redeems a GUID in plaintext. The GUID's
+entropy is the capability. `package.attach`, a bidirectional protocol, is the one continuation that is not
 deprecated; every streamed response is also available as an `rpcstream` on the session.
 
 The server obtains allowed signing names from `SignatureAuthContext`'s existing

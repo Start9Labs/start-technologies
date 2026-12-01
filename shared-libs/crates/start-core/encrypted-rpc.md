@@ -152,10 +152,11 @@ or terminal error never replays the operation. `--no-progress` retains ordinary 
 update initiation. CLI state/setup/init/diagnostic calls use a client-lifetime ephemeral proof
 identity independently of stored keys; diagnostic local credentials retain their own
 precedence. Native streams use `rpcstream` over the session through `CliWebSocketContext`;
-only `package.attach` redeems a GUID: on `/rpc/v2/<guid>` with fresh intended-GUID
-admission when the CLI signs its RPC, else plaintext on `/ws/rpc/<guid>`. Existing consumers retain their
-streaming, output, cancellation and keepalive ownership. WRT log/update commands return
-GUIDs rather than adding native stream consumers; its HTTP RPC path remains `/rpc/v1`.
+only `package.attach` redeems a GUID, always on `/rpc/v2/<guid>` with fresh intended-GUID
+admission; no current client redeems a plaintext GUID, which `/ws/rpc/<guid>` keeps for older
+clients. Existing consumers retain their streaming, output, cancellation and keepalive
+ownership. The WRT CLI's `system update` streams its progress the same way; its HTTP RPC
+path remains `/rpc/v1`.
 
 Backend registry discovery, cache misses and grouped subscriptions share the existing
 reloadable SOCKS client. A legacy HTTP 200 without upgrading, or upgrade HTTP 404/405/501, selects signed HTTP compatibility for

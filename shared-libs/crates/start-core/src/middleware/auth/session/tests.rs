@@ -18,7 +18,7 @@ const ADDRESS: &str = "127.0.0.1";
 
 struct Fixture {
     context: RegistryContext,
-    issuer: Signer,
+    client: Signer,
     host: String,
     _server: NonDetachingJoinHandle<()>,
     _directory: tempfile::TempDir,
@@ -26,11 +26,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let issuer: Signer = AnySigningKey::generate().into();
+        let client: Signer = AnySigningKey::generate().into();
         let directory = tempfile::tempdir().unwrap();
         let context = crate::registry::context::test_context(
             directory.path().into(),
-            issuer.verifying_key().await.unwrap(),
+            client.verifying_key().await.unwrap(),
         )
         .await;
         let listener = tokio::net::TcpListener::bind((ADDRESS, 0)).await.unwrap();
@@ -39,7 +39,7 @@ impl Fixture {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             context,
-            issuer,
+            client,
             host,
             _server: server.into(),
             _directory: directory,
@@ -130,7 +130,7 @@ async fn secured_public_continuations_preserve_exact_plaintext_budget() {
             Duration::from_secs(30),
         ))
         .await;
-    let mut socket = redeem(&fixture, &guid, &fixture.issuer).await;
+    let mut socket = redeem(&fixture, &guid, &fixture.client).await;
     assert_echoes(&mut socket, Message::Binary(vec![255; 1024].into())).await;
     socket
         .send(Message::Binary(vec![255; 1025].into()))
@@ -154,7 +154,7 @@ async fn secured_authenticated_continuations_preserve_text_and_binary_bulk() {
             Duration::from_secs(30),
         ))
         .await;
-    let mut socket = redeem(&fixture, &guid, &fixture.issuer).await;
+    let mut socket = redeem(&fixture, &guid, &fixture.client).await;
     for message in [
         Message::Text("x".repeat(2 * 1024 * 1024).into()),
         Message::Binary(vec![255; 2 * 1024 * 1024].into()),
@@ -204,7 +204,7 @@ async fn encrypted_continuation_admission_ignores_the_clock() {
     let skewed = crate::sign::commitment::request::unix_timestamp() - 24 * 60 * 60;
     let mut socket = initiate(
         &fixture.encrypted_url(&guid),
-        &fixture.issuer,
+        &fixture.client,
         Target::Continuation(guid.clone()),
         skewed,
     )
@@ -220,7 +220,7 @@ async fn encrypted_continuation_refuses_another_target() {
         let (guid, called) = fixture.observed().await;
         let error = initiate(
             &fixture.encrypted_url(&guid),
-            &fixture.issuer,
+            &fixture.client,
             target,
             crate::sign::commitment::request::unix_timestamp(),
         )
@@ -250,7 +250,7 @@ async fn encrypted_route_refuses_plaintext() {
 }
 
 #[tokio::test]
-async fn plaintext_route_redeems_a_session_issued_guid() {
+async fn plaintext_route_redeems_a_guid() {
     let fixture = Fixture::new().await;
     let guid = fixture
         .issue(RpcContinuation::ws(
@@ -287,7 +287,7 @@ async fn a_guid_is_redeemed_once_across_both_routes() {
         ))
     };
     let encrypted_first = issue().await;
-    let _socket = redeem(&fixture, &encrypted_first, &fixture.issuer).await;
+    let _socket = redeem(&fixture, &encrypted_first, &fixture.client).await;
     for url in [
         fixture.encrypted_url(&encrypted_first),
         fixture.plaintext_url(&encrypted_first),

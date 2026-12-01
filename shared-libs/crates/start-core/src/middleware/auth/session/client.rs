@@ -54,16 +54,6 @@ async fn upgrade(
     Ok(reqwest_transport(socket))
 }
 
-/// Opens a legacy socket with the caller's HTTP/1-only network client.
-pub async fn legacy(client: &Client, url: Url) -> Result<BoxWebSocket, Error> {
-    tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        upgrade(client, url, HeaderMap::new(), DEFAULT_RPC_RESPONSE_LIMIT),
-    )
-    .await
-    .with_kind(ErrorKind::Network)?
-}
-
 /// Returns the verified peer and socket after completed encrypted admission.
 /// The selected hostname supplies HTTP authority; the URL selects the dial address.
 pub async fn connect(

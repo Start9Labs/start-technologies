@@ -257,18 +257,45 @@ impl CliContext {
         Ok(startos::auth::login::<ServerContext, _>(self, LOGIN_METHOD).await?)
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn session_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
         if is_loopback(&self.host) {
             if let Some(auth) = local_auth_header::<ServerContext>().await {
                 headers.insert(AUTHORIZATION, auth);
             }
         }
+        headers
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let headers = self.session_headers().await;
         let signer = self
             .rpc_signer(&headers)?
             .unwrap_or_else(|| self.rpc_client.ephemeral_signer().clone());
         self.rpc_client
             .call(
+                &signer,
+                startos::middleware::auth::session::RpcSessionUpgrader::url(self.host.clone())?,
+                self.host.host_str().unwrap_or_default(),
+                headers,
+                method,
+                params,
+            )
+            .await
+    }
+
+    /// Opens an `rpcstream` over the encrypted session.
+    pub async fn stream<Item: serde::de::DeserializeOwned, Final: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<startos::util::rpc_client::RpcResponseStream<Value, Item, Final>, RpcError> {
+        let headers = self.session_headers().await;
+        let signer = self
+            .rpc_signer(&headers)?
+            .unwrap_or_else(|| self.rpc_client.ephemeral_signer().clone());
+        self.rpc_client
+            .stream(
                 &signer,
                 startos::middleware::auth::session::RpcSessionUpgrader::url(self.host.clone())?,
                 self.host.host_str().unwrap_or_default(),

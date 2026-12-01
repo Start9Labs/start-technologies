@@ -203,6 +203,36 @@ pub async fn update_system(
     })
 }
 
+/// Starts an update over the encrypted session and renders its progress stream.
+pub async fn cli_update_system(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        raw_params,
+        ..
+    }: HandlerArgs<crate::CliContext, UpdateSystemParams>,
+) -> Result<(), Error> {
+    let method = parent_method.into_iter().chain(method).collect::<Vec<_>>().join(".");
+    let response = context
+        .stream::<startos::progress::FullProgress, ()>(&method, raw_params)
+        .await?;
+    let result: UpdateSystemRes = imbl_value::from_value(response.initial)
+        .map_err(|e| Error::new(e, crate::error::ErrorKind::Deserialization))?;
+    match result.target {
+        None => {
+            response.items.finish().await?;
+            println!("No updates available");
+        }
+        Some(version) => {
+            startos::progress::with_cli_progress(response.items, &format!("Updating to v{version}"))
+                .await?;
+            println!("Update complete; restart to apply it");
+        }
+    }
+    Ok(())
+}
+
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 
 fn legacy_progress_continuation(
