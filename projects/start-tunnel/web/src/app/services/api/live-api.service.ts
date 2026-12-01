@@ -35,12 +35,6 @@ export class LiveApiService extends ApiService {
       }),
   })
 
-  openWebsocket$<T>(guid: string): Observable<T> {
-    return this.sockets.open<T>(guid, {
-      openObserver: this.identity.openObserver,
-    })
-  }
-
   override watchDb$(): Observable<DatabaseUpdate<TunnelData>> {
     return databaseSubscription<TunnelData>(
       this.sockets,

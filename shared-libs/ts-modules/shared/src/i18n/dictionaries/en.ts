@@ -1138,4 +1138,10 @@ export const ENGLISH: Record<string, number> = {
   'Chipset': 1342,
   'Sensor': 1343, // as in, a temperature sensor
   'No temperature sensors found': 1344,
+  "The server could not read this connection's handshake": 1345,
+  "The server does not support this page's connection protocol; reload the page": 1346,
+  "The server did not accept this connection's signature for its address": 1347,
+  'This connection was signed for a different endpoint': 1348,
+  'The server refused a reused connection handshake; try again': 1349,
+  "This device's clock no longer matches the server's; try again": 1350,
 }
