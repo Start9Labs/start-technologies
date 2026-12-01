@@ -54,7 +54,7 @@ fn source_database(administrator_stage: &str, credential_stage: &str) -> JsonVal
 
 fn assert_reset(value: &JsonValue) {
     assert!(value["private"]["luksCredentials"].is_null());
-    assert_eq!(value["private"]["fdeEnrollment"], signing_record());
+    assert!(value["private"]["fdeEnrollment"].is_null());
     assert_eq!(value["private"]["password"], "committed-account-hash");
     assert_eq!(
         value["private"]["unrelated"],
@@ -64,14 +64,14 @@ fn assert_reset(value: &JsonValue) {
 }
 
 #[test]
-fn transferred_volume_reset_discards_every_slot_stage_without_decoding_signing_keys() {
+fn transferred_authority_reset_discards_every_slot_stage_and_signing_record() {
     for administrator in ["installing", "installed"] {
         for credentials in ["stable", "installing", "retiring"] {
             let source = source_database(administrator, credentials);
             let mut model = DatabaseModel::from(to_value(&source).unwrap());
-            reset_transferred_volume_authority(&mut model).unwrap();
+            reset_transferred_authorities(&mut model).unwrap();
             assert_reset(&serde_json::to_value(&model).unwrap());
-            reset_transferred_volume_authority(&mut model).unwrap();
+            reset_transferred_authorities(&mut model).unwrap();
             assert_reset(&serde_json::to_value(&model).unwrap());
             assert!(!source["private"]["luksCredentials"].is_null());
             assert!(!source["private"]["fdeEnrollment"]["administrator"].is_null());
@@ -87,11 +87,27 @@ fn ordinary_transfer_reset_does_not_create_enrollment() {
             value["private"]["fdeEnrollment"] = enrollment;
         }
         let mut model = DatabaseModel::from(to_value(&value).unwrap());
-        reset_transferred_volume_authority(&mut model).unwrap();
+        reset_transferred_authorities(&mut model).unwrap();
         let actual = serde_json::to_value(model).unwrap();
         assert!(actual["private"]["fdeEnrollment"].is_null());
         assert!(actual["private"]["luksCredentials"].is_null());
         assert_eq!(actual["private"]["password"], "ordinary-account-hash");
+    }
+}
+
+#[test]
+fn transferred_authority_reset_does_not_decode_or_reuse_incomplete_enrollment() {
+    for enrollment in [
+        JsonValue::Null,
+        json!("opaque-unreadable-record"),
+        json!(["incomplete-authority"]),
+        json!({"image_key": "malformed", "approval_code": "source-code"}),
+    ] {
+        let mut value = source_database("installed", "stable");
+        value["private"]["fdeEnrollment"] = enrollment;
+        let mut model = DatabaseModel::from(to_value(&value).unwrap());
+        reset_transferred_authorities(&mut model).unwrap();
+        assert_reset(&serde_json::to_value(model).unwrap());
     }
 }
 
@@ -114,7 +130,7 @@ async fn copied_database_reset_persists_without_changing_the_attached_source() {
         .unwrap();
     let typed = TypedPatchDb::<Database>::load_unchecked(destination.clone());
     typed
-        .mutate(reset_transferred_volume_authority)
+        .mutate(reset_transferred_authorities)
         .await
         .result
         .unwrap();

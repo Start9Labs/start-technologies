@@ -1143,17 +1143,11 @@ async fn recover(
     .await
 }
 
-/// New-volume copies cannot inherit source-volume keyslot authority.
-fn reset_transferred_volume_authority(db: &mut DatabaseModel) -> Result<(), Error> {
+/// New-volume copies require fresh FDE signing identities, firmware enrollment and slot authority.
+fn reset_transferred_authorities(db: &mut DatabaseModel) -> Result<(), Error> {
     let private = db.as_private_mut();
     private.as_luks_credentials_mut().ser(&None)?;
-    if let Some(enrollment) = private
-        .as_fde_enrollment_mut()
-        .as_value_mut()
-        .as_object_mut()
-    {
-        enrollment.remove("administrator");
-    }
+    private.as_fde_enrollment_mut().ser(&None)?;
     Ok(())
 }
 
@@ -1247,7 +1241,7 @@ async fn migrate(
         }
         let db = TypedPatchDb::<Database>::load_unchecked(ctx.db().await?);
         let _secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
-        db.mutate(reset_transferred_volume_authority).await.result?;
+        db.mutate(reset_transferred_authorities).await.result?;
         drop(db);
         Command::new("sync").invoke(ErrorKind::Filesystem).await?;
         Ok::<_, Error>(())

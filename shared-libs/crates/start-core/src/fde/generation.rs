@@ -1,6 +1,8 @@
 //! Authenticated enable/commit authorizes the whole captured prospective configuration,
 //! including executable, library, NSS and OpenSSL-provider overrides. A later capture
 //! requires fresh authorization. Snapshot integrity alone confers no source authority.
+//! Protected signing must preserve the configured default/saved GRUB Linux entry and
+//! its effective arguments; image recency cannot replace native GRUB selection.
 
 #[cfg(test)]
 #[path = "generation_tests.rs"]
