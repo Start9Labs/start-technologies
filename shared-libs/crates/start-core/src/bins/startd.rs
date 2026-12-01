@@ -187,9 +187,7 @@ async fn inner_main(
         result
     }
     .await;
-    let rejection = rpc_ctx
-        .shutdown
-        .peek(|(_, restarting)| crate::shutdown::in_progress_error(*restarting));
+    let rejection = crate::shutdown::rejection(&rpc_ctx.shutdown);
     server.reject_requests(rejection.into());
     teardown_runtime(server, rpc_ctx.shutdown()).await;
     result
@@ -288,7 +286,7 @@ mod tests {
     async fn startup_power_requests_are_rejected_until_runtime_activation_succeeds() {
         use rpc_toolkit::{Empty, HandlerArgs, HandlerExt, ParentHandler, Server, from_fn_async};
 
-        use crate::util::sync::{SyncMutex, Watch};
+        use crate::util::sync::Watch;
 
         struct RuntimeContext;
         impl rpc_toolkit::Context for RuntimeContext {}
@@ -316,8 +314,7 @@ mod tests {
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap();
-            let (send, requests) = oneshot::channel();
-            let send = Arc::new(SyncMutex::new((Some(send), false)));
+            let (send, requests) = crate::shutdown::channel();
             let (release, ready) = oneshot::channel();
             let mut activation = Box::pin(activate_runtime(
                 &mut server,

@@ -188,7 +188,7 @@ pub async fn start(
             let initial = progress.tracker().snapshot();
             let reservation = db
                 .mutate(|db| {
-                    if shutdown.peek(|(sender, _)| sender.is_none()) {
+                    if crate::shutdown::is_requested(&shutdown) {
                         return Err(Error::new(
                             eyre!(t!("backup.conversion.interrupted")),
                             ErrorKind::InvalidRequest,

@@ -355,8 +355,7 @@ impl RpcContext {
         }: InitRpcContextPhases,
     ) -> Result<Self, Error> {
         let socks_proxy = config.socks_listen.unwrap_or(DEFAULT_SOCKS_LISTEN);
-        let (shutdown_send, shutdown_recv) = oneshot::channel();
-        let shutdown = Arc::new(SyncMutex::new((Some(shutdown_send), false)));
+        let (shutdown, shutdown_recv) = crate::shutdown::channel();
 
         load_db.start();
         let db = if let Some(InitResult { net_ctrl, .. }) = &init_result {

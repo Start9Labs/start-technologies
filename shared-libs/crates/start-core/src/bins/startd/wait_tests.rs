@@ -65,8 +65,7 @@ impl rpc_toolkit::Middleware<RegistryContext> for ResponseContextProbe {
 
 async fn fixture() -> Fixture {
     let (directory, context, signer, _, _) = crate::registry::tests::fixture().await;
-    let (send, requests) = oneshot::channel();
-    let send = Arc::new(SyncMutex::new((Some(send), false)));
+    let (send, requests) = crate::shutdown::channel();
     let (closed, completion) = watch::channel(false);
     let started = Arc::new(Notify::new());
     let dropped = Arc::new(AtomicBool::new(false));

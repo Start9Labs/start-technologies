@@ -11,8 +11,8 @@ use crate::disk::main::export;
 use crate::init::STANDBY_MODE_PATH;
 use crate::prelude::*;
 use crate::sound::SHUTDOWN;
-use crate::util::Invoke;
 use crate::util::sync::SyncMutex;
+use crate::util::{GeneralBoxedGuard, Invoke};
 
 #[derive(Debug, Clone)]
 pub struct Shutdown {
@@ -138,8 +138,72 @@ pub struct ShutdownParams {
 rpc_toolkit::reflect_ts!(ShutdownParams);
 rpc_toolkit::ts_export!(ShutdownParams, namespaces = [""]);
 
-/// The first request consumes the sender; the restart flag labels later errors.
-pub type ShutdownSender = SyncMutex<(Option<oneshot::Sender<Option<Shutdown>>>, bool)>;
+/// Admission shared by power requests and manual firmware updates.
+pub struct ShutdownState {
+    sender: Option<oneshot::Sender<Option<Shutdown>>>,
+    restarting: bool,
+    flashing: bool,
+}
+
+impl ShutdownState {
+    fn check_running(&self) -> Result<(), Error> {
+        self.sender
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(|| in_progress_error(self.restarting))
+    }
+
+    fn check_not_flashing(&self) -> Result<(), Error> {
+        if self.flashing {
+            Err(firmware_in_progress_error())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Manual firmware updates exclude power requests; the first accepted request consumes the sender.
+pub type ShutdownSender = SyncMutex<ShutdownState>;
+
+pub(crate) fn channel() -> (Arc<ShutdownSender>, oneshot::Receiver<Option<Shutdown>>) {
+    let (sender, receiver) = oneshot::channel();
+    let state = ShutdownState {
+        sender: Some(sender),
+        restarting: false,
+        flashing: false,
+    };
+    (Arc::new(SyncMutex::new(state)), receiver)
+}
+
+pub(crate) fn is_requested(sender: &ShutdownSender) -> bool {
+    sender.peek(|state| state.sender.is_none())
+}
+
+pub(crate) fn rejection(sender: &ShutdownSender) -> Error {
+    sender.peek(|state| in_progress_error(state.restarting))
+}
+
+fn firmware_in_progress_error() -> Error {
+    Error::new(
+        eyre!(t!("firmware.update-in-progress")),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+pub(crate) fn reserve_firmware_update(
+    sender: &Arc<ShutdownSender>,
+) -> Result<GeneralBoxedGuard, Error> {
+    sender.mutate(|state| {
+        state.check_running()?;
+        state.check_not_flashing()?;
+        state.flashing = true;
+        Ok::<_, Error>(())
+    })?;
+    let sender = sender.clone();
+    Ok(GeneralBoxedGuard::new(move || {
+        sender.mutate(|state| state.flashing = false);
+    }))
+}
 
 pub(crate) fn in_progress_error(restarting: bool) -> Error {
     let message = if restarting {
@@ -152,21 +216,27 @@ pub(crate) fn in_progress_error(restarting: bool) -> Error {
 
 /// `None` requests daemon exit without powering off. Admission never writes to the database.
 pub fn send_shutdown(sender: &ShutdownSender, request: Option<Shutdown>) -> Result<(), Error> {
-    sender.mutate(|(sender, restarting)| {
-        let Some(sender) = sender.take() else {
-            return Err(in_progress_error(*restarting));
-        };
+    sender.mutate(|state| {
+        state.check_running()?;
+        if request.is_some() {
+            state.check_not_flashing()?;
+        }
+        let sender = state.sender.take().unwrap();
         let restart = request.as_ref().is_some_and(|request| request.restart);
         sender.send(request).map_err(|_| in_progress_error(false))?;
-        *restarting = restart;
+        state.restarting = restart;
         Ok(())
     })
 }
 
 /// UI observations; shutdown admission belongs to the oneshot sender.
 pub(crate) async fn publish_shutdown_status(db: &TypedPatchDb<Database>, sender: &ShutdownSender) {
-    let (shutting_down, restarting) =
-        sender.peek(|(sender, restarting)| (sender.is_none() && !*restarting, *restarting));
+    let (shutting_down, restarting) = sender.peek(|state| {
+        (
+            state.sender.is_none() && !state.restarting,
+            state.restarting,
+        )
+    });
     db.mutate(|db| {
         let status = db.as_public_mut().as_server_info_mut().as_status_info_mut();
         status.as_shutting_down_mut().ser(&shutting_down)?;
@@ -229,13 +299,8 @@ pub async fn restart(
 mod tests {
     use futures::FutureExt;
 
-    use super::*;
+    use super::{channel as requests, *};
     use crate::db::model::public::ServerStatus;
-
-    fn requests() -> (Arc<ShutdownSender>, oneshot::Receiver<Option<Shutdown>>) {
-        let (sender, receiver) = oneshot::channel();
-        (Arc::new(SyncMutex::new((Some(sender), false))), receiver)
-    }
 
     async fn database() -> TypedPatchDb<Database> {
         let db = TypedPatchDb::load_unchecked(PatchDb::in_memory());
@@ -333,7 +398,7 @@ mod tests {
     async fn signal_exit_and_rejection_do_not_require_a_database() {
         let (requests, receiver) = requests();
         send_shutdown(&requests, None).unwrap();
-        assert!(requests.peek(|(sender, _)| sender.is_none()));
+        assert!(is_requested(&requests));
         for restart in [false, true] {
             let error = send_shutdown(&requests, request(restart)).unwrap_err();
             assert_eq!(
@@ -365,7 +430,7 @@ mod tests {
             .unwrap();
         assert!(!status.shutting_down);
         assert!(!status.restarting);
-        assert!(requests.peek(|(sender, _)| sender.is_some()));
+        assert!(!is_requested(&requests));
         request_shutdown(db.clone(), requests.clone(), request(true))
             .unwrap()
             .await;
@@ -409,7 +474,7 @@ mod tests {
         tokio::pin!(shutdown);
         assert!(shutdown.as_mut().now_or_never().is_none());
         assert!(!receiver.try_recv().unwrap().unwrap().restart);
-        assert!(requests.peek(|(sender, _)| sender.is_none()));
+        assert!(is_requested(&requests));
         assert!(send_shutdown(&requests, request(true)).is_err());
 
         drop(release_send);

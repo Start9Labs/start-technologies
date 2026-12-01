@@ -791,6 +791,13 @@ firmware.interrupted-message:
   fr_FR: "La mise à jour du firmware du serveur vers %{id} a été interrompue avant la fin. Contactez le support Start9 avant de redémarrer votre serveur."
   pl_PL: "Aktualizacja oprogramowania układowego serwera do %{id} została przerwana przed zakończeniem. Skontaktuj się z pomocą techniczną Start9 przed ponownym uruchomieniem serwera."
 
+firmware.update-in-progress:
+  en_US: "A firmware update is in progress"
+  de_DE: "Eine Firmware-Aktualisierung läuft bereits"
+  es_ES: "Hay una actualización de firmware en curso"
+  fr_FR: "Une mise à jour du firmware est en cours"
+  pl_PL: "Trwa aktualizacja oprogramowania układowego"
+
 firmware.updated-message:
   en_US: "Server firmware was updated from %{from} to %{id}."
   de_DE: "Die Server-Firmware wurde von %{from} auf %{id} aktualisiert."
