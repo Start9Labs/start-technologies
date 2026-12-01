@@ -1113,4 +1113,10 @@ export default {
   1319: 'Chipset',
   1320: 'Czujnik',
   1321: 'Nie znaleziono czujników temperatury',
+  1322: 'Serwer nie mógł odczytać uzgadniania tego połączenia',
+  1323: 'Serwer nie obsługuje protokołu połączenia tej strony; odśwież stronę',
+  1324: 'Serwer nie zaakceptował podpisu tego połączenia dla swojego adresu',
+  1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
+  1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
+  1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
 } satisfies i18n

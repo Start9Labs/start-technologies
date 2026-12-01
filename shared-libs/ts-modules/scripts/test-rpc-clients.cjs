@@ -12,7 +12,6 @@ const {
   BehaviorSubject,
   Observable,
   filter,
-  firstValueFrom,
   map,
   of,
   throwError,
@@ -988,7 +987,7 @@ test('setup stream capture precedes key acquisition and cancellation prevents la
   assert.equal(dispatched, 0)
 })
 
-test('Setup explicitly admits temporary identities for streams and continuations', async () => {
+test('Setup explicitly admits temporary identities for streams', async () => {
   const { dependencies, tokens, load } = harness()
   const calls = []
   dependencies.set(tokens.AuthKeyService, {
@@ -1003,17 +1002,12 @@ test('Setup explicitly admits temporary identities for streams and continuations
       calls.push(options)
       return { initial: {}, items: (async function* () {})() }
     },
-    open: (_, config) => {
-      calls.push(config)
-      return of()
-    },
   })
   const client = new (load(
     'projects/start-os/web/setup-wizard/src/app/services/live-api.service.ts',
   ).LiveApiService)()
   await client.streams.setup.status({})
-  client.openWebsocket$('setup-guid')
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
   for (const options of calls) {
     assert.equal(options.allowTemporaryIdentity, true)
     assert.equal(options.openObserver, undefined)
@@ -1057,10 +1051,6 @@ test('setup mock log interfaces share initiating data and cancel their producer'
   assert.equal(ordinary.guid, 'logs-guid')
   assert.equal(typed.initial.guid, null)
   assert.equal((await typed.items.next()).value.message, 'fake log entry')
-  assert.equal(
-    (await firstValueFrom(mock.openWebsocket$('logs-guid'))).message,
-    'fake log entry',
-  )
   abort.abort()
   await assert.rejects(typed.items.next(), { name: 'AbortError' })
   await assert.rejects(mock.logFollowStream({ signal: abort.signal }), {
@@ -1080,7 +1070,7 @@ test('UI mock log interfaces share their bounded failure producer without duplic
       ['./mock-patch', mockPatchFixture({})],
       ['./md-sample.md', ''],
     ]),
-    { AbortController, Event },
+    { AbortController },
   )
   const mock = Object.create(
     load(
@@ -1093,20 +1083,6 @@ test('UI mock log interfaces share their bounded failure producer without duplic
   assert.equal(typed.initial.startCursor, ordinary.startCursor)
   assert.equal(ordinary.guid, 'logs-guid')
   assert.equal(typed.initial.guid, null)
-  let opened = 0
-  assert.equal(
-    await firstValueFrom(
-      mock.openWebsocket$('logs-guid', {
-        openObserver: {
-          next() {
-            opened++
-          },
-        },
-      }),
-    ),
-    entry,
-  )
-  assert.equal(opened, 1)
   for (let i = 0; i < 100; i++)
     assert.equal((await typed.items.next()).value, entry)
   await assert.rejects(typed.items.next(), /Mock log stream interrupted/)
@@ -1175,11 +1151,7 @@ test('UI ordinary and typed metrics reuse snapshot and item producers with cance
   assert.equal(ordinary.metrics, metrics)
   assert.equal(reads, 2)
   assert.equal((await typed.items.next()).value, metrics)
-  assert.equal(
-    await firstValueFrom(mock.openWebsocket$('metrics-guid')),
-    metrics,
-  )
-  assert.equal(reads, 4)
+  assert.equal(reads, 3)
   abort.abort()
   await assert.rejects(typed.items.next(), { name: 'AbortError' })
   await assert.rejects(mock.metricsFollowStream({ signal: abort.signal }), {

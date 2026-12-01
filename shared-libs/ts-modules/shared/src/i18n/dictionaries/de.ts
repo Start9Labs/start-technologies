@@ -1113,4 +1113,10 @@ export default {
   1319: 'Chipsatz',
   1320: 'Sensor',
   1321: 'Keine Temperatursensoren gefunden',
+  1322: 'Der Server konnte den Handshake dieser Verbindung nicht lesen',
+  1323: 'Der Server unterstützt das Verbindungsprotokoll dieser Seite nicht; laden Sie die Seite neu',
+  1324: 'Der Server hat die Signatur dieser Verbindung für seine Adresse nicht akzeptiert',
+  1325: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
+  1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
+  1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
 } satisfies i18n
