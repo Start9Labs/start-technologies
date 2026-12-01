@@ -151,6 +151,17 @@ This should work for most Debian-based systems, such as Debian, Ubuntu, Mint, Po
 
     If successful, you will see the output `1 added`.
 
+1.  If you use a Chromium browser, such as Chrome or Brave, import your Root CA into the browser as well. On Debian-based systems, Chromium browsers use their own certificate store.
+    1. Enter `chrome://certificate-manager` in the address bar, or `brave://certificate-manager` in Brave.
+
+    1. Under "Local certificates", select "Custom", then expand "Installed by you".
+
+    1. Click "Import" and select `startwrt-ca.crt` from your Downloads folder.
+
+    1. Verify that "StartWRT Local Root CA" (followed by your router's identifier) now appears under "Trusted Certificates".
+
+    Repeat this in every Chromium browser and browser profile you use.
+
 {{#endtab }}
 {{#tab name="Arch / Garuda" }}
 
