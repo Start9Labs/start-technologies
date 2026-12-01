@@ -14,7 +14,7 @@ Every router Start9 has sold, newest first. Each entry lists the specifications 
 - **Ports:** 2× USB 3.0 Type-A, 1× USB-C (USB 2.0), and a microSD slot for flashing
 - **Power:** 12 V / 3 A DC; shipped with a C13/C14 mains cord
 - **Warranty:** 1 year
-- **HS code:** 8517.62
+- **HS code:** 8517.62, as is the Wi-Fi Kit
 - **How to identify it:** Start9 wordmark on top, a small DeepComputing logo on the back, and a Wi-Fi password sticker on the bottom
 - **Known issues:** none
 
