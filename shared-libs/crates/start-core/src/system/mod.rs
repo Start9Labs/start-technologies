@@ -707,7 +707,6 @@ pub async fn metrics_follow(
             RpcContinuation::ws_authed(
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
                 |mut ws| async move {
                     let result =
                         crate::rpc_continuations::forward_json_stream(&mut ws, updates).await;

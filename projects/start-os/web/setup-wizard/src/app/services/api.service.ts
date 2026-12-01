@@ -1,5 +1,4 @@
 import type { RPC, RpcClient, RpcStreamClient } from '@start9labs/start-core'
-import { Observable } from 'rxjs'
 
 export type Api = RPC.Setup | RPC.StartOS
 export type ApiClient = RpcClient<RPC.Setup> & RpcClient<RPC.StartOS>
@@ -13,5 +12,4 @@ export abstract class ApiService {
 
   /** Reaches a server other than the one serving the UI. */
   abstract echo(params: Params<'echo'>, url: string): Promise<Result<'echo'>>
-  abstract openWebsocket$<T>(guid: string): Observable<T>
 }

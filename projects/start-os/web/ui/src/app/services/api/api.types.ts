@@ -1,5 +1,4 @@
 import { IST, RPC, RpcClient, RpcStreamClient, T } from '@start9labs/start-core'
-import { WebSocketSubjectConfig } from 'rxjs/webSocket'
 
 export type Api = RPC.StartOS | RPC.Diagnostic | RPC.Init
 export type ApiClient = RpcClient<RPC.StartOS> &
@@ -7,7 +6,6 @@ export type ApiClient = RpcClient<RPC.StartOS> &
   RpcClient<RPC.Init>
 export type Params<M extends RPC.RpcMethod<Api>> = RPC.RpcParamType<Api, M>
 export type Result<M extends RPC.RpcMethod<Api>> = RPC.RpcReturnType<Api, M>
-export type WebsocketConfig<U> = Omit<WebSocketSubjectConfig<U>, 'url'>
 export type ServerState = Result<'state'>
 export type DiagnosticErrorRes = Result<'diagnostic.error'>
 export type FollowServerLogsReq = Params<'server.logs.follow'>

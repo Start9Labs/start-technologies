@@ -36,7 +36,7 @@ fn ndjson_error(message: &str) -> Response<Body> {
         .unwrap()
 }
 
-async fn ws_continuation_handler(
+async fn plaintext_continuation_handler(
     axum::extract::Path(guid): axum::extract::Path<String>,
     ws: axum::extract::ws::WebSocketUpgrade,
     Extension(continuations): Extension<Arc<RpcContinuations>>,
@@ -48,10 +48,34 @@ async fn ws_continuation_handler(
     let Some(guid) = continuations::Guid::from(&guid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, owner.map(|owner| owner.0)),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+    startos::middleware::auth::session::redeem_plaintext_continuation(
+        &continuations,
+        guid,
+        ws,
+        owner.map(|owner| owner.0),
+    )
+    .await
+}
+
+async fn encrypted_continuation_handler(
+    axum::extract::Path(guid): axum::extract::Path<String>,
+    Extension(ctx): Extension<ServerContext>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let Some(guid) = continuations::Guid::from(&guid) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let continuations = ctx.continuations.clone();
+    startos::middleware::auth::session::redeem_encrypted_continuation(
+        &ctx,
+        &continuations,
+        guid,
+        request,
+    )
+    .await
 }
 
 pub(crate) async fn setup_flash_handler(
@@ -365,11 +389,11 @@ async fn inner_main() -> Result<(), Error> {
         // HTTP/2 WebSockets upgrade with CONNECT.
         .route(
             &format!("{}/{{guid}}", RpcSessionUpgrader::PATH),
-            any(ws_continuation_handler),
+            any(encrypted_continuation_handler),
         )
         .route(
             &format!("{}/{{guid}}", RpcContinuations::LEGACY_WS_PATH),
-            any(ws_continuation_handler),
+            any(plaintext_continuation_handler),
         )
         .route("/api/setup/flash", post(setup_flash_handler))
         // Root CA download (no auth required)

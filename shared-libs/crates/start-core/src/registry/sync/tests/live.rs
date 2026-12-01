@@ -24,7 +24,6 @@ pub(super) async fn encrypted_server(
         &["registry.test".into()],
         std::num::NonZeroUsize::new(1024 * 1024).unwrap(),
         &Target::Rpc,
-        Some(&signer().verifying_key().await.unwrap()),
         |_| async { Ok(()) },
     )
     .await
