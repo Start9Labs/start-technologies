@@ -1,16 +1,6 @@
 # Installing the Wi-Fi Module
 
-If you bought a Start9 router in the United States, it arrives as a wired router and gets its Wi-Fi from a small module you install yourself. This guide walks you through installing it safely. It takes about fifteen minutes.
-
-## Why Wi-Fi Ships Separately in the US
-
-In March 2026 the FCC added routers produced outside the United States to its [Covered List](https://www.fcc.gov/supplychain/coveredlist). Our router was designed and ordered before that change, so in the US we sell it as a wired router, a small computer running StartWRT, with an FCC-certified Wi-Fi module available separately. Outside the US, routers ship with the module already installed.
-
-Further reading:
-
-- [FCC Public Notice DA 26-278: Addition of routers produced in foreign countries to the Covered List](https://docs.fcc.gov/public/attachments/DA-26-278A1.pdf)
-- [FCC: FAQs on the Covered List update for routers produced in foreign countries](https://www.fcc.gov/faqs-recent-updates-fcc-covered-list-regarding-routers-produced-foreign-countries)
-- [Mayer Brown: FCC expands its Covered List to include foreign-produced routers](https://www.mayerbrown.com/en/insights/publications/2026/03/fcc-expands-its-covered-list-to-include-foreign-produced-routers)
+If your router has no Wi-Fi, it gets it from a small module you install yourself. This guide walks you through installing it safely. It takes about fifteen minutes.
 
 ## Which Wi-Fi Modules Work
 

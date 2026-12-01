@@ -230,18 +230,36 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
     use axum::extract as x;
     use axum::routing::{any, get};
     let server = registry_server(ctx.clone());
-    let continuation = get({
+    let plaintext = get({
         let ctx = ctx.clone();
         move |x::Path(path): x::Path<String>, ws: axum::extract::ws::WebSocketUpgrade| async move {
             match Guid::from(&path) {
-                None => {
-                    tracing::debug!("No Guid Path");
-                    bad_request()
+                None => bad_request(),
+                Some(guid) => {
+                    crate::middleware::auth::session::redeem_plaintext_continuation(
+                        &ctx.rpc_continuations,
+                        guid,
+                        ws,
+                    )
+                    .await
                 }
-                Some(guid) => match ctx.rpc_continuations.get_ws_handler(&guid).await {
-                    Some(cont) => cont.on_upgrade(ws, guid),
-                    _ => not_found(),
-                },
+            }
+        }
+    });
+    let encrypted = get({
+        let ctx = ctx.clone();
+        move |x::Path(path): x::Path<String>, request: x::Request| async move {
+            match Guid::from(&path) {
+                None => bad_request(),
+                Some(guid) => {
+                    crate::middleware::auth::session::redeem_encrypted_continuation(
+                        &ctx,
+                        &ctx.rpc_continuations,
+                        guid,
+                        request,
+                    )
+                    .await
+                }
             }
         }
     });
@@ -260,11 +278,11 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
         )
         .route(
             &format!("{}/{{*path}}", RpcSessionUpgrader::PATH),
-            continuation.clone(),
+            encrypted,
         )
         .route(
             &format!("{}/{{*path}}", RpcContinuations::LEGACY_WS_PATH),
-            continuation,
+            plaintext,
         )
         .route(
             "/rest/rpc/{*path}",

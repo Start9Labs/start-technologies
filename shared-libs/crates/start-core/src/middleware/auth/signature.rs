@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -29,7 +28,9 @@ use crate::prelude::*;
 use crate::rpc_continuations::OpenAuthedContinuations;
 use crate::sign::commitment::Commitment;
 use crate::sign::commitment::request::RequestCommitment;
+use crate::sign::session::Rejection;
 use crate::sign::{AnySignature, AnySigningKey, AnyVerifyingKey, Signer};
+use crate::util::serde::binary::Integer;
 use crate::util::sync::SyncMutex;
 
 pub const AUTH_SIG_HEADER: &str = "X-Start-Auth-Sig";
@@ -462,10 +463,7 @@ impl NonceCache {
         }
         // Replay errors must not trigger key-revocation logout.
         if !self.seen.insert(nonce) {
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.replay-attack-detected")),
-                ErrorKind::InvalidSignature,
-            ));
+            return Err(Rejection::ReusedNonce {}.error(ErrorKind::InvalidSignature));
         }
         if now.is_none() {
             while self.order.len() >= MAX_UNTIMED_NONCES {
@@ -525,10 +523,7 @@ async fn verify_request_signature_with_address<C: SignatureAuthContext>(
                 contexts = ?identities,
                 "request signature failed verification for every known server identity"
             );
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.invalid-request-signature")),
-                ErrorKind::Authorization,
-            ));
+            return Err(Rejection::InvalidSignature {}.error(ErrorKind::Authorization));
         };
         address
     };
@@ -593,15 +588,12 @@ async fn accept_nonce<C: SignatureAuthContext>(
     commitment: &RequestCommitment,
 ) -> Result<(), Error> {
     let now = if context.clock_synced().await {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_else(|e| e.duration().as_secs() as i64 * -1);
+        let now = crate::sign::commitment::request::unix_timestamp();
         if now.abs_diff(commitment.timestamp) > SIG_TIME_GRACE_PERIOD_SECS / 2 {
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.timestamp-not-within-30s")),
-                ErrorKind::InvalidSignature,
-            ));
+            return Err(Rejection::ClockSkew {
+                timestamp: Integer(now),
+            }
+            .error(ErrorKind::InvalidSignature));
         }
         Some(now)
     } else {

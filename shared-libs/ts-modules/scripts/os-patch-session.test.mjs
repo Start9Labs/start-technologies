@@ -28,7 +28,7 @@ loadTypeScript(
     export { rpcRequestBody } from '${new URL('services/rpc-request.ts', shared)}';
     export { rpcResponseResult, waitForPatchSequence } from '${new URL('services/rpc-response.ts', shared)}';
     export { authenticatedRpcTransport, localRpcRequest } from '${new URL('services/local-rpc.ts', shared)}';
-    export { databaseSource, databaseSubscription, legacyDatabaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
+    export { databaseSource, databaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
   `,
     ],
     ['./storage.service', `export { StorageService } from '${storage}'`],
