@@ -57,22 +57,27 @@ pub struct Inputs {
     pub profiles: Vec<ProfileId>,
     /// The Wi-Fi blackout schedule is in a window.
     pub blackout: bool,
+    pub ra_allow: Vec<String>,
 }
 
 async fn gather() -> Result<Inputs, Error> {
     let ctx = ServerContext::default();
     let wifi = crate::wifi::get(ctx.clone()).await?;
-    let profiles = {
-        let arena = uciedit::Arena::new();
-        let cfgs = uciedit::parse_all("/etc/config", &arena, &["startwrt"]).await?;
-        crate::profiles::list_config(ctx, &cfgs)?
-    };
+    let arena = uciedit::Arena::new();
+    let cfgs = uciedit::parse_all("/etc/config", &arena, &["startwrt", "dhcp"]).await?;
     let blackout = crate::wifi::inside_window(std::path::Path::new("/etc/config")).await?;
     Ok(Inputs {
         wifi,
-        profiles,
+        profiles: crate::profiles::list_config(ctx, &cfgs)?,
         blackout,
+        ra_allow: ra_allow(&cfgs["dhcp"]),
     })
+}
+
+/// The devices an access point's guard forwards router advertisements from:
+/// those the main router's guard forwards them from.
+pub fn ra_allow(dhcp: &uciedit::Config<'_>) -> Vec<String> {
+    crate::lan_guard::ra_allow_macs(dhcp).into_iter().collect()
 }
 
 /// Each band's settings across the main router's radios: on while any radio
@@ -542,7 +547,20 @@ mod tests {
             },
             profiles: vec![admin, guest],
             blackout: false,
+            ra_allow: Vec::new(),
         }
+    }
+
+    #[test]
+    fn access_points_admit_the_router_advertisements_the_main_router_admits() {
+        let arena = uciedit::Arena::new();
+        let dhcp = uciedit::Config::parse_str(
+            &arena,
+            "config host 'a'\n\toption mac 'AA:BB:CC:DD:EE:FF'\n\toption _allow_ra '1'\n\n\
+             config host 'b'\n\toption mac '11:22:33:44:55:66'\n",
+        )
+        .unwrap();
+        assert_eq!(ra_allow(&dhcp), vec!["aa:bb:cc:dd:ee:ff".to_string()]);
     }
 
     fn ap() -> AccessPoint {
