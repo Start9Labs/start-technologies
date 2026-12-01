@@ -3697,6 +3697,11 @@ export const AccessPoint: z.ZodObject<{
    */
   live: z.ZodDefault<z.ZodBoolean>
   /**
+   * It reported its radios off and access ports cut; unset before it
+   * reported.
+   */
+  dark: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>
+  /**
    * Access ports by name: the profile VLAN each carries untagged, or none.
    * Set by the admin (`set-ports`); carried in every payload.
    */
@@ -3785,6 +3790,14 @@ export const AccessPoint: z.ZodObject<{
     .meta({
       description: 'Its tunnel is receiving traffic.',
     }),
+  /**
+   * It reported its radios off and access ports cut; unset before it
+   * reported.
+   */
+  dark: z.boolean().nullable().optional().meta({
+    description:
+      'It reported its radios off and access ports cut; unset before it\nreported.',
+  }),
   /**
    * Access ports by name: the profile VLAN each carries untagged, or none.
    * Set by the admin (`set-ports`); carried in every payload.
