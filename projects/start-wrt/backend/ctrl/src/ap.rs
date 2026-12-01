@@ -10,9 +10,11 @@
 //! Serving is a state of its UCI, not of the running system: while dark, every
 //! radio is disabled and every access port's device is disabled, so netifd and
 //! hostapd bring nothing up at boot until the daemon decides to serve
-//! (`liveness`). An access point in the role boots dark (`boot_dark`).
+//! (`liveness`). An access point in the role boots dark (`boot_dark`). The
+//! recorded payload and generation denote successfully reloaded configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use uciedit::openwrt::{
     DeviceType, FirewallTarget, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
@@ -39,6 +41,19 @@ const NEEDS_UPDATE_PATH: &str = "/etc/startwrt/needs-update";
 /// The payload applied last, which a resume writes back. Holds Wi-Fi keys.
 const PAYLOAD_PATH: &str = "/etc/startwrt/ap-payload.json";
 const CONFIGS: &[&str] = &["network", "firewall", "dhcp", "wireless"];
+
+/// Serializes payload application, serving transitions, adoption and release.
+pub(crate) static STATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SERVING: AtomicBool = AtomicBool::new(false);
+
+pub fn serving() -> bool {
+    SERVING.load(Ordering::Relaxed)
+}
+
+/// The caller must hold STATE_LOCK through the write and service reload.
+pub(crate) fn record_serving(serve: bool) {
+    SERVING.store(serve, Ordering::Relaxed);
+}
 
 /// A port's netifd device; `enabled '0'` keeps its link down.
 #[derive(Debug, TypedSection)]
@@ -523,11 +538,10 @@ pub fn accept_generation(applied: u64, incoming: u64) -> Result<bool, Error> {
     }
 }
 
-/// Applies a payload the main router pushed over the tunnel. The reload
-/// that follows restarts the tunnel interface, so it runs after the reply is
-/// sent.
+/// Acknowledges a payload after its configuration and service reload succeed.
 #[instrument(skip_all)]
 pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
+    let _guard = STATE_LOCK.lock().await;
     let role = access_points::load_role();
     if role.role != RouterRole::AccessPoint || role.main_key.is_none() {
         return Err(Error::new(
@@ -556,13 +570,13 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     }
     let unchanged = load_payload().is_some_and(|last| same_settings(&last, snapshot));
     if !unchanged {
-        persist_payload(snapshot).await?;
-        let serve = crate::liveness::serving();
         rewrite("/etc/config", |cfgs| {
-            write_snapshot(cfgs, snapshot, &uplink, serve)
+            write_snapshot(cfgs, snapshot, &uplink, serving())
         })
         .await?;
         crate::bridge_filters::set_ap_ra_allow(&snapshot.ra_allow).await?;
+        reload_all().await?;
+        persist_payload(snapshot).await?;
     }
     access_points::persist_generation(snapshot.generation).await?;
     crate::activity::log(
@@ -572,18 +586,6 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
         &format!("Applied configuration generation {}", snapshot.generation),
         None,
     );
-    if !unchanged {
-        std::thread::spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("reload runtime")
-                .block_on(async {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    reload_all().await;
-                });
-        });
-    }
     Ok(())
 }
 
@@ -637,24 +639,31 @@ fn render(cfgs: &Configs) -> String {
         .join("\n")
 }
 
-/// Writes the serving state into UCI and reloads what it changed. Serving
-/// writes the last payload back; with none on record the result stays dark.
+/// Publishes the serving state after its UCI and service reload succeed.
+/// Serving requires an adopted role and an applied payload.
 pub async fn set_serving(serve: bool) -> Result<(), Error> {
-    let Some(uplink) = access_points::load_role().uplink else {
+    let _guard = STATE_LOCK.lock().await;
+    let role = access_points::load_role();
+    let payload = load_payload();
+    if serve && (!role.is_adopted() || payload.is_none()) {
+        return Err(Error::new(
+            eyre!("an adopted access point needs an applied payload before serving"),
+            ErrorKind::Uninitialized,
+        ));
+    }
+    let Some(uplink) = role.uplink else {
         return Err(Error::new(
             eyre!("this access point has no uplink on record"),
             ErrorKind::Uninitialized,
         ));
     };
-    let payload = load_payload();
-    let changed = rewrite("/etc/config", |cfgs| match (&payload, serve) {
+    rewrite("/etc/config", |cfgs| match (&payload, serve) {
         (Some(p), true) => write_snapshot(cfgs, p, &uplink, true),
         _ => write_dark(cfgs, &uplink),
     })
     .await?;
-    if changed {
-        reload_all().await;
-    }
+    reload_all().await?;
+    record_serving(serve);
     Ok(())
 }
 
@@ -672,10 +681,12 @@ pub async fn boot_dark(root: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Released: dark, with the former main router's keys and the stored payload
-/// gone.
-pub async fn release(uplink: &str) -> Result<(), Error> {
+/// Released: dark, with the former main router's keys and stored payload gone.
+/// The caller must hold STATE_LOCK until it clears the adopted role.
+pub(crate) async fn release(uplink: &str) -> Result<(), Error> {
     rewrite("/etc/config", |cfgs| write_released(cfgs, uplink)).await?;
+    reload_all().await?;
+    record_serving(false);
     match tokio::fs::remove_file(PAYLOAD_PATH).await {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::new(
             eyre!("remove {PAYLOAD_PATH}: {e}"),
@@ -687,17 +698,24 @@ pub async fn release(uplink: &str) -> Result<(), Error> {
 
 /// Network before Wi-Fi: hostapd attaches its interfaces to the bridge after
 /// netifd has rebuilt the VLAN table.
-pub async fn reload_all() {
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("reload"))
-            .await;
-    let _ = crate::run_quiet_async(&mut tokio::process::Command::new("wifi")).await;
+pub async fn reload_all() -> Result<(), Error> {
+    let commands: &[(&str, &[&str])] = &[
+        ("/etc/init.d/network", &["reload"]),
+        ("/etc/init.d/firewall", &["reload"]),
+        ("/etc/init.d/dnsmasq", &["reload"]),
+        ("wifi", &[]),
+    ];
+    let mut first_error = None;
+    for (program, args) in commands {
+        let error =
+            match crate::run_quiet_async(tokio::process::Command::new(program).args(*args)).await {
+                Ok(status) if status.success() => continue,
+                Ok(status) => Error::new(eyre!("{program}: {status}"), ErrorKind::Network),
+                Err(e) => Error::new(eyre!("{program}: {e}"), ErrorKind::Network),
+            };
+        first_error.get_or_insert(error);
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

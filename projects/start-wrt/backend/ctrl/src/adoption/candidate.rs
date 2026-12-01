@@ -24,6 +24,8 @@ use crate::ServerContext;
 /// The WAN rule a fresh router opens to hear a main router.
 const CANDIDATE_RULE_NAME: &str = "Allow-Adoption-WAN";
 const CANDIDATE_RULE_SECTION: &str = "startwrt_adoption";
+/// Retained until factory reset; a dark access point has no setup page.
+const CODE_PATH: &str = "/etc/startwrt/adoption-code.json";
 
 /// How the candidate listener ended.
 enum CandidateEnd {
@@ -204,21 +206,40 @@ fn ensure_candidate_firewall_rule(cfgs: &mut Configs<'_>) -> Result<bool, Error>
 
 /// The candidate's secret, whether it is the sticker password, and the code
 /// its page shows. An unreadable EEPROM falls back to a code.
-fn candidate_secret(sticker: Result<Option<String>, Error>) -> (Secret, bool, Option<String>) {
+async fn candidate_secret(
+    sticker: Result<Option<String>, Error>,
+    code_path: &str,
+) -> Result<(Secret, bool, Option<String>), Error> {
     match sticker {
-        Ok(Some(p)) => (Secret::new(p), true, None),
+        Ok(Some(p)) => Ok((Secret::new(p), true, None)),
         failed => {
             if let Err(e) = failed {
                 tracing::warn!("adoption: sticker password unreadable, showing a code: {e}");
             }
-            let c = generate_code();
-            (Secret::new(c.clone()), false, Some(c))
+            let c: String = match tokio::fs::read_to_string(code_path).await {
+                Ok(saved) => serde_json::from_str(&saved).map_err(|e| {
+                    Error::new(eyre!("read adoption code: {e}"), ErrorKind::Serialization)
+                })?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let code = generate_code();
+                    access_points::persist_json(code_path, &code).await?;
+                    code
+                }
+                Err(e) => {
+                    return Err(Error::new(
+                        eyre!("read adoption code: {e}"),
+                        ErrorKind::Filesystem,
+                    ))
+                }
+            };
+            Ok((Secret::new(c.clone()), false, Some(c)))
         }
     }
 }
 
 async fn run_candidate() -> Result<CandidateEnd, Error> {
-    let (secret, has_sticker, code) = candidate_secret(crate::eeprom::read_wifi_password());
+    let (secret, has_sticker, code) =
+        candidate_secret(crate::eeprom::read_wifi_password(), CODE_PATH).await?;
     let (wan, lan_mac) = {
         let arena = Arena::new();
         let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall"]).await?;
@@ -424,6 +445,7 @@ async fn remove_candidate_rule_at(root: &std::path::Path) -> Result<bool, Error>
 /// link-local endpoint is reached through the backhaul VLAN from here on, and
 /// the management tunnel dials it.
 async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> Result<(), Error> {
+    let _guard = crate::ap::STATE_LOCK.lock().await;
     let t = &by.tunnel;
     let endpoint;
     let uplink;
@@ -471,7 +493,10 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     if let Err(e) = crate::bridge_filters::sync_ap(&uplink).await {
         tracing::error!("adoption: bridge filters not written: {e}");
     }
-    crate::ap::reload_all().await;
+    match crate::ap::reload_all().await {
+        Ok(()) => crate::ap::record_serving(false),
+        Err(e) => tracing::error!("adoption: service reload failed: {e}"),
+    }
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/sysntpd").arg("restart"))
             .await;
@@ -543,16 +568,26 @@ mod tests {
         assert!(!firewall.contains(CANDIDATE_RULE_NAME), "{firewall}");
     }
 
-    #[test]
-    fn an_unreadable_sticker_falls_back_to_a_code() {
-        let (_, has_sticker, code) =
-            candidate_secret(Err(Error::new(eyre!("no EEPROM"), ErrorKind::Filesystem)));
+    #[tokio::test]
+    async fn a_generated_code_survives_listener_restarts_and_readoption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("adoption-code.json");
+        let path = path.to_str().unwrap();
+        let (_, has_sticker, code) = candidate_secret(
+            Err(Error::new(eyre!("no EEPROM"), ErrorKind::Filesystem)),
+            path,
+        )
+        .await
+        .unwrap();
         assert!(!has_sticker);
-        assert_eq!(code.map(|c| c.len()), Some(super::super::CODE_LEN));
-        let (_, has_sticker, code) = candidate_secret(Ok(Some("sticker".into())));
-        assert!(has_sticker && code.is_none());
-        let (_, has_sticker, code) = candidate_secret(Ok(None));
-        assert!(!has_sticker && code.is_some());
+        assert_eq!(code.as_ref().map(|c| c.len()), Some(super::super::CODE_LEN));
+        let (_, has_sticker, sticker_code) = candidate_secret(Ok(Some("sticker".into())), path)
+            .await
+            .unwrap();
+        assert!(has_sticker && sticker_code.is_none());
+        let (_, has_sticker, again) = candidate_secret(Ok(None), path).await.unwrap();
+        assert!(!has_sticker);
+        assert_eq!(again, code);
     }
 
     #[tokio::test]

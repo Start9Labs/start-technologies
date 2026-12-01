@@ -2,7 +2,7 @@
 //! candidates that answer, and adopts one when the admin asks.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -267,9 +267,12 @@ fn free_transit_index(registry: &[AccessPoint], occupied: &[Ipv4Net]) -> Result<
     (1..=u8::MAX)
         .filter(|i| !used.contains(i))
         .find(|i| {
-            let subnet = Ipv4Net::new(access_points::transit_addrs(*i).0, 24)
-                .expect("a /24")
-                .trunc();
+            let subnet = Ipv4Net::new(
+                access_points::transit_addrs(*i).0,
+                crate::mgmt_tunnel::PREFIX_LEN,
+            )
+            .expect("management subnet")
+            .trunc();
             !occupied.iter().any(|o| crate::subnets::overlap(*o, subnet))
         })
         .ok_or_else(|| {
@@ -307,12 +310,58 @@ fn with_adopted(registry: &[AccessPoint], adopted: AccessPoint) -> Result<Vec<Ac
     Ok(next)
 }
 
-/// Writes the main router's end of one tunnel.
-async fn provision(end: &crate::mgmt_tunnel::MainEnd<'_>) -> Result<(), Error> {
+/// Management allocations cannot overlap another configured network or WireGuard listener.
+fn check_allocation(
+    cfgs: &Configs<'_>,
+    end: &crate::mgmt_tunnel::MainEnd<'_>,
+    wan: Vec<Ipv4Net>,
+) -> Result<(), Error> {
+    let interface = crate::mgmt_tunnel::ap_interface_name(end.access_point);
+    let IpAddr::V4(address) = end.main_addr else {
+        return Err(Error::new(
+            eyre!("management address must be IPv4"),
+            ErrorKind::InvalidRequest,
+        ));
+    };
+    let network = Ipv4Net::new(address, crate::mgmt_tunnel::PREFIX_LEN)
+        .unwrap()
+        .trunc();
+    if crate::subnets::Subnets::of(cfgs)
+        .occupied(Some(&interface), wan)
+        .iter()
+        .any(|other| crate::subnets::overlap(*other, network))
+    {
+        return Err(Error::new(
+            eyre!("management network {network} is already in use"),
+            ErrorKind::SubnetCollision,
+        ));
+    }
+    if crate::vpn_server::wireguard_ports(cfgs, Some(&interface)).contains(&end.listen_port) {
+        return Err(Error::new(
+            eyre!(
+                "management listen port {} is already in use",
+                end.listen_port
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+async fn provision(
+    ctx: &ServerContext,
+    end: &crate::mgmt_tunnel::MainEnd<'_>,
+) -> Result<(), Error> {
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all("/etc/config", &arena, &["network", "firewall", "system"]).await?;
+        let mut cfgs = parse_all(
+            "/etc/config",
+            &arena,
+            &["network", "firewall", "system", "startwrt"],
+        )
+        .await?;
+        check_allocation(&cfgs, end, ctx.wan_ipv4_networks())?;
         crate::mgmt_tunnel::provision_main_end(&mut cfgs, &arena, end)?;
         crate::mgmt_tunnel::ensure_main_ntp_server(&mut cfgs)?;
         match dump_all("/etc/config", cfgs).await {
@@ -417,7 +466,7 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
             .as_ref()
             .map(|c| c.1)
             .unwrap_or_else(|| next_free_listen_port(&cfgs, LISTEN_PORT_BASE));
-        let occupied = crate::subnets::Subnets::of(&cfgs).occupied(ctx.wan_ipv4_networks());
+        let occupied = crate::subnets::Subnets::of(&cfgs).occupied(None, ctx.wan_ipv4_networks());
         (port, current.map(|c| c.0), occupied)
     };
     let (main_default, ap_default) = match (existing, main_existing) {
@@ -478,15 +527,18 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
         },
     )?;
     access_points::persist_registry(&next).await?;
-    let provisioned = provision(&crate::mgmt_tunnel::MainEnd {
-        access_point: &p.name,
-        main_addr,
-        access_point_addr,
-        access_point_public_key: &access_point_key,
-        preshared_key: &preshared_key,
-        listen_port,
-        main_private_key: &main_private_key,
-    })
+    let provisioned = provision(
+        &ctx,
+        &crate::mgmt_tunnel::MainEnd {
+            access_point: &p.name,
+            main_addr,
+            access_point_addr,
+            access_point_public_key: &access_point_key,
+            preshared_key: &preshared_key,
+            listen_port,
+            main_private_key: &main_private_key,
+        },
+    )
     .await;
     if let Err(e) = provisioned {
         if let Err(restore) = access_points::persist_registry(&registry).await {
@@ -526,6 +578,47 @@ mod tests {
             mgmt_address: addr.into(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn provisioning_rechecks_addresses_and_ports_after_the_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("startwrt"), "").unwrap();
+        let end = crate::mgmt_tunnel::MainEnd {
+            access_point: "garage",
+            main_addr: "10.42.1.1".parse().unwrap(),
+            access_point_addr: "10.42.1.2".parse().unwrap(),
+            access_point_public_key: "k",
+            preshared_key: "p",
+            listen_port: 51900,
+            main_private_key: "m",
+        };
+        for network in [
+            "config interface 'lan'\n\toption proto 'static'\n\toption device 'br-lan'\n\toption ipaddr '10.42.1.1'\n\toption netmask '255.255.255.0'\n",
+            "config interface 'wg_client'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\tlist addresses '10.42.1.2/32'\n",
+            "config interface 'wg_client'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\toption listen_port '51900'\n",
+        ] {
+            std::fs::write(dir.path().join("network"), network).unwrap();
+            let arena = Arena::new();
+            let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+                .await
+                .unwrap();
+            assert!(check_allocation(&cfgs, &end, Vec::new()).is_err());
+            if network.contains("10.42.1.2/32") {
+                let occupied = crate::subnets::Subnets::of(&cfgs).occupied(None, Vec::new());
+                assert_eq!(free_transit_index(&[], &occupied).unwrap(), 2);
+            }
+        }
+        std::fs::write(
+            dir.path().join("network"),
+            "config interface 'ap_garage'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\toption listen_port '51900'\n\tlist addresses '10.42.1.1/24'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert!(check_allocation(&cfgs, &end, Vec::new()).is_ok());
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub const AP_LISTEN_PORT: u16 = 51899;
 pub const KEEPALIVE: &str = "25";
 /// The tunnel's two addresses share a /24, which makes the access point a
 /// local client of the main router's dnsmasq.
-const PREFIX_LEN: u8 = 24;
+pub(crate) const PREFIX_LEN: u8 = 24;
 
 const AP_INTERFACE_PREFIX: &str = "ap_";
 

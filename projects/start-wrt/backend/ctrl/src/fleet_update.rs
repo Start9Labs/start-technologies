@@ -189,14 +189,15 @@ fn ensure_running() {
     }
 }
 
-fn next_queued(registry: &[AccessPoint]) -> Option<String> {
+fn next_pending(registry: &[AccessPoint]) -> Option<String> {
     registry
         .iter()
         .find(|s| {
             s.update
                 .as_ref()
-                .is_some_and(|u| u.state == ApUpdateState::Queued)
+                .is_some_and(|u| u.state == ApUpdateState::Updating)
         })
+        .or_else(|| registry.iter().find(|s| pending(s)))
         .map(|s| s.name.clone())
 }
 
@@ -237,7 +238,7 @@ trait Fleet {
 struct Images {
     registry: String,
     dir: PathBuf,
-    fetched: BTreeMap<(String, String), Result<(crate::update::Asset, PathBuf), String>>,
+    fetched: BTreeMap<(String, String), PathBuf>,
 }
 
 impl Images {
@@ -248,33 +249,28 @@ impl Images {
         target: &str,
         from: &str,
     ) -> Result<(crate::update::Asset, PathBuf), String> {
+        let asset = crate::update::image_asset(&self.registry, target, platform, from)
+            .await
+            .map_err(|e| format!("selecting the image for {platform}: {:#}", e.source))?;
         let key = (platform.to_string(), target.to_string());
-        match self.fetched.get(&key) {
-            Some(Ok((asset, path))) => {
-                if asset.commitment.verify_file(path).await.is_ok() {
-                    return Ok((asset.clone(), path.clone()));
-                }
+        if let Some(path) = self.fetched.get(&key) {
+            if asset.commitment.verify_file(path).await.is_ok() {
+                return Ok((asset, path.clone()));
             }
-            Some(Err(e)) => return Err(e.clone()),
-            None => {}
         }
         let file: String = platform
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
         let path = self.dir.join(format!("{target}-{file}.bin"));
-        let r = async {
-            tokio::fs::create_dir_all(&self.dir)
-                .await
-                .map_err(|e| format!("{}: {e}", self.dir.display()))?;
-            crate::update::fetch_image(&self.registry, target, platform, from, &path)
-                .await
-                .map_err(|e| format!("fetching the image for {platform}: {:#}", e.source))
-        }
-        .await
-        .map(|asset| (asset, path));
-        self.fetched.insert(key, r.clone());
-        r
+        tokio::fs::create_dir_all(&self.dir)
+            .await
+            .map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        crate::update::download_image(&asset, &path)
+            .await
+            .map_err(|e| format!("fetching the image for {platform}: {:#}", e.source))?;
+        self.fetched.insert(key, path.clone());
+        Ok((asset, path))
     }
 }
 
@@ -348,7 +344,7 @@ impl Fleet for Live {
 
     fn finish(&self) -> bool {
         let mut running = RUNNING.lock().unwrap();
-        if next_queued(&self.registry()).is_some() {
+        if next_pending(&self.registry()).is_some() {
             return false;
         }
         *running = false;
@@ -369,20 +365,11 @@ async fn run() {
     sequence(&mut fleet, target).await;
 }
 
-/// Works through the queued access points one at a time until none is left.
-/// One a restart left updating is queued again.
+/// Reconciles interrupted updates before starting another access point.
 async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
-    for ap in fleet.registry() {
-        if ap
-            .update
-            .is_some_and(|u| u.state == ApUpdateState::Updating)
-        {
-            fleet.set_update(&ap.name, queued(target)).await;
-        }
-    }
     let mut settled = false;
     loop {
-        let Some(name) = next_queued(&fleet.registry()) else {
+        let Some(name) = next_pending(&fleet.registry()) else {
             if fleet.finish() {
                 return;
             }
@@ -414,7 +401,7 @@ async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
                     Some(&message),
                 );
                 fleet.set_update(&name, failed(target, message)).await;
-                while let Some(other) = next_queued(&fleet.registry()) {
+                while let Some(other) = next_pending(&fleet.registry()) {
                     fleet
                         .set_update(
                             &other,
@@ -441,16 +428,20 @@ enum Stop {
 
 async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result<(), Stop> {
     let deadline = Instant::now() + CONTACT_WAIT;
-    let (addr, version): (IpAddr, String) = loop {
+    let (addr, version, recovering): (IpAddr, String, bool) = loop {
         let Some(ap) = fleet.registry().into_iter().find(|s| s.name == name) else {
             return Err(Stop::Skip(REMOVED.into()));
         };
         if !behind(&ap, target) {
             return Ok(());
         }
-        if ap.live {
+        let recovering = ap
+            .update
+            .as_ref()
+            .is_some_and(|u| u.state == ApUpdateState::Updating);
+        if ap.live || recovering {
             if let Ok(addr) = ap.mgmt_address.parse() {
-                break (addr, ap.version);
+                break (addr, ap.version, recovering);
             }
         }
         if Instant::now() >= deadline {
@@ -458,11 +449,24 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         }
         tokio::time::sleep(POLL).await;
     };
-    let platform = fleet
-        .status(addr, name)
-        .await
-        .map(|s| s.platform)
+    let status = fleet.status(addr, name).await;
+    if status
+        .as_ref()
+        .is_ok_and(|s| caught_up(&s.version, s.needs_update, target))
+    {
+        return Ok(());
+    }
+    let updating = status.as_ref().is_ok_and(|s| {
+        s.update
+            .as_ref()
+            .is_some_and(|u| u.state == ApUpdateState::Updating)
+    });
+    if updating || (recovering && status.is_err()) {
+        return await_return(fleet, name, addr, target).await;
+    }
+    let platform = status
         .ok()
+        .map(|s| s.platform)
         .filter(|p| !p.is_empty())
         .unwrap_or_else(crate::registry::device_info::detect_platform);
     let image = fleet
@@ -479,10 +483,23 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
             }),
         )
         .await;
-    fleet
-        .deliver(addr, target, &image)
-        .await
-        .map_err(|e| Stop::Skip(format!("{:#}", e.source)))?;
+    if let Err(e) = fleet.deliver(addr, target, &image).await {
+        fleet.log(
+            false,
+            &format!("Access point '{name}' image delivery is unconfirmed"),
+            Some(&format!("{:#}", e.source)),
+        );
+    }
+    await_return(fleet, name, addr, target).await
+}
+
+/// An uncertain delivery may already be flashing; it owns this return wait.
+async fn await_return<F: Fleet>(
+    fleet: &F,
+    name: &str,
+    addr: IpAddr,
+    target: &str,
+) -> Result<(), Stop> {
     let deadline = Instant::now() + RETURN_WAIT;
     loop {
         tokio::time::sleep(POLL).await;
@@ -591,6 +608,7 @@ mod tests {
         Good,
         FailsBeforeReboot,
         RejectsImage,
+        ResponseLost,
         ComesBackOld,
         ComesBackUnreadable,
         NeverReturns,
@@ -741,6 +759,10 @@ mod tests {
                 platform: ap.platform.clone(),
                 ..Default::default()
             };
+            if ap.script == Script::RejectsImage {
+                status.update = failed(TO, "refused the image".into());
+                return Ok(status);
+            }
             let Some(at) = self.delivered_at(&ap.name) else {
                 return Ok(status);
             };
@@ -813,6 +835,9 @@ mod tests {
                 let name = ap.name.clone();
                 self.registry.lock().unwrap().retain(|s| s.name != name);
             }
+            if ap.script == Script::ResponseLost {
+                return Err(unreachable());
+            }
             Ok(())
         }
 
@@ -824,7 +849,7 @@ mod tests {
         }
 
         fn finish(&self) -> bool {
-            next_queued(&self.registry()).is_none()
+            next_pending(&self.registry()).is_none()
         }
     }
 
@@ -954,16 +979,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_a_restart_left_updating_is_updated_with_the_rest() {
+    async fn one_a_restart_left_updating_returns_before_the_next_starts() {
         use Script::*;
         let mut sim = Sim::new(&[("a", K1, Good), ("b", K1, Good)]);
+        sim.delivered
+            .lock()
+            .unwrap()
+            .push(("a".into(), Instant::now()));
         sim.registry.lock().unwrap()[0].update = Some(ApUpdate {
-            target: "1.3.0".into(),
+            target: TO.into(),
             state: ApUpdateState::Updating,
             message: None,
         });
         simulate(&mut sim).await;
         assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert_eq!(sim.update_of("a"), None);
+        assert_eq!(sim.update_of("b"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_delivery_response_waits_for_the_access_point_to_return() {
+        let mut sim = Sim::new(&[("a", K1, Script::ResponseLost), ("b", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        sim.assert_one_at_a_time();
         assert_eq!(sim.update_of("a"), None);
         assert_eq!(sim.update_of("b"), None);
     }
@@ -1019,10 +1058,14 @@ mod tests {
             .route(
                 "/rpc/v0",
                 post(move |axum::Json(request): axum::Json<serde_json::Value>| {
-                    let result = serde_json::Value::Object(serde_json::Map::from_iter([(
-                        target.clone(),
-                        info.clone(),
-                    )]));
+                    let result = if request["params"]["sourceVersion"] == "1.2.0" {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::Value::Object(serde_json::Map::from_iter([(
+                            target.clone(),
+                            info.clone(),
+                        )]))
+                    };
                     async move {
                         axum::Json(serde_json::json!({
                             "jsonrpc": "2.0",
@@ -1058,6 +1101,18 @@ mod tests {
         let (_, again) = images.get(K1, TO, FROM).await.unwrap();
         assert_eq!(downloads.load(Ordering::SeqCst), 2);
         asset.commitment.verify_file(&again).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_bytes_do_not_bypass_source_version_eligibility() {
+        use std::sync::atomic::Ordering;
+
+        let (mut images, _, downloads, _dir, _server) = registry_serving(K1, TO).await;
+        assert!(images.get(K1, TO, "1.2.0").await.is_err());
+        images.get(K1, TO, FROM).await.unwrap();
+        assert!(images.get(K1, TO, "1.2.0").await.is_err());
+        images.get(K1, TO, FROM).await.unwrap();
+        assert_eq!(downloads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -377,18 +377,15 @@ impl MainSide {
 /// point that serves goes dark.
 pub const BEHIND_LIMIT: Duration = THRESHOLD;
 
-static SERVING: AtomicBool = AtomicBool::new(false);
 static TUNNEL_LIVE: AtomicBool = AtomicBool::new(false);
-
-/// Whether this access point's UCI serves: radios up and access ports linked.
-pub fn serving() -> bool {
-    SERVING.load(Ordering::Relaxed)
-}
 
 /// What an access point's status reports: whether its tunnel is live, and
 /// whether it is dark.
 pub fn ap_status() -> (bool, Option<bool>) {
-    (TUNNEL_LIVE.load(Ordering::Relaxed), Some(!serving()))
+    (
+        TUNNEL_LIVE.load(Ordering::Relaxed),
+        Some(!crate::ap::serving()),
+    )
 }
 
 /// One reading of what decides whether an access point may serve.
@@ -468,7 +465,6 @@ struct ApSide {
 impl ApSide {
     fn reset(&mut self) {
         *self = Self::default();
-        SERVING.store(false, Ordering::Relaxed);
         TUNNEL_LIVE.store(false, Ordering::Relaxed);
     }
 
@@ -510,7 +506,6 @@ impl ApSide {
             self.gate.revert();
             return;
         }
-        SERVING.store(serve, Ordering::Relaxed);
         log_gate(serve, &reading);
     }
 }

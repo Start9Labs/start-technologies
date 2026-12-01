@@ -337,6 +337,7 @@ async fn only_the_main_router(
 /// former main router's keys gone, and the candidate listener answers the next
 /// main router on the backhaul.
 async fn release_self() -> Result<(), Error> {
+    let _guard = crate::ap::STATE_LOCK.lock().await;
     let mut role = access_points::load_role();
     if let Some(uplink) = &role.uplink {
         crate::ap::release(uplink).await?;
@@ -354,7 +355,7 @@ async fn release_self() -> Result<(), Error> {
     access_points::persist_role(&role).await?;
     forget_main_generation();
     crate::mgmt_tunnel::reload_services().await;
-    crate::ap::reload_all().await;
+    crate::ap::reload_all().await?;
     crate::activity::log(
         "access-point",
         "released",

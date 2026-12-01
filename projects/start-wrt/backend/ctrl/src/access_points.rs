@@ -13,7 +13,6 @@ use crate::prelude::*;
 use crate::utils::HandlerExtSerde;
 use crate::{CliContext, CtrlContext, ServerContext};
 
-const DIR: &str = "/etc/startwrt";
 const ROLE_PATH: &str = "/etc/startwrt/role.json";
 const REGISTRY_PATH: &str = "/etc/startwrt/access-points.json";
 
@@ -700,7 +699,11 @@ pub(crate) async fn persist_json<T: Serialize>(path: &str, value: &T) -> Result<
 
     let content = serde_json::to_string_pretty(value)
         .map_err(|e| Error::new(eyre!("serialize {path}: {e}"), ErrorKind::Serialization))?;
-    let _ = tokio::fs::create_dir_all(DIR).await;
+    if let Some(parent) = Path::new(path).parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_kind(ErrorKind::Filesystem)?;
+    }
     let mut file = startos::util::io::AtomicFile::new(Path::new(path), None::<&Path>)
         .await
         .map_err(Error::from)?;

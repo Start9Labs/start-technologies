@@ -1,5 +1,4 @@
-//! The subnets the router occupies: every profile's `/24`, every access point
-//! management tunnel's `/24` and the WAN's networks.
+//! The networks the router occupies: profiles, WireGuard addresses and WAN.
 //!
 //! A write that adds or moves a profile or LAN gateway snapshots [`Subnets`] right
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
@@ -59,6 +58,7 @@ pub(crate) struct Subnets {
     profiles: BTreeMap<String, Member>,
     /// Reserved for the management tunnels provisioned on this router.
     tunnels: Vec<Ipv4Net>,
+    wireguard: BTreeMap<String, Vec<Ipv4Net>>,
     /// `None` unless the WAN is static.
     static_wan: Option<Ipv4Net>,
 }
@@ -107,20 +107,41 @@ impl Subnets {
             .filter_map(|end| end.address)
             .map(|a| a.trunc())
             .collect();
+        let wireguard = cfgs["network"]
+            .sections
+            .iter()
+            .filter_map(|s| {
+                let wg = s.get::<crate::vpn_server::WgInterface>().ok()?;
+                wg.is_wireguard().then_some((
+                    s.name()?.to_string(),
+                    wg.addresses.iter().filter_map(|a| a.parse().ok()).collect(),
+                ))
+            })
+            .collect();
         Self {
             profiles,
             tunnels,
+            wireguard,
             static_wan,
         }
     }
 
-    /// Every network a new management tunnel must stay off: profile and
-    /// tunnel subnets and the WAN's networks, given its live ones.
-    pub(crate) fn occupied(&self, live_wan: Vec<Ipv4Net>) -> Vec<Ipv4Net> {
+    /// A management tunnel must avoid profile, WireGuard and WAN networks.
+    /// A replacement excludes its own interface's addresses.
+    pub(crate) fn occupied(
+        &self,
+        except_interface: Option<&str>,
+        live_wan: Vec<Ipv4Net>,
+    ) -> Vec<Ipv4Net> {
         self.profiles
             .values()
             .map(|m| slash24(m.gateway))
-            .chain(self.tunnels.iter().copied())
+            .chain(
+                self.wireguard
+                    .iter()
+                    .filter(|(name, _)| Some(name.as_str()) != except_interface)
+                    .flat_map(|(_, addresses)| addresses.iter().copied()),
+            )
             .chain(self.wan(live_wan))
             .collect()
     }
@@ -480,6 +501,7 @@ mod tests {
                 })
                 .collect(),
             tunnels: Vec::new(),
+            wireguard: BTreeMap::new(),
             static_wan: static_wan.map(net),
         }
     }

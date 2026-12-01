@@ -2588,7 +2588,8 @@ with the registry unlocked, so a slow access point never holds up `adopt`, `set-
 and answers only the main router's tunnel address. Methods: `apply` (params: a `SyncSnapshot`; refuses a
 `format` newer than its firmware reads and a generation older than the applied one, treats the
 same generation as done, and records a newer generation whose settings match the last payload's
-without rewriting anything; a payload applied while dark is written dark), `status` (params `{ mainGeneration, mainFormat }`; returns
+without rewriting anything; a payload applied while dark is written dark. The saved payload and applied
+generation acknowledge successfully reloaded configuration), `status` (params `{ mainGeneration, mainFormat }`; returns
 `TunnelStatus { generation, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
 update, platform }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
@@ -2616,15 +2617,17 @@ that reads the format keeps serving. `access-point.update` queues access points 
 `{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
 them, starting once the main router has been up 3 minutes: wait up to 10 minutes for the access
 point to be in contact, fetch the main router's own version for the access point's platform from the
-main router's update source (once per board and version per sequence, kept in RAM and checked against
-its signatures and commitment, and fetched again when the kept copy no longer matches it; a download fails after 60 seconds without
+main router's update source (eligibility checked for each access point's source version, with image bytes
+kept once per board and version per sequence and checked against the selected commitment;
+a download fails after 60 seconds without
 data), send the
 tunnel `update` and the image, then poll `status` until it reports that version (up to 15
 minutes) before starting the next. A failure the access point reports before rebooting marks that
 one failed and moves on, and unpairing one during its update moves on too; one that restarts on an older version
 or does not come back marks it and every one still queued as failed and stops. The queue survives a
-restart of the main router, which resumes it at boot and queues again one it left updating; the
-request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
+restart of the main router, which reconciles an update already in progress before starting another.
+A failed delivery response may still have started flashing, so it also waits for that access point's outcome.
+The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and
 its firewall admits only the management tunnel and adoption traffic on the backhaul. The main router
@@ -2880,7 +2883,7 @@ struct CodeResponse {
     waiting: bool,        // this router is listening for a main router on its uplink port
     hasSticker: bool,     // the sticker Wi-Fi password is the secret; no code is shown
     code: Option<String>, // 16-character adoption code for a board with no readable sticker password;
-                          // valid until adopted or the daemon restarts
+                          // retained through re-adoption and upgrades until factory reset
     heardMain: bool,      // a main router announced itself on that port
     link: bool,           // a cable with a link is in that port
     internet: bool,       // the router has a default route

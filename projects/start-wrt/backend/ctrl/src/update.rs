@@ -160,27 +160,22 @@ async fn select(
     Ok(Some((target_ver, asset)))
 }
 
-/// Downloads another router's image of a version, checked against its
-/// signatures and commitment: what a main router pushes to an access point.
-pub async fn fetch_image(
+/// Selects a signature-checked image offered to this board and source version.
+pub(crate) async fn image_asset(
     registry: &str,
     target: &str,
     platform: &str,
     from: &str,
-    dst: &Path,
 ) -> Result<Asset, Error> {
     let device = DeviceInfo::for_router(from, platform);
     let (_, asset) = select(registry, Some(target), &device)
         .await?
         .ok_or_else(|| Error::other(format!("requested version {target} not available")))?;
-    download_firmware(
-        &firmware_client(DOWNLOAD_IDLE_TIMEOUT)?,
-        &asset,
-        dst,
-        |_| {},
-    )
-    .await?;
     Ok(asset)
+}
+
+pub(crate) async fn download_image(asset: &Asset, dst: &Path) -> Result<(), Error> {
+    download_firmware(&firmware_client(DOWNLOAD_IDLE_TIMEOUT)?, asset, dst, |_| {}).await
 }
 
 /// Flashes an image already checked against its commitment. `Ok` once procd
