@@ -9,7 +9,7 @@ Every router Start9 has sold, newest first. Each entry lists the specifications 
 - **CPU:** SpaceMiT K1, 8-core RISC-V
 - **RAM:** 4 GB LPDDR4
 - **Storage:** 16 GB eMMC
-- **Ethernet:** 1× Gigabit WAN, 1× Gigabit LAN, plus a TP-Link 4-port switch in the box
+- **Ethernet:** 1× Gigabit WAN, 1× Gigabit LAN, plus a TP-Link TL-SG105 5-port gigabit switch in the box
 - **Wi-Fi:** Optional AsiaRF AW7916-NPD mini-PCIe module (MediaTek MT7916), Wi-Fi 6E (802.11ax) — 2T2R on 2.4 GHz, 2T3R on 5/6 GHz, up to 2402 Mbps; StartWRT runs it on 2.4 GHz and 5 GHz concurrently
 - **Ports:** 2× USB 3.0 Type-A, 1× USB-C (USB 2.0), and a microSD slot for flashing
 - **Power:** 12 V / 3 A DC; shipped with a C13/C14 mains cord
