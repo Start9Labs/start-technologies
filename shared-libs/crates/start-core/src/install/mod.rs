@@ -323,7 +323,6 @@ pub async fn sideload(
                 RpcContinuation::ws_authed(
                     crate::auth::continuation_subscription(&ctx, signer).await?,
                     WebSocketPolicy::Authenticated,
-                    ctx.secure_session().cloned(),
                     move |socket| async move {
                         if let Err(error) = forward_progress(socket, source).await {
                             tracing::error!("Error tracking sideload progress: {error}");

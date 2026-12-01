@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use futures::{SinkExt, StreamExt};
 use imbl_value::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use url::Url;
 
