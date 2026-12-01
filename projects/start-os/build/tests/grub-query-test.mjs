@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import test from 'node:test'
+
+const binary = '/output/startos-grub-query'
+test('corresponding source contains native query, patch and exact compile recipe', () => {
+  const archive = '/output/startos-source.tar.gz'
+  const extract = name =>
+    execFileSync('tar', ['-xOzf', archive, `./${name}`], { encoding: 'utf8' })
+  assert.match(extract('grub-core/kern/emu/query.c'), /grub_emu_query_finish/)
+  assert.match(
+    extract('debian/patches/startos-read-only-query.patch'),
+    /get_default_entry_index/,
+  )
+  assert.match(extract('startos-query-build.sh'), /--with-platform=emu/)
+  assert.match(extract('COPYING'), /GNU GENERAL PUBLIC LICENSE/)
+})
+function fixture(t) {
+  const root = fs.mkdtempSync('/query/menu-')
+  fs.chmodSync(root, 0o700)
+  const output = path.join(root, 'result')
+  fs.mkdirSync(output, { mode: 0o700 })
+  const first = path.join(root, 'old kernel')
+  const second = path.join(root, 'new-kernel')
+  fs.writeFileSync(first, 'metadata-only first\n')
+  fs.writeFileSync(second, 'metadata-only second\n')
+  const entries = `
+menuentry 'first Linux' --id first {
+  linux '${first}' marker=first
+}
+menuentry 'second Linux' --id second {
+  linux '${second}' marker=second 'quoted=two words'
+}
+submenu 'Advanced' --id advanced {
+  menuentry 'nested Linux' --id nested {
+    linux '${first}' marker=nested
+  }
+}
+`
+  const config = text => fs.writeFileSync(path.join(root, 'grub.cfg'), text)
+  const run = (extra = [], directory = output) =>
+    spawnSync(
+      binary,
+      [
+        '--root=host',
+        `--directory=${root}`,
+        '--device-map=/dev/null',
+        `--query-linux=${directory}`,
+        ...extra,
+      ],
+      { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+  const read = name => fs.readFileSync(path.join(output, name))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  return { root, output, first, second, entries, config, run, read }
+}
+function success(f, result) {
+  assert.equal(result.error, undefined)
+  assert.equal(result.signal, null)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, '')
+  assert.equal(f.read('version').toString(), '1\n')
+  for (const name of fs.readdirSync(f.output)) {
+    assert.equal(fs.statSync(path.join(f.output, name)).mode & 0o777, 0o600)
+  }
+}
+function rejected(f, result, message) {
+  assert.equal(result.error, undefined)
+  assert.equal(result.signal, null)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, message)
+  assert.equal(fs.existsSync(path.join(f.output, 'version')), false)
+}
+for (const [label, selector, kernel, chosen] of [
+  ['numeric', '1', 'second', 'second'],
+  ['title', 'second Linux', 'second', 'second'],
+  ['identifier', 'first', 'first', 'first'],
+  ['nested identifier', 'advanced>nested', 'first', 'advanced>nested'],
+  ['native invalid-selector fallback', '9999', 'first', 'first'],
+]) {
+  test(`native configured ${label} selection`, t => {
+    const f = fixture(t)
+    f.config(`set default='${selector}'\n${f.entries}`)
+    success(f, f.run())
+    assert.deepEqual(f.read('kernel'), fs.readFileSync(f[kernel]))
+    assert.equal(f.read('chosen').toString(), chosen)
+  })
+}
+test('compiled query context cannot be forged by configuration variables', t => {
+  const f = fixture(t)
+  f.config(`set grub_cpu=forged\nset grub_platform=efi\n${f.entries}`)
+  success(f, f.run())
+  const cpu = process.arch === 'arm64' ? 'arm64' : 'x86_64'
+  assert.deepEqual(f.read('context'), Buffer.from(`${cpu}\0emu\0`))
+})
+test('native parser expands sourced functions and preserves argument bytes', t => {
+  const f = fixture(t)
+  fs.writeFileSync(
+    path.join(f.root, 'settings.cfg'),
+    `
+set selected=second
+set message='two words'
+function arguments {
+  linux '${f.second}' "value=$message" 'quote="x"' 'slash=\\x' '' 'line=one\ntwo'
+}
+`,
+  )
+  f.config(
+    `source "$prefix/settings.cfg"\nset default=$selected\nmenuentry First --id first { linux '${f.first}'; }\nmenuentry Second --id second { arguments; }`,
+  )
+  success(f, f.run())
+  assert.deepEqual(
+    f.read('arguments'),
+    Buffer.from(
+      [
+        f.second,
+        'value=two words',
+        'quote="x"',
+        'slash=\\x',
+        '',
+        'line=one\ntwo',
+        '',
+      ].join('\0'),
+    ),
+  )
+  assert.equal(
+    f.read('command-line').toString(),
+    '"value=two words" quote=\\"x\\" slash=\\\\x  line=one\ntwo',
+  )
+})
+test('genuine installed header and environment choose saved entry without mutation', t => {
+  const f = fixture(t)
+  const envFile = path.join(f.root, 'grubenv')
+  execFileSync('/usr/bin/grub-editenv', [envFile, 'create'])
+  execFileSync('/usr/bin/grub-editenv', [
+    envFile,
+    'set',
+    'saved_entry=advanced>nested',
+  ])
+  const header = execFileSync('/etc/grub.d/00_header', [], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      pkgdatadir: '/usr/share/grub',
+      GRUB_DEFAULT: 'saved',
+      GRUB_TIMEOUT: '0',
+      GRUB_TERMINAL_INPUT: 'console',
+      GRUB_TERMINAL_OUTPUT: 'console',
+    },
+  })
+  const original = fs.readFileSync(envFile)
+  const mtime = fs.statSync(envFile, { bigint: true }).mtimeNs
+  f.config(header + f.entries)
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'advanced>nested')
+  assert.deepEqual(fs.readFileSync(envFile), original)
+  assert.equal(fs.statSync(envFile, { bigint: true }).mtimeNs, mtime)
+})
+test('native escaped submenu identifiers retain chosen scope', t => {
+  const f = fixture(t)
+  f.config(
+    `set default='ad>>v>leaf'\nsubmenu Advanced --id 'ad>v' { menuentry Nested --id leaf { linux '${f.first}' nested=yes; } }`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'ad>>v>leaf')
+})
+test('native kernel replacement retires previous query loader state', t => {
+  const f = fixture(t)
+  f.config(
+    `menuentry Linux --id linux { linux '${f.first}' old=yes; linux '${f.second}' replacement=yes; }`,
+  )
+  success(f, f.run())
+  assert.deepEqual(f.read('kernel'), fs.readFileSync(f.second))
+  assert.deepEqual(
+    f.read('arguments'),
+    Buffer.from(`${f.second}\0replacement=yes\0`),
+  )
+})
+test('native initrd owner assembles multiple files with its alignment', t => {
+  const f = fixture(t)
+  const a = path.join(f.root, 'early'),
+    b = path.join(f.root, 'initrd')
+  fs.writeFileSync(a, Buffer.from([1, 2, 3]))
+  fs.writeFileSync(b, Buffer.from([4, 5]))
+  f.config(
+    `menuentry Linux --id linux { linux '${f.first}'; initrd '${a}' '${b}'; }`,
+  )
+  success(f, f.run())
+  assert.deepEqual(f.read('initrd'), Buffer.from([1, 2, 3, 0, 4, 5]))
+})
+for (const [label, code, message] of [
+  [
+    'runtime command failure',
+    'nonexistent_runtime_command',
+    /unknown command|cannot find command|failed/i,
+  ],
+  [
+    'missing selected kernel',
+    "menuentry Missing { linux '/query/absent-kernel'; }",
+    /absent-kernel|file not found/i,
+  ],
+  ['non-Linux entry', 'menuentry Other { true; }', /without a Linux boot/],
+  ['empty menu', 'set default=0', /did not select a Linux entry/],
+  [
+    'malformed configuration',
+    'menuentry Broken {',
+    /syntax|failed|select a Linux entry/i,
+  ],
+  ['reboot command', 'reboot', /./],
+]) {
+  test(`query rejects ${label} without interactive fallback`, t => {
+    const f = fixture(t)
+    f.config(code)
+    rejected(f, f.run(), message)
+  })
+}
+test('errors after loading a kernel cannot commit a successful query', t => {
+  const f = fixture(t)
+  f.config(
+    `menuentry Linux { linux '${f.first}'; nonexistent_runtime_command; }`,
+  )
+  rejected(f, f.run(), /failed/i)
+})
+test('save_env rejects before any native environment write', t => {
+  const f = fixture(t)
+  const envFile = path.join(f.root, 'grubenv')
+  execFileSync('/usr/bin/grub-editenv', [envFile, 'create'])
+  const before = fs.readFileSync(envFile)
+  f.config(
+    `load_env\nset saved_entry=replaced\nsave_env saved_entry\n${f.entries}`,
+  )
+  rejected(f, f.run(), /attempted to save its environment/)
+  assert.deepEqual(fs.readFileSync(envFile), before)
+})
+test('interactive input rejects without reading standard input', t => {
+  const f = fixture(t)
+  f.config(`read answer\n${f.entries}`)
+  rejected(f, f.run(), /requires interactive input/)
+})
+test('missing secondary initrd cannot become a partial successful result', t => {
+  const f = fixture(t)
+  f.config(
+    `menuentry Linux { linux '${f.first}'; initrd '${f.first}' '/query/missing-initrd'; }`,
+  )
+  rejected(f, f.run(), /missing-initrd|file not found/)
+})
+test('result creation never overwrites an existing leaf', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  fs.writeFileSync(path.join(f.output, 'kernel'), 'retain existing bytes')
+  rejected(f, f.run(), /cannot create Linux query result/)
+  assert.equal(f.read('kernel').toString(), 'retain existing bytes')
+})
+test('result directories must be private tmpfs owned by the caller', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  fs.chmodSync(f.output, 0o755)
+  rejected(f, f.run(), /owner-private tmpfs/)
+})
+test('native partition writes reject before changing an owned disk image', t => {
+  const f = fixture(t)
+  const disk = Buffer.alloc(4096)
+  disk[450] = 0x83
+  disk.writeUInt32LE(1, 454)
+  disk.writeUInt32LE(7, 458)
+  disk[510] = 0x55
+  disk[511] = 0xaa
+  const image = path.join(f.root, 'disk.img')
+  fs.writeFileSync(image, disk)
+  f.config(
+    `loopback owned '${image}'\nparttool (owned,msdos1) boot+\n${f.entries}`,
+  )
+  rejected(f, f.run(), /attempted a disk write/)
+  assert.deepEqual(fs.readFileSync(image), disk)
+})
+test('owner-private disk-backed output is rejected before writes', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  rejected(f, f.run([], '/disk-output'), /owner-private tmpfs/)
+})
+test('output directory symlinks reject before evaluating configuration', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  fs.rmdirSync(f.output)
+  fs.symlinkSync(f.root, f.output)
+  rejected(f, f.run(), /cannot open Linux query directory/)
+})
+test('query refuses kexec mode before evaluating configuration', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  rejected(f, f.run(['--kexec']), /cannot use kexec/)
+})

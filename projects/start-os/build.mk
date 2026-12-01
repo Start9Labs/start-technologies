@@ -48,6 +48,10 @@ start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.t
 
 start-os-scripts-test: start-os-upgrade-identity-test
 
+.PHONY: start-os-grub-query-test
+start-os-grub-query-test: $(call ls-files,projects/start-os/build/image-recipe/grub-query) projects/start-os/build/tests/grub-query.Dockerfile projects/start-os/build/tests/grub-query-test.sh projects/start-os/build/tests/grub-query-test.mjs
+	./projects/start-os/build/tests/grub-query-test.sh
+
 .PHONY: start-os-grub-query-source
 start-os-grub-query-source: projects/start-os/build/tests/grub-query-source.Dockerfile projects/start-os/build/image-recipe/with-debian-source
 	docker build --output type=local,dest=target/grub-query-source -f projects/start-os/build/tests/grub-query-source.Dockerfile .

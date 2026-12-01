@@ -28,6 +28,15 @@ rebuilds the installed Debian source package as a separate native executable;
 its corresponding modified source ships in
 `/usr/share/doc/mokutil/startos-source.tar.gz`.
 
+### `projects/start-os/build/image-recipe/grub-query/read-only-query.patch`
+
+GPL-3.0-or-later. Derived from GNU GRUB: copyright the Free Software
+Foundation and GRUB contributors; query extensions copyright 2026 Start9 Labs.
+Full text: [`COPYING`](projects/start-os/build/image-recipe/grub-query/COPYING).
+The native query builder produces a separate executable with its corresponding
+modified source in `startos-source.tar.gz` beside it. It is not linked into
+StartOS's Rust binaries.
+
 ### `projects/start-os/docs/src/assets/firmware/binaries/Intel_ATJSLCPX-AT0043.cap`
 
 Proprietary. Intel's final BIOS release for the NUC11ATKC4, redistributed so

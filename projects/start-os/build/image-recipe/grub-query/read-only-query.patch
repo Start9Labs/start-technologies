@@ -1,0 +1,696 @@
+GNU GRUB read-only Linux query extension
+Copyright (C) Free Software Foundation and GRUB contributors
+Copyright (C) 2026 Start9 Labs
+SPDX-License-Identifier: GPL-3.0-or-later
+
+--- a/grub-core/Makefile.am
++++ b/grub-core/Makefile.am
+@@ -313,6 +313,7 @@
+ if COND_emu
+ KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/datetime.h
+ KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/emu/misc.h
++KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/emu/query.h
+ KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/emu/net.h
+ KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/emu/hostdisk.h
+ KERNEL_HEADER_FILES += $(top_srcdir)/include/grub/emu/hostfile.h
+--- a/grub-core/Makefile.core.def
++++ b/grub-core/Makefile.core.def
+@@ -373,6 +373,7 @@
+   emu = osdep/hostdisk.c;
+   emu = kern/emu/hostfs.c;
+   emu = kern/emu/main.c;
++  emu = kern/emu/query.c;
+   emu = kern/emu/argp_common.c;
+   emu = kern/emu/misc.c;
+   emu = kern/emu/mm.c;
+--- a/grub-core/kern/emu/main.c
++++ b/grub-core/kern/emu/main.c
+@@ -35,6 +35,7 @@
+ #include <grub/time.h>
+ #include <grub/emu/console.h>
+ #include <grub/emu/misc.h>
++#include <grub/emu/query.h>
+ #include <grub/kernel.h>
+ #include <grub/normal.h>
+ #include <grub/emu/getroot.h>
+@@ -62,6 +63,11 @@
+ void
+ grub_reboot (void)
+ {
++  if (grub_emu_query_active ())
++    {
++      fprintf (stderr, "Linux query attempted machine exit\n");
++      exit (EXIT_FAILURE);
++    }
+   longjmp (main_env, 1);
+   grub_fatal ("longjmp failed");
+ }
+@@ -94,8 +100,11 @@
+ 
+ 
+ #define OPT_MEMDISK 257
++#define OPT_QUERY_LINUX 258
+ 
+ static struct argp_option options[] = {
++  {"query-linux", OPT_QUERY_LINUX, N_("DIR"), 0,
++   N_("Export the configured Linux entry into a private tmpfs directory."), 0},
+   {"root",      'r', N_("DEVICE_NAME"), 0, N_("Set root device."), 2},
+   {"device-map",  'm', N_("FILE"), 0,
+    /* TRANSLATORS: There are many devices in device map.  */
+@@ -145,6 +154,9 @@
+ 
+   switch (key)
+     {
++    case OPT_QUERY_LINUX:
++      grub_emu_query_start (arg);
++      break;
+     case OPT_MEMDISK:
+       arguments->mem_disk = arg;
+       break;
+@@ -218,6 +230,9 @@
+       exit(1);
+     }
+ 
++  if (grub_emu_query_active () && grub_util_get_kexecute ())
++    grub_util_error ("Linux query cannot use kexec");
++
+   if (arguments.mem_disk)
+     {
+       memdisk_size = ALIGN_UP(grub_util_get_image_size (arguments.mem_disk), 512);
+@@ -286,5 +301,7 @@
+ 
+   grub_machine_fini (GRUB_LOADER_FLAG_NORETURN);
+ 
++  if (grub_emu_query_active ())
++    grub_util_error ("Linux query did not reach a selected Linux loader");
+   return 0;
+ }
+--- a/grub-core/normal/menu.c
++++ b/grub-core/normal/menu.c
+@@ -33,6 +33,9 @@
+ #include <grub/gfxterm.h>
+ #include <grub/dl.h>
+ #include <grub/safemath.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ 
+ /* Time to delay after displaying an error message about a default/fallback
+    entry failing to boot.  */
+@@ -63,6 +66,10 @@
+ grub_wait_after_message (void)
+ {
+   grub_uint64_t endtime;
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query encountered a menu error");
++#endif
+   grub_xputs ("\n");
+   grub_printf_ (N_("Press any key to continue..."));
+   grub_refresh ();
+@@ -538,6 +545,15 @@
+   return entry;
+ }
+ 
++static int
++get_default_entry_index (grub_menu_t menu)
++{
++  int entry = get_entry_number (menu, "default");
++  if (entry < 0 || entry >= menu->size)
++    entry = 0;
++  return entry;
++}
++
+ /* Check whether a second has elapsed since the last tick.  If so, adjust
+    the timer and return 1; otherwise, return 0.  */
+ static int
+@@ -583,12 +599,7 @@
+ 
+   *notify_boot = 1;
+ 
+-  default_entry = get_entry_number (menu, "default");
+-
+-  /* If DEFAULT_ENTRY is not within the menu entries, fall back to
+-     the first entry.  */
+-  if (default_entry < 0 || default_entry >= menu->size)
+-    default_entry = 0;
++  default_entry = get_default_entry_index (menu);
+ 
+   timeout = grub_menu_get_timeout ();
+   if (timeout < 0)
+@@ -933,6 +944,19 @@
+ grub_show_menu (grub_menu_t menu, int nested, int autoboot)
+ {
+   grub_err_t err1, err2;
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    {
++      grub_menu_entry_t entry;
++      grub_emu_query_check ();
++      entry = grub_menu_get_entry (menu, get_default_entry_index (menu));
++      if (!entry)
++        grub_emu_query_fail ("Linux query selected an empty menu");
++      grub_menu_execute_entry (entry, 1);
++      grub_emu_query_check ();
++      grub_emu_query_fail ("Linux query selected an entry without a Linux boot");
++    }
++#endif
+ 
+   while (1)
+     {
+--- a/grub-core/normal/main.c
++++ b/grub-core/normal/main.c
+@@ -20,6 +20,9 @@
+ #include <grub/kernel.h>
+ #include <grub/net.h>
+ #include <grub/normal.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ #include <grub/dl.h>
+ #include <grub/misc.h>
+ #include <grub/file.h>
+@@ -275,6 +278,10 @@
+   if (config)
+     {
+       menu = read_config_file (config);
++#ifdef GRUB_MACHINE_EMU
++      if (grub_emu_query_active ())
++        grub_emu_query_check ();
++#endif
+ 
+       /* Ignore any error.  */
+       grub_errno = GRUB_ERR_NONE;
+@@ -302,6 +309,10 @@
+   grub_boot_time ("Entering normal mode");
+   nested_level++;
+   grub_normal_execute (config, 0, 0);
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query did not select a Linux entry");
++#endif
+   grub_boot_time ("Entering shell");
+   grub_cmdline_run (0, 1);
+   nested_level--;
+--- a/grub-core/kern/main.c
++++ b/grub-core/kern/main.c
+@@ -27,6 +27,9 @@
+ #include <grub/env.h>
+ #include <grub/mm.h>
+ #include <grub/command.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ #include <grub/reader.h>
+ #include <grub/parser.h>
+ #ifndef GRUB_MACHINE_PCBIOS
+@@ -337,6 +340,10 @@
+   grub_boot_time ("After execution of embedded config. Attempt to go to normal mode");
+ 
+   grub_load_normal_mode ();
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query could not execute its configuration");
++#endif
+ 
+ #if QUIET_BOOT
+   /* If we have to enter rescue mode, enable the cursor again.  */
+--- a/grub-core/kern/err.c
++++ b/grub-core/kern/err.c
+@@ -21,6 +21,9 @@
+ #include <grub/misc.h>
+ #include <stdarg.h>
+ #include <grub/i18n.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ 
+ #define GRUB_ERROR_STACK_SIZE	10
+ 
+@@ -107,6 +110,10 @@
+     {
+       if (grub_errno != GRUB_ERR_NONE)
+ 	{
++#ifdef GRUB_MACHINE_EMU
++          if (grub_emu_query_active ())
++            grub_emu_query_fail (grub_errmsg);
++#endif
+ 	  grub_err_printf (_("error: %s.\n"), grub_errmsg);
+ 	  grub_err_printed_errors++;
+ 	}
+--- a/grub-core/kern/term.c
++++ b/grub-core/kern/term.c
+@@ -17,6 +17,9 @@
+  */
+ 
+ #include <grub/term.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ #include <grub/err.h>
+ #include <grub/mm.h>
+ #include <grub/misc.h>
+@@ -108,6 +111,10 @@
+ grub_getkey (void)
+ {
+   int ret;
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query requires interactive input");
++#endif
+ 
+   grub_refresh ();
+ 
+--- a/grub-core/lib/disk.c
++++ b/grub-core/lib/disk.c
+@@ -25,6 +25,9 @@
+ #include <grub/time.h>
+ #include <grub/file.h>
+ #include <grub/i18n.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ 
+ GRUB_MOD_LICENSE ("GPLv3+");
+ 
+@@ -57,6 +60,10 @@
+ {
+   unsigned real_offset;
+   grub_disk_addr_t aligned_sector;
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query attempted a disk write");
++#endif
+ 
+   grub_dprintf ("disk", "Writing `%s'...\n", disk->name);
+ 
+--- a/grub-core/commands/loadenv.c
++++ b/grub-core/commands/loadenv.c
+@@ -22,6 +22,9 @@
+ #include <grub/file.h>
+ #include <grub/disk.h>
+ #include <grub/misc.h>
++#ifdef GRUB_MACHINE_EMU
++#include <grub/emu/query.h>
++#endif
+ #include <grub/env.h>
+ #include <grub/partition.h>
+ #include <grub/lib/envblk.h>
+@@ -389,6 +392,10 @@
+     .tail = 0
+   };
+ 
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_fail ("Linux query attempted to save its environment");
++#endif
+   if (! argc)
+     return grub_error (GRUB_ERR_BAD_ARGUMENT, "no variable is specified");
+ 
+--- a/grub-core/loader/emu/linux.c
++++ b/grub-core/loader/emu/linux.c
+@@ -20,6 +20,10 @@
+ #include <grub/dl.h>
+ #include <grub/command.h>
+ #include <grub/time.h>
++#include <grub/file.h>
++#include <grub/linux.h>
++#include <grub/lib/cmdline.h>
++#include <grub/emu/query.h>
+ 
+ #include <grub/emu/exec.h>
+ #include <grub/emu/hostfile.h>
+@@ -33,6 +37,12 @@
+ static char *initrd_path;
+ static char *boot_cmdline;
+ 
++static grub_file_t query_kernel;
++static char **query_arguments;
++static int query_argc;
++static char *query_cmdline;
++static struct grub_linux_initrd_context query_initrd;
++
+ static grub_err_t
+ grub_linux_boot (void)
+ {
+@@ -106,12 +116,101 @@
+ }
+ 
+ static grub_err_t
++grub_query_linux_unload (void)
++{
++  int i;
++  if (query_kernel)
++    grub_file_close (query_kernel);
++  query_kernel = NULL;
++  for (i = 0; i < query_argc; i++)
++    grub_free (query_arguments[i]);
++  grub_free (query_arguments);
++  query_arguments = NULL;
++  query_argc = 0;
++  grub_free (query_cmdline);
++  query_cmdline = NULL;
++  grub_initrd_close (&query_initrd);
++  grub_memset (&query_initrd, 0, sizeof (query_initrd));
++  grub_dl_unref (my_mod);
++  return GRUB_ERR_NONE;
++}
++
++static grub_err_t
++grub_query_linux_boot (void)
++{
++  void *initrd = NULL;
++  grub_size_t size = grub_get_initrd_size (&query_initrd);
++  if (query_initrd.components)
++    {
++      initrd = grub_malloc (size ? size : 1);
++      if (!initrd)
++        return grub_errno;
++      if (grub_initrd_load (&query_initrd, initrd) != GRUB_ERR_NONE)
++        {
++          grub_free (initrd);
++          return grub_errno;
++        }
++      grub_initrd_close (&query_initrd);
++    }
++  grub_emu_query_finish (query_kernel, query_argc, query_arguments,
++                         query_cmdline, initrd, size);
++}
++
++static grub_err_t
++grub_query_cmd_linux (int argc, char *argv[])
++{
++  int i;
++  grub_err_t err;
++  unsigned int size;
++
++  grub_loader_unset ();
++  grub_dl_ref (my_mod);
++  if (!argc)
++    {
++      grub_error (GRUB_ERR_BAD_ARGUMENT, N_("filename expected"));
++      goto fail;
++    }
++  query_kernel = grub_file_open (argv[0], GRUB_FILE_TYPE_LINUX_KERNEL);
++  if (!query_kernel)
++    goto fail;
++  query_arguments = grub_calloc (argc, sizeof (*query_arguments));
++  if (!query_arguments)
++    goto fail;
++  for (i = 0; i < argc; i++)
++    {
++      query_arguments[i] = grub_strdup (argv[i]);
++      if (!query_arguments[i])
++        goto fail;
++      query_argc++;
++    }
++  size = grub_loader_cmdline_size (argc - 1, argv + 1);
++  query_cmdline = grub_malloc (size);
++  if (!query_cmdline)
++    goto fail;
++  if (grub_create_loader_cmdline (argc - 1, argv + 1, query_cmdline,
++                                   size, GRUB_VERIFY_KERNEL_CMDLINE)
++      != GRUB_ERR_NONE)
++    goto fail;
++  grub_loader_set (grub_query_linux_boot, grub_query_linux_unload, 0);
++  return GRUB_ERR_NONE;
++
++ fail:
++  err = grub_errno;
++  grub_query_linux_unload ();
++  grub_errno = err;
++  return err;
++}
++
++static grub_err_t
+ grub_cmd_linux (grub_command_t cmd __attribute__ ((unused)), int argc,
+ 		char *argv[])
+ {
+   int i;
+   char *tempstr;
+ 
++  if (grub_emu_query_active ())
++    return grub_query_cmd_linux (argc, argv);
++
+   /* Mark ourselves as in-use. */
+   grub_dl_ref (my_mod);
+ 
+@@ -148,6 +247,15 @@
+ grub_cmd_initrd (grub_command_t cmd __attribute__ ((unused)), int argc,
+ 		 char *argv[])
+ {
++  if (grub_emu_query_active ())
++    {
++      if (!query_kernel || !argc)
++        return grub_error (GRUB_ERR_BAD_ARGUMENT,
++                           "Linux query requires a kernel and initrd arguments");
++      grub_initrd_close (&query_initrd);
++      grub_memset (&query_initrd, 0, sizeof (query_initrd));
++      return grub_initrd_init (argc, argv, &query_initrd);
++    }
+   if (argc == 0)
+     return grub_error (GRUB_ERR_BAD_ARGUMENT, N_("filename expected"));
+ 
+--- a/grub-core/osdep/unix/emuconsole.c
++++ b/grub-core/osdep/unix/emuconsole.c
+@@ -38,6 +38,7 @@
+ #include <langinfo.h>
+ 
+ #include <grub/emu/console.h>
++#include <grub/emu/query.h>
+ 
+ extern struct grub_terminfo_output_state grub_console_terminfo_output;
+ static int original_fl;
+@@ -51,6 +52,8 @@
+   char chr = c;
+   ssize_t actual;
+ 
++  if (grub_emu_query_active ())
++    return;
+   actual = write (STDOUT_FILENO, &chr, 1);
+   if (actual < 1)
+     {
+@@ -65,6 +68,8 @@
+   grub_uint8_t c;
+   ssize_t actual;
+ 
++  if (grub_emu_query_active ())
++    return -1;
+   actual = read (STDIN_FILENO, &c, 1);
+   if (actual > 0)
+     return c;
+@@ -74,6 +79,8 @@
+ static grub_err_t
+ grub_console_init_input (struct grub_term_input *term)
+ {
++  if (grub_emu_query_active ())
++    return GRUB_ERR_NONE;
+   if (!saved_orig)
+     {
+       original_fl = fcntl (STDIN_FILENO, F_GETFL);
+@@ -95,6 +102,8 @@
+ grub_console_fini_input (struct grub_term_input *term
+ 		       __attribute__ ((unused)))
+ {
++  if (grub_emu_query_active ())
++    return GRUB_ERR_NONE;
+   fcntl (STDIN_FILENO, F_SETFL, original_fl);
+   tcsetattr(STDIN_FILENO, TCSANOW, &orig_tty);
+   saved_orig = 0;
+--- a/include/grub/emu/query.h
++++ b/include/grub/emu/query.h
+@@ -0,0 +1,35 @@
++/*
++ * GRUB -- GRand Unified Bootloader
++ * Copyright (C) 2026 Start9 Labs
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#ifndef GRUB_EMU_QUERY_H
++#define GRUB_EMU_QUERY_H 1
++
++#include <grub/file.h>
++#include <grub/symbol.h>
++
++int EXPORT_FUNC (grub_emu_query_active) (void);
++void EXPORT_FUNC (grub_emu_query_start) (const char *directory);
++void EXPORT_FUNC (grub_emu_query_check) (void);
++void EXPORT_FUNC (grub_emu_query_fail) (const char *message)
++  __attribute__ ((noreturn));
++void EXPORT_FUNC (grub_emu_query_finish) (grub_file_t kernel, int argc,
++                                       char *argv[], const char *cmdline,
++                                       const void *initrd, grub_size_t initrd_size)
++  __attribute__ ((noreturn));
++
++#endif
+--- a/grub-core/kern/emu/query.c
++++ b/grub-core/kern/emu/query.c
+@@ -0,0 +1,156 @@
++/*
++ * GRUB -- GRand Unified Bootloader
++ * Copyright (C) 2026 Start9 Labs
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include <config-util.h>
++#include <config.h>
++#include <grub/emu/query.h>
++#include <grub/emu/misc.h>
++#include <grub/env.h>
++#include <grub/err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/magic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++static int query_active;
++static int result_directory = -1;
++
++int
++grub_emu_query_active (void)
++{
++  return query_active;
++}
++
++void
++grub_emu_query_start (const char *directory)
++{
++  struct stat st;
++  struct statfs fs;
++
++  if (query_active)
++    grub_util_error ("Linux query specified more than once");
++  query_active = 1;
++  result_directory = open (directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  if (result_directory < 0 || fstat (result_directory, &st) != 0
++      || fstatfs (result_directory, &fs) != 0)
++    grub_util_error ("cannot open Linux query directory: %s", strerror (errno));
++  if (st.st_uid != geteuid () || (st.st_mode & 077) != 0
++      || fs.f_type != TMPFS_MAGIC)
++    grub_util_error ("Linux query requires an owner-private tmpfs directory");
++}
++
++void
++grub_emu_query_fail (const char *message)
++{
++  grub_util_error ("Linux query failed: %s", message);
++}
++
++void
++grub_emu_query_check (void)
++{
++  if (grub_errno != GRUB_ERR_NONE)
++    grub_util_error ("Linux query failed: %s", grub_errmsg);
++  if (grub_err_printed_errors)
++    grub_util_error ("Linux query encountered an error");
++}
++
++static FILE *
++create_result (const char *name)
++{
++  int fd = openat (result_directory, name,
++                   O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++  FILE *file;
++
++  if (fd < 0)
++    grub_util_error ("cannot create Linux query result: %s", strerror (errno));
++  file = fdopen (fd, "wb");
++  if (!file)
++    grub_util_error ("cannot open Linux query result: %s", strerror (errno));
++  return file;
++}
++
++static void
++write_result (FILE *file, const void *bytes, size_t size)
++{
++  if (size && fwrite (bytes, 1, size, file) != size)
++    grub_util_error ("cannot write Linux query result: %s", strerror (errno));
++}
++
++static void
++close_result (FILE *file)
++{
++  if (fclose (file) != 0)
++    grub_util_error ("cannot close Linux query result: %s", strerror (errno));
++}
++
++void
++grub_emu_query_finish (grub_file_t kernel, int argc, char *argv[],
++                       const char *cmdline, const void *initrd,
++                       grub_size_t initrd_size)
++{
++  FILE *file;
++  char buffer[65536];
++  const char context[] = GRUB_TARGET_CPU "\0" GRUB_PLATFORM "\0";
++  int i;
++  const char *chosen = grub_env_get ("chosen");
++
++  grub_emu_query_check ();
++  if (!chosen || kernel->size == GRUB_FILE_SIZE_UNKNOWN)
++    grub_util_error ("Linux query requires a selected menu entry and bounded kernel");
++  file = create_result ("kernel");
++  if (grub_file_seek (kernel, 0) == (grub_off_t) -1)
++    grub_util_error ("cannot seek selected Linux kernel");
++  while (kernel->offset < kernel->size)
++    {
++      grub_ssize_t count = grub_file_read (kernel, buffer, sizeof (buffer));
++      if (count <= 0)
++        grub_util_error ("cannot read selected Linux kernel: %s", grub_errmsg);
++      write_result (file, buffer, count);
++    }
++  close_result (file);
++  if (grub_file_close (kernel) != GRUB_ERR_NONE)
++    grub_util_error ("cannot close selected Linux kernel");
++
++  file = create_result ("arguments");
++  for (i = 0; i < argc; i++)
++    write_result (file, argv[i], strlen (argv[i]) + 1);
++  close_result (file);
++  file = create_result ("command-line");
++  write_result (file, cmdline, strlen (cmdline));
++  close_result (file);
++  file = create_result ("chosen");
++  write_result (file, chosen, strlen (chosen));
++  close_result (file);
++  if (initrd)
++    {
++      file = create_result ("initrd");
++      write_result (file, initrd, initrd_size);
++      close_result (file);
++    }
++  file = create_result ("context");
++  write_result (file, context, sizeof (context) - 1);
++  close_result (file);
++  file = create_result ("version");
++  write_result (file, "1\n", 2);
++  close_result (file);
++  exit (EXIT_SUCCESS);
++}
