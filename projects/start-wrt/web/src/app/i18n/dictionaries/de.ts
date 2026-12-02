@@ -464,7 +464,7 @@ export default {
   496: 'Ein Profil mit diesem Namen existiert bereits',
   497: 'Dieses Subnetz wird bereits von einem anderen Profil verwendet',
   498: 'Das Subnetz kann nicht geändert werden, solange Geräte statische IP-Reservierungen in diesem Subnetz haben',
-  499: 'Geben Sie gültige IPv4-Adressen oder CIDRs ein (z. B. 1.1.1.1, 8.8.8.8/24)',
+  499: 'Geben Sie gültige IP-Adressen oder CIDRs ein (z. B. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)',
   500: 'Ungültiges Format des öffentlichen Schlüssels',
   501: 'Das Gerät hat keine IPv4-Adresse',
   502: 'Das Gerät hat keine IPv6-Adresse',

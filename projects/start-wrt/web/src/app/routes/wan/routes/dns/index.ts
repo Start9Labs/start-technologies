@@ -111,7 +111,9 @@ export default class Dns {
   protected readonly service = injectFormService<DnsForm>()
   protected readonly labels = DNS_LABELS
   protected readonly dnsModes = DNS_MODES
-  protected readonly form = getDnsForm(this.builder, [CustomValidators.ipv4()])
+  protected readonly form = getDnsForm(this.builder, [
+    CustomValidators.ipv4OrIpv6(),
+  ])
   protected readonly mode = toSignal(
     this.form.controls.mode.valueChanges.pipe(
       startWith(this.form.controls.mode.value),
@@ -125,7 +127,9 @@ export default class Dns {
       const data = this.service.data()
       if (data && this.form.pristine) {
         this.form.reset(data)
-        updateDnsValidators(this.form, data.mode, [CustomValidators.ipv4()])
+        updateDnsValidators(this.form, data.mode, [
+          CustomValidators.ipv4OrIpv6(),
+        ])
       }
     })
 
@@ -133,7 +137,7 @@ export default class Dns {
     effect(() => {
       const mode = this.mode()
       if (mode) {
-        updateDnsValidators(this.form, mode, [CustomValidators.ipv4()])
+        updateDnsValidators(this.form, mode, [CustomValidators.ipv4OrIpv6()])
       }
     })
   }

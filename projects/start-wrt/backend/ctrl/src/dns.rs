@@ -14,10 +14,32 @@ use crate::CtrlContext;
 /// `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
 pub struct DnsServer {
-    pub address: String, // always an IPv4 address
+    pub address: String,
     pub ssl: bool,
 }
 rpc_toolkit::reflect_ts!(DnsServer);
+
+pub const MAX_DNS_SERVERS: usize = 3;
+
+/// Rejects a list longer than [`MAX_DNS_SERVERS`] or holding anything but IP addresses.
+pub fn check_dns_servers(servers: &[DnsServer]) -> Result<(), Error> {
+    if servers.len() > MAX_DNS_SERVERS {
+        return Err(Error::new(
+            eyre!("At most {MAX_DNS_SERVERS} DNS servers are allowed"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if let Some(server) = servers
+        .iter()
+        .find(|server| crate::utils::parse_ip(&server.address).is_none())
+    {
+        return Err(Error::new(
+            eyre!("DNS server {:?} is not an IP address", server.address),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
 
 /// SmartDNS bind port constants.
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
@@ -143,9 +165,13 @@ pub fn generate_smartdns_conf(groups: &[SmartDnsGroup]) -> String {
             .unwrap_or_default();
         for server in &group.servers {
             if server.ssl {
+                let host = match server.address.parse::<IpAddr>() {
+                    Ok(IpAddr::V6(_)) => format!("[{}]", server.address),
+                    _ => server.address.clone(),
+                };
                 conf.push_str(&format!(
-                    "server-https https://{}/dns-query -group {} -exclude-default-group{interface}\n",
-                    server.address, group.name
+                    "server-https https://{host}/dns-query -group {} -exclude-default-group{interface}\n",
+                    group.name
                 ));
             } else {
                 conf.push_str(&format!(
@@ -283,6 +309,51 @@ pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_dns_servers_takes_up_to_three_ip_addresses() {
+        let server = |address: &str| DnsServer {
+            address: address.into(),
+            ssl: false,
+        };
+        assert!(check_dns_servers(&[]).is_ok());
+        assert!(
+            check_dns_servers(&[server("1.1.1.1"), server("9.9.9.9"), server("8.8.8.8")]).is_ok()
+        );
+        assert!(
+            check_dns_servers(&[server("2606:4700:4700::1111"), server("::ffff:101:101")]).is_ok()
+        );
+        assert_eq!(
+            check_dns_servers(&vec![server("1.1.1.1"); 4])
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        for address in [
+            "",
+            "1.1.1",
+            "1.1.1.256",
+            "010.0.0.1",
+            " 1.1.1.1",
+            "1.1.1.1\nbind :53",
+            "1.1.1.1:53",
+            "[2606:4700:4700::1111]",
+            "2606:4700:4700::1111/64",
+            "fe80::1%eth0",
+            "2606:4700:4700::11111",
+            "::ffff:1.1.1.1",
+            "64:ff9b::8.8.8.8",
+            "dns.quad9.net",
+        ] {
+            assert_eq!(
+                check_dns_servers(&[server("1.1.1.1"), server(address)])
+                    .unwrap_err()
+                    .kind,
+                ErrorKind::InvalidRequest,
+                "{address:?}"
+            );
+        }
+    }
 
     #[test]
     fn test_smartdns_port_for_vlan() {
@@ -488,6 +559,30 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
         ));
         assert!(conf.contains(
             "server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-group -interface wg_proton\n"
+        ));
+    }
+
+    #[test]
+    fn test_generate_smartdns_conf_brackets_ipv6_doh_hosts() {
+        let groups = vec![SmartDnsGroup {
+            name: "system".into(),
+            port: 5300,
+            servers: vec![
+                DnsServer {
+                    address: "2606:4700:4700::1111".into(),
+                    ssl: false,
+                },
+                DnsServer {
+                    address: "2606:4700:4700::1001".into(),
+                    ssl: true,
+                },
+            ],
+            interface: None,
+        }];
+        let conf = generate_smartdns_conf(&groups);
+        assert!(conf.contains("server 2606:4700:4700::1111 -group system -exclude-default-group\n"));
+        assert!(conf.contains(
+            "server-https https://[2606:4700:4700::1001]/dns-query -group system -exclude-default-group\n"
         ));
     }
 }

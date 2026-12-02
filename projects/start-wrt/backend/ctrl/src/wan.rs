@@ -389,15 +389,102 @@ pub async fn ipv4_get<C: CtrlContext>(ctx: C) -> Result<WanIpv4Response, Error> 
     }
 }
 
+/// The resolvers a WAN interface takes under the stored system DNS mode.
+///
+/// Custom system DNS clears them; a static WAN otherwise resolves through its gateway.
+pub(crate) struct WanDns {
+    pub(crate) custom: bool,
+}
+
+impl WanDns {
+    pub(crate) fn read(cfgs: &uciedit::Configs) -> Self {
+        WanDns {
+            custom: !dns::get_system_dns_servers(cfgs).is_empty(),
+        }
+    }
+
+    /// Sets the interface's `peerdns` and `dns` and reports whether they changed.
+    pub(crate) fn apply(&self, iface: &mut NetworkInterface) -> bool {
+        let peerdns = if self.custom { "0" } else { "1" };
+        let dns: Vec<String> = iface
+            .gateway
+            .clone()
+            .filter(|_| !self.custom && iface.proto == InterfaceProto::STATIC)
+            .into_iter()
+            .collect();
+        // netifd reads an absent peerdns as 1.
+        if iface.peerdns.as_deref().unwrap_or("1") == peerdns && iface.dns == dns {
+            return false;
+        }
+        iface.peerdns = Some(peerdns.to_string());
+        iface.dns = dns;
+        true
+    }
+}
+
+/// Sets wan's and wan6's resolvers for the stored system DNS mode and reports whether any changed.
+pub(crate) fn sync_wan_dns(cfgs: &mut uciedit::Configs) -> Result<bool, Error> {
+    let wan_dns = WanDns::read(cfgs);
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        let name = section.name();
+        if !matches!(name.as_deref(), Some(WAN_INTERFACE | WAN6_INTERFACE)) {
+            continue;
+        }
+        let Some(mut iface) = section.get_typed::<NetworkInterface>()? else {
+            continue;
+        };
+        if wan_dns.apply(&mut iface) {
+            section.set(&iface)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// One of a static WAN's addresses, which must be an IPv4 address.
+fn static_wan_address(name: &str, value: Option<&str>) -> Result<std::net::Ipv4Addr, Error> {
+    let value = value.ok_or_else(|| {
+        Error::new(
+            eyre!("A static WAN needs a {name}"),
+            ErrorKind::InvalidRequest,
+        )
+    })?;
+    value.parse().map_err(|_| {
+        Error::new(
+            eyre!("Static WAN {name} {value:?} is not an IPv4 address"),
+            ErrorKind::InvalidRequest,
+        )
+    })
+}
+
+/// Rejects a static WAN without an address, a contiguous netmask and a gateway.
+fn check_static_wan(req: &WanIpv4SetRequest) -> Result<(), Error> {
+    static_wan_address("address", req.address.as_deref())?;
+    let netmask = static_wan_address("netmask", req.netmask.as_deref())?;
+    let mask = u32::from(netmask);
+    if mask.leading_ones() + mask.trailing_zeros() != 32 {
+        return Err(Error::new(
+            eyre!("Static WAN netmask \"{netmask}\" is not contiguous"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    static_wan_address("gateway", req.gateway.as_deref())?;
+    Ok(())
+}
+
 #[instrument(skip_all)]
 pub async fn ipv4_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanIpv4SetRequest>,
 ) -> Result<(), Error> {
+    if req.mode == WanIpv4Mode::Static {
+        check_static_wan(&req)?;
+    }
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
 
         let mut found = false;
         for section in &mut cfgs["network"].sections {
@@ -421,14 +508,6 @@ pub async fn ipv4_set<C: CtrlContext>(
                             iface.username = None;
                             iface.password = None;
                             iface.ipv6 = None;
-                            // If no custom DNS is configured, use the gateway as DNS
-                            // so dnsmasq has an upstream to forward to
-                            if iface.peerdns.as_deref() != Some("0") {
-                                if let Some(gw) = &iface.gateway {
-                                    iface.dns = vec![gw.clone()];
-                                    iface.peerdns = Some("0".to_string());
-                                }
-                            }
                         }
                         WanIpv4Mode::Pppoe => {
                             iface.proto = InterfaceProto::PPPOE;
@@ -455,6 +534,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                 ErrorKind::MissingWanInterface,
             ));
         }
+        sync_wan_dns(&mut cfgs)?;
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
@@ -631,7 +711,8 @@ pub async fn ipv6_set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
+        let wan_dns = WanDns::read(&cfgs);
 
         let wan6_idx = cfgs["network"]
             .sections
@@ -642,7 +723,9 @@ pub async fn ipv6_set<C: CtrlContext>(
             let idx = match wan6_idx {
                 Some(idx) => idx,
                 None => {
-                    cfgs["network"].append(&default_wan6(), Some(WAN6_INTERFACE))?;
+                    let mut wan6 = default_wan6();
+                    wan_dns.apply(&mut wan6);
+                    cfgs["network"].append(&wan6, Some(WAN6_INTERFACE))?;
                     cfgs["network"].sections.len() - 1
                 }
             };
@@ -714,6 +797,8 @@ pub async fn ipv6_set<C: CtrlContext>(
                 section.set(&updated)?;
                 section.set(&InterfaceAutostart { auto: None })?;
             } else {
+                let mut new_iface = new_iface;
+                wan_dns.apply(&mut new_iface);
                 cfgs["network"].append(&new_iface, Some(WAN6_INTERFACE))?;
             }
         }
@@ -926,6 +1011,17 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    if req.mode == DnsMode::Custom {
+        let servers = req.servers.as_deref().unwrap_or_default();
+        if servers.is_empty() {
+            return Err(Error::new(
+                eyre!("Custom DNS requires at least one server"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        dns::check_dns_servers(servers)?;
+    }
+
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -941,44 +1037,17 @@ pub async fn dns_set<C: CtrlContext>(
             .sections
             .retain(|s| s.name().as_deref() != Some("system_dns"));
 
-        match req.mode {
-            DnsMode::Custom => {
-                let servers = req.servers.clone().unwrap_or_default();
-                cfgs["startwrt"].append(
-                    &UciSystemDns {
-                        servers: dns::serialize_dns_server_list(&servers),
-                    },
-                    Some("system_dns"),
-                )?;
-
-                // Set peerdns=0 on WAN/WAN6 to prevent ISP DNS from appearing in resolvfile
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("0".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
-                }
-            }
-            DnsMode::Isp => {
-                // Restore peerdns=1 on WAN/WAN6
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("1".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
-                }
-            }
+        if req.mode == DnsMode::Custom {
+            let servers = req.servers.clone().unwrap_or_default();
+            cfgs["startwrt"].append(
+                &UciSystemDns {
+                    servers: dns::serialize_dns_server_list(&servers),
+                },
+                Some("system_dns"),
+            )?;
         }
+
+        sync_wan_dns(&mut cfgs)?;
 
         // Rewrite DNS forwarding (dnsmasq + firewall DNAT) for all profiles
         // so they pick up the new system DNS setting.
@@ -1544,6 +1613,55 @@ config interface 'wan'
     }
 
     #[tokio::test]
+    async fn ipv6_set_gives_a_new_wan6_the_system_dns_mode() {
+        const CUSTOM: &str = "config system_dns 'system_dns'\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n";
+        for (mode, startwrt, peerdns) in [
+            (WanIpv6Mode::Disabled, CUSTOM, Some("0")),
+            (WanIpv6Mode::Dhcpv6, CUSTOM, Some("0")),
+            (WanIpv6Mode::Slaac, "", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("network"),
+                "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n",
+            )
+            .unwrap();
+            std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+            let ctx = TestContext(dir.path().to_path_buf());
+
+            ipv6_set(
+                ctx,
+                DeserializeStdin(WanIpv6SetRequest {
+                    mode: mode.clone(),
+                    address: None,
+                    prefix: None,
+                    gateway: None,
+                    ip6prefix: None,
+                    ip6prefixlen: None,
+                    ip4prefixlen: None,
+                    border_relay: None,
+                    lan_prefix: None,
+                }),
+            )
+            .await
+            .unwrap();
+
+            let arena = Arena::new();
+            let cfgs = parse_all(dir.path().to_path_buf(), &arena, &["network"])
+                .await
+                .unwrap();
+            let wan6 = cfgs["network"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(WAN6_INTERFACE))
+                .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+                .unwrap();
+            assert_eq!(wan6.peerdns.as_deref(), peerdns, "{mode:?}");
+            assert!(wan6.dns.is_empty(), "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn ipv6_reenable_clears_autostart() {
         let dir = tempfile::tempdir().unwrap();
         setup_network(dir.path());
@@ -1691,6 +1809,10 @@ config zone
                         address: "8.8.8.8".into(),
                         ssl: true,
                     },
+                    DnsServer {
+                        address: "2606:4700:4700::1111".into(),
+                        ssl: false,
+                    },
                 ]),
             }),
         )
@@ -1709,6 +1831,10 @@ config zone
                 DnsServer {
                     address: "8.8.8.8".into(),
                     ssl: true
+                },
+                DnsServer {
+                    address: "2606:4700:4700::1111".into(),
+                    ssl: false
                 },
             ]
         );
@@ -1990,23 +2116,12 @@ config service 'wan'
         setup_startwrt(dir.path());
         let ctx = TestContext(dir.path().to_path_buf());
 
-        ipv4_set(
-            ctx.clone(),
-            DeserializeStdin(WanIpv4SetRequest {
-                mode: WanIpv4Mode::Static,
-                address: Some("192.168.10.69".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("192.168.10.1".to_string()),
-                username: None,
-                password: None,
-                device: None,
-            }),
-        )
-        .await
-        .unwrap();
-
-        // ipv4_set sets peerdns=0 and dns=gateway on the WAN interface,
-        // but system DNS (dns_get) reads from startwrt config
+        for gateway in ["192.168.10.1", "192.168.10.254"] {
+            ipv4_set(ctx.clone(), DeserializeStdin(static_wan(gateway)))
+                .await
+                .unwrap();
+            assert_eq!(wan_resolvers(&ctx).await.1, vec![gateway.to_string()]);
+        }
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Isp);
     }
@@ -2057,6 +2172,100 @@ config service 'wan'
                 ssl: false
             }]
         );
+    }
+
+    fn static_wan(gateway: &str) -> WanIpv4SetRequest {
+        WanIpv4SetRequest {
+            mode: WanIpv4Mode::Static,
+            address: Some("192.168.10.69".to_string()),
+            netmask: Some("255.255.255.0".to_string()),
+            gateway: Some(gateway.to_string()),
+            username: None,
+            password: None,
+            device: None,
+        }
+    }
+
+    fn dns_request(mode: DnsMode) -> WanDnsSetRequest {
+        WanDnsSetRequest {
+            servers: (mode == DnsMode::Custom).then(|| {
+                vec![DnsServer {
+                    address: "9.9.9.9".into(),
+                    ssl: false,
+                }]
+            }),
+            mode,
+        }
+    }
+
+    /// The WAN interface's `peerdns` and `dns` options.
+    async fn wan_resolvers(ctx: &TestContext) -> (Option<String>, Vec<String>) {
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+            .await
+            .unwrap();
+        let iface = cfgs["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some(WAN_INTERFACE))
+            .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+            .unwrap();
+        (iface.peerdns, iface.dns)
+    }
+
+    #[tokio::test]
+    async fn isp_dns_gives_a_static_wan_its_gateway_back() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        ipv4_set(ctx.clone(), DeserializeStdin(static_wan("192.168.10.1")))
+            .await
+            .unwrap();
+        dns_set(ctx.clone(), DeserializeStdin(dns_request(DnsMode::Custom)))
+            .await
+            .unwrap();
+        assert_eq!(wan_resolvers(&ctx).await, (Some("0".into()), vec![]));
+        ipv4_set(ctx.clone(), DeserializeStdin(static_wan("192.168.10.254")))
+            .await
+            .unwrap();
+        assert_eq!(wan_resolvers(&ctx).await, (Some("0".into()), vec![]));
+
+        dns_set(ctx.clone(), DeserializeStdin(dns_request(DnsMode::Isp)))
+            .await
+            .unwrap();
+        assert_eq!(
+            wan_resolvers(&ctx).await.1,
+            vec!["192.168.10.254".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn dhcp_wan_after_static_takes_its_peers_resolvers() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        ipv4_set(ctx.clone(), DeserializeStdin(static_wan("192.168.10.1")))
+            .await
+            .unwrap();
+        ipv4_set(
+            ctx.clone(),
+            DeserializeStdin(WanIpv4SetRequest {
+                mode: WanIpv4Mode::Dhcp,
+                address: None,
+                netmask: None,
+                gateway: None,
+                username: None,
+                password: None,
+                device: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(wan_resolvers(&ctx).await, (Some("1".into()), vec![]));
     }
 
     // ── IPv4 mode switching ──
@@ -2490,6 +2699,108 @@ config service 'wan'
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Isp);
         assert!(res.servers.is_empty(), "servers should be cleared");
+    }
+
+    #[tokio::test]
+    async fn dns_set_rejects_server_lists_the_form_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        let server = |address: &str| DnsServer {
+            address: address.into(),
+            ssl: false,
+        };
+
+        for servers in [
+            None,
+            Some(Vec::new()),
+            Some(vec![server("dns.quad9.net")]),
+            Some(vec![server("1.1.1.1"); 4]),
+        ] {
+            let err = dns_set(
+                ctx.clone(),
+                DeserializeStdin(WanDnsSetRequest {
+                    mode: DnsMode::Custom,
+                    servers,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            network
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+            startwrt
+        );
+    }
+
+    #[tokio::test]
+    async fn ipv4_set_rejects_a_static_wan_the_form_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+
+        for (address, netmask, gateway) in [
+            (
+                Some("192.168.001.050"),
+                Some("255.255.255.0"),
+                Some("192.168.1.1"),
+            ),
+            (None, Some("255.255.255.0"), Some("192.168.1.1")),
+            (Some("192.168.1.50"), Some("24"), Some("192.168.1.1")),
+            (
+                Some("192.168.1.50"),
+                Some("255.0.255.0"),
+                Some("192.168.1.1"),
+            ),
+            (Some("192.168.1.50"), None, Some("192.168.1.1")),
+            (
+                Some("192.168.1.50"),
+                Some("255.255.255.0"),
+                Some("gw.example"),
+            ),
+            (Some("192.168.1.50"), Some("255.255.255.0"), None),
+        ] {
+            let err = ipv4_set(
+                ctx.clone(),
+                DeserializeStdin(WanIpv4SetRequest {
+                    mode: WanIpv4Mode::Static,
+                    address: address.map(Into::into),
+                    netmask: netmask.map(Into::into),
+                    gateway: gateway.map(Into::into),
+                    username: None,
+                    password: None,
+                    device: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.kind,
+                ErrorKind::InvalidRequest,
+                "{address:?} {netmask:?} {gateway:?}"
+            );
+            if netmask == Some("255.0.255.0") {
+                assert!(
+                    err.to_string()
+                        .contains("netmask \"255.0.255.0\" is not contiguous"),
+                    "{err}"
+                );
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            network
+        );
     }
 
     #[tokio::test]
