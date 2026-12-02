@@ -15,4 +15,4 @@ The site is static mdBook output with no backend, no login and no user-supplied 
 ## In scope
 
 - **A visitor or a crafted link.** Neither must run script in the site's origin.
-- **A pull request to `live-docs`.** It may change only published book files, and must not put code on the branch that no release produced.
+- **A pull request to `live-docs`.** It may edit the docs-site tree and published books, not the product code or SDK package template carried on the branch. Those are written by release sync; see [Branches and channels](../../AGENTS.md#branches-and-channels).

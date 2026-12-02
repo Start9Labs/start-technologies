@@ -31,9 +31,9 @@ Each product's file has the same sections:
 
 - **An already-malicious package or service.** Anything that requires hostile code running in a package or service is hardening. A service whose upstream application an outside attacker has exploited counts as malicious: what that attacker can do next from inside the service is hardening too, not a vulnerability. Hardening that limits the impact of a compromised service, such as isolation between services and from the host, is still wanted.
 - **Tampering with hardware before the owner receives it**, such as a prepared second-hand disk or modified device.
-- **Unprivileged local user accounts on the host.** No product defends its host against a local account; the products are single-owner appliances.
-- **Denial of service, and loss of availability alone.** A vulnerability needs loss of funds, or someone else gaining control of a server, a service or its data ([SECURITY.md](SECURITY.md#what-we-treat-as-a-vulnerability)). A crash or outage an attacker can cause is a bug, not a vulnerability.
-- **Actions the owner approves**, including installing software signed by a key the owner chose to trust and overriding a trust warning.
+- **Unprivileged local user accounts on appliance hosts.** The appliances are single-owner systems.
+- **Denial of service and loss of availability alone.** See the [vulnerability definition](SECURITY.md#what-we-treat-as-a-vulnerability).
+- **Use of access the owner approves**, including installing software with an explicitly trusted signer or accepting an untrusted signer after a warning.
 
 ### Trusted parties
 
@@ -43,4 +43,4 @@ Each product's file has the same sections:
 
 ## Keeping these files current
 
-A change that adds, removes or narrows a guarantee updates the product's threat model in the same change: a security feature that expands what a product defends against moves the guarantee into In scope, and a deliberate trade-off goes under Out of scope. See [AGENTS.md](AGENTS.md#threat-models).
+See [AGENTS.md](AGENTS.md#threat-models) for updating and using the threat models.

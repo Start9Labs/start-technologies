@@ -328,7 +328,7 @@ before adding one. `deny.toml` encodes which licenses are accepted.
 Every product directory under `projects/` carries a `THREAT_MODEL.md` stating what that product defends against; [`THREAT_MODEL.md`](THREAT_MODEL.md) at the root holds the positions shared by all of them and the meaning of each section.
 
 - **Update the threat model in the change that moves a guarantee.** A security feature that expands what a product defends against moves the guarantee into In scope; a guarantee that ships from Planned moves out of Planned; a deliberate trade-off goes under Out of scope. A new product gets its own file in the change that adds it.
-- **Triage a security report against these files.** A finding that defeats an In scope guarantee is a defect, whether or not the code ever enforced it; one that shows only a property under Out of scope or Planned is hardening. When a report raises a question these files do not answer, the maintainer's decision is recorded in the threat model, not only in the report thread.
+- **Use the threat model to identify the boundary; apply [SECURITY.md](SECURITY.md#what-we-treat-as-a-vulnerability) to classify the report.** When a report raises a question these files do not answer, the maintainer's decision is recorded in the threat model, not only in the report thread.
 - **State guarantees, never open weaknesses.** These files are public: describe what the product is meant to defend against and leave unfixed defects to the private advisory.
 
 ## Code style

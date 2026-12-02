@@ -12,7 +12,7 @@ What StartOS defends against. The positions shared by every product, and the mea
 ## Trusted parties
 
 - **The owner.** StartOS has one administrator. The master password, a web or CLI session, an SSH key, the local authentication cookie and a bearer token each grant full control of the server.
-- **Keys the owner trusts.** A key trusted for packages may publish any package; a key trusted for StartOS updates may publish the OS. Adding a registry trusts the keys it offers for packages, and choosing a registry for StartOS updates trusts its keys for updates (see [Trusted Keys](docs/src/trusted-keys.md)).
+- **Keys the owner trusts.** StartOS accepts a package-trusted key's signature for any package and an update-trusted key's signature for StartOS updates. [Trusted Keys](docs/src/trusted-keys.md) describes how registry selection and explicit trust decisions affect these keys.
 
 ## In scope
 

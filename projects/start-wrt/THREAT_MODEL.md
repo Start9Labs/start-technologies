@@ -18,7 +18,7 @@ What StartWRT defends against. The positions shared by every product, and the me
 ## In scope
 
 - **The Internet.** An Internet client reaches the router's admin surfaces only as the Remote Access setting allows, and reaches LAN devices only through forwards the owner or a permitted device published.
-- **A device on another Security Profile.** Profiles are isolated from each other as their LAN-access setting says, and a device's WAN access follows its profile. A device on one profile must not gain another profile's device permissions by copying a MAC address, and must not read names published only to another profile's network.
+- **A device on another Security Profile.** The profile's LAN-access setting governs direct access to other profiles, and its WAN policy governs Internet access. [Published ports](docs/src/published-ports.md#reaching-a-published-port-from-your-own-network) are public destinations and follow their own reachability rules. A device on one profile must not gain another profile's device permissions by copying a MAC address, and must not read names published only to another profile's network.
 - **A device without a permission.** A device not granted automatic port forwarding, DNS publishing or router advertisements must not obtain their effect, other than by impersonating a device on its own profile (see Out of scope). A device that holds a permission uses it for itself only: it forwards ports to its own address and must not take over names or forwards another device owns.
 - **Names devices claim for themselves.** A hostname the owner assigned takes priority over a name a device claims through DHCP or mDNS.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
@@ -26,9 +26,8 @@ What StartWRT defends against. The positions shared by every product, and the me
 
 ## Out of scope
 
-- **A device reaching the admin login from inside the network.** Every profile can reach the web UI, RPC and SSH; the admin password is the boundary.
+- **A device reaching an allowed admin surface.** Every profile can reach the web UI, RPC and SSH; [Remote Access](docs/src/settings.md#remote-access) can admit WAN-side clients to those surfaces. Administrator authentication still applies.
 - **Devices on the same profile impersonating each other.** A device can spoof another device on its own profile in several ways, including through PCP's same-segment limitations ([ARCHITECTURE.md](ARCHITECTURE.md)) and ARP or neighbour-discovery spoofing. This is a known, accepted flaw. Untrusted devices belong on their own profile.
-- **Devices on the upstream network when Remote Access is `behind-nat`.** That setting trusts them.
 
 ## Planned
 
