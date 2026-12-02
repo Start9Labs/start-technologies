@@ -290,15 +290,20 @@ pub struct InstallOsResult {
     pub mok_enrolled: bool,
 }
 
-/// The OS root of a previous install on this disk: the first partition whose
-/// `config` completed setup (carries a `disk.guid`, written on setup completion).
-/// Identified by content rather than by label, so that an install predating any
-/// particular labelling scheme is still found. A config without `disk.guid` never
-/// reached setup — including the fresh default a failed earlier attempt of this
-/// very install left behind, which must not be mistaken for the real config.
+/// Whether a config completed setup for the pool with this guid.
+/// A config without `disk.guid` never reached setup.
+async fn config_belongs_to(config: &Path, guid: &str) -> bool {
+    tokio::fs::read_to_string(config.join("disk.guid"))
+        .await
+        .map_or(false, |previous| previous.trim() == guid)
+}
+
+/// The OS root on this disk of a previous install of the pool with this guid.
+/// A root belonging to any other pool is never returned: its config must not reach
+/// the new system.
 /// Only valid before `partition`, which rewrites the OS partitions and takes that
 /// filesystem with them.
-async fn previous_os_root(disk_path: &Path) -> Option<PathBuf> {
+async fn previous_os_root(disk_path: &Path, guid: &str) -> Option<PathBuf> {
     for idx in 1..=16 {
         let part = partition_for(disk_path, idx);
         if tokio::fs::metadata(&part).await.is_err() {
@@ -313,25 +318,22 @@ async fn previous_os_root(disk_path: &Path) -> Option<PathBuf> {
                     continue;
                 }
             };
-        let has_guid = tokio::fs::metadata(guard.path().join("config/disk.guid"))
-            .await
-            .map_or(false, |m| m.is_file());
+        let belongs = config_belongs_to(&guard.path().join("config"), guid).await;
         guard.unmount().await.log_err();
-        if has_guid {
+        if belongs {
             return Some(part);
         }
     }
     None
 }
 
-/// The configured image's version, when it belongs to the preserved pool.
-async fn previous_os_version(root: PathBuf, guid: &str) -> Option<exver::Version> {
+async fn previous_os_version(root: PathBuf) -> Option<exver::Version> {
     let guard = TmpMountGuard::mount(&BlockDev::new(root), MountType::ReadOnly)
         .await
         .log_err()?;
     let config = guard.path().join("config");
     let version = async {
-        let image = preserved_os_image(&config, guid).await?;
+        let image = preserved_os_image(&config).await?;
         let version = Command::new("unsquashfs")
             .arg("-cat")
             .arg(image)
@@ -346,14 +348,7 @@ async fn previous_os_version(root: PathBuf, guid: &str) -> Option<exver::Version
     version
 }
 
-// The image's version applies to the pool recorded in `disk.guid`.
-async fn preserved_os_image(config: &Path, guid: &str) -> Option<PathBuf> {
-    let previous_guid = tokio::fs::read_to_string(config.join("disk.guid"))
-        .await
-        .ok()?;
-    if previous_guid.trim() != guid {
-        return None;
-    }
+async fn preserved_os_image(config: &Path) -> Option<PathBuf> {
     let image = tokio::fs::read_link(config.join("current.rootfs"))
         .await
         .ok()?;
@@ -363,10 +358,10 @@ async fn preserved_os_image(config: &Path, guid: &str) -> Option<PathBuf> {
 /// Rejects an unmigratable version before installation writes the target.
 /// Missing image metadata allows preservation, keeping legacy directory-root installs eligible.
 async fn check_preserved_version(disk_path: &Path, guid: &str) -> Result<(), Error> {
-    let Some(root) = previous_os_root(disk_path).await else {
+    let Some(root) = previous_os_root(disk_path, guid).await else {
         return Ok(());
     };
-    match previous_os_version(root, guid).await {
+    match previous_os_version(root).await {
         Some(version) if !crate::version::can_migrate_from(version.clone()) => Err(Error::new(
             eyre!(
                 "{}",
@@ -385,36 +380,39 @@ async fn check_preserved_version(disk_path: &Path, guid: &str) -> Result<(), Err
 
 const CONFIG_BAK: &str = "/tmp/config.bak";
 const CONFIG_BAK_STAGED: &str = "/tmp/config.bak.staged";
-/// Records which disk CONFIG_BAK was preserved from: /tmp survives a failed install
-/// attempt within one boot, and only a leftover from this same disk may be restored.
+/// Records the disk and pool CONFIG_BAK was preserved for: /tmp survives a failed
+/// install attempt within one boot, and only a leftover for the same disk and pool
+/// may be restored.
 const CONFIG_BAK_SRC: &str = "/tmp/config.bak.src";
+
+fn config_bak_source(disk_path: &Path, guid: &str) -> String {
+    format!("{}\n{guid}\n", disk_path.display())
+}
 
 async fn clear_config_bak() -> Result<(), Error> {
     delete_dir(CONFIG_BAK).await?;
     delete_file(CONFIG_BAK_SRC).await
 }
 
-async fn config_bak_matches(disk_path: &Path) -> bool {
+async fn config_bak_matches(disk_path: &Path, guid: &str) -> bool {
     tokio::fs::read_to_string(CONFIG_BAK_SRC)
         .await
-        .map_or(false, |s| Path::new(s.trim()) == disk_path)
+        .map_or(false, |s| s == config_bak_source(disk_path, guid))
 }
 
-/// Copy the previous install's config aside, for `install_os_to` to restore once the
-/// disk has been rewritten.
+/// Copy the config of the previous install of the kept pool aside, for `install_os_to`
+/// to restore once the disk has been rewritten.
 ///
 /// Errors fail the install. This runs before `partition` touches a byte, so aborting
 /// costs the user a retry, whereas continuing would let `mkfs` destroy the only copy
 /// of a config we were asked to keep.
-async fn preserve_config(disk_path: &Path) -> Result<(), Error> {
-    let Some(old_root) = previous_os_root(disk_path).await else {
+async fn preserve_config(disk_path: &Path, guid: &str) -> Result<(), Error> {
+    let Some(old_root) = previous_os_root(disk_path, guid).await else {
         tracing::info!(
-            "no previous StartOS root on {}; nothing to preserve",
+            "no previous StartOS root for {guid} on {}; nothing to preserve",
             disk_path.display()
         );
-        // A leftover backup from an earlier attempt in this boot is only this disk's
-        // if the marker says so — anything else would restore another disk's config.
-        if !config_bak_matches(disk_path).await {
+        if !config_bak_matches(disk_path, guid).await {
             clear_config_bak().await?;
         }
         return Ok(());
@@ -442,7 +440,7 @@ async fn preserve_config(disk_path: &Path) -> Result<(), Error> {
         delete_dir(Path::new(CONFIG_BAK_STAGED).join("overlay/lib")).await?;
         delete_dir(Path::new(CONFIG_BAK_STAGED).join("overlay/usr/lib")).await?;
         tokio::fs::rename(CONFIG_BAK_STAGED, CONFIG_BAK).await?;
-        write_file_atomic(CONFIG_BAK_SRC, format!("{}\n", disk_path.display())).await?;
+        write_file_atomic(CONFIG_BAK_SRC, config_bak_source(disk_path, guid)).await?;
         Ok::<_, Error>(())
     }
     .await;
@@ -456,6 +454,7 @@ pub async fn install_os_to(
     capacity: u64,
     partition_table: Option<PartitionTable>,
     protect: Option<impl AsRef<Path>>,
+    preserved_pool: Option<&str>,
     arch: &str,
     use_efi: bool,
 ) -> Result<InstallOsResult, Error> {
@@ -468,8 +467,8 @@ pub async fn install_os_to(
     // back with an empty config — taking with it, among other things, the MOK key whose
     // certificate is already enrolled in firmware, leaving Secure Boot refusing every
     // module signed with its replacement.
-    if protect.is_some() {
-        preserve_config(disk_path).await?;
+    if let Some(guid) = preserved_pool {
+        preserve_config(disk_path, guid).await?;
     } else {
         // The restore below is unconditional, so a run that preserves nothing must not
         // inherit a backup an earlier attempt in this boot left behind.
@@ -823,6 +822,11 @@ async fn install_os_inner(
                 .map(|p| p.stable_path.clone())
         });
 
+        let preserved_pool = match (&protect, &data_plan) {
+            (Some(_), Some(DataDrivePlan::Attach(guid))) => Some(&**guid),
+            _ => None,
+        };
+
         let use_efi = tokio::fs::metadata("/sys/firmware/efi").await.is_ok();
 
         let InstallOsResult {
@@ -835,6 +839,7 @@ async fn install_os_inner(
             disk.capacity,
             disk.partition_table,
             protect.as_ref(),
+            preserved_pool,
             crate::ARCH,
             use_efi,
         )
@@ -936,6 +941,7 @@ pub async fn cli_install_os(
         capacity,
         partition_table,
         None::<&str>,
+        None,
         &*arch,
         use_efi,
     )
@@ -954,22 +960,43 @@ mod tests {
     use crate::disk::util::PartitionInfo;
 
     #[tokio::test]
-    async fn preserved_image_belongs_to_the_selected_pool() {
+    async fn config_belongs_only_to_its_recorded_pool() {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
         std::fs::create_dir(&config).unwrap();
+        assert!(!config_belongs_to(&config, "EMBASSY_AAAA").await);
+
         std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA\n").unwrap();
+        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await);
+        assert!(!config_belongs_to(&config, "EMBASSY_BBBB").await);
+        assert!(!config_belongs_to(&config, "EMBASSY_AAAA_UNENC").await);
+    }
+
+    #[tokio::test]
+    async fn preserved_image_follows_current_rootfs() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
         std::os::unix::fs::symlink("../images/previous.rootfs", config.join("current.rootfs"))
             .unwrap();
 
         assert_eq!(
-            preserved_os_image(&config, "EMBASSY_AAAA").await,
+            preserved_os_image(&config).await,
             Some(config.join("../images/previous.rootfs"))
         );
-        assert_eq!(preserved_os_image(&config, "EMBASSY_BBBB").await, None);
+    }
 
-        std::fs::remove_file(config.join("disk.guid")).unwrap();
-        assert_eq!(preserved_os_image(&config, "EMBASSY_AAAA").await, None);
+    #[test]
+    fn config_bak_source_distinguishes_pools() {
+        let disk = Path::new("/dev/sda");
+        assert_ne!(
+            config_bak_source(disk, "EMBASSY_AAAA"),
+            config_bak_source(disk, "EMBASSY_BBBB")
+        );
+        assert_ne!(
+            config_bak_source(disk, "EMBASSY_AAAA"),
+            config_bak_source(Path::new("/dev/sdb"), "EMBASSY_AAAA")
+        );
     }
 
     #[tokio::test]
@@ -981,7 +1008,8 @@ mod tests {
         std::fs::create_dir(root.path().join("next")).unwrap();
         std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA").unwrap();
 
-        assert_eq!(preserved_os_image(&config, "EMBASSY_AAAA").await, None);
+        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await);
+        assert_eq!(preserved_os_image(&config).await, None);
     }
 
     #[tokio::test]
