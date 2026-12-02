@@ -18,6 +18,10 @@ must run separately from Rust; it carries GNU GRUB's GPL-3.0-or-later terms.
 Success requires process exit zero and a complete version-1 result:
 
 - `version`: `1\n`, written last.
+- `environment-paths`: NUL-terminated native paths for observed environment
+  objects, in result-index order. An empty file denotes no observed objects.
+- `environment-N-original` and `environment-N-current`: the native block bytes
+  before evaluation and after private saves, respectively.
 - `context`: NUL-terminated compiled CPU and platform strings. This identifies
   the query engine, independently of mutable GRUB configuration variables.
 - `chosen`: the native selected menu identifier, including submenu scope.
@@ -32,16 +36,31 @@ Leaves are create-only mode 0600. A failed process can leave partial files;
 the caller retains ownership and must discard that result. Standard output
 carries no result or configuration chatter. Diagnostics go to standard error.
 The query performs no terminal input or terminal-state mutation. Unhandled
-runtime/parser errors, interactive input, environment saves, disk writes,
-machine exits and kexec options fail rather than entering an interactive shell
-or emitting successful partial metadata.
+runtime/parser errors, interactive input, disk writes, machine exits and kexec
+options fail rather than entering an interactive shell or emitting successful
+partial metadata.
 
 The context is **EMU**, not EFI. Successful selection does not establish an
 executable Linux image, EFI-conditioned evaluation, physical device availability,
 firmware enrollment or activation. Platform-loader additions such as
-`BOOT_IMAGE` are not synthesized into `command-line`. Environment-writing paths,
-including `recordfail` and `savedefault`, require faithful private-state handling
-before production integration; a query error is not permission to skip them.
+`BOOT_IMAGE` are not synthesized into `command-line`.
+
+Environment operations reuse the native `load_env`/`save_env` block reader,
+variable mutation and codec. Regular hostfs files are identified by device and
+inode; hard links, symlinks and path aliases share one process-owned snapshot.
+Native file wrappers retain that identity. Private saves preserve block size and leave source bytes unchanged;
+subsequent hostfs reads, including
+native verification, observe the private bytes. Independently identified files
+remain independent even when their contents match. Native signature and
+whitelist semantics remain in force. Unidentified disk-backed environment
+sources reject rather than receiving a guessed identity; this is an unfinished
+adapter, not an approved FDE configuration restriction.
+
+The result reports native state transitions, including one-shot evaluation,
+without consuming live intent. FDE must choose its pending-one-shot policy
+before accepting that state for signing. The generic query implements no such
+product choice. The caller must retain source content, identity and alias
+stability through completion; the snapshots confer no reclamation authority.
 The query is not installed or connected to FDE signing by this build fixture.
 Private configuration remains separate from public `BuildSource` admission.
 

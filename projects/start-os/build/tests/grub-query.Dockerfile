@@ -7,7 +7,7 @@ RUN echo "$GRUB_SOURCE_SHA256  /grub-query-source.tar.gz" | sha256sum -c - \
     && tar -xzf /grub-query-source.tar.gz -C /grub-source \
     && apt-get update \
     && apt-get build-dep --no-install-recommends -y /grub-source \
-    && apt-get install --no-install-recommends -y nodejs grub-common
+    && apt-get install --no-install-recommends -y nodejs grub-common gnupg
 COPY projects/start-os/build/image-recipe/grub-query /grub-query
 RUN mkdir /output /disk-output && chown 65534:65534 /disk-output && chmod 0700 /disk-output \
     && cd /grub-source && /grub-query/build /output

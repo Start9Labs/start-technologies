@@ -3,6 +3,97 @@ Copyright (C) Free Software Foundation and GRUB contributors
 Copyright (C) 2026 Start9 Labs
 SPDX-License-Identifier: GPL-3.0-or-later
 
+--- a/include/grub/file.h
++++ b/include/grub/file.h
+@@ -140,6 +140,15 @@
+     GRUB_FILE_TYPE_NO_DECOMPRESS = 0x20000
+   };
+ 
++#ifdef GRUB_MACHINE_EMU
++struct grub_emu_file_identity
++{
++  grub_uint64_t device;
++  grub_uint64_t inode;
++  int valid;
++};
++#endif
++
+ /* File description.  */
+ struct grub_file
+ {
+@@ -169,6 +178,10 @@
+ 
+   /* Filesystem-specific data.  */
+   void *data;
++#ifdef GRUB_MACHINE_EMU
++  /* File wrappers must retain the host inode identity. */
++  struct grub_emu_file_identity query_identity;
++#endif
+ 
+   /* This is called when a sector is read. Used only for a disk device.  */
+   grub_disk_read_hook_t read_hook;
+--- a/grub-core/kern/emu/hostfs.c
++++ b/grub-core/kern/emu/hostfs.c
+@@ -32,6 +32,10 @@
+ #include <stdio.h>
+ #include <errno.h>
+ #include <string.h>
++#ifdef GRUB_MACHINE_EMU
++#include <sys/stat.h>
++#include <grub/emu/query.h>
++#endif
+ 
+ static int
+ is_dir (const char *path, const char *name)
+@@ -127,6 +131,26 @@
+   file->data = data;
+ 
+   file->size = grub_util_get_fd_size (f, name, NULL);
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    {
++      struct stat st;
++      if (fstat (f, &st) != 0)
++        {
++          grub_util_fd_close (f);
++          grub_free (data->filename);
++          grub_free (data);
++          file->data = NULL;
++          return grub_error (GRUB_ERR_FILE_READ_ERROR, "cannot identify query file");
++        }
++      if (S_ISREG (st.st_mode))
++        {
++          file->query_identity.device = st.st_dev;
++          file->query_identity.inode = st.st_ino;
++          file->query_identity.valid = 1;
++        }
++    }
++#endif
+ 
+   return GRUB_ERR_NONE;
+ }
+@@ -137,6 +161,21 @@
+   struct grub_hostfs_data *data;
+ 
+   data = file->data;
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    {
++      const char *bytes;
++      grub_size_t size;
++      bytes = grub_emu_query_environment (file, &size);
++      if (bytes)
++        {
++          if (file->offset > size || len > size - file->offset)
++            return grub_error (GRUB_ERR_OUT_OF_RANGE, "query environment read exceeds its block");
++          grub_memcpy (buf, bytes + file->offset, len);
++          return len;
++        }
++    }
++#endif
+   if (grub_util_fd_seek (data->f, file->offset) != 0)
+     {
+       grub_error (GRUB_ERR_OUT_OF_RANGE, N_("cannot seek `%s': %s"),
 --- a/grub-core/Makefile.am
 +++ b/grub-core/Makefile.am
 @@ -313,6 +313,7 @@
@@ -301,16 +392,104 @@ SPDX-License-Identifier: GPL-3.0-or-later
  #include <grub/env.h>
  #include <grub/partition.h>
  #include <grub/lib/envblk.h>
-@@ -389,6 +392,10 @@
-     .tail = 0
-   };
+@@ -114,6 +117,11 @@
+       return 0;
+     }
  
 +#ifdef GRUB_MACHINE_EMU
 +  if (grub_emu_query_active ())
-+    grub_emu_query_fail ("Linux query attempted to save its environment");
++    grub_emu_query_track_environment (file, grub_envblk_buffer (envblk),
++                                     grub_envblk_size (envblk));
 +#endif
+   return envblk;
+ }
+ 
+@@ -379,6 +387,47 @@
+ }
+ 
+ static grub_err_t
++set_envblk_variables (grub_envblk_t envblk, int argc, char **args)
++{
++  while (argc--)
++    {
++      const char *value = grub_env_get (*args);
++      if (value)
++        {
++          if (!grub_envblk_set (envblk, *args, value))
++            return grub_error (GRUB_ERR_BAD_ARGUMENT, "environment block too small");
++        }
++      else
++        grub_envblk_delete (envblk, *args);
++      args++;
++    }
++  return GRUB_ERR_NONE;
++}
++
++#ifdef GRUB_MACHINE_EMU
++static grub_err_t
++query_save_env (char *filename, int argc, char **args)
++{
++  grub_file_t file;
++  grub_envblk_t envblk;
++  file = open_envblk_file (filename, GRUB_FILE_TYPE_SAVEENV
++                                    | GRUB_FILE_TYPE_SKIP_SIGNATURE);
++  if (!file)
++    return grub_errno;
++  envblk = read_envblk_file (file);
++  if (envblk)
++    {
++      if (set_envblk_variables (envblk, argc, args) == GRUB_ERR_NONE)
++        grub_emu_query_save_environment (file, grub_envblk_buffer (envblk),
++                                        grub_envblk_size (envblk));
++      grub_envblk_close (envblk);
++    }
++  grub_file_close (file);
++  return grub_errno;
++}
++#endif
++
++static grub_err_t
+ grub_cmd_save_env (grub_extcmd_context_t ctxt, int argc, char **args)
+ {
+   struct grub_arg_list *state = ctxt->state;
+@@ -391,6 +440,10 @@
+ 
    if (! argc)
      return grub_error (GRUB_ERR_BAD_ARGUMENT, "no variable is specified");
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    return query_save_env ((state[0].set) ? state[0].arg : 0, argc, args);
++#endif
+ 
+   file = open_envblk_file ((state[0].set) ? state[0].arg : 0,
+ 			   GRUB_FILE_TYPE_SAVEENV
+@@ -414,25 +467,8 @@
+   if (check_blocklists (envblk, ctx.head, file))
+     goto fail;
+ 
+-  while (argc)
+-    {
+-      const char *value;
+-
+-      value = grub_env_get (args[0]);
+-      if (value)
+-        {
+-          if (! grub_envblk_set (envblk, args[0], value))
+-            {
+-              grub_error (GRUB_ERR_BAD_ARGUMENT, "environment block too small");
+-              goto fail;
+-            }
+-        }
+-      else
+-	grub_envblk_delete (envblk, args[0]);
+-
+-      argc--;
+-      args++;
+-    }
++  if (set_envblk_variables (envblk, argc, args) != GRUB_ERR_NONE)
++    goto fail;
+ 
+   write_blocklists (envblk, ctx.head, file);
  
 --- a/grub-core/loader/emu/linux.c
 +++ b/grub-core/loader/emu/linux.c
@@ -504,7 +683,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
    saved_orig = 0;
 --- a/include/grub/emu/query.h
 +++ b/include/grub/emu/query.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,43 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -534,6 +713,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +void EXPORT_FUNC (grub_emu_query_check) (void);
 +void EXPORT_FUNC (grub_emu_query_fail) (const char *message)
 +  __attribute__ ((noreturn));
++const char *EXPORT_FUNC (grub_emu_query_environment) (grub_file_t file,
++                                                    grub_size_t *size);
++void EXPORT_FUNC (grub_emu_query_track_environment) (grub_file_t file,
++                                                   const void *bytes,
++                                                   grub_size_t size);
++void EXPORT_FUNC (grub_emu_query_save_environment) (grub_file_t file,
++                                                  const void *bytes,
++                                                  grub_size_t size);
 +void EXPORT_FUNC (grub_emu_query_finish) (grub_file_t kernel, int argc,
 +                                       char *argv[], const char *cmdline,
 +                                       const void *initrd, grub_size_t initrd_size)
@@ -542,7 +729,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +#endif
 --- a/grub-core/kern/emu/query.c
 +++ b/grub-core/kern/emu/query.c
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,250 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -578,6 +765,76 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +
 +static int query_active;
 +static int result_directory = -1;
++
++struct query_environment
++{
++  struct query_environment *next;
++  struct grub_emu_file_identity identity;
++  char *path;
++  char *original;
++  char *current;
++  grub_size_t size;
++};
++
++static struct query_environment *environments;
++
++static struct query_environment *
++find_environment (grub_file_t file)
++{
++  struct query_environment *entry;
++  if (!file->query_identity.valid)
++    return NULL;
++  for (entry = environments; entry; entry = entry->next)
++    if (entry->identity.device == file->query_identity.device
++        && entry->identity.inode == file->query_identity.inode)
++      return entry;
++  return NULL;
++}
++
++const char *
++grub_emu_query_environment (grub_file_t file, grub_size_t *size)
++{
++  struct query_environment *entry = find_environment (file);
++  if (!entry)
++    return NULL;
++  *size = entry->size;
++  return entry->current;
++}
++
++void
++grub_emu_query_track_environment (grub_file_t file, const void *bytes,
++                                  grub_size_t size)
++{
++  struct query_environment *entry = find_environment (file);
++  if (!file->query_identity.valid)
++    grub_emu_query_fail ("environment source requires regular hostfs identity");
++  if (entry)
++    {
++      if (entry->size != size)
++        grub_emu_query_fail ("environment block size changed");
++      return;
++    }
++  entry = xcalloc (1, sizeof (*entry));
++  entry->identity = file->query_identity;
++  entry->path = xstrdup (file->name);
++  entry->original = xmalloc (size);
++  entry->current = xmalloc (size);
++  entry->size = size;
++  memcpy (entry->original, bytes, size);
++  memcpy (entry->current, bytes, size);
++  entry->next = environments;
++  environments = entry;
++}
++
++void
++grub_emu_query_save_environment (grub_file_t file, const void *bytes,
++                                 grub_size_t size)
++{
++  struct query_environment *entry = find_environment (file);
++  if (!entry || entry->size != size)
++    grub_emu_query_fail ("environment snapshot is unavailable");
++  memcpy (entry->current, bytes, size);
++}
 +
 +int
 +grub_emu_query_active (void)
@@ -647,6 +904,29 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +    grub_util_error ("cannot close Linux query result: %s", strerror (errno));
 +}
 +
++static void
++write_environments (void)
++{
++  struct query_environment *entry;
++  FILE *paths = create_result ("environment-paths");
++  unsigned int index = 0;
++  for (entry = environments; entry; entry = entry->next, index++)
++    {
++      char name[64];
++      FILE *file;
++      write_result (paths, entry->path, strlen (entry->path) + 1);
++      snprintf (name, sizeof (name), "environment-%u-original", index);
++      file = create_result (name);
++      write_result (file, entry->original, entry->size);
++      close_result (file);
++      snprintf (name, sizeof (name), "environment-%u-current", index);
++      file = create_result (name);
++      write_result (file, entry->current, entry->size);
++      close_result (file);
++    }
++  close_result (paths);
++}
++
 +void
 +grub_emu_query_finish (grub_file_t kernel, int argc, char *argv[],
 +                       const char *cmdline, const void *initrd,
@@ -694,6 +974,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +  file = create_result ("context");
 +  write_result (file, context, sizeof (context) - 1);
 +  close_result (file);
++  write_environments ();
 +  file = create_result ("version");
 +  write_result (file, "1\n", 2);
 +  close_result (file);

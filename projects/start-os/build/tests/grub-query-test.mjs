@@ -56,12 +56,86 @@ submenu 'Advanced' --id advanced {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return { root, output, first, second, entries, config, run, read }
 }
+function createEnvironment(file, assignments = []) {
+  execFileSync('/usr/bin/grub-editenv', [file, 'create'])
+  if (assignments.length)
+    execFileSync('/usr/bin/grub-editenv', [file, 'set', ...assignments])
+  return fs.readFileSync(file)
+}
+function signEnvironment(f, file) {
+  const home = path.join(f.root, 'gnupg')
+  fs.mkdirSync(home, { mode: 0o700 })
+  const gpg = args =>
+    execFileSync(
+      '/usr/bin/gpg',
+      [
+        '--homedir',
+        home,
+        '--batch',
+        '--pinentry-mode',
+        'loopback',
+        '--passphrase',
+        '',
+        ...args,
+      ],
+      { timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+  try {
+    gpg([
+      '--quick-generate-key',
+      'GRUB fixture <query@example.invalid>',
+      'rsa2048',
+      'sign',
+      '0',
+    ])
+    fs.writeFileSync(path.join(f.root, 'environment.pub'), gpg(['--export']))
+    gpg(['--digest-algo', 'SHA256', '--detach-sign', file])
+  } finally {
+    execFileSync('/usr/bin/gpgconf', ['--homedir', home, '--kill', 'all'])
+  }
+  return path.join(f.root, 'environment.pub')
+}
+function nativeHeader(defaultEntry = 'saved') {
+  return execFileSync('/etc/grub.d/00_header', [], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      pkgdatadir: '/usr/share/grub',
+      GRUB_DEFAULT: defaultEntry,
+      GRUB_TIMEOUT: '0',
+      GRUB_TERMINAL_INPUT: 'console',
+      GRUB_TERMINAL_OUTPUT: 'console',
+    },
+  })
+}
+function environments(f) {
+  return f
+    .read('environment-paths')
+    .toString()
+    .split('\0')
+    .filter(Boolean)
+    .map((name, index) => ({
+      name,
+      original: f.read(`environment-${index}-original`),
+      current: f.read(`environment-${index}-current`),
+    }))
+}
+function expectedEnvironment(f, original, assignments, removed = []) {
+  const file = path.join(f.root, 'expected-env')
+  fs.writeFileSync(file, original)
+  if (assignments.length)
+    execFileSync('/usr/bin/grub-editenv', [file, 'set', ...assignments])
+  if (removed.length)
+    execFileSync('/usr/bin/grub-editenv', [file, 'unset', ...removed])
+  return fs.readFileSync(file)
+}
 function success(f, result) {
   assert.equal(result.error, undefined)
   assert.equal(result.signal, null)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, '')
   assert.equal(f.read('version').toString(), '1\n')
+  assert.ok(fs.existsSync(path.join(f.output, 'environment-paths')))
   for (const name of fs.readdirSync(f.output)) {
     assert.equal(fs.statSync(path.join(f.output, name)).mode & 0o777, 0o600)
   }
@@ -139,17 +213,7 @@ test('genuine installed header and environment choose saved entry without mutati
     'set',
     'saved_entry=advanced>nested',
   ])
-  const header = execFileSync('/etc/grub.d/00_header', [], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      pkgdatadir: '/usr/share/grub',
-      GRUB_DEFAULT: 'saved',
-      GRUB_TIMEOUT: '0',
-      GRUB_TERMINAL_INPUT: 'console',
-      GRUB_TERMINAL_OUTPUT: 'console',
-    },
-  })
+  const header = nativeHeader()
   const original = fs.readFileSync(envFile)
   const mtime = fs.statSync(envFile, { bigint: true }).mtimeNs
   f.config(header + f.entries)
@@ -223,16 +287,244 @@ test('errors after loading a kernel cannot commit a successful query', t => {
   )
   rejected(f, f.run(), /failed/i)
 })
-test('save_env rejects before any native environment write', t => {
+test('save_env and load_env share private native state while source bytes and mtime survive', t => {
   const f = fixture(t)
-  const envFile = path.join(f.root, 'grubenv')
-  execFileSync('/usr/bin/grub-editenv', [envFile, 'create'])
-  const before = fs.readFileSync(envFile)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'saved_entry=first',
+    'untouched=preserve',
+  ])
+  const mtime = fs.statSync(file, { bigint: true }).mtimeNs
   f.config(
-    `load_env\nset saved_entry=replaced\nsave_env saved_entry\n${f.entries}`,
+    `load_env\nset saved_entry=second\nsave_env saved_entry\nunset saved_entry\nload_env saved_entry\nset default=$saved_entry\n${f.entries}`,
   )
-  rejected(f, f.run(), /attempted to save its environment/)
-  assert.deepEqual(fs.readFileSync(envFile), before)
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'second')
+  const [state] = environments(f)
+  assert.deepEqual(state.original, original)
+  assert.deepEqual(
+    state.current,
+    expectedEnvironment(f, original, ['saved_entry=second']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+  assert.equal(fs.statSync(file, { bigint: true }).mtimeNs, mtime)
+})
+test('genuine installed savedefault updates only private environment state', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['saved_entry=second'])
+  f.config(
+    nativeHeader('0') +
+      `menuentry First --id first { savedefault; linux '${f.first}' saved=$saved_entry; }`,
+  )
+  success(f, f.run())
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['saved_entry=first']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('authorized record-failure configuration saves and reloads native private state', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file)
+  f.config(
+    `load_env\nfunction record_failure { set recordfail=1; save_env recordfail; }\nmenuentry Linux { record_failure; unset recordfail; load_env recordfail; linux '${f.first}' recorded=$recordfail; }`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('command-line').toString(), 'recorded=1')
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['recordfail=1']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('ordinary native file reads observe private saved environment bytes', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['marker=before'])
+  expectedEnvironment(f, original, ['marker=after'])
+  f.config(
+    `load_env\nset marker=after\nsave_env marker\nif cmp "$prefix/grubenv" '${f.root}/expected-env'; then set default=second; else set default=first; fi\n${f.entries}`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'second')
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+for (const kind of ['hardlink', 'symlink', 'dot-path']) {
+  test(`private environment follows native ${kind} aliases`, t => {
+    const f = fixture(t)
+    const file = path.join(f.root, 'grubenv')
+    const original = createEnvironment(file, ['saved_entry=first'])
+    let alias = path.join(f.root, 'alias-env')
+    if (kind === 'hardlink') fs.linkSync(file, alias)
+    else if (kind === 'symlink') fs.symlinkSync(file, alias)
+    else {
+      fs.mkdirSync(path.join(f.root, 'subdirectory'))
+      alias = `${f.root}/subdirectory/../grubenv`
+    }
+    f.config(
+      `load_env\nset saved_entry=second\nsave_env saved_entry\nunset saved_entry\nload_env -f '${alias}'\nset default=$saved_entry\n${f.entries}`,
+    )
+    success(f, f.run())
+    assert.equal(f.read('chosen').toString(), 'second')
+    assert.equal(environments(f).length, 1)
+    assert.deepEqual(fs.readFileSync(alias), original)
+    assert.deepEqual(
+      environments(f)[0].current,
+      expectedEnvironment(f, original, ['saved_entry=second']),
+    )
+  })
+}
+test('identical independent environment files keep separate private state', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv'),
+    other = path.join(f.root, 'other-env')
+  const original = createEnvironment(file, ['saved_entry=first'])
+  fs.writeFileSync(other, original)
+  f.config(
+    `load_env\nset saved_entry=second\nsave_env saved_entry\nunset saved_entry\nload_env -f '${other}'\nset default=$saved_entry\n${f.entries}`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'first')
+  const states = environments(f)
+  assert.equal(states.length, 2)
+  assert.deepEqual(
+    states.find(x => x.name.endsWith('/other-env')).current,
+    original,
+  )
+  assert.deepEqual(
+    states.find(x => x.name.endsWith('/grubenv')).current,
+    expectedEnvironment(f, original, ['saved_entry=second']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+  assert.deepEqual(fs.readFileSync(other), original)
+})
+test('native whitelist reload preserves unrelated runtime variables', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'marker=before',
+    'unrelated=persisted',
+  ])
+  f.config(
+    `load_env\nset marker=after\nsave_env marker\nset unrelated=runtime\nunset marker\nload_env marker\nmenuentry Linux { linux '${f.first}' marker=$marker unrelated=$unrelated; }`,
+  )
+  success(f, f.run())
+  assert.equal(
+    f.read('command-line').toString(),
+    'marker=after unrelated=runtime',
+  )
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['marker=after']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('native save preserves empty values and deletes unset names privately', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'removed=before',
+    'empty=before',
+    'kept=original',
+  ])
+  f.config(
+    `load_env\nunset removed\nset empty=\nsave_env removed empty\n${f.entries}`,
+  )
+  success(f, f.run())
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['empty='], ['removed']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('save before load creates a private snapshot without altering the source', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['saved_entry=first'])
+  f.config(
+    `set saved_entry=second\nsave_env saved_entry\nunset saved_entry\nload_env\nset default=$saved_entry\n${f.entries}`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'second')
+  assert.deepEqual(environments(f)[0].original, original)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('oversized native save fails without writing the original environment', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['marker=original'])
+  f.config(
+    `load_env\nset marker=changed\nset oversized='${'x'.repeat(2048)}'\nsave_env marker oversized\n${f.entries}`,
+  )
+  rejected(f, f.run(), /environment block too small/)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('invalid environment bytes reject before any result commitment', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = Buffer.from('not an environment block')
+  fs.writeFileSync(file, original)
+  f.config(`set marker=changed\nsave_env marker\n${f.entries}`)
+  rejected(f, f.run(), /invalid environment block/)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('verified environment file wrappers retain private source identity', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['saved_entry=first'])
+  const key = signEnvironment(f, file)
+  f.config(
+    `trust --skip-sig '${key}'\nset check_signatures=enforce\nload_env\nset saved_entry=second\nsave_env saved_entry\nunset saved_entry\nload_env --skip-sig\nset default=$saved_entry\nset check_signatures=no\n${f.entries}`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'second')
+  assert.deepEqual(environments(f)[0].original, original)
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['saved_entry=second']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('native signature verification sees private modified bytes rather than unchanged originals', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['saved_entry=first'])
+  const key = signEnvironment(f, file)
+  f.config(
+    `trust --skip-sig '${key}'\nset check_signatures=enforce\nload_env\nset saved_entry=second\nsave_env saved_entry\nload_env\nset check_signatures=no\n${f.entries}`,
+  )
+  rejected(f, f.run(), /signature|verification/i)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('generic native one-shot evaluation exports both states without consuming live intent', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'saved_entry=first',
+    'next_entry=second',
+  ])
+  f.config(
+    nativeHeader() +
+      `menuentry First --id first { savedefault; linux '${f.first}'; }\nmenuentry Second --id second { savedefault; linux '${f.second}'; }`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('chosen').toString(), 'second')
+  assert.deepEqual(environments(f)[0].original, original)
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['next_entry=']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('unidentified disk-backed environments reject instead of inventing snapshot identity', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'disk-env')
+  const original = createEnvironment(file)
+  f.config(`loopback owned '${file}'\nload_env -f '(owned)0+2'\n${f.entries}`)
+  rejected(f, f.run(), /requires regular hostfs identity/)
+  assert.deepEqual(fs.readFileSync(file), original)
 })
 test('interactive input rejects without reading standard input', t => {
   const f = fixture(t)
