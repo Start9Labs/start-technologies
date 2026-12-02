@@ -30,7 +30,7 @@ use hickory_server::server::Server;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use startos::net::dns_update::rfc2136::{
-    DnsInjector, InjectedRecord, InjectingHandler, UpdateAuth,
+    DnsInjector, InjectedRecord, InjectingHandler, RecordStore, UpdateAuth,
 };
 use startos::net::dns_update::{derive_tsig_key, forwarding_catalog};
 use startos::util::future::NonDetachingJoinHandle;
@@ -244,9 +244,8 @@ impl DnsInject {
                 move |records| {
                     let _ = tx.send(records);
                 },
-                move |src, updates: Vec<Record>, auth| {
-                    let directory = policy_dir.clone();
-                    async move { policy(&directory, src, &updates, auth) }
+                move |src, updates: &[Record], auth, _: &RecordStore| {
+                    policy(&policy_dir, src, updates, auth)
                 },
             )
         };
@@ -324,14 +323,16 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let neighbors = crate::devices::parse_neigh_output(&neigh);
     let (by_ip, wg_keys) = injectors(&snapshot, &leases, &neighbors);
 
-    // The sweep runs under the same lock that publishes the directory.
+    // The sweep runs under the same lock that publishes the directory. The
+    // injector's lock is taken first: `policy` runs under it.
+    let records = di.injector.list();
     let stale = di.directory.mutate(|d| {
         d.by_ip = by_ip;
         d.wg_keys = wg_keys;
         d.profiles = snapshot.profiles.clone();
         d.reach = snapshot.reach.clone();
         d.hosts = hosts;
-        sweep_owners(d, &snapshot, &leases, &neighbors, &di.injector.list())
+        sweep_owners(d, &snapshot, &leases, &neighbors, &records)
     });
     // The daemon's default filter is `warn`.
     for (name, rtype) in stale {
@@ -1675,9 +1676,9 @@ mod tests {
             |_| true,
             |_| None,
             |_| {},
-            move |_, _, auth| {
+            move |_, _, auth, _: &RecordStore| {
                 *record_auth.lock().unwrap() = Some(auth);
-                async { ResponseCode::NoError }
+                ResponseCode::NoError
             },
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

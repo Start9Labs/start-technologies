@@ -333,7 +333,8 @@ rpc_toolkit::reflect_ts!(SetDnsInjectionParams);
 rpc_toolkit::ts_export!(SetDnsInjectionParams, namespaces = ["tunnel"]);
 
 /// Allow/deny a device to inject DNS records via RFC 2136. Off by default: an
-/// allowed device can add records the whole tunnel resolves, so trust only.
+/// allowed device can add records its whole subnet resolves, so trust only.
+/// Denying drops the records the device injected.
 pub async fn set_dns_injection(
     ctx: TunnelContext,
     SetDnsInjectionParams {
@@ -342,7 +343,8 @@ pub async fn set_dns_injection(
         enabled,
     }: SetDnsInjectionParams,
 ) -> Result<(), Error> {
-    ctx.db
+    let server = ctx
+        .db
         .mutate(|db| {
             db.as_wg_mut()
                 .as_subnets_mut()
@@ -352,17 +354,12 @@ pub async fn set_dns_injection(
                 .as_idx_mut(&ip)
                 .or_not_found(&ip)?
                 .as_allow_dns_injection_mut()
-                .ser(&enabled)
+                .ser(&enabled)?;
+            db.as_wg().de()
         })
         .await
         .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if enabled {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
+    ctx.dns_proxy.sync_injection(&server);
     Ok(())
 }
 
@@ -433,7 +430,8 @@ pub async fn set_device_kind(
     SetDeviceKindParams { subnet, ip, kind }: SetDeviceKindParams,
 ) -> Result<(), Error> {
     let autoconfig = matches!(kind, WgClientKind::Server);
-    ctx.db
+    let server = ctx
+        .db
         .mutate(|db| {
             db.as_wg_mut()
                 .as_subnets_mut()
@@ -461,17 +459,12 @@ pub async fn set_device_kind(
                 .as_idx_mut(&ip)
                 .or_not_found(&ip)?
                 .as_allow_auto_port_forward_mut()
-                .ser(&autoconfig)
+                .ser(&autoconfig)?;
+            db.as_wg().de()
         })
         .await
         .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if autoconfig {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
+    ctx.dns_proxy.sync_injection(&server);
     // A device demoted to client no longer hosts anything, so drop every forward
     // it held (manual included), not just the automatic ones.
     if !autoconfig {
@@ -507,21 +500,26 @@ pub fn dns_api<C: Context>() -> ParentHandler<C> {
         )
 }
 
-pub async fn list_dns_records(ctx: TunnelContext) -> Result<Vec<DnsRecordEntry>, Error> {
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDnsRecordsParams {
+    subnet: Ipv4Net,
+}
+
+rpc_toolkit::reflect_ts!(ListDnsRecordsParams);
+rpc_toolkit::ts_export!(ListDnsRecordsParams, namespaces = ["tunnel"]);
+
+pub async fn list_dns_records(
+    ctx: TunnelContext,
+    ListDnsRecordsParams { subnet }: ListDnsRecordsParams,
+) -> Result<Vec<DnsRecordEntry>, Error> {
     Ok(ctx
-        .dns_injector
+        .dns_proxy
+        .catalog(subnet)?
         .list()
         .iter()
-        .map(|r| {
-            let (name, rtype, value, ttl, source) = r.to_parts();
-            DnsRecordEntry {
-                name,
-                rtype,
-                value,
-                ttl,
-                source: source.map(|s| s.to_string()),
-            }
-        })
+        .map(DnsRecordEntry::from)
         .collect())
 }
 
@@ -529,6 +527,7 @@ pub async fn list_dns_records(ctx: TunnelContext) -> Result<Vec<DnsRecordEntry>,
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDnsRecordParams {
+    subnet: Ipv4Net,
     name: String,
     #[serde(rename = "type")]
     #[arg(long = "type")]
@@ -544,6 +543,7 @@ rpc_toolkit::ts_export!(AddDnsRecordParams, namespaces = ["tunnel"]);
 pub async fn add_dns_record(
     ctx: TunnelContext,
     AddDnsRecordParams {
+        subnet,
         name,
         rtype,
         value,
@@ -557,7 +557,7 @@ pub async fn add_dns_record(
         ttl.unwrap_or(300),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     )?;
-    ctx.dns_injector.upsert(record);
+    ctx.dns_proxy.catalog(subnet)?.upsert(record);
     Ok(())
 }
 
@@ -565,6 +565,7 @@ pub async fn add_dns_record(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveDnsRecordParams {
+    subnet: Ipv4Net,
     name: String,
     #[serde(rename = "type")]
     #[arg(long = "type")]
@@ -576,7 +577,11 @@ rpc_toolkit::ts_export!(RemoveDnsRecordParams, namespaces = ["tunnel"]);
 
 pub async fn remove_dns_record(
     ctx: TunnelContext,
-    RemoveDnsRecordParams { name, rtype }: RemoveDnsRecordParams,
+    RemoveDnsRecordParams {
+        subnet,
+        name,
+        rtype,
+    }: RemoveDnsRecordParams,
 ) -> Result<(), Error> {
     let mut fqdn = Name::from_utf8(&name).with_kind(ErrorKind::ParseUrl)?;
     fqdn.set_fqdn(true);
@@ -585,7 +590,7 @@ pub async fn remove_dns_record(
         .map(|s| RecordType::from_str(&s.to_ascii_uppercase()))
         .transpose()
         .with_kind(ErrorKind::InvalidRequest)?;
-    ctx.dns_injector.delete(&fqdn, rtype);
+    ctx.dns_proxy.catalog(subnet)?.delete(&fqdn, rtype);
     Ok(())
 }
 
@@ -805,7 +810,7 @@ pub async fn set_subnet_dns(
 
     // Client configs always point DNS at the subnet's `.1`, so a mode switch
     // only changes the proxy's upstreams — no `server.sync()` / wg-quick bounce.
-    ctx.dns_proxy.sync(&server, ctx.dns_injector.clone()).await
+    ctx.dns_proxy.sync(&server).await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]

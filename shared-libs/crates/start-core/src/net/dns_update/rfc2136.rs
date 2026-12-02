@@ -4,7 +4,7 @@
 //! [`DnsInjector`] is an in-memory store of injected DNS records with four
 //! hooks: an authorizer per source IP, a TSIG key lookup (the per-device key
 //! derived from its WireGuard PSK), a `pre_update` policy that sees an
-//! UPDATE's records and its [`UpdateAuth`] before they mutate the store, and
+//! UPDATE's records, its [`UpdateAuth`] and the store they would mutate, and
 //! an `on_change` notifier. [`InjectingHandler`] wraps a forwarding
 //! `RequestHandler`: an injected-name `Query` is answered locally, an
 //! authorized `Update` mutates the store, everything else is forwarded.
@@ -21,12 +21,9 @@
 //! TSIG.
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
-use futures::FutureExt;
-use futures::future::BoxFuture;
 use hickory_server::net::runtime::Time;
 use hickory_server::net::xfer::Protocol;
 use hickory_server::proto::op::{Header, HeaderCounts, Message, Metadata, OpCode, ResponseCode};
@@ -146,13 +143,25 @@ type Authorizer = Box<dyn Fn(IpAddr) -> bool + Send + Sync>;
 type KeyLookup = Box<dyn Fn(IpAddr) -> Option<[u8; 32]> + Send + Sync>;
 /// Fired with a full snapshot after a mutation that changed the store.
 type OnChange = Box<dyn Fn(Vec<InjectedRecord>) + Send + Sync>;
-/// Runs on an authorized UPDATE's records before they mutate the store.
-/// Anything but `NoError` refuses the whole message.
+/// Runs on an authorized UPDATE's records under the store's lock, before they
+/// mutate it. Anything but `NoError` refuses the whole message. The store must
+/// not be locked again from inside it.
 type PreUpdate =
-    Box<dyn Fn(IpAddr, Vec<Record>, UpdateAuth) -> BoxFuture<'static, ResponseCode> + Send + Sync>;
+    Box<dyn Fn(IpAddr, &[Record], UpdateAuth, &RecordStore) -> ResponseCode + Send + Sync>;
+
+/// The injected records, keyed by name.
+#[derive(Default)]
+pub struct RecordStore(BTreeMap<LowerName, Vec<InjectedRecord>>);
+
+impl RecordStore {
+    /// The records held under a name, of every type.
+    pub fn at(&self, name: &LowerName) -> &[InjectedRecord] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
+    }
+}
 
 pub struct DnsInjector {
-    records: SyncMutex<BTreeMap<LowerName, Vec<InjectedRecord>>>,
+    records: SyncMutex<RecordStore>,
     authorize: Authorizer,
     tsig_key: KeyLookup,
     on_change: OnChange,
@@ -160,26 +169,30 @@ pub struct DnsInjector {
 }
 
 impl DnsInjector {
-    pub fn new<F>(
+    pub fn new(
         initial: Vec<InjectedRecord>,
         authorize: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
         tsig_key: impl Fn(IpAddr) -> Option<[u8; 32]> + Send + Sync + 'static,
         on_change: impl Fn(Vec<InjectedRecord>) + Send + Sync + 'static,
-        pre_update: impl Fn(IpAddr, Vec<Record>, UpdateAuth) -> F + Send + Sync + 'static,
-    ) -> Arc<Self>
-    where
-        F: Future<Output = ResponseCode> + Send + 'static,
-    {
-        let mut records: BTreeMap<LowerName, Vec<InjectedRecord>> = BTreeMap::new();
+        pre_update: impl Fn(IpAddr, &[Record], UpdateAuth, &RecordStore) -> ResponseCode
+        + Send
+        + Sync
+        + 'static,
+    ) -> Arc<Self> {
+        let mut records = RecordStore::default();
         for r in initial {
-            records.entry(LowerName::from(&r.name)).or_default().push(r);
+            records
+                .0
+                .entry(LowerName::from(&r.name))
+                .or_default()
+                .push(r);
         }
         Arc::new(Self {
             records: SyncMutex::new(records),
             authorize: Box::new(authorize),
             tsig_key: Box::new(tsig_key),
             on_change: Box::new(on_change),
-            pre_update: Box::new(move |src, updates, auth| pre_update(src, updates, auth).boxed()),
+            pre_update: Box::new(pre_update),
         })
     }
 
@@ -203,7 +216,7 @@ impl DnsInjector {
     /// Every injected record, in stable order.
     pub fn list(&self) -> Vec<InjectedRecord> {
         self.records
-            .peek(|m| m.values().flatten().cloned().collect())
+            .peek(|m| m.0.values().flatten().cloned().collect())
     }
 
     fn notify(&self) {
@@ -212,7 +225,7 @@ impl DnsInjector {
 
     /// Manually add or replace a record (admin action; skips authorization).
     pub fn upsert(&self, record: InjectedRecord) {
-        let changed = self.records.mutate(|m| {
+        let changed = self.records.mutate(|RecordStore(m)| {
             let v = m.entry(LowerName::from(&record.name)).or_default();
             if v.contains(&record) {
                 return false;
@@ -228,7 +241,7 @@ impl DnsInjector {
 
     /// Manually delete records for a name (optionally a single type).
     pub fn delete(&self, name: &Name, rtype: Option<RecordType>) {
-        let changed = self.records.mutate(|m| {
+        let changed = self.records.mutate(|RecordStore(m)| {
             let key = LowerName::from(name);
             match rtype {
                 None => m.remove(&key).is_some(),
@@ -251,8 +264,23 @@ impl DnsInjector {
         }
     }
 
+    /// Drops every record the predicate rejects.
+    pub fn retain(&self, mut keep: impl FnMut(&InjectedRecord) -> bool) {
+        let changed = self.records.mutate(|RecordStore(m)| {
+            let before: usize = m.values().map(Vec::len).sum();
+            m.retain(|_, v| {
+                v.retain(&mut keep);
+                !v.is_empty()
+            });
+            before != m.values().map(Vec::len).sum::<usize>()
+        });
+        if changed {
+            self.notify();
+        }
+    }
+
     fn lookup(&self, name: &LowerName, rtype: RecordType) -> Vec<Record> {
-        self.records.peek(|m| {
+        self.records.peek(|RecordStore(m)| {
             m.get(name)
                 .into_iter()
                 .flatten()
@@ -265,16 +293,16 @@ impl DnsInjector {
     /// Whether any record (of any type) exists for `name`; distinguishes an
     /// authoritative NODATA from a name we don't serve.
     fn contains_name(&self, name: &LowerName) -> bool {
-        self.records.peek(|m| m.contains_key(name))
+        self.records.peek(|m| m.0.contains_key(name))
     }
 
     /// Verifies and applies a raw UPDATE message; `msg` is its parse.
-    async fn update(&self, src: IpAddr, request: &[u8], msg: &Message, tcp: bool) -> ResponseCode {
+    fn update(&self, src: IpAddr, request: &[u8], msg: &Message, tcp: bool) -> ResponseCode {
         let auth = UpdateAuth {
             tsig: self.verify_tsig(src, request),
             tcp,
         };
-        self.apply_update(src, &msg.authorities, auth).await
+        self.apply_update(src, &msg.authorities, auth)
     }
 
     /// The wire response to a raw UPDATE message from `src`.
@@ -286,7 +314,7 @@ impl DnsInjector {
     ) -> Result<Vec<u8>, Error> {
         let response = match Message::from_vec(request) {
             Ok(msg) => {
-                let code = self.update(src, request, &msg, tcp).await;
+                let code = self.update(src, request, &msg, tcp);
                 let mut response = Message::error_msg(msg.metadata.id, OpCode::Update, code);
                 response.queries = msg.queries;
                 response
@@ -306,20 +334,16 @@ impl DnsInjector {
 
     /// Applies an UPDATE's records (RFC 2136 §2.5) once the authorizer and
     /// `pre_update` admit them.
-    async fn apply_update(
-        &self,
-        src: IpAddr,
-        updates: &[Record],
-        auth: UpdateAuth,
-    ) -> ResponseCode {
+    fn apply_update(&self, src: IpAddr, updates: &[Record], auth: UpdateAuth) -> ResponseCode {
         if !(self.authorize)(src) {
             return ResponseCode::Refused;
         }
-        let code = (self.pre_update)(src, updates.to_vec(), auth).await;
-        if code != ResponseCode::NoError {
-            return code;
-        }
-        let changed = self.records.mutate(|m| {
+        let outcome = self.records.mutate(|store| {
+            let code = (self.pre_update)(src, updates, auth, store);
+            if code != ResponseCode::NoError {
+                return Err(code);
+            }
+            let m = &mut store.0;
             let mut changed = false;
             for rec in updates {
                 let key = LowerName::from(&rec.name);
@@ -368,12 +392,17 @@ impl DnsInjector {
                     _ => {}
                 }
             }
-            changed
+            Ok(changed)
         });
-        if changed {
-            self.notify();
+        match outcome {
+            Ok(changed) => {
+                if changed {
+                    self.notify();
+                }
+                ResponseCode::NoError
+            }
+            Err(code) => code,
         }
-        ResponseCode::NoError
     }
 }
 
@@ -409,6 +438,21 @@ fn fallback_info(header: Metadata) -> ResponseInfo {
     .into()
 }
 
+/// Answers the request with REFUSED.
+pub async fn refuse<R: ResponseHandler>(request: &Request, mut response_handle: R) -> ResponseInfo {
+    let header = header_with_code(request, ResponseCode::Refused);
+    response_handle
+        .send_response(MessageResponseBuilder::from_message_request(request).build(
+            header,
+            [],
+            [],
+            [],
+            [],
+        ))
+        .await
+        .unwrap_or_else(|_| fallback_info(header))
+}
+
 #[async_trait::async_trait]
 impl RequestHandler for InjectingHandler {
     async fn handle_request<R: ResponseHandler, T: Time>(
@@ -421,16 +465,12 @@ impl RequestHandler for InjectingHandler {
                 // MessageRequest hides the authority section the update RRs
                 // live in.
                 let code = match Message::from_vec(request.as_slice()) {
-                    Ok(msg) => {
-                        self.injector
-                            .update(
-                                request.src().ip(),
-                                request.as_slice(),
-                                &msg,
-                                request.protocol() != Protocol::Udp,
-                            )
-                            .await
-                    }
+                    Ok(msg) => self.injector.update(
+                        request.src().ip(),
+                        request.as_slice(),
+                        &msg,
+                        request.protocol() != Protocol::Udp,
+                    ),
                     Err(_) => ResponseCode::FormErr,
                 };
                 let header = header_with_code(request, code);
@@ -506,12 +546,12 @@ mod tests {
             |_| true,
             |_| None,
             |_| {},
-            |_, _, _| async { ResponseCode::NoError },
+            |_, _, _, _| ResponseCode::NoError,
         )
     }
 
-    /// The policy StartTunnel installs: a valid TSIG or nothing.
-    async fn tsig_required(_: IpAddr, _: Vec<Record>, auth: UpdateAuth) -> ResponseCode {
+    /// Admits a validly signed UPDATE and nothing else.
+    fn tsig_required(_: IpAddr, _: &[Record], auth: UpdateAuth, _: &RecordStore) -> ResponseCode {
         if auth.tsig {
             ResponseCode::NoError
         } else {
@@ -654,27 +694,25 @@ mod tests {
             move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
             },
-            |_, _, _| async { ResponseCode::NoError },
+            |_, _, _, _| ResponseCode::NoError,
         );
         let src = IpAddr::V4(Ipv4Addr::new(10, 59, 0, 2));
         let rec = a_record("host.example.com", [10, 59, 0, 2]);
 
         assert_eq!(
-            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default())
-                .await,
+            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default()),
             ResponseCode::NoError
         );
         assert_eq!(fired.load(Ordering::SeqCst), 1, "first assert notifies");
         assert_eq!(
-            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default())
-                .await,
+            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default()),
             ResponseCode::NoError
         );
         assert_eq!(fired.load(Ordering::SeqCst), 1, "re-assert is a no-op");
 
         let other = a_record("host.example.com", [10, 59, 0, 3]);
         assert_eq!(
-            inj.apply_update(src, &[other], UpdateAuth::default()).await,
+            inj.apply_update(src, &[other], UpdateAuth::default()),
             ResponseCode::NoError
         );
         assert_eq!(fired.load(Ordering::SeqCst), 2, "a real change notifies");
@@ -703,7 +741,7 @@ mod tests {
             |_| true,
             |_| None,
             |_| {},
-            |_, _, auth: UpdateAuth| async move {
+            |_, _, auth: UpdateAuth, _: &RecordStore| {
                 if auth.tcp {
                     ResponseCode::NoError
                 } else {
@@ -755,22 +793,18 @@ mod tests {
             move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
             },
-            |_, _, _| async { ResponseCode::Refused },
+            |_, _, _, _| ResponseCode::Refused,
         );
         let src = IpAddr::V4(Ipv4Addr::new(10, 59, 0, 2));
         let rec = a_record("host.example.com", [10, 59, 0, 2]);
-        assert_eq!(
-            inj.apply_update(src, &[rec], SIGNED).await,
-            ResponseCode::Refused
-        );
+        assert_eq!(inj.apply_update(src, &[rec], SIGNED), ResponseCode::Refused);
         assert!(inj.list().is_empty(), "store untouched");
         assert_eq!(fired.load(Ordering::SeqCst), 0, "no notify");
     }
 
-    /// With StartTunnel's policy installed, every src × signed combination
-    /// yields the response code `handle_request` used to.
+    /// Both the authorizer and the policy must admit an UPDATE.
     #[tokio::test]
-    async fn tunnel_policy_matches_old_tsig_refusal() {
+    async fn authorizer_and_policy_both_gate_updates() {
         let src = IpAddr::V4(Ipv4Addr::new(10, 59, 0, 2));
         let inj = DnsInjector::new(
             Vec::new(),
@@ -781,8 +815,7 @@ mod tests {
         );
         let rec = a_record("host.example.com", [10, 59, 0, 2]);
         assert_eq!(
-            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default())
-                .await,
+            inj.apply_update(src, std::slice::from_ref(&rec), UpdateAuth::default()),
             ResponseCode::Refused,
             "authorized but unsigned -> refused"
         );
@@ -792,14 +825,12 @@ mod tests {
                 IpAddr::V4(Ipv4Addr::new(10, 59, 0, 9)),
                 std::slice::from_ref(&rec),
                 SIGNED
-            )
-            .await,
+            ),
             ResponseCode::Refused,
             "unauthorized -> refused even when signed"
         );
         assert_eq!(
-            inj.apply_update(src, std::slice::from_ref(&rec), SIGNED)
-                .await,
+            inj.apply_update(src, std::slice::from_ref(&rec), SIGNED),
             ResponseCode::NoError,
             "authorized and signed -> applied"
         );
