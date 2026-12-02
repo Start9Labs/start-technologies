@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use chacha20::Key;
+use confined_fs::Dir;
 use crossbeam_channel::bounded;
 use log::warn;
 
@@ -94,16 +94,15 @@ fn progress(
 
 /// Requires the exclusive store lock and authenticated pending marker.
 pub(crate) fn reseal_store(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     constants: Constants,
     mut report: Report,
 ) -> BkfsResult<()> {
-    let dir = data.join("segments");
-    fs::create_dir_all(&dir)?;
+    let dir = data.create_dir_all("segments")?;
     let unreadable = Unreadable::default();
-    if !dir.join("state").try_exists()? {
-        reseal_log(data, &dir, key, constants, &mut report, &unreadable)?;
+    if !dir.try_exists("state")? {
+        reseal_log(&dir, key, constants, &mut report, &unreadable)?;
     }
     let mut batch = BATCH_BYTES;
     loop {
@@ -121,14 +120,13 @@ pub(crate) fn reseal_store(
 
 /// Reseals format-1 log frames in place and publishes their index.
 fn reseal_log(
-    data: &Path,
-    dir: &Path,
+    dir: &Dir,
     key: &Key,
     constants: Constants,
     report: &mut Report,
     unreadable: &Unreadable,
 ) -> BkfsResult<()> {
-    let mut source = legacy::Source::load(data, key)?;
+    let mut source = legacy::Source::load(dir, key)?;
     let mut locations = HashMap::new();
     let mut sizes = HashMap::new();
     let segments = seglog::list_segments(dir)?;
@@ -136,8 +134,8 @@ fn reseal_log(
     let mut done = 0;
     progress(report, ConversionPhase::Records, done, Some(total))?;
     for (segment, size) in segments {
-        let path = seglog::segment_path(dir, segment);
-        let bytes = fs::read(&path)?;
+        let path = seglog::segment_path(segment);
+        let bytes = dir.read(&path)?;
         let mut rewritten = bytes.clone();
         let mut changed = false;
         for frame in Frames::new(&bytes) {
@@ -207,7 +205,7 @@ fn reseal_log(
         }
         sizes.insert(segment, rewritten.len() as u64);
         if changed {
-            let mut file = AtomicFile::create_buffered(path)?;
+            let mut file = AtomicFile::create_buffered(dir, path)?;
             file.write_all(&rewritten)?;
             file.save_durable()?;
         }
@@ -231,14 +229,14 @@ enum Fetched {
 }
 
 fn fetch(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     ecc: EccParams,
     wanted: RecordKey,
     unreadable: &Unreadable,
 ) -> BkfsResult<(PathBuf, Fetched)> {
-    let path = legacy::object_path(data, key, wanted).expect("object key");
-    let blob = match fs::read(&path) {
+    let path = legacy::object_path(key, wanted).expect("object key");
+    let blob = match data.read(&path) {
         Ok(blob) => blob,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((path, Fetched::Missing))
@@ -270,7 +268,7 @@ fn fetch(
 /// A committed record retires its source file; a retry resumes from the
 /// committed index.
 fn migrate_objects(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     constants: Constants,
     batch: u64,
@@ -279,7 +277,7 @@ fn migrate_objects(
 ) -> BkfsResult<()> {
     let ecc = constants.ecc();
     let mut log = SegmentLog::open_sized(
-        data.join("segments"),
+        &data.open_dir("segments")?,
         *key,
         constants.segment_size,
         ecc,
@@ -351,7 +349,7 @@ fn migrate_objects(
             let failure = &failure;
             scope.spawn(move || {
                 while let Ok(path) = unlink_queue.recv() {
-                    if let Err(error) = fs::remove_file(&path) {
+                    if let Err(error) = data.remove_file(&path) {
                         if error.kind() != std::io::ErrorKind::NotFound {
                             failure.lock().unwrap().get_or_insert(error);
                         }
@@ -363,7 +361,7 @@ fn migrate_objects(
         drop(results);
         let retired_paths: Vec<_> = retired
             .iter()
-            .filter_map(|&object| legacy::object_path(data, key, object))
+            .filter_map(|&object| legacy::object_path(key, object))
             .collect();
         let feed = scope.spawn(move || {
             for object in wanted {
