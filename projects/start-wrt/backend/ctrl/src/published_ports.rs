@@ -872,7 +872,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
     Ok(ports)
 }
 
-/// Assigned profiles require an elected address for their published IPv6 endpoint.
+/// The scoped election alone names the endpoint while any prefix is assigned.
 fn published_ipv6_endpoint(
     elected: Option<Ipv6Addr>,
     unscoped: Option<&str>,
@@ -1276,14 +1276,16 @@ fn v6_dest(
         .or_else(|| kept.map(str::to_string))
 }
 
-/// Successful saves retain enabled IPv6 intent as a scoped firewall destination.
+/// Refuses an enabled IPv6 port that has no address for its rule.
 fn validate_v6_destination(port: &PublishedPortInput, dest: Option<&str>) -> Result<(), Error> {
     if port.enabled && port.ipv6 && !port.device_mac.is_empty() && dest.is_none() {
         return Err(Error::new(
             eyre!(
-                "IPv6 port forward '{}' has no global IPv6 address on its Security Profile's \
-                 current prefixes; connect the device and try again",
-                port.label
+                "IPv6 port forward '{}' requires a global IPv6 address for device {} in the \
+                 current prefix of its Security Profile, but it has none; connect the device and \
+                 try again",
+                port.label,
+                port.device_mac
             ),
             ErrorKind::MissingDeviceAddress,
         ));

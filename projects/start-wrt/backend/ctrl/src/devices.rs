@@ -1408,7 +1408,8 @@ struct Solicitation {
     probe: bool,
 }
 
-/// Every known address on an unheard profile remains eligible for solicitation.
+/// Each of the MAC's neighbor, lease and reserved addresses in a profile's
+/// subnet whose VLAN is not among those held.
 fn solicitations(
     mac: &str,
     networks: &[ProfileNetwork],
