@@ -4259,14 +4259,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
             vec![admin("192.168.1.50"), admin("192.168.1.51")]
         );
         assert_eq!(
-            solicitations(
-                mac,
-                &networks,
-                &BTreeSet::from([20]),
-                &[],
-                &[],
-                &reserved,
-            ),
+            solicitations(mac, &networks, &BTreeSet::from([20]), &[], &[], &reserved),
             vec![admin("192.168.1.51"), admin("192.168.1.50")]
         );
     }

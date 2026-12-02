@@ -3828,7 +3828,10 @@ config rule 'pp_v6only_v6'
     fn a_scoped_endpoint_never_falls_back_to_another_profiles_address() {
         let assignments = vec![("br-lan.1".into(), "2001:db8:1::".parse().unwrap(), 64)];
         let guest = "2001:db8:20::50";
-        assert_eq!(published_ipv6_endpoint(None, Some(guest), &assignments), None);
+        assert_eq!(
+            published_ipv6_endpoint(None, Some(guest), &assignments),
+            None
+        );
         let admin = "2001:db8:1::50";
         assert_eq!(
             published_ipv6_endpoint(Some(admin.parse().unwrap()), Some(guest), &assignments)
