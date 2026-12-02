@@ -438,7 +438,9 @@ mod tests {
             None,
             true,
         );
-        let error = result.err().expect("an undersized OS disk must be rejected");
+        let error = result
+            .err()
+            .expect("an undersized OS disk must be rejected");
         assert!(matches!(
             error.source.downcast_ref::<gpt::GptError>(),
             Some(gpt::GptError::NotEnoughSpace)
