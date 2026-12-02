@@ -312,7 +312,7 @@ export type Effects = {
   getDataVersion(): Promise<string | null>
 
   // system
-  /** Host, per-service and UPS metrics in the Prometheus text format. Requires `systemMetrics` in the manifest. */
+  /** Host, per-service and UPS metrics in the Prometheus text format. Without `systemMetrics` in the manifest, only the caller's own service series. */
   getSystemMetrics(): Promise<string>
   /** Returns globally configured SMTP settings, if they exist */
   getSystemSmtp(options: { callback?: () => void }): Promise<SmtpValue | null>
