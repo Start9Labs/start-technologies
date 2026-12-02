@@ -14,7 +14,7 @@ usage() {
 Usage: incus-rig.sh <command> [args]
 
   create <name> --image <sdcard.img[.gz]> --password-file F --authorized-keys F
-         [--remote R] [--project P] [--wan sim|uplink] [--network N]
+         [--remote R] [--project P] [--profile P] [--storage S] [--wan sim|uplink] [--network N]
                         launch a rig container, install the image on its emulated eMMC, provision
                         the router, save the "baseline" snapshot, start the router with the
                         container, and print SSH config for bench.sh. --wan sim (default) keeps
@@ -66,7 +66,8 @@ parse_common() {
 }
 
 cmd_create() {
-	local name='' image='' password_file='' keys_file='' network='' wan=sim
+	local name='' image='' password_file='' keys_file='' network='' wan=sim profile='' storage=''
+	local -a launch=()
 	parse_common "$@"
 	set -- "${REST[@]}"
 	name=${1:?name required}
@@ -78,6 +79,8 @@ cmd_create() {
 		--authorized-keys) keys_file=$2 ;;
 		--network) network=$2 ;;
 		--wan) wan=$2 ;;
+		--profile) profile=$2 ;;
+		--storage) storage=$2 ;;
 		*) die "unknown create option $1" ;;
 		esac
 		shift 2
@@ -89,10 +92,12 @@ cmd_create() {
 	case $wan in uplink | sim) ;; *) die "--wan must be uplink or sim" ;; esac
 
 	echo "==> launching $(target "$name") from $RIG_IMAGE"
-	inc launch -q "$RIG_IMAGE" "$(target "$name")"
+	[ -z "$profile" ] || launch+=(--profile "$profile")
+	[ -z "$storage" ] || launch+=(--storage "$storage")
+	inc launch -q "$RIG_IMAGE" "$(target "$name")" "${launch[@]}"
 	inc config device add "$(target "$name")" tun unix-char source=/dev/net/tun path=/dev/net/tun >/dev/null
 	if [ "$wan" = uplink ]; then
-		[ -n "$network" ] || network=$(inc profile device get "${REMOTE:+$REMOTE:}default" eth0 network)
+		[ -n "$network" ] || network=$(inc profile device get "${REMOTE:+$REMOTE:}${profile:-default}" eth0 network)
 		[ -n "$network" ] || die "no network for the router's WAN; pass --network"
 		inc config device add "$(target "$name")" wan nic network="$network" name=wan0 >/dev/null
 	fi
