@@ -1,0 +1,39 @@
+# Paths whose changes Helix always reviews at max effort.
+# Each line is a Git glob pathspec (`*` stays within a directory, `**` spans them).
+# Helix reads this file from the base branch; prose and tests under a listed path do not count.
+
+# Networking
+shared-libs/crates/start-core/src/net/**
+shared-libs/crates/start-core/src/tunnel/**
+projects/start-wrt/backend/**
+
+# Container and filesystem isolation
+shared-libs/crates/start-core/src/lxc/**
+shared-libs/crates/start-core/src/disk/**
+shared-libs/crates/start-core/src/volume.rs
+shared-libs/crates/start-core/src/shared_volumes/**
+shared-libs/crates/start-core/src/service/effects/subcontainer/**
+projects/start-os/container-runtime/**
+
+# Backups
+shared-libs/crates/start-core/src/backup/**
+shared-libs/crates/backup-fs-protocol/**
+projects/start-os/backup-fs/**
+
+# Cryptography and signing
+shared-libs/crates/start-core/src/sign/**
+shared-libs/crates/start-core/src/trusted_keys.rs
+shared-libs/crates/start-core/src/trusted_keys/**
+shared-libs/crates/start-core/src/s9pk/merkle_archive/**
+shared-libs/crates/start-core/src/registry/**/sign.rs
+
+# Authentication
+shared-libs/crates/start-core/src/auth.rs
+shared-libs/crates/start-core/src/auth/**
+shared-libs/crates/start-core/src/account.rs
+shared-libs/crates/start-core/src/account/**
+shared-libs/crates/start-core/src/middleware/**
+shared-libs/crates/start-core/src/ssh.rs
+
+# Release and CI workflows
+.github/workflows/**
