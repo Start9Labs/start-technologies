@@ -9,7 +9,7 @@ use hickory_server::proto::rr::{DNSClass, LowerName, Record, RecordType};
 use hickory_server::resolver as hickory_resolver;
 use hickory_server::resolver::config::ResolverConfig;
 use hickory_server::server::{Request, RequestHandler, ResponseHandler, ResponseInfo, Server};
-use ipnet::{Ipv4Net, Ipv6Net};
+use ipnet::Ipv4Net;
 use patch_db::TypedPatchDb;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
@@ -21,7 +21,7 @@ use crate::net::dns_update::rfc2136::{
 use crate::net::dns_update::{derive_tsig_key, forwarding_catalog};
 use crate::prelude::*;
 use crate::tunnel::db::{DnsRecordEntry, DnsRecords, TunnelDatabase};
-use crate::tunnel::wg::{DnsConfig, WgServer};
+use crate::tunnel::wg::{DnsConfig, WgServer, WgSubnetConfig};
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::io::read_file_to_string;
 use crate::util::sync::SyncMutex;
@@ -151,6 +151,7 @@ fn seed(records: &DnsRecords) -> Vec<InjectedRecord> {
 /// from its own permitted devices.
 pub struct DnsProxyController {
     db: TypedPatchDb<TunnelDatabase, Error>,
+    injection_sync: tokio::sync::Mutex<()>,
     listeners: SyncMutex<BTreeMap<Ipv4Net, ProxyHandle>>,
     /// Read live by every catalog.
     injectors: Arc<SyncMutex<BTreeMap<IpAddr, Injector>>>,
@@ -160,6 +161,7 @@ impl DnsProxyController {
     pub fn new(db: TypedPatchDb<TunnelDatabase, Error>) -> Self {
         Self {
             db,
+            injection_sync: tokio::sync::Mutex::new(()),
             listeners: SyncMutex::new(BTreeMap::new()),
             injectors: Arc::new(SyncMutex::new(BTreeMap::new())),
             catalogs: SyncMutex::new(BTreeMap::new()),
@@ -203,11 +205,12 @@ impl DnsProxyController {
         )
     }
 
-    /// Brings the permitted devices and the catalogs in line with the subnets.
-    /// Drops records whose device lost the permission, and the catalog of a
-    /// removed subnet.
-    pub fn sync_injection(&self, server: &WgServer) {
-        let injectors = injectors(server);
+    /// Reconciles permissions from the latest database, purging revoked records.
+    /// Older callers cannot restore a completed revocation.
+    pub async fn sync_injection(&self) -> Result<(), Error> {
+        let _guard = self.injection_sync.lock().await;
+        let server = self.db.peek().await.as_wg().de()?;
+        let injectors = injectors(&server);
         self.injectors.mutate(|m| *m = injectors.clone());
         let catalogs = self.catalogs.mutate(|catalogs| {
             catalogs.retain(|subnet, _| server.subnets.0.contains_key(subnet));
@@ -221,6 +224,7 @@ impl DnsProxyController {
         for (subnet, catalog) in catalogs {
             catalog.retain(|r| still_permitted(&injectors, subnet, r));
         }
+        Ok(())
     }
 
     /// Brings the catalogs in line with the subnets, then tears down every
@@ -229,7 +233,7 @@ impl DnsProxyController {
     /// interface addresses; callers MUST invoke this *after* `WgServer::sync()`
     /// so the `.1` addresses exist to bind to.
     pub async fn sync(&self, server: &WgServer) -> Result<(), Error> {
-        self.sync_injection(server);
+        self.sync_injection().await?;
 
         // Shut the old listeners down gracefully and wait, so the sockets are
         // actually closed before we rebind the same addresses.
@@ -266,11 +270,11 @@ impl DnsProxyController {
                     continue;
                 }
             };
-            let handler = SubnetHandler {
-                subnet: *subnet,
-                ipv6: config.ipv6,
-                inner: InjectingHandler::new(self.catalog(*subnet)?, forwarder),
-            };
+            let handler = SubnetHandler::new(
+                *subnet,
+                config,
+                InjectingHandler::new(self.catalog(*subnet)?, forwarder),
+            );
             // The server's v6 on the subnet's delegated prefix, so v6-sourced
             // queries and RFC 2136 UPDATEs are served too. Best-effort: a v6
             // bind failure degrades to v4-only rather than killing the proxy.
@@ -343,15 +347,33 @@ fn resolv_conf_upstreams(config: &ResolverConfig) -> Vec<SocketAddr> {
 /// Refuses every request from outside its subnet.
 struct SubnetHandler {
     subnet: Ipv4Net,
-    ipv6: Option<Ipv6Net>,
+    ipv6_hosts: BTreeSet<Ipv6Addr>,
     inner: InjectingHandler,
 }
 
 impl SubnetHandler {
+    fn new(subnet: Ipv4Net, config: &WgSubnetConfig, inner: InjectingHandler) -> Self {
+        let ipv6_hosts = config
+            .ipv6
+            .into_iter()
+            .flat_map(|prefix| {
+                std::iter::once(subnet.addr())
+                    .chain(config.clients.0.keys().copied())
+                    .map(move |ip| crate::tunnel::wg6::host_v6(prefix, ip))
+            })
+            .collect();
+        Self {
+            subnet,
+            ipv6_hosts,
+            inner,
+        }
+    }
+
     fn admits(&self, src: IpAddr) -> bool {
         match src {
             IpAddr::V4(v4) => self.subnet.contains(&v4),
-            IpAddr::V6(v6) => self.ipv6.is_some_and(|p| p.contains(&v6)),
+            // A delegated prefix can span more than one subnet.
+            IpAddr::V6(v6) => self.ipv6_hosts.contains(&v6),
         }
     }
 }
@@ -430,7 +452,7 @@ mod tests {
     use imbl_value::InternedString;
 
     use super::*;
-    use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetConfig};
+    use crate::tunnel::wg::{WgClientKind, WgConfig};
 
     const SUBNET_A: &str = "10.59.0.1/24";
     const SUBNET_B: &str = "10.59.1.1/24";
@@ -535,8 +557,17 @@ mod tests {
     async fn controller(server: &WgServer) -> (tempfile::TempDir, DnsProxyController) {
         let (dir, ctx) = crate::tunnel::context::TunnelContext::for_test(Default::default()).await;
         let dns = DnsProxyController::new(ctx.db.clone());
-        dns.sync_injection(server);
+        set_server(&dns, server).await;
         (dir, dns)
+    }
+
+    async fn set_server(dns: &DnsProxyController, server: &WgServer) {
+        dns.db
+            .mutate(|db| db.as_wg_mut().ser(server))
+            .await
+            .result
+            .unwrap();
+        dns.sync_injection().await.unwrap();
     }
 
     fn names(dns: &DnsProxyController, subnet: &str) -> Vec<String> {
@@ -688,7 +719,7 @@ mod tests {
             .get_mut(&"10.59.0.2".parse().unwrap())
             .unwrap()
             .allow_dns_injection = false;
-        dns.sync_injection(&server);
+        set_server(&dns, &server).await;
         assert_eq!(
             names(&dns, SUBNET_A),
             ["git.lan"],
@@ -710,11 +741,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queued_reconcile_reads_permissions_after_the_previous_one() {
+        let mut server = server();
+        let (_dir, dns) = controller(&server).await;
+        let psk = device(&server, SUBNET_A, "10.59.0.2").psk.0;
+        let guard = dns.injection_sync.lock().await;
+        let pending = dns.sync_injection();
+        tokio::pin!(pending);
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+
+        server
+            .subnets
+            .0
+            .get_mut(&net(SUBNET_A))
+            .unwrap()
+            .clients
+            .0
+            .get_mut(&"10.59.0.2".parse().unwrap())
+            .unwrap()
+            .allow_dns_injection = false;
+        dns.db
+            .mutate(|db| db.as_wg_mut().ser(&server))
+            .await
+            .result
+            .unwrap();
+        drop(guard);
+        pending.await.unwrap();
+
+        for src in [v4("10.59.0.2"), device_v6("10.59.0.2")] {
+            assert_eq!(
+                update(
+                    &dns,
+                    SUBNET_A,
+                    src,
+                    add("back.example.com", [10, 59, 0, 2]),
+                    &psk
+                )
+                .await,
+                ResponseCode::Refused
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn removing_a_subnet_drops_its_catalog() {
         let mut server = server();
         let (_dir, dns) = controller(&server).await;
         server.subnets.0.remove(&net(SUBNET_B));
-        dns.sync_injection(&server);
+        set_server(&dns, &server).await;
         assert!(dns.catalog(net(SUBNET_B)).is_err());
         assert!(dns.catalog(net(SUBNET_A)).is_ok());
     }
@@ -728,11 +802,13 @@ mod tests {
     }
 
     #[test]
-    fn proxy_admits_only_its_subnet() {
-        let handler = SubnetHandler {
-            subnet: net(SUBNET_A),
-            ipv6: Some(PREFIX_A.parse().unwrap()),
-            inner: InjectingHandler::new(
+    fn proxy_admits_only_its_subnet_even_with_a_shared_ipv6_prefix() {
+        let mut server = server();
+        server.subnets.0.get_mut(&net(SUBNET_B)).unwrap().ipv6 = Some(PREFIX_A.parse().unwrap());
+        let handler = SubnetHandler::new(
+            net(SUBNET_A),
+            &server.subnets.0[&net(SUBNET_A)],
+            InjectingHandler::new(
                 DnsInjector::new(
                     Vec::new(),
                     |_| false,
@@ -742,10 +818,11 @@ mod tests {
                 ),
                 forwarding_catalog(Vec::new(), FORWARD_TIMEOUT).unwrap(),
             ),
-        };
+        );
         assert!(handler.admits(v4("10.59.0.7")));
-        assert!(handler.admits(device_v6("10.59.0.7")));
+        assert!(handler.admits(device_v6("10.59.0.2")));
         assert!(!handler.admits(v4("10.59.1.2")));
+        assert!(!handler.admits(device_v6("10.59.1.2")));
         assert!(!handler.admits("2001:db8:1::2".parse().unwrap()));
     }
 }

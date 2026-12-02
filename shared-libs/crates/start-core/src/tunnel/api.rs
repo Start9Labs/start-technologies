@@ -343,8 +343,7 @@ pub async fn set_dns_injection(
         enabled,
     }: SetDnsInjectionParams,
 ) -> Result<(), Error> {
-    let server = ctx
-        .db
+    ctx.db
         .mutate(|db| {
             db.as_wg_mut()
                 .as_subnets_mut()
@@ -354,13 +353,11 @@ pub async fn set_dns_injection(
                 .as_idx_mut(&ip)
                 .or_not_found(&ip)?
                 .as_allow_dns_injection_mut()
-                .ser(&enabled)?;
-            db.as_wg().de()
+                .ser(&enabled)
         })
         .await
         .result?;
-    ctx.dns_proxy.sync_injection(&server);
-    Ok(())
+    ctx.dns_proxy.sync_injection().await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -430,8 +427,7 @@ pub async fn set_device_kind(
     SetDeviceKindParams { subnet, ip, kind }: SetDeviceKindParams,
 ) -> Result<(), Error> {
     let autoconfig = matches!(kind, WgClientKind::Server);
-    let server = ctx
-        .db
+    ctx.db
         .mutate(|db| {
             db.as_wg_mut()
                 .as_subnets_mut()
@@ -459,12 +455,11 @@ pub async fn set_device_kind(
                 .as_idx_mut(&ip)
                 .or_not_found(&ip)?
                 .as_allow_auto_port_forward_mut()
-                .ser(&autoconfig)?;
-            db.as_wg().de()
+                .ser(&autoconfig)
         })
         .await
         .result?;
-    ctx.dns_proxy.sync_injection(&server);
+    ctx.dns_proxy.sync_injection().await?;
     // A device demoted to client no longer hosts anything, so drop every forward
     // it held (manual included), not just the automatic ones.
     if !autoconfig {

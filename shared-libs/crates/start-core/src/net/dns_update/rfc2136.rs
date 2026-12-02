@@ -158,6 +158,28 @@ impl RecordStore {
     pub fn at(&self, name: &LowerName) -> &[InjectedRecord] {
         self.0.get(name).map_or(&[], Vec::as_slice)
     }
+
+    fn list(&self) -> Vec<InjectedRecord> {
+        self.0.values().flatten().cloned().collect()
+    }
+
+    fn delete(&mut self, name: &LowerName, rtype: Option<RecordType>) -> bool {
+        match rtype {
+            None => self.0.remove(name).is_some(),
+            Some(rt) => {
+                let Some(v) = self.0.get_mut(name) else {
+                    return false;
+                };
+                let before = v.len();
+                v.retain(|r| r.rtype != rt);
+                let changed = v.len() != before;
+                if v.is_empty() {
+                    self.0.remove(name);
+                }
+                changed
+            }
+        }
+    }
 }
 
 pub struct DnsInjector {
@@ -215,8 +237,7 @@ impl DnsInjector {
 
     /// Every injected record, in stable order.
     pub fn list(&self) -> Vec<InjectedRecord> {
-        self.records
-            .peek(|m| m.0.values().flatten().cloned().collect())
+        self.records.peek(RecordStore::list)
     }
 
     fn notify(&self) {
@@ -241,27 +262,32 @@ impl DnsInjector {
 
     /// Manually delete records for a name (optionally a single type).
     pub fn delete(&self, name: &Name, rtype: Option<RecordType>) {
-        let changed = self.records.mutate(|RecordStore(m)| {
-            let key = LowerName::from(name);
-            match rtype {
-                None => m.remove(&key).is_some(),
-                Some(rt) => {
-                    let Some(v) = m.get_mut(&key) else {
-                        return false;
-                    };
-                    let before = v.len();
-                    v.retain(|r| r.rtype != rt);
-                    let changed = v.len() != before;
-                    if v.is_empty() {
-                        m.remove(&key);
-                    }
-                    changed
-                }
+        let changed = self
+            .records
+            .mutate(|store| store.delete(&LowerName::from(name), rtype));
+        if changed {
+            self.notify();
+        }
+    }
+
+    /// Drops selected rrsets atomically with their selection.
+    /// The selector must not re-enter the injector.
+    pub fn prune_rrsets(
+        &self,
+        select: impl FnOnce(&[InjectedRecord]) -> Vec<(LowerName, RecordType)>,
+    ) -> Vec<(LowerName, RecordType)> {
+        let (selected, changed) = self.records.mutate(|store| {
+            let selected = select(&store.list());
+            let mut changed = false;
+            for (name, rtype) in &selected {
+                changed |= store.delete(name, Some(*rtype));
             }
+            (selected, changed)
         });
         if changed {
             self.notify();
         }
+        selected
     }
 
     /// Drops every record the predicate rejects.
@@ -343,7 +369,6 @@ impl DnsInjector {
             if code != ResponseCode::NoError {
                 return Err(code);
             }
-            let m = &mut store.0;
             let mut changed = false;
             for rec in updates {
                 let key = LowerName::from(&rec.name);
@@ -357,7 +382,7 @@ impl DnsInjector {
                             ttl: rec.ttl,
                             source: src,
                         };
-                        let v = m.entry(key).or_default();
+                        let v = store.0.entry(key).or_default();
                         if !v.contains(&record) {
                             v.retain(|r| !(r.rtype == record.rtype && r.rdata == record.rdata));
                             v.push(record);
@@ -366,26 +391,21 @@ impl DnsInjector {
                     }
                     // Delete an RRset (a whole type, or every type for the name).
                     DNSClass::ANY => {
-                        if rec.record_type() == RecordType::ANY {
-                            changed |= m.remove(&key).is_some();
-                        } else if let Some(v) = m.get_mut(&key) {
-                            let before = v.len();
-                            v.retain(|r| r.rtype != rec.record_type());
-                            changed |= v.len() != before;
-                            if v.is_empty() {
-                                m.remove(&key);
-                            }
-                        }
+                        let rtype = match rec.record_type() {
+                            RecordType::ANY => None,
+                            rtype => Some(rtype),
+                        };
+                        changed |= store.delete(&key, rtype);
                     }
                     // Delete one specific record.
                     DNSClass::NONE => {
-                        if let Some(v) = m.get_mut(&key) {
+                        if let Some(v) = store.0.get_mut(&key) {
                             let rdata = rec.data.clone();
                             let before = v.len();
                             v.retain(|r| r.rdata != rdata);
                             changed |= v.len() != before;
                             if v.is_empty() {
-                                m.remove(&key);
+                                store.0.remove(&key);
                             }
                         }
                     }
@@ -800,6 +820,55 @@ mod tests {
         assert_eq!(inj.apply_update(src, &[rec], SIGNED), ResponseCode::Refused);
         assert!(inj.list().is_empty(), "store untouched");
         assert_eq!(fired.load(Ordering::SeqCst), 0, "no notify");
+    }
+
+    #[test]
+    fn pruning_selects_current_rrsets_and_notifies_only_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let fired = Arc::new(AtomicUsize::new(0));
+        let count = fired.clone();
+        let inj = DnsInjector::new(
+            vec![
+                InjectedRecord::from_parts(
+                    "host.example.com",
+                    "A",
+                    "10.59.0.2",
+                    300,
+                    IpAddr::V4(Ipv4Addr::new(10, 59, 0, 2)),
+                )
+                .unwrap(),
+                InjectedRecord::from_parts(
+                    "host.example.com",
+                    "TXT",
+                    "preserved",
+                    300,
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                )
+                .unwrap(),
+            ],
+            |_| true,
+            |_| None,
+            move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            },
+            |_, _, _, _| ResponseCode::NoError,
+        );
+        let key = (
+            LowerName::from(Name::from_ascii("host.example.com.").unwrap()),
+            RecordType::A,
+        );
+        let selected = inj.prune_rrsets(|records| {
+            assert_eq!(records.len(), 2);
+            vec![key.clone()]
+        });
+        assert_eq!(selected, [key.clone()]);
+        assert_eq!(inj.list().len(), 1);
+        assert_eq!(inj.list()[0].rtype, RecordType::TXT);
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+
+        inj.prune_rrsets(|_| vec![key]);
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
     }
 
     /// Both the authorizer and the policy must admit an UPDATE.

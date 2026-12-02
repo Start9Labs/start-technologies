@@ -323,16 +323,15 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let neighbors = crate::devices::parse_neigh_output(&neigh);
     let (by_ip, wg_keys) = injectors(&snapshot, &leases, &neighbors);
 
-    // The sweep runs under the same lock that publishes the directory. The
-    // injector's lock is taken first: `policy` runs under it.
-    let records = di.injector.list();
-    let stale = di.directory.mutate(|d| {
-        d.by_ip = by_ip;
-        d.wg_keys = wg_keys;
-        d.profiles = snapshot.profiles.clone();
-        d.reach = snapshot.reach.clone();
-        d.hosts = hosts;
-        sweep_owners(d, &snapshot, &leases, &neighbors, &records)
+    let stale = di.injector.prune_rrsets(|records| {
+        di.directory.mutate(|d| {
+            d.by_ip = by_ip;
+            d.wg_keys = wg_keys;
+            d.profiles = snapshot.profiles.clone();
+            d.reach = snapshot.reach.clone();
+            d.hosts = hosts;
+            sweep_owners(d, &snapshot, &leases, &neighbors, records)
+        })
     });
     // The daemon's default filter is `warn`.
     for (name, rtype) in stale {
@@ -340,7 +339,6 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
             "DNS-inject sweep dropped {name} {rtype}: its owner no longer holds \
              the permission or the address it published from"
         );
-        di.injector.delete(&Name::from(name), Some(rtype));
     }
 
     // The rendered files encode the directory too; the renderer's content

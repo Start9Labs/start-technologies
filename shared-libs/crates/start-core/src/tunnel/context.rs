@@ -254,7 +254,7 @@ impl TunnelContext {
             TypedPatchDb::<TunnelDatabase>::load_unchecked(PatchDb::open(&db_path).await.unwrap());
         db.put(&ROOT, &initial).await.unwrap();
         let dns_proxy = DnsProxyController::new(db.clone());
-        dns_proxy.sync_injection(&initial.wg);
+        dns_proxy.sync_injection().await.unwrap();
         let (shutdown, _) = tokio::sync::broadcast::channel(1);
         let ctx = Self(
             Arc::new(TunnelContextSeed {
@@ -511,7 +511,9 @@ impl TunnelContext {
     /// Reload the wg interface, then rebind the per-subnet DNS proxies. The
     /// proxies bind to the addresses `wg-quick up` (re)creates, so the rebind
     /// must follow `server.sync()`.
+    /// DNS revocations survive interface-reconfiguration failures.
     pub async fn sync_network(&self, server: &WgServer) -> Result<(), Error> {
+        self.dns_proxy.sync_injection().await?;
         server.sync().await?;
         let ifindex = current_ifindex();
         self.forward_ifindex.send_if_modified(|cur| {
