@@ -1056,6 +1056,12 @@ s9pk.trailer.unsupported-version:
   es_ES: "Se ignora la versión no compatible del bloque adicional"
   fr_FR: "Version non prise en charge du bloc supplémentaire ignorée"
   pl_PL: "Pomijanie nieobsługiwanej wersji dodatkowego bloku"
+s9pk.v1-unsupported:
+  en_US: "This package uses the legacy v1 s9pk format, which is no longer supported. Obtain a current version of the package."
+  de_DE: "Dieses Paket verwendet das veraltete s9pk-Format v1, das nicht mehr unterstützt wird. Besorgen Sie eine aktuelle Version des Pakets."
+  es_ES: "Este paquete usa el formato s9pk v1 heredado, que ya no es compatible. Obtenga una versión actual del paquete."
+  fr_FR: "Ce paquet utilise l’ancien format s9pk v1, qui n’est plus pris en charge. Procurez-vous une version actuelle du paquet."
+  pl_PL: "Ten pakiet używa przestarzałego formatu s9pk v1, który nie jest już obsługiwany. Pobierz aktualną wersję pakietu."
 setup.opening-data-drive:
   en_US: "Opening data drive"
   de_DE: "Datenlaufwerk wird geöffnet"
