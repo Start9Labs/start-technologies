@@ -587,9 +587,11 @@ export const manageSmtp = sdk.Action.withInput(
   }),
 
   // Save to store
-  async ({ effects, input }) => storeJson.merge(effects, { smtp: input.smtp }),
+  async ({ effects, input }) => storeJson.update(effects, s => s && { ...s, smtp: input.smtp }),
 )
 ```
+
+Save the selection with `update()`, not `merge()`. `merge()` deep-merges the new choice into the stored one, so switching from custom SMTP to Disabled or System would leave the custom password on disk.
 
 ### 3. Register the Action
 
