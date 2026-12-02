@@ -270,7 +270,7 @@ export const ENGLISH: Record<string, number> = {
   'Upload .s9pk package file': 294,
   'Warning: package upload will be slow over Tor.': 295,
   'Select': 296,
-  'Version 1 s9pk detected. This package format is deprecated. You can sideload a V1 s9pk via start-cli if necessary.': 297,
+  'Version 1 s9pk detected. This package format is no longer supported. Obtain a current version of the package.': 297,
   'Invalid package file': 298,
   'View instructions': 300,
   'Contact': 303, //  as in, "contact us"

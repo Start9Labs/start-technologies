@@ -73,9 +73,17 @@ async fn kill_subcontainer(
     {
         let overlay_path = overlay.overlay.path().to_owned();
         let cleanup = container.subcontainer_cleanup.clone().lock_owned().await;
+        let container_init = container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .pid()
+            .await?;
         tokio::task::spawn_blocking(move || {
             let _cleanup = cleanup;
-            sync::kill_init(Path::new("/proc"), &overlay_path)
+            let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
+                .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
+            sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &overlay_path)
         })
         .await
         .with_kind(ErrorKind::Unknown)??;

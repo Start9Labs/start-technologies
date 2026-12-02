@@ -271,7 +271,7 @@ export default {
   294: 'Prześlij plik pakietu .s9pk',
   295: 'Uwaga: przesyłanie pakietu przez Tor będzie powolne.',
   296: 'Wybierz',
-  297: 'Wykryto pakiet s9pk w wersji 1. Ten format pakietu jest przestarzały. Możesz zainstalować pakiet s9pk V1 przez start-cli, jeśli to konieczne.',
+  297: 'Wykryto pakiet s9pk w wersji 1. Ten format pakietu nie jest już obsługiwany. Pobierz aktualną wersję pakietu.',
   298: 'Nieprawidłowy plik pakietu',
   300: 'Zobacz instrukcje',
   303: 'Kontakt',

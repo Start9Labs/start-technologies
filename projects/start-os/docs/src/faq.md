@@ -1,6 +1,6 @@
 # FAQ
 
-Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
+Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, a moved drive that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
 
 ## Do I need a surge protector for my server?
 
@@ -29,15 +29,13 @@ A Start9 server boots from a USB installer on its own, with nothing to press and
 
 1. Flash the drive again, and use a different USB drive if you have one. Plug it into a USB 3 port, typically blue or marked "SS".
 
-If a freshly flashed drive still does not boot, connect a monitor and keyboard and pick the drive from the boot menu:
-
-- **Server Pure** — Needs no boot menu: the firmware boots a USB drive whenever one is plugged in. If a freshly flashed drive still does not boot, [get help](https://start9.com/help).
-
-- **Server One (2023)** — Press `F10` repeatedly from the moment you power on, and select the USB drive from the boot menu that appears. If StartOS starts before the menu appears, use the power button instead: with the server off, hold the power button for three seconds and release it. A menu of keys appears; press `F10` there.
-
-- **Server One (2024)** — Press `Del` repeatedly from the moment you power on to enter the BIOS. Under **Boot**, open **Boot Option Priorities** and set **Boot Option #1** to the USB drive, then press `F4` to save and restart.
+On a Server One, if a freshly flashed drive still does not boot, connect a monitor and keyboard, open the one-time boot menu as described for your model in [Accessing the BIOS](accessing-the-bios.md), and select the USB drive. On a Server Pure, USB boot is automatic; if a freshly flashed drive does not boot it, [get help](https://start9.com/help).
 
 For other hardware, see the [install guide](installing-startos.md#install) and the [Community Hub](https://community.start9.com). When firmware starts the installed disk first, StartOS searches for a plugged-in installer and boots it automatically. This works through both the normal and fallback UEFI loaders, so a correctly flashed plugged-in installer always takes priority over installed StartOS.
+
+## My server will not boot after I moved its drive to another server
+
+If the new server's firmware sees the drive but StartOS does not start, reinstall StartOS on it with your data kept. Flash a USB drive with the **latest** StartOS release, boot the server from it as described in [Installing StartOS](installing-startos.md), and choose **Preserve** when the installer finds your existing StartOS data. Your services and data are kept.
 
 ## During initial setup, I am unable to connect to "start.local".
 
