@@ -13,24 +13,24 @@ This file holds the positions that apply to every product in this repository. Ea
 | Marketplace website   | [`projects/brochure-marketplace/THREAT_MODEL.md`](projects/brochure-marketplace/THREAT_MODEL.md) |
 | Documentation website | [`projects/start-docs/THREAT_MODEL.md`](projects/start-docs/THREAT_MODEL.md)                     |
 
-A threat model says what a product is meant to defend against, including the boundaries that contain an attacker's existing access. It states the intended guarantee, not what the code happens to enforce: a finding that defeats a guarantee listed here is a defect even when the code never enforced it, and a finding that only shows a property listed as out of scope is hardening. [SECURITY.md](SECURITY.md) defines which defects are vulnerabilities and how to report one; these files settle whether a finding is inside the threat model at all.
+A threat model states the boundaries a product is meant to enforce, including those that contain an attacker's existing access. A finding that defeats an in-scope guarantee is a defect even if no release enforced it. [SECURITY.md](SECURITY.md) defines which defects are vulnerabilities and how to report them.
 
 ## Sections
 
-Each product's file has the same sections:
+Product models use these sections where applicable:
 
-- **Assets** — what an attacker wants.
-- **Trusted parties** — whom the product relies on. An attack that relies on one of them already being compromised is out of scope.
-- **In scope** — the attackers the product defends against, and the guarantee it gives each of them.
-- **Out of scope** — attacks the product does not defend against. Fixes for them are hardening, welcome as public issues and pull requests.
-- **Planned** — guarantees on the roadmap that do not hold yet. A finding against one is hardening until the guarantee moves to In scope.
+- **Assets** — what the product protects.
+- **Trusted parties** — whom the product relies on and what authority it entrusts to them. Using that authority after a compromise is out of scope; crossing another boundary is not.
+- **In scope** — the attackers the product defends against and the guarantees it makes against them.
+- **Out of scope** — attacks or effects the product does not promise to prevent.
+- **Planned** — guarantees on the roadmap that the product does not yet make.
 
 ## Every product
 
 ### Out of scope
 
-- **A malicious or compromised service using its own access.** Code running in a service, whether the package is hostile or an outside attacker exploited its upstream application, has the access that service has. Using that access is hardening. Crossing a boundary a product's threat model says it isolates is in scope.
-- **Zero-days in the tools a product relies on for isolation**, such as the Linux kernel, LXC, AppArmor and WireGuard. Reports are still welcome: Start9 tracks those projects' CVEs and ships their patches, but issues no bounty for them.
+- **A malicious or compromised service using access it already has.** Running code in a service does not authorize access beyond that service's boundaries.
+- **Zero-days in upstream isolation components**, such as the Linux kernel, LXC, AppArmor and WireGuard. Report them privately to the upstream project; private reports to Start9 are also welcome. Start9 tracks upstream CVEs and ships their patches, but issues no bounty for upstream-only flaws. Mistakes in how Start9 uses or configures those components are not covered by this exclusion.
 - **Known side-channel attacks without a general fix**, such as speculative-execution and cache-timing attacks between processes on the same hardware.
 - **Tampering with hardware before the owner receives it**, such as a prepared second-hand disk or modified device.
 - **Unprivileged local user accounts on appliance hosts.** The appliances are single-owner systems.
