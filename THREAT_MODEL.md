@@ -29,7 +29,7 @@ Each product's file has the same sections:
 
 ### Out of scope
 
-- **An already-malicious package or service.** Anything that requires hostile code running in a package or service is hardening. A service whose upstream application an outside attacker has exploited counts as malicious: what that attacker can do next from inside the service is hardening too.
+- **An already-malicious package or service.** Anything that requires hostile code running in a package or service is hardening. A service whose upstream application an outside attacker has exploited counts as malicious: what that attacker can do next from inside the service is hardening too, not a vulnerability. Hardening that limits the impact of a compromised service, such as isolation between services and from the host, is still wanted.
 - **Tampering with hardware before the owner receives it**, such as a prepared second-hand disk or modified device.
 - **Unprivileged local user accounts on the host.** No product defends its host against a local account; the products are single-owner appliances.
 - **Denial of service, and loss of availability alone.** A vulnerability needs loss of funds, or someone else gaining control of a server, a service or its data ([SECURITY.md](SECURITY.md#what-we-treat-as-a-vulnerability)). A crash or outage an attacker can cause is a bug, not a vulnerability.
