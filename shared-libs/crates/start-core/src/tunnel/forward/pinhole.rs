@@ -412,6 +412,51 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_large_remapped_range_reaches_nft_over_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const INPUT: &str = "STARTOS_TEST_PINHOLE_NFT_INPUT";
+        const TEST: &str = "tunnel::forward::pinhole::tests::a_large_remapped_range_reaches_nft_over_stdin";
+        if let Some(output) = std::env::var_os(INPUT) {
+            apply_pinhole(GUA, 10000, 20000, 8192, Transport::default())
+                .await
+                .unwrap();
+            let script = std::fs::read_to_string(output).unwrap();
+            assert!(script.len() > 128 * 1024);
+            assert!(script.contains("10000 : 2001:db8::2 . 20000"));
+            assert!(script.contains("18191 : 2001:db8::2 . 28191"));
+            assert!(script.contains("ct status dnat ct state new accept"));
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let nft = directory.path().join("nft");
+        std::fs::write(
+            &nft,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"-a\" ]; then exit 0; fi\n\
+             [ \"$#\" -eq 2 ] && [ \"$1\" = \"-f\" ] && [ \"$2\" = \"-\" ] || exit 1\n\
+             /bin/cat >> \"$STARTOS_TEST_PINHOLE_NFT_INPUT\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([TEST, "--exact", "--nocapture"])
+            .env("PATH", directory.path())
+            .env(INPUT, directory.path().join("input.nft"))
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
     #[test]
     fn protocol_pinhole_updates_preserve_the_other_transport() {
         let address = "[2001:db8::2]:5000".parse().unwrap();
