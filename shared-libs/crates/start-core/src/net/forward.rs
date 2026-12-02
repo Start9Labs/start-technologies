@@ -366,7 +366,7 @@ pub struct PortForwardController {
 pub const NFT_TABLE: &str = "startos";
 
 /// Transactions may exceed exec's per-argument limit.
-async fn nft_apply_script(script: &str) -> Result<(), Error> {
+pub(crate) async fn nft_apply_script(script: &str) -> Result<(), Error> {
     Command::new("nft")
         .args(["-f", "-"])
         .input(Some(&mut std::io::Cursor::new(script.as_bytes())))

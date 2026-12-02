@@ -418,7 +418,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         const INPUT: &str = "STARTOS_TEST_PINHOLE_NFT_INPUT";
-        const TEST: &str = "tunnel::forward::pinhole::tests::a_large_remapped_range_reaches_nft_over_stdin";
+        const TEST: &str =
+            "tunnel::forward::pinhole::tests::a_large_remapped_range_reaches_nft_over_stdin";
         if let Some(output) = std::env::var_os(INPUT) {
             apply_pinhole(GUA, 10000, 20000, 8192, Transport::default())
                 .await
