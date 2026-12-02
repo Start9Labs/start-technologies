@@ -259,12 +259,6 @@ pub async fn sideload(
         let progress_tracker = progress_tracker.clone();
         async move {
             let result: Result<(), Error> = async {
-                let key = ctx
-                    .db
-                    .peek()
-                    .await
-                    .into_private()
-                    .into_server_identity_key();
                 let server_policy = trusted_keys::signer_policy(
                     trusted_keys::required(&ctx, TrustContext::Marketplace, trust).await?,
                 );
@@ -280,15 +274,7 @@ pub async fn sideload(
                 ctx.services
                     .install(
                         ctx.clone(),
-                        || {
-                            crate::s9pk::load_for_sideload(
-                                file.clone(),
-                                || Ok(key.de()?.0),
-                                Some(&progress_tracker),
-                                &signatures,
-                                accepted,
-                            )
-                        },
+                        || crate::s9pk::load_for_sideload(file.clone(), &signatures, accepted),
                         None,
                         None::<Never>,
                         Some(progress_tracker.clone()),
@@ -586,9 +572,6 @@ async fn local_sideload_params(path: &PathBuf, trust: bool) -> Result<SideloadPa
         signer: None,
     };
     let source = Arc::new(MultiCursorFile::from(open_file(path).await?));
-    if crate::s9pk::is_v1(&source).await? {
-        return Ok(params);
-    }
     let package = crate::s9pk::S9pk::deserialize_local(&source, None).await?;
     let signatures = package.signatures().await?;
     params.accept_signers = Some(AcceptSigners::Any(
