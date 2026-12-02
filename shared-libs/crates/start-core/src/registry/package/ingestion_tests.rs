@@ -1015,7 +1015,7 @@ async fn http_metadata_never_discovers_endorsements_and_reuses_exact_position() 
 #[tokio::test]
 async fn package_signers_act_only_within_their_version_range() {
     use crate::registry::package::add::{RemovePackageParams, remove_package};
-    use crate::registry::package::index::ReaderParams;
+    use crate::registry::package::index::RequesterParams;
     use crate::registry::package::index::tests::version_info_signed_by;
     use crate::registry::package::version::{ExportPackageVersionParams, export_package_version};
     use crate::s9pk::merkle_archive::source::encrypted::KeyStreamInfo;
@@ -1072,7 +1072,7 @@ async fn package_signers_act_only_within_their_version_range() {
             ExportPackageVersionParams {
                 id: id.clone(),
                 version: version.clone(),
-                reader: ReaderParams {
+                requester: RequesterParams {
                     signer: Some(scoped.clone()),
                 },
             },

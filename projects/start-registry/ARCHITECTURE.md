@@ -169,12 +169,16 @@ Package and OS asset ingestion accept a default-empty `signatures` map alongside
 
 Each package s9pk `RegistryAsset` carries an optional `private` keystream (`KeyStreamInfo`,
 AES-256-CTR with a 128-bit counter) and `readers`, IDs from the admin-only `index.readers`
-directory of labeled keys. A null keystream means plaintext hosting and public visibility. One
-visibility primitive in `registry/package/index.rs` admits a private s9pk to admins, the signers
-authorized for its version, and its readers; versions left without s9pks and packages left without
-versions are hidden. Browsing endpoints, mirrors, and stored-icon references use it, and
-projections drop reader lists for everyone but admins and the version's publishers, and the reader
-directory for non-admins. `package.add` decrypts each URL
+directory of labeled keys. A null keystream means plaintext hosting and public visibility.
+
+Package access is one ordered `Tier` (`registry/package/index.rs`): Unprivileged, Reader,
+Publisher, Admin. A requester is Admin on every package, Publisher on the versions in their
+`PackageInfo.authorized` range, and Reader on the s9pks listing one of their reader keys. Each
+operation requires a minimum tier: a public s9pk Unprivileged, a private one Reader; reader lists,
+the export's reader directory, publishing, mirroring and removing a version Publisher; removing a
+whole package Admin. Versions left without s9pks and packages left without versions are hidden.
+Browsing endpoints, mirrors, and stored-icon references share these checks; the reader directory
+in the full index is admin-only. `package.add` decrypts each URL
 with the submitted keystream before verifying it; `add-mirror` uses the stored keystream.
 `RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS keeps keystreams in its
 private synced index and strips them from the UI-readable registry cache. `package.version.export` returns a

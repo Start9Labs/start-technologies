@@ -8,7 +8,7 @@ use crate::PackageId;
 use crate::context::CliContext;
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
-use crate::registry::package::index::{PackageVersionInfo, ReaderParams};
+use crate::registry::package::index::{PackageVersionInfo, RequesterParams, Tier};
 use crate::registry::reader::ReaderKey;
 use crate::rpc_continuations::Guid;
 use crate::util::VersionString;
@@ -37,7 +37,7 @@ pub struct ExportPackageVersionParams {
     pub version: VersionString,
     #[command(flatten)]
     #[serde(flatten)]
-    pub reader: ReaderParams,
+    pub requester: RequesterParams,
 }
 
 rpc_toolkit::reflect_ts!(ExportPackageVersionParams);
@@ -64,15 +64,15 @@ pub async fn export_package_version(
     ExportPackageVersionParams {
         id,
         version,
-        reader,
+        requester,
     }: ExportPackageVersionParams,
 ) -> Result<PackageVersionExport, Error> {
     let db = ctx.db.peek().await;
-    let reader = reader.reader(&db)?;
+    let requester = requester.requester(&db)?;
     let package = db
         .as_index()
         .as_package()
-        .visible_package(&id, reader.as_ref())?
+        .visible_package(&id, requester.as_ref())?
         .or_not_found(&id)?;
     let not_found = || Error::new(eyre!("{id}@{version}"), ErrorKind::NotFound);
     let mut visible = package
@@ -80,14 +80,12 @@ pub async fn export_package_version(
         .as_idx(&version)
         .ok_or_else(not_found)?
         .clone();
-    if !visible.retain_visible(
-        reader.as_ref(),
-        package.is_publisher(reader.as_ref(), &version)?,
-    )? {
+    let tier = package.tier(requester.as_ref(), Some(&version))?;
+    if !visible.retain_visible(requester.as_ref(), tier)? {
         return Err(not_found());
     }
     let info = visible.de()?;
-    if !package.is_managed_by(reader.as_ref(), &version)? {
+    if tier < Tier::Publisher {
         return Ok(PackageVersionExport {
             info,
             readers: None,
