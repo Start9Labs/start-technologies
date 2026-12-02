@@ -369,13 +369,15 @@ pub async fn recovery_info(
     use std::io::ErrorKind as IoErrorKind;
 
     let root = mountpoint.as_ref().to_owned();
-    let listing = blocking_fs(move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
-        Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
-        backups => {
-            let backups = backups?;
-            Ok(Some((backups.read_dir("")?, backups)))
-        }
-    })
+    let listing = blocking_fs(
+        move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
+            Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
+            backups => {
+                let backups = backups?;
+                Ok(Some((backups.read_dir("")?, backups)))
+            }
+        },
+    )
     .await?;
     let Some((entries, backups)) = listing else {
         return Ok(BTreeMap::new());
@@ -397,12 +399,18 @@ pub async fn recovery_info(
                 dir => dir?,
             };
             let metadata = match dir.read(BackupUnencryptedMetadata::FILE_NAME) {
-                Err(e) if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData) => {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
                     return Ok(None);
                 }
                 metadata => metadata?,
             };
-            Ok(Some((metadata, dir.open_dir(super::ENCRYPTED_DATA_DIR).ok())))
+            Ok(Some((
+                metadata,
+                dir.open_dir(super::ENCRYPTED_DATA_DIR).ok(),
+            )))
         })
         .await?;
         let Some((metadata, crypt)) = candidate else {
