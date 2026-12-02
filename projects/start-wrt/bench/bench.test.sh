@@ -195,6 +195,51 @@ invalid_rpc_json() {
 	ui_rpc fixture.method '{invalid'
 }
 
+# A rig whose console answers the login prompt and runs commands; records every rig argv.
+rig_fixture() {
+	WRT_RIG=fixture-rig
+	RIG_LOG=$TEST_DIR/rig-console.log
+	printf 'StartWRT login: ' >"$RIG_LOG"
+	: >"$TEST_DIR/rig-args"
+	rig() {
+		printf '%s\n' "$*" >>"$TEST_DIR/rig-args"
+		case $1:${2:-} in
+		console:size) stat -c %s "$RIG_LOG" ;;
+		console:since) tail -c +"$(($3 + 1))" "$RIG_LOG" ;;
+		console:type)
+			local line tag
+			IFS= read -r line
+			printf '%s\r\n' "$line" >>"$RIG_LOG"
+			case $line in
+			'') printf 'StartWRT login: ' >>"$RIG_LOG" ;;
+			root) printf 'Password: ' >>"$RIG_LOG" ;;
+			*__BENCH_*)
+				tag=$(grep -Eo '__BENCH_"[0-9]+"__' <<<"$line" | tr -d '"')
+				printf 'fixture output\r\n%s3\r\nroot@StartWRT:~# ' "$tag" >>"$RIG_LOG"
+				;;
+			*) printf 'root@StartWRT:~# ' >>"$RIG_LOG" ;;
+			esac
+			;;
+		*) return 1 ;;
+		esac
+	}
+}
+
+rig_console_login_keeps_password_off_argv() {
+	rig_fixture
+	cmd_console login
+	! grep -qF "$(router_password)" "$TEST_DIR/rig-args"
+	grep -qF "$(router_password)" "$RIG_LOG"
+}
+
+rig_console_run_reports_status() {
+	rig_fixture
+	local out status=0
+	out=$(cmd_console run 'false') || status=$?
+	[ "$status" = 3 ]
+	[ "$out" = 'fixture output' ]
+}
+
 FAILURES=0
 check() {
 	local expected=$1 test=$2 status
@@ -219,4 +264,6 @@ check 0 smoke_vlan_client
 check 0 rpc_json_encoding
 check 0 rpc_remote_authorization_retry
 check 1 invalid_rpc_json
+check 0 rig_console_login_keeps_password_off_argv
+check 0 rig_console_run_reports_status
 [ "$FAILURES" = 0 ]
