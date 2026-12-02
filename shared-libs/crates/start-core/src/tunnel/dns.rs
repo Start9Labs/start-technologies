@@ -21,7 +21,8 @@ use crate::net::dns_update::rfc2136::{
 use crate::net::dns_update::{derive_tsig_key, forwarding_catalog};
 use crate::prelude::*;
 use crate::tunnel::db::{DnsRecordEntry, DnsRecords, TunnelDatabase};
-use crate::tunnel::wg::{DnsConfig, WgServer, WgSubnetConfig};
+use crate::tunnel::wg::{DnsConfig, WgServer};
+use crate::tunnel::wg6;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::io::read_file_to_string;
 use crate::util::sync::SyncMutex;
@@ -47,9 +48,8 @@ struct Injector {
     key: [u8; 32],
 }
 
-/// Every address of a permitted device: its tunnel IPv4, and its IPv6 under the
-/// subnet's prefix.
-fn injectors(server: &WgServer) -> BTreeMap<IpAddr, Injector> {
+/// Permitted device addresses with unambiguous subnet ownership.
+fn injectors(server: &WgServer, ipv6_hosts: &wg6::SubnetIpv6Hosts) -> BTreeMap<IpAddr, Injector> {
     let mut out = BTreeMap::new();
     for (subnet, config) in &server.subnets.0 {
         for (ip, client) in &config.clients.0 {
@@ -63,10 +63,13 @@ fn injectors(server: &WgServer) -> BTreeMap<IpAddr, Injector> {
             };
             out.insert(IpAddr::V4(*ip), injector);
             if let Some(prefix) = config.ipv6 {
-                out.insert(
-                    IpAddr::V6(crate::tunnel::wg6::host_v6(prefix, *ip)),
-                    injector,
-                );
+                let addr = wg6::host_v6(prefix, *ip);
+                if ipv6_hosts
+                    .get(subnet)
+                    .is_some_and(|hosts| hosts.contains(&addr))
+                {
+                    out.insert(IpAddr::V6(addr), injector);
+                }
             }
         }
     }
@@ -155,6 +158,7 @@ pub struct DnsProxyController {
     listeners: SyncMutex<BTreeMap<Ipv4Net, ProxyHandle>>,
     /// Read live by every catalog.
     injectors: Arc<SyncMutex<BTreeMap<IpAddr, Injector>>>,
+    ipv6_hosts: Arc<SyncMutex<wg6::SubnetIpv6Hosts>>,
     catalogs: SyncMutex<BTreeMap<Ipv4Net, Arc<DnsInjector>>>,
 }
 impl DnsProxyController {
@@ -164,6 +168,7 @@ impl DnsProxyController {
             injection_sync: tokio::sync::Mutex::new(()),
             listeners: SyncMutex::new(BTreeMap::new()),
             injectors: Arc::new(SyncMutex::new(BTreeMap::new())),
+            ipv6_hosts: Arc::new(SyncMutex::new(BTreeMap::new())),
             catalogs: SyncMutex::new(BTreeMap::new()),
         }
     }
@@ -205,12 +210,14 @@ impl DnsProxyController {
         )
     }
 
-    /// Reconciles permissions from the latest database, purging revoked records.
+    /// Reconciles DNS access from the latest database, purging revoked records.
     /// Older callers cannot restore a completed revocation.
     pub async fn sync_injection(&self) -> Result<(), Error> {
         let _guard = self.injection_sync.lock().await;
         let server = self.db.peek().await.as_wg().de()?;
-        let injectors = injectors(&server);
+        let ipv6_hosts = wg6::exclusive_subnet_hosts(&server.subnets);
+        let injectors = injectors(&server, &ipv6_hosts);
+        self.ipv6_hosts.replace(ipv6_hosts);
         self.injectors.mutate(|m| *m = injectors.clone());
         let catalogs = self.catalogs.mutate(|catalogs| {
             catalogs.retain(|subnet, _| server.subnets.0.contains_key(subnet));
@@ -272,7 +279,7 @@ impl DnsProxyController {
             };
             let handler = SubnetHandler::new(
                 *subnet,
-                config,
+                self.ipv6_hosts.clone(),
                 InjectingHandler::new(self.catalog(*subnet)?, forwarder),
             );
             // The server's v6 on the subnet's delegated prefix, so v6-sourced
@@ -347,21 +354,16 @@ fn resolv_conf_upstreams(config: &ResolverConfig) -> Vec<SocketAddr> {
 /// Refuses every request from outside its subnet.
 struct SubnetHandler {
     subnet: Ipv4Net,
-    ipv6_hosts: BTreeSet<Ipv6Addr>,
+    ipv6_hosts: Arc<SyncMutex<wg6::SubnetIpv6Hosts>>,
     inner: InjectingHandler,
 }
 
 impl SubnetHandler {
-    fn new(subnet: Ipv4Net, config: &WgSubnetConfig, inner: InjectingHandler) -> Self {
-        let ipv6_hosts = config
-            .ipv6
-            .into_iter()
-            .flat_map(|prefix| {
-                std::iter::once(subnet.addr())
-                    .chain(config.clients.0.keys().copied())
-                    .map(move |ip| crate::tunnel::wg6::host_v6(prefix, ip))
-            })
-            .collect();
+    fn new(
+        subnet: Ipv4Net,
+        ipv6_hosts: Arc<SyncMutex<wg6::SubnetIpv6Hosts>>,
+        inner: InjectingHandler,
+    ) -> Self {
         Self {
             subnet,
             ipv6_hosts,
@@ -372,8 +374,11 @@ impl SubnetHandler {
     fn admits(&self, src: IpAddr) -> bool {
         match src {
             IpAddr::V4(v4) => self.subnet.contains(&v4),
-            // A delegated prefix can span more than one subnet.
-            IpAddr::V6(v6) => self.ipv6_hosts.contains(&v6),
+            IpAddr::V6(v6) => self.ipv6_hosts.peek(|subnets| {
+                subnets
+                    .get(&self.subnet)
+                    .is_some_and(|hosts| hosts.contains(&v6))
+            }),
         }
     }
 }
@@ -452,7 +457,7 @@ mod tests {
     use imbl_value::InternedString;
 
     use super::*;
-    use crate::tunnel::wg::{WgClientKind, WgConfig};
+    use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetConfig};
 
     const SUBNET_A: &str = "10.59.0.1/24";
     const SUBNET_B: &str = "10.59.1.1/24";
@@ -796,33 +801,88 @@ mod tests {
     #[test]
     fn a_devices_ipv6_address_is_the_same_injector() {
         let server = server();
-        let all = injectors(&server);
+        let all = injectors(&server, &wg6::exclusive_subnet_hosts(&server.subnets));
         assert_eq!(all[&v4("10.59.0.2")], all[&device_v6("10.59.0.2")]);
         assert_eq!(all.len(), 5, "two addresses per device on A, one on B");
     }
 
-    #[test]
-    fn proxy_admits_only_its_subnet_even_with_a_shared_ipv6_prefix() {
-        let mut server = server();
-        server.subnets.0.get_mut(&net(SUBNET_B)).unwrap().ipv6 = Some(PREFIX_A.parse().unwrap());
-        let handler = SubnetHandler::new(
-            net(SUBNET_A),
-            &server.subnets.0[&net(SUBNET_A)],
+    fn subnet_handler(dns: &DnsProxyController, subnet: Ipv4Net) -> SubnetHandler {
+        SubnetHandler::new(
+            subnet,
+            dns.ipv6_hosts.clone(),
             InjectingHandler::new(
-                DnsInjector::new(
-                    Vec::new(),
-                    |_| false,
-                    |_| None,
-                    |_| {},
-                    |_, _, _, _| ResponseCode::Refused,
-                ),
+                dns.catalog(subnet).unwrap(),
                 forwarding_catalog(Vec::new(), FORWARD_TIMEOUT).unwrap(),
             ),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn proxy_admits_only_its_subnet_even_with_a_shared_ipv6_prefix() {
+        let mut server = server();
+        server.subnets.0.get_mut(&net(SUBNET_B)).unwrap().ipv6 = Some(PREFIX_A.parse().unwrap());
+        let (_dir, dns) = controller(&server).await;
+        let handler = subnet_handler(&dns, net(SUBNET_A));
         assert!(handler.admits(v4("10.59.0.7")));
         assert!(handler.admits(device_v6("10.59.0.2")));
         assert!(!handler.admits(v4("10.59.1.2")));
         assert!(!handler.admits(device_v6("10.59.1.2")));
         assert!(!handler.admits("2001:db8:1::2".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn ambiguous_ipv6_assignments_grant_no_dns_access() {
+        let mut server = server();
+        let a = server.subnets.0.get_mut(&net(SUBNET_A)).unwrap();
+        a.ipv6 = Some("2001:db8::/120".parse().unwrap());
+        a.clients.0.remove(&"10.59.0.3".parse().unwrap());
+        let psk = device(&server, SUBNET_A, "10.59.0.2").psk.0;
+        let shared: IpAddr = "2001:db8::2".parse().unwrap();
+        let (_dir, dns) = controller(&server).await;
+        let handler_a = subnet_handler(&dns, net(SUBNET_A));
+        assert!(handler_a.admits(shared));
+
+        let b = server.subnets.0.get_mut(&net(SUBNET_B)).unwrap();
+        b.ipv6 = Some("2001:db8::2/127".parse().unwrap());
+        b.clients
+            .0
+            .get_mut(&"10.59.1.2".parse().unwrap())
+            .unwrap()
+            .allow_dns_injection = false;
+        set_server(&dns, &server).await;
+        let handler_b = subnet_handler(&dns, net(SUBNET_B));
+
+        assert!(!handler_a.admits(shared));
+        assert!(!handler_b.admits(shared));
+        assert!(handler_a.admits("2001:db8::1".parse().unwrap()));
+        assert!(handler_b.admits("2001:db8::3".parse().unwrap()));
+        assert!(handler_a.admits(v4("10.59.0.2")));
+        assert!(handler_b.admits(v4("10.59.1.2")));
+        assert_eq!(
+            update(
+                &dns,
+                SUBNET_A,
+                shared,
+                add("ambiguous.example.com", [10, 59, 0, 2]),
+                &psk
+            )
+            .await,
+            ResponseCode::Refused
+        );
+
+        server.subnets.0.get_mut(&net(SUBNET_B)).unwrap().ipv6 = None;
+        set_server(&dns, &server).await;
+        assert!(handler_a.admits(shared));
+        assert_eq!(
+            update(
+                &dns,
+                SUBNET_A,
+                shared,
+                add("unique.example.com", [10, 59, 0, 2]),
+                &psk
+            )
+            .await,
+            ResponseCode::NoError
+        );
     }
 }

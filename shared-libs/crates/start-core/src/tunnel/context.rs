@@ -10,7 +10,7 @@ use http::header::AUTHORIZATION;
 use imbl::OrdMap;
 use imbl_value::InternedString;
 use include_dir::Dir;
-use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+use ipnet::{IpNet, Ipv6Net};
 use patch_db::PatchDb;
 use patch_db::json_ptr::ROOT;
 use rpc_toolkit::yajrc::RpcError;
@@ -149,29 +149,6 @@ pub struct TunnelContextSeed {
 
 const INTRA_SUBNET_TAG: &str = "tunnel-intra-";
 
-fn intra_subnet_v6_hosts(subnets: &WgSubnetMap) -> BTreeMap<Ipv4Net, BTreeSet<Ipv6Addr>> {
-    let mut hosts = BTreeMap::new();
-    let mut owners = BTreeMap::<Ipv6Addr, usize>::new();
-    for (subnet, cfg) in &subnets.0 {
-        let Some(prefix) = cfg.ipv6 else {
-            continue;
-        };
-        let addresses: BTreeSet<_> = std::iter::once(subnet.addr())
-            .chain(cfg.clients.0.keys().copied())
-            .map(|ip| crate::tunnel::wg6::host_v6(prefix, ip))
-            .collect();
-        for addr in &addresses {
-            *owners.entry(*addr).or_default() += 1;
-        }
-        hosts.insert(*subnet, addresses);
-    }
-    for addresses in hosts.values_mut() {
-        addresses.retain(|addr| owners[addr] == 1);
-    }
-    hosts
-}
-
-/// Overlapping IPv6 prefixes must not grant private cross-subnet access.
 fn intra_subnet_rules(
     subnets: &WgSubnetMap,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
@@ -179,7 +156,7 @@ fn intra_subnet_rules(
         format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname \"{WIREGUARD_INTERFACE_NAME}\"");
     let mut v4 = BTreeMap::new();
     let mut v6 = BTreeMap::new();
-    let v6_hosts = intra_subnet_v6_hosts(subnets);
+    let v6_hosts = crate::tunnel::wg6::exclusive_subnet_hosts(subnets);
     for subnet in subnets.0.keys() {
         let net = subnet.trunc();
         let comment = format!("{INTRA_SUBNET_TAG}{net}");
@@ -1042,7 +1019,11 @@ mod tests {
                 WgSubnetConfig {
                     ipv6,
                     clients: WgSubnetClients(BTreeMap::from([(
-                        net.parse::<Ipv4Net>().unwrap().hosts().nth(1).unwrap(),
+                        net.parse::<ipnet::Ipv4Net>()
+                            .unwrap()
+                            .hosts()
+                            .nth(1)
+                            .unwrap(),
                         WgConfig::generate("client".into(), WgClientKind::Client),
                     )])),
                     ..Default::default()
@@ -1113,7 +1094,7 @@ mod tests {
         let mut subnets = isolation_subnets("2001:db8:abcd::a3b:f0/124", "10.59.1.3");
         let subnet_a = "10.59.0.1/24".parse().unwrap();
         let subnet_b = "10.59.1.1/24".parse().unwrap();
-        let hosts = intra_subnet_v6_hosts(&subnets);
+        let hosts = crate::tunnel::wg6::exclusive_subnet_hosts(&subnets);
         assert_eq!(
             hosts[&subnet_a],
             BTreeSet::from([
@@ -1141,7 +1122,7 @@ mod tests {
     #[test]
     fn v6_addresses_shared_between_subnets_get_no_private_accept() {
         let subnets = isolation_subnets("2001:db8:abcd::a3b:0/120", "10.59.1.3");
-        let hosts = intra_subnet_v6_hosts(&subnets);
+        let hosts = crate::tunnel::wg6::exclusive_subnet_hosts(&subnets);
         let shared = "2001:db8:abcd::a3b:1".parse().unwrap();
         assert!(hosts.values().all(|addresses| !addresses.contains(&shared)));
         assert!(
