@@ -363,21 +363,26 @@ export default class DrivesPage {
     }
 
     const sameDevice = osDrive.stablePath === dataDrive.stablePath
-    const dataHasStartOS = !!toGuid(dataDrive)
-
-    // Scenario 1: Same drive, has StartOS data, preserving → no warning
-    if (sameDevice && dataHasStartOS && this.preserveData()) {
-      this.installOs(false)
+    if (this.preserveData()) {
+      const otherStartOsData =
+        (!sameDevice && this.isStartOsPoolGuid(osDrive.guid)) ||
+        osDrive.partitions.filter(p => this.isStartOsPoolGuid(p.guid)).length >
+          Number(sameDevice)
+      if (sameDevice && !otherStartOsData) {
+        this.installOs(false)
+      } else {
+        this.showPreserveWarning(
+          otherStartOsData
+            ? 'The OS drive contains other StartOS data, which will be overwritten.'
+            : 'Data on the OS drive may be overwritten.',
+          sameDevice
+            ? 'Only one StartOS data pool on this drive will be preserved.'
+            : 'your StartOS data on the data drive will be preserved.',
+        )
+      }
       return
     }
 
-    // Scenario 2: Different drives, preserving data → warn OS only
-    if (!sameDevice && this.preserveData()) {
-      this.showOsDriveWarning(!!toGuid(osDrive))
-      return
-    }
-
-    // Scenario 3: All other cases → warn about overwriting
     this.showFullWarning(sameDevice)
   }
 
@@ -442,19 +447,14 @@ export default class DrivesPage {
       })
   }
 
-  // Only the kept pool survives installation (protected_partition in
-  // os_install/mod.rs); a pool on a separate OS drive is overwritten.
-  private showOsDriveWarning(osHasStartOS: boolean) {
-    const osWarning = osHasStartOS
-      ? 'The OS drive contains other StartOS data, which will be overwritten.'
-      : 'Data on the OS drive may be overwritten.'
+  private showPreserveWarning(osWarning: i18nKey, dataWarning: i18nKey) {
     this.dialogs
       .openConfirm({
         label: 'Warning',
         data: {
           content: `<ul>
 <li class="g-negative">${this.i18n.transform(osWarning)}</li>
-<li class="g-positive">${this.i18n.transform('your StartOS data on the data drive will be preserved.')}</li>
+<li class="g-positive">${this.i18n.transform(dataWarning)}</li>
 </ul>` as i18nKey,
           yes: 'Continue',
           no: 'Cancel',

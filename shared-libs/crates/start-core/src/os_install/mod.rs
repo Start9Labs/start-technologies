@@ -1,3 +1,4 @@
+use std::io::ErrorKind as IoErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,7 +24,9 @@ use crate::s9pk::merkle_archive::source::multi_cursor_file::MultiCursorFile;
 use crate::setup::SetupInfo;
 use crate::util::Invoke;
 use crate::util::future::NonDetachingJoinHandle;
-use crate::util::io::{TmpDir, delete_dir, delete_file, open_file, write_file_atomic};
+use crate::util::io::{
+    TmpDir, delete_dir, delete_file, open_file, read_file_to_string, write_file_atomic,
+};
 use crate::util::serde::IoFormat;
 
 pub(crate) mod gpt;
@@ -96,17 +99,29 @@ async fn partition(
     disk_path: &Path,
     capacity: u64,
     partition_table: Option<PartitionTable>,
-    protect: Option<&Path>,
+    preserved: Option<&PreservedInstall<'_>>,
     use_efi: bool,
 ) -> Result<OsPartitionInfo, Error> {
-    let partition_type = match (protect.is_none(), partition_table) {
-        (true, _) | (_, None) => PartitionTable::Gpt,
-        (_, Some(t)) => t,
+    let protect = preserved.and_then(|p| p.protected_partition);
+    quiesce::quiesce_disk(disk_path).await?;
+    let part_info = match (protect, partition_table) {
+        (Some(part), Some(PartitionTable::Mbr)) => {
+            mbr::write_layout(disk_path, capacity, Some(part)).await?
+        }
+        _ => gpt::write_layout(disk_path, capacity, protect, use_efi).await?,
     };
-    match partition_type {
-        PartitionTable::Gpt => gpt::partition(disk_path, capacity, protect, use_efi).await,
-        PartitionTable::Mbr => mbr::partition(disk_path, capacity, protect).await,
+    if let Some(preserved) = preserved {
+        // The obsolete nodes still address the old extents before the kernel update.
+        for device in preserved.discarded_pool_devices() {
+            Command::new("wipefs")
+                .args(["--all", "--types", "LVM2_member"])
+                .arg(device)
+                .invoke(ErrorKind::DiskManagement)
+                .await?;
+        }
     }
+    quiesce::update_partition_table(disk_path).await?;
+    Ok(part_info)
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -135,14 +150,64 @@ struct DataDrive {
 
 rpc_toolkit::reflect_ts!(DataDrive);
 
-/// What install-os will do with the data drive, decided before any disk is
-/// written to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DataDrivePlan {
-    /// Provision a fresh pool (the user chose "Overwrite").
     Create,
-    /// Attach the existing pool with this VG guid (the user chose "Preserve").
-    Attach(InternedString),
+    Attach {
+        guid: InternedString,
+        protected_partition: Option<PathBuf>,
+    },
+}
+
+struct PreservedInstall<'a> {
+    os_disk: &'a DiskInfo,
+    guid: &'a str,
+    protected_partition: Option<&'a Path>,
+}
+
+impl PreservedInstall<'_> {
+    /// StartOS PVs discarded from the OS disk during Preserve.
+    fn discarded_pool_devices(&self) -> impl Iterator<Item = &Path> {
+        pool_devices(self.os_disk)
+            .map(|(path, _)| path)
+            .filter(move |path| Some(*path) != self.protected_partition)
+    }
+}
+
+fn pool_devices(disk: &DiskInfo) -> impl Iterator<Item = (&Path, &InternedString)> {
+    std::iter::once((disk.stable_path.as_path(), disk.guid.as_ref()))
+        .chain(
+            disk.partitions
+                .iter()
+                .map(|part| (part.stable_path.as_path(), part.guid.as_ref())),
+        )
+        .filter_map(|(path, guid)| {
+            guid.filter(|g| is_startos_pool_guid(g))
+                .map(|g| (path, g))
+        })
+}
+
+fn attach_pool(
+    disks: &[DiskInfo],
+    guid: &InternedString,
+    protected_partition: Option<&Path>,
+) -> Result<DataDrivePlan, Error> {
+    if disks
+        .iter()
+        .flat_map(pool_devices)
+        .filter(|(_, other)| *other == guid)
+        .nth(1)
+        .is_some()
+    {
+        return Err(Error::new(
+            eyre!("{}", t!("os-install.ambiguous-pool", guid = guid)),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(DataDrivePlan::Attach {
+        guid: guid.clone(),
+        protected_partition: protected_partition.map(Path::to_owned),
+    })
 }
 
 /// The whole disk holding the installer's live medium, which may be mounted from a partition.
@@ -205,38 +270,23 @@ fn plan_data_drive(
     }
     let target = data_drive.stable_path.as_path();
     let disk = disks.iter().find(|d| d.stable_path == target);
-    let disk_pool = disk.and_then(|d| d.guid.as_ref().filter(|g| is_startos_pool_guid(g)).cloned());
-    let partition_pool = disk.and_then(|d| {
-        d.partitions.iter().find_map(|p| {
-            p.guid
-                .as_ref()
-                .filter(|g| is_startos_pool_guid(g))
-                .cloned()
-                .map(|g| (p.stable_path.clone(), g))
-        })
-    });
-
-    // A pre-installed device (e.g. a Raspberry Pi) offers its data partition as
-    // its own drive, so `target` can be a partition path that this enumeration
-    // lists only nested under its disk, not as a top-level DiskInfo. Resolve the
-    // pool on that exact partition directly so Preserve attaches it.
-    if disk.is_none() {
-        if let Some(guid) = disks.iter().find_map(|d| {
-            d.partitions
-                .iter()
-                .find(|p| p.stable_path == target)
-                .and_then(|p| p.guid.as_ref().filter(|g| is_startos_pool_guid(g)).cloned())
+    let pool = if let Some(disk) = disk {
+        pool_devices(disk).next()
+    } else {
+        // The installer also lists a pre-installed data partition as a drive.
+        if let Some((parent, guid)) = disks.iter().find_map(|disk| {
+            pool_devices(disk)
+                .find(|(device, _)| *device == target)
+                .map(|(_, guid)| (disk.stable_path.as_path(), guid))
         }) {
-            return Ok(DataDrivePlan::Attach(guid));
+            return attach_pool(disks, guid, (os_drive == Some(parent)).then_some(target));
         }
-    }
+        None
+    };
 
-    let same_drive = os_drive == Some(target);
-    match (same_drive, disk_pool, partition_pool) {
-        // Pool spans the whole data drive: preservable only if the OS goes
-        // elsewhere — OS partitions can't be carved out of a whole-disk PV.
-        (false, Some(guid), _) => Ok(DataDrivePlan::Attach(guid)),
-        (true, Some(_), _) => Err(Error::new(
+    match (os_drive == Some(target), pool) {
+        (false, Some((device, guid))) if device == target => attach_pool(disks, guid, None),
+        (true, Some((device, _))) if device == target => Err(Error::new(
             eyre!(
                 "{}",
                 t!(
@@ -246,10 +296,8 @@ fn plan_data_drive(
             ),
             ErrorKind::InvalidRequest,
         )),
-        // Pool on a partition of the data drive: preservable only if the OS
-        // shares the drive, where that partition gets protected.
-        (true, None, Some((_, guid))) => Ok(DataDrivePlan::Attach(guid)),
-        (false, None, Some((partition, _))) if os_drive.is_some() => Err(Error::new(
+        (true, Some((partition, guid))) => attach_pool(disks, guid, Some(partition)),
+        (false, Some((partition, _))) if os_drive.is_some() => Err(Error::new(
             eyre!(
                 "{}",
                 t!(
@@ -260,7 +308,7 @@ fn plan_data_drive(
             ),
             ErrorKind::InvalidRequest,
         )),
-        (false, None, Some((partition, _))) => Err(Error::new(
+        (false, Some((partition, _))) => Err(Error::new(
             eyre!(
                 "{}",
                 t!(
@@ -271,7 +319,7 @@ fn plan_data_drive(
             ),
             ErrorKind::InvalidRequest,
         )),
-        (_, None, None) => Err(Error::new(
+        (_, None) => Err(Error::new(
             eyre!(
                 "{}",
                 t!(
@@ -284,39 +332,38 @@ fn plan_data_drive(
     }
 }
 
-/// The partition of the OS disk that survives installation: the kept pool's own.
-/// Any other pool on the OS disk is overwritten.
-fn protected_partition(os_disk: &DiskInfo, plan: Option<&DataDrivePlan>) -> Option<PathBuf> {
-    let Some(DataDrivePlan::Attach(guid)) = plan else {
-        return None;
-    };
-    os_disk
-        .partitions
-        .iter()
-        .find(|p| p.guid.as_ref() == Some(guid))
-        .map(|p| p.stable_path.clone())
+struct InstallOsResult {
+    part_info: OsPartitionInfo,
+    rootfs: TmpMountGuard,
+    mok_enrolled: bool,
 }
 
-pub struct InstallOsResult {
-    pub part_info: OsPartitionInfo,
-    pub rootfs: TmpMountGuard,
-    pub mok_enrolled: bool,
+async fn config_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, Error> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == IoErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+    .with_ctx(|_| (ErrorKind::Filesystem, path.display().to_string()))
 }
 
-/// Whether a config completed setup for the pool with this guid.
-/// A config without `disk.guid` never reached setup.
-async fn config_belongs_to(config: &Path, guid: &str) -> bool {
-    tokio::fs::read_to_string(config.join("disk.guid"))
-        .await
-        .map_or(false, |previous| previous.trim() == guid)
+/// A missing marker is incomplete setup; a failed read aborts preservation.
+async fn config_belongs_to(config: &Path, guid: &str) -> Result<bool, Error> {
+    if !config_metadata(config).await?.is_some_and(|m| m.is_dir()) {
+        return Ok(false);
+    }
+    let marker = config.join("disk.guid");
+    if !config_metadata(&marker).await?.is_some_and(|m| m.is_file()) {
+        return Ok(false);
+    }
+    Ok(read_file_to_string(marker).await?.trim() == guid)
 }
 
-/// The OS root on this disk of a previous install of the pool with this guid.
-/// A root belonging to any other pool is never returned: its config must not reach
-/// the new system.
-/// Only valid before `partition`, which rewrites the OS partitions and takes that
-/// filesystem with them.
-async fn previous_os_root(disk_path: &Path, guid: &str) -> Option<PathBuf> {
+/// The mounted OS root whose setup completed for the kept pool.
+async fn previous_os_root(
+    disk_path: &Path,
+    guid: &str,
+) -> Result<Option<(PathBuf, TmpMountGuard)>, Error> {
     for idx in 1..=16 {
         let part = partition_for(disk_path, idx);
         if tokio::fs::metadata(&part).await.is_err() {
@@ -326,39 +373,30 @@ async fn previous_os_root(disk_path: &Path, guid: &str) -> Option<PathBuf> {
             match TmpMountGuard::mount(&BlockDev::new(part.clone()), MountType::ReadOnly).await {
                 Ok(guard) => guard,
                 Err(e) => {
-                    // Most partitions on the disk legitimately are not a StartOS root.
                     tracing::debug!("not a previous StartOS root: {}: {e}", part.display());
                     continue;
                 }
             };
         let belongs = config_belongs_to(&guard.path().join("config"), guid).await;
-        guard.unmount().await.log_err();
-        if belongs {
-            return Some(part);
+        if matches!(&belongs, Ok(true)) {
+            return Ok(Some((part, guard)));
         }
+        guard.unmount().await.log_err();
+        belongs?;
     }
-    None
+    Ok(None)
 }
 
-async fn previous_os_version(root: PathBuf) -> Option<exver::Version> {
-    let guard = TmpMountGuard::mount(&BlockDev::new(root), MountType::ReadOnly)
+async fn previous_os_version(config: &Path) -> Option<exver::Version> {
+    let image = preserved_os_image(config).await?;
+    let version = Command::new("unsquashfs")
+        .arg("-cat")
+        .arg(image)
+        .arg("usr/lib/startos/VERSION.txt")
+        .invoke(ErrorKind::ParseSysInfo)
         .await
         .log_err()?;
-    let config = guard.path().join("config");
-    let version = async {
-        let image = preserved_os_image(&config).await?;
-        let version = Command::new("unsquashfs")
-            .arg("-cat")
-            .arg(image)
-            .arg("usr/lib/startos/VERSION.txt")
-            .invoke(ErrorKind::ParseSysInfo)
-            .await
-            .log_err()?;
-        String::from_utf8(version).ok()?.trim().parse().ok()
-    }
-    .await;
-    guard.unmount().await.log_err();
-    version
+    String::from_utf8(version).ok()?.trim().parse().ok()
 }
 
 async fn preserved_os_image(config: &Path) -> Option<PathBuf> {
@@ -368,13 +406,9 @@ async fn preserved_os_image(config: &Path) -> Option<PathBuf> {
     Some(config.join(image))
 }
 
-/// Rejects an unmigratable version before installation writes the target.
-/// Missing image metadata allows preservation, keeping legacy directory-root installs eligible.
-async fn check_preserved_version(disk_path: &Path, guid: &str) -> Result<(), Error> {
-    let Some(root) = previous_os_root(disk_path, guid).await else {
-        return Ok(());
-    };
-    match previous_os_version(root).await {
+/// Keeps legacy directory-root installs eligible without image metadata.
+async fn check_preserved_version(disk_path: &Path, config: &Path) -> Result<(), Error> {
+    match previous_os_version(config).await {
         Some(version) if !crate::version::can_migrate_from(version.clone()) => Err(Error::new(
             eyre!(
                 "{}",
@@ -393,9 +427,7 @@ async fn check_preserved_version(disk_path: &Path, guid: &str) -> Result<(), Err
 
 const CONFIG_BAK: &str = "/tmp/config.bak";
 const CONFIG_BAK_STAGED: &str = "/tmp/config.bak.staged";
-/// Records the disk and pool CONFIG_BAK was preserved for: /tmp survives a failed
-/// install attempt within one boot, and only a leftover for the same disk and pool
-/// may be restored.
+/// A retry restores a backup only for the same disk and pool.
 const CONFIG_BAK_SRC: &str = "/tmp/config.bak.src";
 
 fn config_bak_source(disk_path: &Path, guid: &str) -> String {
@@ -413,14 +445,9 @@ async fn config_bak_matches(disk_path: &Path, guid: &str) -> bool {
         .map_or(false, |s| s == config_bak_source(disk_path, guid))
 }
 
-/// Copy the config of the previous install of the kept pool aside, for `install_os_to`
-/// to restore once the disk has been rewritten.
-///
-/// Errors fail the install. This runs before `partition` touches a byte, so aborting
-/// costs the user a retry, whereas continuing would let `mkfs` destroy the only copy
-/// of a config we were asked to keep.
+/// The caller must abort installation if staging the kept config fails.
 async fn preserve_config(disk_path: &Path, guid: &str) -> Result<(), Error> {
-    let Some(old_root) = previous_os_root(disk_path, guid).await else {
+    let Some((old_root, guard)) = previous_os_root(disk_path, guid).await? else {
         tracing::info!(
             "no previous StartOS root for {guid} on {}; nothing to preserve",
             disk_path.display()
@@ -432,18 +459,15 @@ async fn preserve_config(disk_path: &Path, guid: &str) -> Result<(), Error> {
     };
     tracing::info!("preserving config from {}", old_root.display());
 
-    let guard = TmpMountGuard::mount(&BlockDev::new(old_root), MountType::ReadOnly).await?;
+    let config = guard.path().join("config");
     let res = async {
-        // Staged, then renamed: the restore takes whatever sits at CONFIG_BAK, so a
-        // half-copied tree must never occupy it. Pruning the copy rather than the
-        // original also leaves the previous install untouched if this fails.
-        // Anything added here must leave overlay/var/lib/dkms and overlay/etc/shadow
-        // alone — they hold the Secure Boot MOK key and the password that enrolls it.
+        check_preserved_version(disk_path, &config).await?;
+        // Keep the enrolled MOK key and its enrollment password.
         delete_dir(CONFIG_BAK_STAGED).await?;
         clear_config_bak().await?;
         Command::new("cp")
             .arg("-r")
-            .arg(guard.path().join("config"))
+            .arg(config)
             .arg(CONFIG_BAK_STAGED)
             .invoke(crate::ErrorKind::Filesystem)
             .await?;
@@ -461,34 +485,32 @@ async fn preserve_config(disk_path: &Path, guid: &str) -> Result<(), Error> {
     res
 }
 
-pub async fn install_os_to(
+async fn install_os_to(
     squashfs_path: impl AsRef<Path>,
     disk_path: impl AsRef<Path>,
     capacity: u64,
     partition_table: Option<PartitionTable>,
-    protect: Option<impl AsRef<Path>>,
-    preserved_pool: Option<&str>,
+    preserved: Option<PreservedInstall<'_>>,
     arch: &str,
     use_efi: bool,
 ) -> Result<InstallOsResult, Error> {
     let squashfs_path = squashfs_path.as_ref();
     let disk_path = disk_path.as_ref();
-    let protect = protect.as_ref().map(|p| p.as_ref());
 
-    // Must precede `partition`, which rewrites the OS partitions: afterwards the
-    // previous root is gone, so the backup finds nothing and a preserve install comes
-    // back with an empty config — taking with it, among other things, the MOK key whose
-    // certificate is already enrolled in firmware, leaving Secure Boot refusing every
-    // module signed with its replacement.
-    if let Some(guid) = preserved_pool {
-        preserve_config(disk_path, guid).await?;
+    if let Some(ref previous) = preserved {
+        preserve_config(disk_path, previous.guid).await?;
     } else {
-        // The restore below is unconditional, so a run that preserves nothing must not
-        // inherit a backup an earlier attempt in this boot left behind.
         clear_config_bak().await?;
     }
 
-    let part_info = partition(disk_path, capacity, partition_table, protect, use_efi).await?;
+    let part_info = partition(
+        disk_path,
+        capacity,
+        partition_table,
+        preserved.as_ref(),
+        use_efi,
+    )
+    .await?;
 
     if let Some(efi) = part_info.extra_boot.get("efi") {
         Command::new("mkfs.vfat")
@@ -813,13 +835,15 @@ async fn install_os_inner(
             }
         }
 
-        if let Some(DataDrivePlan::Attach(guid)) = &data_plan {
-            check_preserved_version(&disk.stable_path, guid).await?;
-        }
-
-        let protect = protected_partition(disk, data_plan.as_ref());
-        let preserved_pool = match &data_plan {
-            Some(DataDrivePlan::Attach(guid)) => Some(&**guid),
+        let preserved = match &data_plan {
+            Some(DataDrivePlan::Attach {
+                guid,
+                protected_partition,
+            }) => Some(PreservedInstall {
+                os_disk: disk,
+                guid,
+                protected_partition: protected_partition.as_deref(),
+            }),
             _ => None,
         };
 
@@ -834,8 +858,7 @@ async fn install_os_inner(
             &disk.stable_path,
             disk.capacity,
             disk.partition_table,
-            protect.as_ref(),
-            preserved_pool,
+            preserved,
             crate::ARCH,
             use_efi,
         )
@@ -868,9 +891,7 @@ async fn install_os_inner(
 
     if let Some(data_drive) = data_drive {
         match data_plan {
-            // Validated pre-install: the pool this resolves to was protected
-            // during the install (same-drive) or on a drive left untouched.
-            Some(DataDrivePlan::Attach(guid)) => {
+            Some(DataDrivePlan::Attach { guid, .. }) => {
                 setup_info.guid = Some(guid);
                 setup_info.attach = true;
             }
@@ -936,7 +957,6 @@ pub async fn cli_install_os(
         &disk,
         capacity,
         partition_table,
-        None::<&str>,
         None,
         &*arch,
         use_efi,
@@ -960,12 +980,28 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
         std::fs::create_dir(&config).unwrap();
-        assert!(!config_belongs_to(&config, "EMBASSY_AAAA").await);
+        assert!(!config_belongs_to(&config, "EMBASSY_AAAA").await.unwrap());
 
-        std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA\n").unwrap();
-        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await);
-        assert!(!config_belongs_to(&config, "EMBASSY_BBBB").await);
-        assert!(!config_belongs_to(&config, "EMBASSY_AAAA_UNENC").await);
+        let marker = config.join("disk.guid");
+        std::fs::write(&marker, "EMBASSY_AAAA\n").unwrap();
+        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await.unwrap());
+        assert!(!config_belongs_to(&config, "EMBASSY_BBBB").await.unwrap());
+        assert!(!config_belongs_to(&config, "EMBASSY_AAAA_UNENC").await.unwrap());
+
+        std::fs::write(&marker, [0xff]).unwrap();
+        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn config_requires_its_own_regular_setup_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let other = root.path().join("other");
+        std::fs::write(&other, "EMBASSY_AAAA").unwrap();
+        std::os::unix::fs::symlink(other, config.join("disk.guid")).unwrap();
+
+        assert!(!config_belongs_to(&config, "EMBASSY_AAAA").await.unwrap());
     }
 
     #[tokio::test]
@@ -1004,7 +1040,7 @@ mod tests {
         std::fs::create_dir(root.path().join("next")).unwrap();
         std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA").unwrap();
 
-        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await);
+        assert!(config_belongs_to(&config, "EMBASSY_AAAA").await.unwrap());
         assert_eq!(preserved_os_image(&config).await, None);
     }
 
@@ -1163,7 +1199,13 @@ mod tests {
         let disks = vec![single_drive_035()];
         let plan =
             plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve("/dev/sda")).unwrap();
-        assert_eq!(plan, DataDrivePlan::Attach("EMBASSY_AAAA".into()));
+        assert_eq!(
+            plan,
+            DataDrivePlan::Attach {
+                guid: "EMBASSY_AAAA".into(),
+                protected_partition: Some(PathBuf::from("/dev/sda4")),
+            }
+        );
     }
 
     /// The data-loss case: the pool lives on a partition of the selected data
@@ -1184,7 +1226,13 @@ mod tests {
         ];
         let plan =
             plan_data_drive(&disks, Some(Path::new("/dev/sdb")), &preserve("/dev/sda")).unwrap();
-        assert_eq!(plan, DataDrivePlan::Attach("EMBASSY_AAAA".into()));
+        assert_eq!(
+            plan,
+            DataDrivePlan::Attach {
+                guid: "EMBASSY_AAAA".into(),
+                protected_partition: None,
+            }
+        );
     }
 
     #[test]
@@ -1236,7 +1284,13 @@ mod tests {
     fn preinstalled_device_attach_rules() {
         let disks = vec![disk("/dev/sda", Some("EMBASSY_AAAA"), vec![])];
         let plan = plan_data_drive(&disks, None, &preserve("/dev/sda")).unwrap();
-        assert_eq!(plan, DataDrivePlan::Attach("EMBASSY_AAAA".into()));
+        assert_eq!(
+            plan,
+            DataDrivePlan::Attach {
+                guid: "EMBASSY_AAAA".into(),
+                protected_partition: None,
+            }
+        );
 
         let disks = vec![single_drive_035()];
         let err = plan_data_drive(&disks, None, &preserve("/dev/sda")).unwrap_err();
@@ -1259,25 +1313,57 @@ mod tests {
             ],
         )];
         let plan = plan_data_drive(&disks, None, &preserve("/dev/mmcblk0p5")).unwrap();
-        assert_eq!(plan, DataDrivePlan::Attach("EMBASSY_AAAA_UNENC".into()));
+        assert_eq!(
+            plan,
+            DataDrivePlan::Attach {
+                guid: "EMBASSY_AAAA_UNENC".into(),
+                protected_partition: None,
+            }
+        );
     }
 
     #[test]
-    fn only_the_kept_pool_is_protected() {
-        let os_disk = single_drive_035();
-        let kept = DataDrivePlan::Attach("EMBASSY_AAAA".into());
-        assert_eq!(
-            protected_partition(&os_disk, Some(&kept)),
-            Some(PathBuf::from("/dev/sda4"))
-        );
+    fn only_the_selected_pool_survives_on_the_os_disk() {
+        let mut os_disk = single_drive_035();
+        os_disk.partitions.extend([
+            partition("/dev/sda5", Some("STARTOS_BBBB")),
+            partition("/dev/sda6", Some("unrelated-vg")),
+        ]);
+        let disks = [os_disk, disk("/dev/sdb", Some("STARTOS_CCCC"), vec![])];
+        for (selection, kept, discarded) in [
+            ("/dev/sda", Some("/dev/sda4"), vec!["/dev/sda5"]),
+            ("/dev/sda5", Some("/dev/sda5"), vec!["/dev/sda4"]),
+            ("/dev/sdb", None, vec!["/dev/sda4", "/dev/sda5"]),
+        ] {
+            let DataDrivePlan::Attach {
+                guid,
+                protected_partition,
+            } = plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve(selection)).unwrap()
+            else {
+                panic!("expected to attach an existing pool");
+            };
+            assert_eq!(protected_partition.as_deref(), kept.map(Path::new));
+            let plan = PreservedInstall {
+                os_disk: &disks[0],
+                guid: &guid,
+                protected_partition: protected_partition.as_deref(),
+            };
+            assert_eq!(
+                plan.discarded_pool_devices().collect::<Vec<_>>(),
+                discarded.into_iter().map(Path::new).collect::<Vec<_>>(),
+            );
+        }
+    }
 
-        let elsewhere = DataDrivePlan::Attach("EMBASSY_BBBB".into());
-        assert_eq!(protected_partition(&os_disk, Some(&elsewhere)), None);
-        assert_eq!(
-            protected_partition(&os_disk, Some(&DataDrivePlan::Create)),
-            None
-        );
-        assert_eq!(protected_partition(&os_disk, None), None);
+    #[test]
+    fn a_pool_with_multiple_candidate_devices_cannot_be_preserved() {
+        let disks = [
+            single_drive_035(),
+            disk("/dev/sdb", Some("EMBASSY_AAAA"), vec![]),
+        ];
+        let err =
+            plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve("/dev/sdb")).unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::InvalidRequest));
     }
 
     #[test]

@@ -1120,4 +1120,5 @@ export default {
   1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'La unidad del sistema operativo contiene otros datos de StartOS, que se sobrescribirán.',
+  1329: 'Solo se conservará un grupo de datos de StartOS en esta unidad.',
 } satisfies i18n

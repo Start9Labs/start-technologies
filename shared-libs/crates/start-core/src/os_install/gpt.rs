@@ -5,7 +5,6 @@ use gpt::disk::LogicalBlockSize;
 
 use crate::disk::OsPartitionInfo;
 use crate::disk::format::supported_block_size;
-use crate::os_install::quiesce::{quiesce_disk, update_partition_table};
 use crate::os_install::{partition_for, same_device};
 use crate::prelude::*;
 
@@ -53,12 +52,7 @@ pub(crate) fn largest_aligned_free_bytes(gpt: &gpt::GptDisk<Device>) -> Result<u
         })
 }
 
-/// Synchronous core of `partition()`: writes a fresh GPT to `device` placing
-/// efi/bios + boot + root, then either re-creates the protected data partition
-/// at its existing LBAs or fills the trailing free space with a new one.
-///
-/// Split out so unit tests can drive it against a sparse file without going
-/// through `quiesce_disk` / `partx --update`, which need a real block device.
+/// A protected data partition retains its existing LBAs.
 fn build_gpt_layout(
     device: Device,
     capacity: u64,
@@ -202,7 +196,7 @@ fn existing_partition_lbas(
         .map(|(_, p)| (p.first_lba, p.last_lba)))
 }
 
-pub async fn partition(
+pub(super) async fn write_layout(
     disk_path: &Path,
     capacity: u64,
     protect: Option<&Path>,
@@ -222,8 +216,6 @@ pub async fn partition(
     }
 
     let block_size = supported_block_size(disk_path).await?;
-
-    quiesce_disk(disk_path).await?;
 
     let disk_path = disk_path.to_owned();
     let disk_path_clone = disk_path.clone();
@@ -272,8 +264,6 @@ pub async fn partition(
     })
     .await
     .unwrap()?;
-
-    update_partition_table(&disk_path).await?;
 
     let mut extra_boot = std::collections::BTreeMap::new();
     let bios;

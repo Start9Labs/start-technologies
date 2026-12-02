@@ -4,7 +4,6 @@ use color_eyre::eyre::eyre;
 use mbrman::{CHS, MBR, MBRPartitionEntry};
 
 use crate::disk::OsPartitionInfo;
-use crate::os_install::quiesce::{quiesce_disk, update_partition_table};
 use crate::os_install::{partition_for, same_device};
 use crate::prelude::*;
 
@@ -15,7 +14,7 @@ const ROOT_TARGET_END_SECTOR: u32 = 33556480;
 /// Floor for elastic-root shrink. 12 GiB of root after boot.
 const ROOT_MIN_END_SECTOR: u32 = BOOT_END_SECTOR + 12 * 1024 * 1024 * 2;
 
-pub async fn partition(
+pub(super) async fn write_layout(
     disk_path: &Path,
     capacity: u64,
     protect: Option<&Path>,
@@ -32,8 +31,6 @@ pub async fn partition(
             ));
         }
     }
-
-    quiesce_disk(disk_path).await?;
 
     let disk_path = disk_path.to_owned();
     let disk_path_clone = disk_path.clone();
@@ -148,8 +145,6 @@ pub async fn partition(
     })
     .await
     .unwrap()?;
-
-    update_partition_table(&disk_path).await?;
 
     Ok(OsPartitionInfo {
         bios: None,

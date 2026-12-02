@@ -77,14 +77,10 @@ async fn dm_name(dev: &Path) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Every device-mapper device stacked on `partitions`, ordered top-of-stack
-/// first (deepest holder first) so `dmsetup remove` never hits a still-held
-/// parent. Walks the holder graph in sysfs, so it only ever returns devices
-/// that actually build on the target disk — a live boot medium on another disk
-/// (e.g. a Ventoy `/dev/mapper` device) is never reached, and so never removed.
-async fn stacked_dm_devices(partitions: &[PathBuf]) -> Vec<PathBuf> {
+/// Device-mapper holders, deepest first.
+async fn stacked_dm_devices(devices: &[PathBuf]) -> Vec<PathBuf> {
     let mut depth: BTreeMap<PathBuf, usize> = BTreeMap::new();
-    let mut frontier: Vec<PathBuf> = partitions.to_vec();
+    let mut frontier: Vec<PathBuf> = devices.to_vec();
     let mut d = 0usize;
     while !frontier.is_empty() && d < 64 {
         let mut next = Vec::new();
@@ -124,25 +120,14 @@ async fn target_vgs(target_devs: &BTreeSet<PathBuf>) -> Vec<String> {
     vgs.into_iter().collect()
 }
 
-/// Best-effort teardown of OS-level claims (mounts, swap, LVM, dm, btrfs scan
-/// cache) on `disk_path` **and only `disk_path`**. Every step is scoped to the
-/// target disk's own partitions and the devices stacked on them, so a live boot
-/// medium on another disk — notably a Ventoy `/dev/mapper` device the running OS
-/// reads from — is never torn down (it doesn't build on the target disk, so it
-/// never enters any of these sets). Doesn't touch on-disk bytes, so `protect`ed
-/// partitions stay intact. Failures are logged and ignored — the subsequent
-/// `partx --update` is the source of truth.
+/// Best-effort release of OS claims on the target disk and its holders.
+/// Leaves on-disk data intact.
 pub async fn quiesce_disk(disk_path: &Path) -> Result<(), Error> {
-    let partitions = list_partitions(disk_path).await?;
+    let mut devices = list_partitions(disk_path).await?;
+    devices.push(canonical(disk_path).await);
 
-    let dm_devices = stacked_dm_devices(&partitions).await;
-
-    // Canonical set of every block device that belongs to the target disk.
-    let mut target_devs: BTreeSet<PathBuf> = BTreeSet::new();
-    for part in &partitions {
-        target_devs.insert(canonical(part).await);
-    }
-    target_devs.extend(dm_devices.iter().cloned());
+    let dm_devices = stacked_dm_devices(&devices).await;
+    let target_devs: BTreeSet<_> = devices.iter().chain(&dm_devices).cloned().collect();
 
     // swapoff only the target's own devices.
     for dev in &target_devs {
@@ -204,9 +189,8 @@ pub async fn quiesce_disk(disk_path: &Path) -> Result<(), Error> {
         }
     }
 
-    // Drop btrfs scan cache for the target's partitions only, so a later mount
-    // doesn't race with a pending re-scan.
-    for part in &partitions {
+    // Drop Btrfs scan references before the kernel reloads the partition table.
+    for part in &devices {
         if let Err(e) = Command::new("btrfs")
             .arg("device")
             .arg("scan")

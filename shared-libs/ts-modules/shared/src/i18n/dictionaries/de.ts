@@ -1120,4 +1120,5 @@ export default {
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Das OS-Laufwerk enthält weitere StartOS-Daten, die überschrieben werden.',
+  1329: 'Nur ein StartOS-Datenpool auf diesem Laufwerk bleibt erhalten.',
 } satisfies i18n
