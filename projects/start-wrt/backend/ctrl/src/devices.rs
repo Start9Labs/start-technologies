@@ -1408,22 +1408,29 @@ struct Solicitation {
     probe: bool,
 }
 
-/// Each of the MAC's neighbor and lease addresses in a profile's subnet whose
-/// VLAN is not among those held.
+/// Every known address on an unheard profile remains eligible for solicitation.
 fn solicitations(
     mac: &str,
     networks: &[ProfileNetwork],
     held: &BTreeSet<u16>,
     neighbors: &[ArpEntry],
-    lease: Option<&str>,
+    leases: &[DhcpLease],
+    reserved: &[Ipv4Addr],
 ) -> Vec<Solicitation> {
     let mut out: Vec<Solicitation> = Vec::new();
     let addresses = neighbors
         .iter()
         .filter(|e| e.mac == mac)
         .map(|e| e.ip.as_str())
-        .chain(lease);
-    for ip in addresses.filter_map(|ip| ip.parse::<Ipv4Addr>().ok()) {
+        .chain(
+            leases
+                .iter()
+                .filter(|lease| lease.mac.eq_ignore_ascii_case(mac))
+                .map(|lease| lease.ip.as_str()),
+        )
+        .filter_map(|ip| ip.parse::<Ipv4Addr>().ok())
+        .chain(reserved.iter().copied());
+    for ip in addresses {
         let Some(profile) = reservations::profile_of(networks, ip) else {
             continue;
         };
@@ -1452,25 +1459,29 @@ fn solicitations(
 /// A dynamic neighbor entry is forced into `PROBE`, which solicits the cached
 /// address at once; every address is pinged. The device answers the ARP
 /// whatever its firewall does with the ping.
-pub(crate) async fn heard_vlans(mac: &str, networks: &[ProfileNetwork]) -> BTreeSet<u16> {
+pub(crate) async fn heard_vlans(
+    mac: &str,
+    networks: &[ProfileNetwork],
+    reserved: &[Ipv4Addr],
+) -> BTreeSet<u16> {
     let held = |fdb: HashMap<String, FdbEntry>| {
         fdb.get(mac)
             .map(|entry| entry.vlans_on(networks))
             .unwrap_or_default()
     };
-    let (fdb, neighbors, lease) = tokio::join!(
+    let (fdb, neighbors, leases) = tokio::join!(
         get_bridge_fdb(),
         run_cmd("ip", &["-4", "neigh", "show"]),
-        current_lease_ips(),
+        current_leases(),
     );
     let mut vlans = held(fdb);
-    let lease = lease.and_then(|mut l| l.remove(mac));
     let targets = solicitations(
         mac,
         networks,
         &vlans,
         &parse_arp_output(&neighbors),
-        lease.as_deref(),
+        &leases.unwrap_or_default(),
+        reserved,
     );
     if targets.is_empty() {
         return vlans;
@@ -4176,13 +4187,15 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
             vlan: 1,
             probe,
         };
+        let leases = parse_dhcp_leases("200 aa:bb:cc:dd:ee:01 192.168.1.51 * *");
         assert_eq!(
             solicitations(
                 mac,
                 &networks,
                 &BTreeSet::from([20]),
                 &neighbors,
-                Some("192.168.1.51")
+                &leases,
+                &[],
             ),
             vec![
                 admin("192.168.1.50", true),
@@ -4191,7 +4204,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
             ]
         );
         assert_eq!(
-            solicitations(mac, &networks, &BTreeSet::new(), &neighbors, None),
+            solicitations(mac, &networks, &BTreeSet::new(), &neighbors, &[], &[]),
             vec![
                 admin("192.168.1.50", true),
                 Solicitation {
@@ -4203,8 +4216,57 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
                 admin("192.168.1.52", false),
             ]
         );
-        assert!(
-            solicitations(mac, &networks, &BTreeSet::from([1, 20]), &neighbors, None).is_empty()
+        assert!(solicitations(
+            mac,
+            &networks,
+            &BTreeSet::from([1, 20]),
+            &neighbors,
+            &[],
+            &[],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn quiet_profiles_are_solicited_from_older_leases_and_reservations() {
+        let networks = profile_networks();
+        let mac = "AA:BB:CC:DD:EE:01";
+        let leases = parse_dhcp_leases(
+            "100 aa:bb:cc:dd:ee:01 192.168.1.50 * *\n\
+             200 aa:bb:cc:dd:ee:01 192.168.20.7 * *\n\
+             300 aa:bb:cc:dd:ee:09 192.168.1.60 * *\n",
+        );
+        let reserved = [
+            "192.168.1.51".parse().unwrap(),
+            "192.168.1.50".parse().unwrap(),
+        ];
+        let admin = |ip: &str| Solicitation {
+            ip: ip.parse().unwrap(),
+            device: "br-lan.1".into(),
+            vlan: 1,
+            probe: false,
+        };
+        assert_eq!(
+            solicitations(
+                mac,
+                &networks,
+                &BTreeSet::from([20]),
+                &[],
+                &leases,
+                &reserved,
+            ),
+            vec![admin("192.168.1.50"), admin("192.168.1.51")]
+        );
+        assert_eq!(
+            solicitations(
+                mac,
+                &networks,
+                &BTreeSet::from([20]),
+                &[],
+                &[],
+                &reserved,
+            ),
+            vec![admin("192.168.1.51"), admin("192.168.1.50")]
         );
     }
 

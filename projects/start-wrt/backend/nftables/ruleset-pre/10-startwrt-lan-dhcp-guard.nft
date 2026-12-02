@@ -24,7 +24,9 @@ table bridge startwrt_lan_guard {
 		type filter hook prerouting priority filter; policy accept;
 		meta ibrname "br-usb_eth*" iifname "usb_eth*" accept
 		ether type ip6 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow meta ibrpvid . ether saddr != @ra_allow_pvid counter drop
-		vlan type ip6 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow vlan id . ether saddr != @ra_allow_vid counter drop
+		# VID 0 inherits the ingress port's PVID after prerouting.
+		vlan type ip6 vlan id 0 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow meta ibrpvid . ether saddr != @ra_allow_pvid counter drop
+		vlan type ip6 vlan id != 0 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow vlan id . ether saddr != @ra_allow_vid counter drop
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;

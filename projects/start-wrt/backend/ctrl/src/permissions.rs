@@ -127,12 +127,12 @@ async fn current_profile<C: CtrlContext>(
     let cfgs = parse_all(ctx.uci_root(), &arena, &["dhcp", "network", "startwrt"]).await?;
     let mut networks =
         reservations::profile_networks(&cfgs, &Lookup::parse(ServerContext::default(), &cfgs)?);
+    let reserved = reservations::reservations_of(&cfgs["dhcp"], mac);
     let heard = if ctx.effectful() {
-        crate::devices::heard_vlans(mac, &networks).await
+        crate::devices::heard_vlans(mac, &networks, &reserved).await
     } else {
         BTreeSet::new()
     };
-    let reserved = reservations::reservations_of(&cfgs["dhcp"], mac);
     let profile = networks.swap_remove(placement(&networks, &heard, &reserved, mac)?);
     if permission == Permission::AutoForward
         && crate::profiles::without_wan_access(&cfgs["startwrt"]).contains(&profile.interface)

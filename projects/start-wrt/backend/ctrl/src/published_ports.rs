@@ -817,16 +817,6 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
         .iter()
         .map(|(raw, port_profile, bridge)| {
             let mac = raw.device_mac.to_uppercase();
-            // Report the tracker-elected stable GUA — the same address
-            // `reconcile` writes into the `pp_*_v6` rule — rather than the
-            // neighbor-table-order address in `Device::ipv6`. Otherwise the
-            // Endpoints column (and the stale-prefix status) can name a
-            // different address than the open firewall pinhole, e.g. a rotating
-            // RFC 4941 privacy address, or an old-prefix address the rule no
-            // longer targets. Scope to the port's bridge and its prefix like the
-            // rule does; fall back to the direct pick when the tracker has no
-            // live history (one-shot CLI, or a device the daemon has not yet
-            // observed).
             let device_owned = devices_by_mac.get(&mac).copied().map(|d| {
                 let mut d = d.clone();
                 let elected = if assignments.is_empty() {
@@ -837,9 +827,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
                         crate::ipv6_tracker::elected_live_on(&mac, now, bridge, prefixes)
                     })
                 };
-                if let Some(elected) = elected {
-                    d.ipv6 = Some(elected.to_string());
-                }
+                d.ipv6 = published_ipv6_endpoint(elected, d.ipv6.as_deref(), &assignments);
                 d
             });
             let device = device_owned.as_ref();
@@ -882,6 +870,21 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
     });
 
     Ok(ports)
+}
+
+/// Assigned profiles require an elected address for their published IPv6 endpoint.
+fn published_ipv6_endpoint(
+    elected: Option<Ipv6Addr>,
+    unscoped: Option<&str>,
+    assignments: &[(String, Ipv6Addr, u8)],
+) -> Option<String> {
+    elected.map(|addr| addr.to_string()).or_else(|| {
+        if assignments.is_empty() {
+            unscoped.map(str::to_string)
+        } else {
+            None
+        }
+    })
 }
 
 async fn wan_has_gua() -> bool {
@@ -1130,6 +1133,9 @@ pub async fn set<C: CtrlContext>(
                 };
                 v6_dest(elected, resolved.as_deref(), kept_v6_dest.as_deref())
             };
+            if ctx.effectful() {
+                validate_v6_destination(port, dest_v6.as_deref())?;
+            }
             if let Some(dest_v6) = dest_v6 {
                 let rule = FirewallRule {
                     name: port.label.clone(),
@@ -1259,7 +1265,6 @@ fn kept_v6_rule<'a>(
         .filter(|rule| !rule.mac.is_empty() && rule.mac.eq_ignore_ascii_case(&port.device_mac))
 }
 
-/// A resolved GUA outside every current prefix still beats the kept address.
 fn v6_dest(
     elected: Option<Ipv6Addr>,
     resolved: Option<&str>,
@@ -1269,6 +1274,21 @@ fn v6_dest(
         .map(|addr| addr.to_string())
         .or_else(|| resolved.filter(|addr| is_gua(addr)).map(str::to_string))
         .or_else(|| kept.map(str::to_string))
+}
+
+/// Successful saves retain enabled IPv6 intent as a scoped firewall destination.
+fn validate_v6_destination(port: &PublishedPortInput, dest: Option<&str>) -> Result<(), Error> {
+    if port.enabled && port.ipv6 && !port.device_mac.is_empty() && dest.is_none() {
+        return Err(Error::new(
+            eyre!(
+                "IPv6 port forward '{}' has no global IPv6 address on its Security Profile's \
+                 current prefixes; connect the device and try again",
+                port.label
+            ),
+            ErrorKind::MissingDeviceAddress,
+        ));
+    }
+    Ok(())
 }
 
 /// Whether an enabled IPv4 port reserves its target for its device: not when
@@ -3800,6 +3820,46 @@ config rule 'pp_v6only_v6'
             Some("2001:db8:1::50")
         );
         assert_eq!(info.ipv6_on("br-lan.20", &[guest]), None);
+    }
+
+    #[test]
+    fn a_scoped_endpoint_never_falls_back_to_another_profiles_address() {
+        let assignments = vec![("br-lan.1".into(), "2001:db8:1::".parse().unwrap(), 64)];
+        let guest = "2001:db8:20::50";
+        assert_eq!(published_ipv6_endpoint(None, Some(guest), &assignments), None);
+        let admin = "2001:db8:1::50";
+        assert_eq!(
+            published_ipv6_endpoint(Some(admin.parse().unwrap()), Some(guest), &assignments)
+                .as_deref(),
+            Some(admin)
+        );
+        assert_eq!(
+            published_ipv6_endpoint(None, Some(guest), &[]).as_deref(),
+            Some(guest)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_new_v6_intent_without_a_scoped_destination() {
+        let info = DeviceNetInfo {
+            ipv6: Some("2001:db8:1::50".into()),
+            ipv6_neighbors: vec![("2001:db8:1::50".into(), "br-lan.1".into())],
+            ..offline_device().remove("AA:BB:CC:DD:EE:FF").unwrap()
+        };
+        let current_prefix = ("2001:db8:2::".parse().unwrap(), 64);
+        let resolved = info.ipv6_on("br-lan.1", &[current_prefix]);
+        let dest = v6_dest(None, resolved.as_deref(), None);
+        let port = make_port("new", false, true);
+        let err = validate_v6_destination(&port, dest.as_deref()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::MissingDeviceAddress);
+
+        let kept = v6_dest(None, resolved.as_deref(), Some("2001:db8:1::50"));
+        validate_v6_destination(&port, kept.as_deref()).unwrap();
+        let disabled = PublishedPortInput {
+            enabled: false,
+            ..port
+        };
+        validate_v6_destination(&disabled, None).unwrap();
     }
 
     #[test]

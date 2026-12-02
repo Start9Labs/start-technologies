@@ -1053,10 +1053,11 @@ struct SetAutoForwardRequest {
 // port-control authorization cache so the change applies immediately; allowing
 // also clears the device's `auto_port_forward_requests`. The profile the device
 // is on is the one whose VLAN the bridge forwarding table holds its MAC on once
-// its addresses on the other profiles have been solicited, else the one holding
-// all its reservations; allowing fails for a device on no profile, on several,
-// or on a profile whose WAN Access is None. Default is off: a device can create
-// forwards via PCP/UPnP only from the profile its grant names, from an address
+// every neighbor, unexpired lease and reservation address on the other profiles
+// has been solicited, else the one holding all its reservations; allowing fails
+// for a device on no profile, on several, or on a profile whose WAN Access is
+// None. Default is off: a device can create forwards via PCP/UPnP only from the
+// profile its grant names, from an address
 // in that profile's subnet, and never from a profile whose WAN Access is None.
 // A change also closes the forwards the device already holds, rather than
 // leaving them open until their leases lapse (up to a week).
@@ -1211,6 +1212,8 @@ struct PublishedPort {
     device_name: Option<String>,
     /// The address the IPv4 forward targets, else the device's.
     device_ipv4: Option<String>,
+    /// The scoped elected address; unavailable without a scoped election while
+    /// the router has assigned prefixes.
     device_ipv6: Option<String>,
 }
 // Response: Vec<PublishedPort>
@@ -1326,9 +1329,11 @@ the host is away, and keeps that rule's `dest` zone when the device's zone
 cannot be resolved either; this holds for disabled ports and in configs-only
 mode too. A disabled port, or any port in configs-only mode (neither is
 validated), with no such rule and no address writes no IPv6 rule and reads back
-with `ipv6: false`. There is no DHCP `hostid` pinning (devices choose their own
-IPv6 addresses; odhcpd also misparses colon-separated hostids) — `reconcile`
-keeps the rule current instead. Legacy hostids written by older releases are
+with `ipv6: false`. An effectful save rejects an enabled IPv6 port without a
+scoped destination or a kept rule; success retains its IPv6 publication. There
+is no DHCP `hostid` pinning (devices choose their own IPv6 addresses; odhcpd
+also misparses colon-separated hostids) — `reconcile` keeps the rule current
+instead. Legacy hostids written by older releases are
 left in place and still serve as a last-resort reconcile fallback.
 
 ### `published-ports.auto-list`

@@ -230,16 +230,25 @@ config profile 'guest'
     #[test]
     fn the_guard_checks_the_vlan_of_allowed_advertisements() {
         let guard = include_str!("../../nftables/ruleset-pre/10-startwrt-lan-dhcp-guard.nft");
-        for check in [
-            "meta ibrpvid . ether saddr != @ra_allow_pvid counter drop",
-            "vlan id . ether saddr != @ra_allow_vid counter drop",
+        for (classification, check) in [
+            (
+                "ether type ip6",
+                "meta ibrpvid . ether saddr != @ra_allow_pvid counter drop",
+            ),
+            (
+                "vlan type ip6 vlan id 0",
+                "meta ibrpvid . ether saddr != @ra_allow_pvid counter drop",
+            ),
+            (
+                "vlan type ip6 vlan id != 0",
+                "vlan id . ether saddr != @ra_allow_vid counter drop",
+            ),
         ] {
             assert!(
-                guard
-                    .lines()
-                    .any(|l| l.contains("nd-router-advert ether saddr @ra_allow")
-                        && l.contains(check)),
-                "{check}"
+                guard.lines().any(|l| l.contains(classification)
+                    && l.contains("nd-router-advert ether saddr @ra_allow")
+                    && l.contains(check)),
+                "{classification}: {check}"
             );
         }
     }
