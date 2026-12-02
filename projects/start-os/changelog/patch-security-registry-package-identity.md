@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- Refuse to install a package from a registry unless the downloaded package is the service and version that were requested. Thanks to tcp-raw for reporting this.
+- Installing from the Marketplace installs exactly the package shown, and refuses a downloaded package that is not the requested service and version. Thanks to tcp-raw for reporting this.

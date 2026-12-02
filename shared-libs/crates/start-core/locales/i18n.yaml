@@ -2302,6 +2302,13 @@ disk.mount.binding:
   fr_FR: "Liaison de %{src} à %{dst}"
   pl_PL: "Wiązanie %{src} do %{dst}"
 
+install.asset-not-found-on-registry:
+  en_US: "%{registry} does not offer the package asset %{sighash} for %{id} %{version} on this server"
+  de_DE: "%{registry} bietet das Paket-Asset %{sighash} für %{id} %{version} auf diesem Server nicht an"
+  es_ES: "%{registry} no ofrece el recurso de paquete %{sighash} para %{id} %{version} en este servidor"
+  fr_FR: "%{registry} ne propose pas la ressource de paquet %{sighash} pour %{id} %{version} sur ce serveur"
+  pl_PL: "%{registry} nie udostępnia zasobu pakietu %{sighash} dla %{id} %{version} na tym serwerze"
+
 install.invalid-min-max:
   en_US: 'Must be one of "min", "max".'
   de_DE: 'Muss entweder "min" oder "max" sein.'
