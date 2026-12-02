@@ -311,8 +311,12 @@ export type Effects = {
   /** returns the version that this service's data has been migrated to */
   getDataVersion(): Promise<string | null>
 
-  // system
-  /** Host, per-service and UPS metrics in the Prometheus text format. Requires `systemMetrics` in the manifest. */
+  /**
+   * The caller's own service metrics in the Prometheus text format.
+   * With `systemMetrics` in the manifest, includes host, all services' and UPS metrics.
+   *
+   * @see https://docs.start9.com/packaging/system-metrics.html for the observation-only contract.
+   */
   getSystemMetrics(): Promise<string>
   /** Returns globally configured SMTP settings, if they exist */
   getSystemSmtp(options: { callback?: () => void }): Promise<SmtpValue | null>
