@@ -13,6 +13,7 @@ use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
 use crate::tunnel::db::{Pinhole, Pinholes6};
 use crate::tunnel::forward::address::PinholeAddress;
+use crate::tunnel::wg::{WgConfig, WgSubnetMap};
 use crate::tunnel::wg6::host_v6;
 
 /// nft dport token for `count` ports counting up from `base`: `8443` or `8000-8009`.
@@ -89,29 +90,35 @@ pub async fn remove_pinhole_rules(
     Ok(())
 }
 
-/// Whether `gua` is the `/128` this tunnel delegates to some client — the
-/// authorization check for a v6 pinhole. Matches a client's [`host_v6`] on any
-/// subnet carrying an IPv6 prefix. The server's own address is never a target.
+/// The client holding `gua`. The server's own address belongs to no client.
+fn gua_client(subnets: &WgSubnetMap, gua: Ipv6Addr) -> Option<&WgConfig> {
+    subnets.0.values().find_map(|cfg| {
+        let prefix = cfg.ipv6.filter(|prefix| prefix.contains(&gua))?;
+        cfg.clients
+            .0
+            .iter()
+            .find(|(v4, _)| host_v6(prefix, **v4) == gua)
+            .map(|(_, client)| client)
+    })
+}
+
+async fn subnets(ctx: &TunnelContext) -> Option<WgSubnetMap> {
+    ctx.db.peek().await.as_wg().as_subnets().de().ok()
+}
+
+/// Whether `gua` is a client's address.
 pub async fn is_known_gua(ctx: &TunnelContext, gua: Ipv6Addr) -> bool {
-    let peek = ctx.db.peek().await;
-    let Ok(subnets) = peek.as_wg().as_subnets().as_entries() else {
-        return false;
-    };
-    for (_, cfg) in subnets {
-        let Ok(Some(prefix)) = cfg.as_ipv6().de() else {
-            continue;
-        };
-        if !prefix.contains(&gua) {
-            continue;
-        }
-        let Ok(clients) = cfg.as_clients().keys() else {
-            continue;
-        };
-        if clients.into_iter().any(|v4| host_v6(prefix, v4) == gua) {
-            return true;
-        }
-    }
-    false
+    subnets(ctx)
+        .await
+        .is_some_and(|subnets| gua_client(&subnets, gua).is_some())
+}
+
+/// Whether the client at `gua` may open its own pinholes. Every pinhole a
+/// device requests requires this; an administrator's does not.
+pub async fn may_auto_forward_gua(ctx: &TunnelContext, gua: Ipv6Addr) -> bool {
+    subnets(ctx).await.is_some_and(|subnets| {
+        gua_client(&subnets, gua).is_some_and(|client| client.allow_auto_port_forward)
+    })
 }
 
 /// Returns whether the pinhole is enabled. An existing entry keeps its owner
@@ -364,6 +371,44 @@ mod tests {
             5000,
             &Transport::default()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_device_opens_pinholes_only_with_auto_port_forward() {
+        use std::net::Ipv4Addr;
+
+        use crate::net::port_map::server::GatewayBackend;
+        use crate::tunnel::db::TunnelDatabase;
+        use crate::tunnel::wg::{WgClientKind, WgSubnetConfig};
+
+        let allowed: Ipv4Addr = "10.59.0.2".parse().unwrap();
+        let denied: Ipv4Addr = "10.59.0.3".parse().unwrap();
+        let prefix = "2001:db8::/64".parse().unwrap();
+        let mut subnet = WgSubnetConfig::default();
+        subnet.ipv6 = Some(prefix);
+        subnet.clients.0.insert(
+            allowed,
+            WgConfig::generate("Server".into(), WgClientKind::Server),
+        );
+        subnet.clients.0.insert(
+            denied,
+            WgConfig::generate("Client".into(), WgClientKind::Client),
+        );
+        let mut db = TunnelDatabase::default();
+        db.wg
+            .subnets
+            .0
+            .insert("10.59.0.1/24".parse().unwrap(), subnet);
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+
+        let allowed = host_v6(prefix, allowed);
+        let denied = host_v6(prefix, denied);
+        let server = host_v6(prefix, "10.59.0.1".parse().unwrap());
+        assert!(ctx.is_known_gua(allowed).await);
+        assert!(!ctx.is_known_gua(denied).await);
+        assert!(!ctx.is_known_gua(server).await);
+        assert!(is_known_gua(&ctx, denied).await);
+        assert!(!is_known_gua(&ctx, server).await);
     }
 
     const KEY: &str = "[2001:db8::2]:443";
