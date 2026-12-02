@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -136,7 +136,7 @@ async fn worker_fixture(
         target_id: target(1),
         server_id: "server-a".into(),
         label: "Backup Drive".into(),
-        data: temp.path().to_owned(),
+        data: StoreDir::new(confined_fs::Dir::open(temp.path()).unwrap()),
         key: Zeroizing::new("test-key".into()),
         guard: TestMount {
             path: temp.path().to_owned(),

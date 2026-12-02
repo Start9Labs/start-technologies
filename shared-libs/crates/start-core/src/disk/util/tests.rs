@@ -34,3 +34,45 @@ async fn recovery_discovery_reads_partition_roots_not_nested_backup_folders() {
         .unwrap();
     assert!(recovery_info(root).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn recovery_discovery_reads_no_metadata_through_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("target");
+    let outside = directory.path().join("outside");
+    let metadata = BackupUnencryptedMetadata {
+        hostname: ServerHostname::new("outside-fixture".into()).unwrap(),
+        version: "0.4.2".parse().unwrap(),
+        timestamp: Utc::now(),
+        password_hash: None,
+        wrapped_key: None,
+    };
+    let path = BackupUnencryptedMetadata::path(&outside, "server");
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&path, serde_json::to_vec(&metadata).unwrap())
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(root.join(crate::disk::BACKUP_DIR_NAME))
+        .await
+        .unwrap();
+    tokio::fs::symlink(
+        path.parent().unwrap(),
+        root.join(crate::disk::BACKUP_DIR_NAME).join("server"),
+    )
+    .await
+    .unwrap();
+    assert!(recovery_info(&root).await.unwrap().is_empty());
+    tokio::fs::create_dir_all(root.join(crate::disk::LEGACY_BACKUP_DIR_NAME))
+        .await
+        .unwrap();
+    tokio::fs::symlink(
+        &outside,
+        root.join(crate::disk::LEGACY_BACKUP_DIR_NAME)
+            .join("server"),
+    )
+    .await
+    .unwrap();
+    assert!(!has_legacy_backup(&root, "server").await);
+}

@@ -643,12 +643,15 @@ pub async fn delete_legacy(
     let target = target_id.to_string();
     let guard = target_id.load(&peek)?.mount(ReadWrite).await?;
     let _disk_refresh = target_id.refresh_disks_on_drop(ctx.disk_updates.clone());
-    let legacy_dir = guard
-        .path()
-        .join(crate::disk::LEGACY_BACKUP_DIR_NAME)
-        .join(&server_id);
-    if tokio::fs::metadata(&legacy_dir).await.is_ok() {
-        trash::move_to_trash(guard.path(), &legacy_dir).await?;
+    let legacy_dir = Path::new(crate::disk::LEGACY_BACKUP_DIR_NAME).join(&server_id);
+    let root = guard.path().to_owned();
+    let root = crate::util::io::blocking_fs(move || confined_fs::Dir::open(root)).await?;
+    let exists = {
+        let (root, legacy_dir) = (root.try_clone()?, legacy_dir.clone());
+        crate::util::io::blocking_fs(move || root.try_exists(legacy_dir)).await?
+    };
+    if exists {
+        trash::move_to_trash(&root, &legacy_dir).await?;
     }
     catalog::refresh(&ctx.db, &target_id).await.log_err();
     if !trash::has_trash(guard.path()).await {
