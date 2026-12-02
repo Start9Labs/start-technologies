@@ -653,6 +653,7 @@ pub async fn delete_legacy(
     if exists {
         trash::move_to_trash(&root, &legacy_dir).await?;
     }
+    drop(root);
     catalog::refresh(&ctx.db, &target_id).await.log_err();
     if !trash::has_trash(guard.path()).await {
         return guard.unmount().await;

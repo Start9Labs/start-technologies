@@ -20,7 +20,7 @@ mod unsupported;
 #[cfg(not(target_os = "linux"))]
 use unsupported as sys;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 /// An open directory confining the paths resolved through it.
@@ -138,7 +138,7 @@ impl Dir {
         Ok(bytes)
     }
 
-    /// Replaces the destination; neither name may contain a link.
+    /// Replaces the destination without following links.
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let (from_parent, from_name) = self.parent(from.as_ref())?;
         let (to_parent, to_name) = self.parent(to.as_ref())?;

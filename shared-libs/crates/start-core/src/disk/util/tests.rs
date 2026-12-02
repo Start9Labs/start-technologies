@@ -64,6 +64,22 @@ async fn recovery_discovery_reads_no_metadata_through_links() {
     .await
     .unwrap();
     assert!(recovery_info(&root).await.unwrap().is_empty());
+    let local = BackupUnencryptedMetadata::path(&root, "healthy");
+    let stale = BackupUnencryptedMetadata::path(&root, "stale");
+    for path in [&local, &stale] {
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+    }
+    tokio::fs::write(local, serde_json::to_vec(&metadata).unwrap())
+        .await
+        .unwrap();
+    tokio::fs::symlink("missing.json", stale).await.unwrap();
+    let found = recovery_info(&root).await.unwrap();
+    assert_eq!(
+        found.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["healthy"]
+    );
     tokio::fs::create_dir_all(root.join(crate::disk::LEGACY_BACKUP_DIR_NAME))
         .await
         .unwrap();

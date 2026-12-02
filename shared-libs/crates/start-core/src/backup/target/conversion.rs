@@ -207,6 +207,7 @@ pub async fn start(
         .await
         .result;
     if let Err(error) = reservation {
+        drop(data);
         guard.unmount().await.log_err();
         return Err(error);
     }
@@ -278,6 +279,7 @@ impl<G: GenericMountGuard> PreparedConversion<G> {
             _ = shutdown.recv() => Err(Error::new(eyre!("{}", t!("backup.conversion.interrupted")), ErrorKind::Backup)),
         };
         drop(key);
+        drop(data);
         let _ = progress_sync.wait_for_abort().await;
         let result = match guard.unmount().await {
             Ok(()) => result,

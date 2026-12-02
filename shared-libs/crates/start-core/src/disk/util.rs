@@ -362,33 +362,52 @@ pub async fn pvscan() -> Result<BTreeMap<PathBuf, Option<InternedString>>, Error
 }
 
 /// Reads `StartOSBackupsV2` directly beneath the supplied root.
+/// Skips entries without confined regular metadata.
 pub async fn recovery_info(
     mountpoint: impl AsRef<Path>,
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
+    use std::io::ErrorKind as IoErrorKind;
+
     let root = mountpoint.as_ref().to_owned();
-    let stores = blocking_fs(move || {
-        let root = Dir::open(root)?;
-        let mut stores = Vec::new();
-        let entries = match root.read_dir(super::BACKUP_DIR_NAME) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stores),
-            entries => entries?,
-        };
-        for entry in entries {
-            let (Kind::Dir, Some(server_id)) = (entry.kind, entry.name.to_str()) else {
-                continue;
-            };
-            let dir = root.open_dir(Path::new(super::BACKUP_DIR_NAME).join(server_id))?;
-            let metadata = match dir.read(BackupUnencryptedMetadata::FILE_NAME) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                metadata => metadata?,
-            };
-            stores.push((server_id.to_owned(), metadata, dir.open_dir("crypt").ok()));
+    let listing = blocking_fs(move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
+        Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
+        backups => {
+            let backups = backups?;
+            Ok(Some((backups.read_dir("")?, backups)))
         }
-        Ok(stores)
     })
     .await?;
+    let Some((entries, backups)) = listing else {
+        return Ok(BTreeMap::new());
+    };
     let mut res = BTreeMap::new();
-    for (server_id, metadata, crypt) in stores {
+    for entry in entries {
+        let (Kind::Dir, Ok(server_id)) = (entry.kind, entry.name.into_string()) else {
+            continue;
+        };
+        let (backups, name) = (backups.try_clone()?, server_id.clone());
+        let candidate = blocking_fs(move || {
+            let dir = match backups.open_dir(&name) {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::NotADirectory)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(None);
+                }
+                dir => dir?,
+            };
+            let metadata = match dir.read(BackupUnencryptedMetadata::FILE_NAME) {
+                Err(e) if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData) => {
+                    return Ok(None);
+                }
+                metadata => metadata?,
+            };
+            Ok(Some((metadata, dir.open_dir(super::ENCRYPTED_DATA_DIR).ok())))
+        })
+        .await?;
+        let Some((metadata, crypt)) = candidate else {
+            continue;
+        };
         let mut info: StartOsRecoveryInfo = IoFormat::Json
             .from_slice::<BackupUnencryptedMetadata>(&metadata)?
             .into();

@@ -40,6 +40,7 @@
 //! `format_version` is additionally echoed inside the sealed body and
 //! cross-checked, turning envelope tampering into an authenticated mismatch.
 
+use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -314,30 +315,37 @@ pub fn replica_paths() -> Vec<PathBuf> {
 
 const PRIMARY: &str = "superblock";
 
-pub fn any_exists(data: &Dir) -> bool {
-    replica_paths()
-        .iter()
-        .any(|p| data.try_exists(p).unwrap_or(false))
+fn any_exists(data: &Dir) -> io::Result<bool> {
+    let mut first_error = None;
+    for path in replica_paths() {
+        match data.try_exists(path) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(false), Err)
 }
 
-/// Whether the data store siblings of the superblock (`segments`, `contents`,
-/// `dirents`) hold any data. Used to refuse creating a fresh superblock over a
-/// store whose superblock replicas were lost but whose data survived. A truly
-/// fresh store has none of these yet (they are created lazily after the
-/// superblock), so this never false-positives at first creation.
-fn data_store_nonempty(data: &Dir) -> bool {
-    ["segments", "contents", "dirents"].iter().any(|sub| {
-        data.read_dir(sub)
-            .map(|entries| !entries.is_empty())
-            .unwrap_or(false)
-    })
+fn data_store_nonempty(data: &Dir) -> io::Result<bool> {
+    for sub in ["segments", "contents", "dirents"] {
+        let dir = match data.open_dir(sub) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            dir => dir?,
+        };
+        if !dir.read_dir("")?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Superblock {
-    /// Open the existing superblock at `primary`, or create a fresh one if no
-    /// replica exists (unless `readonly`).
+    /// Opens a replica or initializes a writable store confirmed to be empty.
     pub fn open_or_create(data: &Dir, password: &str, readonly: bool) -> BkfsResult<Superblock> {
-        if any_exists(data) {
+        if any_exists(data)? {
             let sb = Self::load(data, password, readonly)?;
             if sb.migration_pending {
                 return Err(BkfsError::unsupported(
@@ -350,24 +358,12 @@ impl Superblock {
                 ));
             }
             Ok(sb)
-        } else if data.try_exists("cryptinfo").unwrap_or(false) {
-            // A pre-versioning store (master key in `cryptinfo`, bincode-v1
-            // data). There is no migration path; refuse with a clear error
-            // rather than silently creating a fresh superblock over it (which
-            // would leave the old data unreadable and the store apparently
-            // empty).
+        } else if data.try_exists("cryptinfo")? {
             Err(BkfsError::unsupported(
                 "found a legacy unversioned `cryptinfo` store with no superblock; this build cannot \
                  read the pre-versioning on-disk format",
             ))
-        } else if data_store_nonempty(data) {
-            // Both superblock replicas are gone but a populated data store
-            // remains (e.g. an unreliable backing store dropped the two small
-            // superblock files while segments/content survived). Minting a
-            // fresh superblock here would generate a NEW master key, present an
-            // empty filesystem, and orphan/overwrite the surviving data on the
-            // next backup pass. Refuse instead, so the operator can restore the
-            // superblock (or its `.bak1`) rather than silently lose data.
+        } else if data_store_nonempty(data)? {
             Err(BkfsError::unsupported(
                 "superblock replicas are missing but the data store is non-empty; refusing to \
                  create a fresh superblock over existing data — restore `superblock` or \
@@ -918,6 +914,17 @@ mod tests {
         }
         files.sort();
         files
+    }
+
+    #[test]
+    fn failed_store_probe_does_not_publish_a_new_superblock() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("segments"), b"unexpected store entry").unwrap();
+        let data = Dir::open(dir.path()).unwrap();
+        assert!(Superblock::open_or_create(&data, "password", false).is_err());
+        for path in replica_paths() {
+            assert!(!data.try_exists(path).unwrap());
+        }
     }
 
     #[test]
