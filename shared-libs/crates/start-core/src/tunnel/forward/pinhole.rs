@@ -34,10 +34,48 @@ fn tag(gua: Ipv6Addr, external_port: u16, transport: Transport) -> String {
     )
 }
 
-/// Install (reconciling both chains) the nft rules for a pinhole at
-/// `[gua]:external_port` delivering to `[gua]:internal_port` for `count` ports.
-/// Ports equal → a pure forward-chain accept, no NAT. Ports differ → a prerouting
-/// DNAT plus a forward accept on the internal port.
+/// The pinhole's prerouting DNAT, absent when the ports are equal, and its
+/// forward accept. Each rule is in nft's printed form for `nft_rule_v6` no-op
+/// detection. A remap accepts only DNATed connections, never direct ones to the
+/// internal port.
+fn pinhole_rules(
+    gua: Ipv6Addr,
+    external_port: u16,
+    internal_port: u16,
+    count: u16,
+    transport: &Transport,
+) -> (Option<String>, String) {
+    let protocols: Vec<_> = transport.protocols().iter().map(|p| p.as_str()).collect();
+    let (protocol_match, dport) = match protocols.as_slice() {
+        [protocol] => (String::new(), format!("{protocol} dport")),
+        _ => (
+            format!("meta l4proto {{ {} }} ", protocols.join(", ")),
+            "th dport".to_string(),
+        ),
+    };
+    let ext = port_span(external_port, count);
+    let int = port_span(internal_port, count);
+    let matches = |ports: &str| format!("ip6 daddr {gua} {protocol_match}{dport} {ports}");
+    if internal_port == external_port {
+        return (None, format!("{} ct state new accept", matches(&ext)));
+    }
+    let target = if count <= 1 {
+        format!("dnat to [{gua}]:{int}")
+    } else {
+        let map = (0..count)
+            .map(|i| format!("{} : {gua} . {}", external_port + i, internal_port + i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("dnat ip6 to {dport} map {{ {map} }}")
+    };
+    (
+        Some(format!("{} {target}", matches(&ext))),
+        format!("{} ct status dnat ct state new accept", matches(&int)),
+    )
+}
+
+/// Installs the nft rules for a pinhole at `[gua]:external_port` delivering to
+/// `[gua]:internal_port` for `count` ports.
 pub async fn apply_pinhole(
     gua: Ipv6Addr,
     external_port: u16,
@@ -45,35 +83,16 @@ pub async fn apply_pinhole(
     count: u16,
     transport: Transport,
 ) -> Result<(), Error> {
-    let comment = tag(gua, external_port, transport.clone());
-    let protocols = l4proto(&transport);
-    let ext = port_span(external_port, count);
-    let int = port_span(internal_port, count);
-    if internal_port == external_port {
-        let accept =
-            format!("ip6 daddr {gua} meta l4proto {protocols} th dport {ext} ct state new accept");
-        nft_rule_v6("forward", &comment, false, false, &accept).await?;
-        // Pure pinhole: ensure no stale DNAT lingers from a prior remap.
-        nft_rule_v6("prerouting", &comment, true, false, "").await?;
-    } else {
-        let dnat = format!(
-            "ip6 daddr {gua} meta l4proto {protocols} th dport {ext} dnat to [{gua}]:{int}"
-        );
+    let (dnat, accept) = pinhole_rules(gua, external_port, internal_port, count, &transport);
+    let comment = tag(gua, external_port, transport);
+    if let Some(dnat) = dnat {
         nft_rule_v6("prerouting", &comment, false, false, &dnat).await?;
-        let accept =
-            format!("ip6 daddr {gua} meta l4proto {protocols} th dport {int} ct state new accept");
         nft_rule_v6("forward", &comment, false, false, &accept).await?;
+    } else {
+        nft_rule_v6("forward", &comment, false, false, &accept).await?;
+        nft_rule_v6("prerouting", &comment, true, false, "").await?;
     }
     Ok(())
-}
-
-/// Matches nft's printed form for `nft_rule_v6` no-op detection.
-fn l4proto(transport: &Transport) -> String {
-    let protocols: Vec<_> = transport.protocols().iter().map(|p| p.as_str()).collect();
-    match protocols.as_slice() {
-        [protocol] => protocol.to_string(),
-        _ => format!("{{ {} }}", protocols.join(", ")),
-    }
 }
 
 /// Remove every nft rule for the pinhole at `[gua]:external_port` (undo is by
@@ -343,11 +362,54 @@ pub async fn seed_pinholes(ctx: &TunnelContext) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    const GUA: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+
     #[test]
-    fn l4proto_matches_the_nft_listing() {
-        assert_eq!(l4proto(&Transport::tcp()), "tcp");
-        assert_eq!(l4proto(&Transport::udp()), "udp");
-        assert_eq!(l4proto(&Transport::default()), "{ tcp, udp }");
+    fn a_pure_pinhole_is_an_accept_in_the_printed_form() {
+        assert_eq!(
+            pinhole_rules(GUA, 443, 443, 1, &Transport::tcp()),
+            (
+                None,
+                "ip6 daddr 2001:db8::2 tcp dport 443 ct state new accept".to_string()
+            )
+        );
+        assert_eq!(
+            pinhole_rules(GUA, 8000, 8000, 10, &Transport::default()).1,
+            "ip6 daddr 2001:db8::2 meta l4proto { tcp, udp } th dport 8000-8009 ct state new accept"
+        );
+    }
+
+    #[test]
+    fn a_remap_accepts_only_dnated_connections() {
+        assert_eq!(
+            pinhole_rules(GUA, 80, 443, 1, &Transport::udp()),
+            (
+                Some("ip6 daddr 2001:db8::2 udp dport 80 dnat to [2001:db8::2]:443".to_string()),
+                "ip6 daddr 2001:db8::2 udp dport 443 ct status dnat ct state new accept"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_remapped_range_keeps_each_port_offset() {
+        assert_eq!(
+            pinhole_rules(GUA, 8000, 9000, 2, &Transport::default()),
+            (
+                Some(
+                    "ip6 daddr 2001:db8::2 meta l4proto { tcp, udp } th dport 8000-8001 dnat ip6 to th dport map { 8000 : 2001:db8::2 . 9000, 8001 : 2001:db8::2 . 9001 }"
+                        .to_string()
+                ),
+                "ip6 daddr 2001:db8::2 meta l4proto { tcp, udp } th dport 9000-9001 ct status dnat ct state new accept"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            pinhole_rules(GUA, 8000, 9000, 2, &Transport::tcp())
+                .0
+                .unwrap(),
+            "ip6 daddr 2001:db8::2 tcp dport 8000-8001 dnat ip6 to tcp dport map { 8000 : 2001:db8::2 . 9000, 8001 : 2001:db8::2 . 9001 }"
+        );
     }
 
     #[test]
