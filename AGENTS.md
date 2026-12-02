@@ -323,6 +323,14 @@ to be conveyed under those terms. LGPL and MPL-2.0 code may be linked — both
 permit it — but each carries obligations we then owe downstream, so raise it
 before adding one. `deny.toml` encodes which licenses are accepted.
 
+## Threat models
+
+Every product directory under `projects/` carries a `THREAT_MODEL.md` stating what that product defends against; [`THREAT_MODEL.md`](THREAT_MODEL.md) at the root holds the positions shared by all of them and the meaning of each section.
+
+- **Update the threat model in the change that moves a guarantee.** A security feature that expands what a product defends against moves the guarantee into In scope; a guarantee that ships from Planned moves out of Planned; a deliberate trade-off goes under Out of scope. A new product gets its own file in the change that adds it.
+- **Triage a security report against these files.** A finding that defeats an In scope guarantee is a defect, whether or not the code ever enforced it; one that shows only a property under Out of scope or Planned is hardening. When a report raises a question these files do not answer, the maintainer's decision is recorded in the threat model, not only in the report thread.
+- **State guarantees, never open weaknesses.** These files are public: describe what the product is meant to defend against and leave unfixed defects to the private advisory.
+
 ## Code style
 
 **Frontend work uses the `start9-frontend` skill.** Read [`.claude/skills/start9-frontend/SKILL.md`](.claude/skills/start9-frontend/SKILL.md) and its relevant references before writing or reviewing Angular components, templates, styles, forms, dialogs, routes, state, or i18n. The skill owns frontend conventions; neighbouring code may predate them. Before working on an app, also read [`FRONTEND.md`](FRONTEND.md) here and the app's own `FRONTEND.md` beside its `src/`: they record the app facts the skill's rules depend on (change detection, theme, i18n, backend, shared libraries, verify commands, app-specific rules), in the format the skill specifies. The skill holds no app's facts; update an app's `FRONTEND.md` in the change that alters one, and never add one to the skill. Stack versions live in `package.json` only. Verify Taiga APIs against the skill's reference rather than guessing. Update the skill in the same change when conventions change; sibling Start9 repositories consume this copy through symlinks. The skill holds conventions, not architecture: how a transport, store or service works belongs in its scope's `ARCHITECTURE.md`, which `FRONTEND.md` links.
