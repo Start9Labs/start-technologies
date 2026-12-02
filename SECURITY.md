@@ -52,11 +52,14 @@ Pending fixes are described in `security` fragments under the affected product's
 
 ## What we treat as a vulnerability
 
-A vulnerability, for us, is a flaw that an attacker can exploit without the owner approving it and without a package that is already malicious, **and** that could do a user real harm — loss of funds, or someone else taking control of a server, a service or its data. Both must hold. Only those need the private channels above.
+A flaw is a vulnerability if it could do a user real harm — loss of funds, or someone else taking control of a server, a service or its data — through access the owner did not approve, and if it meets either condition below. Report vulnerabilities privately through the channels above.
 
-What each product is meant to defend against — which attackers, and which guarantees — is in its threat model. [`THREAT_MODEL.md`](THREAT_MODEL.md) holds the positions shared by every product and links each product's own. A finding that only shows something a threat model lists as out of scope or planned is hardening.
+- **From outside the owner's trust.** The flaw requires no prior foothold such as an installed malicious package, a compromised device on the owner's network, code already running inside a service, or an administrator account.
+- **Beyond an existing foothold.** The flaw lets the attacker cross a boundary that should contain their starting access. For example, a service can reach another service's data that StartOS should isolate, or a device can reach a network its StartWRT profile blocks. Report the flaw against the product responsible for the boundary, not the service or device used to reach it. File one private report per flaw, even if multiple services or devices can reach it.
 
-Everything else — hardening, least privilege, robustness, defence in depth, a low-impact flaw — is welcome as a public issue or pull request on the repository concerned. Reporting it in public is not a premature disclosure, and it puts the finding in front of the people who maintain the code. If you are not sure which side of the line a finding falls on, ask first.
+What each product is meant to defend against — which attackers, which boundaries, and which guarantees — is in its threat model. [`THREAT_MODEL.md`](THREAT_MODEL.md) holds the positions shared by every product and links each product's own. A finding that only shows something a threat model lists as out of scope or planned is hardening.
+
+A finding whose fix limits only part of what a foothold already reaches is **hardening**. Hardening may still be worth doing, and we often do it, but it is not a vulnerability. Hardening, least privilege, robustness, defence in depth and low-impact flaws are welcome as a public issue or pull request on the repository concerned. Reporting them in public is not a premature disclosure, and it puts the finding in front of the people who maintain the code. If you are not sure which side of the line a finding falls on, ask first.
 
 ## Scope
 
