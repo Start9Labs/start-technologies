@@ -107,6 +107,16 @@ Manual tag push ──> Build ──> Release ──> Publish (bypasses version 
 
 Tags created by GitHub Actions (via `GITHUB_TOKEN`) do not trigger other workflows. The tag pushed by **tagAndRelease** will _not_ trigger the standalone **release.yml** — instead, tagAndRelease calls release directly as a reusable workflow. The standalone **release.yml** only runs when a tag is pushed manually.
 
+**To trigger a release by hand** when a push to the release branch never started tagAndRelease, use the package version at the intended commit. First [confirm that the reference registry does not already serve that version](./versions.md#a-version-is-released-once-the-reference-registry-serves-it). A manual release can replace existing release assets without that check.
+
+[Name the tag for that version](./versions.md#git-tag-conventions) and check that the tagged commit's `release.yml` accepts it under `on.push.tags`. The template's `v*.*` filter requires a dot, so a tag such as `v9982_0` needs a matching filter on the release branch before tagging. For version `26.0.0:0`, set `RELEASE_COMMIT` to the intended commit's SHA and push only that tag:
+
+```bash
+git tag v26.0.0_0 "$RELEASE_COMMIT" && git push origin refs/tags/v26.0.0_0
+```
+
+Pushing an unchanged tag starts no run. If a Release run for that tag and commit failed, rerun it instead.
+
 **build.yml** -- builds the `.s9pk` on PR to verify it compiles:
 
 ```yaml
