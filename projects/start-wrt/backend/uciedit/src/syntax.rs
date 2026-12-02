@@ -826,16 +826,16 @@ impl<'a> Token<'a> {
     }
 
     pub fn parse_bool(self, option: &str) -> Result<bool, Error> {
-        match uci_bool(&self.as_str()) {
+        match uci_bool(self.as_str().trim()) {
             Some(value) => Ok(value),
             None => Err(self.invalid(option, "not a boolean")),
         }
     }
 }
 
-/// A UCI boolean's value.
+/// The value OpenWrt's `config_get_bool` accepts before applying its default.
 pub fn uci_bool(value: &str) -> Option<bool> {
-    match value.trim() {
+    match value {
         "0" | "no" | "off" | "false" | "disabled" => Some(false),
         "1" | "yes" | "on" | "true" | "enabled" => Some(true),
         _ => None,
