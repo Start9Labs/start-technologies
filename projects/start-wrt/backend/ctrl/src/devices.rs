@@ -391,13 +391,8 @@ async fn read_current_leases(
     leases
 }
 
-/// Directory and filename prefix for dnsmasq lease files.
-///
-/// StartWRT runs a separate dnsmasq instance per profile (see `profiles.rs`),
-/// each writing its own lease file at
-/// `/tmp/dhcp.leases.dns_<interface>`; the base `/tmp/dhcp.leases` only holds
-/// clients of the main dnsmasq instance. To see every lease we must read them
-/// all. (odhcpd's IPv6 lease file lives under `/tmp/hosts/` and is not matched.)
+/// Holds the main dnsmasq instance's `dhcp.leases` and each profile
+/// instance's `dhcp.leases.dns_<interface>`.
 const DHCP_LEASES_DIR: &str = "/tmp";
 const DHCP_LEASES_PREFIX: &str = "dhcp.leases";
 
@@ -491,7 +486,9 @@ fn dnsmasq_option_value<'a>(contents: &'a str, option: &str) -> Option<&'a str> 
     contents.lines().find_map(|line| line.strip_prefix(&prefix))
 }
 
-const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
+/// The hosts files every dnsmasq instance reads, the router's own name among
+/// them.
+pub(crate) const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
 const DNSMASQ_STAMP_DIR: &str = "/var/run";
 
 /// Purges what the init script generated for `dns_*` instances whose UCI

@@ -826,11 +826,19 @@ impl<'a> Token<'a> {
     }
 
     pub fn parse_bool(self, option: &str) -> Result<bool, Error> {
-        match self.as_str().trim() {
-            "0" | "no" | "off" | "false" | "disabled" => Ok(false),
-            "1" | "yes" | "on" | "true" | "enabled" => Ok(true),
-            _ => Err(self.invalid(option, "not a boolean")),
+        match uci_bool(&self.as_str()) {
+            Some(value) => Ok(value),
+            None => Err(self.invalid(option, "not a boolean")),
         }
+    }
+}
+
+/// A UCI boolean's value.
+pub fn uci_bool(value: &str) -> Option<bool> {
+    match value.trim() {
+        "0" | "no" | "off" | "false" | "disabled" => Some(false),
+        "1" | "yes" | "on" | "true" | "enabled" => Some(true),
+        _ => None,
     }
 }
 

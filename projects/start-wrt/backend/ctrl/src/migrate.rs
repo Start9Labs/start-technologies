@@ -19,8 +19,6 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
-/// The hosts directory every dnsmasq instance reads.
-const SHARED_HOSTS_DIR: &str = "/tmp/hosts";
 /// odhcpd's `hostsdir`, read by no dnsmasq instance.
 const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
 
@@ -600,7 +598,9 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|dir| !dir.is_empty())
-                .map_or(true, |dir| Path::new(dir) == Path::new(SHARED_HOSTS_DIR));
+                .map_or(true, |dir| {
+                    Path::new(dir) == Path::new(crate::devices::DNSMASQ_HOSTS_DIR)
+                });
             if shared {
                 odhcpd.hostsdir = Some(ODHCPD_HOSTS_DIR.to_string());
                 section.set(&odhcpd)?;
