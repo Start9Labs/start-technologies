@@ -4010,11 +4010,11 @@ registry.package.promote.destination-admin-required:
   pl_PL: "Promowanie prywatnego s9pk z czytelnikami wymaga dostępu administratora do czytelników rejestru docelowego: %{error}"
 
 registry.package.promote.readers-unavailable:
-  en_US: "Promoting private s9pk %{commitment} without readers: only admins and the package's publishers can see its reader list"
-  de_DE: "Privates s9pk %{commitment} wird ohne Leser übertragen: Nur Administratoren und Herausgeber des Pakets sehen seine Leserliste"
-  es_ES: "Promoviendo el s9pk privado %{commitment} sin lectores: solo los administradores y publicadores del paquete ven su lista de lectores"
-  fr_FR: "Promotion du s9pk privé %{commitment} sans lecteurs : seuls les administrateurs et les éditeurs du paquet voient sa liste de lecteurs"
-  pl_PL: "Promowanie prywatnego s9pk %{commitment} bez czytelników: tylko administratorzy i wydawcy pakietu widzą jego listę czytelników"
+  en_US: "Promoting private s9pk %{commitment} without readers: its reader list is visible only to source registry admins and signers authorized for this version"
+  de_DE: "Privates s9pk %{commitment} wird ohne Leser übertragen: Die Leserliste ist nur für Administratoren der Quell-Registry und für Unterzeichner sichtbar, die für diese Version autorisiert sind"
+  es_ES: "Promoviendo el s9pk privado %{commitment} sin lectores: su lista de lectores solo es visible para los administradores del registro de origen y los firmantes autorizados para esta versión"
+  fr_FR: "Promotion du s9pk privé %{commitment} sans lecteurs : sa liste de lecteurs est réservée aux administrateurs du registre source et aux signataires autorisés pour cette version"
+  pl_PL: "Promowanie prywatnego s9pk %{commitment} bez czytelników: jego lista czytelników jest widoczna tylko dla administratorów rejestru źródłowego i sygnatariuszy uprawnionych do tej wersji"
 
 # registry/package/version.rs
 registry.package.cannot-remove-last-mirror:
