@@ -284,6 +284,19 @@ fn plan_data_drive(
     }
 }
 
+/// The partition of the OS disk that survives installation: the kept pool's own.
+/// Any other pool on the OS disk is overwritten.
+fn protected_partition(os_disk: &DiskInfo, plan: Option<&DataDrivePlan>) -> Option<PathBuf> {
+    let Some(DataDrivePlan::Attach(guid)) = plan else {
+        return None;
+    };
+    os_disk
+        .partitions
+        .iter()
+        .find(|p| p.guid.as_ref() == Some(guid))
+        .map(|p| p.stable_path.clone())
+}
+
 pub struct InstallOsResult {
     pub part_info: OsPartitionInfo,
     pub rootfs: TmpMountGuard,
@@ -804,26 +817,9 @@ async fn install_os_inner(
             check_preserved_version(&disk.stable_path, guid).await?;
         }
 
-        let protect: Option<PathBuf> = data_drive.as_ref().and_then(|dd| {
-            if dd.wipe {
-                return None;
-            }
-            if disk
-                .guid
-                .as_ref()
-                .map_or(false, |g| is_startos_pool_guid(g))
-                && disk.stable_path == dd.stable_path
-            {
-                return Some(disk.stable_path.clone());
-            }
-            disk.partitions
-                .iter()
-                .find(|p| p.guid.as_ref().map_or(false, |g| is_startos_pool_guid(g)))
-                .map(|p| p.stable_path.clone())
-        });
-
-        let preserved_pool = match (&protect, &data_plan) {
-            (Some(_), Some(DataDrivePlan::Attach(guid))) => Some(&**guid),
+        let protect = protected_partition(disk, data_plan.as_ref());
+        let preserved_pool = match &data_plan {
+            Some(DataDrivePlan::Attach(guid)) => Some(&**guid),
             _ => None,
         };
 
@@ -1264,6 +1260,24 @@ mod tests {
         )];
         let plan = plan_data_drive(&disks, None, &preserve("/dev/mmcblk0p5")).unwrap();
         assert_eq!(plan, DataDrivePlan::Attach("EMBASSY_AAAA_UNENC".into()));
+    }
+
+    #[test]
+    fn only_the_kept_pool_is_protected() {
+        let os_disk = single_drive_035();
+        let kept = DataDrivePlan::Attach("EMBASSY_AAAA".into());
+        assert_eq!(
+            protected_partition(&os_disk, Some(&kept)),
+            Some(PathBuf::from("/dev/sda4"))
+        );
+
+        let elsewhere = DataDrivePlan::Attach("EMBASSY_BBBB".into());
+        assert_eq!(protected_partition(&os_disk, Some(&elsewhere)), None);
+        assert_eq!(
+            protected_partition(&os_disk, Some(&DataDrivePlan::Create)),
+            None
+        );
+        assert_eq!(protected_partition(&os_disk, None), None);
     }
 
     #[test]

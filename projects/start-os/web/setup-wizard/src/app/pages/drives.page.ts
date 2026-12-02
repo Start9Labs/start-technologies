@@ -373,7 +373,7 @@ export default class DrivesPage {
 
     // Scenario 2: Different drives, preserving data → warn OS only
     if (!sameDevice && this.preserveData()) {
-      this.showOsDriveWarning()
+      this.showOsDriveWarning(!!toGuid(osDrive))
       return
     }
 
@@ -442,13 +442,18 @@ export default class DrivesPage {
       })
   }
 
-  private showOsDriveWarning() {
+  // Only the kept pool survives installation (protected_partition in
+  // os_install/mod.rs); a pool on a separate OS drive is overwritten.
+  private showOsDriveWarning(osHasStartOS: boolean) {
+    const osWarning = osHasStartOS
+      ? 'The OS drive contains other StartOS data, which will be overwritten.'
+      : 'Data on the OS drive may be overwritten.'
     this.dialogs
       .openConfirm({
         label: 'Warning',
         data: {
           content: `<ul>
-<li class="g-negative">${this.i18n.transform('Data on the OS drive may be overwritten.')}</li>
+<li class="g-negative">${this.i18n.transform(osWarning)}</li>
 <li class="g-positive">${this.i18n.transform('your StartOS data on the data drive will be preserved.')}</li>
 </ul>` as i18nKey,
           yes: 'Continue',
