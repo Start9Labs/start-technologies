@@ -18,6 +18,10 @@ must run separately from Rust; it carries GNU GRUB's GPL-3.0-or-later terms.
 Success requires process exit zero and a complete version-1 result:
 
 - `version`: `1\n`, written last.
+- `configuration-paths`: NUL-terminated native configuration paths, in evaluation
+  order, including repeated opens and aliases.
+- `configuration-N`: the complete logical bytes of each configuration input,
+  after native file filters and before native parsing.
 - `environment-paths`: NUL-terminated native paths for observed environment
   objects, in result-index order. An empty file denotes no observed objects.
 - `environment-N-original` and `environment-N-current`: the native block bytes
@@ -63,6 +67,18 @@ product choice. The caller must retain source content, identity and alias
 stability through completion; the snapshots confer no reclamation authority.
 The query is not installed or connected to FDE signing by this build fixture.
 Private configuration remains separate from public `BuildSource` admission.
+
+The native configuration reader captures each file into its complete native
+`bufio` buffer before evaluation, then retains those same bytes in the result.
+The parser reads that owned buffer, including for nested `source`, `.`,
+`configfile` and compressed inputs. Parent files remain complete when a nested
+configuration boots before its parent resumes. These records contain logical
+configuration bytes, not original compressed representations or a complete
+filesystem/provider inventory. They confer no EFI or signing authority.
+Source stability through opening/filtering/capture and the process memory/output
+budget remain the caller's obligations. Allocation or input-read failure cannot
+commit a successful result. Source descriptors remain owned by native buffer
+teardown; result data survives their retirement.
 
 ## Build and verification
 

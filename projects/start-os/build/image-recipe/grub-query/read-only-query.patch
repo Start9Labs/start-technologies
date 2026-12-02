@@ -3,6 +3,96 @@ Copyright (C) Free Software Foundation and GRUB contributors
 Copyright (C) 2026 Start9 Labs
 SPDX-License-Identifier: GPL-3.0-or-later
 
+--- a/grub-core/io/bufio.c
++++ b/grub-core/io/bufio.c
+@@ -61,10 +61,6 @@
+     size = ((io->size > GRUB_BUFIO_MAX_SIZE) ? GRUB_BUFIO_MAX_SIZE :
+             io->size);
+ 
+-  /*
+-   * Round up size to power of 2 which the binary math to
+-   * calculate next_buf in grub_bufio_read() requires.
+-   */
+   while (size & (size - 1))
+     size = (size | (size - 1)) + 1;
+ 
+@@ -83,11 +79,65 @@
+   file->data = bufio;
+   file->fs = &grub_bufio_fs;
+   file->not_easily_seekable = io->not_easily_seekable;
++#ifdef GRUB_MACHINE_EMU
++  file->query_identity = io->query_identity;
++#endif
+ 
+   return file;
+ }
+ 
+ grub_file_t
++grub_bufio_snapshot (grub_file_t io)
++{
++  grub_file_t file;
++  grub_bufio_t buffer;
++  grub_size_t size;
++
++  if (io->size == GRUB_FILE_SIZE_UNKNOWN
++      || io->size > GRUB_SIZE_MAX - sizeof (*buffer))
++    {
++      grub_error (GRUB_ERR_OUT_OF_RANGE, "file snapshot requires a bounded size");
++      return 0;
++    }
++  size = io->size;
++  if (grub_file_seek (io, 0) == (grub_off_t) -1)
++    return 0;
++  file = grub_bufio_open (io, 0);
++  if (!file)
++    return 0;
++  buffer = grub_realloc (file->data, sizeof (*buffer) + size);
++  if (!buffer)
++    goto fail;
++  file->data = buffer;
++  buffer->block_size = size;
++  while (buffer->buffer_len < size)
++    {
++      grub_ssize_t count = grub_file_read (io,
++                                         buffer->buffer + buffer->buffer_len,
++                                         size - buffer->buffer_len);
++      if (count <= 0)
++        {
++          if (!grub_errno)
++            grub_error (GRUB_ERR_FILE_READ_ERROR, "file snapshot ended prematurely");
++          goto fail;
++        }
++      buffer->buffer_len += count;
++    }
++  if (io->size != size)
++    {
++      grub_error (GRUB_ERR_FILE_READ_ERROR, "file snapshot size changed");
++      goto fail;
++    }
++  file->not_easily_seekable = 0;
++  return file;
++
++ fail:
++  grub_free (file->data);
++  grub_free (file);
++  return 0;
++}
++
++grub_file_t
+ grub_buffile_open (const char *name, enum grub_file_type type, grub_size_t size)
+ {
+   grub_file_t io, file;
+--- a/include/grub/bufio.h
++++ b/include/grub/bufio.h
+@@ -23,6 +23,8 @@
+ #include <grub/file.h>
+ 
+ grub_file_t EXPORT_FUNC (grub_bufio_open) (grub_file_t io, grub_size_t size);
++/* Ownership transfers on success; reads use the complete captured file. */
++grub_file_t EXPORT_FUNC (grub_bufio_snapshot) (grub_file_t io);
+ grub_file_t EXPORT_FUNC (grub_buffile_open) (const char *name,
+ 					     enum grub_file_type type,
+ 					     grub_size_t size);
 --- a/include/grub/file.h
 +++ b/include/grub/file.h
 @@ -140,6 +140,15 @@
@@ -266,7 +356,52 @@ SPDX-License-Identifier: GPL-3.0-or-later
  #include <grub/dl.h>
  #include <grub/misc.h>
  #include <grub/file.h>
-@@ -275,6 +278,10 @@
+@@ -79,7 +82,6 @@
+   grub_env_unset_menu ();
+ }
+ 
+-/* Helper for read_config_file.  */
+ static grub_err_t
+ read_config_file_getline (char **line, int cont __attribute__ ((unused)),
+ 			  void *data)
+@@ -123,18 +125,26 @@
+       grub_env_set_menu (newmenu);
+     }
+ 
+-  /* Try to open the config file.  */
+   rawfile = grub_file_open (config, GRUB_FILE_TYPE_CONFIG);
+   if (! rawfile)
+     return 0;
+ 
+-  file = grub_bufio_open (rawfile, 0);
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    file = grub_bufio_snapshot (rawfile);
++  else
++#endif
++    file = grub_bufio_open (rawfile, 0);
+   if (! file)
+     {
+       grub_file_close (rawfile);
+       return 0;
+     }
+ 
++#ifdef GRUB_MACHINE_EMU
++  if (grub_emu_query_active ())
++    grub_emu_query_retain_configuration (file, config);
++#endif
+   ctmp = grub_env_get ("config_file");
+   if (ctmp)
+     old_file = grub_strdup (ctmp);
+@@ -169,7 +179,6 @@
+     {
+       char *line;
+ 
+-      /* Print an error, if any.  */
+       grub_print_error ();
+       grub_errno = GRUB_ERR_NONE;
+ 
+@@ -275,6 +284,10 @@
    if (config)
      {
        menu = read_config_file (config);
@@ -277,7 +412,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
  
        /* Ignore any error.  */
        grub_errno = GRUB_ERR_NONE;
-@@ -302,6 +309,10 @@
+@@ -302,6 +315,10 @@
    grub_boot_time ("Entering normal mode");
    nested_level++;
    grub_normal_execute (config, 0, 0);
@@ -683,7 +818,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
    saved_orig = 0;
 --- a/include/grub/emu/query.h
 +++ b/include/grub/emu/query.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,46 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -721,6 +856,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +void EXPORT_FUNC (grub_emu_query_save_environment) (grub_file_t file,
 +                                                  const void *bytes,
 +                                                  grub_size_t size);
++/* Requires the complete native buffer used for configuration evaluation. */
++void EXPORT_FUNC (grub_emu_query_retain_configuration) (grub_file_t file,
++                                                       const char *path);
 +void EXPORT_FUNC (grub_emu_query_finish) (grub_file_t kernel, int argc,
 +                                       char *argv[], const char *cmdline,
 +                                       const void *initrd, grub_size_t initrd_size)
@@ -729,7 +867,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +#endif
 --- a/grub-core/kern/emu/query.c
 +++ b/grub-core/kern/emu/query.c
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,281 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -765,6 +903,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +
 +static int query_active;
 +static int result_directory = -1;
++static FILE *configuration_paths;
++static unsigned int configuration_count;
 +
 +struct query_environment
 +{
@@ -904,6 +1044,32 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +    grub_util_error ("cannot close Linux query result: %s", strerror (errno));
 +}
 +
++void
++grub_emu_query_retain_configuration (grub_file_t source, const char *path)
++{
++  char name[64];
++  char buffer[65536];
++  FILE *file;
++
++  if (!configuration_paths)
++    configuration_paths = create_result ("configuration-paths");
++  snprintf (name, sizeof (name), "configuration-%u", configuration_count++);
++  file = create_result (name);
++  write_result (configuration_paths, path, strlen (path) + 1);
++  if (grub_file_seek (source, 0) == (grub_off_t) -1)
++    grub_emu_query_fail ("cannot seek captured configuration");
++  while (source->offset < source->size)
++    {
++      grub_ssize_t count = grub_file_read (source, buffer, sizeof (buffer));
++      if (count <= 0)
++        grub_emu_query_fail ("cannot read captured configuration");
++      write_result (file, buffer, count);
++    }
++  close_result (file);
++  if (grub_file_seek (source, 0) == (grub_off_t) -1)
++    grub_emu_query_fail ("cannot rewind captured configuration");
++}
++
 +static void
 +write_environments (void)
 +{
@@ -975,6 +1141,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +  write_result (file, context, sizeof (context) - 1);
 +  close_result (file);
 +  write_environments ();
++  if (!configuration_paths)
++    configuration_paths = create_result ("configuration-paths");
++  close_result (configuration_paths);
 +  file = create_result ("version");
 +  write_result (file, "1\n", 2);
 +  close_result (file);

@@ -56,6 +56,14 @@ submenu 'Advanced' --id advanced {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return { root, output, first, second, entries, config, run, read }
 }
+function configurations(f) {
+  return f
+    .read('configuration-paths')
+    .toString()
+    .split('\0')
+    .filter(Boolean)
+    .map((name, index) => ({ name, bytes: f.read(`configuration-${index}`) }))
+}
 function createEnvironment(file, assignments = []) {
   execFileSync('/usr/bin/grub-editenv', [file, 'create'])
   if (assignments.length)
@@ -136,6 +144,7 @@ function success(f, result) {
   assert.equal(result.stdout, '')
   assert.equal(f.read('version').toString(), '1\n')
   assert.ok(fs.existsSync(path.join(f.output, 'environment-paths')))
+  assert.ok(fs.existsSync(path.join(f.output, 'configuration-paths')))
   for (const name of fs.readdirSync(f.output)) {
     assert.equal(fs.statSync(path.join(f.output, name)).mode & 0o777, 0o600)
   }
@@ -221,6 +230,138 @@ test('genuine installed header and environment choose saved entry without mutati
   assert.equal(f.read('chosen').toString(), 'advanced>nested')
   assert.deepEqual(fs.readFileSync(envFile), original)
   assert.equal(fs.statSync(envFile, { bigint: true }).mtimeNs, mtime)
+})
+test('retained configuration keeps exact logical bytes after source removal', t => {
+  const f = fixture(t)
+  const text = `# retained comment\r\nset default=second\r\n${f.entries}\n# final comment without newline`
+  f.config(text)
+  const original = path.join(f.root, 'grub.cfg')
+  fs.chmodSync(original, 0o600)
+  const mtime = fs.statSync(original, { bigint: true }).mtimeNs
+  success(f, f.run())
+  assert.equal(fs.statSync(original, { bigint: true }).mtimeNs, mtime)
+  assert.equal(fs.statSync(original).mode & 0o777, 0o600)
+  fs.unlinkSync(original)
+  const [configuration] = configurations(f)
+  assert.deepEqual(configuration.bytes, Buffer.from(text))
+  assert.ok(configuration.name.endsWith('/grub.cfg'))
+  assert.equal(f.read('chosen').toString(), 'second')
+})
+test('nested native source and dot retain ordered configuration inputs', t => {
+  const f = fixture(t)
+  const first = `source \"$config_directory/child.cfg\"\n`
+  const second = `set default=second\n`
+  fs.writeFileSync(path.join(f.root, 'parent.cfg'), first)
+  fs.writeFileSync(path.join(f.root, 'child.cfg'), second)
+  f.config(`. \"$prefix/parent.cfg\"\n${f.entries}`)
+  success(f, f.run())
+  const inputs = configurations(f)
+  assert.equal(inputs.length, 3)
+  assert.deepEqual(
+    inputs.slice(1).map(x => x.bytes),
+    [Buffer.from(first), Buffer.from(second)],
+  )
+  assert.ok(inputs[1].name.endsWith('/parent.cfg'))
+  assert.ok(inputs[2].name.endsWith('/child.cfg'))
+  assert.equal(f.read('chosen').toString(), 'second')
+})
+test('repeated native source evaluations retain distinct ordered observations', t => {
+  const f = fixture(t)
+  const text = 'set visits=\"${visits}x\"\n'
+  fs.writeFileSync(path.join(f.root, 'repeat.cfg'), text)
+  f.config(
+    `source \"$prefix/repeat.cfg\"\nsource \"$prefix/repeat.cfg\"\nmenuentry Linux { linux '${f.first}' visits=$visits; }`,
+  )
+  success(f, f.run())
+  assert.equal(f.read('command-line').toString(), 'visits=xx')
+  const inputs = configurations(f)
+  assert.equal(inputs.length, 3)
+  assert.equal(inputs[1].name, inputs[2].name)
+  assert.deepEqual(inputs[1].bytes, Buffer.from(text))
+  assert.deepEqual(inputs[2].bytes, Buffer.from(text))
+})
+test('native configuration aliases preserve their opened path and contents', t => {
+  const f = fixture(t)
+  const text = 'set default=second\n'
+  fs.writeFileSync(path.join(f.root, 'target.cfg'), text)
+  fs.symlinkSync('target.cfg', path.join(f.root, 'alias.cfg'))
+  f.config(`source \"$prefix/alias.cfg\"\n${f.entries}`)
+  success(f, f.run())
+  const input = configurations(f)[1]
+  assert.ok(input.name.endsWith('/alias.cfg'))
+  assert.deepEqual(input.bytes, Buffer.from(text))
+  assert.equal(fs.readlinkSync(path.join(f.root, 'alias.cfg')), 'target.cfg')
+})
+test('empty native source produces a retained empty configuration', t => {
+  const f = fixture(t)
+  fs.writeFileSync(path.join(f.root, 'empty.cfg'), '')
+  f.config(`source \"$prefix/empty.cfg\"\n${f.entries}`)
+  success(f, f.run())
+  assert.equal(configurations(f).length, 2)
+  assert.deepEqual(configurations(f)[1].bytes, Buffer.alloc(0))
+})
+test('native compression filters retain the logical configuration actually parsed', t => {
+  const f = fixture(t)
+  const text = Buffer.from('set default=second\n# compressed configuration\n')
+  const compressed = execFileSync('/usr/bin/gzip', ['-c'], { input: text })
+  fs.writeFileSync(path.join(f.root, 'settings.cfg.gz'), compressed)
+  f.config(`source \"$prefix/settings.cfg.gz\"\n${f.entries}`)
+  success(f, f.run())
+  assert.deepEqual(configurations(f)[1].bytes, text)
+  assert.deepEqual(
+    fs.readFileSync(path.join(f.root, 'settings.cfg.gz')),
+    compressed,
+  )
+  assert.equal(f.read('chosen').toString(), 'second')
+})
+test('whole native configuration buffer exceeds the ordinary streaming cache limit', t => {
+  const f = fixture(t)
+  const text = `${'# retained large configuration padding\n'.repeat(32000)}set default=second\n${f.entries}`
+  assert.ok(Buffer.byteLength(text) > 1048576)
+  f.config(text)
+  success(f, f.run())
+  assert.deepEqual(configurations(f)[0].bytes, Buffer.from(text))
+  assert.equal(f.read('chosen').toString(), 'second')
+})
+test('native branch selection does not invent unused configuration inputs', t => {
+  const f = fixture(t)
+  f.config(`if false; then source \"$prefix/unused.cfg\"; fi\n${f.entries}`)
+  success(f, f.run())
+  assert.equal(configurations(f).length, 1)
+})
+test('nested configfile boot retains the complete unexecuted parent tail', t => {
+  const f = fixture(t)
+  const child = `set default=second\n${f.entries}`
+  fs.writeFileSync(path.join(f.root, 'boot.cfg'), child)
+  const text = `configfile \"$prefix/boot.cfg\"\n${'# unexecuted parent tail\n'.repeat(5000)}nonexistent_parent_tail_command\n`
+  f.config(text)
+  success(f, f.run())
+  const inputs = configurations(f)
+  assert.equal(inputs.length, 2)
+  assert.deepEqual(inputs[0].bytes, Buffer.from(text))
+  assert.deepEqual(inputs[1].bytes, Buffer.from(child))
+  assert.equal(f.read('chosen').toString(), 'second')
+})
+test('native configuration paths retain non-UTF8 and newline bytes', t => {
+  const f = fixture(t)
+  const name = Buffer.concat([
+    Buffer.from(`${f.root}/source-`),
+    Buffer.from([255, 10]),
+    Buffer.from('.cfg'),
+  ])
+  const contents = Buffer.from('set default=second\n')
+  fs.writeFileSync(name, contents)
+  f.config(
+    Buffer.concat([
+      Buffer.from('source \"'),
+      name,
+      Buffer.from(`\"\n${f.entries}`),
+    ]),
+  )
+  success(f, f.run())
+  assert.ok(f.read('configuration-paths').includes(name))
+  assert.deepEqual(f.read('configuration-1'), contents)
+  assert.equal(f.read('chosen').toString(), 'second')
 })
 test('native escaped submenu identifiers retain chosen scope', t => {
   const f = fixture(t)
