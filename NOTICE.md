@@ -25,8 +25,8 @@ Derived from mokutil: copyright 2012–2020 Gary Lin and 2012 Matthew Garrett;
 modifications copyright 2026 Start9 Labs. Full text:
 [`COPYING`](projects/start-os/build/image-recipe/mokutil/COPYING). The image
 rebuilds the installed Debian source package as a separate native executable;
-its corresponding modified source ships in
-`/usr/share/doc/mokutil/startos-source.tar.gz`.
+its corresponding modified source, patch, revision and exact build/source scripts
+ship in `/usr/share/doc/mokutil/startos-source.tar.gz`.
 
 ### `projects/start-os/build/image-recipe/grub-query/read-only-query.patch`
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 resources=$(cd "$(dirname "$0")" && pwd)
-revision=+start9.1
+revision=$(< "$resources/revision")
 version=$(dpkg-query -W -f='${source:Version}' mokutil)
 archive=/usr/share/doc/mokutil/startos-source.tar.gz
 if [[ $version == *"$revision" ]] &&
@@ -12,6 +12,6 @@ if [[ $version == *"$revision" ]] &&
     cmp -s "$resources/shared-auth.patch" <(tar -xOf "$archive" ./debian/patches/startos-shared-auth.patch); then
     exit 0
 fi
-version=${version%"$revision"}
+version=${version%+start9.*}
 exec "$resources/../with-debian-source" mokutil "$version" \
     "$resources/build" "$resources" "$version" "$revision" "$archive"

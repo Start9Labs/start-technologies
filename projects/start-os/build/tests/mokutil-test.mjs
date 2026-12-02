@@ -1,97 +1,29 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
-  mkdtempSync,
   readFileSync,
   writeFileSync,
   rmSync,
   mkdirSync,
   symlinkSync,
+  copyFileSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-
-process.umask(0o077)
-const vendor = '605dab50-e046-4300-abb6-3dd810dd8b23'
-const variable = (directory, name) => join(directory, `${name}-${vendor}`)
-const oldHash = execFileSync('openssl', [
-  'passwd',
-  '-6',
-  '-salt',
-  'old',
-  'fixture-old',
-])
-const newHash = execFileSync('openssl', [
-  'passwd',
-  '-6',
-  '-salt',
-  'new',
-  'fixture-new',
-])
-
-function createCertificate(root, basename) {
-  const certificate = join(root, `${basename}.der`)
-  execFileSync(
-    'openssl',
-    [
-      'req',
-      '-new',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-keyout',
-      join(root, `${basename}.pem`),
-      '-outform',
-      'DER',
-      '-out',
-      certificate,
-      '-subj',
-      `/CN=${basename}`,
-    ],
-    { stdio: 'ignore' },
-  )
-  return certificate
-}
-
-function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'mokutil-'))
-  const efivars = join(root, 'efivars')
-  mkdirSync(efivars)
-  writeFileSync(
-    join(efivars, 'SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c'),
-    Buffer.from([7, 0, 0, 0, 0]),
-  )
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const hashFile = join(root, 'password-hash')
-  writeFileSync(hashFile, oldHash)
-  const certificate = createCertificate(root, 'certificate')
-  writeFileSync(join(root, 'new.hash'), newHash)
-  const run = (args, binary = 'mokutil') =>
-    spawnSync(binary, args, {
-      env: { ...process.env, EFIVARFS_PATH: `${efivars}/`, LC_ALL: 'C' },
-      encoding: 'utf8',
-      timeout: 15000,
-    })
-  const imported = run([
-    '--import',
-    certificate,
-    '--hash-file',
-    hashFile,
-    '--ignore-keyring',
-  ])
-  assert.equal(imported.status, 0, imported.stderr)
-  return { root, efivars, hashFile, certificate, run }
-}
+import {
+  fixture,
+  variable,
+  newHash,
+  createCertificate,
+} from './mokutil-fixture.mjs'
+import './mokutil-cancel-test.mjs'
 
 test('auth-only refresh preserves every pending byte and uses the native hash codec', t => {
   const f = fixture(t)
   const auth = variable(f.efivars, 'MokAuth')
   const request = variable(f.efivars, 'MokNew')
   const previousAuth = readFileSync(auth)
-  // The authentication operation treats request payloads as opaque.
   const opaque = Buffer.concat([
     readFileSync(request),
     Buffer.from('opaque request tail'),
@@ -196,6 +128,7 @@ for (const name of [
       FDE_MOK_NATIVE_ROOT: f.root,
       EFIVARFS_PATH: `${f.efivars}/`,
       LC_ALL: 'C',
+      LD_PRELOAD: process.env.MOKUTIL_EFIVAR_FIXTURE,
     }
     if (
       name ===
@@ -231,23 +164,80 @@ for (const name of [
   })
 }
 
+test('native installer resolves prior local revisions to the matching upstream source', t => {
+  const f = fixture(t)
+  const resources = join(f.root, 'resources')
+  const bin = join(f.root, 'bin')
+  mkdirSync(resources)
+  mkdirSync(bin)
+  copyFileSync('/mokutil-source/install', join(resources, 'install'))
+  copyFileSync('/mokutil-revision', join(resources, 'revision'))
+  writeFileSync(
+    join(bin, 'dpkg-query'),
+    '#!/bin/sh\nprintf "%s\\n" "$MOK_SOURCE_VERSION"\n',
+    { mode: 0o755 },
+  )
+  writeFileSync(
+    join(f.root, 'with-debian-source'),
+    '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+    { mode: 0o755 },
+  )
+  for (const [version, expected] of [
+    ['0.7.2-1+start9.1', '0.7.2-1'],
+    ['0.7.2-1+deb13u1+start9.1', '0.7.2-1+deb13u1'],
+    ['0.7.2-1', '0.7.2-1'],
+  ]) {
+    const args = execFileSync('bash', [join(resources, 'install')], {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        MOK_SOURCE_VERSION: version,
+      },
+      encoding: 'utf8',
+    })
+      .trim()
+      .split('\n')
+    assert.equal(args[0], 'mokutil')
+    assert.equal(args[1], expected)
+    assert.equal(args[3], resources)
+    assert.equal(args[4], expected)
+    assert.equal(args[5], readFileSync('/mokutil-revision', 'utf8').trim())
+  }
+})
+
 test('source archive contains the actual patched native owner and package identity', () => {
   assert.deepEqual(
     execFileSync('dpkg-query', ['-W', '-f=${binary:Package}\\n']),
     readFileSync('/packages.before'),
   )
   execFileSync('diff', ['-r', '/apt-sources.before', '/etc/apt/sources.list.d'])
-  assert.match(
+  assert(
     execFileSync('dpkg-query', ['-W', '-f=${Version}', 'mokutil'], {
       encoding: 'utf8',
-    }),
-    /\+start9\.1$/,
+    }).endsWith(readFileSync('/mokutil-revision', 'utf8').trim()),
   )
   const archive = '/usr/share/doc/mokutil/startos-source.tar.gz'
   const source = execFileSync('tar', ['-xOf', archive, './src/mokutil.c'], {
     encoding: 'utf8',
   })
   assert.match(source, /refresh_import_auth/)
+  assert.match(source, /cancel_import/)
+  assert.equal(
+    execFileSync(
+      'tar',
+      ['-xOf', archive, './debian/startos-build/mokutil/revision'],
+      { encoding: 'utf8' },
+    ),
+    readFileSync('/mokutil-revision', 'utf8'),
+  )
+  assert.match(
+    execFileSync(
+      'tar',
+      ['-xOf', archive, './debian/startos-build/mokutil/build'],
+      { encoding: 'utf8' },
+    ),
+    /dpkg-buildpackage --build=binary --no-sign --jobs=auto/,
+  )
   const patch = execFileSync(
     'tar',
     ['-xOf', archive, './debian/patches/startos-shared-auth.patch'],
