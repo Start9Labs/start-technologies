@@ -17,7 +17,13 @@ deletions. Enrolled keys and source certificate/private-key files survive.
 Absence succeeds without changing shared authentication.
 
 The caller must exclude concurrent request writers and keep the certificate
-stable through completion. A failure is not a rollback receipt: request retirement
+stable through completion. StartOS's `util::mok::MokRequest` holds the existing
+inherited file-lease primitive over managed host reservation checks and native
+submissions. Init/install/shadow/FDE inputs share that host owner; certificate
+roots do not select a different lease. The owner-only
+`/run/startos-mok-request.lock` stays in place through the OS boot. Native child
+descriptors retain admission after parent teardown. Manual/external writers must
+cooperate with that same lease; the application guard alone excludes none of them. A failure is not a rollback receipt: request retirement
 can precede failed authentication retirement. The application coordinator owns
 observation, retry, shared-authentication ownership and authority-record retirement.
 The native operation alone is not that lifecycle or an activation receipt.

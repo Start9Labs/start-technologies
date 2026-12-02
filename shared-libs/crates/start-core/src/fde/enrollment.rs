@@ -20,7 +20,7 @@ use crate::util::io::{
     TmpDir, delete_file, open_file, read_file_to_string, read_secret_file,
     write_file_private_atomic,
 };
-use crate::util::mok::{DKMS_MOK_PUB, MokEnrollment, enrollment_status, request_enrollment};
+use crate::util::mok::{DKMS_MOK_PUB, MokEnrollment, MokRequest, enrollment_status};
 use crate::util::serde::Pem;
 use crate::util::{GeneralBoxedGuard, Invoke, new_guid};
 
@@ -74,7 +74,7 @@ pub struct FdeEnrollmentProgress {
 }
 rpc_toolkit::reflect_ts!(FdeEnrollmentProgress);
 
-pub(crate) async fn owns_enrollment_request() -> Result<bool, Error> {
+pub(crate) async fn owns_enrollment_request(_request: &MokRequest) -> Result<bool, Error> {
     request_marker(Path::new(REQUEST_CERTIFICATE)).await
 }
 
@@ -245,6 +245,7 @@ pub(crate) async fn restore_uncommitted_zram(
 async fn enroll(ctx: &RpcContext) -> Result<FdeEnrollmentProgress, Error> {
     super::memory::require_tmpfs(Path::new("/run"))?;
     let memory = super::memory::ProcessSecretMemory::protect()?;
+    let request = MokRequest::acquire().await?;
     let snapshot = ctx.db.peek().await;
     let mut enrollment = match snapshot.as_private().as_fde_enrollment().de()? {
         Some(enrollment) => enrollment,
@@ -287,7 +288,7 @@ async fn enroll(ctx: &RpcContext) -> Result<FdeEnrollmentProgress, Error> {
         )
         .await?;
         let hash = crate::util::crypto::shadow_password_hash(code)?;
-        request_enrollment(&pending, &hash).await?;
+        request.submit(&pending, &hash).await?;
     }
     let mut certificates = Vec::new();
     for (purpose, path) in required {

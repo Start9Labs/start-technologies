@@ -767,8 +767,24 @@ impl FileLock {
         .with_kind(crate::ErrorKind::Filesystem)
     }
 
-    #[instrument(skip_all)]
     pub async fn new(path: impl AsRef<Path> + Send + Sync, blocking: bool) -> Result<Self, Error> {
+        Self::new_with_mode(path, blocking, 0o666).await
+    }
+
+    /// New reservations are owner-only; existing permissions remain unchanged.
+    pub(crate) async fn new_private(
+        path: impl AsRef<Path> + Send + Sync,
+        blocking: bool,
+    ) -> Result<Self, Error> {
+        Self::new_with_mode(path, blocking, 0o600).await
+    }
+
+    #[instrument(skip_all)]
+    async fn new_with_mode(
+        path: impl AsRef<Path> + Send + Sync,
+        blocking: bool,
+        mode: u32,
+    ) -> Result<Self, Error> {
         lazy_static! {
             static ref INTERNAL_LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> =
                 Mutex::new(BTreeMap::new());
@@ -801,6 +817,7 @@ impl FileLock {
                 match tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
+                    .mode(mode)
                     .open(&path)
                     .await
                 {

@@ -1,4 +1,10 @@
 _version: 2
+util.mok.incomplete-key-pair:
+  en_US: 'The DKMS signing key or certificate is missing; the existing identity was preserved'
+  de_DE: 'Der DKMS-Signaturschlüssel oder das Zertifikat fehlt; die vorhandene Identität wurde beibehalten'
+  es_ES: 'Falta la clave de firma o el certificado de DKMS; se conservó la identidad existente'
+  fr_FR: 'La clé de signature ou le certificat DKMS est absent ; l’identité existante a été conservée'
+  pl_PL: 'Brakuje klucza podpisującego lub certyfikatu DKMS; istniejąca tożsamość została zachowana'
 util.mok.invalid-status:
   en_US: 'Unexpected MOK enrollment status'
   de_DE: 'Unerwarteter MOK-Registrierungsstatus'

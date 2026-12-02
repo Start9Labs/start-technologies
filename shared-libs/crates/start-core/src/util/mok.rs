@@ -5,7 +5,7 @@ use tokio::process::Command;
 
 use crate::prelude::*;
 use crate::util::io::{maybe_open_file, write_file_private_atomic};
-use crate::util::{GeneralBoxedGuard, Invoke, new_guid};
+use crate::util::{FileLock, GeneralBoxedGuard, Invoke, new_guid};
 
 pub const DKMS_MOK_KEY: &str = "/var/lib/dkms/mok.key";
 pub const DKMS_MOK_PUB: &str = "/var/lib/dkms/mok.pub";
@@ -22,10 +22,26 @@ pub async fn is_secure_boot_enabled() -> bool {
     .contains("SecureBoot enabled")
 }
 
-/// Generate a DKMS MOK key pair if one doesn't exist.
+/// Partial signing identities reject without replacing surviving material.
+async fn existing_dkms_keypair(root: &Path) -> Result<bool, Error> {
+    let key = maybe_open_file(root.join(DKMS_MOK_KEY.trim_start_matches('/')))
+        .await?
+        .is_some();
+    let certificate = maybe_open_file(root.join(DKMS_MOK_PUB.trim_start_matches('/')))
+        .await?
+        .is_some();
+    if key != certificate {
+        return Err(Error::new(
+            eyre!("{}", t!("util.mok.incomplete-key-pair")),
+            ErrorKind::Bios,
+        ));
+    }
+    Ok(key)
+}
+
+/// Generates a DKMS MOK identity when both files are absent.
 pub async fn ensure_dkms_key(root: &Path) -> Result<bool, Error> {
-    let key_path = root.join(DKMS_MOK_KEY.trim_start_matches('/'));
-    if maybe_open_file(&key_path).await?.is_some() {
+    if existing_dkms_keypair(root).await? {
         return Ok(false);
     }
     Command::new("chroot")
@@ -110,35 +126,56 @@ async fn password_hash_file(
     Ok((path, cleanup))
 }
 
-/// Appends certificates and refreshes the shared native request authentication.
-/// A failed firmware write requires retry; pending membership does not confirm authentication.
-pub async fn request_enrollment(certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
-    let help = Command::new("mokutil")
-        .arg("--help")
-        .env("LC_ALL", "C")
-        .invoke(ErrorKind::Bios)
-        .await?;
-    if !String::from_utf8_lossy(&help).contains("--refresh-import-auth") {
-        return Err(Error::new(
-            eyre!("{}", t!("util.mok.unsupported-auth-refresh")),
-            ErrorKind::Bios,
-        ));
+/// Serializes managed host MOK submissions and their reservation decisions.
+/// Acquire after `password_changes` when both are required. External writers must cooperate.
+pub(crate) struct MokRequest(FileLock);
+
+impl MokRequest {
+    pub(crate) async fn acquire() -> Result<Self, Error> {
+        Self::at_path(Path::new("/run/startos-mok-request.lock")).await
     }
-    let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
-    Command::new("mokutil")
-        .arg("--import")
-        .args(certificates)
-        .arg("--hash-file")
-        .arg(&hash_file)
-        .invoke(ErrorKind::Bios)
-        .await?;
-    Command::new("mokutil")
-        .arg("--refresh-import-auth")
-        .arg("--hash-file")
-        .arg(&hash_file)
-        .invoke(ErrorKind::Bios)
-        .await?;
-    Ok(())
+
+    async fn at_path(path: &Path) -> Result<Self, Error> {
+        Ok(Self(FileLock::new_private(path, true).await?))
+    }
+
+    fn command(&self) -> Result<Command, Error> {
+        let mut command = Command::new("mokutil");
+        command.env("LC_ALL", "C");
+        self.0.inherit(&mut command, "STARTOS_MOK_REQUEST_FD")?;
+        Ok(command)
+    }
+
+    /// Appends certificates and refreshes the shared native request authentication.
+    /// A failed firmware write requires retry; pending membership does not confirm authentication.
+    pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
+        let help = self
+            .command()?
+            .arg("--help")
+            .invoke(ErrorKind::Bios)
+            .await?;
+        if !String::from_utf8_lossy(&help).contains("--refresh-import-auth") {
+            return Err(Error::new(
+                eyre!("{}", t!("util.mok.unsupported-auth-refresh")),
+                ErrorKind::Bios,
+            ));
+        }
+        let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
+        self.command()?
+            .arg("--import")
+            .args(certificates)
+            .arg("--hash-file")
+            .arg(&hash_file)
+            .invoke(ErrorKind::Bios)
+            .await?;
+        self.command()?
+            .arg("--refresh-import-auth")
+            .arg("--hash-file")
+            .arg(&hash_file)
+            .invoke(ErrorKind::Bios)
+            .await?;
+        Ok(())
+    }
 }
 
 /// Stages DKMS enrollment using the start9 user's password.
@@ -157,12 +194,13 @@ pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
         return Ok(false);
     }
 
+    let request = MokRequest::acquire().await?;
     if enrollment_status(mok_pub).await? == MokEnrollment::Enrolled {
         tracing::info!("enroll_mok: already enrolled, skipping");
         return Ok(false);
     }
 
-    if crate::fde::enrollment::owns_enrollment_request().await? {
+    if crate::fde::enrollment::owns_enrollment_request(&request).await? {
         return Ok(false);
     }
 
@@ -172,7 +210,7 @@ pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
     };
 
     tracing::info!("Enrolling DKMS MOK certificate");
-    request_enrollment(&[mok_pub.to_owned()], &hash).await?;
+    request.submit(&[mok_pub.to_owned()], &hash).await?;
     Ok(true)
 }
 
@@ -221,6 +259,150 @@ mod enrollment_tests {
         }
     }
 
+    #[tokio::test]
+    async fn managed_request_lease_is_private_and_keeps_existing_contents_and_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.lock");
+        let request = MokRequest::at_path(&path).await.unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(FileLock::new(&path, false).await.is_err());
+        drop(request);
+        std::fs::write(&path, b"existing reservation").unwrap();
+        let identity = crate::util::io::file_identity(&path).await.unwrap();
+        let request = MokRequest::at_path(&path).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing reservation");
+        assert_eq!(
+            crate::util::io::file_identity(&path).await.unwrap(),
+            identity
+        );
+        drop(request);
+        assert!(FileLock::new(&path, false).await.is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn managed_request_lease_excludes_independent_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.lock");
+        let request = MokRequest::at_path(&path).await.unwrap();
+        assert!(
+            Command::new("flock")
+                .args(["--exclusive", "--nonblock"])
+                .arg(&path)
+                .arg("true")
+                .invoke(ErrorKind::Filesystem)
+                .await
+                .is_err()
+        );
+        drop(request);
+        Command::new("flock")
+            .args(["--exclusive", "--nonblock"])
+            .arg(&path)
+            .arg("true")
+            .invoke(ErrorKind::Filesystem)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn native_request_child_keeps_admission_after_the_owner_is_dropped() {
+        use std::process::Stdio;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        if crate::util::file_lock_tests::isolated_test(
+            "util::mok::enrollment_tests::native_request_child_keeps_admission_after_the_owner_is_dropped",
+        ).await { return; }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.lock");
+        let tool = directory.path().join("mokutil");
+        std::fs::write(&tool, "#!/bin/sh\nprintf ready\nread -r release\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request = MokRequest::at_path(&path).await.unwrap();
+        let mut command = request.command().unwrap();
+        command
+            .env("PATH", directory.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let mut ready = [0; 5];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            child.stdout.as_mut().unwrap().read_exact(&mut ready),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&ready, b"ready");
+        drop(request);
+        let excluded = FileLock::new(&path, false).await.is_err();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"release\n")
+            .await
+            .unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert!(excluded);
+        assert!(FileLock::new(&path, false).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn partial_dkms_identities_reject_generation_and_preserve_surviving_files() {
+        for (key_exists, certificate_exists) in
+            [(true, false), (false, true), (true, true), (false, false)]
+        {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("var/lib/dkms")).unwrap();
+            let key = root.path().join(DKMS_MOK_KEY.trim_start_matches('/'));
+            let certificate = root.path().join(DKMS_MOK_PUB.trim_start_matches('/'));
+            if key_exists {
+                std::fs::write(&key, b"retained key").unwrap();
+            }
+            if certificate_exists {
+                std::fs::write(&certificate, b"retained certificate").unwrap();
+            }
+            if key_exists != certificate_exists {
+                assert_eq!(
+                    ensure_dkms_key(root.path())
+                        .await
+                        .unwrap_err()
+                        .source
+                        .to_string(),
+                    t!("util.mok.incomplete-key-pair").to_string()
+                );
+            } else {
+                assert_eq!(
+                    existing_dkms_keypair(root.path()).await.unwrap(),
+                    key_exists
+                );
+                if key_exists {
+                    assert!(!ensure_dkms_key(root.path()).await.unwrap());
+                }
+            }
+            if key_exists {
+                assert_eq!(std::fs::read(&key).unwrap(), b"retained key");
+            } else {
+                assert!(!key.exists());
+            }
+            if certificate_exists {
+                assert_eq!(
+                    std::fs::read(&certificate).unwrap(),
+                    b"retained certificate"
+                );
+            } else {
+                assert!(!certificate.exists());
+            }
+        }
+    }
+
     fn native_fixture() -> (PathBuf, PathBuf, PathBuf, PathBuf, String) {
         let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
         let variables = root.join("efivars");
@@ -235,19 +417,18 @@ mod enrollment_tests {
     #[ignore = "requires the native mokutil component fixture"]
     async fn native_pending_refresh_preserves_subjects_and_changes_authentication() {
         let (_, certificate, request, auth, hash) = native_fixture();
+        let lease = MokRequest::acquire().await.unwrap();
         let original_request = std::fs::read(&request).unwrap();
         let original_auth = std::fs::read(&auth).unwrap();
         assert_eq!(
             enrollment_status(&certificate).await.unwrap(),
             MokEnrollment::Pending
         );
-        request_enrollment(&[certificate.clone()], &hash)
-            .await
-            .unwrap();
+        lease.submit(&[certificate.clone()], &hash).await.unwrap();
         assert_eq!(std::fs::read(&request).unwrap(), original_request);
         let changed_auth = std::fs::read(&auth).unwrap();
         assert_ne!(changed_auth, original_auth);
-        request_enrollment(&[certificate], &hash).await.unwrap();
+        lease.submit(&[certificate], &hash).await.unwrap();
         assert_eq!(std::fs::read(&request).unwrap(), original_request);
         assert_eq!(std::fs::read(&auth).unwrap(), changed_auth);
     }
@@ -256,9 +437,10 @@ mod enrollment_tests {
     #[ignore = "requires the unpatched native mokutil component fixture"]
     async fn native_unpatched_tool_rejects_before_request_mutation() {
         let (_, certificate, request, auth, hash) = native_fixture();
+        let lease = MokRequest::acquire().await.unwrap();
         let original_request = std::fs::read(&request).unwrap();
         let original_auth = std::fs::read(&auth).unwrap();
-        assert!(request_enrollment(&[certificate], &hash).await.is_err());
+        assert!(lease.submit(&[certificate], &hash).await.is_err());
         assert_eq!(std::fs::read(&request).unwrap(), original_request);
         assert_eq!(std::fs::read(&auth).unwrap(), original_auth);
     }
@@ -267,12 +449,13 @@ mod enrollment_tests {
     #[ignore = "requires the native mokutil component fixture"]
     async fn native_auth_failure_preserves_other_subjects_and_retry_finishes() {
         let (_, certificate, request, auth, hash) = native_fixture();
+        let lease = MokRequest::acquire().await.unwrap();
         let original_request = std::fs::read(&request).unwrap();
         let original_auth = std::fs::read(&auth).unwrap();
         std::fs::remove_file(&auth).unwrap();
         std::fs::create_dir(&auth).unwrap();
         let other = certificate.with_file_name("other.der");
-        assert!(request_enrollment(&[other.clone()], &hash).await.is_err());
+        assert!(lease.submit(&[other.clone()], &hash).await.is_err());
         let pending = std::fs::read(&request).unwrap();
         assert!(pending.len() > original_request.len());
         assert!(pending.ends_with(&original_request[4..]));
@@ -282,7 +465,7 @@ mod enrollment_tests {
         );
         std::fs::remove_dir(&auth).unwrap();
         std::fs::write(&auth, original_auth).unwrap();
-        request_enrollment(&[other], &hash).await.unwrap();
+        lease.submit(&[other], &hash).await.unwrap();
         assert_eq!(std::fs::read(&request).unwrap(), pending);
         assert_eq!(
             enrollment_status(&certificate).await.unwrap(),
