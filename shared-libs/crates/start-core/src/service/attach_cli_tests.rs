@@ -12,12 +12,11 @@ use tokio::io::AsyncWriteExt;
 use super::AttachParams;
 use crate::context::InitContext;
 use crate::context::config::ServerConfig;
-use crate::middleware::auth::session::SessionContext;
 use crate::net::dns::DnsController;
 use crate::net::static_server::{UiContext, local_hosts_only, session_rpc_router};
 use crate::net::web_server::{Acceptor, WebServer};
 use crate::prelude::*;
-use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
+use crate::rpc_continuations::{Guid, RevocationSubscription, RpcContinuation, WebSocketPolicy};
 use crate::util::sync::Watch;
 
 #[derive(Clone, Copy, Debug)]
@@ -37,9 +36,17 @@ async fn serve_protocol_peer(
     Arc<Mutex<Vec<OsString>>>,
 ) {
     let dns = Arc::new(DnsController::new(Watch::new(Default::default())));
-    let context = InitContext::init(&ServerConfig::default(), dns)
-        .await
-        .unwrap();
+    let context = InitContext::init(
+        &ServerConfig::default(),
+        dns,
+        Some(
+            crate::db::model::private::generate_server_identity_key()
+                .0
+                .into(),
+        ),
+    )
+    .await
+    .unwrap();
     let command = Arc::new(Mutex::new(Vec::new()));
     let observed = command.clone();
     let handler = from_fn_async(move |ctx: InitContext, params: AttachParams| {
@@ -49,9 +56,9 @@ async fn serve_protocol_peer(
             ctx.rpc_continuations
                 .add(
                     guid.clone(),
-                    RpcContinuation::ws(
+                    RpcContinuation::ws_authed(
+                        RevocationSubscription::never(),
                         WebSocketPolicy::Public,
-                        ctx.secure_session().cloned(),
                         move |mut ws| async move {
                             use axum::extract::ws::{CloseFrame, Message};
                             let mut input = Vec::new();

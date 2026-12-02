@@ -121,6 +121,7 @@ export type ApplyParamsInput = z.input<typeof schemas.ApplyParams>
  * JSON Patch 'copy' operation representation
  */
 export type CopyOperation = z.output<typeof schemas.CopyOperation>
+export type DbCursorInput = z.input<typeof schemas.DbCursor>
 
 /**
  * Per-subnet DNS proxy configuration. WireGuard clients on a subnet are pointed
@@ -141,7 +142,6 @@ export type DnsModeInput = z.input<typeof schemas.DnsMode>
  */
 export type DnsRecordEntry = z.output<typeof schemas.DnsRecordEntry>
 export type Dump = z.output<typeof schemas.Dump>
-export type DumpParamsInput = z.input<typeof schemas.DumpParams>
 
 /**
  * Transport-qualified keys use `tcp@socket` or `udp@socket`; socket-only keys retain both.
@@ -160,7 +160,7 @@ export type HasUnenrolledKeys = z.output<typeof schemas.HasUnenrolledKeys>
 export type HttpRedirectStatus = z.output<typeof schemas.HttpRedirectStatus>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
 export type ListDevicesParamsInput = z.input<typeof schemas.ListDevicesParams>
-export type ListParamsInput = z.input<typeof schemas.ListParams>
+export type ListKeysParamsInput = z.input<typeof schemas.ListKeysParams>
 export type LogoutParamsInput = z.input<typeof schemas.LogoutParams>
 
 /**
@@ -181,6 +181,11 @@ export type RemoveOperation = z.output<typeof schemas.RemoveOperation>
  * JSON Patch 'replace' operation representation
  */
 export type ReplaceOperation = z.output<typeof schemas.ReplaceOperation>
+
+/**
+ * One subtree kept, with patterns and depth relative to the dumped or subscribed subtree.
+ */
+export type SelectorParamsInput = z.input<typeof schemas.SelectorParams>
 export type Session = z.output<typeof schemas.Session>
 export type SetAutoPortForwardParamsInput = z.input<
   typeof schemas.SetAutoPortForwardParams
@@ -200,7 +205,6 @@ export type SetSubnetIpv6ParamsInput = z.input<
 export type SetSubnetWanParamsInput = z.input<typeof schemas.SetSubnetWanParams>
 export type ShowConfigParamsInput = z.input<typeof schemas.ShowConfigParams>
 export type SubnetParamsInput = z.input<typeof schemas.SubnetParams>
-export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
 
 /**
  * JSON Patch 'test' operation representation
@@ -235,13 +239,17 @@ export type ApplyWithPathParamsInput = z.input<
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeys = z.output<typeof schemas.AuthKeys>
-export type KillParamsInput = z.input<typeof schemas.KillParams>
 export type LoginParamsInput = z.input<typeof schemas.LoginParams>
 
 /**
  * JSON Patch single patch operation
  */
 export type PatchOperation = z.output<typeof schemas.PatchOperation>
+
+/**
+ * Narrows a dumped or subscribed subtree; omitted fields narrow nothing.
+ */
+export type ProjectionParamsInput = z.input<typeof schemas.ProjectionParams>
 export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
 export type RemovePortForwardParamsInput = z.input<
   typeof schemas.RemovePortForwardParams
@@ -259,21 +267,18 @@ export type UpdatePortForwardLabelParamsInput = z.input<
   typeof schemas.UpdatePortForwardLabelParams
 >
 export type WgConfig = z.output<typeof schemas.WgConfig>
+export type DumpParamsInput = z.input<typeof schemas.DumpParams>
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export type KeyList = z.output<typeof schemas.KeyList>
 
 /**
  * Representation of JSON Patch (list of patch operations)
  */
 export type Patch = z.output<typeof schemas.Patch>
-
-/**
- * The server's sessions, by credential type.
- */
-export type Sessions = z.output<typeof schemas.Sessions>
-
-/**
- * Opted-in rpcstream requests receive the dump directly; other callers receive a GUID.
- */
-export type SubscribeResult = z.output<typeof schemas.SubscribeResult>
+export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
 
 /**
  * Non-empty selected transports, serialized as a sorted, deduplicated array.
@@ -289,7 +294,6 @@ export type DiffPatch = z.output<typeof schemas.DiffPatch>
 export type RemovePinholeParamsInput = z.input<
   typeof schemas.RemovePinholeParams
 >
-export type SessionList = z.output<typeof schemas.SessionList>
 export type SetPinholeEnabledParamsInput = z.input<
   typeof schemas.SetPinholeEnabledParams
 >
@@ -298,4 +302,14 @@ export type UpdatePinholeLabelParamsInput = z.input<
 >
 export type WgSubnetConfig = z.output<typeof schemas.WgSubnetConfig>
 export type Revision = z.output<typeof schemas.Revision>
+
+/**
+ * A dump when `revisions` is null; otherwise the revisions since the cursor, current as of `id`.
+ */
+export type SubscribeStart = z.output<typeof schemas.SubscribeStart>
+
+/**
+ * Opted-in rpcstream requests receive the stream start directly; other callers receive a GUID.
+ */
+export type SubscribeStartResult = z.output<typeof schemas.SubscribeStartResult>
 export type Api = RpcSchemaTree<typeof schemas.Api>

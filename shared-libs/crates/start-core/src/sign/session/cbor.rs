@@ -5,13 +5,13 @@ use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_cbor::Value;
 
-use super::{Error, MAX_HANDSHAKE_DEPTH, invalid};
+use super::{Error, MAX_HANDSHAKE_DEPTH, malformed};
 
 pub(super) fn read<T: DeserializeOwned>(reader: &mut Cursor<&[u8]>) -> Result<T, Error> {
     let value: AdmissionValue =
         serde_cbor::de::from_reader_with_recursion_limit(reader, MAX_HANDSHAKE_DEPTH)
-            .map_err(|_| invalid())?;
-    value.0.deserialized().map_err(|_| invalid())
+            .map_err(|_| malformed())?;
+    value.0.deserialized().map_err(|_| malformed())
 }
 
 struct AdmissionValue(Value);
@@ -25,6 +25,10 @@ impl<'de> Deserialize<'de> for AdmissionValue {
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("an untagged admission value with text map keys")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(AdmissionValue(Value::Bool(value)))
             }
 
             fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {

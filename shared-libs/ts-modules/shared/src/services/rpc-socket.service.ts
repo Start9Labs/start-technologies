@@ -20,11 +20,13 @@ import type { WebSocketSubject, WebSocketSubjectConfig } from 'rxjs/webSocket'
 
 import { RELATIVE_URL } from '../tokens/relative-url'
 import type { RPCOptions, RPCResponse } from '../types/rpc.types'
-import { AUTH_SIGNING_HOST, AuthKeyService } from './auth-key.service'
+import { AUTH_SIGNING_HOST } from './auth-key.service'
 import type { SessionSocketIdentity } from './session-websocket'
 import { withTimeout } from './http.service'
 import {
   SessionOpenEvent,
+  SessionRejectedError,
+  assertServerIdentity,
   sessionWebSocketConstructor,
 } from './session-websocket'
 import { RpcConsoleLog } from './rpc-console-log'
@@ -34,14 +36,15 @@ import type { RpcFrame, SocketResponseStream } from './rpc-stream'
 
 /** Observes verified admission for this operation, including healthy connection reuse. */
 export type RpcSocketOptions = Pick<RPCOptions, 'timeout'> &
-  Pick<WebSocketSubjectConfig<unknown>, 'openObserver'>
+  Pick<WebSocketSubjectConfig<unknown>, 'openObserver'> & {
+    allowTemporaryIdentity?: boolean
+  }
 
 @Service()
 export class RpcSocketService {
   private readonly document = inject(DOCUMENT)
   private readonly relativeUrl = inject(RELATIVE_URL)
   private readonly context = inject(AUTH_SIGNING_HOST)
-  private readonly authKeys = inject(AuthKeyService)
   private readonly consoleLog = inject(RpcConsoleLog)
   private session?: {
     signal: AbortSignal
@@ -56,7 +59,7 @@ export class RpcSocketService {
     options: RpcSocketOptions,
     lease: SessionSocketIdentity,
   ): Promise<RPCResponse<T>> {
-    let response = this.responses(body, lease, options.openObserver).pipe(
+    let response = this.responses(body, lease, options).pipe(
       map(frame => frame.value),
       filter(
         (value): value is RPCResponse<T> =>
@@ -75,10 +78,10 @@ export class RpcSocketService {
   stream<R, I, F>(
     body: string,
     lease: SessionSocketIdentity,
-    options: RpcStreamOptions & Pick<RpcSocketOptions, 'openObserver'> = {},
+    options: RpcStreamOptions & RpcSocketOptions = {},
   ): Promise<SocketResponseStream<R, I, F>> {
     const request = `{"rpcstream":${JSON.stringify(SESSION_PROFILE.transport.rpcStreamVersion)},${body.slice(1)}`
-    let source = this.responses(request, lease, options.openObserver)
+    let source = this.responses(request, lease, options)
     if (options.timeout)
       source = withTimeout(source, options.timeout).pipe(
         catchError(cause => throwError(() => transportError(cause))),
@@ -89,7 +92,7 @@ export class RpcSocketService {
   private responses(
     body: string,
     lease: SessionSocketIdentity,
-    observer?: RpcSocketOptions['openObserver'],
+    options: RpcSocketOptions,
   ): Observable<RpcFrame> {
     return defer(() => {
       const { socket, opened } = this.sessionFor(lease)
@@ -107,33 +110,46 @@ export class RpcSocketService {
           'id' in frame.value &&
           frame.value.id === id,
       )
+      const logged = this.consoleLog.request(id, request)
       return new Observable<RpcFrame>(subscriber => {
         const subscription = new Subscription()
-        const logged = this.consoleLog.request(id, request)
-        if (observer)
-          subscription.add(
-            opened
-              .pipe(
-                filter(
-                  event =>
-                    (event.target as WebSocket).readyState === WebSocket.OPEN,
-                ),
-                take(1),
-              )
-              .subscribe(observer),
-          )
         subscription.add(
-          responses
+          opened
             .pipe(
-              tap({
-                next: frame => logged.reply(frame.value),
-                error: error => logged.failure(error),
-              }),
+              filter(
+                event =>
+                  (event.target as WebSocket).readyState === WebSocket.OPEN,
+              ),
+              take(1),
             )
-            .subscribe(subscriber),
+            .subscribe(event => {
+              try {
+                assertServerIdentity(
+                  event,
+                  options.allowTemporaryIdentity ?? false,
+                )
+              } catch (error) {
+                subscriber.error(error)
+                return
+              }
+              options.openObserver?.next(event)
+              subscription.add(responses.subscribe(subscriber))
+            }),
         )
+        if (!subscriber.closed)
+          subscription.add(
+            socket.subscribe({
+              error: error => subscriber.error(error),
+              complete: () => subscriber.complete(),
+            }),
+          )
         return subscription
-      })
+      }).pipe(
+        tap({
+          next: frame => logged.reply(frame.value),
+          error: error => logged.failure(error),
+        }),
+      )
     }).pipe(catchError(cause => throwError(() => transportError(cause))))
   }
 
@@ -149,7 +165,8 @@ export class RpcSocketService {
         WebSocketCtor: sessionWebSocketConstructor(
           async () => ({ signer: lease.signer, signal }),
           this.context,
-          SESSION_PROFILE.identity.rpcTarget,
+          undefined,
+          true,
         ),
         serializer: value =>
           typeof value === 'string' ? value : JSON.stringify(value),
@@ -177,43 +194,29 @@ export class RpcSocketService {
     session?.abort.abort(new Error('RPC session disconnected'))
   }
 
-  /** Opens an encrypted continuation with the DOM event/lifetime contract. */
-  openSocket(guid: string): WebSocket {
-    const Constructor = this.constructorFor(guid)
-    return new Constructor(this.url(guid))
-  }
-
-  /** Redeems a continuation through encrypted admission. */
-  open<T>(
-    guid: string,
-    config: Omit<WebSocketSubjectConfig<T>, 'url' | 'WebSocketCtor'> = {},
-  ): WebSocketSubject<T> {
-    return webSocket<T>({
-      ...config,
-      url: this.url(guid),
-      WebSocketCtor: this.constructorFor(guid),
-    })
-  }
-
-  private url(guid?: string): string {
-    return rpcWebSocketUrl(
-      this.relativeUrl,
-      this.document.location.origin,
-      guid,
-    )
-  }
-
-  private constructorFor(guid: string) {
-    return sessionWebSocketConstructor(
-      () => this.authKeys.admissionLease(),
-      this.context,
-      { continuation: guid },
-    )
+  private url(): string {
+    return rpcWebSocketUrl(this.relativeUrl, this.document.location.origin)
   }
 }
 
+function sessionRejection(cause: unknown): SessionRejectedError | undefined {
+  let value = cause
+  while (value !== undefined) {
+    if (value instanceof SessionRejectedError) return value
+    value =
+      value instanceof Event
+        ? (value as ErrorEvent).error
+        : value instanceof Error
+          ? value.cause
+          : undefined
+  }
+  return undefined
+}
+
 function transportError(cause: unknown) {
-  return Object.assign(new Error('Encrypted RPC transport failed', { cause }), {
-    code: 0,
-  })
+  const rejected = sessionRejection(cause)
+  return Object.assign(
+    new Error(rejected?.message ?? 'Encrypted RPC transport failed', { cause }),
+    { code: 0 },
+  )
 }

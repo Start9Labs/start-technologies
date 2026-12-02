@@ -6,7 +6,8 @@ import { x25519 } from '@noble/curves/ed25519'
 import { decodeFirst, encode } from '@start9labs/start-core/auth/cbor'
 import './typescript-loader.mjs'
 
-const { prepareSession } = await import('../src/services/session-identity.ts')
+const { prepareSession, rejection } =
+  await import('../src/services/session-identity.ts')
 const fixture = JSON.parse(
   readFileSync(
     new URL(
@@ -35,7 +36,6 @@ async function frozenClient(context) {
       },
     },
     fixture.context,
-    'rpc',
   )
 }
 
@@ -47,15 +47,13 @@ async function signedResponse(body) {
   )
 }
 
-test('opaque fresh initiation signs once per connection and binds exact GUID intent', async context => {
+test('opaque fresh initiation signs once per connection', async context => {
   const key = await auth.generateAuthKey()
   const sign = context.mock.method(crypto.subtle, 'sign')
   const exported = context.mock.method(crypto.subtle, 'exportKey')
   const signer = auth.requestSigner(key)
-  const one = await prepareSession(signer, fixture.context, {
-    continuation: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-  })
-  const two = await prepareSession(signer, fixture.context, 'rpc')
+  const one = await prepareSession(signer, fixture.context)
+  const two = await prepareSession(signer, fixture.context)
   assert.equal(sign.mock.callCount(), 2)
   assert.equal(key.privateKey.extractable, false)
   assert.ok(
@@ -81,10 +79,86 @@ test('opaque fresh initiation signs once per connection and binds exact GUID int
     b = await decode(two)
   assert.notDeepEqual(a.hello.ephemeral, b.hello.ephemeral)
   assert.notEqual(BigInt(a.nonce), BigInt(b.nonce))
-  assert.deepEqual(a.hello.target, {
-    continuation: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-  })
+  assert.equal(a.hello.target, 'rpc')
   assert.equal(b.hello.target, 'rpc')
+})
+
+test('a hello proof carries the requested signing time', async () => {
+  const key = await auth.generateAuthKey()
+  const time = Date.UTC(2030, 0, 1, 0, 0, 30, 999)
+  const prepared = await prepareSession(
+    auth.requestSigner(key),
+    fixture.context,
+    time,
+  )
+  const body = await decodeFirst(prepared.message)
+  const proof = prepared.message.subarray(body.length)
+  assert.equal(
+    BigInt((await decodeFirst(proof)).value.commitment.timestamp),
+    BigInt(Math.floor(time / 1000)),
+  )
+  assert.equal(
+    await auth.verifyRequestProof(
+      proof,
+      fixture.context,
+      prepared.message.subarray(0, body.length),
+    ),
+    auth.normalizeDer64(key.pubkeyPem),
+  )
+})
+
+const rejectRecords = [
+  [
+    { code: 'clockSkew', timestamp: 1_900_000_000 },
+    'a36870726f746f636f6c7153746172742d5250432d53657373696f6e' +
+      '6776657273696f6e016568656c6c6fa264726f6c656672656a656374' +
+      '66726561736f6ea264636f646569636c6f636b536b65776974696d65' +
+      '7374616d701a713fb300',
+  ],
+  [
+    { code: 'reusedNonce' },
+    'a36870726f746f636f6c7153746172742d5250432d53657373696f6e' +
+      '6776657273696f6e016568656c6c6fa264726f6c656672656a656374' +
+      '66726561736f6ea164636f64656b7265757365644e6f6e6365',
+  ],
+]
+
+test('native reject records decode to their reason', async () => {
+  for (const [reason, hex] of rejectRecords) {
+    const record = Uint8Array.from(Buffer.from(hex, 'hex'))
+    const decoded = await rejection(record)
+    assert.deepEqual(
+      {
+        ...decoded,
+        ...(decoded.timestamp && { timestamp: Number(decoded.timestamp) }),
+      },
+      reason,
+    )
+  }
+})
+
+test('nothing but an exact reject record reads as one', async () => {
+  const record = Uint8Array.from(Buffer.from(rejectRecords[1][1], 'hex'))
+  assert.equal(
+    await rejection(concatenate(record, new Uint8Array([0]))),
+    undefined,
+  )
+  assert.equal(await rejection(server), undefined)
+  assert.equal(await rejection(client), undefined)
+  const body = { ...(await decodeFirst(record)).value }
+  for (const changed of [
+    { ...body, hello: { ...body.hello, extra: 1 } },
+    {
+      ...body,
+      hello: {
+        ...body.hello,
+        reason: { ...body.hello.reason, extra: 1 },
+      },
+    },
+    { ...body, hello: { ...body.hello, reason: { code: 'unknown' } } },
+    { ...body, protocol: 'Other' },
+  ])
+    assert.equal(await rejection(encode(changed)), undefined)
 })
 
 test('independent WebCrypto golden matches both directional records and full captured hellos', async context => {
@@ -92,6 +166,7 @@ test('independent WebCrypto golden matches both directional records and full cap
   assert.deepEqual(prepared.message, client)
   const admitted = await prepared.finish(server)
   assert.equal(admitted.peer, fixture.serverIdentity)
+  assert.equal(admitted.temporary, false)
   assert.deepEqual(
     await admitted.cipher.write(encoder.encode(fixture.clientRecord.plaintext)),
     bytes(fixture.clientRecord.ciphertext),
@@ -134,12 +209,30 @@ test('ordinary HTTP without crypto.subtle retains the independent handshake and 
   )
 })
 
+test('temporary identity scope comes from the signed server hello', async context => {
+  const body = (await decodeFirst(server)).value
+  body.hello.temporary = true
+  const wire = await signedResponse(encode(body))
+  const prepared = await frozenClient(context)
+  const admitted = await prepared.finish(wire)
+  assert.equal(admitted.temporary, true)
+  const changed = (await decodeFirst(wire)).value
+  changed.hello.temporary = false
+  const tampered = concatenate(
+    encode(changed),
+    wire.subarray((await decodeFirst(wire)).length),
+  )
+  const another = await frozenClient(context)
+  await assert.rejects(another.finish(tampered))
+})
+
 test('admission rejects unknown signed fields and invalid binary shapes', async context => {
   const signer = auth.requestSigner(await auth.generateAuthKey())
-  for (const mode of ['unknown', 'text', 'array', 'length']) {
+  for (const mode of ['unknown', 'text', 'array', 'length', 'temporary']) {
     const prepared = await frozenClient(context)
     const body = (await decodeFirst(server)).value
     if (mode === 'unknown') body.hello.unexpected = true
+    if (mode === 'temporary') body.hello.temporary = 'true'
     if (mode === 'text') body.hello.ephemeral = fixture.serverPublic
     if (mode === 'array') body.hello.ephemeral = [...body.hello.ephemeral]
     if (mode === 'length')

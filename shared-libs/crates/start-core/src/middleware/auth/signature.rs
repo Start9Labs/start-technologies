@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -29,7 +28,9 @@ use crate::prelude::*;
 use crate::rpc_continuations::OpenAuthedContinuations;
 use crate::sign::commitment::Commitment;
 use crate::sign::commitment::request::RequestCommitment;
+use crate::sign::session::Rejection;
 use crate::sign::{AnySignature, AnySigningKey, AnyVerifyingKey, Signer};
+use crate::util::serde::binary::Integer;
 use crate::util::sync::SyncMutex;
 
 pub const AUTH_SIG_HEADER: &str = "X-Start-Auth-Sig";
@@ -85,7 +86,7 @@ pub fn check_enrolled(
 
 /// Admission capabilities independent of enrolled authorization or database availability.
 pub trait SignatureAuthContext: Context + SessionContext {
-    fn server_identity(&self) -> Result<Signer, Error>;
+    fn server_identity(&self) -> Result<crate::sign::session::ServerIdentity, Error>;
     /// Acquires admission replay policy without retaining the authentication owner.
     fn replay_check(&self) -> RequestReplayCheck;
     fn with_secure_session(self, session: crate::middleware::auth::session::SecureSession) -> Self
@@ -199,8 +200,8 @@ impl HasUnenrolledKeys {
 }
 
 impl SignatureAuthContext for RpcContext {
-    fn server_identity(&self) -> Result<Signer, Error> {
-        RpcContext::server_identity(self)
+    fn server_identity(&self) -> Result<crate::sign::session::ServerIdentity, Error> {
+        RpcContext::server_identity(self).map(Into::into)
     }
     fn replay_check(&self) -> RequestReplayCheck {
         RpcContext::replay_check(self)
@@ -462,10 +463,7 @@ impl NonceCache {
         }
         // Replay errors must not trigger key-revocation logout.
         if !self.seen.insert(nonce) {
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.replay-attack-detected")),
-                ErrorKind::InvalidSignature,
-            ));
+            return Err(Rejection::ReusedNonce {}.error(ErrorKind::InvalidSignature));
         }
         if now.is_none() {
             while self.order.len() >= MAX_UNTIMED_NONCES {
@@ -525,10 +523,7 @@ async fn verify_request_signature_with_address<C: SignatureAuthContext>(
                 contexts = ?identities,
                 "request signature failed verification for every known server identity"
             );
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.invalid-request-signature")),
-                ErrorKind::Authorization,
-            ));
+            return Err(Rejection::InvalidSignature {}.error(ErrorKind::Authorization));
         };
         address
     };
@@ -593,15 +588,12 @@ async fn accept_nonce<C: SignatureAuthContext>(
     commitment: &RequestCommitment,
 ) -> Result<(), Error> {
     let now = if context.clock_synced().await {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_else(|e| e.duration().as_secs() as i64 * -1);
+        let now = crate::sign::commitment::request::unix_timestamp();
         if now.abs_diff(commitment.timestamp) > SIG_TIME_GRACE_PERIOD_SECS / 2 {
-            return Err(Error::new(
-                eyre!("{}", t!("middleware.auth.timestamp-not-within-30s")),
-                ErrorKind::InvalidSignature,
-            ));
+            return Err(Rejection::ClockSkew {
+                timestamp: Integer(now),
+            }
+            .error(ErrorKind::InvalidSignature));
         }
         Some(now)
     } else {
@@ -808,7 +800,8 @@ pub(crate) async fn send_http(
 
     if !res.status().is_success() {
         let status = res.status();
-        let txt = res.text().await?;
+        let txt = String::from_utf8_lossy(&read_limited(&mut res, max_response_bytes).await?)
+            .into_owned();
         let mut res = Err(Error::new(
             eyre!("{}", status.canonical_reason().unwrap_or(status.as_str())),
             ErrorKind::Network,
@@ -825,20 +818,11 @@ pub(crate) async fn send_http(
         .and_then(|v| v.to_str().ok())
     {
         Some("application/json") => {
-            let mut bytes = Vec::new();
-            while let Some(chunk) = res.chunk().await? {
-                if chunk.len() > max_response_bytes - bytes.len() {
-                    return Err(Error::new(
-                        eyre!("{}", t!("util.net.secure.invalid-message")),
-                        ErrorKind::Network,
-                    )
-                    .into());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            serde_json::from_slice::<RpcResponse>(&bytes)
-                .with_kind(ErrorKind::Deserialization)?
-                .result
+            serde_json::from_slice::<RpcResponse>(
+                &read_limited(&mut res, max_response_bytes).await?,
+            )
+            .with_kind(ErrorKind::Deserialization)?
+            .result
         }
         _ => Err(Error::new(
             eyre!("{}", t!("middleware.auth.unknown-content-type")),
@@ -846,6 +830,20 @@ pub(crate) async fn send_http(
         )
         .into()),
     }
+}
+
+async fn read_limited(res: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(Error::new(
+                eyre!("{}", t!("util.net.secure.invalid-message")),
+                ErrorKind::Network,
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

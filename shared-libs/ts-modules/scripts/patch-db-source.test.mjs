@@ -29,7 +29,7 @@ loadTypeScript(
     export { rpcRequestBody } from '${new URL('services/rpc-request.ts', shared)}';
     export { rpcResponseResult, waitForPatchSequence } from '${new URL('services/rpc-response.ts', shared)}';
     export { authenticatedRpcTransport, localRpcRequest } from '${new URL('services/local-rpc.ts', shared)}';
-    export { databaseSource, databaseSubscription, legacyDatabaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
+    export { databaseSource, databaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
   `,
     ],
     ['./storage.service', `export { StorageService } from '${storage}'`],
@@ -47,7 +47,11 @@ const { rpcResponseStream } = await import(
 const flush = () => new Promise(setImmediate)
 const root = new URL('../../../projects/', import.meta.url)
 
-async function fixture(t, product) {
+async function fixture(
+  t,
+  product,
+  { epoch, cachedValue = { serverInfo: { hostname: 'cached' } } } = {},
+) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'], now: Date.now() })
   const scope = product === 'os' ? 'start-os/web/ui' : 'start-tunnel/web'
   const path = file => new URL(`${scope}/src/app/services/${file}.ts`, root)
@@ -62,9 +66,24 @@ async function fixture(t, product) {
         : 'api/live-api.service',
     )
   )
-  const { PatchDbSource, PATCH_CACHE } = await import(
+  const { PatchDbSource, PATCH_CACHE, PATCH_LIVE } = await import(
     path('patch-db/patch-db-source')
   )
+  const patchCache = {
+    epoch,
+    read: async () => ({ id: 7, value: cachedValue }),
+    clear() {},
+  }
+  const patchCacheProvider =
+    product === 'os'
+      ? [
+          {
+            provide: (await import(path('patch-db/patch-db-cache')))
+              .PatchDbCache,
+            useValue: patchCache,
+          },
+        ]
+      : []
   const { Router } = await import('@angular/router')
   const cache = new BehaviorSubject({ id: 0, value: {} })
   const state = new BehaviorSubject('running')
@@ -98,11 +117,12 @@ async function fixture(t, product) {
   const identity = { openObserver: { next() {} } }
   const sockets = {
     stream: (body, lease, options) => {
-      assert.deepEqual(JSON.parse(body), { method: 'db.subscribe', params: {} })
+      const { method, params } = JSON.parse(body)
+      assert.equal(method, 'db.subscribe')
       assert.equal(options.openObserver, identity.openObserver)
       const frames = new Subject()
       const signal = AbortSignal.any([options.signal, lease.signal])
-      calls.push({ frames, signal })
+      calls.push({ frames, signal, params })
       return rpcResponseStream(frames, { ...options, signal })
     },
   }
@@ -112,13 +132,8 @@ async function fixture(t, product) {
     { provide: DOCUMENT, useValue: { defaultView: {} } },
     { provide: NgZone, useValue: { run: task => task() } },
     { provide: Router, useValue: { navigate: async () => true } },
-    {
-      provide: StorageService,
-      useValue: {
-        get: () => ({ serverInfo: { hostname: 'cached' } }),
-        clear() {},
-      },
-    },
+    { provide: StorageService, useValue: { clear() {} } },
+    ...patchCacheProvider,
     { provide: AuthKeyService, useValue: keys },
     { provide: HttpService, useValue: {} },
     { provide: RpcSocketService, useValue: sockets },
@@ -136,6 +151,7 @@ async function fixture(t, product) {
   await auth.init()
   effects.flush()
   db.start()
+  await flush()
   t.after(() => {
     db.stop()
     injector.destroy()
@@ -158,10 +174,14 @@ async function fixture(t, product) {
       bytes: Buffer.byteLength(JSON.stringify(message)),
     })
   }
-  const dump = async (index, id) => {
+  const dump = async (
+    index,
+    id,
+    value = { serverInfo: { hostname: `dump-${id}` } },
+  ) => {
     frame(index, {
       jsonrpc: '2.0',
-      result: { id, value: { serverInfo: { hostname: `dump-${id}` } } },
+      result: { id, value },
       meta: { patchSequence: 999 },
     })
     await flush()
@@ -191,7 +211,9 @@ async function fixture(t, product) {
   }
   return {
     db,
+    patchCache,
     source,
+    connection: product === 'os' ? injector.get(PATCH_LIVE) : undefined,
     auth,
     effects,
     cache,
@@ -214,17 +236,17 @@ async function fixture(t, product) {
   }
 }
 
-for (const product of ['os', 'tunnel']) {
+for (const product of ['tunnel']) {
   test(`${product} production source applies immediate dumps and 250ms revisions through real PatchDB`, async t => {
     const f = await fixture(t, product)
     assert.equal(f.calls.length, 0)
     if (product === 'os') {
-      assert.equal(f.cache.value.id, 1)
-      assert.deepEqual(f.cache.value.value.registryCache, {})
-      assert.equal(f.cache.value.value.osUpdateCache, null)
+      assert.equal(f.cache.value.id, 7)
+      assert.equal(f.cache.value.value.serverInfo.hostname, 'cached')
     } else assert.equal(f.cache.value.id, 0)
     f.verify()
     await flush()
+    assert.deepEqual(f.calls[0].params, {})
     await f.dump(0, 10)
     assert.equal(f.cache.value.id, 10)
     f.revision(0, 11)

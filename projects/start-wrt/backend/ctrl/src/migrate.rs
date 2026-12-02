@@ -26,6 +26,7 @@ const RECORD: &str = "etc/startwrt/migrations";
 /// one from any earlier release. The runner replays migrations after power
 /// loss before the record advances, after a restored backup without a
 /// record, and on a pre-runner install.
+/// Published entries keep their indices; the record stores their count.
 const MIGRATIONS: &[Migration] = &[
     Migration::RemoveEtcNftablesRules,
     Migration::StripUnreferencedWanZoneVpns,
@@ -43,6 +44,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::BindLuciToLoopback,
     Migration::DisableFlowOffloading,
     Migration::TurnOffRemoteAccess,
+    Migration::SplitAutomaticForwardTransports,
+    Migration::RankWanBehindProfiles,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +85,9 @@ enum Migration {
     DisableFlowOffloading,
     /// Earlier releases defaulted Remote Access to When behind NAT, stored as `default`.
     TurnOffRemoteAccess,
+    SplitAutomaticForwardTransports,
+    /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
+    RankWanBehindProfiles,
 }
 
 impl Migration {
@@ -103,6 +109,12 @@ impl Migration {
             Migration::BindLuciToLoopback => bind_luci_to_loopback(root).await,
             Migration::DisableFlowOffloading => disable_flow_offloading(root).await,
             Migration::TurnOffRemoteAccess => turn_off_remote_access(root).await,
+            Migration::SplitAutomaticForwardTransports => {
+                crate::port_control::split_legacy_forwards_uci(&uci_root(root))
+                    .await
+                    .map(|_| ())
+            }
+            Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
         }
     }
 
@@ -140,6 +152,10 @@ impl Migration {
             }
             Migration::TurnOffRemoteAccess => {
                 "turn off Remote Access if it was still set to When behind NAT"
+            }
+            Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
+            Migration::RankWanBehindProfiles => {
+                "keep devices able to reach the router when a profile shares the upstream network"
             }
         }
     }
@@ -537,6 +553,29 @@ async fn pppoe_wan_ipv6(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network"]).await?;
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        if section.name().as_deref() != Some(WAN_INTERFACE) {
+            continue;
+        }
+        if let Some(mut wan) = section.get_typed::<NetworkInterface>()? {
+            if wan.metric.is_none() {
+                wan.metric = Some(crate::wan::WAN_ROUTE_METRIC);
+                section.set(&wan)?;
+                changed = true;
+            }
+        }
+        break;
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
@@ -859,6 +898,42 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn completed_remote_access_migration_still_splits_automatic_transports() {
+        let dir = router(Some("16\n"), true);
+        write(&dir, "etc/config/startwrt", &preferences(Some("always")));
+        write(
+            &dir,
+            "etc/config/firewall",
+            "config redirect 'apf_legacy'\n\toption name 'retained label'\n\toption src 'wan'\n\toption target 'DNAT'\n\toption _apf_label 'PCP'\n\toption enabled '0'\n\tlist proto 'tcp'\n\tlist proto 'udp'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(
+            read(&dir, "etc/config/startwrt"),
+            preferences(Some("always"))
+        );
+        let firewall = read(&dir, "etc/config/firewall");
+        let arena = Arena::new();
+        let parsed = uciedit::Config::parse_str(&arena, &firewall).unwrap();
+        assert_eq!(parsed.sections.len(), 2);
+        for protocol in ["tcp", "udp"] {
+            let section = parsed
+                .sections
+                .iter()
+                .find(|section| {
+                    section.name().as_deref() == Some(&format!("apf_legacy_{protocol}"))
+                })
+                .unwrap();
+            let redirect = section.get::<uciedit::openwrt::FirewallRedirect>().unwrap();
+            assert_eq!(redirect.proto, vec![protocol.to_string()]);
+            assert_eq!(redirect.name, "retained label");
+            assert_eq!(redirect.enabled.as_deref(), Some("0"));
+        }
+        run(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/firewall"), firewall);
+    }
+
+    #[tokio::test]
     async fn log_migration_record_runs_session_cleanup_next() {
         let dir = router(Some("6\n"), true);
         write(&dir, "etc/startwrt/sessions.json", "{}");
@@ -1005,6 +1080,24 @@ config forwarding
             run(dir.path()).await.unwrap();
             assert_eq!(wan_ipv6(&dir).as_deref(), expected, "{network}");
             assert_eq!(record(&dir), current());
+        }
+    }
+
+    #[tokio::test]
+    async fn wan_ranks_behind_profiles_unless_its_metric_is_set() {
+        const WAN: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
+        for (network, expected) in [
+            (WAN.to_string(), "\toption metric '10'\n"),
+            (
+                format!("{WAN}\toption metric '5'\n"),
+                "\toption metric '5'\n",
+            ),
+        ] {
+            let dir = router(None, true);
+            write(&dir, "etc/config/network", &network);
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
         }
     }
 
