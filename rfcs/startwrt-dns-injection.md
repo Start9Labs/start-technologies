@@ -459,8 +459,10 @@ comparison can be made. Required-change 1 below is scoped accordingly.
 > sockets also died silently whenever netifd recreated the bridge, so the
 > listeners now bind each gateway address with `IP_FREEBIND` and no device.
 > A listener relays queries to its own profile's dnsmasq, so
-> `13-startwrt-dns-update-divert.nft` admits profile and WireGuard arrivals on
-> the listener ports only through the divert.
+> `13-startwrt-dns-update-divert.nft` admits profile and WireGuard arrivals at
+> the DNS listener sockets only through the divert. A socket-mark match scopes
+> the guard to those sockets, preserving WAN-address listeners on the same ports
+> for hairpin clients.
 
 Phase 1 does **not** merely accept LAN source-address spoofing — it closes the
 cross-segment half of it. `serve_pcp` reads the receiving interface from

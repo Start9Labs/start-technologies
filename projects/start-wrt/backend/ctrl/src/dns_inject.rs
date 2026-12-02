@@ -3,7 +3,7 @@
 //! The nft include `13-startwrt-dns-update-divert.nft` redirects UDP UPDATE
 //! packets and every TCP connection arriving on a gateway's port 53 to the
 //! per-profile listeners here, and refuses any other profile or WireGuard
-//! arrival on their ports. UDP queries stay with dnsmasq; a TCP connection's
+//! arrival at those sockets. UDP queries stay with dnsmasq; a TCP connection's
 //! queries pass through to it. Accepted records are rendered into per-profile
 //! addn-hosts files that dnsmasq re-reads on SIGHUP.
 //!
@@ -56,6 +56,8 @@ use crate::{CliContext, CtrlContext, Error, ServerContext};
 /// arrivals. Both sit above SmartDNS's 5300–9394 range.
 pub(crate) const DNS_UPDATE_PORT_LAN: u16 = 9553;
 pub(crate) const DNS_UPDATE_PORT_WG: u16 = 9554;
+/// The nft guard's socket identity; outside policy-routing mark masks.
+const DNS_UPDATE_SOCKET_MARK: u32 = 0x0100_0000;
 
 /// Directory rebuild and sweep cadence.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -1047,6 +1049,9 @@ fn bound_socket(
             .with_kind(ErrorKind::Network)?;
     }
     socket.set_freebind_v4(true).with_kind(ErrorKind::Network)?;
+    socket
+        .set_mark(DNS_UPDATE_SOCKET_MARK)
+        .with_kind(ErrorKind::Network)?;
     socket.set_nonblocking(true).with_kind(ErrorKind::Network)?;
     socket
         .bind(&SocketAddrV4::new(addr, port).into())
@@ -1436,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_arrivals_reach_listener_ports_only_through_the_divert() {
+    fn profile_arrivals_reach_dns_sockets_only_through_the_divert() {
         let include = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
         let chain = include
             .split("chain startwrt_dns_update_guard {")
@@ -1450,7 +1455,9 @@ mod tests {
         );
         let from = r#"iifname { "br-lan*", "wg_*" }"#;
         let ports = format!("dport {{ {DNS_UPDATE_PORT_LAN}, {DNS_UPDATE_PORT_WG} }}");
-        let not_redirected = "ct direction original ct status & dnat == 0 counter reject";
+        let not_redirected = format!(
+            "ct direction original ct status & dnat == 0 socket mark {DNS_UPDATE_SOCKET_MARK:#010x} counter reject"
+        );
         assert_eq!(
             rules.collect::<Vec<_>>(),
             [
@@ -1651,6 +1658,26 @@ mod tests {
         let absent = Ipv4Addr::new(192, 0, 2, 1);
         bind_udp(absent, 0).unwrap();
         bind_tcp(absent, 0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn dns_socket_identity_survives_tcp_accept() {
+        let udp = bind_udp(Ipv4Addr::LOCALHOST, 0).unwrap();
+        let tcp = bind_tcp(Ipv4Addr::LOCALHOST, 0).unwrap();
+        for mark in [
+            socket2::SockRef::from(&udp).mark().unwrap(),
+            socket2::SockRef::from(&tcp).mark().unwrap(),
+        ] {
+            assert_eq!(mark, DNS_UPDATE_SOCKET_MARK);
+        }
+
+        let client = TcpStream::connect(tcp.local_addr().unwrap()).await.unwrap();
+        let (accepted, _) = tcp.accept().await.unwrap();
+        assert_eq!(
+            socket2::SockRef::from(&accepted).mark().unwrap(),
+            DNS_UPDATE_SOCKET_MARK
+        );
+        assert_eq!(socket2::SockRef::from(&client).mark().unwrap(), 0);
     }
 
     /// An unsigned UDP source is unproven, even one naming a WireGuard peer.
