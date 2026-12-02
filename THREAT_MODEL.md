@@ -37,7 +37,7 @@ Each product's file has the same sections:
 
 ### Trusted parties
 
-- **Signing keys the owner trusts.** Where a product manages trusted keys, as StartOS does, these are the keys the owner trusted, which default to Start9's. Elsewhere they are Start9's signing keys: the keys StartWRT verifies updates with, the key signing the `stable` apt suite, and the npm account publishing the SDK.
+- **Signing keys the owner trusts.** Where a product manages trusted keys, as StartOS does, the owner's selection governs trust and defaults to Start9's keys. Consumers trust Start9's signing key for the `stable` apt suite and its npm publishing account for the SDK. See the [StartWRT model](projects/start-wrt/THREAT_MODEL.md#trusted-parties) for router update trust.
 - **Start9's build and release infrastructure.**
 - **The owner's own client devices.** A malicious website the owner visits is not trusted: cross-site attacks against a product's web interfaces are in scope.
 
