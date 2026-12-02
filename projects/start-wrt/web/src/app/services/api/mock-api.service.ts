@@ -662,7 +662,19 @@ export class MockApiService extends ApiService {
 
   async wifiGet(): Promise<WifiConfig> {
     await pauseFor(250)
-    return structuredClone(this.mockWifi)
+    const wifi = structuredClone(this.mockWifi)
+    for (const radio of Object.values(wifi.radios)) {
+      delete radio.operatingChannel
+      if (radio.enabled) {
+        radio.operatingChannel =
+          radio.channel !== 'auto'
+            ? Number(radio.channel)
+            : radio.band === '2g'
+              ? 6
+              : 44
+      }
+    }
+    return wifi
   }
 
   async wifiSet(params: WifiConfig): Promise<WifiSetResult> {

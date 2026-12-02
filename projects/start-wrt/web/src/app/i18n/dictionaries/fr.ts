@@ -611,4 +611,5 @@ export default {
   659: 'Cette connexion a été signée pour un autre point de terminaison',
   660: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   661: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  662: 'Auto ne choisit que parmi les canaux {value}, définis en dehors de StartWRT.',
 } satisfies i18n

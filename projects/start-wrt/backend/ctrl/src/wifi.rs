@@ -7,7 +7,7 @@ use uciedit::openwrt::{
     NetworkBridgeVlan, WifiChannel, WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode,
     WifiStation, WifiVlan,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, Arena, Configs, Line, Section, Token, TypedSection};
 
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
@@ -63,6 +63,7 @@ pub struct Password<Id: Ord> {
 rpc_toolkit::reflect_ts!(impl [Id: Ord] for Password<Id> where [Option<Id>: rpc_toolkit::ts::TS]);
 
 #[derive(Debug, Serialize, Deserialize, Clone, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
 pub struct WifiRadio {
     pub band: String,
     pub channel: String,
@@ -72,6 +73,9 @@ pub struct WifiRadio {
     pub width: Option<u32>,
     pub enabled: bool,
     pub broadcast: bool,
+    /// The channel the radio is on, when known. `set` ignores it.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub operating_channel: Option<u32>,
 }
 rpc_toolkit::reflect_ts!(WifiRadio);
 
@@ -122,7 +126,8 @@ rpc_toolkit::reflect_ts!(WifiRegulatory);
 #[serde(rename_all = "camelCase")]
 pub struct BandChannels {
     pub channels: Vec<ApChannel>,
-    /// Widths automatic channel selection can serve without radar-detection channels.
+    /// Widths automatic channel selection can serve without radar-detection
+    /// channels, from a primary channel in the default channel list.
     pub auto_widths: Vec<u32>,
 }
 rpc_toolkit::reflect_ts!(BandChannels);
@@ -420,14 +425,110 @@ fn band_channels(iw: &str) -> BTreeMap<String, BandChannels> {
                 .into_iter()
                 .filter(|&w| {
                     channels.keys().any(|&ch| {
-                        usable_block(&channels, band, ch, w)
-                            .is_some_and(|block| block.iter().all(|b| !channels[b].radar))
+                        auto_may_pick(band, ch)
+                            && usable_block(&channels, band, ch, w)
+                                .is_some_and(|block| block.iter().all(|b| !channels[b].radar))
                     })
                 })
                 .collect();
             (band.to_string(), result)
         })
         .collect()
+}
+
+/// Channels automatic selection picks from on a 2.4 or 5 GHz radio without its
+/// own list, as nearly every client device supports them. Changing them needs a
+/// migration: routers keep the old default as written.
+const AUTO_CHANNELS: [(&str, u32, u32); 2] = [("2g", 1, 11), ("5g", 36, 161)];
+
+/// Option names OpenWrt reads as a radio's channel list, the one it uses first.
+/// StartWRT writes the last.
+const CHANNEL_LIST_OPTIONS: [&str; 3] = ["channel_list", "channels", "chanlist"];
+
+fn auto_may_pick(band: &str, channel: u32) -> bool {
+    AUTO_CHANNELS
+        .iter()
+        .find(|(b, ..)| *b == band)
+        .map_or(true, |&(_, first, last)| (first..=last).contains(&channel))
+}
+
+/// [`AUTO_CHANNELS`] as channel list entries. One list serves both bands.
+pub(crate) fn default_channel_list() -> Vec<String> {
+    AUTO_CHANNELS
+        .iter()
+        .map(|(_, first, last)| format!("{first}-{last}"))
+        .collect()
+}
+
+/// The channel list OpenWrt uses for a radio, as its option name and values.
+pub(crate) fn channel_list<'a>(section: &Section<'a>) -> Option<(&'static str, Vec<Token<'a>>)> {
+    CHANNEL_LIST_OPTIONS.into_iter().find_map(|name| {
+        let values = crate::config_check::effective(section, name);
+        (!values.is_empty()).then_some((name, values))
+    })
+}
+
+/// Each channel or range those values list.
+pub(crate) fn channel_list_entries(values: &[Token]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| {
+            value
+                .as_str()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Fits the default channel list to a radio's band: a 2.4 or 5 GHz radio
+/// without a list gets it, and a radio on another band loses it. A list other
+/// than the default stays as written. True when it changed the radio.
+fn fit_default_channel_list(section: &mut Section, band: &str) -> bool {
+    let resolved = channel_list(section);
+    if AUTO_CHANNELS.iter().any(|(b, ..)| *b == band) {
+        if resolved.is_some() {
+            return false;
+        }
+        let arena = section.arena;
+        section.lines.extend(Line::list_from_display(
+            "chanlist",
+            &default_channel_list(),
+            arena,
+        ));
+        return true;
+    }
+    match resolved {
+        Some(("chanlist", values)) if channel_list_entries(&values) == default_channel_list() => {
+            section.lines.retain(|line| {
+                !matches!(line, Line::Option { option: name, .. } | Line::List { list: name, .. }
+                    if name.as_str() == "chanlist")
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Fits the default channel list to every radio's band. True when one changed.
+pub(crate) fn fit_default_channel_lists(cfgs: &mut Configs) -> bool {
+    let mut changed = false;
+    for s in &mut cfgs["wireless"].sections {
+        if s.ty() != WifiDevice::TY {
+            continue;
+        }
+        let band = s.lines.iter().rev().find_map(|line| match line {
+            Line::Option { option, value, .. } if option.as_str() == "band" => {
+                Some(value.as_str().into_owned())
+            }
+            _ => None,
+        });
+        if let Some(band) = band {
+            changed |= fit_default_channel_list(s, &band);
+        }
+    }
+    changed
 }
 
 /// Splits an htmode into its PHY prefix and width: `HT40+` is (`HT`, 40).
@@ -553,12 +654,13 @@ fn check_channels(
     Ok(())
 }
 
-/// Moves an enabled radio off a channel the current country forbids, and
-/// narrows its width to the widest its channel carries. A no-op, with no
-/// reload, when every channel and width is usable.
+/// Moves an enabled radio off a channel the current country forbids, narrows
+/// its width to the widest its channel carries, and fits the default channel
+/// list to each radio's band. A no-op, with no reload, when nothing changes.
 pub async fn heal_channels(uci_root: impl AsRef<std::path::Path>) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root.as_ref(), &arena, &["wireless"]).await?;
+    let fitted = fit_default_channel_lists(&mut cfgs);
     let mut country = None;
     cfgs["wireless"].try_each(|_, device: WifiDevice| {
         if !device.disabled {
@@ -566,31 +668,32 @@ pub async fn heal_channels(uci_root: impl AsRef<std::path::Path>) -> Result<(), 
         }
         Ok::<_, Error>(())
     })?;
-    let Some(country) = country else {
-        return Ok(());
-    };
-    if !await_regdomain(&country).await {
-        return Ok(());
+    let mut healed = Vec::new();
+    if let Some(country) = country {
+        if await_regdomain(&country).await {
+            let bands = band_channels(&iw_channels().await?);
+            healed = heal_unusable_channels(&mut cfgs, &bands)?;
+        }
     }
-    let bands = band_channels(&iw_channels().await?);
-    let healed = heal_unusable_channels(&mut cfgs, &bands)?;
-    if healed.is_empty() {
+    if healed.is_empty() && !fitted {
         return Ok(());
     }
 
     dump_all(uci_root.as_ref(), cfgs).await?;
     drop(arena);
 
-    crate::activity::log(
-        "wifi",
-        "channel-healed",
-        true,
-        &format!(
-            "Changed a Wi-Fi channel setting the current country does not permit: {}",
-            healed.join(", ")
-        ),
-        None,
-    );
+    if !healed.is_empty() {
+        crate::activity::log(
+            "wifi",
+            "channel-healed",
+            true,
+            &format!(
+                "Changed a Wi-Fi channel setting the current country does not permit: {}",
+                healed.join(", ")
+            ),
+            None,
+        );
+    }
     reload_wifi(uci_root, WifiReload::Reload).await
 }
 
@@ -722,7 +825,78 @@ pub async fn get<C: CtrlContext>(ctx: C) -> Result<Wifi, Error> {
         &["wireless", "startwrt", "network", "firewall"],
     )
     .await?;
-    get_config(ctx, &cfgs)
+    let effectful = ctx.effectful();
+    let mut wifi = get_config(ctx, &cfgs)?;
+    if effectful {
+        let channels = tokio::time::timeout(OPERATING_CHANNELS_TIMEOUT, operating_channels())
+            .await
+            .unwrap_or_default();
+        attach_operating_channels(&mut wifi, &channels);
+    }
+    Ok(wifi)
+}
+
+const OPERATING_CHANNELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The channel each access point is on, by wifi-iface section.
+async fn operating_channels() -> BTreeMap<String, u32> {
+    let mut channels = BTreeMap::new();
+    for (section, ifname) in created_interfaces(wireless_status().await.unwrap_or_default()) {
+        if let Some(channel) = hostapd_status(&ifname)
+            .await
+            .and_then(|status| status.operating_channel())
+        {
+            channels.insert(section, channel);
+        }
+    }
+    channels
+}
+
+fn attach_operating_channels(wifi: &mut Wifi, channels: &BTreeMap<String, u32>) {
+    for (name, radio) in &mut wifi.radios {
+        radio.operating_channel = channels.get(name).copied();
+    }
+}
+
+/// Each interface netifd has created, as its wifi-iface section and ifname.
+fn created_interfaces(radios: BTreeMap<String, RadioStatus>) -> Vec<(String, String)> {
+    radios
+        .into_values()
+        .flat_map(|radio| radio.interfaces)
+        .filter_map(|iface| Some((iface.section?, iface.ifname?)))
+        .collect()
+}
+
+/// hostapd's `get_status` for an access point it runs.
+#[derive(Debug, Deserialize)]
+pub(crate) struct HostapdStatus {
+    status: String,
+    /// MHz; 0 until hostapd settles on a channel.
+    pub freq: u32,
+    channel: u32,
+}
+
+impl HostapdStatus {
+    fn operating_channel(&self) -> Option<u32> {
+        (self.status == "ENABLED" && self.channel > 0).then_some(self.channel)
+    }
+}
+
+/// `None` when hostapd runs no such interface or does not answer within a second.
+pub(crate) async fn hostapd_status(ifname: &str) -> Option<HostapdStatus> {
+    let out = tokio::process::Command::new("ubus")
+        .args([
+            "-t",
+            "1",
+            "call",
+            &format!("hostapd.{ifname}"),
+            "get_status",
+        ])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    serde_json::from_slice(&out.stdout).ok()
 }
 
 fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
@@ -765,6 +939,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
                 width: device_width(device),
                 enabled: !device.disabled,
                 broadcast: !device.disabled && !iface.hidden,
+                operating_channel: None,
             },
         );
         if iface.dynamic_vlan != WifiDynamicVlan::REQUIRED {
@@ -882,6 +1057,9 @@ fn set_config(
                     device.country = wifi.country.clone();
                     device.acs_exclude_dfs = Some(true);
                     s.set(&device)?;
+                    if fit_default_channel_list(s, &device.band) {
+                        iface_config_changed = true;
+                    }
                     break;
                 }
             }
@@ -1024,8 +1202,14 @@ async fn wifi_devices_leaving_profile<C: CtrlContext>(
     ctx: &C,
     wifi: &Wifi<ProfileIdOpt>,
 ) -> Result<Vec<crate::published_ports::DeviceLeavingProfile>, Error> {
-    let old_profiles: HashSet<String> = get(ctx.clone())
-        .await
+    let arena = Arena::new();
+    let cfgs = parse_all(
+        ctx.uci_root(),
+        &arena,
+        &["wireless", "startwrt", "network", "firewall", "dhcp"],
+    )
+    .await?;
+    let old_profiles: HashSet<String> = get_config(ctx.clone(), &cfgs)
         .ok()
         .map(|w| {
             w.passwords
@@ -1034,13 +1218,6 @@ async fn wifi_devices_leaving_profile<C: CtrlContext>(
                 .collect()
         })
         .unwrap_or_default();
-    let arena = Arena::new();
-    let cfgs = parse_all(
-        ctx.uci_root(),
-        &arena,
-        &["wireless", "startwrt", "network", "firewall", "dhcp"],
-    )
-    .await?;
     let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
     let mut new_profiles: HashSet<String> = HashSet::new();
     for p in &wifi.passwords {
@@ -1957,6 +2134,16 @@ struct RadioStatus {
     disabled: bool,
     #[serde(default)]
     config: RadioStatusConfig,
+    #[serde(default)]
+    interfaces: Vec<InterfaceStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InterfaceStatus {
+    /// The wifi-iface section.
+    section: Option<String>,
+    /// Absent until netifd creates the interface.
+    ifname: Option<String>,
 }
 
 impl RadioStatus {
@@ -2493,6 +2680,7 @@ config wifi-iface 'default_radio0'
                 width: None,
                 enabled: true,
                 broadcast: true,
+                operating_channel: None,
             },
         );
         radios
@@ -2550,6 +2738,7 @@ config wifi-iface 'default_radio1'
                 width: None,
                 enabled: true,
                 broadcast: true,
+                operating_channel: None,
             },
         );
         radios.insert(
@@ -2560,6 +2749,7 @@ config wifi-iface 'default_radio1'
                 width: None,
                 enabled: true,
                 broadcast: true,
+                operating_channel: None,
             },
         );
         radios
@@ -3727,6 +3917,208 @@ config wifi-iface 'default_radio1'
             .contains("country"));
     }
 
+    fn automatic_wifi(country: &str) -> Wifi {
+        let mut passwords = BTreeSet::new();
+        passwords.insert(Password {
+            label: "Main Admin".into(),
+            profile: None,
+            password: "adminpass1".into(),
+        });
+        let mut wifi = Wifi {
+            ssid: "TestNet".into(),
+            broadcast_separately: false,
+            country: Some(country.into()),
+            radios: make_dual_radios(),
+            passwords,
+        };
+        for radio in wifi.radios.values_mut() {
+            radio.channel = "auto".into();
+        }
+        wifi
+    }
+
+    async fn apply_wifi(ctx: &TestContext, wifi: &Wifi) -> WifiRestart {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["wireless", "startwrt", "network", "firewall"],
+        )
+        .await
+        .unwrap();
+        let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs).unwrap();
+        let restart = set_config(ctx, &mut cfgs, wifi, &lookup).unwrap();
+        dump_all(ctx.uci_root(), cfgs).await.unwrap();
+        restart
+    }
+
+    async fn channel_lists(ctx: &TestContext) -> Vec<Vec<String>> {
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["wireless"])
+            .await
+            .unwrap();
+        cfgs["wireless"]
+            .sections
+            .iter()
+            .filter(|s| s.ty() == WifiDevice::TY)
+            .map(|s| {
+                channel_list(s)
+                    .map(|(_, values)| channel_list_entries(&values))
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_set_config_adds_the_default_channel_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_with_htmode(dir.path(), "HE20", "HE80");
+        let mut wifi = automatic_wifi("CA");
+        let default = vec!["1-11", "36-161"];
+
+        assert_eq!(apply_wifi(&ctx, &wifi).await, WifiRestart::Full);
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [default.clone(), default.clone()]
+        );
+        assert_eq!(apply_wifi(&ctx, &wifi).await, WifiRestart::PskOnly);
+
+        let radio1 = wifi.radios.get_mut("default_radio1").unwrap();
+        radio1.width = Some(20);
+        apply_wifi(&ctx, &wifi).await;
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [default.clone(), default.clone()]
+        );
+
+        let radio1 = wifi.radios.get_mut("default_radio1").unwrap();
+        radio1.channel = "149".into();
+        apply_wifi(&ctx, &wifi).await;
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [default.clone(), default.clone()]
+        );
+
+        let path = dir.path().join("wireless");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            saved
+                .lines()
+                .filter(|l| !l.contains("list chanlist"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        assert_eq!(apply_wifi(&ctx, &wifi).await, WifiRestart::Full);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    }
+
+    #[tokio::test]
+    async fn test_set_config_drops_the_default_from_a_radio_moved_to_6ghz() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_with_htmode(dir.path(), "HE20", "HE80");
+        let mut wifi = automatic_wifi("CA");
+        apply_wifi(&ctx, &wifi).await;
+
+        wifi.radios.get_mut("default_radio1").unwrap().band = "6g".into();
+        assert_eq!(apply_wifi(&ctx, &wifi).await, WifiRestart::Full);
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [vec!["1-11", "36-161"], Vec::<&str>::new()]
+        );
+
+        let path = dir.path().join("wireless");
+        let config = std::fs::read_to_string(&path).unwrap().replace(
+            "\toption band '6g'\n",
+            "\toption band '6g'\n\tlist chanlist '37-93'\n",
+        );
+        std::fs::write(&path, config).unwrap();
+        apply_wifi(&ctx, &wifi).await;
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [vec!["1-11", "36-161"], vec!["37-93"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_default_channel_list_follows_the_band() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wireless");
+        let radio = |name: &str, band: &str, lists: &str| {
+            format!("config wifi-device '{name}'\n\toption band '{band}'\n\toption channel 'auto'\n{lists}\n")
+        };
+        let default = "\tlist chanlist '1-11'\n\tlist chanlist '36-161'\n";
+        std::fs::write(
+            &path,
+            [
+                radio("radio0", "2g", ""),
+                radio("radio1", "6g", default),
+                radio("radio2", "6g", "\tlist chanlist '37-93'\n"),
+                radio("radio3", "6g", &format!("{default}\tlist channels '5'\n")),
+                radio("radio4", "5g", "\tlist channels '36-48'\n"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        for changed in [true, false] {
+            let arena = Arena::new();
+            let mut cfgs = parse_all(dir.path(), &arena, &["wireless"]).await.unwrap();
+            assert_eq!(fit_default_channel_lists(&mut cfgs), changed);
+            dump_all(dir.path(), cfgs).await.unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            [
+                radio("radio0", "2g", default),
+                radio("radio1", "6g", ""),
+                radio("radio2", "6g", "\tlist chanlist '37-93'\n"),
+                radio("radio3", "6g", &format!("{default}\tlist channels '5'\n")),
+                radio("radio4", "5g", "\tlist channels '36-48'\n"),
+            ]
+            .concat()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_set_config_keeps_a_channel_list_set_outside_startwrt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_with_htmode(dir.path(), "HE20", "HE80");
+        let path = dir.path().join("wireless");
+        let config = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "\toption htmode 'HE20'\n",
+                "\toption htmode 'HE20'\n\toption chanlist '1 6 11'\n",
+            )
+            .replace(
+                "\toption htmode 'HE80'\n",
+                "\toption htmode 'HE80'\n\tlist channels '36-48'\n\tlist channels '149'\n",
+            );
+        std::fs::write(&path, config).unwrap();
+
+        apply_wifi(&ctx, &automatic_wifi("CA")).await;
+        assert_eq!(
+            channel_lists(&ctx).await,
+            [vec!["1", "6", "11"], vec!["36-48", "149"]]
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("\toption chanlist '1 6 11'\n"),
+            "{written}"
+        );
+        assert!(
+            written.contains("\tlist channels '36-48'\n\tlist channels '149'\n"),
+            "{written}"
+        );
+    }
+
     #[test]
     fn test_regdb_countries_skips_world_and_stops_at_terminator() {
         let mut db = b"RGDB\x00\x00\x00\x14".to_vec();
@@ -3906,6 +4298,106 @@ Band 4:
         assert_eq!(five[12], (165, vec![20]));
         assert_eq!(five.len(), 13);
         assert_eq!(bands["5g"].auto_widths, [20, 40, 80]);
+    }
+
+    /// `iw phy <phy> channels` under CA, trimmed to channels above [`AUTO_CHANNELS`].
+    const IW_CHANNELS_CA_UPPER: &str = "\
+Band 1:
+\t* 2467 MHz [12]
+\t  Channel widths: 20MHz
+\t* 2472 MHz [13]
+\t  Channel widths: 20MHz
+Band 2:
+\t* 5825 MHz [165]
+\t  Channel widths: 20MHz HT40+ VHT80
+\t* 5845 MHz [169]
+\t  Channel widths: 20MHz HT40- HT40+ VHT80
+\t* 5865 MHz [173]
+\t  Channel widths: 20MHz HT40- HT40+ VHT80
+\t* 5885 MHz [177]
+\t  Channel widths: 20MHz HT40- VHT80
+";
+
+    #[test]
+    fn test_auto_widths_need_a_widely_supported_primary() {
+        let bands = band_channels(IW_CHANNELS_CA_UPPER);
+        assert_eq!(
+            widths_of(&bands["5g"]),
+            [
+                (165, vec![20, 40, 80]),
+                (169, vec![20, 40, 80]),
+                (173, vec![20, 40, 80]),
+                (177, vec![20, 40, 80]),
+            ]
+        );
+        assert!(bands["5g"].auto_widths.is_empty());
+        assert_eq!(widths_of(&bands["2g"]), [(12, vec![20]), (13, vec![20])]);
+        assert!(bands["2g"].auto_widths.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_operating_channels_key_radios_as_get_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_dual_radio(dir.path(), "TestNet", "TestNet", "");
+        let status: BTreeMap<String, RadioStatus> = serde_json::from_str(
+            r#"{
+                "radio0": {
+                    "up": true, "pending": false, "autostart": true, "disabled": false,
+                    "retry_setup_failed": false, "config": { "band": "2g" },
+                    "interfaces": [{
+                        "section": "default_radio0", "ifname": "phy0-ap0",
+                        "config": { "mode": "ap", "ssid": "TestNet" }, "vlans": [], "stations": []
+                    }]
+                },
+                "radio1": {
+                    "up": true, "pending": false, "autostart": true, "disabled": false,
+                    "retry_setup_failed": false, "config": { "band": "5g" },
+                    "interfaces": [
+                        { "section": "default_radio1", "ifname": "phy1-ap0", "config": {} },
+                        { "section": "default_radio2", "config": {} }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        let channels: BTreeMap<String, u32> = created_interfaces(status)
+            .into_iter()
+            .map(|(section, ifname)| (section, if ifname == "phy0-ap0" { 6 } else { 36 }))
+            .collect();
+        let mut wifi = get(ctx).await.unwrap();
+        attach_operating_channels(&mut wifi, &channels);
+        let attached: Vec<_> = wifi
+            .radios
+            .iter()
+            .map(|(name, radio)| (name.as_str(), radio.operating_channel))
+            .collect();
+        assert_eq!(
+            attached,
+            [("default_radio0", Some(6)), ("default_radio1", Some(36))]
+        );
+    }
+
+    #[test]
+    fn test_hostapd_status_reports_a_channel_once_enabled() {
+        let enabled: HostapdStatus = serde_json::from_str(
+            r#"{"driver": "nl80211", "status": "ENABLED", "bssid": "02:00:00:00:00:01",
+                "ssid": "StartWRT", "freq": 5845, "channel": 169, "op_class": 128,
+                "beacon_interval": 100}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (enabled.freq, enabled.operating_channel()),
+            (5845, Some(169))
+        );
+        let scanning: HostapdStatus = serde_json::from_str(
+            r#"{"driver": "nl80211", "status": "ACS", "bssid": "02:00:00:00:00:01",
+                "ssid": "StartWRT", "freq": 0, "channel": 0, "op_class": 0,
+                "beacon_interval": 100}"#,
+        )
+        .unwrap();
+        assert_eq!(scanning.operating_channel(), None);
     }
 
     #[test]
