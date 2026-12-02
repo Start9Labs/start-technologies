@@ -13,7 +13,7 @@ This file holds the positions that apply to every product in this repository. Ea
 | Marketplace website   | [`projects/brochure-marketplace/THREAT_MODEL.md`](projects/brochure-marketplace/THREAT_MODEL.md) |
 | Documentation website | [`projects/start-docs/THREAT_MODEL.md`](projects/start-docs/THREAT_MODEL.md)                     |
 
-A threat model says what a product is meant to defend against. It states the intended guarantee, not what the code happens to enforce: a finding that defeats a guarantee listed here is a defect even when the code never enforced it, and a finding that only shows a property listed as out of scope is hardening. [SECURITY.md](SECURITY.md) defines which defects are vulnerabilities and how to report one; these files settle whether a finding is inside the threat model at all.
+A threat model says what a product is meant to defend against, including the boundaries that contain an attacker's existing access. It states the intended guarantee, not what the code happens to enforce: a finding that defeats a guarantee listed here is a defect even when the code never enforced it, and a finding that only shows a property listed as out of scope is hardening. [SECURITY.md](SECURITY.md) defines which defects are vulnerabilities and how to report one; these files settle whether a finding is inside the threat model at all.
 
 ## Sections
 
@@ -29,7 +29,9 @@ Each product's file has the same sections:
 
 ### Out of scope
 
-- **An already-malicious package or service.** Anything that requires hostile code running in a package or service is hardening. A service whose upstream application an outside attacker has exploited counts as malicious: what that attacker can do next from inside the service is hardening too, not a vulnerability. Hardening that limits the impact of a compromised service, such as isolation between services and from the host, is still wanted.
+- **A malicious or compromised service using its own access.** Code running in a service, whether the package is hostile or an outside attacker exploited its upstream application, has the access that service has. Using that access is hardening. Crossing a boundary a product's threat model says it isolates is in scope.
+- **Zero-days in the tools a product relies on for isolation**, such as the Linux kernel, LXC, AppArmor and WireGuard. Reports are still welcome: Start9 tracks those projects' CVEs and ships their patches, but issues no bounty for them.
+- **Known side-channel attacks without a general fix**, such as speculative-execution and cache-timing attacks between processes on the same hardware.
 - **Tampering with hardware before the owner receives it**, such as a prepared second-hand disk or modified device.
 - **Unprivileged local user accounts on appliance hosts.** The appliances are single-owner systems.
 - **Denial of service and loss of availability alone.** See the [vulnerability definition](SECURITY.md#what-we-treat-as-a-vulnerability).
