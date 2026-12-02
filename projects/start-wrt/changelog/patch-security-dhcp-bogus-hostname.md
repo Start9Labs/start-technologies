@@ -2,4 +2,5 @@
 release-notes: false
 ---
 
-- A device can no longer register the name `wpad` or `localhost` by sending it with a domain attached, such as `wpad.lan`. A device on any Security Profile could use this to answer web proxy auto-discovery for devices on every profile that can reach it.
+- A device can no longer register the name `wpad` or `localhost`, whether it sends the name with a domain attached, such as `wpad.lan`, or requests an IPv6 address under it. A device on any Security Profile could use this to answer web proxy auto-discovery for devices on other profiles.
+- A device's IPv6 name now resolves only on Security Profiles that can reach the device, and a device on another profile can no longer take it over.
