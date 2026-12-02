@@ -131,6 +131,7 @@ pub struct InstallParams {
 rpc_toolkit::reflect_ts!(InstallParams);
 rpc_toolkit::ts_export!(InstallParams, namespaces = [""]);
 
+/// Installs only an archive whose manifest declares the requested id and version.
 #[instrument(skip_all)]
 pub async fn install(
     ctx: RpcContext,
@@ -190,7 +191,13 @@ pub async fn install(
         .services
         .install(
             ctx.clone(),
-            || asset.deserialize_s9pk_buffered(ctx.client.get(), download_progress),
+            || async {
+                let s9pk = asset
+                    .deserialize_s9pk_buffered(ctx.client.get(), download_progress)
+                    .await?;
+                s9pk.as_manifest().ensure_identity(&id, &version)?;
+                Ok(s9pk)
+            },
             Some(registry),
             None::<Never>,
             Some(progress_tracker),

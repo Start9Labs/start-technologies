@@ -967,6 +967,14 @@ s9pk.init.start-cli-outdated:
   fr_FR: "start-cli %{running} est en retard sur la version publiée %{published}. Mettez-le à jour avec `apt upgrade` sous Debian, ou en relançant `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
   pl_PL: "start-cli %{running} jest starszy niż opublikowana wersja %{published}. Zaktualizuj go poleceniem `apt upgrade` w Debianie lub uruchamiając ponownie `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
 
+# s9pk/v2/manifest.rs
+s9pk.manifest.identity-mismatch:
+  en_US: "Requested %{id} %{version}, but the package archive is %{actual_id} %{actual_version}"
+  de_DE: "%{id} %{version} wurde angefordert, aber das Paketarchiv ist %{actual_id} %{actual_version}"
+  es_ES: "Se solicitó %{id} %{version}, pero el archivo del paquete es %{actual_id} %{actual_version}"
+  fr_FR: "%{id} %{version} a été demandé, mais l’archive du paquet est %{actual_id} %{actual_version}"
+  pl_PL: "Zażądano %{id} %{version}, ale archiwum pakietu to %{actual_id} %{actual_version}"
+
 # s9pk/v2/pack.rs
 s9pk.pack.git-hash-omitted:
   en_US: "No git commit found in %{path} — building without a commit hash in the manifest. Commit your work (or check that git is set up) to include it."
