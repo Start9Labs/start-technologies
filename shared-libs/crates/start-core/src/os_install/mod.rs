@@ -104,14 +104,8 @@ async fn partition(
 ) -> Result<OsPartitionInfo, Error> {
     let protect = preserved.and_then(|p| p.protected_partition);
     quiesce::quiesce_disk(disk_path).await?;
-    let part_info = match (protect, partition_table) {
-        (Some(part), Some(PartitionTable::Mbr)) => {
-            mbr::write_layout(disk_path, capacity, Some(part)).await?
-        }
-        _ => gpt::write_layout(disk_path, capacity, protect, use_efi).await?,
-    };
+    // Before the table write: udev may re-read the table once it changes.
     if let Some(preserved) = preserved {
-        // The obsolete nodes still address the old extents before the kernel update.
         for device in preserved.discarded_pool_devices() {
             Command::new("wipefs")
                 .args(["--all", "--types", "LVM2_member"])
@@ -120,6 +114,12 @@ async fn partition(
                 .await?;
         }
     }
+    let part_info = match (protect, partition_table) {
+        (Some(part), Some(PartitionTable::Mbr)) => {
+            mbr::write_layout(disk_path, capacity, Some(part)).await?
+        }
+        _ => gpt::write_layout(disk_path, capacity, protect, use_efi).await?,
+    };
     quiesce::update_partition_table(disk_path).await?;
     Ok(part_info)
 }
@@ -181,10 +181,7 @@ fn pool_devices(disk: &DiskInfo) -> impl Iterator<Item = (&Path, &InternedString
                 .iter()
                 .map(|part| (part.stable_path.as_path(), part.guid.as_ref())),
         )
-        .filter_map(|(path, guid)| {
-            guid.filter(|g| is_startos_pool_guid(g))
-                .map(|g| (path, g))
-        })
+        .filter_map(|(path, guid)| guid.filter(|g| is_startos_pool_guid(g)).map(|g| (path, g)))
 }
 
 fn attach_pool(
@@ -497,6 +494,7 @@ async fn install_os_to(
     let squashfs_path = squashfs_path.as_ref();
     let disk_path = disk_path.as_ref();
 
+    // Must precede `partition`, which destroys the previous root and its MOK key.
     if let Some(ref previous) = preserved {
         preserve_config(disk_path, previous.guid).await?;
     } else {
@@ -986,7 +984,11 @@ mod tests {
         std::fs::write(&marker, "EMBASSY_AAAA\n").unwrap();
         assert!(config_belongs_to(&config, "EMBASSY_AAAA").await.unwrap());
         assert!(!config_belongs_to(&config, "EMBASSY_BBBB").await.unwrap());
-        assert!(!config_belongs_to(&config, "EMBASSY_AAAA_UNENC").await.unwrap());
+        assert!(
+            !config_belongs_to(&config, "EMBASSY_AAAA_UNENC")
+                .await
+                .unwrap()
+        );
 
         std::fs::write(&marker, [0xff]).unwrap();
         assert!(config_belongs_to(&config, "EMBASSY_AAAA").await.is_err());
@@ -1361,8 +1363,8 @@ mod tests {
             single_drive_035(),
             disk("/dev/sdb", Some("EMBASSY_AAAA"), vec![]),
         ];
-        let err =
-            plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve("/dev/sdb")).unwrap_err();
+        let err = plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve("/dev/sdb"))
+            .unwrap_err();
         assert!(matches!(err.kind, ErrorKind::InvalidRequest));
     }
 
