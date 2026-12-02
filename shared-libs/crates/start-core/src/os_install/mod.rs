@@ -95,6 +95,8 @@ async fn fstab_source(partition: &Path) -> Result<String, Error> {
     Ok(format!("PARTUUID={partuuid}"))
 }
 
+type WriteLayout = Box<dyn FnOnce() -> Result<OsPartitionInfo, Error> + Send>;
+
 async fn partition(
     disk_path: &Path,
     capacity: u64,
@@ -103,8 +105,22 @@ async fn partition(
     use_efi: bool,
 ) -> Result<OsPartitionInfo, Error> {
     let protect = preserved.and_then(|p| p.protected_partition);
+    if protect == Some(disk_path) {
+        return Err(Error::new(
+            eyre!(
+                "Cannot protect the entire disk {}; must specify a partition",
+                disk_path.display()
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     quiesce::quiesce_disk(disk_path).await?;
-    // Before the table write: udev may re-read the table once it changes.
+    // A rejected layout leaves every pool label intact.
+    let write_layout = match (protect, partition_table) {
+        (Some(part), Some(PartitionTable::Mbr)) => mbr::prepare_layout(disk_path, part).await?,
+        _ => gpt::prepare_layout(disk_path, capacity, protect, use_efi).await?,
+    };
+    // Udev may replace the old partition nodes once the table changes.
     if let Some(preserved) = preserved {
         for device in preserved.discarded_pool_devices() {
             Command::new("wipefs")
@@ -114,12 +130,7 @@ async fn partition(
                 .await?;
         }
     }
-    let part_info = match (protect, partition_table) {
-        (Some(part), Some(PartitionTable::Mbr)) => {
-            mbr::write_layout(disk_path, capacity, Some(part)).await?
-        }
-        _ => gpt::write_layout(disk_path, capacity, protect, use_efi).await?,
-    };
+    let part_info = tokio::task::spawn_blocking(write_layout).await.unwrap()?;
     quiesce::update_partition_table(disk_path).await?;
     Ok(part_info)
 }
