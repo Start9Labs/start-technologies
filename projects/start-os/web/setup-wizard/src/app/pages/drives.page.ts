@@ -31,7 +31,11 @@ import {
 import { TuiDataListWrapper, TuiSelect, TuiTooltip } from '@taiga-ui/kit'
 import { TuiCardLarge, TuiForm, TuiHeader } from '@taiga-ui/layout'
 import { distinctUntilChanged, filter, Subscription } from 'rxjs'
-import { PRESERVE_OVERWRITE } from '../components/preserve-overwrite.dialog'
+import {
+  PRESERVE_OVERWRITE,
+  PreserveOverwriteResult,
+  StartOsPool,
+} from '../components/preserve-overwrite.dialog'
 import { ApiService } from '../services/api.service'
 import { StateService } from '../services/state.service'
 
@@ -119,10 +123,10 @@ import { StateService } from '../services/state.service'
                 [itemContent]="driveContent"
               />
             }
-            @if (preserveData() === true) {
+            @if (preserved()) {
               <tui-icon icon="@tui.database" class="g-positive" />
             }
-            @if (preserveData() === false) {
+            @if (preserved() === false) {
               <tui-icon icon="@tui.database-zap" class="g-negative" />
             }
             <tui-icon [tuiTooltip]="dataDriveTooltip" />
@@ -261,7 +265,8 @@ export default class DrivesPage {
   readonly loading = signal(true)
   readonly shuttingDown = signal(false)
   private dialogSub?: Subscription
-  readonly preserveData = signal<boolean | null>(null)
+  // The stable path of the pool to keep; false to overwrite, null undecided.
+  readonly preserved = signal<PreserveOverwriteResult | null>(null)
 
   readonly driveName = (drive: DiskInfo): string =>
     [drive.vendor, drive.model].filter(Boolean).join(' ') ||
@@ -304,7 +309,7 @@ export default class DrivesPage {
         // for: re-offer it when the new combination cannot keep the data.
         const dataDrive = this.form.controls.dataDrive.value
         if (
-          this.preserveData() &&
+          this.preserved() &&
           dataDrive &&
           this.preserveBlockedReason(dataDrive)
         ) {
@@ -316,7 +321,7 @@ export default class DrivesPage {
     this.form.controls.dataDrive.valueChanges
       .pipe(distinctUntilChanged())
       .subscribe(drive => {
-        this.preserveData.set(null)
+        this.preserved.set(null)
         if (drive) {
           this.form.controls.dataDrive.markAsTouched()
           if (toGuid(drive)) {
@@ -329,7 +334,7 @@ export default class DrivesPage {
   async refresh() {
     this.loading.set(true)
     this.form.reset()
-    this.preserveData.set(null)
+    this.preserved.set(null)
     await this.loadDrives()
   }
 
@@ -341,7 +346,7 @@ export default class DrivesPage {
     // Pre-installed: OS drive is fixed and never touched; warn only about the
     // data drive being overwritten (unless we're preserving existing data).
     if (this.stateService.osDrive) {
-      if (toGuid(dataDrive) && this.preserveData()) {
+      if (toGuid(dataDrive) && this.preserved()) {
         this.installOs(false)
       } else {
         this.dialogs
@@ -363,7 +368,7 @@ export default class DrivesPage {
     }
 
     const sameDevice = osDrive.stablePath === dataDrive.stablePath
-    if (this.preserveData()) {
+    if (this.preserved()) {
       const otherStartOsData =
         (!sameDevice && this.isStartOsPoolGuid(osDrive.guid)) ||
         osDrive.partitions.filter(p => this.isStartOsPoolGuid(p.guid)).length >
@@ -376,7 +381,7 @@ export default class DrivesPage {
             ? 'The OS drive contains other StartOS data, which will be overwritten.'
             : 'Data on the OS drive may be overwritten.',
           sameDevice
-            ? 'Only one StartOS data pool on this drive will be preserved.'
+            ? 'The StartOS data you selected will be preserved.'
             : 'your StartOS data on the data drive will be preserved.',
         )
       }
@@ -388,6 +393,30 @@ export default class DrivesPage {
 
   private readonly isStartOsPoolGuid = (guid: string | null): boolean =>
     !!guid && (guid.startsWith('EMBASSY_') || guid.startsWith('STARTOS_'))
+
+  private startOsPools(drive: DiskInfo): StartOsPool[] {
+    const wholeDisk = this.isStartOsPoolGuid(drive.guid)
+      ? [{ stablePath: drive.stablePath, label: this.driveName(drive) }]
+      : []
+    return wholeDisk.concat(
+      drive.partitions
+        .filter(p => this.isStartOsPoolGuid(p.guid))
+        .map(p => {
+          const server = Object.values(p.startOs)[0]
+          return {
+            stablePath: p.stablePath,
+            label: [
+              server?.hostname,
+              server && `v${server.version}`,
+              this.formatCapacity(p.capacity),
+              p.logicalname,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          }
+        }),
+    )
+  }
 
   // Mirror of the backend plan_data_drive (os_install/mod.rs): why a "Preserve"
   // selection cannot keep the data, or null when the pool can be attached. An
@@ -429,19 +458,23 @@ export default class DrivesPage {
     const isExt4 = filesystem === 'ext2'
 
     this.dialogs
-      .openComponent<boolean>(PRESERVE_OVERWRITE, {
-        data: { isExt4, blockedReason: this.preserveBlockedReason(drive) },
+      .openComponent<PreserveOverwriteResult>(PRESERVE_OVERWRITE, {
+        data: {
+          isExt4,
+          blockedReason: this.preserveBlockedReason(drive),
+          pools: this.startOsPools(drive),
+        },
       })
       .subscribe({
         next: preserve => {
           selectionMade = true
-          this.preserveData.set(preserve)
+          this.preserved.set(preserve)
         },
         complete: () => {
           if (!selectionMade) {
             // Dialog was dismissed without selection - clear the data drive
             this.form.controls.dataDrive.reset()
-            this.preserveData.set(null)
+            this.preserved.set(null)
           }
         },
       })
@@ -496,7 +529,7 @@ export default class DrivesPage {
           // Null preserves the pre-installed OS.
           osDrive: this.stateService.osDrive ? null : osDrive.stablePath,
           dataDrive: {
-            stablePath: dataDrive.stablePath,
+            stablePath: this.preserved() || dataDrive.stablePath,
             wipe,
           },
         },

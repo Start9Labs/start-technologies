@@ -9,14 +9,24 @@ import {
   TuiNotification,
   TuiTitle,
 } from '@taiga-ui/core'
+import { TuiRadioList } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
+
+export interface StartOsPool {
+  stablePath: string
+  label: string
+}
 
 export interface PreserveOverwriteData {
   isExt4: boolean
   // Why the data cannot be preserved, or null when it can
   blockedReason: i18nKey | null
+  pools: readonly StartOsPool[]
 }
+
+/** The stable path of the pool to preserve, or false to overwrite. */
+export type PreserveOverwriteResult = string | false
 
 @Component({
   imports: [
@@ -26,6 +36,7 @@ export interface PreserveOverwriteData {
     TuiCheckbox,
     TuiHeader,
     TuiNotification,
+    TuiRadioList,
     TuiTitle,
     i18nPipe,
   ],
@@ -43,6 +54,20 @@ export interface PreserveOverwriteData {
           <span tuiSubtitle>{{ reason | i18n }}</span>
         </span>
       </div>
+    }
+    @if (!context.data.blockedReason && context.data.pools.length > 1) {
+      <p>
+        {{
+          'This drive contains more than one set of StartOS data. Select the one to preserve. The others will be overwritten.'
+            | i18n
+        }}
+      </p>
+      <tui-radio-list
+        [items]="context.data.pools"
+        [itemContent]="poolContent"
+        [(ngModel)]="pool"
+      />
+      <ng-template #poolContent let-pool>{{ pool.label }}</ng-template>
     }
     <ul>
       <li>
@@ -79,9 +104,11 @@ export interface PreserveOverwriteData {
         appearance=""
         [style.background]="'var(--tui-status-positive)'"
         [disabled]="
-          !!context.data.blockedReason || (context.data.isExt4 && !backupAck)
+          !!context.data.blockedReason ||
+          !pool ||
+          (context.data.isExt4 && !backupAck)
         "
-        (click)="context.completeWith(true)"
+        (click)="pool && context.completeWith(pool.stablePath)"
       >
         {{ 'Preserve' | i18n }}
       </button>
@@ -90,8 +117,12 @@ export interface PreserveOverwriteData {
 })
 export class PreserveOverwriteDialog {
   protected readonly context =
-    injectContext<TuiDialogContext<boolean, PreserveOverwriteData>>()
+    injectContext<
+      TuiDialogContext<PreserveOverwriteResult, PreserveOverwriteData>
+    >()
   protected backupAck = false
+  protected pool: StartOsPool | null =
+    this.context.data.pools.length === 1 ? this.context.data.pools[0]! : null
 }
 
 export const PRESERVE_OVERWRITE = new PolymorpheusComponent(

@@ -486,6 +486,57 @@ const MOCK_DISKS: DiskInfo[] = [
     guid: null,
     filesystem: null,
   },
+  // 250 GB holding two StartOS pools - Preserve asks which one to keep
+  {
+    logicalname: '/dev/sdj',
+    stablePath: '/dev/disk/by-path/mock-sdj',
+    partitionTable: 'gpt',
+    vendor: 'Samsung',
+    model: '870 EVO',
+    partitions: [
+      {
+        logicalname: '/dev/sdj4',
+        stablePath: '/dev/disk/by-path/mock-sdj-part4',
+        available: null,
+        legacyBackup: false,
+        label: null,
+        capacity: 100 * GiB,
+        used: null,
+        startOs: {
+          'old-server-id': {
+            hostname: 'old-server',
+            version: '0.3.5',
+            formatStatus: 'unknown',
+            timestamp: new Date().toISOString(),
+          },
+        },
+        guid: 'EMBASSY_OLDPOOL0000000000000000000000000000000000000000000000',
+        filesystem: null,
+      },
+      {
+        logicalname: '/dev/sdj5',
+        stablePath: '/dev/disk/by-path/mock-sdj-part5',
+        available: null,
+        legacyBackup: false,
+        label: null,
+        capacity: 100 * GiB,
+        used: null,
+        startOs: {
+          'new-server-id': {
+            hostname: 'new-server',
+            version: '0.4.0',
+            formatStatus: 'unknown',
+            timestamp: new Date().toISOString(),
+          },
+        },
+        guid: 'STARTOS_NEWPOOL0000000000000000000000000000000000000000000000',
+        filesystem: null,
+      },
+    ],
+    capacity: 250 * GiB,
+    guid: null,
+    filesystem: null,
+  },
 ]
 
 const PROGRESS: T.FullProgress = {

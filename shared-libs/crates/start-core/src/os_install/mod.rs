@@ -281,13 +281,18 @@ fn plan_data_drive(
     let pool = if let Some(disk) = disk {
         pool_devices(disk).next()
     } else {
-        // The installer also lists a pre-installed data partition as a drive.
+        // A pre-installed data partition, or one pool chosen from a drive holding several.
         if let Some((parent, guid)) = disks.iter().find_map(|disk| {
             pool_devices(disk)
                 .find(|(device, _)| *device == target)
                 .map(|(_, guid)| (disk.stable_path.as_path(), guid))
         }) {
-            return attach_pool(disks, guid, (os_drive == Some(parent)).then_some(target));
+            return match os_drive {
+                Some(os_drive) if os_drive != parent => {
+                    Err(partitioned_pool_needs_same_drive(parent, target))
+                }
+                _ => attach_pool(disks, guid, os_drive.map(|_| target)),
+            };
         }
         None
     };
@@ -305,17 +310,9 @@ fn plan_data_drive(
             ErrorKind::InvalidRequest,
         )),
         (true, Some((partition, guid))) => attach_pool(disks, guid, Some(partition)),
-        (false, Some((partition, _))) if os_drive.is_some() => Err(Error::new(
-            eyre!(
-                "{}",
-                t!(
-                    "os-install.partitioned-pool-needs-same-drive",
-                    disk = target.display(),
-                    partition = partition.display()
-                )
-            ),
-            ErrorKind::InvalidRequest,
-        )),
+        (false, Some((partition, _))) if os_drive.is_some() => {
+            Err(partitioned_pool_needs_same_drive(target, partition))
+        }
         (false, Some((partition, _))) => Err(Error::new(
             eyre!(
                 "{}",
@@ -338,6 +335,20 @@ fn plan_data_drive(
             ErrorKind::InvalidRequest,
         )),
     }
+}
+
+fn partitioned_pool_needs_same_drive(disk: &Path, partition: &Path) -> Error {
+    Error::new(
+        eyre!(
+            "{}",
+            t!(
+                "os-install.partitioned-pool-needs-same-drive",
+                disk = disk.display(),
+                partition = partition.display()
+            )
+        ),
+        ErrorKind::InvalidRequest,
+    )
 }
 
 struct InstallOsResult {
@@ -1366,6 +1377,14 @@ mod tests {
                 discarded.into_iter().map(Path::new).collect::<Vec<_>>(),
             );
         }
+    }
+
+    #[test]
+    fn a_chosen_pool_partition_must_share_the_os_drive() {
+        let disks = [single_drive_035(), disk("/dev/sdb", None, vec![])];
+        let err = plan_data_drive(&disks, Some(Path::new("/dev/sdb")), &preserve("/dev/sda4"))
+            .unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::InvalidRequest));
     }
 
     #[test]

@@ -1121,5 +1121,6 @@ export const ENGLISH: Record<string, number> = {
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
   'The OS drive contains other StartOS data, which will be overwritten.': 1328,
-  'Only one StartOS data pool on this drive will be preserved.': 1329,
+  'The StartOS data you selected will be preserved.': 1329,
+  'This drive contains more than one set of StartOS data. Select the one to preserve. The others will be overwritten.': 1330,
 }
