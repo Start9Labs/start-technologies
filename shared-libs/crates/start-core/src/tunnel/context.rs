@@ -815,22 +815,8 @@ impl TunnelContext {
         let old = peek.as_port_forwards().de()?.0;
         let webserver = peek.as_webserver().de()?;
 
-        let mut target_ips = BTreeSet::new();
-        for entry in old.values() {
-            match entry {
-                PortForward::Dnat { target, .. } => {
-                    target_ips.insert(*target.ip());
-                }
-                PortForward::Sni { routes, fallback } => {
-                    for route in routes.values() {
-                        target_ips.insert(*route.target.ip());
-                    }
-                    if let Some(f) = fallback {
-                        target_ips.insert(*f.target.ip());
-                    }
-                }
-            }
-        }
+        let parts = forward_parts(&old);
+        let target_ips: BTreeSet<_> = parts.iter().map(|part| *part.target.ip()).collect();
         let mut resolved_ips = BTreeMap::new();
         for target_ip in target_ips {
             if let Some(ip) = crate::tunnel::forward::igd::external_ipv4(self, target_ip).await {
@@ -838,7 +824,7 @@ impl TunnelContext {
             }
         }
         let (want, lease_moves) =
-            rekey_forwards(&old, &webserver, |ip| resolved_ips.get(&ip).copied());
+            rekey_forwards(&parts, &webserver, |ip| resolved_ips.get(&ip).copied());
 
         let dnat_specs = |map: &BTreeMap<ForwardAddress, PortForward>| {
             map.iter()
@@ -996,9 +982,144 @@ fn insert_sni_slot(
     }
 }
 
+struct ForwardPart<'a> {
+    src: &'a ForwardAddress,
+    target: SocketAddrV4,
+    auto: bool,
+    kind: PartKind<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum PartKind<'a> {
+    Dnat {
+        entry: &'a PortForward,
+        enabled: bool,
+        count: u16,
+    },
+    SniRoute {
+        hostname: &'a String,
+        route: &'a SniRoute,
+    },
+    SniFallback(&'a SniRoute),
+}
+
+impl<'a> ForwardPart<'a> {
+    fn of(src: &'a ForwardAddress, entry: &'a PortForward) -> Vec<Self> {
+        match entry {
+            PortForward::Dnat {
+                target,
+                enabled,
+                count,
+                auto,
+                ..
+            } => vec![Self {
+                src,
+                target: *target,
+                auto: *auto,
+                kind: PartKind::Dnat {
+                    entry,
+                    enabled: *enabled,
+                    count: *count,
+                },
+            }],
+            PortForward::Sni { routes, fallback } => routes
+                .iter()
+                .map(|(hostname, route)| Self {
+                    src,
+                    target: route.target,
+                    auto: route.auto,
+                    kind: PartKind::SniRoute { hostname, route },
+                })
+                .chain(fallback.iter().map(|route| Self {
+                    src,
+                    target: route.target,
+                    auto: route.auto,
+                    kind: PartKind::SniFallback(route),
+                }))
+                .collect(),
+        }
+    }
+
+    fn lease_key(&self, source: SocketAddrV4) -> LeaseKey {
+        match self.kind {
+            PartKind::Dnat { .. } => {
+                LeaseKey::Dnat(ForwardAddress::new(source, self.src.transport.clone()))
+            }
+            PartKind::SniRoute { hostname, .. } => LeaseKey::Sni {
+                source,
+                hostname: hostname.clone(),
+            },
+            PartKind::SniFallback(_) => LeaseKey::SniFallback(source),
+        }
+    }
+
+    fn place(
+        &self,
+        want: &mut PortForwards,
+        webserver: &WebserverInfo,
+        at: SocketAddrV4,
+    ) -> Result<(), String> {
+        match self.kind {
+            PartKind::Dnat {
+                entry,
+                enabled,
+                count,
+            } => {
+                if enabled
+                    && self.src.transport != Transport::udp()
+                    && webserver.reserves_plain_forward(at, count)
+                {
+                    return Err("the admin UI listener".to_owned());
+                }
+                let key = ForwardAddress::new(at, self.src.transport.clone());
+                if let Some(conflict) = want.conflicting(key.clone(), count) {
+                    return Err(conflict.to_string());
+                }
+                want.0.insert(key, entry.clone());
+            }
+            PartKind::SniRoute { hostname, route } => {
+                let (routes, _) = insert_sni_slot(want, at).map_err(|c| c.to_string())?;
+                if routes.keys().any(|h| h.eq_ignore_ascii_case(hostname)) {
+                    return Err("an existing SNI route".to_owned());
+                }
+                routes.insert(hostname.clone(), route.clone());
+            }
+            PartKind::SniFallback(route) => {
+                if route.enabled && webserver.reserves_plain_forward(at, 1) {
+                    return Err("the admin UI listener".to_owned());
+                }
+                let (_, fallback) = insert_sni_slot(want, at).map_err(|c| c.to_string())?;
+                if fallback.is_some() {
+                    return Err("an existing SNI fallback".to_owned());
+                }
+                *fallback = Some(route.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for ForwardPart<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            PartKind::Dnat { .. } => write!(f, "DNAT forward {} -> {}", self.src, self.target),
+            PartKind::SniRoute { hostname, .. } => {
+                write!(f, "SNI route {hostname} ({} -> {})", self.src, self.target)
+            }
+            PartKind::SniFallback(_) => write!(f, "SNI fallback ({} -> {})", self.src, self.target),
+        }
+    }
+}
+
+fn forward_parts(old: &BTreeMap<ForwardAddress, PortForward>) -> Vec<ForwardPart<'_>> {
+    old.iter()
+        .flat_map(|(src, entry)| ForwardPart::of(src, entry))
+        .collect()
+}
+
 // Stationary forwards take precedence over forwards moving to their address.
 fn rekey_forwards(
-    old: &BTreeMap<ForwardAddress, PortForward>,
+    parts: &[ForwardPart<'_>],
     webserver: &WebserverInfo,
     resolve: impl Fn(Ipv4Addr) -> Option<Ipv4Addr>,
 ) -> (
@@ -1008,127 +1129,25 @@ fn rekey_forwards(
     let mut want = PortForwards::default();
     let mut lease_moves = Vec::new();
     for stationary in [true, false] {
-        let resolve_for_pass = |src_ip: Ipv4Addr, target_ip: Ipv4Addr| {
-            let ip = resolve(target_ip).unwrap_or(src_ip);
-            ((ip == src_ip) == stationary).then_some(ip)
-        };
-        for (src, entry) in old {
-            match entry {
-                PortForward::Dnat {
-                    target,
-                    enabled,
-                    count,
-                    auto,
-                    ..
-                } => {
-                    let Some(ip) = resolve_for_pass(*src.ip(), *target.ip()) else {
-                        continue;
-                    };
-                    let key = ForwardAddress::new(
-                        SocketAddrV4::new(ip, src.port()),
-                        src.transport.clone(),
-                    );
-                    if *enabled
-                        && src.transport != Transport::udp()
-                        && webserver.reserves_plain_forward(key.address, *count)
-                    {
-                        tracing::warn!(
-                            "dropping DNAT forward {src} -> {target} on {key}: collides with admin UI listener"
-                        );
-                    } else if let Some(conflict) = want.conflicting(key.clone(), *count) {
-                        tracing::warn!(
-                            "dropping DNAT forward {src} -> {target} on {key}: collides with {conflict}"
-                        );
-                    } else {
-                        want.0.insert(key.clone(), entry.clone());
-                        if *auto {
-                            lease_moves.push((LeaseKey::Dnat(src.clone()), LeaseKey::Dnat(key)));
-                        }
-                    }
+        for part in parts {
+            let ip = resolve(*part.target.ip()).unwrap_or(*part.src.ip());
+            if (ip == *part.src.ip()) != stationary {
+                continue;
+            }
+            let at = SocketAddrV4::new(ip, part.src.port());
+            match part.place(&mut want, webserver, at) {
+                Ok(()) if part.auto => {
+                    lease_moves.push((part.lease_key(part.src.address), part.lease_key(at)))
                 }
-                PortForward::Sni { routes, fallback } => {
-                    for (host, route) in routes {
-                        let Some(ip) = resolve_for_pass(*src.ip(), *route.target.ip()) else {
-                            continue;
-                        };
-                        let socket = SocketAddrV4::new(ip, src.port());
-                        match insert_sni_slot(&mut want, socket) {
-                            Ok((routes, _)) => {
-                                if routes
-                                    .keys()
-                                    .any(|existing| existing.eq_ignore_ascii_case(host))
-                                {
-                                    tracing::warn!(
-                                        "dropping SNI route {host} ({src} -> {}) on {socket}: collides with an existing SNI route",
-                                        route.target,
-                                    );
-                                } else {
-                                    routes.insert(host.clone(), route.clone());
-                                    if route.auto {
-                                        lease_moves.push((
-                                            LeaseKey::Sni {
-                                                source: src.address,
-                                                hostname: host.clone(),
-                                            },
-                                            LeaseKey::Sni {
-                                                source: socket,
-                                                hostname: host.clone(),
-                                            },
-                                        ));
-                                    }
-                                }
-                            }
-                            Err(conflict) => {
-                                tracing::warn!(
-                                    "dropping SNI route {host} ({src} -> {}) on {socket}: collides with {conflict}",
-                                    route.target,
-                                );
-                            }
-                        }
-                    }
-                    if let Some(f) = fallback {
-                        if let Some(ip) = resolve_for_pass(*src.ip(), *f.target.ip()) {
-                            let socket = SocketAddrV4::new(ip, src.port());
-                            if f.enabled && webserver.reserves_plain_forward(socket, 1) {
-                                tracing::warn!(
-                                    "dropping SNI fallback ({src} -> {}) on {socket}: collides with admin UI listener",
-                                    f.target,
-                                );
-                            } else {
-                                match insert_sni_slot(&mut want, socket) {
-                                    Ok((_, fb)) => {
-                                        if fb.is_some() {
-                                            tracing::warn!(
-                                                "dropping SNI fallback ({src} -> {}) on {socket}: collides with an existing SNI fallback",
-                                                f.target,
-                                            );
-                                        } else {
-                                            *fb = Some(f.clone());
-                                            if f.auto {
-                                                lease_moves.push((
-                                                    LeaseKey::SniFallback(src.address),
-                                                    LeaseKey::SniFallback(socket),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    Err(conflict) => {
-                                        tracing::warn!(
-                                            "dropping SNI fallback ({src} -> {}) on {socket}: collides with {conflict}",
-                                            f.target,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Ok(()) => {}
+                Err(holder) => tracing::warn!("dropping {part} on {at}: collides with {holder}"),
             }
         }
     }
     (want.0, lease_moves)
 }
 
+// Pinhole leases retain their original keys and deadlines.
 fn reconcile_leases(leases: &SyncMutex<Leases>, moved: &[(LeaseKey, LeaseKey)]) {
     leases.mutate(|l| {
         let mut next = BTreeMap::new();
@@ -1666,8 +1685,9 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.parse().unwrap(), v.parse().unwrap()))
             .collect();
-        let ((want, _), warnings) =
-            capture_warnings(|| rekey_forwards(old, webserver, |ip| map.get(&ip).copied()));
+        let ((want, _), warnings) = capture_warnings(|| {
+            rekey_forwards(&forward_parts(old), webserver, |ip| map.get(&ip).copied())
+        });
         assert_valid_port_forwards(&want);
         (want, warnings)
     }

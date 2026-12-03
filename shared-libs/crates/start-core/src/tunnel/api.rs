@@ -666,6 +666,7 @@ pub async fn remove_subnet(
     _: Empty,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
+    let guard = ctx.forward_write_lock.lock().await;
     let (server, gc) = ctx
         .db
         .mutate(|db| {
@@ -677,6 +678,7 @@ pub async fn remove_subnet(
     ctx.sync_network(&server).await?;
     ctx.gc_forwards(&gc.keep_sources, &gc.dropped_sni, &gc.dropped_fallbacks)
         .await?;
+    drop(guard);
 
     for iface in ctx.net_iface.peek(|i| {
         i.iter()
@@ -1130,10 +1132,9 @@ pub async fn remove_device(
     ctx: TunnelContext,
     RemoveDeviceParams { subnet, ip }: RemoveDeviceParams,
 ) -> Result<(), Error> {
-    // Tear down the device's exposure (v4 forwards, SNI routes, v6 pinholes, and
-    // their leases) before it's gone. `gc_forwards` below reclaims v4/SNI for any
-    // departed client, but not v6 pinholes, so clear them here.
+    // Clear IPv6 pinholes before removing their owner.
     crate::tunnel::forward::clear_for_peer(&ctx, ip, false).await?;
+    let _guard = ctx.forward_write_lock.lock().await;
     let (server, gc) = ctx
         .db
         .mutate(|db| {
