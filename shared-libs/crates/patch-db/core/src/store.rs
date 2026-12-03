@@ -35,11 +35,115 @@ lazy_static! {
         std::sync::Mutex::new(HashMap::new());
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    AppendSync,
+    Truncate,
+    BackupRename,
+    MainRewrite,
+}
+
 struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
     file_cursor: u64,
+    /// Whether the backup file exists. Open restores it over the main file,
+    /// discarding anything appended there.
+    backup_supersedes: bool,
     _lock: OwnedMutexGuard<()>,
+    #[cfg(test)]
+    faults: Vec<Fault>,
+}
+impl FileStorage {
+    fn backup_path(&self) -> PathBuf {
+        self.path.with_extension("bak")
+    }
+    #[cfg(test)]
+    fn inject(&mut self, fault: Fault) -> Result<(), Error> {
+        match self.faults.iter().position(|f| *f == fault) {
+            Some(idx) => {
+                self.faults.remove(idx);
+                Err(std::io::Error::other(format!("injected {fault:?}")).into())
+            }
+            None => Ok(()),
+        }
+    }
+    async fn sync_dir(&self) -> Result<(), Error> {
+        if let Some(dir) = self.path.parent() {
+            File::open(dir).await?.sync_all().await?;
+        }
+        Ok(())
+    }
+    /// Durable once this returns Ok.
+    async fn append(&mut self, patch_bin: &[u8]) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+        if self.file.stream_position().await? != self.file_cursor {
+            self.truncate_to_cursor().await?;
+        }
+        self.file.write_all(patch_bin).await?;
+        self.file.flush().await?;
+        #[cfg(test)]
+        self.inject(Fault::AppendSync)?;
+        self.file.sync_all().await?;
+        self.file_cursor += patch_bin.len() as u64;
+        Ok(())
+    }
+    async fn truncate_to_cursor(&mut self) -> Result<(), Error> {
+        #[cfg(test)]
+        self.inject(Fault::Truncate)?;
+        self.file.set_len(self.file_cursor).await?;
+        self.file.seek(SeekFrom::Start(self.file_cursor)).await?;
+        Ok(())
+    }
+    /// Makes the snapshot what a reopened store holds once the rename succeeds.
+    async fn write_backup(&mut self, snapshot: &[u8]) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+        let bak = self.backup_path();
+        let bak_tmp = bak.with_extension("bak.tmp");
+        let mut backup_file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(STORE_FILE_MODE)
+            .open(&bak_tmp)
+            .await?;
+        backup_file.write_all(snapshot).await?;
+        backup_file.flush().await?;
+        backup_file.sync_all().await?;
+        #[cfg(test)]
+        self.inject(Fault::BackupRename)?;
+        tokio::fs::rename(&bak_tmp, &bak).await?;
+        self.backup_supersedes = true;
+        Ok(())
+    }
+    /// Replaces the main file with the snapshot the backup holds, then removes the backup.
+    async fn rewrite_main(&mut self, snapshot: &[u8]) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+        self.sync_dir().await?;
+        self.file.set_len(0).await?;
+        self.file.seek(SeekFrom::Start(0)).await?;
+        #[cfg(test)]
+        self.inject(Fault::MainRewrite)?;
+        self.file.write_all(snapshot).await?;
+        self.file.flush().await?;
+        self.file.sync_all().await?;
+        self.file_cursor = self.file.stream_position().await?;
+        tokio::fs::remove_file(self.backup_path()).await?;
+        self.sync_dir().await?;
+        self.backup_supersedes = false;
+        Ok(())
+    }
+    async fn compact(&mut self, snapshot: &[u8]) -> Result<(), Error> {
+        self.write_backup(snapshot).await?;
+        self.rewrite_main(snapshot).await
+    }
+}
+
+fn snapshot(revision: u64, persistent: &Value) -> Result<Vec<u8>, Error> {
+    let mut snapshot = serde_cbor::to_vec(&revision)?;
+    serde_cbor::to_writer(&mut snapshot, persistent)?;
+    Ok(snapshot)
 }
 
 pub struct Store {
@@ -119,7 +223,10 @@ impl Store {
                     path,
                     file: f.map(File::from_std),
                     file_cursor,
+                    backup_supersedes: false,
                     _lock,
+                    #[cfg(test)]
+                    faults: Vec::new(),
                 }),
                 persistent,
                 revision,
@@ -127,8 +234,10 @@ impl Store {
             })
         })
         .await??;
-        let mut _committed = false;
-        res.compress(&mut _committed).await?;
+        if let Some(storage) = &mut res.storage {
+            let snapshot = snapshot(res.revision, &res.persistent)?;
+            storage.compact(&snapshot).await?;
+        }
         Ok(res)
     }
     pub async fn close(mut self) -> Result<(), Error> {
@@ -213,47 +322,57 @@ impl Store {
     ) -> Result<Option<Arc<Revision>>, Error> {
         self.put_value(ptr, &imbl_value::to_value(&value)?).await
     }
-    /// Sets `*committed` once the backup rename makes rollback unsafe.
-    pub(crate) async fn compress(&mut self, committed: &mut bool) -> Result<(), Error> {
-        use tokio::io::AsyncWriteExt;
+    #[cfg(test)]
+    pub(crate) fn inject_faults(&mut self, faults: impl IntoIterator<Item = Fault>) {
+        if let Some(storage) = &mut self.storage {
+            storage.faults.extend(faults);
+        }
+    }
+    /// Err leaves the store file without the change. A failed compaction is not an Err.
+    async fn persist(&mut self, patch: &DiffPatch) -> Result<(), Error> {
         let Some(storage) = &mut self.storage else {
             return Ok(());
         };
-        let bak = storage.path.with_extension("bak");
-        let bak_tmp = bak.with_extension("bak.tmp");
-        let revision_cbor = serde_cbor::to_vec(&self.revision)?;
-        let data_cbor = serde_cbor::to_vec(&self.persistent)?;
-
-        let mut backup_file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(STORE_FILE_MODE)
-            .open(&bak_tmp)
-            .await?;
-        backup_file.write_all(&revision_cbor).await?;
-        backup_file.write_all(&data_cbor).await?;
-        backup_file.flush().await?;
-        backup_file.sync_all().await?;
-        tokio::fs::rename(&bak_tmp, &bak).await?;
-        *committed = true;
-
-        storage.file.set_len(0).await?;
-        storage.file.seek(SeekFrom::Start(0)).await?;
-        storage.file.write_all(&revision_cbor).await?;
-        storage.file.write_all(&data_cbor).await?;
-        storage.file.flush().await?;
-        storage.file.sync_all().await?;
-        storage.file_cursor = storage.file.stream_position().await?;
-
-        // A leftover backup is recovered on open.
-        let _ = tokio::fs::remove_file(&bak).await;
-
+        let compacted = if storage.backup_supersedes {
+            let snapshot = snapshot(self.revision, &self.persistent)?;
+            storage.write_backup(&snapshot).await?;
+            storage.rewrite_main(&snapshot).await
+        } else {
+            storage.append(&serde_cbor::to_vec(patch)?).await?;
+            if self.revision % 4096 != 0 {
+                return Ok(());
+            }
+            match snapshot(self.revision, &self.persistent) {
+                Ok(snapshot) => storage.compact(&snapshot).await,
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(_e) = compacted {
+            #[cfg(feature = "tracing")]
+            tracing::error!("Error compacting store: {_e}");
+        }
         Ok(())
     }
+    /// Removes a failed append from the store file, once the in-memory change is undone.
+    async fn discard_failed_append(&mut self) {
+        let Some(storage) = &mut self.storage else {
+            return;
+        };
+        if storage.backup_supersedes || storage.truncate_to_cursor().await.is_ok() {
+            return;
+        }
+        let res = match snapshot(self.revision, &self.persistent) {
+            Ok(snapshot) => storage.write_backup(&snapshot).await,
+            Err(e) => Err(e),
+        };
+        if let Err(_e) = res {
+            #[cfg(feature = "tracing")]
+            tracing::error!("Error discarding failed append: {_e}");
+        }
+    }
+    /// Ok means the change is durable and a reopened store holds it. Err means
+    /// it did not commit: neither this store nor a reopened one holds it.
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
-        use tokio::io::AsyncWriteExt;
-
         if (patch.0).0.is_empty() {
             return Ok(None);
         }
@@ -285,32 +404,15 @@ impl Store {
         tracing::trace!("Attempting to apply patch: {:?}", patch);
 
         let mut updated = TentativeUpdated::new(self, &patch)?;
-
-        if let Some(storage) = &mut updated.store.storage {
-            let patch_bin = serde_cbor::to_vec(&*patch)?;
-            if updated.store.revision % 4096 == 0 {
-                let mut committed = false;
-                let res = updated.store.compress(&mut committed).await;
-                if committed {
-                    updated.undo.take();
-                }
-                res?;
-            } else {
-                if storage.file.stream_position().await? != storage.file_cursor {
-                    storage.file.set_len(storage.file_cursor).await?;
-                    storage
-                        .file
-                        .seek(SeekFrom::Start(storage.file_cursor))
-                        .await?;
-                }
-                storage.file.write_all(&patch_bin).await?;
-                storage.file.flush().await?;
-                storage.file.sync_all().await?;
-                storage.file_cursor += patch_bin.len() as u64;
-            }
+        let res = updated.store.persist(&patch).await;
+        if res.is_ok() {
+            drop(updated.undo.take());
         }
-        drop(updated.undo.take());
         drop(updated);
+        if let Err(e) = res {
+            self.discard_failed_append().await;
+            return Err(e);
+        }
 
         let id = self.revision;
         let res = Arc::new(Revision { id, patch });
@@ -406,6 +508,7 @@ impl<T, E> From<Result<(T, Option<Arc<Revision>>), E>> for MutateResult<T, E> {
     }
 }
 
+/// A write that returns Err did not commit; one that returns Ok is durable.
 #[derive(Clone)]
 pub struct PatchDb {
     pub(crate) store: Arc<RwLock<Store>>,

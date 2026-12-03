@@ -11,6 +11,7 @@ use proptest::prelude::*;
 use tokio::fs;
 use tokio::runtime::Builder;
 
+use crate::store::Fault;
 use crate::{self as patch_db};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -453,6 +454,100 @@ async fn file_storage_reopens_after_compaction() {
     assert_eq!(reopened.put(&ROOT, &4098).await.unwrap().unwrap().id, 4098);
     reopened.close().await;
     cleanup_db(&path).await;
+}
+
+async fn inject(db: &PatchDb, faults: impl IntoIterator<Item = Fault>) {
+    db.store.write().await.inject_faults(faults);
+}
+
+async fn assert_reopens_at(path: &str, revision: u64) -> PatchDb {
+    let db = PatchDb::open(path).await.unwrap();
+    assert_eq!(db.sequence().await, revision);
+    assert_eq!(db.get_value(&ROOT).await, json!(revision));
+    db
+}
+
+async fn open_before_compaction(path: &str) -> PatchDb {
+    cleanup_db(path).await;
+    let db = PatchDb::open(path).await.unwrap();
+    for revision in 1..4096u64 {
+        db.put(&ROOT, &revision).await.unwrap();
+    }
+    db
+}
+
+#[tokio::test]
+async fn failed_compaction_keeps_the_write_that_triggered_it() {
+    for fault in [Fault::BackupRename, Fault::MainRewrite] {
+        let path = unique_db_path("failed-compaction");
+        let db = open_before_compaction(&path).await;
+        let mut sub = db.subscribe(ROOT.to_owned()).await;
+        inject(&db, [fault]).await;
+        assert_eq!(db.put(&ROOT, &4096).await.unwrap().unwrap().id, 4096);
+        assert_eq!(sub.try_recv().unwrap().id, 4096);
+        assert_eq!(db.get_value(&ROOT).await, json!(4096));
+        db.close().await;
+        assert_reopens_at(&path, 4096).await.close().await;
+        cleanup_db(&path).await;
+    }
+}
+
+#[tokio::test]
+async fn writes_after_a_failed_main_rewrite_stay_durable() {
+    let path = unique_db_path("superseded");
+    let db = open_before_compaction(&path).await;
+    inject(&db, [Fault::MainRewrite]).await;
+    db.put(&ROOT, &4096).await.unwrap();
+    inject(&db, [Fault::MainRewrite]).await;
+    db.put(&ROOT, &4097).await.unwrap();
+    db.close().await;
+
+    let db = assert_reopens_at(&path, 4097).await;
+    db.put(&ROOT, &4098).await.unwrap();
+    db.close().await;
+    assert_reopens_at(&path, 4098).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn failed_backup_after_a_failed_main_rewrite_does_not_commit() {
+    let path = unique_db_path("superseded-err");
+    let db = open_before_compaction(&path).await;
+    inject(&db, [Fault::MainRewrite]).await;
+    db.put(&ROOT, &4096).await.unwrap();
+    let mut sub = db.subscribe(ROOT.to_owned()).await;
+    inject(&db, [Fault::BackupRename]).await;
+    assert!(db.put(&ROOT, &4097).await.is_err());
+    assert!(sub.try_recv().is_err());
+    assert_eq!(db.sequence().await, 4096);
+    assert_eq!(db.get_value(&ROOT).await, json!(4096));
+    db.close().await;
+    assert_reopens_at(&path, 4096).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn failed_append_does_not_commit() {
+    for faults in [
+        vec![Fault::AppendSync],
+        vec![Fault::AppendSync, Fault::Truncate],
+    ] {
+        let path = unique_db_path("failed-append");
+        cleanup_db(&path).await;
+        let db = PatchDb::open(&path).await.unwrap();
+        db.put(&ROOT, &1).await.unwrap();
+        inject(&db, faults).await;
+        assert!(db.put(&ROOT, &2).await.is_err());
+        assert_eq!(db.sequence().await, 1);
+        assert_eq!(db.get_value(&ROOT).await, json!(1));
+        db.close().await;
+
+        let db = assert_reopens_at(&path, 1).await;
+        assert_eq!(db.put(&ROOT, &2).await.unwrap().unwrap().id, 2);
+        db.close().await;
+        assert_reopens_at(&path, 2).await.close().await;
+        cleanup_db(&path).await;
+    }
 }
 
 #[tokio::test]

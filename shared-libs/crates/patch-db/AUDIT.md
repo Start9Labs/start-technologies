@@ -18,7 +18,7 @@
 
 If `compress()` succeeded (wrote patched state to disk) but a later step failed, `Drop` rolled back the in-memory state while the on-disk state already reflected the patch. On next startup, the file replayed the patch, creating a permanent divergence.
 
-**Fix:** Rewrote `compress()` with three explicit phases (atomic backup, main file rewrite, non-fatal backup removal). Return type changed to `Result<bool, Error>` so the caller knows whether undo is safe. If the backup was committed, `TentativeUpdated` disarms the undo.
+**Fix:** Compaction is an optimization that never fails a write. A write commits by its durable append, and compaction follows it. A write that returns Err left neither memory nor the store file holding the change; one that returns Ok is durable. While a `.bak` that open would restore exists, writes commit by replacing the backup instead of appending to the main file.
 
 #### 3. `push_start_idx` doesn't update existing segment ranges — FIXED
 
@@ -90,7 +90,7 @@ If multiple revisions queued up, the `Stream` implementation applied one at a ti
 
 If `remove_file(bak)` failed after the main file was successfully rewritten, the error propagated. On next open, `Store::open` saw the stale `.bak` file and renamed it over the successfully compacted main file.
 
-**Fix:** Backup removal is now non-fatal (`let _ = ...`). A leftover backup is harmlessly replayed on restart since it matches the main file content.
+**Fix:** Backup removal failure fails only the compaction. The store keeps committing writes by replacing the backup until a later compaction removes it.
 
 #### 11. `DbWatch::sync` permanently desynchronizes on patch error — IGNORED
 

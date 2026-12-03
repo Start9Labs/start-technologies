@@ -80,8 +80,8 @@ PatchDb::put / apply / apply_function / mutate
   ▼
 Store::apply(DiffPatch)
   ├─ Apply patch in-memory (with undo on failure)
-  ├─ For file-backed stores: serialize patch as CBOR, append to file
-  ├─ For file-backed stores: compress (rewrite snapshot) every 4096 revisions
+  ├─ For file-backed stores: serialize patch as CBOR, append to file (the commit point)
+  ├─ For file-backed stores: compact (rewrite snapshot) every 4096 revisions; failure never fails the write
   └─ Broadcast::send(Revision)
        ├─ Append to the bounded revision history
        ├─ Scope and project each patch once per subscribed pointer and projection
@@ -234,7 +234,9 @@ is a sequence of CBOR values:
 
 - On open, the file is read sequentially: revision counter, then root value, then patches are replayed
 - On write, new patches are appended as CBOR
-- Every 4096 revisions, the file is compacted: a fresh snapshot is written atomically via a `.bak` temp file
+- Every 4096 revisions, the file is compacted: a fresh snapshot is written atomically to a `.bak` file, the main file is rewritten from it, and the `.bak` is removed
+- On open, a leftover `.bak` replaces the main file. While one exists, writes commit by replacing the `.bak` with a fresh snapshot rather than appending
+- A write that returns `Err` did not commit, in memory or on disk; one that returns `Ok` is durable
 - A `.failed` file logs patches that couldn't be applied (data recovery aid)
 
 ## Concurrency model
