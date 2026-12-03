@@ -78,7 +78,7 @@ Usage: rig.sh <command> [args]
   console type                      type one line read from stdin at the console
   console wait <bytes> <regex> [timeout]
                                     print the console log after a byte offset once it matches a regex
-  provision --password-file F [--authorized-keys F] [--remote-access MODE] [--mgmt-port P]
+  provision --password-file F|- [--authorized-keys F] [--remote-access MODE] [--mgmt-port P]
                                     on a router booted fresh from eMMC: log in at the console, set the
                                     admin password, add SSH keys and the rig's own, set Remote Access
                                     (default behind-nat), and use port 22 to install --mgmt-port
@@ -598,7 +598,12 @@ cmd_provision() {
 		*) die "unknown provision option $1" ;;
 		esac
 	done
-	[ -r "$password_file" ] || die "provision needs --password-file"
+	if [ "$password_file" = - ]; then
+		IFS= read -r password || die "no password on stdin"
+	else
+		[ -r "$password_file" ] || die "provision needs --password-file"
+		password=$(head -n 1 "$password_file")
+	fi
 	case $remote_access in
 	never | behind-nat | always) ;;
 	*) die "unknown Remote Access mode: $remote_access" ;;
@@ -615,7 +620,6 @@ cmd_provision() {
 	console_type root
 	out=$(console_wait "$from" 'Password: *$|# *$' 30) || die "console login failed"
 	grep -Eq '# *$' <<<"$out" || die "root already has a password; provision needs a fresh router"
-	password=$(head -n 1 "$password_file")
 	from=$(console_size)
 	console_type "passwd root"
 	console_wait "$from" '[Pp]assword: *$' 30 >/dev/null || die "passwd did not prompt"

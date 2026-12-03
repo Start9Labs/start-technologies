@@ -98,7 +98,8 @@ cmd_create() {
 	echo "==> launching $(target "$name") from $RIG_IMAGE"
 	[ -z "$profile" ] || launch+=(--profile "$profile")
 	[ -z "$storage" ] || launch+=(--storage "$storage")
-	inc launch -q "$RIG_IMAGE" "$(target "$name")" "${launch[@]}"
+	# Without a terminal, launch reads instance config from stdin.
+	inc launch -q "$RIG_IMAGE" "$(target "$name")" "${launch[@]}" </dev/null
 	inc config device add "$(target "$name")" tun unix-char source=/dev/net/tun path=/dev/net/tun >/dev/null
 	if [ "$wan" = uplink ]; then
 		[ -n "$network" ] || network=$(inc profile device get "${REMOTE:+$REMOTE:}${profile:-default}" eth0 network)
@@ -130,7 +131,7 @@ cmd_create() {
 	local start_args=(--wan sim)
 	[ "$wan" = sim ] || start_args=(--wan uplink:wan0)
 	in_rig "$name" startwrt-rig start "${start_args[@]}"
-	in_rig "$name" startwrt-rig provision --password-file /dev/stdin --authorized-keys /root/.ssh/authorized_keys --mgmt-port "$MGMT_PORT" <"$password_file"
+	in_rig "$name" startwrt-rig provision --password-file - --authorized-keys /root/.ssh/authorized_keys --mgmt-port "$MGMT_PORT" <"$password_file"
 	in_rig "$name" startwrt-rig stop
 	in_rig "$name" startwrt-rig snapshot save baseline
 	in_rig "$name" startwrt-rig enable

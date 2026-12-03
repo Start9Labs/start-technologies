@@ -105,8 +105,8 @@ cmd_preflight() {
 	[ "$need_os" = 1 ] || os_bad=note
 	PREFLIGHT_FAILED=0
 	echo "local"
-	local tools="ssh tmux awk node"
-	[ -n "$WRT_RIG" ] || tools+=" stty"
+	local tools="ssh awk node"
+	[ -n "$WRT_RIG" ] || tools+=" tmux stty"
 	for tool in $tools; do
 		command -v "$tool" >/dev/null && ok "$tool" || bad "$tool not installed"
 	done
