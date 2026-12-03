@@ -19,6 +19,12 @@ docs/guides — or their support team — are the authority: confirm whether IPv
 must be enabled, the exact block you get, and how it is delivered. A
 **/64 per subnet** is the natural fit.
 
+> [!WARNING]
+> Give each subnet its own prefix. When two subnets share one /64, automatic
+> IPv6 published ports (PCP) work only on the subnet with the highest IPv4
+> range: devices on the others get their PCP replies from the wrong address
+> and discard them.
+
 ## Requirements
 
 Delegating a prefix only works if the server can actually route it:
@@ -82,6 +88,9 @@ When it doesn't:
 - **A device has no IPv6 address, or a test site shows its native address** —
   the device is still running a config generated before the prefix was set.
   Re-import it and reconnect.
+- **Pinging the subnet's own `…01` address from outside gets no reply** —
+  expected with an on-link prefix: the tunnel answers Neighbor Discovery only
+  for device addresses. Ping a device's address instead.
 - **Outbound IPv6 works, but the device can't be reached from outside** — by
   design: unsolicited inbound needs a published port (a pinhole on the device's
   address). See [Published Ports](./published-ports.md).
