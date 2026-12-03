@@ -5685,6 +5685,10 @@ export const PackageMetadata: z.ZodObject<{
    * Grants /dev/kvm when present. The opening process must run as container root.
    */
   hardwareVirtualization: z.ZodDefault<z.ZodBoolean>
+  /**
+   * Grants optical drives and their SCSI generic nodes, including ones plugged in later.
+   */
+  opticalDrives: z.ZodDefault<z.ZodBoolean>
   plugins: z.ZodDefault<z.ZodArray<typeof PluginId>>
   satisfies: z.ZodDefault<z.ZodArray<typeof Version>>
 }> = /* @__PURE__ */ object({
@@ -5744,6 +5748,16 @@ export const PackageMetadata: z.ZodObject<{
     .meta({
       description:
         'Grants /dev/kvm when present. The opening process must run as container root.',
+    }),
+  /**
+   * Grants optical drives and their SCSI generic nodes, including ones plugged in later.
+   */
+  opticalDrives: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Grants optical drives and their SCSI generic nodes, including ones plugged in later.',
     }),
   plugins: z.array(PluginId).default(() => []),
   satisfies: z.array(Version).default(() => []),

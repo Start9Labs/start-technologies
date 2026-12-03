@@ -530,6 +530,7 @@ fn cross_arch_manifest() -> Manifest {
         "userspaceFilesystems": false,
         "virtualNetworking": false,
         "hardwareVirtualization": false,
+        "opticalDrives": false,
         "plugins": [],
         "satisfies": [],
         "images": {
