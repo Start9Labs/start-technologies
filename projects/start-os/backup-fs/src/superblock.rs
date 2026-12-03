@@ -1060,6 +1060,24 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_at_a_legacy_block_path_stays_unreadable_after_conversion() {
+        let (dir, legacy) = legacy_store();
+        let data = Dir::open(dir.path()).unwrap();
+        let block = legacy_block(dir.path(), &legacy.key, 0);
+        std::fs::remove_file(&block).unwrap();
+        std::fs::create_dir(&block).unwrap();
+        std::fs::write(block.join("stray"), b"unexpected directory contents").unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
+        assert!(!sb.migration_pending);
+        assert!(read_range(dir.path(), 4, 0, CHUNK).is_err());
+        assert_eq!(
+            read_range(dir.path(), 4, CHUNK as u64, CHUNK).unwrap(),
+            vec![0x31; CHUNK]
+        );
+        assert!(!block.exists());
+    }
+
+    #[test]
     fn failed_migration_read_retains_pending_flag_and_can_retry() {
         let (dir, legacy) = legacy_store();
         let data = Dir::open(dir.path()).unwrap();
@@ -1067,12 +1085,18 @@ mod tests {
         let shard = block.parent().unwrap();
         let saved = dir.path().join("saved-shard");
         std::fs::rename(shard, &saved).unwrap();
-        std::fs::write(shard, b"not a directory").unwrap();
-        assert!(Superblock::convert(&data, "password").is_err());
-        let sb = Superblock::load(&data, "password", true).unwrap();
-        assert!(sb.migration_pending);
-        assert!(Superblock::open_or_create(&data, "password", true).is_err());
-        std::fs::remove_file(shard).unwrap();
+        for linked in [false, true] {
+            if linked {
+                std::os::unix::fs::symlink(&saved, shard).unwrap();
+            } else {
+                std::fs::write(shard, b"not a directory").unwrap();
+            }
+            assert!(Superblock::convert(&data, "password").is_err());
+            let sb = Superblock::load(&data, "password", true).unwrap();
+            assert!(sb.migration_pending);
+            assert!(Superblock::open_or_create(&data, "password", true).is_err());
+            std::fs::remove_file(shard).unwrap();
+        }
         std::fs::rename(saved, shard).unwrap();
         let sb = Superblock::convert(&data, "password").unwrap();
         assert!(!sb.migration_pending);

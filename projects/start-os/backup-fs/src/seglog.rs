@@ -120,12 +120,6 @@ pub struct SealedRecord {
     tombstone: bool,
 }
 
-impl SealedRecord {
-    pub(crate) fn len(&self) -> u64 {
-        self.sealed.bytes.len() as u64
-    }
-}
-
 pub(crate) fn seal_record(
     key: &Key,
     ecc: EccParams,

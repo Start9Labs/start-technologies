@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use chacha20::Key;
-use confined_fs::Dir;
+use confined_fs::{Dir, Kind};
 use crossbeam_channel::bounded;
 use log::warn;
 
@@ -238,12 +238,15 @@ fn fetch(
     let path = legacy::object_path(key, wanted).expect("object key");
     let blob = match data.read(&path) {
         Ok(blob) => blob,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok((path, Fetched::Missing))
         }
         Err(error)
-            if error.kind() == std::io::ErrorKind::InvalidData
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+            if (error.kind() == io::ErrorKind::InvalidData
+                || error.raw_os_error() == Some(libc::ELOOP))
+                && data
+                    .metadata(&path)
+                    .is_ok_and(|entry| entry.kind != Kind::File) =>
         {
             unreadable.objects.fetch_add(1, Ordering::Relaxed);
             return Ok((path, Fetched::Unreadable(Vec::new())));
@@ -357,7 +360,11 @@ fn migrate_objects(
             scope.spawn(move || {
                 while let Ok(path) = unlink_queue.recv() {
                     if let Err(error) = data.remove_file(&path) {
-                        if error.kind() != std::io::ErrorKind::NotFound {
+                        // The final tree sweep reclaims directories at retired object paths.
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::IsADirectory
+                        ) {
                             failure.lock().unwrap().get_or_insert(error);
                         }
                     }
@@ -381,26 +388,24 @@ fn migrate_objects(
             let _ = unlinks.send(path);
         }
         let mut sources = Vec::new();
-        let mut pending = 0;
+        let mut committed_through = log.appended();
         let outcome = (|| -> BkfsResult<()> {
             for (object, result) in fetched.iter() {
                 let (path, fetched) = result?;
                 match fetched {
                     Fetched::Missing => {}
                     Fetched::Sealed(record) => {
-                        pending += record.len();
                         log.append(&record)?;
                         sources.push(path);
                     }
                     Fetched::Unreadable(blob) => {
-                        pending += blob.len() as u64;
                         log.preserve_unreadable(object, &blob)?;
                         sources.push(path);
                     }
                 }
-                if pending >= batch {
+                if log.appended() - committed_through >= batch {
                     commit_batch(&mut log)?;
-                    pending = 0;
+                    committed_through = log.appended();
                     for path in sources.drain(..) {
                         let _ = unlinks.send(path);
                     }
