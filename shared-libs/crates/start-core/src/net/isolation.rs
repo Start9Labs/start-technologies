@@ -19,14 +19,12 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 use imbl::OrdMap;
-use tokio::process::Command;
 
 use crate::GatewayId;
 use crate::db::model::public::{NetworkInterfaceInfo, NetworkInterfaceType};
 use crate::lxc::slot::VETH_PREFIX;
-use crate::net::forward::START9_BRIDGE_IFACE;
+use crate::net::forward::{START9_BRIDGE_IFACE, nft_apply_script};
 use crate::prelude::*;
-use crate::util::Invoke;
 use crate::util::sync::Watch;
 
 const TABLE: &str = "startos_isolation";
@@ -54,11 +52,7 @@ add rule inet {TABLE} prerouting drop
 
 /// Must complete before StartOS binds a listener or installs a forward.
 pub async fn nft_ensure_isolation() -> Result<(), Error> {
-    Command::new("nft")
-        .arg(table_script())
-        .invoke(ErrorKind::Network)
-        .await?;
-    Ok(())
+    nft_apply_script(&table_script()).await
 }
 
 /// Addresses of gateways whose interfaces may deliver to each other's
@@ -115,11 +109,7 @@ pub(crate) async fn sync_lan_addresses(
     loop {
         let addrs = ip_info.peek_and_mark_seen(lan_addresses);
         if applied.as_ref() != Some(&addrs) {
-            match Command::new("nft")
-                .arg(lan_set_script(&addrs))
-                .invoke(ErrorKind::Network)
-                .await
-            {
+            match nft_apply_script(&lan_set_script(&addrs)).await {
                 Ok(_) => applied = Some(addrs),
                 Err(e) => {
                     tracing::error!("failed to update LAN addresses for interface isolation: {e}");
