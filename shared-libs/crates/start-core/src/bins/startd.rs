@@ -191,6 +191,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) {
             });
 
             let boot = crate::fde::initramfs::BootMode::current().await?;
+            crate::net::isolation::nft_ensure_isolation().await?;
             let listener = WildcardListener::new(80)?;
             let dns = Arc::new(DnsController::new(listener.subscribe()));
             let mut server = WebServer::new(Acceptor::new(listener), refresher());

@@ -271,7 +271,7 @@ export default {
   294: '.s9pk-Paketdatei hochladen',
   295: 'Warnung: Der Upload über Tor ist langsam.',
   296: 'Auswählen',
-  297: 'Version 1 s9pk erkannt. Dieses Format ist veraltet. Falls nötig, kann ein V1 s9pk über start-cli installiert werden.',
+  297: 'Version 1 s9pk erkannt. Dieses Paketformat wird nicht mehr unterstützt. Besorgen Sie eine aktuelle Version des Pakets.',
   298: 'Ungültige Paketdatei',
   300: 'Anleitung anzeigen',
   303: 'Kontakt',

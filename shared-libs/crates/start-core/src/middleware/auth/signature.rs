@@ -1186,7 +1186,7 @@ mod tests {
             ("127.0.0.1", "127.0.0.1", "lo", true),
             ("::1", "::1", "lo", true),
             ("10.0.3.1", "10.0.3.2", "lxcbr0", false),
-            (bridge_v6.as_str(), "fd00::2", "lxcbr0", false),
+            (bridge_v6.as_str(), "fd00:3::2", "lxcbr0", false),
         ] {
             let mut origin = ingress(gateway, false);
             origin.local_ip = Some(destination.parse().unwrap());
