@@ -19,6 +19,7 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
+const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
 /// odhcpd's `hostsdir`, read by no dnsmasq instance.
 const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
 
@@ -49,6 +50,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
     Migration::BindDevicePermissionsToProfiles,
+    Migration::ConfigureDnsListenerAddress,
     Migration::ScopeIpv6Names,
 ];
 
@@ -94,6 +96,7 @@ enum Migration {
     RankWanBehindProfiles,
     /// Earlier releases granted a device's permissions on every profile.
     BindDevicePermissionsToProfiles,
+    ConfigureDnsListenerAddress,
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
@@ -127,6 +130,7 @@ impl Migration {
             Migration::BindDevicePermissionsToProfiles => {
                 bind_device_permissions_to_profiles(root).await
             }
+            Migration::ConfigureDnsListenerAddress => configure_dns_listener_address(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
         }
     }
@@ -173,6 +177,7 @@ impl Migration {
             Migration::BindDevicePermissionsToProfiles => {
                 "limit each device's permissions to the Security Profile they were granted on"
             }
+            Migration::ConfigureDnsListenerAddress => "keep the DNS publishing listener local",
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
@@ -609,6 +614,29 @@ async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let uci_root = uci_root(root);
+    let mut cfgs = parse_all(&uci_root, &arena, &["network"]).await?;
+    let is_listener = |section: &uciedit::Section<'_>| {
+        section.ty() == NetworkInterface::TY
+            && section.name().as_deref() == Some(DNS_LISTENER_INTERFACE)
+    };
+    if cfgs["network"].sections.iter().any(is_listener) {
+        return Ok(());
+    }
+    let defaults =
+        uciedit::Config::parse_str(&arena, include_str!("../../firstboot_config/network"))?;
+    let listener = defaults
+        .sections
+        .into_iter()
+        .find(is_listener)
+        .expect("factory network config must include the DNS listener");
+    cfgs["network"].sections.push(listener);
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
 /// A directory other than the shared one is a later choice and stays.
 async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
@@ -1017,6 +1045,38 @@ config forwarding
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
+    }
+
+    #[tokio::test]
+    async fn upgrade_installs_the_factory_dns_listener_on_loopback() {
+        let migration = Migration::ConfigureDnsListenerAddress;
+        let dir = router(Some(&pending(migration)), true);
+        let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+
+        let once = read(&dir, "etc/config/network");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &once).unwrap();
+        let mut listeners = cfg
+            .sections
+            .iter()
+            .filter(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE));
+        let listener = listeners.next().unwrap().get::<NetworkInterface>().unwrap();
+        assert!(listeners.next().is_none());
+        assert_eq!(listener.device, "@loopback");
+        assert_eq!(listener.proto, InterfaceProto::STATIC);
+        let addr = listener.ipaddr.unwrap();
+        assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+        assert_eq!(addr.prefix, Some(32));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), once);
     }
 
     #[tokio::test]
