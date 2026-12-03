@@ -438,19 +438,8 @@ impl PortForwards {
             .map(|(key, _)| key.clone())
     }
     pub fn occupied(&self, address: impl Into<ForwardAddress>) -> bool {
-        let address = address.into();
-        self.0.iter().any(|(key, entry)| {
-            key.ip() == address.ip()
-                && entry
-                    .transport(key.clone())
-                    .protocols()
-                    .contains(&crate::net::transport::TransportProtocol::Tcp)
-                && key.port() <= address.port()
-                && address.port()
-                    <= key
-                        .port()
-                        .saturating_add(entry.port_span().saturating_sub(1))
-        })
+        let key = ForwardAddress::new(address.into().address, Transport::tcp());
+        self.conflicting(key, 1).is_some()
     }
 }
 

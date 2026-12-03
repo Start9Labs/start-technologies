@@ -198,7 +198,7 @@ pub struct TunnelContextSeed {
     /// Per-injector TSIG keys, read live so the injector can verify UPDATEs.
     pub dns_keys: Arc<SyncMutex<BTreeMap<IpAddr, [u8; 32]>>>,
     pub active_forwards: SyncMutex<BTreeMap<ForwardAddress, Arc<()>>>,
-    /// Label edits must serialize with staged-forward rollback.
+    /// Serializes forward mutations with resync and staged-forward rollback.
     pub forward_write_lock: tokio::sync::Mutex<()>,
     /// In-memory leases for auto (PCP-created) forwards/pinholes/SNI routes,
     /// reaped by [`crate::tunnel::forward::lease`] when a client stops renewing.
@@ -323,6 +323,14 @@ impl TunnelContext {
     }
     #[cfg(test)]
     pub(in crate::tunnel) async fn for_test(initial: TunnelDatabase) -> (tempfile::TempDir, Self) {
+        Self::for_test_with_forward(initial, PortForwardController::failing_for_test()).await
+    }
+
+    #[cfg(test)]
+    async fn for_test_with_forward(
+        initial: TunnelDatabase,
+        forward: PortForwardController,
+    ) -> (tempfile::TempDir, Self) {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("tunnel.db");
         let db =
@@ -339,7 +347,7 @@ impl TunnelContext {
                 auth_sig_nonce_cache: SyncMutex::new(Default::default()),
                 server_identity: crate::sign::AnySigningKey::generate().into(),
                 net_iface: Watch::new(OrdMap::new()),
-                forward: PortForwardController::failing_for_test(),
+                forward,
                 dns_proxy: DnsProxyController::new(),
                 sni: crate::tunnel::forward::sni::SniDemux::new(),
                 dns_injector: DnsInjector::new(
@@ -856,27 +864,10 @@ impl TunnelContext {
             {
                 continue;
             }
-            let prefix = crate::tunnel::forward::igd::prefix_for(self, target.ip()).await;
-            match self
-                .forward
-                .add_forward_range(
-                    src.address,
-                    *target,
-                    *count,
-                    prefix,
-                    None,
-                    src.transport.clone(),
-                )
-                .await
-            {
+            match self.install_resync_dnat(src, *target, *count).await {
                 Ok(rc) => installed.push((src.clone(), rc)),
                 Err(e) => {
-                    invalidate_active_forwards(
-                        &self.active_forwards,
-                        installed.iter().map(|(s, _)| s).chain(std::iter::once(src)),
-                    );
-                    drop(installed);
-                    self.forward.gc().await.log_err();
+                    self.restore_resync_dnat(&old, installed, Some(src)).await;
                     return Err(e);
                 }
             }
@@ -912,26 +903,74 @@ impl TunnelContext {
             reconcile_sni_demux(&self.sni, &old, &want.0);
             reconcile_leases(&self.leases, &lease_moves);
         } else {
-            invalidate_active_forwards(&self.active_forwards, installed.iter().map(|(s, _)| s));
-            drop(installed);
-            self.forward.gc().await.log_err();
+            self.restore_resync_dnat(&old, installed, None).await;
         }
         db_res?;
         Ok(())
     }
-}
 
-fn invalidate_active_forwards<'a>(
-    active: &SyncMutex<BTreeMap<ForwardAddress, Arc<()>>>,
-    sources: impl IntoIterator<Item = &'a ForwardAddress>,
-) {
-    active.mutate(|m| {
-        for done_src in sources {
-            m.retain(|k, _| {
-                !(k.address == done_src.address && k.transport.overlaps(&done_src.transport))
-            });
+    async fn install_resync_dnat(
+        &self,
+        source: &ForwardAddress,
+        target: SocketAddrV4,
+        count: u16,
+    ) -> Result<Arc<()>, Error> {
+        let prefix = crate::tunnel::forward::igd::prefix_for(self, target.ip()).await;
+        self.forward
+            .add_forward_range(
+                source.address,
+                target,
+                count,
+                prefix,
+                None,
+                source.transport.clone(),
+            )
+            .await
+    }
+
+    // A failed install can invalidate a live handle before returning.
+    async fn restore_resync_dnat(
+        &self,
+        old: &BTreeMap<ForwardAddress, PortForward>,
+        installed: Vec<(ForwardAddress, Arc<()>)>,
+        failed: Option<&ForwardAddress>,
+    ) {
+        let sources = installed.iter().map(|(src, _)| src).chain(failed);
+        let affected = self.active_forwards.mutate(|active| {
+            let affected: Vec<_> = active
+                .keys()
+                .filter(|key| {
+                    sources.clone().any(|src| {
+                        src.address == key.address && src.transport.overlaps(&key.transport)
+                    })
+                })
+                .cloned()
+                .collect();
+            for src in &affected {
+                active.remove(src);
+            }
+            affected
+        });
+        drop(installed);
+        self.forward.gc().await.log_err();
+        for src in affected {
+            if let Some(PortForward::Dnat {
+                target,
+                count,
+                enabled: true,
+                ..
+            }) = old.get(&src)
+            {
+                if let Some(rc) = self
+                    .install_resync_dnat(&src, *target, *count)
+                    .await
+                    .log_err()
+                {
+                    self.active_forwards.mutate(|active| active.insert(src, rc));
+                }
+            }
         }
-    });
+    }
 }
 
 fn insert_sni_slot(
@@ -957,6 +996,7 @@ fn insert_sni_slot(
     }
 }
 
+// Stationary forwards take precedence over forwards moving to their address.
 fn rekey_forwards(
     old: &BTreeMap<ForwardAddress, PortForward>,
     webserver: &WebserverInfo,
@@ -2450,13 +2490,31 @@ mod tests {
             "5.6.7.8:443".parse().unwrap(),
             test_dnat("10.59.0.3:443", 1, true),
         );
-        let (_dir2, ctx2) = TunnelContext::for_test(replace_db).await;
+        let original_target = "10.59.0.2:443".parse().unwrap();
+        let forward =
+            PortForwardController::test_installs(move |_, target| target == original_target);
+        let (_dir2, ctx2) = TunnelContext::for_test_with_forward(replace_db, forward).await;
+        let old_handle = ctx2
+            .install_resync_dnat(&old_key, original_target, 1)
+            .await
+            .unwrap();
         ctx2.active_forwards.mutate(|m| {
-            m.insert(old_key.clone(), Arc::new(()));
+            m.insert(old_key.clone(), old_handle.clone());
         });
         assert!(ctx2.resync_forward_keys().await.is_err());
+        assert_eq!(
+            ctx2.db
+                .peek()
+                .await
+                .as_port_forwards()
+                .de()
+                .unwrap()
+                .0
+                .get(&old_key),
+            Some(&test_dnat("10.59.0.2:443", 1, true)),
+        );
         ctx2.active_forwards.peek(|m| {
-            assert!(!m.contains_key(&old_key));
+            assert!(!Arc::ptr_eq(m.get(&old_key).unwrap(), &old_handle));
         });
     }
 

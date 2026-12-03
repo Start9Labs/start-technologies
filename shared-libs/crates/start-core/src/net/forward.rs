@@ -679,6 +679,43 @@ impl PortForwardController {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_installs(
+        accepts: impl Fn(SocketAddrV4, SocketAddrV4) -> bool + Send + 'static,
+    ) -> Self {
+        let (req, mut commands) = mpsc::unbounded_channel();
+        let thread = NonDetachingJoinHandle::from(tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                match command {
+                    PortForwardCommand::AddForward {
+                        source,
+                        target,
+                        respond,
+                        ..
+                    } => {
+                        let result = if accepts(source, target) {
+                            Ok(Arc::new(()))
+                        } else {
+                            Err(Error::new(
+                                eyre!("test forward installation failed"),
+                                ErrorKind::Network,
+                            ))
+                        };
+                        let _ = respond.send(result);
+                    }
+                    PortForwardCommand::Gc { respond } => {
+                        let _ = respond.send(Ok(()));
+                    }
+                    PortForwardCommand::Dump { .. } => unreachable!(),
+                }
+            }
+        }));
+        Self {
+            req,
+            _thread: thread,
+        }
+    }
+
     pub async fn add_forward(
         &self,
         source: SocketAddrV4,
