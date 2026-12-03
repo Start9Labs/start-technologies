@@ -2584,6 +2584,7 @@ struct AdoptStatusRes {
     conflicts: Vec<Conflict>,
     /// A conflict has no `remedy`: `apply` refuses even with `resolveConflicts`.
     blocked: bool,
+    plan: String,              // names this preview: a hash of lan, currentLan, changes, warnings and conflicts
 }
 
 #[derive(Serialize)]
@@ -2620,6 +2621,8 @@ struct AdoptApplyReq {
     /// Without it, any conflict fails the call and nothing is written.
     #[serde(default)]
     resolve_conflicts: bool,
+    /// The `plan` of the `adopt.status` preview the user confirmed.
+    plan: String,
 }
 
 #[derive(Serialize)]
@@ -2633,7 +2636,9 @@ struct AdoptApplyRes {
     warnings: Vec<String>,
 }
 // Errors: InvalidRequest listing the unresolved conflicts (resolveConflicts
-// false, or a conflict with no remedy); nothing is written.
+// false, or a conflict with no remedy); InvalidRequest when the plan apply
+// computes, on every write attempt, differs from `plan` — the client previews
+// again. Nothing is written in either case.
 ```
 
 ---

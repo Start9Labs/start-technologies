@@ -314,7 +314,7 @@ export default class Adopt {
     this.step.set('applying')
     try {
       const { lan } = await this.api.adoptApply(
-        { resolveConflicts: this.resolve() },
+        { resolveConflicts: this.resolve(), plan: status.plan },
         APPLY_TIMEOUT_MS,
       )
       this.lan.set(lan || '')

@@ -264,7 +264,9 @@ fn finish_network<'a>(
 }
 
 fn on_bridge(device: &str, bridges: &[String]) -> bool {
-    bridges.iter().any(|bridge| is_bridge_device(device, bridge))
+    bridges
+        .iter()
+        .any(|bridge| is_bridge_device(device, bridge))
 }
 
 fn is_bridge_device(device: &str, bridge: &str) -> bool {

@@ -100,6 +100,8 @@ pub struct Options {
     /// The user's confirmation; never defaulted on.
     pub resolve: bool,
     pub scope: Scope,
+    /// The previewed plan the user confirmed; a different plan writes nothing.
+    pub plan: Option<PlanId>,
 }
 
 impl Options {
@@ -108,7 +110,39 @@ impl Options {
         dry_run: true,
         resolve: true,
         scope: Scope::Full,
+        plan: None,
     };
+}
+
+pub type PlanId = [u8; 32];
+
+/// Identifies what a preview shows: every change, warning and conflict.
+pub fn plan_id(report: &AdoptReport) -> PlanId {
+    use sha2::Digest;
+    let plan = serde_json::to_vec(&(
+        report.current_lan,
+        report.lan,
+        &report.changes,
+        &report.warnings,
+        &report.conflicts,
+    ))
+    .expect("an adopt report serializes");
+    sha2::Sha256::digest(plan).into()
+}
+
+fn plan_hex(plan: &PlanId) -> String {
+    plan.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn parse_plan(hex: &str) -> Option<PlanId> {
+    let mut plan = [0; 32];
+    if hex.len() != plan.len() * 2 || !hex.is_ascii() {
+        return None;
+    }
+    for (byte, pair) in plan.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(plan)
 }
 
 /// Set at boot for an unadopted package install; cleared by [`apply`].
@@ -526,16 +560,17 @@ async fn adopt_configs(
     state_dir: &Path,
     opts: Options,
 ) -> Result<AdoptReport, Error> {
-    configure(uci_root, state_dir, opts, None, &[]).await
+    configure(uci_root, state_dir, opts, None, &|_| ()).await
 }
 
-/// Refusing a preflight leaves the service reload marker untouched.
+/// Refusing a preflight leaves the service reload marker untouched. `finish`
+/// adds what the preview shows beyond the configuration edits.
 async fn configure(
     uci_root: &Path,
     state_dir: &Path,
     opts: Options,
     mut reload_marker: Option<&Path>,
-    external_conflicts: &[Conflict],
+    finish: &dyn Fn(&mut AdoptReport),
 ) -> Result<AdoptReport, Error> {
     let install = read_install(uci_root).await?;
     let mut report = AdoptReport {
@@ -606,9 +641,18 @@ async fn configure(
                 ),
             );
         }
-        report.conflicts.extend_from_slice(external_conflicts);
+        finish(&mut report);
         if opts.dry_run {
             return Ok(report);
+        }
+        if opts.plan.is_some_and(|plan| plan != plan_id(&report)) {
+            return Err(Error::new(
+                eyre!(
+                    "the router's configuration changed since the changes were reviewed; review \
+                     them again, then confirm"
+                ),
+                ErrorKind::InvalidRequest,
+            ));
         }
         if let Some(refusal) = refusal(&report, opts.resolve) {
             return Err(Error::new(eyre!("{refusal}"), ErrorKind::InvalidRequest));
@@ -787,14 +831,17 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     } else {
         None
     };
-    let mut report = configure(
-        uci_root,
-        Path::new(STATE_DIR),
-        opts,
-        Some(marker),
-        &include_report.conflicts,
-    )
-    .await?;
+    let finish = |report: &mut AdoptReport| {
+        if opts.scope == Scope::Full {
+            report
+                .conflicts
+                .extend_from_slice(&include_report.conflicts);
+            report.changes.extend_from_slice(&include_report.changes);
+            report.reload = report.reload.union(include_report.reload);
+            effects::note(Path::new("/etc"), report);
+        }
+    };
+    let mut report = configure(uci_root, Path::new(STATE_DIR), opts, Some(marker), &finish).await?;
     let Some(pending_includes) = pending_includes else {
         if !opts.dry_run {
             reload_services(&report).await?;
@@ -802,9 +849,6 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
         }
         return Ok(report);
     };
-    report.changes.extend(include_report.changes);
-    report.reload = report.reload.union(include_report.reload);
-    effects::note(Path::new("/etc"), &mut report);
     if opts.dry_run {
         return Ok(report);
     }
@@ -966,6 +1010,7 @@ pub async fn run_adopt(dry_run: bool, resolve: bool) -> Result<(), Error> {
         dry_run,
         resolve,
         scope: Scope::Full,
+        plan: None,
     };
     // Resolving while previewing shows the conflicts behind the first.
     let preview = apply(Options::PREVIEW).await?;
@@ -989,7 +1034,11 @@ pub async fn run_adopt(dry_run: bool, resolve: bool) -> Result<(), Error> {
         );
         return Err(Error::new(eyre!("{refusal}"), ErrorKind::InvalidRequest));
     }
-    let report = apply(opts).await?;
+    let report = apply(Options {
+        plan: Some(plan_id(&preview)),
+        ..opts
+    })
+    .await?;
     print_report(&report, opts);
 
     let init = Path::new("/etc/init.d/startwrt");
@@ -1009,6 +1058,7 @@ pub async fn run_prepare() -> Result<(), Error> {
         dry_run: false,
         resolve: false,
         scope: Scope::Guest,
+        plan: None,
     };
     let report = apply(opts).await?;
     print_report(&report, opts);
@@ -1045,6 +1095,8 @@ pub struct AdoptStatusRes {
     pub conflicts: Vec<Conflict>,
     /// A conflict has no remedy; apply refuses regardless.
     pub blocked: bool,
+    /// Names this preview for `adopt.apply`.
+    pub plan: String,
 }
 rpc_toolkit::reflect_ts!(AdoptStatusRes);
 
@@ -1053,6 +1105,7 @@ async fn status_impl<C: CtrlContext>(ctx: C) -> Result<AdoptStatusRes, Error> {
     let install = read_install(&uci_root).await?;
     let report = apply(Options::PREVIEW).await?;
     let blocked = report.blockers().next().is_some();
+    let plan = plan_hex(&plan_id(&report));
     Ok(AdoptStatusRes {
         mode: install.mode,
         adopted: install.adopted,
@@ -1063,6 +1116,7 @@ async fn status_impl<C: CtrlContext>(ctx: C) -> Result<AdoptStatusRes, Error> {
         warnings: report.warnings,
         conflicts: report.conflicts,
         blocked,
+        plan,
     })
 }
 
@@ -1072,6 +1126,8 @@ pub struct AdoptApplyReq {
     /// Confirms replacing every remediable conflict.
     #[serde(default)]
     pub resolve_conflicts: bool,
+    /// The `adopt.status` plan being confirmed.
+    pub plan: String,
 }
 rpc_toolkit::reflect_ts!(AdoptApplyReq);
 
@@ -1089,10 +1145,13 @@ async fn apply_impl<C: CtrlContext + Clone>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<AdoptApplyReq>,
 ) -> Result<AdoptApplyRes, Error> {
+    let plan = parse_plan(&req.plan)
+        .ok_or_else(|| Error::new(eyre!("malformed adopt plan"), ErrorKind::InvalidRequest))?;
     let report = apply(Options {
         dry_run: false,
         resolve: req.resolve_conflicts,
         scope: Scope::Full,
+        plan: Some(plan),
     })
     .await?;
     static LEAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1199,11 +1258,15 @@ mod tests {
     async fn a_guest_apply_leaves_an_interrupted_full_apply_owed() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("reload");
-        assert!(!reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
+        assert!(!reloads_all(
+            begin_writes(&marker, Scope::Full).await.unwrap()
+        ));
         let guest = begin_writes(&marker, Scope::Guest).await.unwrap();
         assert!(guest.uhttpd && !guest.network && !guest.miniupnpd);
         end_writes(&marker, Scope::Guest).await;
-        assert!(reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
+        assert!(reloads_all(
+            begin_writes(&marker, Scope::Full).await.unwrap()
+        ));
         end_writes(&marker, Scope::Full).await;
         assert!(!marker.exists());
     }
@@ -1213,7 +1276,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("reload");
         begin_writes(&marker, Scope::Guest).await.unwrap();
-        assert!(reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
+        assert!(reloads_all(
+            begin_writes(&marker, Scope::Full).await.unwrap()
+        ));
         end_writes(&marker, Scope::Full).await;
         let clean = begin_writes(&marker, Scope::Guest).await.unwrap();
         assert!(!clean.uhttpd);
@@ -1312,11 +1377,13 @@ mod tests {
         dry_run: false,
         resolve: false,
         scope: Scope::Full,
+        plan: None,
     };
     const RESOLVE: Options = Options {
         dry_run: false,
         resolve: true,
         scope: Scope::Full,
+        plan: None,
     };
 
     fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -1516,7 +1583,10 @@ mod tests {
             .unwrap();
 
             let uhttpd = read(&uci_root, "uhttpd");
-            assert!(uhttpd.contains("list listen_http '127.0.0.1:8080'"), "{uhttpd}");
+            assert!(
+                uhttpd.contains("list listen_http '127.0.0.1:8080'"),
+                "{uhttpd}"
+            );
             assert!(uhttpd.contains("option ubus_prefix '/ubus'"), "{uhttpd}");
             assert!(read(&uci_root, "luci").contains("/ubus/"));
         }
@@ -1675,16 +1745,61 @@ mod tests {
         let error = configure(&uci_root, &state, RESOLVE, Some(&marker), &[])
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("fw4 automatic includes are disabled"));
+        assert!(error
+            .to_string()
+            .contains("fw4 automatic includes are disabled"));
         assert!(!marker.exists());
         assert!(!state.exists());
+    }
+
+    #[tokio::test]
+    async fn confirming_applies_only_the_reviewed_plan() {
+        let (_tmp, uci_root, state) = setup();
+        let preview = Options {
+            dry_run: true,
+            ..RESOLVE
+        };
+        let reviewed = plan_id(&adopt_configs(&uci_root, &state, preview).await.unwrap());
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config rule\n\toption name 'luci-wan'\n\toption src 'wan'\n\toption proto 'tcp'\n\
+             \toption dest_port '443'\n\toption target 'ACCEPT'\n",
+        );
+        let edited = read(&uci_root, "firewall");
+        let confirm = |plan| Options {
+            plan: Some(plan),
+            ..RESOLVE
+        };
+        let error = adopt_configs(&uci_root, &state, confirm(reviewed))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("changed since"), "{error}");
+        assert_eq!(read(&uci_root, "firewall"), edited);
+
+        let reviewed = plan_id(&adopt_configs(&uci_root, &state, preview).await.unwrap());
+        adopt_configs(&uci_root, &state, confirm(reviewed))
+            .await
+            .unwrap();
+        assert!(!read(&uci_root, "firewall").contains("luci-wan"));
+    }
+
+    #[test]
+    fn a_plan_id_round_trips() {
+        let plan = plan_id(&AdoptReport::default());
+        assert_eq!(parse_plan(&plan_hex(&plan)), Some(plan));
+        assert_eq!(parse_plan("00"), None);
+        assert_eq!(parse_plan(&"zz".repeat(32)), None);
     }
 
     #[tokio::test]
     async fn an_instance_bound_lan_pool_requires_consent() {
         let (_tmp, uci_root, state) = setup();
         write_cfg(&uci_root, "dhcp", |dhcp| {
-            dhcp.replace("config dhcp lan\n", "config dhcp lan\n\toption instance 'main'\n")
+            dhcp.replace(
+                "config dhcp lan\n",
+                "config dhcp lan\n\toption instance 'main'\n",
+            )
         });
         assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
         assert!(read(&uci_root, "dhcp").contains("option instance 'main'"));
@@ -1896,6 +2011,7 @@ mod tests {
                 dry_run: false,
                 resolve: true,
                 scope: Scope::Full,
+                plan: None,
             },
         )
         .await
@@ -1919,6 +2035,7 @@ mod tests {
                 dry_run: false,
                 resolve: false,
                 scope: Scope::Guest,
+                plan: None,
             },
         )
         .await
@@ -2253,7 +2370,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_alternate_lan_bridge_blocks_adoption() {
-        assert_refuses(|net| net.replace("br-lan", "br-home"), "IPv6 VPN return marking").await;
+        assert_refuses(
+            |net| net.replace("br-lan", "br-home"),
+            "IPv6 VPN return marking",
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -2432,6 +2553,7 @@ mod tests {
             dry_run: false,
             resolve: false,
             scope: Scope::Guest,
+            plan: None,
         };
         adopt_configs(&uci_root, &state, prepare).await.unwrap();
         let snapshot = state.join(STOCK_CONFIG_DIR);
@@ -2480,6 +2602,7 @@ mod tests {
                 dry_run: false,
                 resolve: false,
                 scope: Scope::Guest,
+                plan: None,
             },
         )
         .await
@@ -2525,6 +2648,7 @@ mod tests {
                 dry_run: false,
                 resolve: false,
                 scope: Scope::Guest,
+                plan: None,
             },
         )
         .await
@@ -2697,6 +2821,7 @@ mod tests {
                 dry_run: false,
                 resolve: false,
                 scope: Scope::Guest,
+                plan: None,
             },
         )
         .await

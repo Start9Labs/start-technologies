@@ -1247,6 +1247,7 @@ export class MockApiService extends ApiService {
         "no 'wan6' interface — the WAN page will have nothing to show",
       ],
       blocked: false,
+      plan: this.guest ? 'mock-guest-plan' : 'mock-adopted-plan',
     }
     if (!this.guest) return { ...status, changes: [], conflicts: [] }
     return {
@@ -1312,8 +1313,18 @@ export class MockApiService extends ApiService {
     params: AdoptApplyReq,
     _timeout?: number,
   ): Promise<AdoptApplyRes> {
-    const { currentLan, lan, changes, warnings, conflicts } =
+    const { currentLan, lan, changes, warnings, conflicts, plan } =
       await this.adoptStatus()
+    if (params.plan !== plan) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details:
+            "the router's configuration changed since the changes were reviewed; review them again, then confirm",
+        },
+      } as RPCErrorDetails)
+    }
     if (conflicts.length && !params.resolveConflicts) {
       throw new RpcError({
         code: 38,

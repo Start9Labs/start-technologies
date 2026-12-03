@@ -48,6 +48,10 @@ export const AdoptApplyReq: z.ZodObject<{
    * Confirms replacing every remediable conflict.
    */
   resolveConflicts: z.ZodDefault<z.ZodBoolean>
+  /**
+   * The `adopt.status` plan being confirmed.
+   */
+  plan: z.ZodString
 }> = /* @__PURE__ */ object({
   /**
    * Confirms replacing every remediable conflict.
@@ -58,6 +62,12 @@ export const AdoptApplyReq: z.ZodObject<{
     .meta({
       description: 'Confirms replacing every remediable conflict.',
     }),
+  /**
+   * The `adopt.status` plan being confirmed.
+   */
+  plan: z.string().meta({
+    description: 'The `adopt.status` plan being confirmed.',
+  }),
 }).meta({
   id: 'AdoptApplyReq',
 })
@@ -1818,6 +1828,10 @@ export const AdoptStatusRes: z.ZodObject<{
    * A conflict has no remedy; apply refuses regardless.
    */
   blocked: z.ZodBoolean
+  /**
+   * Names this preview for `adopt.apply`.
+   */
+  plan: z.ZodString
 }> = /* @__PURE__ */ object({
   /**
    * `apk`, or empty when unstamped.
@@ -1855,6 +1869,12 @@ export const AdoptStatusRes: z.ZodObject<{
    */
   blocked: z.boolean().meta({
     description: 'A conflict has no remedy; apply refuses regardless.',
+  }),
+  /**
+   * Names this preview for `adopt.apply`.
+   */
+  plan: z.string().meta({
+    description: 'Names this preview for `adopt.apply`.',
   }),
 }).meta({
   id: 'AdoptStatusRes',
