@@ -250,7 +250,8 @@ Cargo workspace.
 cargo build -p startwrt-core --bin startwrt                     # host build of the daemon+CLI binary
 cargo check -p startwrt-core --bin startwrt                     # fast type-check
 cargo test  -p startwrt-core -p uciedit -p uciedit_macros       # all start-wrt unit tests
-make start-wrt-test                                              # same tests, containerized (mirrors start-core-test)
+make start-wrt-test                                              # containerized Rust tests + host SmartDNS startup tests
+make start-wrt-smartdns-test                                     # host SmartDNS startup tests
 ```
 
 `startwrt-core` depends on the shared `start-core` crate (aliased as `startos`), plus the

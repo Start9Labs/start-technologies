@@ -93,11 +93,12 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
-# Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and
-# containerized — mirrors start-core-test. See build/run-tests.sh.
-.PHONY: start-wrt-test
-start-wrt-test: $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
+.PHONY: start-wrt-test start-wrt-smartdns-test
+start-wrt-test: start-wrt-smartdns-test $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
 	./$(STARTWRT_DIR)/build/run-tests.sh
+
+start-wrt-smartdns-test:
+	bash $(STARTWRT_DIR)/build/test-smartdns.sh
 
 # Setup rebuilds pinned sources while preserving generated build state.
 .PHONY: start-wrt-openwrt-setup
@@ -112,7 +113,7 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
 $(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
 		$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
-		$(STARTWRT_DIR)/build/stage-files.sh
+		$(STARTWRT_DIR)/build/stage-files.sh $(STARTWRT_DIR)/build/smartdns.init
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
 	touch $(STARTWRT_OPENWRT)/files/.staged
 

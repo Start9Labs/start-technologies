@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+START=19
+STOP=82
+USE_PROCD=1
+
+CONF=/etc/smartdns/smartdns.conf
+
+start_service() {
+    [ -f "$CONF" ] || return 0
+    procd_open_instance
+    # Wait in the instance: netifd starts later in the boot sequence.
+    procd_set_param command /bin/sh -c '
+        remaining=10
+        until ip -4 addr show dev lo up | grep -q "inet 127\.0\.0\.1/"; do
+            if [ "$remaining" -eq 0 ]; then
+                logger -t smartdns -p daemon.warning "Timed out waiting for 127.0.0.1 on lo; starting anyway"
+                break
+            fi
+            sleep 1
+            remaining=$((remaining - 1))
+        done
+        exec "$@"
+    ' smartdns /usr/sbin/smartdns -f -c "$CONF"
+    procd_set_param respawn
+    procd_close_instance
+}
