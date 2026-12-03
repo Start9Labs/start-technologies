@@ -144,6 +144,7 @@ const es: Record<number, string> = {
   139: "Esta conexión se firmó para otro punto de conexión",
   140: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
   141: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
+  142: 'Pasar las direcciones de los dispositivos al servidor DNS',
 }
 
 export default es
