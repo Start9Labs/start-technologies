@@ -224,7 +224,7 @@ impl HostNames {
             .is_some_and(|names| names.contains_key(name))
     }
 
-    /// Name exceptions follow the device, not other leases in its profile.
+    /// Device-specific name exceptions require a same-link neighbor binding.
     fn add_dhcpv6(
         &mut self,
         snapshot: &NetSnapshot,
@@ -234,10 +234,16 @@ impl HostNames {
         bogus: &[String],
         claims: &Claims,
     ) {
-        let neighbors: HashMap<(&str, IpAddr), &str> = neighbors
+        let neighbors: HashMap<(&str, IpAddr), &crate::devices::ArpEntry> = neighbors
             .iter()
-            .filter_map(|n| Some(((n.interface.as_str(), n.ip.parse().ok()?), n.mac.as_str())))
+            .filter(|n| n.state != "FAILED")
+            .filter_map(|n| Some(((n.interface.as_str(), n.ip.parse().ok()?), n)))
             .collect();
+        let bound_clients = active.bound_clients();
+        let v4_binding = |mac: &str| {
+            let (_, ip) = v4_leases.get(mac)?;
+            Some((profile_for(&snapshot.profiles, *ip)?, ip))
+        };
         for profile in &snapshot.profiles {
             let Some(device) = active.device.get(&profile.device) else {
                 continue;
@@ -252,15 +258,21 @@ impl HostNames {
                 let needs_assignment =
                     !snapshot.unfiltered.contains(iface) && is_bogus_hostname(&name, bogus);
                 let lease_mac = lease.ethernet_mac();
-                for addr in lease.addresses.iter().filter(|a| a.valid != 0) {
-                    let observed = neighbors.get(&(link, IpAddr::V6(addr.address))).copied();
-                    let mac = match (lease_mac.as_deref(), observed) {
-                        (Some(leased), Some(observed)) if leased != observed => None,
-                        (leased, observed) => observed.or(leased),
-                    };
-                    let v4 = mac.and_then(|mac| v4_leases.get(mac)).map(|(_, ip)| ip);
-                    let v4_profile = v4.and_then(|ip| profile_for(&snapshot.profiles, *ip));
-                    if v4_profile.is_some_and(|current| current.interface != *iface) {
+                for addr in lease.valid_addresses() {
+                    let observed = neighbors.get(&(link, IpAddr::V6(addr))).copied();
+                    let mac = observed.map(|n| n.mac.as_str());
+                    let preferred = mac.or(lease_mac.as_deref()).and_then(&v4_binding);
+                    // IPv4 breaks ties between unconfirmed IPv6 bindings.
+                    if observed.is_none_or(|n| n.state != "REACHABLE")
+                        && preferred.is_some_and(|(other, _)| {
+                            other.interface != *iface
+                                && bound_clients.contains(&(
+                                    other.device.as_str(),
+                                    lease.duid.as_str(),
+                                    lease.iaid,
+                                ))
+                        })
+                    {
                         continue;
                     }
                     if needs_assignment
@@ -273,13 +285,16 @@ impl HostNames {
                     if let Some(claim) = claim {
                         let same_device = if claim.v6.is_empty() {
                             mac.is_some_and(|mac| {
-                                (v4_profile.is_some() && v4.is_some_and(|ip| claim.v4.contains(ip)))
-                                    || claim.v4.iter().any(|ip| {
-                                        neighbors.get(&(link, IpAddr::V4(*ip))) == Some(&mac)
-                                    })
+                                v4_binding(mac).is_some_and(|(source, ip)| {
+                                    source.interface == *iface && claim.v4.contains(ip)
+                                }) || claim.v4.iter().any(|ip| {
+                                    neighbors
+                                        .get(&(link, IpAddr::V4(*ip)))
+                                        .is_some_and(|n| n.mac == mac)
+                                })
                             })
                         } else {
-                            claim.v6.contains(&addr.address)
+                            claim.v6.contains(&addr)
                         };
                         if !same_device {
                             continue;
@@ -290,7 +305,7 @@ impl HostNames {
                         .or_default()
                         .entry(name.clone())
                         .or_default()
-                        .insert(addr.address);
+                        .insert(addr);
                 }
             }
         }
@@ -809,6 +824,21 @@ struct Dhcpv6Leases {
     device: BTreeMap<String, Dhcpv6DeviceLeases>,
 }
 
+impl Dhcpv6Leases {
+    fn bound_clients(&self) -> HashSet<(&str, &str, i32)> {
+        self.device
+            .iter()
+            .flat_map(|(device, leases)| {
+                leases
+                    .leases
+                    .iter()
+                    .filter(|lease| lease.is_bound() && lease.valid_addresses().next().is_some())
+                    .map(move |lease| (device.as_str(), lease.duid.as_str(), lease.iaid))
+            })
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 struct Dhcpv6DeviceLeases {
     leases: Vec<Dhcpv6Lease>,
@@ -817,6 +847,7 @@ struct Dhcpv6DeviceLeases {
 #[derive(Deserialize)]
 struct Dhcpv6Lease {
     duid: String,
+    iaid: i32,
     hostname: String,
     flags: Vec<String>,
     /// ubus prints unsigned lifetimes as signed 32-bit integers.
@@ -826,13 +857,24 @@ struct Dhcpv6Lease {
 }
 
 impl Dhcpv6Lease {
+    fn is_bound(&self) -> bool {
+        self.valid != 0 && self.flags.iter().any(|f| f == "bound")
+    }
+
     /// The lowercase name odhcpd's hosts file gives a bound lease.
     fn served_name(&self) -> Option<String> {
-        let bound = self.valid != 0 && self.flags.iter().any(|f| f == "bound");
-        (bound && servable_name(&self.hostname) && !self.hostname.ends_with(['-', '_']))
+        (self.is_bound() && servable_name(&self.hostname) && !self.hostname.ends_with(['-', '_']))
             .then(|| self.hostname.to_ascii_lowercase())
     }
 
+    fn valid_addresses(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.addresses
+            .iter()
+            .filter(|a| a.valid != 0)
+            .map(|a| a.address)
+    }
+
+    /// Client-supplied identity; not sufficient to inherit a configured name.
     fn ethernet_mac(&self) -> Option<String> {
         let mac = self
             .duid
@@ -2830,6 +2872,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
     fn dhcpv6_lease(duid: &str, hostname: &str, address: &str) -> serde_json::Value {
         serde_json::json!({
             "duid": duid,
+            "iaid": 1,
             "hostname": hostname,
             "flags": ["bound"],
             "ipv6-addr": [{ "address": address, "valid-lifetime": -1 }],
@@ -2851,6 +2894,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         etc_hosts: &str,
         shared: &[(&str, &str)],
         active: &Dhcpv6Leases,
+        neighbors: &str,
     ) -> HostNames {
         let dir = tempfile::tempdir().unwrap();
         let files = NameFiles {
@@ -2864,7 +2908,8 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         for (name, content) in shared {
             std::fs::write(files.shared_hosts.join(name), content).unwrap();
         }
-        read_host_names(snapshot, leases, active, &[], &files).await
+        let neighbors = crate::devices::parse_neigh_output(neighbors);
+        read_host_names(snapshot, leases, active, &neighbors, &files).await
     }
 
     #[tokio::test]
@@ -2892,14 +2937,14 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
                 )],
             ),
         ]);
-        let hosts = read_fixture_names(&snapshot, &[], "", &[], &active).await;
+        let hosts = read_fixture_names(&snapshot, &[], "", &[], &active, "").await;
         assert_eq!(
             render_hosts(&snapshot, &reach, &hosts),
             ["fd00:1::10 desktop.lan\n", "fd00:1::10 desktop.lan\n", ""],
         );
 
         let no_leases = active_dhcpv6(&[]);
-        let hosts = read_fixture_names(&snapshot, &[], "", &[], &no_leases).await;
+        let hosts = read_fixture_names(&snapshot, &[], "", &[], &no_leases, "").await;
         assert_eq!(render_hosts(&snapshot, &reach, &hosts), ["", "", ""]);
     }
 
@@ -2913,10 +2958,10 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         snapshot.unfiltered = BTreeSet::from(["iot".to_string()]);
         snapshot
             .named
-            .insert("AB:00:00:00:00:05".into(), "wpad".into());
+            .insert("02:00:00:00:00:05".into(), "wpad".into());
         let leases = [lease(
             "dns_lan",
-            "AB:00:00:00:00:05",
+            "02:00:00:00:00:05",
             Ipv4Addr::new(192, 168, 1, 5),
             "proxy",
             0,
@@ -2925,8 +2970,8 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             (
                 "br-lan.1",
                 vec![
-                    dhcpv6_lease("00030001ab0000000005", "wpad", "fd00:1::5"),
-                    dhcpv6_lease("00030001ab0000000009", "wpad", "fd00:1::9"),
+                    dhcpv6_lease("00030001020000000005", "wpad", "fd00:1::5"),
+                    dhcpv6_lease("00030001020000000009", "wpad", "fd00:1::9"),
                 ],
             ),
             (
@@ -2945,7 +2990,21 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
                 )],
             ),
         ]);
-        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active).await;
+        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active, "").await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[0],
+            "192.168.1.5 wpad.lan\nfd00:66::8 localhost.lan\n",
+            "a reported client identity alone does not extend the configured name to IPv6"
+        );
+        let hosts = read_fixture_names(
+            &snapshot,
+            &leases,
+            "",
+            &[],
+            &active,
+            "fd00:1::5 dev br-lan.1 lladdr 02:00:00:00:00:05 STALE\n",
+        )
+        .await;
         assert_eq!(
             render_hosts(&snapshot, &reach, &hosts)[0],
             "192.168.1.5 wpad.lan\nfd00:1::5 wpad.lan\nfd00:66::8 localhost.lan\n",
@@ -2963,14 +3022,14 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         let leases = [
             lease(
                 "dns_lan",
-                "AB:00:00:00:00:07",
+                "02:00:00:00:00:07",
                 Ipv4Addr::new(192, 168, 1, 7),
                 "laptop",
                 100,
             ),
             lease(
                 "dns_guest",
-                "AB:00:00:00:00:07",
+                "02:00:00:00:00:07",
                 Ipv4Addr::new(192, 168, 101, 7),
                 "laptop",
                 200,
@@ -2979,14 +3038,14 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         let active = active_dhcpv6(&[
             (
                 "br-lan.1",
-                vec![dhcpv6_lease("00030001ab0000000007", "laptop", "fd00:1::7")],
+                vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:1::7")],
             ),
             (
                 "br-lan.101",
-                vec![dhcpv6_lease("00030001ab0000000007", "laptop", "fd00:65::7")],
+                vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:65::7")],
             ),
         ]);
-        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active).await;
+        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active, "").await;
         let rendered = render_hosts(&snapshot, &reach, &hosts);
         assert_eq!(
             rendered[0], "192.168.101.7 laptop.lan\nfd00:65::7 laptop.lan\n",
@@ -2996,8 +3055,29 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             rendered[1], "fd00:65::7 laptop.lan\n",
             "guest's dnsmasq serves the IPv4 lease itself"
         );
-        let hosts = read_fixture_names(&snapshot, &leases[1..], "", &[], &active).await;
+        let hosts = read_fixture_names(&snapshot, &leases[1..], "", &[], &active, "").await;
         assert_eq!(render_hosts(&snapshot, &reach, &hosts), rendered);
+    }
+
+    #[tokio::test]
+    async fn a_remaining_ipv4_lease_cannot_hide_the_only_ipv6_binding() {
+        let (snapshot, reach) = name_fixture();
+        let old_ipv4 = [lease(
+            "dns_lan",
+            "02:00:00:00:00:07",
+            Ipv4Addr::new(192, 168, 1, 7),
+            "laptop",
+            100,
+        )];
+        let active = active_dhcpv6(&[(
+            "br-lan.101",
+            vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:65::7")],
+        )]);
+        let hosts = read_fixture_names(&snapshot, &old_ipv4, "", &[], &active, "").await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[1],
+            "fd00:65::7 laptop.lan\n"
+        );
     }
 
     #[test]
@@ -3144,7 +3224,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         let leases = [
             lease(
                 "dns_lan",
-                "AB:00:00:00:00:50",
+                "02:00:00:00:00:50",
                 Ipv4Addr::new(192, 168, 1, 50),
                 "nas",
                 0,
@@ -3168,8 +3248,8 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             (
                 "br-lan.1",
                 vec![
-                    dhcpv6_lease("00030001ab0000000050", "nas", "fd00:1::50"),
-                    dhcpv6_lease("00030001ab0000000051", "nas", "fd00:1::51"),
+                    dhcpv6_lease("00030001020000000050", "nas", "fd00:1::50"),
+                    dhcpv6_lease("00030001020000000051", "nas", "fd00:1::51"),
                     dhcpv6_lease("00030001ab0000000098", "printer", "fd00:1::98"),
                     dhcpv6_lease("00030001ab0000000099", "printer", "fd00:1::99"),
                 ],
@@ -3194,6 +3274,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
                 ("dhcp.dns_guest", "192.168.101.1 router\n"),
             ],
             &active,
+            "fd00:1::50 dev br-lan.1 lladdr 02:00:00:00:00:50 REACHABLE\n",
         )
         .await;
         let rendered = render_hosts(&snapshot, &reach, &hosts);
