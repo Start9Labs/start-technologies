@@ -1567,14 +1567,14 @@ struct OutboundVpnCreateResponse {
 // endpoint) or 80 (IPv6), floored at 1280.
 //
 // Router access: `admin_web` (TCP 443 and 80) and `admin_ssh` (TCP 22)
-// admit new connections from RFC 1918 or ULA sources to the VPN's own tunnel
+// admit new connections from RFC 1918 or ULA sources to the VPN's tunnel
 // addresses. The peer's AllowedIPs still govern which sources WireGuard accepts.
 // Each opted-in VPN gets a reply table (5345 and up) and a priority-120 source
-// rule per tunnel address, behind a priority-110 `lookup main
-// suppress_prefixlength 0` rule that keeps replies to a destination with a
-// specific route in main, such as a LAN device, off the tunnel. Opted-in VPNs cannot share a reply source address,
-// including while disabled. Disabling both options removes the generated
-// input and routing rules and releases the zone if no profile uses it.
+// rule per tunnel address, behind the priority-110 lookup of specific main
+// routes. A remote client on a subnet the router routes directly is answered
+// on that route, not through the tunnel. Opted-in VPNs cannot share a reply
+// source address, including while disabled. Turning both options off removes the generated input and routing
+// rules and releases the zone if no profile uses it.
 ```
 
 ### `vpn-client.update`
