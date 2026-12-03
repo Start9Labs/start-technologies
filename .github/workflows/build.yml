@@ -12,6 +12,9 @@ on:
         description: 'Developer signing key'
         required: false
 
+env:
+  START_CLI_CHANNEL: ${{ startsWith(github.head_ref || github.ref_name, 'preview/') && 'alpha' || 'release' }}
+
 jobs:
   # Read the package's build matrix by running `make -s print-TARGETS`.
   # Mirrors release.yml: each package's Makefile declares `TARGETS` as the
@@ -36,11 +39,12 @@ jobs:
       # parsing. Without either, make can't parse, and discovery falls back to
       # a single-runner build that emulates every other arch.
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        uses: Start9Labs/start-technologies/.github/actions/install-package-deps@master
 
       - name: Install start-cli
         uses: Start9Labs/start-technologies/.github/actions/install-start-cli@master
+        with:
+          channel: ${{ env.START_CLI_CHANNEL }}
 
       - name: Discover build matrix
         id: discover
@@ -76,6 +80,8 @@ jobs:
 
       - name: Setup build environment
         uses: Start9Labs/start-technologies/.github/actions/setup-build-env@master
+        with:
+          start-cli-channel: ${{ env.START_CLI_CHANNEL }}
 
       - name: Checkout services repository
         uses: actions/checkout@v6
@@ -108,8 +114,7 @@ jobs:
       # SDK 2.0+ packages `include node_modules/@start9labs/start-sdk/s9pk.mk`,
       # so node_modules must exist before make can parse the Makefile.
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        uses: Start9Labs/start-technologies/.github/actions/install-package-deps@master
 
       - name: Build (make ${{ matrix.target || '(default)' }})
         uses: Start9Labs/start-technologies/.github/actions/build-s9pk@master
