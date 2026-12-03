@@ -187,15 +187,9 @@ async fn package_request_pins_use_update_policy_and_remain_required_with_overrid
             (server, client) => server.or(client),
         };
         assert_eq!(
-            load_for_sideload(
-                source.clone(),
-                || panic!("v2"),
-                None,
-                &request.signatures,
-                policy
-            )
-            .await
-            .is_ok(),
+            load_for_sideload(source.clone(), &request.signatures, policy)
+                .await
+                .is_ok(),
             expected
         );
     }
