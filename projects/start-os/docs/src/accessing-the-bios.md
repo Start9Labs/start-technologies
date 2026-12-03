@@ -7,7 +7,11 @@ How to open the firmware setup screen and the one-time boot menu on each Start9 
 - **A USB installer still will not boot on a Server One.** After flashing the drive again as described in [My server boots into StartOS instead of the USB installer](faq.md#my-server-boots-into-startos-instead-of-the-usb-installer), select it from the one-time boot menu.
 - **Updating the firmware** of a Server Pure or a Server One (2023), as described in [Server Pure Firmware](firmware-pure.md) and [Server One (2023) Firmware](firmware-one-2023.md).
 - **After loading the BIOS defaults**, to set back the settings Start9 changes, listed for your model below. Until then, the server may stay off after a power outage.
-- **Support asks for your BIOS version** and StartOS is not running. BIOS setup shows it. While StartOS runs, [connect via SSH](ssh.md) and run `sudo dmidecode -s bios-version` instead.
+- **Support asks for your BIOS version** and StartOS is not running. BIOS setup shows it.
+
+## Find your BIOS version
+
+In StartOS, open the **Start Menu** in the upper right and select **About this server**. The **BIOS** row shows the version and has a copy button. On older StartOS releases, [connect via SSH](ssh.md) and run `sudo dmidecode -s bios-version`. If StartOS does not report a version, check BIOS setup.
 
 ## Before you start
 
