@@ -80,10 +80,11 @@ export class SmtpServerForm {
 
   async edit(id: string, server: T.SmtpServer) {
     await this.open('Edit SMTP server', server, async value => {
-      await this.api.rpc.smtp.update({ id, ...this.server(value) })
-      if (value.name && value.name !== server.name) {
-        await this.api.rpc.smtp.rename({ id, name: value.name })
-      }
+      await this.api.rpc.smtp.update({
+        id,
+        name: value.name === server.name ? null : value.name,
+        ...this.server(value),
+      })
     })
   }
 

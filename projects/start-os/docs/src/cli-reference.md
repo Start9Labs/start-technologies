@@ -186,7 +186,7 @@ Add an SMTP server.
 
 ### `start-cli smtp update <ID>`
 
-Change an SMTP server's connection and account. Takes the same options as `add` except `--name`; omit `--password` to keep the stored one, or pass it empty to clear it.
+Change an SMTP server's connection and account. Takes the same options as `add`. Omit `--name` to keep the stored label. Omit `--password` to keep the stored password, or pass it empty to clear it.
 
 ### `start-cli smtp rename <ID> <LABEL>`
 

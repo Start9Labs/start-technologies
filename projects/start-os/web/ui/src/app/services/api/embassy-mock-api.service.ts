@@ -921,25 +921,29 @@ export class MockApiService extends ApiService implements StartupApiService {
       ])
       return id
     },
-    'smtp.update': async ({ id, password, ...fields }) => {
+    'smtp.update': async ({ id, name, password, ...fields }) => {
       await pauseFor(1000)
       const server: T.SmtpServer | undefined = this.mockData(
         `/smtpServers/${id}`,
       )
       if (!server) throw new Error('SMTP server not found')
+      const label = name == null ? server.name : this.mockSmtpRename(id, name)
       await this.mockRevision<unknown>([
         {
           op: PatchOp.REPLACE,
           path: `/smtpServers/${id}`,
-          value: { ...server, ...fields },
+          value: { ...server, ...fields, name: label },
         },
       ])
       return null
     },
     'smtp.rename': async ({ id, name }) => {
-      this.mockRejectTakenSmtpName(name, id)
       await this.mockRevision([
-        { op: PatchOp.REPLACE, path: `/smtpServers/${id}/name`, value: name },
+        {
+          op: PatchOp.REPLACE,
+          path: `/smtpServers/${id}/name`,
+          value: this.mockSmtpRename(id, name),
+        },
       ])
       return null
     },
@@ -2301,14 +2305,22 @@ export class MockApiService extends ApiService implements StartupApiService {
   // proxies
 
   private proxyId = 0
-  // wifi
+
+  private mockSmtpRename(id: string, name: string) {
+    const label = name.trim()
+    if (!label) throw new Error('SMTP server name is required')
+    this.mockRejectTakenSmtpName(label, id)
+    return label
+  }
 
   private mockRejectTakenSmtpName(name: string, except?: string) {
     const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')
-    const same = (a: string) =>
-      a.trim().toLowerCase() === name.trim().toLowerCase()
+    const key = name.trim().toLowerCase()
     if (
-      Object.entries(servers).some(([id, s]) => id !== except && same(s.name))
+      Object.entries(servers).some(
+        ([id, server]) =>
+          id !== except && server.name.trim().toLowerCase() === key,
+      )
     )
       throw new Error(`An SMTP server named ${name.trim()} already exists`)
   }

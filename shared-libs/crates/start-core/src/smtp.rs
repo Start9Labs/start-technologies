@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use clap::Parser;
@@ -274,33 +274,26 @@ fn reject_duplicate(
     }
 }
 
-/// Whether two server labels count as the same, ignoring case and surrounding whitespace.
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// The label itself, or the first `label (n)` that is not taken.
-pub(crate) fn first_free_name(name: String, taken: impl Fn(&str) -> bool) -> String {
-    if !taken(&name) {
+pub(crate) fn first_free_name(
+    name: String,
+    names: impl IntoIterator<Item = impl AsRef<str>>,
+) -> String {
+    let taken: BTreeSet<_> = names
+        .into_iter()
+        .map(|name| name_key(name.as_ref()))
+        .collect();
+    if !taken.contains(&name_key(&name)) {
         return name;
     }
     (2..)
         .map(|n| format!("{name} ({n})"))
-        .find(|candidate| !taken(candidate))
+        .find(|candidate| !taken.contains(&name_key(candidate)))
         .unwrap_or(name)
-}
-
-fn name_taken(
-    db: &DatabaseModel,
-    name: &str,
-    except: Option<&SmtpServerId>,
-) -> Result<bool, Error> {
-    for (id, server) in db.as_public().as_smtp_servers().as_entries()? {
-        if except != Some(&id) && same_name(&server.as_name().de()?, name) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Server labels are unique, ignoring case and surrounding whitespace.
@@ -309,23 +302,27 @@ fn reject_taken_name(
     name: &str,
     except: Option<&SmtpServerId>,
 ) -> Result<(), Error> {
-    if name_taken(db, name, except)? {
-        return Err(Error::new(
-            eyre!("{}", t!("smtp.name-taken", name = name)),
-            ErrorKind::InvalidRequest,
-        ));
+    let key = name_key(name);
+    for (id, server) in db.as_public().as_smtp_servers().as_entries()? {
+        if except != Some(&id) && name_key(&server.as_name().de()?) == key {
+            return Err(Error::new(
+                eyre!("{}", t!("smtp.name-taken", name = name)),
+                ErrorKind::InvalidRequest,
+            ));
+        }
     }
     Ok(())
 }
 
 fn unique_name(db: &DatabaseModel, name: String) -> Result<String, Error> {
-    let mut names = Vec::new();
-    for server in db.as_public().as_smtp_servers().as_entries()? {
-        names.push(server.1.as_name().de()?);
-    }
-    Ok(first_free_name(name, |candidate| {
-        names.iter().any(|name| same_name(name, candidate))
-    }))
+    let names = db
+        .as_public()
+        .as_smtp_servers()
+        .as_entries()?
+        .into_iter()
+        .map(|(_, server)| server.as_name().de())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(first_free_name(name, names))
 }
 
 fn assignment_for<'a>(
@@ -747,6 +744,9 @@ pub async fn add(
 pub struct UpdateSmtpServerParams {
     #[arg(help = "help.arg.smtp-server-id", value_parser = parse_id)]
     pub id: SmtpServerId,
+    /// Omitted keeps the stored label.
+    #[arg(long, help = "help.arg.smtp-server-name")]
+    pub name: Option<String>,
     #[arg(long, help = "help.arg.smtp-host")]
     pub host: String,
     #[arg(long, help = "help.arg.smtp-port")]
@@ -763,10 +763,16 @@ pub struct UpdateSmtpServerParams {
 
 rpc_toolkit::reflect_ts!(UpdateSmtpServerParams);
 
-pub async fn update(
-    ctx: RpcContext,
+/// Updates the label and connection settings in one transaction.
+pub async fn update(ctx: RpcContext, params: UpdateSmtpServerParams) -> Result<(), Error> {
+    ctx.db.mutate(|db| update_in(db, params)).await.result
+}
+
+fn update_in(
+    db: &mut DatabaseModel,
     UpdateSmtpServerParams {
         id,
+        name,
         host,
         port,
         security,
@@ -775,35 +781,33 @@ pub async fn update(
     }: UpdateSmtpServerParams,
 ) -> Result<(), Error> {
     let host = host.trim().to_owned();
-    ctx.db
-        .mutate(|db| {
-            let effective = match &password {
-                Some(password) => Some(password.clone()),
-                None => self::password(db, &id)?,
-            };
-            reject_duplicate(
-                db,
-                &account_key(&host, port, security, &username, effective),
-                Some(&id),
-            )?;
-            db.as_public_mut()
-                .as_smtp_servers_mut()
-                .as_idx_mut(&id)
-                .or_not_found(&id)?
-                .mutate(|server| {
-                    server.host = host;
-                    server.port = port;
-                    server.security = security;
-                    server.username = username;
-                    Ok(())
-                })?;
-            if let Some(password) = password {
-                set_password(db, &id, Some(password))?;
-            }
+    let effective = match &password {
+        Some(password) => Some(password.clone()),
+        None => self::password(db, &id)?,
+    };
+    reject_duplicate(
+        db,
+        &account_key(&host, port, security, &username, effective),
+        Some(&id),
+    )?;
+    if let Some(name) = name {
+        rename_in(db, &id, name)?;
+    }
+    db.as_public_mut()
+        .as_smtp_servers_mut()
+        .as_idx_mut(&id)
+        .or_not_found(&id)?
+        .mutate(|server| {
+            server.host = host;
+            server.port = port;
+            server.security = security;
+            server.username = username;
             Ok(())
-        })
-        .await
-        .result
+        })?;
+    if let Some(password) = password {
+        set_password(db, &id, Some(password))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Parser, VisitFields)]
@@ -823,6 +827,13 @@ pub async fn rename(
     ctx: RpcContext,
     RenameSmtpServerParams { id, name }: RenameSmtpServerParams,
 ) -> Result<(), Error> {
+    ctx.db
+        .mutate(|db| rename_in(db, &id, name))
+        .await
+        .result
+}
+
+fn rename_in(db: &mut DatabaseModel, id: &SmtpServerId, name: String) -> Result<(), Error> {
     let name = name.trim().to_owned();
     if name.is_empty() {
         return Err(Error::new(
@@ -830,18 +841,13 @@ pub async fn rename(
             ErrorKind::InvalidRequest,
         ));
     }
-    ctx.db
-        .mutate(|db| {
-            reject_taken_name(db, &name, Some(&id))?;
-            db.as_public_mut()
-                .as_smtp_servers_mut()
-                .as_idx_mut(&id)
-                .or_not_found(&id)?
-                .as_name_mut()
-                .ser(&name)
-        })
-        .await
-        .result
+    reject_taken_name(db, &name, Some(id))?;
+    db.as_public_mut()
+        .as_smtp_servers_mut()
+        .as_idx_mut(id)
+        .or_not_found(id)?
+        .as_name_mut()
+        .ser(&name)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Parser, VisitFields)]
@@ -1178,6 +1184,57 @@ mod tests {
         assert!(reject_taken_name(&db, " work ", None).is_err());
         assert!(reject_taken_name(&db, "Work", Some(&id)).is_ok());
         assert!(reject_taken_name(&db, "Home", None).is_ok());
+    }
+
+    #[test]
+    fn a_rejected_label_leaves_the_assigned_account_unchanged() {
+        let mut db = db();
+        let package = "mail-app".parse().unwrap();
+        let original = server("work.example.com");
+        let id = import_server(&mut db, original.clone(), Some("Work".into())).unwrap();
+        import_server(&mut db, server("home.example.com"), Some("Home".into())).unwrap();
+        assign_in(
+            &mut db,
+            &id,
+            &package,
+            SmtpSender::parse(&original.from).unwrap(),
+        )
+        .unwrap();
+        let edit = UpdateSmtpServerParams {
+            id: id.clone(),
+            name: Some(" home ".into()),
+            host: "changed.example.com".into(),
+            port: 465,
+            security: SmtpSecurity::Tls,
+            username: "changed".into(),
+            password: Some("changed-password".into()),
+        };
+
+        assert!(update_in(&mut db, edit.clone()).is_err());
+        assert_eq!(resolve(&db, &package).unwrap(), Some(original));
+        let label = |db: &DatabaseModel| {
+            db.as_public()
+                .as_smtp_servers()
+                .as_idx(&id)
+                .unwrap()
+                .as_name()
+                .de()
+                .unwrap()
+        };
+        assert_eq!(label(&db), "Work");
+
+        update_in(
+            &mut db,
+            UpdateSmtpServerParams {
+                name: Some(" Office ".into()),
+                ..edit
+            },
+        )
+        .unwrap();
+        assert_eq!(label(&db), "Office");
+        let saved = resolve(&db, &package).unwrap().unwrap();
+        assert_eq!(saved.host, "changed.example.com");
+        assert_eq!(saved.password.as_deref(), Some("changed-password"));
     }
 
     #[test]

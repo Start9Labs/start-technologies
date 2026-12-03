@@ -110,17 +110,9 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
         .as_object_mut()
         .or_not_found("smtpServers")?;
     if !servers.contains_key(&id) {
-        let names: Vec<String> = servers
-            .values()
-            .filter_map(|server| server["name"].as_str().map(str::to_owned))
-            .collect();
         let name = crate::smtp::first_free_name(
             host.as_str().unwrap_or_default().to_owned(),
-            |candidate| {
-                names
-                    .iter()
-                    .any(|name| crate::smtp::same_name(name, candidate))
-            },
+            servers.values().filter_map(|server| server["name"].as_str()),
         );
         servers.insert(id.clone(), json!({ "name": name, "assignments": {} }));
     }
