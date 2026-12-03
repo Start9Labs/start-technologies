@@ -95,13 +95,13 @@ pub async fn import_smtp(
     ImportSmtpParams { source, from }: ImportSmtpParams,
 ) -> Result<Option<SmtpServerId>, Error> {
     let service = context.deref()?;
-    let title = capable_manifest(&service)?.metadata.title.clone();
+    capable_manifest(&service)?;
     let package = service.seed.id.clone();
     service
         .seed
         .ctx
         .db
-        .mutate(|db| crate::smtp::import_in(db, &package, &title, source, from))
+        .mutate(|db| crate::smtp::import_in(db, &package, source, from))
         .await
         .result
 }

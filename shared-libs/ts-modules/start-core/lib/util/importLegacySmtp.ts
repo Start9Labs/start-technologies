@@ -21,7 +21,7 @@ export async function importLegacySmtp(
     })
   }
   if (selection?.selection === 'custom') {
-    const { selection: provider, value } = selection.value.provider
+    const { value } = selection.value.provider
     const port = Number(value.security.value.port)
     if (
       value.host &&
@@ -41,7 +41,6 @@ export async function importLegacySmtp(
             password: value.password || null,
             security: value.security.selection,
           },
-          provider: provider === 'other' ? null : provider,
           name: null,
         },
         from: options.from || null,

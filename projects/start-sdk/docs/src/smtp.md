@@ -26,7 +26,7 @@ const smtp = await sdk.getSmtp(effects).const()
 interface SmtpValue {
   host: string
   port: number
-  from: string // the assignment's from address, else the server's default
+  from: string // the address the user set for this service, e.g. 'Name <account@domain>'
   username: string
   password: string | null
   security: 'starttls' | 'tls'
@@ -76,8 +76,8 @@ down: IMPOSSIBLE,
 `importLegacy` maps the three stored modes:
 
 - **disabled** assigns nothing.
-- **system** assigns the server the old server-wide setting became, with `customFrom` as the service's from address.
-- **custom** adds the credentials as a new server, or reuses an identical one, and assigns it.
+- **system** assigns the server the old server-wide setting became, sending as `customFrom`, else as the old setting's from address.
+- **custom** adds the credentials as a new server, or reuses the server already set up for the same account, and assigns it with the stored from address.
 
 StartOS accepts one import per service, after the update that first declares `smtp: true`. A retry after the window closes returns the current assignment and leaves it unchanged, including when the user chose a server or None. An app whose own settings hold the credentials, readable only once its daemon is up, passes `{ keepWindow: true }` so a disabled store selection leaves the import open. It then calls `effects.importSmtp` itself, from `main` or a oneshot, with `{ source: { kind: 'value', value }, from: null }`, or `{ source: { kind: 'none' }, from: null }` when the app has nothing to import.
 

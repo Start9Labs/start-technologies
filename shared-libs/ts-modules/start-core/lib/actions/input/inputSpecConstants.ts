@@ -28,6 +28,37 @@ const securityVariants = Variants.of({
   },
 })
 
+function hostField(host?: string, fixed?: boolean) {
+  const field = Value.text({
+    name: 'Host',
+    required: true,
+    default: host ?? null,
+    placeholder: 'smtp.example.com',
+  })
+  return fixed ? field.withDisabled('Fixed for this provider') : field
+}
+
+function securityField(security?: 'starttls' | 'tls') {
+  return Value.union({
+    name: 'Connection Security',
+    default: security ?? 'tls',
+    variants: securityVariants,
+  })
+}
+
+const username = Value.text({
+  name: 'Username',
+  required: true,
+  default: null,
+})
+
+const password = Value.text({
+  name: 'Password',
+  required: false,
+  default: null,
+  masked: true,
+})
+
 /**
  * Creates an SMTP field spec with provider-specific defaults pre-filled.
  */
@@ -38,22 +69,9 @@ function smtpFields(
     hostDisabled?: boolean
   } = {},
 ) {
-  const hostSpec = Value.text({
-    name: 'Host',
-    required: true,
-    default: defaults.host ?? null,
-    placeholder: 'smtp.example.com',
-  })
-
   return InputSpec.of({
-    host: defaults.hostDisabled
-      ? hostSpec.withDisabled('Fixed for this provider')
-      : hostSpec,
-    security: Value.union({
-      name: 'Connection Security',
-      default: defaults.security ?? 'tls',
-      variants: securityVariants,
-    }),
+    host: hostField(defaults.host, defaults.hostDisabled),
+    security: securityField(defaults.security),
     from: Value.text({
       name: 'From Address',
       required: true,
@@ -61,17 +79,8 @@ function smtpFields(
       placeholder: 'Example Name <test@example.com>',
       patterns: [Patterns.emailWithName],
     }),
-    username: Value.text({
-      name: 'Username',
-      required: true,
-      default: null,
-    }),
-    password: Value.text({
-      name: 'Password',
-      required: false,
-      default: null,
-      masked: true,
-    }),
+    username,
+    password,
   })
 }
 
@@ -142,15 +151,128 @@ export const smtpProviderVariants = Variants.of({
   },
 })
 
+/** Amazon SES regions with an SMTP endpoint. */
+const sesRegions = {
+  'us-east-1': 'US East (N. Virginia)',
+  'us-east-2': 'US East (Ohio)',
+  'us-west-1': 'US West (N. California)',
+  'us-west-2': 'US West (Oregon)',
+  'ca-central-1': 'Canada (Central)',
+  'sa-east-1': 'South America (São Paulo)',
+  'eu-west-1': 'Europe (Ireland)',
+  'eu-west-2': 'Europe (London)',
+  'eu-west-3': 'Europe (Paris)',
+  'eu-central-1': 'Europe (Frankfurt)',
+  'eu-north-1': 'Europe (Stockholm)',
+  'ap-south-1': 'Asia Pacific (Mumbai)',
+  'ap-southeast-1': 'Asia Pacific (Singapore)',
+  'ap-southeast-2': 'Asia Pacific (Sydney)',
+  'ap-northeast-1': 'Asia Pacific (Tokyo)',
+  'ap-northeast-2': 'Asia Pacific (Seoul)',
+  'ap-northeast-3': 'Asia Pacific (Osaka)',
+}
+
+/** The fields of an SMTP server in StartOS; each service sets its own from address. */
+function serverFields(
+  defaults: {
+    host?: string
+    security?: 'starttls' | 'tls'
+    hostDisabled?: boolean
+  } = {},
+) {
+  return InputSpec.of({
+    host: hostField(defaults.host, defaults.hostDisabled),
+    security: securityField(defaults.security),
+    username,
+    password,
+  })
+}
+
+/**
+ * Provider presets for the SMTP servers StartOS keeps. Amazon SES is chosen by region, each
+ * region fixing its host.
+ */
+export const systemSmtpProviderVariants = Variants.of({
+  ses: {
+    name: 'Amazon SES',
+    spec: InputSpec.of({
+      region: Value.union({
+        name: 'Region',
+        default: 'us-east-1',
+        variants: Variants.of(
+          Object.fromEntries(
+            Object.entries(sesRegions).map(([region, name]) => [
+              region,
+              {
+                name,
+                spec: InputSpec.of({
+                  host: hostField(`email-smtp.${region}.amazonaws.com`, true),
+                }),
+              },
+            ]),
+          ),
+        ),
+      }),
+      security: securityField('tls'),
+      username,
+      password,
+    }),
+  },
+  forwardemail: {
+    name: 'Forward Email',
+    spec: serverFields({
+      host: 'smtp.forwardemail.net',
+      security: 'tls',
+      hostDisabled: true,
+    }),
+  },
+  gmail: {
+    name: 'Gmail',
+    spec: serverFields({
+      host: 'smtp.gmail.com',
+      security: 'tls',
+      hostDisabled: true,
+    }),
+  },
+  mailgun: {
+    name: 'Mailgun',
+    spec: serverFields({
+      host: 'smtp.mailgun.org',
+      security: 'tls',
+      hostDisabled: true,
+    }),
+  },
+  protonmail: {
+    name: 'Proton Mail',
+    spec: serverFields({
+      host: 'smtp.protonmail.ch',
+      security: 'starttls',
+      hostDisabled: true,
+    }),
+  },
+  sendgrid: {
+    name: 'SendGrid',
+    spec: serverFields({
+      host: 'smtp.sendgrid.net',
+      security: 'tls',
+      hostDisabled: true,
+    }),
+  },
+  other: {
+    name: 'Other',
+    spec: serverFields(),
+  },
+})
+
 /**
  * System SMTP settings with provider presets.
- * Wraps smtpProviderVariants in a union for use by the system email settings page.
+ * Wraps systemSmtpProviderVariants in a union for use by the system email settings page.
  */
 export const systemSmtpSpec = InputSpec.of({
   provider: Value.union({
     name: 'Provider',
     default: 'gmail',
-    variants: smtpProviderVariants,
+    variants: systemSmtpProviderVariants,
   }),
 })
 

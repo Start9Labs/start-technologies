@@ -1,27 +1,43 @@
-import { Component, computed, inject, input, linkedSignal } from '@angular/core'
-import { toSignal } from '@angular/core/rxjs-interop'
-import { FormsModule, NgModel } from '@angular/forms'
-import { RouterLink } from '@angular/router'
-import { DocsLinkDirective, i18nPipe, TaskService } from '@start9labs/shared'
+import { Component, inject, input, viewChild } from '@angular/core'
 import {
-  TuiButton,
-  TuiDataList,
-  TuiInput,
-  TuiNotification,
-} from '@taiga-ui/core'
-import { TuiChevron, TuiSelect } from '@taiga-ui/kit'
+  takeUntilDestroyed,
+  toObservable,
+  toSignal,
+} from '@angular/core/rxjs-interop'
+import { Router } from '@angular/router'
+import { DocsLinkDirective, i18nPipe, TaskService } from '@start9labs/shared'
+import { ISB, T } from '@start9labs/start-core'
+import { TuiButton, TuiTitle } from '@taiga-ui/core'
+import { TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
+import {
+  combineLatest,
+  distinctUntilChanged,
+  EMPTY,
+  filter,
+  map,
+  switchMap,
+} from 'rxjs'
 
+import { FormComponent } from 'src/app/routes/portal/components/form.component'
+import { senderAddress } from 'src/app/routes/portal/routes/system/routes/smtp/sender'
 import { SMTP_LINK } from 'src/app/routes/portal/routes/system/system.const'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
-import { SmtpServerForm } from '../../../system/routes/smtp/form'
+import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
+import { getManifest } from 'src/app/utils/get-package-data'
+
+const NEW_SERVER = '__new__'
+const DOMAIN =
+  '^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$'
+const ACCOUNT =
+  "^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*$"
 
 @Component({
   template: `
-    <section class="g-card">
-      <header>
-        {{ 'Email' | i18n }}
+    <section>
+      <header tuiHeader="body-l">
+        <h2 tuiTitle>{{ 'Email' | i18n }}</h2>
         <a
           tuiIconButton
           size="xs"
@@ -33,167 +49,243 @@ import { SmtpServerForm } from '../../../system/routes/smtp/form'
           {{ 'Documentation' | i18n }}
         </a>
       </header>
-      <p tuiNotification appearance="info" size="m">
-        {{
-          'The SMTP server chosen here replaces any email settings made inside the service. Choosing None turns its email off.'
-            | i18n
-        }}
-      </p>
-      <tui-textfield
-        tuiChevron
-        [tuiTextfieldCleaner]="false"
-        [stringify]="stringify"
-      >
-        <label tuiLabel>{{ 'SMTP server' | i18n }}</label>
-        <input
-          #selection="ngModel"
-          tuiSelect
-          [placeholder]="'None' | i18n"
-          [ngModel]="assigned()?.id ?? null"
-          (ngModelChange)="choose($event, selection)"
-        />
-        <tui-data-list *tuiDropdown="let close">
-          <button tuiOption (click)="close(); assign(null, null)">
-            {{ 'None' | i18n }}
-          </button>
-          @for (server of servers(); track server.id) {
-            <button tuiOption [value]="server.id">{{ server.name }}</button>
-          }
-        </tui-data-list>
-      </tui-textfield>
-      @if (assigned(); as current) {
-        <form (submit.prevent)="assign(current.id, from())">
-          <tui-textfield>
-            <label tuiLabel>{{ 'From address for this service' | i18n }}</label>
-            <input
-              tuiInput
-              name="from"
-              [placeholder]="current.serverFrom"
-              [(ngModel)]="from"
-            />
-          </tui-textfield>
-          <footer>
-            <button
-              tuiButton
-              size="m"
-              [disabled]="from().trim() === (current.from ?? '')"
-            >
-              {{ 'Save' | i18n }}
-            </button>
-          </footer>
-        </form>
+      @if (email(); as config) {
+        @for (form of [config]; track form.key) {
+          <app-form
+            #appForm
+            [spec]="form.spec"
+            [value]="form.value"
+            [buttons]="form.buttons"
+          >
+            @if (preview(appForm.form.value); as address) {
+              <p class="preview">
+                {{ 'Recipients see' | i18n }}
+                <b>{{ address }}</b>
+              </p>
+            }
+          </app-form>
+        }
       }
-      <footer>
-        <button tuiButton size="s" appearance="secondary" (click)="add()">
-          {{ 'Add a server' | i18n }}
-        </button>
-        <a tuiButton size="s" appearance="flat" [routerLink]="smtpLink">
-          {{ 'Manage SMTP servers' | i18n }}
-        </a>
-      </footer>
     </section>
   `,
   styles: `
     section {
-      max-inline-size: 32rem;
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
+      max-inline-size: 24rem;
     }
 
-    p {
+    header {
+      margin-block-end: 1rem;
+    }
+
+    app-form {
+      --app-form-footer-gap: 2rem;
+      position: relative;
+      display: block;
+    }
+
+    .preview {
+      position: absolute;
+      inset-inline: 0;
       margin: 0;
-    }
+      transform: translateY(-2.25rem);
+      color: var(--tui-text-secondary);
+      overflow-wrap: anywhere;
 
-    form {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-    }
-
-    footer {
-      display: flex;
-      gap: 0.5rem;
-      justify-content: flex-end;
+      b {
+        color: var(--tui-text-primary);
+      }
     }
   `,
   host: { class: 'g-subpage' },
   imports: [
-    FormsModule,
-    RouterLink,
     DocsLinkDirective,
     i18nPipe,
     TuiButton,
-    TuiChevron,
-    TuiDataList,
-    TuiInput,
-    TuiNotification,
-    TuiSelect,
+    TuiHeader,
+    TuiTitle,
+    FormComponent,
   ],
 })
 export default class ServiceEmail {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
   private readonly i18n = inject(i18nPipe)
-  private readonly form = inject(SmtpServerForm)
+  private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
+  private readonly router = inject(Router)
 
   public readonly pkgId = input.required<string>()
 
-  private readonly catalog = toSignal(
-    inject<PatchDB<DataModel>>(PatchDB).watch$('smtpServers'),
-    { initialValue: {} as DataModel['smtpServers'] },
-  )
-  protected readonly servers = computed(() =>
-    Object.entries(this.catalog()).map(([id, server]) => ({ id, ...server })),
-  )
-  protected readonly assigned = computed(() => {
-    const server = this.servers().find(s => s.assignments[this.pkgId()])
-    return (
-      server && {
-        id: server.id,
-        serverFrom: server.from,
-        from: server.assignments[this.pkgId()]!.from,
-      }
-    )
-  })
-  private readonly savedSender = computed(
-    (assignment = this.assigned()) => ({
-      packageId: this.pkgId(),
-      id: assignment?.id,
-      from: assignment?.from ?? '',
-    }),
-    {
-      equal: (a, b) =>
-        a.packageId === b.packageId && a.id === b.id && a.from === b.from,
-    },
-  )
-  protected readonly from = linkedSignal(() => this.savedSender().from)
+  private readonly form = viewChild(FormComponent)
 
-  protected readonly smtpLink = SMTP_LINK
+  constructor() {
+    toObservable(this.form)
+      .pipe(
+        switchMap(form => form?.form.valueChanges ?? EMPTY),
+        filter(
+          value =>
+            (value as { smtp?: { value?: { server?: string } } }).smtp?.value
+              ?.server === NEW_SERVER,
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => this.router.navigate(SMTP_LINK))
+  }
 
-  protected readonly stringify = (id: string | null) =>
-    id ? (this.catalog()[id]?.name ?? id) : this.i18n.transform('None')
+  protected readonly email = toSignal(
+    toObservable(this.pkgId).pipe(
+      switchMap(pkgId =>
+        combineLatest([
+          this.patch.watch$('smtpServers'),
+          this.patch.watch$('packageData', pkgId),
+        ]).pipe(
+          map(([servers, pkg]) => {
+            const assigned = Object.entries(servers).find(
+              ([, server]) => server.assignments[pkgId],
+            )
+            return {
+              pkgId,
+              title: pkg ? getManifest(pkg).title : '',
+              servers: Object.fromEntries(
+                Object.entries(servers).map(([id, { name }]) => [id, name]),
+              ),
+              id: assigned?.[0] ?? null,
+              from: assigned?.[1].assignments[pkgId]?.from ?? null,
+            }
+          }),
+        ),
+      ),
+      distinctUntilChanged((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+      switchMap(async ({ pkgId, title, servers, id, from }) => {
+        const spec = this.spec(servers, title)
+        return {
+          key: JSON.stringify([pkgId, servers, id, from]),
+          spec: await configBuilderToSpec(spec),
+          value: {
+            smtp: id
+              ? {
+                  selection: 'enabled' as const,
+                  value: {
+                    server: id,
+                    domain: from?.domain ?? '',
+                    account: from?.account ?? '',
+                    name: from?.name ?? '',
+                  },
+                }
+              : { selection: 'disabled' as const, value: {} },
+          },
+          buttons: [
+            {
+              text: this.i18n.transform('Save'),
+              handler: (input: typeof spec._TYPE) =>
+                this.tasks.run(() => this.save(pkgId, input), 'Saving'),
+            },
+          ],
+        }
+      }),
+    ),
+  )
 
-  protected async choose(id: string | null, selection: NgModel) {
-    if (!(await this.assign(id, this.assigned()?.from ?? null))) {
-      selection.control.setValue(this.assigned()?.id ?? null, {
-        emitViewToModelChange: false,
-      })
+  private spec(servers: Record<string, string>, title: string) {
+    const values: Record<string, string> = {
+      ...servers,
+      [NEW_SERVER]: this.i18n.transform('New SMTP server'),
     }
+    return ISB.InputSpec.of({
+      smtp: ISB.Value.union({
+        name: this.i18n.transform('SMTP'),
+        default: 'disabled',
+        variants: ISB.Variants.of({
+          disabled: {
+            name: this.i18n.transform('Disabled'),
+            spec: ISB.InputSpec.of({}),
+          },
+          enabled: {
+            name: this.i18n.transform('Enabled'),
+            spec: ISB.InputSpec.of({
+              server: ISB.Value.select({
+                name: this.i18n.transform('SMTP server'),
+                default: Object.keys(servers)[0] ?? '',
+                values,
+              }),
+              domain: ISB.Value.text({
+                name: this.i18n.transform('From domain'),
+                description: this.i18n.transform(
+                  'The part of the address after the @, such as `example.com` in `no-reply@example.com`. Your SMTP provider must allow sending from it.',
+                ),
+                required: true,
+                default: null,
+                placeholder: 'example.com',
+                patterns: [
+                  {
+                    regex: DOMAIN,
+                    description: this.i18n.transform('Must be a valid domain'),
+                  },
+                ],
+              }),
+              account: ISB.Value.text({
+                name: this.i18n.transform('From account'),
+                description: this.i18n.transform(
+                  'The part of the address before the @, such as `no-reply` in `no-reply@example.com`.',
+                ),
+                required: true,
+                default: null,
+                placeholder: 'no-reply',
+                patterns: [
+                  {
+                    regex: ACCOUNT,
+                    description: this.i18n.transform(
+                      'Must be a valid account name',
+                    ),
+                  },
+                ],
+              }),
+              name: ISB.Value.text({
+                name: this.i18n.transform('From name'),
+                description: this.i18n.transform(
+                  'Optional. The name recipients see beside the address, such as the name of this service.',
+                ),
+                required: false,
+                default: null,
+                placeholder: title,
+              }),
+            }),
+          },
+        }),
+      }),
+    })
   }
 
-  protected assign(id: string | null, from: string | null) {
-    return this.tasks.run(
-      () =>
-        id
-          ? this.api.rpc.smtp.assign({ id, packageId: this.pkgId(), from })
-          : this.api.rpc.smtp.unassign({ packageId: this.pkgId() }),
-      'Saving',
-    )
+  /** The address the form describes, once its parts are valid. */
+  protected preview(value: unknown) {
+    const from = this.sender(value)
+    return from && senderAddress(from)
   }
 
-  protected async add() {
-    const id = await this.form.add()
-    if (id) await this.assign(id, null)
+  private sender(value: unknown): T.SmtpSender | null {
+    const { smtp } = value as {
+      smtp?: { selection: string; value: Record<string, string | null> }
+    }
+    if (smtp?.selection !== 'enabled') return null
+    const domain = smtp.value['domain']?.trim() ?? ''
+    const account = smtp.value['account']?.trim() ?? ''
+    return new RegExp(DOMAIN).test(domain) && new RegExp(ACCOUNT).test(account)
+      ? { name: smtp.value['name']?.trim() || null, account, domain }
+      : null
+  }
+
+  private async save(packageId: string, value: unknown) {
+    const { smtp } = value as {
+      smtp: { selection: string; value: { server: string } }
+    }
+    const from = this.sender(value)
+    if (smtp.selection === 'enabled' && from) {
+      await this.api.rpc.smtp.assign({
+        id: smtp.value.server,
+        packageId,
+        from,
+      })
+    } else {
+      await this.api.rpc.smtp.unassign({ packageId })
+    }
   }
 }

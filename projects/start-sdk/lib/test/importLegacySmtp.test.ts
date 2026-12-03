@@ -28,7 +28,7 @@ const custom = (host: string, from: string, port = '587') => ({
   },
 })
 
-test('a custom selection imports its flattened values and provider', async () => {
+test('a custom selection imports its flattened values', async () => {
   const { calls, effects } = recorder()
   await expect(
     importLegacySmtp(effects, custom('smtp.gmail.com', 'Me <me@gmail.com>')),
@@ -45,7 +45,6 @@ test('a custom selection imports its flattened values and provider', async () =>
           password: 'secret',
           security: 'starttls',
         },
-        provider: 'gmail',
         name: null,
       },
       from: null,

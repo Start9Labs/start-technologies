@@ -141,7 +141,7 @@ See [patchdb.md](patchdb.md) for `TypedDbWatch<T>` construction, API, and usage 
 
 ## SMTP
 
-`Public.smtpServers` owns the catalog and per-service assignments; each service has at most one. Passwords live in `Private.smtpCredentials`. A service that declares `smtp: true` reads its assignment through either SMTP effect, or gets none. Only services without `smtp: true` read `Private.legacySmtpServer` through the legacy effect. SMTP callbacks invalidate the resolved value without sending credentials.
+`Public.smtpServers` owns the catalog and per-service assignments; each service has at most one, and each assignment carries the service's own sender. Servers hold no sender. Passwords live in `Private.smtpCredentials`; the sender of the old server-wide setting lives in `Private.legacySmtpFrom`. A server's provider preset is derived from its host, not stored. A service that declares `smtp: true` reads its assignment through either SMTP effect, or gets none. Only services without `smtp: true` read `Private.legacySmtpServer` through the legacy effect. SMTP callbacks invalidate the resolved value without sending credentials.
 
 The first update declaring `smtp: true` opens `Private.smtpImportPending` for that package. Import or an owner assignment or unassignment closes it; a closed import returns the current assignment without changing it. Assignment and import permission survive a canceled update that would remove SMTP support, and are revoked when the installed manifest lacks SMTP support. This includes rollback to a version before opt-in. Imported server entries belong to the catalog independently of package installation.
 

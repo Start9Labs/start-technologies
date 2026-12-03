@@ -5118,12 +5118,26 @@ shared-volumes.source-unavailable:
   pl_PL: "Źródło woluminu jest niedostępne. Sprawdź źródło, sieć i dane uwierzytelniające."
 
 # smtp.rs
+smtp.duplicate:
+  en_US: "This account is already set up as %{name}"
+  de_DE: "Dieses Konto ist bereits als %{name} eingerichtet"
+  es_ES: "Esta cuenta ya está configurada como %{name}"
+  fr_FR: "Ce compte est déjà configuré sous le nom %{name}"
+  pl_PL: "To konto jest już skonfigurowane jako %{name}"
+
+smtp.import-unparseable-from:
+  en_US: "Not importing SMTP settings whose from address is not valid"
+  de_DE: "SMTP-Einstellungen mit ungültiger Absenderadresse werden nicht importiert"
+  es_ES: "No se importa la configuración SMTP cuya dirección de remitente no es válida"
+  fr_FR: "Les paramètres SMTP dont l'adresse d'expéditeur n'est pas valide ne sont pas importés"
+  pl_PL: "Nie importuję ustawień SMTP z nieprawidłowym adresem nadawcy"
+
 smtp.imported-name:
-  en_US: "%{host} (from %{package})"
-  de_DE: "%{host} (aus %{package})"
-  es_ES: "%{host} (de %{package})"
-  fr_FR: "%{host} (de %{package})"
-  pl_PL: "%{host} (z %{package})"
+  en_US: "(Imported)"
+  de_DE: "(Importiert)"
+  es_ES: "(Importado)"
+  fr_FR: "(Importé)"
+  pl_PL: "(Zaimportowany)"
 
 smtp.in-use:
   en_US: "SMTP server is used by %{packages}; remove it with --force to stop their email"
@@ -6637,19 +6651,33 @@ help.arg.signer-name:
   fr_FR: "Nom du signataire"
   pl_PL: "Nazwa sygnatariusza"
 
-help.arg.smtp-assignment-from:
-  en_US: "Sender address for this service, replacing the server's"
-  de_DE: "Absenderadresse für diesen Dienst anstelle der des Servers"
-  es_ES: "Dirección de remitente para este servicio, en lugar de la del servidor"
-  fr_FR: "Adresse d'expéditeur pour ce service, à la place de celle du serveur"
-  pl_PL: "Adres nadawcy dla tej usługi zamiast adresu serwera"
-
 help.arg.smtp-from:
   en_US: "Email sender address"
   de_DE: "E-Mail-Absenderadresse"
   es_ES: "Dirección del remitente de correo"
   fr_FR: "Adresse de l'expéditeur"
   pl_PL: "Adres nadawcy e-mail"
+
+help.arg.smtp-sender-account:
+  en_US: "Part of the service's address before the @"
+  de_DE: "Teil der Adresse des Dienstes vor dem @"
+  es_ES: "Parte de la dirección del servicio antes de la @"
+  fr_FR: "Partie de l'adresse du service avant le @"
+  pl_PL: "Część adresu usługi przed @"
+
+help.arg.smtp-sender-domain:
+  en_US: "Part of the service's address after the @"
+  de_DE: "Teil der Adresse des Dienstes nach dem @"
+  es_ES: "Parte de la dirección del servicio después de la @"
+  fr_FR: "Partie de l'adresse du service après le @"
+  pl_PL: "Część adresu usługi po @"
+
+help.arg.smtp-sender-name:
+  en_US: "Display name recipients see before the service's address"
+  de_DE: "Anzeigename, den Empfänger vor der Adresse des Dienstes sehen"
+  es_ES: "Nombre visible que los destinatarios ven antes de la dirección del servicio"
+  fr_FR: "Nom affiché que les destinataires voient avant l'adresse du service"
+  pl_PL: "Nazwa wyświetlana, którą odbiorcy widzą przed adresem usługi"
 
 help.arg.smtp-username:
   en_US: "SMTP authentication username"
@@ -6671,13 +6699,6 @@ help.arg.smtp-port:
   es_ES: "Puerto del servidor SMTP"
   fr_FR: "Port du serveur SMTP"
   pl_PL: "Port serwera SMTP"
-
-help.arg.smtp-provider:
-  en_US: "Provider preset the server was entered with"
-  de_DE: "Anbietervorlage, mit der der Server eingegeben wurde"
-  es_ES: "Proveedor predefinido con el que se introdujo el servidor"
-  fr_FR: "Fournisseur prédéfini avec lequel le serveur a été saisi"
-  pl_PL: "Szablon dostawcy, którym wprowadzono serwer"
 
 help.arg.smtp-remove-force:
   en_US: "Remove the server even while services use it"

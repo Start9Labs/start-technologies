@@ -51,6 +51,7 @@ impl Database {
                 shared_volume_credentials: BTreeMap::new(),
                 smtp_credentials: BTreeMap::new(),
                 legacy_smtp_server: None,
+                legacy_smtp_from: None,
                 smtp_import_pending: Default::default(),
                 package_stores: BTreeMap::new(),
                 server_identity_key: Der64(account.server_identity_key.clone()),

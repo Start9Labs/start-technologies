@@ -8,7 +8,7 @@ export const TRUSTED_KEYS_LINK = ['/system', TRUSTED_KEYS_MENU_ITEM.link]
 
 export const SMTP_MENU_ITEM = {
   icon: '@tui.mail',
-  item: 'SMTP',
+  item: 'SMTP Servers',
   link: 'email',
 } as const
 

@@ -180,11 +180,9 @@ Add an SMTP server.
 - `--name <LABEL>` — Label for the server; defaults to its host
 - `--host <HOST>` — SMTP server hostname (required)
 - `--port <PORT>` — SMTP port (required)
-- `--from <EMAIL>` — Default sender address (required)
 - `--username <USER>` — Auth username (required)
 - `--password <PASS>` — Auth password
 - `--security <MODE>` — `starttls` or `tls`
-- `--provider <PROVIDER>` — Provider preset, such as `gmail`
 
 ### `start-cli smtp update <ID>`
 
@@ -198,11 +196,15 @@ Rename an SMTP server.
 
 Send a test email through an SMTP server.
 
+- `--from <EMAIL>` — Sender address the server is allowed to use (required)
+
 ### `start-cli smtp assign <ID> <PACKAGE>`
 
 Assign an SMTP server to a service, replacing its current one.
 
-- `--from <EMAIL>` — Sender address for this service, replacing the server's default
+- `--from-domain <DOMAIN>` — Part of the service's address after the @ (required)
+- `--from-account <ACCOUNT>` — Part of the service's address before the @ (required)
+- `--from-name <NAME>` — Display name recipients see before the address
 
 ### `start-cli smtp unassign <PACKAGE>`
 

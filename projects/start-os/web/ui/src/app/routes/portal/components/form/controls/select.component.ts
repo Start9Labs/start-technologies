@@ -33,6 +33,9 @@ import { HintPipe } from '../pipes/hint.pipe'
       @if (mobile) {
         <select
           tuiSelect
+          data-bwignore
+          data-1p-ignore
+          data-lpignore="true"
           [disabled]="disabled"
           [readonly]="readOnly"
           [placeholder]="spec.name"
@@ -43,6 +46,9 @@ import { HintPipe } from '../pipes/hint.pipe'
       } @else {
         <input
           tuiSelect
+          data-bwignore
+          data-1p-ignore
+          data-lpignore="true"
           [disabled]="disabled"
           [readonly]="readOnly"
           [placeholder]="spec.name"

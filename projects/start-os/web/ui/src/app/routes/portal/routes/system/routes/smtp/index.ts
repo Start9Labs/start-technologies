@@ -10,7 +10,7 @@ import {
   i18nPipe,
   TaskService,
 } from '@start9labs/shared'
-import { T, utils } from '@start9labs/start-core'
+import { ISB, T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiDataList, TuiDropdown, TuiLink } from '@taiga-ui/core'
 import { PatchDB } from 'patch-db-client'
 import { filter, firstValueFrom } from 'rxjs'
@@ -19,7 +19,11 @@ import { TableComponent } from 'src/app/routes/portal/components/table.component
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
 import { TitleDirective } from 'src/app/services/title.service'
+import { FormComponent } from 'src/app/routes/portal/components/form.component'
+import { FormDialogService } from 'src/app/services/form-dialog.service'
+import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 import { SmtpServerForm } from './form'
+import { senderAddress } from './sender'
 import { SMTP_USED_BY } from './used-by'
 
 @Component({
@@ -29,7 +33,7 @@ import { SMTP_USED_BY } from './used-by'
         <a tuiIconButton routerLink=".." iconStart="@tui.arrow-left">
           {{ 'Back' | i18n }}
         </a>
-        SMTP
+        {{ 'SMTP Servers' | i18n }}
         <a
           tuiIconButton
           size="xs"
@@ -63,15 +67,17 @@ import { SMTP_USED_BY } from './used-by'
           {{ 'Add' | i18n }}
         </button>
       </header>
-      <table [appTable]="['Label', 'Host', 'Default from', 'Used by', null]">
+      <table [appTable]="['Label', 'Provider', 'Host', 'Used by', null]">
         @for (entry of servers() | keyvalue: null; track entry.key) {
           @let server = entry.value;
           <tr>
             <td>{{ server.name }}</td>
-            <td [attr.data-label]="'Host' | i18n">
-              {{ server.host }}:{{ server.port }}
+            <td>
+              {{ form.providerName(server) }}
             </td>
-            <td [attr.data-label]="'Default from' | i18n">{{ server.from }}</td>
+            <td>
+              {{ server.host }}
+            </td>
             <td [attr.data-label]="'Used by' | i18n">
               @let used = (server.assignments | keyvalue).length;
               @if (used) {
@@ -97,7 +103,7 @@ import { SMTP_USED_BY } from './used-by'
                   <button tuiOption (click)="form.edit(entry.key, server)">
                     {{ 'Edit' | i18n }}
                   </button>
-                  <button tuiOption (click)="test(entry.key)">
+                  <button tuiOption (click)="test(entry.key, server)">
                     {{ 'Send test email' | i18n }}
                   </button>
                   <button
@@ -182,6 +188,7 @@ export default class Smtp {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
   private readonly dialogs = inject(DialogService)
+  private readonly formDialog = inject(FormDialogService)
   private readonly i18n = inject(i18nPipe)
 
   protected readonly form = inject(SmtpServerForm)
@@ -192,44 +199,62 @@ export default class Smtp {
     },
   )
 
-  protected count(n: number) {
-    return `${n} ${this.i18n.transform(n === 1 ? 'service' : 'services')}`
-  }
-
   protected usedBy({ name, assignments }: T.SmtpServer) {
     this.dialogs
       .openComponent(SMTP_USED_BY, {
-        label: name as i18nKey,
+        label: `${this.i18n.transform('Using')} ${name}` as i18nKey,
         size: 's',
         data: Object.keys(assignments),
       })
       .subscribe()
   }
 
-  protected async test(id: string) {
-    const to = await firstValueFrom(
-      this.dialogs.openPrompt<string>({
+  protected count(n: number) {
+    return `${n} ${this.i18n.transform(n === 1 ? 'service' : 'services')}`
+  }
+
+  protected async test(id: string, { assignments }: T.SmtpServer) {
+    const sender = Object.values(assignments)[0]?.from
+    const spec = ISB.InputSpec.of({
+      from: ISB.Value.text({
+        name: this.i18n.transform('From'),
+        description: this.i18n.transform(
+          'An address this server is allowed to send as.',
+        ),
+        required: true,
+        default: sender ? senderAddress(sender) : null,
+        placeholder: 'Name <you@example.com>',
+        patterns: [utils.Patterns.emailWithName],
+      }),
+      to: ISB.Value.text({
+        name: this.i18n.transform('To'),
+        required: true,
+        default: null,
+        placeholder: 'email@example.com',
+        patterns: [utils.Patterns.email],
+      }),
+    })
+    let to = ''
+    await firstValueFrom(
+      this.formDialog.open(FormComponent, {
         label: 'Send test email',
         data: {
-          message: 'Send a test email through this server to:',
-          label: 'Email address',
-          placeholder: 'email@example.com',
+          spec: await configBuilderToSpec(spec),
+          buttons: [
+            {
+              text: this.i18n.transform('Send'),
+              handler: (input: typeof spec._TYPE) =>
+                this.tasks.run(async () => {
+                  await this.api.rpc.smtp.test({ id, ...input })
+                  to = input.to
+                }, 'Sending email'),
+            },
+          ],
         },
       }),
-      { defaultValue: '' },
+      { defaultValue: undefined },
     )
-    if (!to) return
-    if (!new RegExp(utils.Patterns.email.regex).test(to)) {
-      this.dialogs
-        .openAlert('Must be a valid email address', { label: 'Error' })
-        .subscribe()
-      return
-    }
-    const sent = await this.tasks.run(
-      () => this.api.rpc.smtp.test({ id, to }),
-      'Sending email',
-    )
-    if (sent) {
+    if (to) {
       this.dialogs
         .openAlert(
           `${this.i18n.transform('A test email has been sent to')} ${escapeHtml(to)}. <i>${this.i18n.transform('Check your spam folder and mark as not spam.')}</i>` as i18nKey,

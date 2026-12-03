@@ -79,11 +79,61 @@ impl AsRef<str> for SmtpServerId {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, VisitFields)]
+/// The address a service sends as, shown to recipients as `name <account@domain>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
+pub struct SmtpSender {
+    #[arg(long = "from-name", help = "help.arg.smtp-sender-name")]
+    pub name: Option<String>,
+    #[arg(long = "from-account", help = "help.arg.smtp-sender-account")]
+    pub account: String,
+    #[arg(long = "from-domain", help = "help.arg.smtp-sender-domain")]
+    pub domain: String,
+}
+
+rpc_toolkit::reflect_ts!(SmtpSender);
+rpc_toolkit::ts_export!(SmtpSender, namespaces = [""]);
+
+impl SmtpSender {
+    /// Trims each part and rejects parts that do not form a valid address.
+    fn normalized(self) -> Result<Self, Error> {
+        let sender = Self {
+            name: self
+                .name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
+            account: self.account.trim().to_owned(),
+            domain: self.domain.trim().to_owned(),
+        };
+        sender.address()?;
+        Ok(sender)
+    }
+
+    fn parse(from: &str) -> Result<Self, Error> {
+        let mailbox = from.trim().parse::<lettre::message::Mailbox>()?;
+        Ok(Self {
+            name: mailbox.name.filter(|name| !name.is_empty()),
+            account: mailbox.email.user().to_owned(),
+            domain: mailbox.email.domain().to_owned(),
+        })
+    }
+
+    /// The address as recipients see it, quoted where the name needs it.
+    pub fn address(&self) -> Result<String, Error> {
+        Ok(lettre::message::Mailbox::new(
+            self.name.clone(),
+            lettre::Address::new(&self.account, &self.domain)?,
+        )
+        .to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpAssignment {
-    /// Replaces the server's sender address for this service.
-    pub from: Option<String>,
+    pub from: SmtpSender,
 }
 
 rpc_toolkit::reflect_ts!(SmtpAssignment);
@@ -98,9 +148,6 @@ pub struct SmtpServer {
     #[serde(default)]
     pub security: SmtpSecurity,
     pub username: String,
-    pub from: String,
-    /// The provider preset the server was entered with.
-    pub provider: Option<String>,
     #[serde(default)]
     pub assignments: BTreeMap<PackageId, SmtpAssignment>,
 }
@@ -154,16 +201,73 @@ fn value_of(
     db: &DatabaseModel,
     id: &SmtpServerId,
     server: SmtpServer,
-    from: Option<String>,
+    from: String,
 ) -> Result<SmtpValue, Error> {
     Ok(SmtpValue {
         password: password(db, id)?,
         host: server.host,
         port: server.port,
-        from: from.unwrap_or(server.from),
+        from,
         username: server.username,
         security: server.security,
     })
+}
+
+type AccountKey = (String, u16, SmtpSecurity, String, Option<String>);
+
+/// Servers with the same key send as the same mailbox account.
+fn account_key(
+    host: &str,
+    port: u16,
+    security: SmtpSecurity,
+    username: &str,
+    password: Option<String>,
+) -> AccountKey {
+    (
+        host.trim().to_lowercase(),
+        port,
+        security,
+        username.to_owned(),
+        normalize_password(password),
+    )
+}
+
+fn find_account(
+    db: &DatabaseModel,
+    key: &AccountKey,
+    except: Option<&SmtpServerId>,
+) -> Result<Option<(SmtpServerId, SmtpServer)>, Error> {
+    for (id, server) in db.as_public().as_smtp_servers().as_entries()? {
+        if except == Some(&id) {
+            continue;
+        }
+        let server = server.de()?;
+        let existing = account_key(
+            &server.host,
+            server.port,
+            server.security,
+            &server.username,
+            password(db, &id)?,
+        );
+        if existing == *key {
+            return Ok(Some((id, server)));
+        }
+    }
+    Ok(None)
+}
+
+fn reject_duplicate(
+    db: &DatabaseModel,
+    key: &AccountKey,
+    except: Option<&SmtpServerId>,
+) -> Result<(), Error> {
+    match find_account(db, key, except)? {
+        Some((_, existing)) => Err(Error::new(
+            eyre!("{}", t!("smtp.duplicate", name = existing.name)),
+            ErrorKind::InvalidRequest,
+        )),
+        None => Ok(()),
+    }
 }
 
 fn assignment_for<'a>(
@@ -194,7 +298,13 @@ fn resolve(db: &DatabaseModel, package: &PackageId) -> Result<Option<SmtpValue>,
     let Some((id, server, assignment)) = assignment_for(db, package)? else {
         return Ok(None);
     };
-    value_of(db, &id, server.de()?, assignment.de()?.from).map(Some)
+    let from = assignment.de()?.from.address()?;
+    value_of(db, &id, server.de()?, from).map(Some)
+}
+
+/// The from address of the server-wide setting the legacy server came from.
+fn legacy_from(db: &DatabaseModel) -> Result<Option<String>, Error> {
+    db.as_private().as_legacy_smtp_from().de()
 }
 
 fn legacy_server(db: &DatabaseModel) -> Result<Option<(SmtpServerId, &Model<SmtpServer>)>, Error> {
@@ -233,9 +343,13 @@ impl SmtpRead {
     ) -> Result<Option<SmtpValue>, Error> {
         match self {
             Self::Assigned => resolve(db, package),
-            Self::Legacy => legacy_server(db)?
-                .map(|(id, server)| value_of(db, &id, server.de()?, None))
-                .transpose(),
+            Self::Legacy => {
+                let (Some((id, server)), Some(from)) = (legacy_server(db)?, legacy_from(db)?)
+                else {
+                    return Ok(None);
+                };
+                value_of(db, &id, server.de()?, from).map(Some)
+            }
         }
     }
 }
@@ -276,7 +390,7 @@ fn assign_in(
     db: &mut DatabaseModel,
     id: &SmtpServerId,
     package: &PackageId,
-    from: Option<String>,
+    from: SmtpSender,
 ) -> Result<(), Error> {
     db.as_public()
         .as_smtp_servers()
@@ -288,14 +402,7 @@ fn assign_in(
         .as_idx_mut(id)
         .or_not_found(id)?
         .as_assignments_mut()
-        .insert(
-            package,
-            &SmtpAssignment {
-                from: from
-                    .map(|from| from.trim().to_owned())
-                    .filter(|from| !from.is_empty()),
-            },
-        )?;
+        .insert(package, &SmtpAssignment { from })?;
     Ok(())
 }
 
@@ -354,10 +461,9 @@ pub enum ImportSmtpSource {
     None,
     /// Assigns the server the server-wide setting became, while it remains.
     LegacySystem,
-    /// Assigns an identical existing server, or a new one with these values.
+    /// Assigns the server for the same account, or a new one with these values.
     Value {
         value: SmtpValue,
-        provider: Option<String>,
         name: Option<String>,
     },
 }
@@ -368,47 +474,62 @@ rpc_toolkit::reflect_ts!(ImportSmtpSource);
 pub(crate) fn import_in(
     db: &mut DatabaseModel,
     package: &PackageId,
-    title: &str,
     source: ImportSmtpSource,
     from: Option<String>,
 ) -> Result<Option<SmtpServerId>, Error> {
     if !close_import_window(db, package)? {
         return Ok(assignment_for(db, package)?.map(|(id, _, _)| id));
     }
-    let target = match source {
-        ImportSmtpSource::None => None,
-        ImportSmtpSource::LegacySystem => legacy_server(db)?.map(|(id, _)| id),
-        ImportSmtpSource::Value {
-            value,
-            provider,
-            name,
-        } => Some(import_server(db, title, value, provider, name)?),
+    let (id, imported_from) = match source {
+        ImportSmtpSource::None => return Ok(None),
+        ImportSmtpSource::LegacySystem => {
+            let Some((id, _)) = legacy_server(db)? else {
+                return Ok(None);
+            };
+            (id, legacy_from(db)?)
+        }
+        ImportSmtpSource::Value { value, name } => {
+            let from = value.from.clone();
+            (import_server(db, value, name)?, Some(from))
+        }
     };
-    if let Some(id) = &target {
-        assign_in(db, id, package, from)?;
+    let Some(from) = from.or(imported_from) else {
+        return Ok(None);
+    };
+    match SmtpSender::parse(&from) {
+        Ok(sender) => {
+            assign_in(db, &id, package, sender)?;
+            Ok(Some(id))
+        }
+        Err(error) => {
+            tracing::warn!(%package, ?error, "{}", t!("smtp.import-unparseable-from"));
+            Ok(None)
+        }
     }
-    Ok(target)
 }
 
+/// Reuses the server for the same account.
 fn import_server(
     db: &mut DatabaseModel,
-    title: &str,
     mut value: SmtpValue,
-    provider: Option<String>,
     name: Option<String>,
 ) -> Result<SmtpServerId, Error> {
     value.password = normalize_password(value.password);
-    for (id, server) in db.as_public().as_smtp_servers().as_entries()? {
-        if value_of(db, &id, server.de()?, None)? == value {
-            return Ok(id);
-        }
+    value.host = value.host.trim().to_owned();
+    let key = account_key(
+        &value.host,
+        value.port,
+        value.security,
+        &value.username,
+        value.password.clone(),
+    );
+    if let Some((id, _)) = find_account(db, &key, None)? {
+        return Ok(id);
     }
     let name = name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| {
-            t!("smtp.imported-name", host = &value.host, package = title).into_owned()
-        });
+        .unwrap_or_else(|| t!("smtp.imported-name").into_owned());
     insert_server(
         db,
         SmtpServer {
@@ -417,8 +538,6 @@ fn import_server(
             port: value.port,
             security: value.security,
             username: value.username,
-            from: value.from,
-            provider,
             assignments: BTreeMap::new(),
         },
         value.password,
@@ -515,10 +634,6 @@ pub struct AddSmtpServerParams {
     pub username: String,
     #[arg(long, help = "help.arg.smtp-password")]
     pub password: Option<String>,
-    #[arg(long, help = "help.arg.smtp-from")]
-    pub from: String,
-    #[arg(long, help = "help.arg.smtp-provider")]
-    pub provider: Option<String>,
 }
 
 rpc_toolkit::reflect_ts!(AddSmtpServerParams);
@@ -532,15 +647,19 @@ pub async fn add(
         security,
         username,
         password,
-        from,
-        provider,
     }: AddSmtpServerParams,
 ) -> Result<SmtpServerId, Error> {
+    let host = host.trim().to_owned();
     let name = Some(name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| host.clone());
     ctx.db
         .mutate(|db| {
+            reject_duplicate(
+                db,
+                &account_key(&host, port, security, &username, password.clone()),
+                None,
+            )?;
             insert_server(
                 db,
                 SmtpServer {
@@ -549,8 +668,6 @@ pub async fn add(
                     port,
                     security,
                     username,
-                    from,
-                    provider,
                     assignments: BTreeMap::new(),
                 },
                 password,
@@ -579,10 +696,6 @@ pub struct UpdateSmtpServerParams {
     /// Omitted keeps the stored password; empty clears it.
     #[arg(long, help = "help.arg.smtp-update-password")]
     pub password: Option<String>,
-    #[arg(long, help = "help.arg.smtp-from")]
-    pub from: String,
-    #[arg(long, help = "help.arg.smtp-provider")]
-    pub provider: Option<String>,
 }
 
 rpc_toolkit::reflect_ts!(UpdateSmtpServerParams);
@@ -596,12 +709,20 @@ pub async fn update(
         security,
         username,
         password,
-        from,
-        provider,
     }: UpdateSmtpServerParams,
 ) -> Result<(), Error> {
+    let host = host.trim().to_owned();
     ctx.db
         .mutate(|db| {
+            let effective = match &password {
+                Some(password) => Some(password.clone()),
+                None => self::password(db, &id)?,
+            };
+            reject_duplicate(
+                db,
+                &account_key(&host, port, security, &username, effective),
+                Some(&id),
+            )?;
             db.as_public_mut()
                 .as_smtp_servers_mut()
                 .as_idx_mut(&id)
@@ -611,8 +732,6 @@ pub async fn update(
                     server.port = port;
                     server.security = security;
                     server.username = username;
-                    server.from = from;
-                    server.provider = provider;
                     Ok(())
                 })?;
             if let Some(password) = password {
@@ -711,6 +830,7 @@ fn remove_in(db: &mut DatabaseModel, id: &SmtpServerId, force: bool) -> Result<(
     db.as_private_mut().as_smtp_credentials_mut().remove(id)?;
     if db.as_private().as_legacy_smtp_server().de()?.as_ref() == Some(id) {
         db.as_private_mut().as_legacy_smtp_server_mut().ser(&None)?;
+        db.as_private_mut().as_legacy_smtp_from_mut().ser(&None)?;
     }
     Ok(())
 }
@@ -722,6 +842,8 @@ fn remove_in(db: &mut DatabaseModel, id: &SmtpServerId, force: bool) -> Result<(
 pub struct TestSmtpServerParams {
     #[arg(help = "help.arg.smtp-server-id", value_parser = parse_id)]
     pub id: SmtpServerId,
+    #[arg(long, help = "help.arg.smtp-from")]
+    pub from: String,
     #[arg(help = "help.arg.smtp-to")]
     pub to: String,
 }
@@ -731,7 +853,7 @@ rpc_toolkit::reflect_ts!(TestSmtpServerParams);
 /// Sends a test message through a stored server.
 pub async fn test(
     ctx: RpcContext,
-    TestSmtpServerParams { id, to }: TestSmtpServerParams,
+    TestSmtpServerParams { id, from, to }: TestSmtpServerParams,
 ) -> Result<(), Error> {
     let value = {
         let db = ctx.db.peek().await;
@@ -741,7 +863,7 @@ pub async fn test(
             .as_idx(&id)
             .or_not_found(&id)?
             .de()?;
-        value_of(&db, &id, server, None)?
+        value_of(&db, &id, server, from)?
     };
     crate::system::test_smtp(
         ctx,
@@ -767,8 +889,8 @@ pub struct AssignSmtpServerParams {
     pub id: SmtpServerId,
     #[arg(help = "help.arg.package-id")]
     pub package_id: PackageId,
-    #[arg(long, help = "help.arg.smtp-assignment-from")]
-    pub from: Option<String>,
+    #[command(flatten)]
+    pub from: SmtpSender,
 }
 
 rpc_toolkit::reflect_ts!(AssignSmtpServerParams);
@@ -781,6 +903,7 @@ pub async fn assign(
         from,
     }: AssignSmtpServerParams,
 ) -> Result<(), Error> {
+    let from = from.normalized()?;
     ctx.db
         .mutate(|db| {
             require_capable(db, &package_id)?;
@@ -824,6 +947,7 @@ mod tests {
                 "private": {
                     "smtpCredentials": {},
                     "legacySmtpServer": null,
+                    "legacySmtpFrom": null,
                     "smtpImportPending": [],
                 },
             }))
@@ -848,22 +972,18 @@ mod tests {
         let package = "mail-app".parse().unwrap();
         let original = ImportSmtpSource::Value {
             value: server("original.example.com"),
-            provider: None,
             name: None,
         };
         open_import_window(&mut db, &package).unwrap();
-        let imported = import_in(&mut db, &package, "Mail", original.clone(), None).unwrap();
+        let imported = import_in(&mut db, &package, original.clone(), None).unwrap();
         assert!(imported.is_some());
         assert_eq!(
-            import_in(&mut db, &package, "Mail", original.clone(), None).unwrap(),
+            import_in(&mut db, &package, original.clone(), None).unwrap(),
             imported,
         );
 
         clear_assignment(&mut db, &package).unwrap();
-        assert_eq!(
-            import_in(&mut db, &package, "Mail", original, None).unwrap(),
-            None,
-        );
+        assert_eq!(import_in(&mut db, &package, original, None).unwrap(), None,);
         assert_eq!(db.as_public().as_smtp_servers().keys().unwrap().len(), 1);
         assert_eq!(resolve(&db, &package).unwrap(), None);
     }
@@ -876,13 +996,9 @@ mod tests {
         clear_assignment(&mut db, &package).unwrap();
         let source = ImportSmtpSource::Value {
             value: server("smtp.example.com"),
-            provider: None,
             name: None,
         };
-        assert_eq!(
-            import_in(&mut db, &package, "Mail", source, None).unwrap(),
-            None
-        );
+        assert_eq!(import_in(&mut db, &package, source, None).unwrap(), None);
         assert!(db.as_public().as_smtp_servers().keys().unwrap().is_empty());
     }
 
@@ -891,8 +1007,14 @@ mod tests {
         let mut db = db();
         let package = "mail-app".parse().unwrap();
         let value = server("smtp.example.com");
-        let id = import_server(&mut db, "Mail", value.clone(), None, None).unwrap();
-        assign_in(&mut db, &id, &package, None).unwrap();
+        let id = import_server(&mut db, value.clone(), None).unwrap();
+        assign_in(
+            &mut db,
+            &id,
+            &package,
+            SmtpSender::parse(&value.from).unwrap(),
+        )
+        .unwrap();
 
         finish_installation(&mut db, &package, true).unwrap();
         assert_eq!(resolve(&db, &package).unwrap(), Some(value));
@@ -911,16 +1033,177 @@ mod tests {
         let mut db = db();
         let package = "mail-app".parse().unwrap();
         let value = server("smtp.example.com");
-        let id = import_server(&mut db, "Mail", value.clone(), None, None).unwrap();
+        let id = import_server(&mut db, value.clone(), None).unwrap();
         db.as_private_mut()
             .as_legacy_smtp_server_mut()
             .ser(&Some(id))
+            .unwrap();
+        db.as_private_mut()
+            .as_legacy_smtp_from_mut()
+            .ser(&Some(value.from.clone()))
             .unwrap();
 
         assert_eq!(SmtpRead::compat(true).read(&db, &package).unwrap(), None);
         assert_eq!(
             SmtpRead::compat(false).read(&db, &package).unwrap(),
             Some(value)
+        );
+    }
+
+    #[test]
+    fn imports_of_one_account_share_a_server_and_keep_their_senders() {
+        let mut db = db();
+        let (first, second): (PackageId, PackageId) =
+            ("nextcloud".parse().unwrap(), "gitea".parse().unwrap());
+        let mut value = server("smtp.example.com");
+        for (package, from) in [
+            (&first, "Cloud <sender@example.com>"),
+            (&second, "Git <sender@example.com>"),
+        ] {
+            value.from = from.to_owned();
+            open_import_window(&mut db, package).unwrap();
+            let source = ImportSmtpSource::Value {
+                value: SmtpValue {
+                    host: " SMTP.Example.com ".to_owned(),
+                    ..value.clone()
+                },
+                name: None,
+            };
+            import_in(&mut db, package, source, None).unwrap();
+        }
+        assert_eq!(db.as_public().as_smtp_servers().keys().unwrap().len(), 1);
+        assert_eq!(
+            resolve(&db, &first).unwrap().unwrap().from,
+            "Cloud <sender@example.com>"
+        );
+        assert_eq!(
+            resolve(&db, &second).unwrap().unwrap().from,
+            "Git <sender@example.com>"
+        );
+    }
+
+    #[test]
+    fn another_password_or_account_is_not_a_duplicate() {
+        let mut db = db();
+        let value = server("smtp.example.com");
+        let id = import_server(&mut db, value.clone(), None).unwrap();
+        let key = |host: &str, username: &str, password: &str| {
+            account_key(
+                host,
+                value.port,
+                value.security,
+                username,
+                Some(password.to_owned()),
+            )
+        };
+        assert!(
+            reject_duplicate(
+                &db,
+                &key("SMTP.example.com ", "sender", "example-password"),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            reject_duplicate(
+                &db,
+                &key("smtp.example.com", "sender", "example-password"),
+                Some(&id)
+            )
+            .is_ok()
+        );
+        assert!(
+            reject_duplicate(
+                &db,
+                &key("smtp.example.com", "sender", "other-password"),
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            reject_duplicate(
+                &db,
+                &key("smtp.example.com", "other", "example-password"),
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_sender_composes_the_address_recipients_see() {
+        let sender = |name: Option<&str>| SmtpSender {
+            name: name.map(str::to_owned),
+            account: " news ".to_owned(),
+            domain: "example.com ".to_owned(),
+        };
+        assert_eq!(
+            sender(Some(" Example News "))
+                .normalized()
+                .unwrap()
+                .address()
+                .unwrap(),
+            "Example News <news@example.com>"
+        );
+        assert_eq!(
+            sender(Some("")).normalized().unwrap().address().unwrap(),
+            "news@example.com"
+        );
+        assert_eq!(
+            sender(Some("Smith, Jo"))
+                .normalized()
+                .unwrap()
+                .address()
+                .unwrap(),
+            "\"Smith, Jo\" <news@example.com>"
+        );
+        assert!(
+            SmtpSender {
+                name: None,
+                account: "news".to_owned(),
+                domain: "not a domain".to_owned(),
+            }
+            .normalized()
+            .is_err()
+        );
+        assert_eq!(
+            SmtpSender::parse("Example News <news@example.com>").unwrap(),
+            sender(Some("Example News")).normalized().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_legacy_import_sends_as_the_server_wide_setting_or_its_custom_from() {
+        let mut db = db();
+        let value = server("smtp.example.com");
+        let id = import_server(&mut db, value, None).unwrap();
+        db.as_private_mut()
+            .as_legacy_smtp_server_mut()
+            .ser(&Some(id))
+            .unwrap();
+        db.as_private_mut()
+            .as_legacy_smtp_from_mut()
+            .ser(&Some("Server <server@example.com>".to_owned()))
+            .unwrap();
+        let (plain, custom): (PackageId, PackageId) =
+            ("plain".parse().unwrap(), "custom".parse().unwrap());
+        for (package, from) in [(&plain, None), (&custom, Some("App <app@example.com>"))] {
+            open_import_window(&mut db, package).unwrap();
+            import_in(
+                &mut db,
+                package,
+                ImportSmtpSource::LegacySystem,
+                from.map(str::to_owned),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            resolve(&db, &plain).unwrap().unwrap().from,
+            "Server <server@example.com>"
+        );
+        assert_eq!(
+            resolve(&db, &custom).unwrap().unwrap().from,
+            "App <app@example.com>"
         );
     }
 }

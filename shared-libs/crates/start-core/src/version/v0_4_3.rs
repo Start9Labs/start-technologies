@@ -85,6 +85,7 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
     if smtp.is_null() {
         if let Some(private) = db.get_mut("private").and_then(Value::as_object_mut) {
             private.remove("legacySmtpServer");
+            private.remove("legacySmtpFrom");
         }
         return Ok(());
     }
@@ -99,7 +100,6 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
         "port": smtp["port"],
         "security": smtp.get("security").cloned().unwrap_or_else(|| json!("starttls")),
         "username": smtp["username"],
-        "from": smtp["from"],
     });
     let servers = db
         .get_mut("public")
@@ -112,7 +112,6 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
     let server = servers.entry(id.clone()).or_insert_with(|| {
         json!({
             "name": host,
-            "provider": null,
             "assignments": {},
         })
     });
@@ -134,6 +133,7 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
             json!({ "password": smtp.get("password").cloned().unwrap_or(Value::Null) }),
         );
     private.insert("legacySmtpServer".into(), json!(&*id));
+    private.insert("legacySmtpFrom".into(), smtp["from"].clone());
     Ok(())
 }
 
@@ -149,7 +149,7 @@ fn restore_system_smtp(db: &mut Value) -> Result<(), Error> {
     let smtp = json!({
         "host": server["host"],
         "port": server["port"],
-        "from": server["from"],
+        "from": db["private"]["legacySmtpFrom"],
         "username": server["username"],
         "password": db["private"]["smtpCredentials"][id]["password"],
         "security": server["security"],
@@ -572,7 +572,11 @@ mod tests {
         assert_eq!(servers.len(), 1);
         let (id, server) = servers.iter().next().unwrap();
         assert_eq!(server["name"], json!("smtp.example.com"));
-        assert_eq!(server["from"], json!("Server <server@example.com>"));
+        assert!(server.get("from").is_none());
+        assert_eq!(
+            db["private"]["legacySmtpFrom"],
+            json!("Server <server@example.com>")
+        );
         assert!(server.get("password").is_none());
         assert_eq!(
             db["private"]["smtpCredentials"][&**id]["password"],

@@ -1,7 +1,12 @@
 import { Component, computed, inject } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { RouterLink } from '@angular/router'
-import { TuiCell, TuiDialogContext, TuiTitle } from '@taiga-ui/core'
+import {
+  TuiCell,
+  TuiCellStretch,
+  TuiDialogContext,
+  TuiTitle,
+} from '@taiga-ui/core'
 import { TuiAvatar } from '@taiga-ui/kit'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { PatchDB } from 'patch-db-client'
@@ -15,6 +20,7 @@ import { getCurrentManifest } from 'src/app/utils/get-package-data'
     @for (service of services(); track service.id) {
       <a
         tuiCell
+        tuiCellStretch
         [routerLink]="['/services', service.id, 'email']"
         (click)="context.completeWith()"
       >
@@ -25,7 +31,20 @@ import { getCurrentManifest } from 'src/app/utils/get-package-data'
       </a>
     }
   `,
-  imports: [RouterLink, TuiAvatar, TuiCell, TuiTitle, PkgIconDirective],
+  styles: `
+    :host {
+      display: block;
+      --tui-padding-inline: 1rem;
+    }
+  `,
+  imports: [
+    RouterLink,
+    TuiAvatar,
+    TuiCell,
+    TuiCellStretch,
+    TuiTitle,
+    PkgIconDirective,
+  ],
 })
 export class SmtpUsedBy {
   protected readonly context = injectContext<TuiDialogContext<void, string[]>>()

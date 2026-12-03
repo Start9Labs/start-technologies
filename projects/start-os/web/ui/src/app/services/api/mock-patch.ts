@@ -216,19 +216,27 @@ export const mockPatchData: DataModel = {
       port: 465,
       security: 'tls',
       username: 'me@gmail.com',
-      from: 'My Server <me@gmail.com>',
-      provider: 'gmail',
-      assignments: { nextcloud: { from: null } },
+      assignments: {
+        nextcloud: {
+          from: { name: 'Nextcloud', account: 'me', domain: 'gmail.com' },
+        },
+      },
     },
     MOCKSMTPLEGACY34567ABCDEFGHIJKLM: {
-      name: 'mail.example.com (from Vaultwarden)',
+      name: '(Imported)',
       host: 'mail.example.com',
       port: 587,
       security: 'starttls',
       username: 'vault',
-      from: 'Vaultwarden <vault@example.com>',
-      provider: null,
-      assignments: {},
+      assignments: {
+        vaultwarden: {
+          from: {
+            name: 'Vaultwarden',
+            account: 'vault',
+            domain: 'example.com',
+          },
+        },
+      },
     },
   },
   sharedVolumes: {

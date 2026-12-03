@@ -1,12 +1,35 @@
 import { inject, Service } from '@angular/core'
 import { i18nPipe, TaskService } from '@start9labs/shared'
 import { inputSpec, ISB, IST, T } from '@start9labs/start-core'
-import { firstValueFrom } from 'rxjs'
+import { toSignal } from '@angular/core/rxjs-interop'
+import { firstValueFrom, from, map } from 'rxjs'
 
 import { FormComponent } from 'src/app/routes/portal/components/form.component'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
+
+/** The preset, and region where it has them, a host belongs to; anything else is "other". */
+function presetFor(
+  host: string,
+  variants: IST.ValueSpecUnion['variants'],
+): { preset: string; region?: string } {
+  const normalized = host.trim().toLowerCase()
+  const fixes = (spec: IST.InputSpec) => {
+    const field = spec['host']
+    return field?.type === 'text' && field.default === normalized
+  }
+  for (const [preset, { spec }] of Object.entries(variants)) {
+    if (fixes(spec)) return { preset }
+    const regions = spec['region']
+    if (regions?.type !== 'union') continue
+    const region = Object.entries(regions.variants).find(([, v]) =>
+      fixes(v.spec),
+    )
+    if (region) return { preset, region: region[0] }
+  }
+  return { preset: 'other' }
+}
 
 @Service()
 export class SmtpServerForm {
@@ -27,9 +50,21 @@ export class SmtpServerForm {
     provider: ISB.Value.union({
       name: this.i18n.transform('Provider'),
       default: 'gmail',
-      variants: inputSpec.constants.smtpProviderVariants,
+      variants: inputSpec.constants.systemSmtpProviderVariants,
     }),
   })
+
+  private readonly providers = toSignal(
+    from(this.formSpec()).pipe(
+      map(spec => (spec['provider'] as IST.ValueSpecUnion).variants),
+    ),
+    { initialValue: {} as IST.ValueSpecUnion['variants'] },
+  )
+
+  /** The display name of the preset the server's host belongs to. */
+  providerName({ host }: T.SmtpServer) {
+    return this.providers()[presetFor(host, this.providers()).preset]?.name
+  }
 
   /** Adds a server; resolves to its id, or `null` when cancelled. */
   async add(): Promise<string | null> {
@@ -52,28 +87,17 @@ export class SmtpServerForm {
     })
   }
 
-  private async formSpec() {
-    const spec = await configBuilderToSpec(this.spec)
-    const provider = spec['provider'] as IST.ValueSpecUnion
-    for (const { spec: fields } of Object.values(provider.variants)) {
-      Object.assign(fields['from']!, {
-        name: this.i18n.transform('Default from'),
-        description: this.i18n.transform(
-          'Services send from this address unless they set their own.',
-        ),
-      })
-    }
-    return spec
+  private formSpec() {
+    return configBuilderToSpec(this.spec)
   }
 
-  private server({ provider }: typeof this.spec._TYPE) {
-    const { security, password, ...rest } = provider.value
+  private server({ provider: { value } }: typeof this.spec._TYPE) {
     return {
-      ...rest,
-      password: password || null,
-      security: security.selection,
-      port: Number(security.value.port),
-      provider: provider.selection === 'other' ? null : provider.selection,
+      host: 'region' in value ? value.region.value.host : value.host,
+      username: value.username,
+      password: value.password || null,
+      security: value.security.selection,
+      port: Number(value.security.value.port),
     }
   }
 
@@ -84,20 +108,24 @@ export class SmtpServerForm {
   ) {
     const spec = await this.formSpec()
     const { variants } = spec['provider'] as IST.ValueSpecUnion
+    const preset = server && presetFor(server.host, variants)
     const value = server && {
       name: server.name,
       provider: {
-        selection:
-          server.provider && Object.hasOwn(variants, server.provider)
-            ? server.provider
-            : 'other',
+        selection: preset!.preset,
         value: {
-          host: server.host,
+          ...(preset!.region
+            ? {
+                region: {
+                  selection: preset!.region,
+                  value: { host: server.host },
+                },
+              }
+            : { host: server.host }),
           security: {
             selection: server.security,
             value: { port: String(server.port) },
           },
-          from: server.from,
           username: server.username,
           password: null,
         },
