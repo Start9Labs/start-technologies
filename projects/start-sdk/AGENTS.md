@@ -14,7 +14,7 @@ Node.js v22+ (nvm recommended), npm, and GNU Make.
 - `dist/` — build output (generated; what publishes to npm). **`@start9labs/start-core` is the only `bundleDependencies` entry**, because it is a `file:` dependency that is never published and so nothing downstream could resolve it. Keep it that way: anything else added to that array reaches consuming packages as an `inBundle` entry that neither `overrides` nor `npm audit fix` can touch, which makes an SDK release the only way to clear an advisory against it. The package toolchain — `typescript`, `prettier`, `eslint`, `typescript-eslint`, `@vercel/ncc`, `@types/node` — ships as ordinary `dependencies` that hoist into each package's own `node_modules`, which is what lets a packager override one and what puts `tsc`/`tsserver` where an editor looks for them. **Container-runtime consumes the built `dist/`, not the source.**
 - `Makefile` — build orchestration for the SDK itself.
 - `check-consumers.sh` — type-checks service packages against the built `dist/` and the last published version, and fails on any error the build introduces.
-- `unpublished-sdk.mjs` — runs a command whose npm installs a built SDK tarball (`make start-sdk.tgz`) as though npm served its version. The shared package CI's `install-package-deps` action uses it when a package's lockfile pins an SDK version npm lacks, building that version from `master`; helix's alpha packaging workspaces use it the same way. Not shipped in `dist/`.
+- `unpublished-sdk.mjs` — supplies a built SDK tarball (`make start-sdk.tgz`) to npm before publication. Published versions use the upstream registry's metadata and tarball. The shared package CI's `install-package-deps` action builds from `master` when an SDK lock entry has no integrity hash and the registry reports that version missing; Helix's alpha workspaces also use this overlay.
 - `s9pk.mk`, `check-cli.mjs`, `pack.mjs`, `tsconfig.base.json` — build plumbing shipped _inside_ the published package for service packages to `include`/`extends`. Marked DO NOT EDIT in the consuming-package contract; edits here change the contract for every package.
 - `docs/` — the "Service Packaging" mdbook (`book.toml`), published at docs.start9.com/packaging. Also carries `package-template/` and the workspace agent context. See [Docs](#the-docs-mdbook).
 - `changelog/` — pending release fragments; `CHANGELOG.md` — generated release history.
@@ -50,12 +50,18 @@ npm link @start9labs/start-sdk   # from your service package
 
 This symlinks the built `dist/` into your global `node_modules`, so the package picks up local SDK changes.
 
-To pin a version npm does not serve yet, as alpha (`preview/`) package branches do, install through the overlay instead. The lockfile then records the npmjs.org URL with no integrity, the entry publication leaves valid, and the shared package CI builds the same version from `master`:
+To pin an unpublished SDK version, install through the overlay. The lockfile records the npmjs.org URL without an integrity hash. Package CI can use the same lockfile with a later `master` build or the published tarball while the locked dependency graph stays compatible. Refresh the lockfile when SDK dependency requirements change.
 
 ```bash
-make start-sdk.tgz                                                      # from projects/start-sdk/
-node <sdk>/unpublished-sdk.mjs <sdk>/start-sdk.tgz npm install @start9labs/start-sdk@<version>   # from your service package
+# From projects/start-sdk/
+make start-sdk.tgz
+
+# From the service package
+node <sdk>/unpublished-sdk.mjs <sdk>/start-sdk.tgz \
+  npm install --save-exact @start9labs/start-sdk@<version>
 ```
+
+Package CI builds on `preview/` branches use the alpha `start-cli`. The release workflow uses the released CLI and plain `npm ci`.
 
 ## Cutting a release
 

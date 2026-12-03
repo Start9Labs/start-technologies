@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Runs a command whose npm resolves one locally built package tarball as if
-// it were published, so a lockfile can pin an SDK version npm does not serve yet.
-//
-//   node unpublished-sdk.mjs <package.tgz> <command> [args...]
-//
-// Every other request redirects to the inherited registry. The served version
-// carries no integrity and npmjs.org's tarball URL, which npm fetches through
-// the configured registry: a lockfile pinning it is the one publication leaves valid.
 import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -23,38 +15,58 @@ const manifest = JSON.parse(
   }),
 )
 const bytes = readFileSync(tarball)
-const upstream = (
-  process.env.npm_config_registry || 'https://registry.npmjs.org/'
-).replace(/\/?$/, '/')
+const npmRegistry = 'https://registry.npmjs.org'
+const upstream = (process.env.npm_config_registry || npmRegistry).replace(
+  /\/?$/,
+  '/',
+)
+const escapedName = manifest.name.replace('/', '%2f')
 const tarballPath = `/${manifest.name}/-/${manifest.name.split('/').pop()}-${manifest.version}.tgz`
+
+async function upstreamPackument(resource, accept = 'application/json') {
+  const response = await fetch(`${upstream}${resource}`, { headers: { accept } })
+  if (response.status === 404)
+    return { name: manifest.name, 'dist-tags': {}, versions: {} }
+  if (!response.ok) throw new Error(`${upstream} answered ${response.status}`)
+  return response.json()
+}
+
+function redirect(res, location) {
+  res.writeHead(307, { location })
+  res.end()
+}
 
 const server = createServer(async (req, res) => {
   try {
+    const resource = req.url.slice(1)
     const path = decodeURIComponent(req.url.split('?')[0])
-    if (req.method === 'GET' && path === `/${manifest.name}`) {
-      const response = await fetch(`${upstream}${req.url.slice(1)}`, {
-        headers: { accept: req.headers.accept ?? 'application/json' },
-      })
-      if (!response.ok && response.status !== 404)
-        throw new Error(`${upstream} answered ${response.status}`)
-      const document =
-        response.status === 404
-          ? { name: manifest.name, 'dist-tags': {}, versions: {} }
-          : await response.json()
-      document.versions[manifest.version] ??= {
-        ...manifest,
-        dist: { tarball: `https://registry.npmjs.org${tarballPath}` },
-      }
-      delete document.modified
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(document))
-    } else if (req.method === 'GET' && path === tarballPath) {
+    const requestsTarball = path === tarballPath
+    if (
+      req.method !== 'GET' ||
+      (!requestsTarball && path !== `/${manifest.name}`)
+    )
+      return redirect(res, `${upstream}${resource}`)
+
+    const document = await upstreamPackument(
+      requestsTarball ? escapedName : resource,
+      requestsTarball ? undefined : req.headers.accept,
+    )
+    const published = document.versions[manifest.version]
+    if (requestsTarball) {
+      if (published) return redirect(res, published.dist.tarball)
       res.writeHead(200, { 'content-type': 'application/octet-stream' })
       res.end(bytes)
-    } else {
-      res.writeHead(307, { location: `${upstream}${req.url.slice(1)}` })
-      res.end()
+      return
     }
+
+    document.versions[manifest.version] ??= {
+      ...manifest,
+      // An unpublished SDK uses a portable URL without an integrity hash.
+      dist: { tarball: `${npmRegistry}${tarballPath}` },
+    }
+    delete document.modified
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(document))
   } catch (error) {
     res.writeHead(502)
     res.end(String(error))
@@ -68,14 +80,19 @@ const child = spawn(command, args, {
   stdio: 'inherit',
   env: { ...process.env, npm_config_registry: `${origin}/` },
 })
+const forwardSignal = signal => child.kill(signal)
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
-  process.on(signal, () => child.kill(signal))
+  process.on(signal, forwardSignal)
 child.on('error', error => {
   console.error(`unpublished-sdk: ${command}: ${error.message}`)
   process.exit(127)
 })
 child.on('exit', (code, signal) => {
   server.close()
-  if (signal) process.kill(process.pid, signal)
-  else process.exit(code ?? 1)
+  if (signal) {
+    process.off(signal, forwardSignal)
+    process.kill(process.pid, signal)
+  } else {
+    process.exit(code ?? 1)
+  }
 })

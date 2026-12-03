@@ -1,8 +1,9 @@
 name: 'Install Package Dependencies'
 description: |
   Runs `npm ci` for a service package. When its lockfile pins an
-  @start9labs/start-sdk version npm does not serve, builds that version from
-  start-technologies master and installs it through projects/start-sdk/unpublished-sdk.mjs.
+  @start9labs/start-sdk version without an integrity hash and npm does not serve it,
+  builds that version from start-technologies master and installs it through
+  projects/start-sdk/unpublished-sdk.mjs.
 inputs:
   sdk-source:
     description: 'Git URL of the start-technologies repository that builds an unpublished SDK.'
@@ -15,10 +16,9 @@ runs:
       env:
         SDK_SOURCE: ${{ inputs.sdk-source }}
       run: |
-        pin=$(jq -r '.packages["node_modules/@start9labs/start-sdk"].version // empty' package-lock.json 2>/dev/null || true)
+        pin=$(jq -r '.packages["node_modules/@start9labs/start-sdk"] | select(.integrity == null) | .version // empty' package-lock.json 2>/dev/null || true)
         if [ -z "$pin" ] || lookup=$(npm view "@start9labs/start-sdk@$pin" version 2>&1); then
-          npm ci
-          exit 0
+          exec npm ci
         fi
         case "$lookup" in
           *E404*) ;;
@@ -29,8 +29,10 @@ runs:
         esac
 
         echo "@start9labs/start-sdk $pin is not published; building it from $SDK_SOURCE master."
-        source="$(mktemp -d)/start-technologies"
-        git clone --quiet --depth 1 --filter=blob:none --sparse "$SDK_SOURCE" "$source"
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        source="$scratch/start-technologies"
+        git clone --quiet --branch master --depth 1 --filter=blob:none --sparse "$SDK_SOURCE" "$source"
         git -C "$source" sparse-checkout set build projects/start-sdk shared-libs/ts-modules/start-core shared-libs/ts-modules/scripts
         sdk="$source/projects/start-sdk"
         make -C "$sdk" start-sdk.tgz

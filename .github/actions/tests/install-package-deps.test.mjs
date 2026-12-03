@@ -22,7 +22,7 @@ const action = yaml.load(
 )
 const step = action.runs.steps[0]
 
-function fixture(t, { pin, lookup, masterVersion }) {
+function fixture(t, { pin, integrity, lookup, masterVersion }) {
   const dir = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const bin = join(dir, 'bin')
@@ -42,7 +42,7 @@ function fixture(t, { pin, lookup, masterVersion }) {
     join(pkg, 'package-lock.json'),
     JSON.stringify({
       packages: pin
-        ? { 'node_modules/@start9labs/start-sdk': { version: pin } }
+        ? { 'node_modules/@start9labs/start-sdk': { version: pin, integrity } }
         : {},
     }),
   )
@@ -81,7 +81,18 @@ function fixture(t, { pin, lookup, masterVersion }) {
   return { ...result, commands }
 }
 
-test('a published SDK pin installs with plain npm ci', t => {
+test('an integrity-pinned SDK installs without querying registry metadata', t => {
+  const run = fixture(t, {
+    pin: '4.1.0',
+    integrity: 'sha512-published',
+    lookup: 'echo "npm error code ENOTCACHED" >&2; exit 1',
+    masterVersion: '5.0.0',
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm ci'])
+})
+
+test('an unhashed SDK pin that is now published installs with plain npm ci', t => {
   const run = fixture(t, {
     pin: '4.1.0',
     lookup: 'echo 4.1.0',
