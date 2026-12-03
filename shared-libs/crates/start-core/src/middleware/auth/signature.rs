@@ -1188,7 +1188,7 @@ mod tests {
             ("127.0.0.1", "127.0.0.1", Some("lo"), true),
             ("::1", "::1", Some("lo"), true),
             ("172.16.0.1", "172.16.0.3", Some("lxcbr0"), false),
-            (bridge_v6.as_str(), "fd00::2", Some("lxcbr0"), false),
+            (bridge_v6.as_str(), "fd00:3::3", Some("lxcbr0"), false),
             (os_listen.as_str(), "172.16.0.3", None, false),
             (os_listen_v6.as_str(), "fd00:3::3", None, false),
         ] {

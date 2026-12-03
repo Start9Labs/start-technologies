@@ -10,6 +10,7 @@ pub mod gateway;
 pub mod host;
 pub mod http;
 pub(crate) mod ingress;
+pub mod isolation;
 pub mod keys;
 pub mod mdns;
 pub mod net_controller;

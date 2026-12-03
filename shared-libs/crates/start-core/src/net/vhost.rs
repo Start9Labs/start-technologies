@@ -33,7 +33,6 @@ use crate::context::{CliContext, RpcContext};
 use crate::db::model::Database;
 use crate::db::model::public::{AcmeSettings, NetworkInterfaceInfo};
 use crate::db::{DbAccessByKey, DbAccessMut};
-use crate::lxc::slot::{CONTAINER_NET, CONTAINER_NET_V6};
 use crate::mcp::{EFFECT, Effect};
 use crate::net::acme::{
     ACME_TLS_ALPN_NAME, AcmeCertStore, AcmeIssuance, AcmeProvider, AcmeTlsAlpnCache,
@@ -50,6 +49,7 @@ use crate::net::tls::{TlsHandler, TlsHandlerAction, TlsListener, TlsMetadata};
 use crate::net::transport::Transport;
 use crate::net::utils::{
     bind_mio_listener, gua_ips, ipv6_is_link_local, ipv6_is_local, is_private_client,
+    on_container_bridge,
 };
 use crate::net::web_server::{Accept, AcceptStream, ExtractVisitor, TcpMetadata, extract};
 use crate::notifications::NotificationLevel;
@@ -1180,14 +1180,6 @@ impl fmt::Debug for ProxyTarget {
             .field("passthrough", &self.passthrough)
             .field("preserve_source_ip", &self.preserve_source_ip)
             .finish()
-    }
-}
-
-/// Whether the address is on the container network.
-fn on_container_bridge(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => CONTAINER_NET.contains(&v4),
-        IpAddr::V6(v6) => CONTAINER_NET_V6.contains(&v6),
     }
 }
 
