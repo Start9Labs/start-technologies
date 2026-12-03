@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-smtp-assign 1  "assign "
+.SH NAME
+start\-cli\-smtp\-assign \- Assign an SMTP server to a service
+.SH SYNOPSIS
+\fBstart\-cli smtp assign\fR [\fB\-\-from\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIPACKAGE_ID\fR>
+.SH DESCRIPTION
+Assign an SMTP server to a service
+.SH OPTIONS
+.TP
+\fB\-\-from\fR \fI<FROM>\fR
+Sender address for this service, replacing the server\*(Aqs
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+SMTP server ID
+.TP
+<\fIPACKAGE_ID\fR>
+Package identifier

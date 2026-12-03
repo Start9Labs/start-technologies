@@ -1808,10 +1808,37 @@ export const SignalStrength: z.ZodInt = /* @__PURE__ */ z.int().meta({
   description:
     'So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal',
 })
+export const SmtpAssignment: z.ZodObject<{
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "Replaces the server's sender address for this service.",
+    }),
+}).meta({
+  id: 'SmtpAssignment',
+})
 export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
     id: 'SmtpSecurity',
   })
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export const SmtpServerId: z.ZodString = /* @__PURE__ */ z.string().meta({
+  id: 'SmtpServerId',
+  description: 'A 32-character uppercase base32 SMTP server identity.',
+})
 export const SshDeleteParams: z.ZodObject<{ fingerprint: z.ZodString }> =
   /* @__PURE__ */ object({ fingerprint: z.string() }).meta({
     id: 'SshDeleteParams',
@@ -3211,6 +3238,13 @@ export const GetServicePortForwardParams: z.ZodObject<{
 }).meta({
   id: 'GetServicePortForwardParams',
 })
+export const GetSmtpParams: z.ZodObject<{
+  callback: z.ZodDefault<z.ZodNullable<typeof CallbackId>>
+}> = /* @__PURE__ */ object({
+  callback: CallbackId.nullable().default(() => null),
+}).meta({
+  id: 'GetSmtpParams',
+})
 export const GetSslCertificateParams: z.ZodObject<{
   hostnames: z.ZodArray<z.ZodString>
   algorithm: z.ZodDefault<z.ZodNullable<typeof Algorithm>>
@@ -3239,13 +3273,6 @@ export const GetStatusParams: z.ZodObject<{
   callback: CallbackId.nullable().default(() => null),
 }).meta({
   id: 'GetStatusParams',
-})
-export const GetSystemSmtpParams: z.ZodObject<{
-  callback: z.ZodDefault<z.ZodNullable<typeof CallbackId>>
-}> = /* @__PURE__ */ object({
-  callback: CallbackId.nullable().default(() => null),
-}).meta({
-  id: 'GetSystemSmtpParams',
 })
 export const GrantedSharedVolume: z.ZodObject<{
   id: typeof SharedVolumeId
@@ -4645,6 +4672,39 @@ export const SignerInfo: z.ZodObject<{
 }).meta({
   id: 'SignerInfo',
 })
+export const SmtpServer: z.ZodObject<{
+  name: z.ZodString
+  host: z.ZodString
+  port: z.ZodInt
+  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
+  username: z.ZodString
+  from: z.ZodString
+  /**
+   * The provider preset the server was entered with.
+   */
+  provider: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  assignments: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SmtpAssignment>>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  host: z.string(),
+  port: z.int(),
+  security: wire(SmtpSecurity.optional(), SmtpSecurity),
+  username: z.string(),
+  from: z.string(),
+  /**
+   * The provider preset the server was entered with.
+   */
+  provider: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The provider preset the server was entered with.',
+    }),
+  assignments: z.record(z.string(), SmtpAssignment).default(() => ({})),
+}).meta({
+  id: 'SmtpServer',
+})
 export const SmtpValue: z.ZodCodec<
   z.ZodIntersection<
     z.ZodIntersection<
@@ -5350,6 +5410,79 @@ export const ImageConfigRepr: z.ZodObject<{
 }).meta({
   id: 'ImageConfigRepr',
 })
+export const ImportSmtpSource: z.ZodUnion<
+  readonly [
+    z.ZodObject<{
+      /**
+       * Closes the import window without assigning a server.
+       */
+      kind: z.ZodLiteral<'none'>
+    }>,
+    z.ZodObject<{
+      /**
+       * Assigns the server the server-wide setting became, while it remains.
+       */
+      kind: z.ZodLiteral<'legacySystem'>
+    }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * Assigns an identical existing server, or a new one with these values.
+         */
+        kind: z.ZodLiteral<'value'>
+      }>,
+      z.ZodObject<{
+        value: typeof SmtpValue
+        provider: z.ZodDefault<z.ZodNullable<z.ZodString>>
+        name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+      }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    object({
+      /**
+       * Closes the import window without assigning a server.
+       */
+      kind: z.literal('none').meta({
+        description: 'Closes the import window without assigning a server.',
+      }),
+    }),
+    object({
+      /**
+       * Assigns the server the server-wide setting became, while it remains.
+       */
+      kind: z.literal('legacySystem').meta({
+        description:
+          'Assigns the server the server-wide setting became, while it remains.',
+      }),
+    }),
+    z.intersection(
+      object({
+        /**
+         * Assigns an identical existing server, or a new one with these values.
+         */
+        kind: z.literal('value').meta({
+          description:
+            'Assigns an identical existing server, or a new one with these values.',
+        }),
+      }),
+      object({
+        value: SmtpValue,
+        provider: z
+          .string()
+          .nullable()
+          .default(() => null),
+        name: z
+          .string()
+          .nullable()
+          .default(() => null),
+      }),
+    ),
+  ])
+  .meta({
+    id: 'ImportSmtpSource',
+  })
 export const InitProgressRes: z.ZodObject<{
   progress: typeof FullProgress
   /**
@@ -6705,6 +6838,27 @@ export const ImageConfig: z.ZodCodec<
 ).meta({
   id: 'ImageConfig',
 })
+export const ImportSmtpParams: z.ZodObject<{
+  source: typeof ImportSmtpSource
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  source: ImportSmtpSource,
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "Replaces the server's sender address for this service.",
+    }),
+}).meta({
+  id: 'ImportSmtpParams',
+})
 export const Metrics: z.ZodObject<{
   general: typeof MetricsGeneral
   memory: typeof MetricsMemory
@@ -7200,6 +7354,10 @@ export const Manifest: z.ZodIntersection<
      * Enables user-managed grants to shared volumes; grants default to none.
      */
     sharedVolumes: z.ZodDefault<z.ZodBoolean>
+    /**
+     * Lets the user assign the service one of the server's SMTP servers; none is assigned by default.
+     */
+    smtp: z.ZodDefault<z.ZodBoolean>
     dependencies: z.ZodCodec<
       z.ZodOptional<typeof Dependencies>,
       typeof Dependencies
@@ -7228,6 +7386,16 @@ export const Manifest: z.ZodIntersection<
         .meta({
           description:
             'Enables user-managed grants to shared volumes; grants default to none.',
+        }),
+      /**
+       * Lets the user assign the service one of the server's SMTP servers; none is assigned by default.
+       */
+      smtp: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            "Lets the user assign the service one of the server's SMTP servers; none is assigned by default.",
         }),
       dependencies: wire(Dependencies.optional(), Dependencies),
       hardwareRequirements: wire(
@@ -7589,7 +7757,6 @@ export const ServerInfo: z.ZodObject<{
   zram: z.ZodDefault<z.ZodBoolean>
   governor: z.ZodDefault<z.ZodNullable<typeof Governor>>
   epp: z.ZodDefault<z.ZodNullable<typeof Epp>>
-  smtp: z.ZodDefault<z.ZodNullable<typeof SmtpValue>>
   nut: z.ZodCodec<z.ZodOptional<typeof NutConfig>, typeof NutConfig>
   echoipUrls: z.ZodCodec<
     z.ZodOptional<z.ZodArray<z.ZodString>>,
@@ -7656,7 +7823,6 @@ export const ServerInfo: z.ZodObject<{
   zram: z.boolean().default(() => false),
   governor: Governor.nullable().default(() => null),
   epp: Epp.nullable().default(() => null),
-  smtp: SmtpValue.nullable().default(() => null),
   nut: wire(NutConfig.optional(), NutConfig),
   echoipUrls: wire(z.array(z.string()).optional(), z.array(z.string())),
   ram: z.int(),
@@ -7690,6 +7856,7 @@ export const Public: z.ZodObject<{
   osUpdateCache: z.ZodDefault<z.ZodNullable<typeof OsUpdateCache>>
   disks: z.ZodDefault<z.ZodArray<typeof DiskInfo>>
   sharedVolumes: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SharedVolume>>
+  smtpServers: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SmtpServer>>
   backupTargets: z.ZodDefault<z.ZodRecord<z.ZodString, typeof BackupTarget>>
   /**
    * UI-owned state; backend domain logic accesses its contents only during migrations.
@@ -7714,6 +7881,7 @@ export const Public: z.ZodObject<{
   osUpdateCache: OsUpdateCache.nullable().default(() => null),
   disks: z.array(DiskInfo).default(() => []),
   sharedVolumes: z.record(z.string(), SharedVolume).default(() => ({})),
+  smtpServers: z.record(z.string(), SmtpServer).default(() => ({})),
   backupTargets: z.record(z.string(), BackupTarget).default(() => ({})),
   /**
    * UI-owned state; backend domain logic accesses its contents only during migrations.

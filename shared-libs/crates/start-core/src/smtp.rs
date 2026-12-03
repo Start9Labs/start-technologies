@@ -216,7 +216,8 @@ pub(crate) fn assign_in(
         .as_idx_mut(id)
         .or_not_found(id)?
         .as_assignments_mut()
-        .insert(package, &SmtpAssignment { from })
+        .insert(package, &SmtpAssignment { from })?;
+    Ok(())
 }
 
 pub(crate) fn close_import_window(
@@ -549,8 +550,8 @@ fn remove_in(db: &mut DatabaseModel, id: &SmtpServerId, force: bool) -> Result<(
                     "smtp.in-use",
                     packages = assigned
                         .iter()
-                        .map(|p| p.as_ref())
-                        .collect::<Vec<_>>()
+                        .map(|p| AsRef::<str>::as_ref(p))
+                        .collect::<Vec<&str>>()
                         .join(", ")
                 )
             ),
