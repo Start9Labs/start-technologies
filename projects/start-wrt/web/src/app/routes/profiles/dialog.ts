@@ -645,8 +645,7 @@ class AddProfile {
   }
 
   private getLanAccessType(): string {
-    if (!this.existing) return 'none'
-    const access = this.existing.lan_access
+    const access = this.existing?.lan_access ?? 'SAME_PROFILE'
     if (access === 'ALL') return 'all'
     if (access === 'SAME_PROFILE') return 'none'
     if (typeof access === 'object' && 'other_profiles' in access) {
