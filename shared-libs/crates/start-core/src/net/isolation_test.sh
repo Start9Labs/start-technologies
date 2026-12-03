@@ -17,7 +17,7 @@ ip link set eth0 up
 ip netns exec lan ip addr add 192.168.1.7/24 dev l0
 ip netns exec lan ip -6 addr add fd10::7/64 dev l0 nodad
 ip netns exec lan ip link set l0 up
-for net in 10.0.3.0/24 10.9.0.0/24 192.168.2.0/24; do
+for net in 172.16.0.0/16 10.9.0.0/24 192.168.2.0/24; do
     ip netns exec lan ip route add "$net" via 192.168.1.2
 done
 for net in fd00:3::/64 fd09::/64; do
@@ -39,19 +39,28 @@ ip netns exec tun ip link set t0 up
 ip netns exec tun ip route add default via 10.9.0.2
 ip netns exec tun ip -6 route add default via fd09::2
 
+# The container network as StartOS builds it: a port-less bridge holding the
+# server's addresses, and a routed veth per container (LXC router mode).
 ip link add "$BRIDGE" type bridge
-ip addr add 10.0.3.1/24 dev "$BRIDGE"
+ip addr add 172.16.0.1/16 dev "$BRIDGE"
+ip addr add 172.16.0.2/16 dev "$BRIDGE"
 ip -6 addr add fd00:3::1/64 dev "$BRIDGE" nodad
+ip -6 addr add fd00:3::2/64 dev "$BRIDGE" nodad
 ip link set "$BRIDGE" up
-ip link add vc type veth peer name c0
-ip link set vc master "$BRIDGE"
-ip link set vc up
+ip link add "$VETH" type veth peer name c0
 ip link set c0 netns ctr
-ip netns exec ctr ip addr add 10.0.3.5/24 dev c0
-ip netns exec ctr ip -6 addr add fd00:3::5/64 dev c0 nodad
+ip link set "$VETH" up
+sysctl -qw "net.ipv4.conf.$VETH.proxy_arp=1" "net.ipv6.conf.$VETH.proxy_ndp=1"
+ip -6 neigh add proxy fd00:3::1 dev "$VETH"
+ip route add 172.16.0.3/32 dev "$VETH"
+ip -6 route add fd00:3::3/128 dev "$VETH"
+ip netns exec ctr ip addr add 172.16.0.3/32 dev c0
+ip netns exec ctr ip -6 addr add fd00:3::3/128 dev c0 nodad
 ip netns exec ctr ip link set c0 up
-ip netns exec ctr ip route add default via 10.0.3.1
-ip netns exec ctr ip -6 route add default via fd00:3::1
+ip netns exec ctr ip route add 172.16.0.1 dev c0
+ip netns exec ctr ip route add default via 172.16.0.1 dev c0
+ip netns exec ctr ip -6 route add fd00:3::1 dev c0
+ip netns exec ctr ip -6 route add default via fd00:3::1 dev c0
 
 socat TCP6-LISTEN:8000,ipv6only=0,reuseaddr,fork SYSTEM:'echo host' &
 ip netns exec ctr socat TCP6-LISTEN:9000,ipv6only=0,reuseaddr,fork SYSTEM:'echo ctr' &
@@ -62,10 +71,10 @@ nft -f - <<EOF || exit 1
 add table ip forwards
 add chain ip forwards prerouting { type nat hook prerouting priority dstnat; }
 add chain ip forwards postrouting { type nat hook postrouting priority srcnat; }
-add rule ip forwards prerouting ip daddr 10.0.3.1 tcp dport 7000 dnat to 10.0.3.5:9000
-add rule ip forwards prerouting ip daddr 10.9.0.2 tcp dport 7001 dnat to 10.0.3.5:9000
-add rule ip forwards prerouting ip daddr 192.168.1.2 tcp dport 7002 dnat to 10.0.3.5:9000
-add rule ip forwards postrouting ip saddr 10.0.3.0/24 oifname != "$BRIDGE" masquerade
+add rule ip forwards prerouting ip daddr 172.16.0.1 tcp dport 7000 dnat to 172.16.0.3:9000
+add rule ip forwards prerouting ip daddr 10.9.0.2 tcp dport 7001 dnat to 172.16.0.3:9000
+add rule ip forwards prerouting ip daddr 192.168.1.2 tcp dport 7002 dnat to 172.16.0.3:9000
+add rule ip forwards postrouting ip saddr 172.16.0.0/16 oifname != { "$BRIDGE", "$VETH" } masquerade
 EOF
 nft "$ISOLATION" || exit 1
 for attempt in {1..100}; do
@@ -98,13 +107,15 @@ expect reached lan 192.168.1.2 8000
 
 nft "$LAN_SET" || exit 1
 
-expect blocked lan 10.0.3.1 8000
+expect blocked lan 172.16.0.1 8000
 expect blocked lan '[fd00:3::1]' 8000
+expect blocked lan 172.16.0.2 8000
+expect blocked lan '[fd00:3::2]' 8000
 expect blocked lan 10.9.0.2 8000
 expect blocked lan '[fd09::2]' 8000
-expect blocked lan 10.0.3.5 9000
-expect blocked lan '[fd00:3::5]' 9000
-expect blocked lan 10.0.3.1 7000
+expect blocked lan 172.16.0.3 9000
+expect blocked lan '[fd00:3::3]' 9000
+expect blocked lan 172.16.0.1 7000
 expect blocked lan 10.9.0.2 7001
 expect reached lan 192.168.1.2 8000
 expect reached lan '[fd10::2]' 8000
@@ -115,17 +126,19 @@ expect reached tun 10.9.0.2 8000
 expect reached tun '[fd09::2]' 8000
 expect reached tun 10.9.0.2 7001
 expect reached tun 192.168.2.2 8000
-expect blocked tun 10.0.3.1 8000
-expect blocked tun 10.0.3.5 9000
+expect blocked tun 172.16.0.1 8000
+expect blocked tun 172.16.0.3 9000
 
-expect reached ctr 10.0.3.1 8000
+expect reached ctr 172.16.0.1 8000
 expect reached ctr '[fd00:3::1]' 8000
+expect reached ctr 172.16.0.2 8000
+expect reached ctr '[fd00:3::2]' 8000
 expect reached ctr 10.9.0.2 8000
 expect reached ctr 192.168.1.7 9100
 
-expect reached host 10.0.3.1 8000
+expect reached host 172.16.0.1 8000
 expect reached host 10.9.0.2 8000
-expect reached host 10.0.3.5 9000
+expect reached host 172.16.0.3 9000
 
 # Reloading the table keeps the LAN addresses.
 nft "$ISOLATION" || exit 1

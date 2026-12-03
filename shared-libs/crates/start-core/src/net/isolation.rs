@@ -7,8 +7,9 @@
 //! listeners and port forwards bound to those addresses.
 //!
 //! Invariant: a packet reaches an address of the container bridge or of a
-//! WireGuard gateway, or a destination routed out the bridge, only when it
-//! arrives on that interface, on the bridge, or on loopback. Addresses of
+//! WireGuard gateway, or a destination routed out the bridge or a container's
+//! veth, only when it arrives on that interface, on the bridge, on a container's
+//! veth, or on loopback. Addresses of
 //! LAN-type gateways remain reachable from every interface. Any other local
 //! address is unreachable from other interfaces, including before its gateway
 //! is first observed.
@@ -22,6 +23,7 @@ use tokio::process::Command;
 
 use crate::GatewayId;
 use crate::db::model::public::{NetworkInterfaceInfo, NetworkInterfaceType};
+use crate::lxc::slot::VETH_PREFIX;
 use crate::net::forward::START9_BRIDGE_IFACE;
 use crate::prelude::*;
 use crate::util::Invoke;
@@ -38,7 +40,9 @@ add set inet {TABLE} lan_v4 {{ type ipv4_addr; }}
 add set inet {TABLE} lan_v6 {{ type ipv6_addr; }}
 flush chain inet {TABLE} prerouting
 add rule inet {TABLE} prerouting iifname {{ \"lo\", \"{START9_BRIDGE_IFACE}\" }} return
+add rule inet {TABLE} prerouting iifname \"{VETH_PREFIX}*\" return
 add rule inet {TABLE} prerouting fib daddr oifname \"{START9_BRIDGE_IFACE}\" drop
+add rule inet {TABLE} prerouting fib daddr oifname \"{VETH_PREFIX}*\" drop
 add rule inet {TABLE} prerouting fib daddr type != local return
 add rule inet {TABLE} prerouting fib daddr . iif type local return
 add rule inet {TABLE} prerouting ip daddr @lan_v4 return
@@ -182,7 +186,7 @@ mod tests {
             gateway(
                 START9_BRIDGE_IFACE,
                 Some(NetworkInterfaceType::Bridge),
-                &["10.0.3.1/24", "fd00:3::1/64"],
+                &["172.16.0.1/16", "fd00:3::1/64"],
             ),
             gateway("tun0", None, &["10.8.0.2/24"]),
         ]
@@ -219,6 +223,7 @@ mod tests {
         }
         let output = unshare(&["bash", "-c", include_str!("isolation_test.sh")])
             .env("BRIDGE", START9_BRIDGE_IFACE)
+            .env("VETH", format!("{VETH_PREFIX}0"))
             .env("ISOLATION", table_script())
             .env("LAN_SET", lan_set_script(&lan_addresses(&fixture())))
             .output()
