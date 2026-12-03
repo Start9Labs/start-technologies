@@ -147,7 +147,7 @@ pub struct CliArgs {
     pub config_root: PathBuf,
     #[clap(long)]
     pub configs_only: bool,
-    /// Server URL [default: http://127.0.0.1/rpc/v1 on the router, else https://router.lan/rpc/v1]
+    /// Server base URL [default: http://127.0.0.1 on the router, else https://router.lan]
     #[clap(long)]
     pub host: Option<Url>,
     /// PEM certificate authority for HTTP and WebSocket RPC, such as the router's from /static/local-root-ca.crt. Repeatable.
@@ -180,9 +180,9 @@ impl Deref for CliContext {
 
 fn default_host(on_router: bool) -> Url {
     if on_router {
-        "http://127.0.0.1/rpc/v1"
+        "http://127.0.0.1"
     } else {
-        "https://router.lan/rpc/v1"
+        "https://router.lan"
     }
     .parse()
     .unwrap()
@@ -257,7 +257,7 @@ impl CliContext {
         Ok(startos::auth::login::<ServerContext, _>(self, LOGIN_METHOD).await?)
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn session_credentials(&self) -> Result<(Signer, HeaderMap), RpcError> {
         let mut headers = HeaderMap::new();
         if is_loopback(&self.host) {
             if let Some(auth) = local_auth_header::<ServerContext>().await {
@@ -267,16 +267,58 @@ impl CliContext {
         let signer = self
             .rpc_signer(&headers)?
             .unwrap_or_else(|| self.rpc_client.ephemeral_signer().clone());
+        Ok((signer, headers))
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let (signer, headers) = self.session_credentials().await?;
         self.rpc_client
             .call(
                 &signer,
-                startos::middleware::auth::session::client::websocket_url(self.host.clone())?,
+                startos::middleware::auth::session::RpcSessionUpgrader::url(self.host.clone())?,
                 self.host.host_str().unwrap_or_default(),
                 headers,
                 method,
                 params,
             )
             .await
+    }
+
+    /// Initial authorization rejection can prompt for login; admitted streams are never replayed.
+    pub async fn stream<Item: serde::de::DeserializeOwned, Final: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<startos::util::rpc_client::RpcResponseStream<Value, Item, Final>, RpcError> {
+        let call = || async {
+            let (signer, headers) = self.session_credentials().await?;
+            self.rpc_client
+                .stream(
+                    &signer,
+                    startos::middleware::auth::session::RpcSessionUpgrader::url(self.host.clone())?,
+                    self.host.host_str().unwrap_or_default(),
+                    headers,
+                    method,
+                    params.clone(),
+                )
+                .await
+        };
+        match call().await {
+            Err(error) if self.login_on_rejection(&error, method).await? => call().await,
+            result => result,
+        }
+    }
+
+    async fn login_on_rejection(&self, error: &RpcError, method: &str) -> Result<bool, RpcError> {
+        if !can_prompt_for_login(error.code, method, std::io::stdin().is_terminal()) {
+            return Ok(false);
+        }
+        eprintln!(
+            "Not logged in to {}.",
+            self.host.host_str().unwrap_or_default()
+        );
+        self.login().await?;
+        Ok(true)
     }
 
     /// Build URL for a continuation endpoint.
@@ -337,6 +379,10 @@ impl CliContext {
 }
 
 const LOGIN_METHOD: &str = "auth.login";
+
+fn can_prompt_for_login(error_code: i32, method: &str, interactive: bool) -> bool {
+    error_code == ErrorKind::Authorization as i32 && method != LOGIN_METHOD && interactive
+}
 
 impl AsRef<Client> for CliContext {
     fn as_ref(&self) -> &Client {
@@ -406,19 +452,10 @@ impl CallRemote<ServerContext> for CliContext {
         _extra: Empty,
     ) -> Result<Value, RpcError> {
         match self.call(method, params.clone()).await {
-            Err(e)
-                if e.code == ErrorKind::Authorization as i32
-                    && method != LOGIN_METHOD
-                    && std::io::stdin().is_terminal() =>
-            {
-                eprintln!(
-                    "Not logged in to {}.",
-                    self.host.host_str().unwrap_or_default()
-                );
-                self.login().await?;
+            Err(error) if self.login_on_rejection(&error, method).await? => {
                 self.call(method, params).await
             }
-            res => res,
+            result => result,
         }
     }
 }

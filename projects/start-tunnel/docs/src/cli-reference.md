@@ -279,6 +279,10 @@ Dump database contents, optionally filtered by JSON pointer.
 
 - `-p, --pointer <PTR>` — JSON pointer to specific value
 - `--format` — Output format
+- `PATH` — Read a database file directly instead of the running tunnel. The whole file is dumped and `-p` is ignored.
+
+> [!WARNING]
+> Without `-p`, the dump includes secrets: the tunnel's WireGuard private key, each device's private key and preshared key, the web interface's TLS key, and the password hash. Never share a full dump. To share tunnel state, dump only the part that's needed, for example `start-tunnel db dump -p /portForwards` or `start-tunnel db dump -p /pinholes6`.
 
 ### `start-tunnel db apply <EXPR> [PATH]`
 
