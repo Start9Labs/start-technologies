@@ -16,7 +16,8 @@ import {
   TuiTablePaginationEvent,
 } from '@taiga-ui/addon-table'
 import { TuiMapperPipe } from '@taiga-ui/cdk'
-import { TuiButton, TuiIcon, TuiLoader } from '@taiga-ui/core'
+import { TuiButton, TuiLoader } from '@taiga-ui/core'
+import { TuiBadge } from '@taiga-ui/kit'
 import {
   combineLatest,
   filter,
@@ -107,9 +108,10 @@ import { RECOVER } from './recover.component'
               {{ run | tuiMapper: toDuration }}
             </td>
             <td [attr.data-label]="'Target' | i18n">{{ run.targetName }}</td>
-            <td [class]="result.class">
-              <tui-icon [icon]="result.icon" />
-              {{ result.label | i18n }}
+            <td>
+              <span tuiBadge [appearance]="result.appearance">
+                {{ result.label | i18n }}
+              </span>
             </td>
             <td>
               <button
@@ -163,11 +165,6 @@ import { RECOVER } from './recover.component'
       white-space: nowrap;
     }
 
-    td tui-icon {
-      font-size: 1rem;
-      vertical-align: text-bottom;
-    }
-
     tui-table-pagination {
       margin-block-start: 0.5rem;
     }
@@ -203,7 +200,7 @@ import { RECOVER } from './recover.component'
     TuiTablePagination,
     DocsLinkDirective,
     TuiButton,
-    TuiIcon,
+    TuiBadge,
     TuiLoader,
     TuiMapperPipe,
     TableComponent,
@@ -254,19 +251,14 @@ export default class Backups {
 
   protected readonly toResult = ({
     report,
-  }: BackupRun): { label: i18nKey; icon: string; class: string } => {
-    if (report.server.error)
-      return { label: 'Failed', icon: '@tui.circle-x', class: 'g-negative' }
+  }: BackupRun): { label: i18nKey; appearance: string } => {
+    if (report.server.error) return { label: 'Failed', appearance: 'negative' }
     return [
       ...Object.values(report.packages),
       ...Object.values(report.sharedVolumes),
     ].some(item => item.error)
-      ? {
-          label: 'Completed with errors',
-          icon: '@tui.circle-alert',
-          class: 'g-warning',
-        }
-      : { label: 'Succeeded', icon: '@tui.circle-check', class: 'g-positive' }
+      ? { label: 'Completed with errors', appearance: 'warning' }
+      : { label: 'Succeeded', appearance: 'positive' }
   }
 
   constructor() {

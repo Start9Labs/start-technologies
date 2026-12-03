@@ -38,7 +38,7 @@ impl VersionT for Version {
         V0_4_3.clone()
     }
     fn migration_revision(self) -> usize {
-        4
+        5
     }
     fn compat(self) -> &'static VersionRange {
         &V0_3_0_COMPAT
@@ -56,6 +56,7 @@ impl VersionT for Version {
             }
         });
         suffix_duplicate_shared_volume_names(db);
+        move_system_smtp_to_table(db)?;
         Ok(Value::Null)
     }
     async fn post_up(self, _ctx: &RpcContext, _input: Value) -> Result<(), Error> {
@@ -67,6 +68,56 @@ impl VersionT for Version {
     fn down(self, db: &mut Value) -> Result<(), Error> {
         move_ssh_pubkeys(db, "public", "private")
     }
+}
+
+/// Turns the server-wide SMTP setting into an ordinary table entry, its password kept privately.
+fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
+    let Some(smtp) = db
+        .get_mut("public")
+        .and_then(|public| public.get_mut("serverInfo"))
+        .and_then(Value::as_object_mut)
+        .and_then(|info| info.remove("smtp"))
+        .filter(|smtp| !smtp.is_null())
+    else {
+        return Ok(());
+    };
+    let id = crate::smtp::SmtpServerId::new().to_string();
+    let host = smtp["host"].clone();
+    let server = json!({
+        "name": host,
+        "host": host,
+        "port": smtp["port"],
+        "security": smtp.get("security").cloned().unwrap_or_else(|| json!("starttls")),
+        "username": smtp["username"],
+        "from": smtp["from"],
+        "provider": null,
+        "assignments": {},
+    });
+    let public = db
+        .get_mut("public")
+        .and_then(Value::as_object_mut)
+        .or_not_found("public")?;
+    public
+        .entry("smtpServers".into())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .or_not_found("smtpServers")?
+        .insert(id.clone().into(), server);
+    let private = db
+        .get_mut("private")
+        .and_then(Value::as_object_mut)
+        .or_not_found("private")?;
+    private
+        .entry("smtpCredentials".into())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .or_not_found("smtpCredentials")?
+        .insert(
+            id.clone().into(),
+            json!({ "password": smtp.get("password").cloned().unwrap_or(Value::Null) }),
+        );
+    private.insert("legacySmtpServer".into(), json!(id));
+    Ok(())
 }
 
 fn move_ssh_pubkeys(db: &mut Value, from: &str, to: &str) -> Result<(), Error> {
@@ -458,5 +509,37 @@ mod tests {
     #[test]
     fn a_range_whose_plain_domain_is_off_keeps_its_ip_off() {
         assert!(range_on(migrated(renumbered(true))).is_empty());
+    }
+
+    #[test]
+    fn the_system_smtp_setting_becomes_a_private_table_entry() {
+        let mut db = json!({
+            "public": { "serverInfo": { "smtp": {
+                "host": "smtp.example.com",
+                "port": 587,
+                "from": "Server <server@example.com>",
+                "username": "server",
+                "password": "secret",
+                "security": "starttls",
+            } } },
+            "private": {},
+        });
+        move_system_smtp_to_table(&mut db).unwrap();
+        assert!(db["public"]["serverInfo"].get("smtp").is_none());
+        let servers = db["public"]["smtpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        let (id, server) = servers.iter().next().unwrap();
+        assert_eq!(server["name"], json!("smtp.example.com"));
+        assert_eq!(server["from"], json!("Server <server@example.com>"));
+        assert!(server.get("password").is_none());
+        assert_eq!(
+            db["private"]["smtpCredentials"][&**id]["password"],
+            json!("secret")
+        );
+        assert_eq!(db["private"]["legacySmtpServer"], json!(&**id));
+
+        let migrated = db.clone();
+        move_system_smtp_to_table(&mut db).unwrap();
+        assert_eq!(db, migrated);
     }
 }

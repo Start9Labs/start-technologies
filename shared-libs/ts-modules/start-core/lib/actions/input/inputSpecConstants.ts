@@ -77,12 +77,16 @@ function smtpFields(
 
 /**
  * Base SMTP settings with no provider-specific defaults.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const customSmtp = smtpFields()
 
 /**
  * Provider presets for SMTP configuration.
  * Each variant has SMTP fields pre-filled with the provider's recommended settings.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpProviderVariants = Variants.of({
   ses: {
@@ -179,6 +183,8 @@ const smtpVariants = Variants.of({
 })
 /**
  * For service inputSpec. Gives users 3 options for SMTP: (1) disabled, (2) use system SMTP settings, (3) use custom SMTP settings with provider presets
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpInputSpec = Value.dynamicUnion(async ({ effects }) => {
   const smtp = await new GetSystemSmtp(effects).once()
@@ -231,6 +237,7 @@ const providerShape = z
     },
   })
 
+/** @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page. */
 export type SmtpSelection =
   | { selection: 'disabled'; value: Record<string, never> }
   | { selection: 'system'; value: { customFrom?: string | null } }
@@ -256,6 +263,8 @@ export type SmtpSelection =
 /**
  * Zod schema for persisting SMTP selection in a store file model.
  * Use this instead of `smtpInputSpec.validator` to avoid cross-zod-instance issues.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpShape: z.ZodType<SmtpSelection> = z
   .discriminatedUnion('selection', [
@@ -288,6 +297,8 @@ export const smtpShape: z.ZodType<SmtpSelection> = z
  * (UnionRes). These are structurally incompatible in TypeScript's type system, even
  * though the runtime values are identical. This function bridges the two types so that
  * service code doesn't need `as any`.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export function smtpPrefill(smtp: SmtpSelection | null | undefined): any {
   return smtp || undefined

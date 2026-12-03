@@ -312,6 +312,15 @@ export type Effects = {
   getDataVersion(): Promise<string | null>
 
   // system
-  /** Returns globally configured SMTP settings, if they exist */
+  /** The SMTP server the user assigned this service, or `null` for none. */
+  getSmtp(options: { callback?: () => void }): Promise<SmtpValue | null>
+  /**
+   * Moves this service's own SMTP settings into the server's SMTP servers and assigns the
+   * result. Accepted once, after the update that first declares `smtp: true`.
+   */
+  importSmtp(
+    options: RPC.RpcParamType<RPC.Effects, 'import-smtp'>,
+  ): Promise<RPC.RpcReturnType<RPC.Effects, 'import-smtp'>>
+  /** @deprecated Declare `smtp: true` in the manifest and use {@link Effects.getSmtp}. */
   getSystemSmtp(options: { callback?: () => void }): Promise<SmtpValue | null>
 }

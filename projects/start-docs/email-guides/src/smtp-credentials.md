@@ -6,7 +6,7 @@ Get credentials for an account that can send mail — from Forward Email, Amazon
 
 SMTP credentials let software hand mail to a provider for delivery. You need them for:
 
-- **StartOS and its services** — Nextcloud, Vaultwarden, Gitea and others send notifications and password resets. Enter the credentials once under **System › SMTP** in StartOS, then point each service at them. See [SMTP in the StartOS docs](/start-os/smtp.html).
+- **StartOS and its services** — Nextcloud, Vaultwarden, Gitea and others send notifications and password resets. Add them as a server under **System › SMTP** in StartOS, then choose that server on each service's **Email** page. See [SMTP in the StartOS docs](/start-os/smtp.html).
 - **A Stalwart relay** — Stalwart hands your outgoing mail to the provider, which delivers it from its established servers. The credentials must authorize every From address the server will use; a credential for one alias cannot necessarily relay mail for the whole domain. See [Using a Relay for a Whole Domain](#using-a-relay-for-a-whole-domain) and the relay section of [Stalwart's instructions](https://github.com/Start9Labs/stalwart-startos/blob/master/instructions.md#sending-through-a-relay-provider).
 - **Any other app** that sends mail, with the same values.
 

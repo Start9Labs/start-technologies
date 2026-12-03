@@ -30,7 +30,7 @@ export default [
       {
         path: 'email',
         title: titleResolver,
-        loadComponent: () => import('./routes/smtp/smtp.component'),
+        loadComponent: () => import('./routes/smtp'),
       },
       {
         path: 'volumes',

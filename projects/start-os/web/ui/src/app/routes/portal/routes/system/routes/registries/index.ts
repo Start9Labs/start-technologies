@@ -88,7 +88,6 @@ interface Row extends Pick<T.RegistryCache, 'status' | 'error'> {
               <td class="status">
                 <marketplace-registry-status
                   [status]="row.status"
-                  [url]="row.url"
                   [error]="row.error"
                 />
                 @if (row.status === 'error') {

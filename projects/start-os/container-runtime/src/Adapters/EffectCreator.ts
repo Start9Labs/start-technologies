@@ -280,6 +280,15 @@ export function makeEffects(context: EffectContext): Effects {
     getSslKey(options: Parameters<T.Effects['getSslKey']>[0]) {
       return rpcRound('get-ssl-key', options)
     },
+    getSmtp(...[options]: Parameters<T.Effects['getSmtp']>) {
+      return rpcRound('get-smtp', {
+        ...options,
+        callback: context.callbacks?.addCallback(options.callback) || null,
+      })
+    },
+    importSmtp(options: Parameters<T.Effects['importSmtp']>[0]) {
+      return rpcRound('import-smtp', options)
+    },
     getSystemSmtp(...[options]: Parameters<T.Effects['getSystemSmtp']>) {
       return rpcRound('get-system-smtp', {
         ...options,

@@ -898,34 +898,78 @@ export class MockApiService extends ApiService implements StartupApiService {
       await pauseFor(2000)
       return null
     },
-    'server.set-smtp': async params => {
-      await pauseFor(2000)
-      const patch = [
-        {
-          op: PatchOp.REPLACE,
-          path: '/serverInfo/smtp',
-          value: params,
-        },
-      ]
-      this.mockRevision(patch)
-
-      return null
-    },
-    'server.clear-smtp': async params => {
-      await pauseFor(2000)
-      const patch = [
-        {
-          op: PatchOp.REPLACE,
-          path: '/serverInfo/smtp',
-          value: null,
-        },
-      ]
-      this.mockRevision(patch)
-
-      return null
-    },
     'server.test-smtp': async params => {
       await pauseFor(2000)
+      return null
+    },
+    'smtp.list': async () => {
+      await pauseFor(500)
+      return this.mockData('/smtpServers')
+    },
+    'smtp.add': async ({ password, name, ...server }) => {
+      await pauseFor(1000)
+      const id = this.guid()
+      const value: T.SmtpServer = {
+        ...server,
+        security: server.security ?? 'starttls',
+        provider: server.provider ?? null,
+        name: name.trim() || server.host,
+        assignments: {},
+      }
+      await this.mockRevision<unknown>([
+        { op: PatchOp.ADD, path: `/smtpServers/${id}`, value },
+      ])
+      return id
+    },
+    'smtp.update': async ({ id, password, ...fields }) => {
+      await pauseFor(1000)
+      const server: T.SmtpServer | undefined = this.mockData(
+        `/smtpServers/${id}`,
+      )
+      if (!server) throw new Error('SMTP server not found')
+      await this.mockRevision<unknown>([
+        {
+          op: PatchOp.REPLACE,
+          path: `/smtpServers/${id}`,
+          value: { ...server, ...fields },
+        },
+      ])
+      return null
+    },
+    'smtp.rename': async ({ id, name }) => {
+      await this.mockRevision([
+        { op: PatchOp.REPLACE, path: `/smtpServers/${id}/name`, value: name },
+      ])
+      return null
+    },
+    'smtp.remove': async ({ id }) => {
+      await pauseFor(1000)
+      await this.mockRevision([
+        { op: PatchOp.REMOVE, path: `/smtpServers/${id}` },
+      ])
+      return null
+    },
+    'smtp.test': async ({ to }) => {
+      await pauseFor(2000)
+      if (to.endsWith('@fail.test'))
+        throw new Error('Connection refused by mail.example.com:587')
+      return null
+    },
+    'smtp.assign': async ({ id, packageId, from }) => {
+      await pauseFor(500)
+      await this.mockRevision<unknown>([
+        ...this.mockUnassign(packageId),
+        {
+          op: PatchOp.ADD,
+          path: `/smtpServers/${id}/assignments/${packageId}`,
+          value: { from },
+        },
+      ])
+      return null
+    },
+    'smtp.unassign': async ({ packageId }) => {
+      await pauseFor(500)
+      await this.mockRevision<unknown>(this.mockUnassign(packageId))
       return null
     },
     'ssh.list': async () => {
@@ -2259,6 +2303,16 @@ export class MockApiService extends ApiService implements StartupApiService {
   // wifi
 
   // smtp
+
+  private mockUnassign(packageId: string) {
+    const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')
+    return Object.entries(servers)
+      .filter(([, server]) => server.assignments[packageId])
+      .map(([id]) => ({
+        op: PatchOp.REMOVE as const,
+        path: `/smtpServers/${id}/assignments/${packageId}`,
+      }))
+  }
 
   // ssh
 

@@ -209,20 +209,19 @@ Only use `write()` when you intentionally want to replace the entire file — fo
 await storeJson.write(effects, {
   adminPassword: generatedPassword,
   secretKey: generatedKey,
-  smtp: { selection: 'disabled', value: {} },
 })
 ```
 
 ### Changing the Current Value
 
-Use `update()` when the next value is built from the current one, and whenever `merge()` would deep-merge into something you mean to replace or remove: switching between object shapes (such as the SMTP selection's disabled, system and custom variants), replacing a whole sub-object, toggling a value, or deleting an entry from a typed record. `merge()` preserves object fields omitted from its patch, so switching variants with it leaves the old variant's fields, such as a custom SMTP password, on disk.
+Use `update()` when the next value is built from the current one, and whenever `merge()` would deep-merge into something you mean to replace or remove: switching between object shapes (such as the variants of a union selection), replacing a whole sub-object, toggling a value, or deleting an entry from a typed record. `merge()` preserves object fields omitted from its patch, so switching variants with it leaves the old variant's fields, such as a password, on disk.
 
 ```typescript
 // Toggle a value
 await configToml.update(effects, current => (current === null ? null : { ...current, allow_registration: !current.allow_registration }))
 
 // Replace a sub-object whole, keeping the rest of the file
-await storeJson.update(effects, current => current && { ...current, smtp: input.smtp })
+await storeJson.update(effects, current => current && { ...current, backend: input.backend })
 ```
 
 The callback receives the same validated value as `read().once()`. Return a complete replacement or `null` to skip writing. An unchanged serialized value also skips writing. The callback may be asynchronous. Reads inside it remain reentrant; calling `write()`, `merge()`, or `update()` on the same file, including through a symlink alias, throws immediately.
@@ -495,19 +494,6 @@ This produces an asymmetry that is easy to get wrong, because object keys and ar
 | An **array** without an entry | The entry is **gone** — the whole array is overwritten                                                                            |
 
 So to change one entry of an array, read the current array, edit it in code, and merge the **complete** new array — you cannot add or drop a single element by passing a one-element patch. When you instead need to replace a sub-object or delete an entry from a typed record, use [`update()`](#changing-the-current-value) to keep the rest of the file.
-
-### Using SDK-Provided Schemas
-
-For complex types like SMTP, use the SDK's built-in zod schemas. See [Actions](./actions.md) for the full SMTP configuration walkthrough.
-
-```typescript
-import { smtpShape, z } from '@start9labs/start-sdk'
-
-const shape = z.looseObject({
-  adminPassword: z.string().optional().catch(undefined),
-  smtp: smtpShape,
-})
-```
 
 ### Don't Call `.strip()` on Your Shape
 

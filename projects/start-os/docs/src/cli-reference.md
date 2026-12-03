@@ -169,20 +169,52 @@ so configure custom roots within a service separately when supported.
 
 Set the server's name, which is its `.local` address without the `.local` on the end.
 
-### `start-cli server set-smtp`
+### `start-cli smtp list`
 
-Configure SMTP for email notifications.
+List the SMTP servers services can send email through.
 
+### `start-cli smtp add`
+
+Add an SMTP server.
+
+- `--name <LABEL>` — Label for the server; defaults to its host
 - `--host <HOST>` — SMTP server hostname (required)
 - `--port <PORT>` — SMTP port (required)
-- `--from <EMAIL>` — Sender address (required)
+- `--from <EMAIL>` — Default sender address (required)
 - `--username <USER>` — Auth username (required)
 - `--password <PASS>` — Auth password
-- `--security <MODE>` — `starttls` or `tls` (required)
+- `--security <MODE>` — `starttls` or `tls`
+- `--provider <PROVIDER>` — Provider preset, such as `gmail`
+
+### `start-cli smtp update <ID>`
+
+Change an SMTP server's connection and account. Takes the same options as `add` except `--name`; omit `--password` to keep the stored one, or pass it empty to clear it.
+
+### `start-cli smtp rename <ID> <LABEL>`
+
+Rename an SMTP server.
+
+### `start-cli smtp test <ID> <TO>`
+
+Send a test email through an SMTP server.
+
+### `start-cli smtp assign <ID> <PACKAGE>`
+
+Assign an SMTP server to a service, replacing its current one.
+
+- `--from <EMAIL>` — Sender address for this service, replacing the server's default
+
+### `start-cli smtp unassign <PACKAGE>`
+
+Turn off a service's email.
+
+### `start-cli smtp remove <ID>`
+
+Remove an SMTP server. Refused while services use it unless `--force` is given, which turns their email off.
 
 ### `start-cli server test-smtp`
 
-Send a test email to verify SMTP configuration.
+Send a test email through SMTP settings that are not saved.
 
 - `--host <HOST>` — SMTP server hostname (required)
 - `--port <PORT>` — SMTP port (required)
@@ -191,10 +223,6 @@ Send a test email to verify SMTP configuration.
 - `--username <USER>` — Auth username (required)
 - `--password <PASS>` — Auth password (required)
 - `--security <MODE>` — `starttls` or `tls` (required)
-
-### `start-cli server clear-smtp`
-
-Remove SMTP configuration and credentials.
 
 ### `start-cli server set-language <LANGUAGE>`
 

@@ -15,6 +15,7 @@ function mockService(
   pkgVersion: string,
   statusInfo: T.StatusInfo,
   sharedVolumes = false,
+  smtp = false,
 ): PackageDataEntry<InstalledState> {
   return {
     stateInfo: {
@@ -25,6 +26,7 @@ function mockService(
         title,
         version: pkgVersion,
         sharedVolumes,
+        smtp,
       },
     },
     s9pk: `/media/startos/data/package-data/archive/installed/${id}.s9pk`,
@@ -188,7 +190,7 @@ export const mockPatchData: DataModel = {
       {
         created_at: key.createdAt,
         updated_at: key.createdAt,
-        value: `${key.alg} mock ${key.hostname}`,
+        value: `${key.alg} AAAAC3NzaC1lZDI1NTE5AAAAIMock ${key.hostname}`,
       },
     ]),
   ),
@@ -207,6 +209,28 @@ export const mockPatchData: DataModel = {
   },
   osUpdateCache: mockOsUpdateCache(defaultRegistries.start9),
   disks: structuredClone(Mock.Disks),
+  smtpServers: {
+    MOCKSMTPGMAIL234567ABCDEFGHIJKLM: {
+      name: 'Gmail',
+      host: 'smtp.gmail.com',
+      port: 465,
+      security: 'tls',
+      username: 'me@gmail.com',
+      from: 'My Server <me@gmail.com>',
+      provider: 'gmail',
+      assignments: { nextcloud: { from: null } },
+    },
+    MOCKSMTPLEGACY34567ABCDEFGHIJKLM: {
+      name: 'mail.example.com (from Vaultwarden)',
+      host: 'mail.example.com',
+      port: 587,
+      security: 'starttls',
+      username: 'vault',
+      from: 'Vaultwarden <vault@example.com>',
+      provider: null,
+      assignments: {},
+    },
+  },
   sharedVolumes: {
     MOCKLOCALVOLUME234567ABCDEFGHIJK: {
       name: 'Shared files',
@@ -779,7 +803,6 @@ export const mockPatchData: DataModel = {
     pubkey: 'npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m',
     caFingerprint: '63:2B:11:99:44:40:17:DF:37:FC:C3:DF:0F:3D:15',
     ntpSynced: false,
-    smtp: null,
     nut: { enabled: false, settings: null },
     echoipUrls: ['https://ipconfig.me', 'https://ifconfig.co'],
     zram: false,
@@ -1584,20 +1607,28 @@ export const mockPatchData: DataModel = {
         started: new Date(Date.now() - 86400000).toISOString(),
       },
       true,
+      true,
     ),
-    vaultwarden: mockService('vaultwarden', 'Vaultwarden', '1.32.7:0', {
-      desired: { main: 'running' },
-      error: null,
-      health: {
-        web: {
-          name: 'Web Vault',
-          result: 'loading',
-          waiting: false,
-          message: 'Starting up',
+    vaultwarden: mockService(
+      'vaultwarden',
+      'Vaultwarden',
+      '1.32.7:0',
+      {
+        desired: { main: 'running' },
+        error: null,
+        health: {
+          web: {
+            name: 'Web Vault',
+            result: 'loading',
+            waiting: false,
+            message: 'Starting up',
+          },
         },
+        started: new Date(Date.now() - 30000).toISOString(),
       },
-      started: new Date(Date.now() - 30000).toISOString(),
-    }),
+      false,
+      true,
+    ),
     jellyfin: mockService(
       'jellyfin',
       'Jellyfin',
