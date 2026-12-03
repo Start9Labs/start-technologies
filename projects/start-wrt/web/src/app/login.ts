@@ -1,6 +1,5 @@
 import {
   Component,
-  computed,
   DOCUMENT,
   inject,
   linkedSignal,
@@ -23,10 +22,11 @@ import { AuthService } from 'src/app/services/auth.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { i18nKey } from 'src/app/i18n/i18n.providers'
 import { RpcError } from 'src/app/services/rpc.service'
+import { MASK_AS_HTTPS } from 'src/app/utils/workspace-config'
 
 @Component({
   template: `
-    @if (showWizard()) {
+    @if (showWizard) {
       <ca-wizard product="start-wrt" />
     } @else {
       <img alt="Start9" src="assets/favicon.svg" />
@@ -110,12 +110,10 @@ export default class Login {
   private readonly dialogs = inject(TuiResponsiveDialogService)
   private readonly i18n = inject(i18nPipe)
 
-  private readonly isLanHttp = computed(() => {
-    const loc = this.document.location
-    return loc.protocol === 'http:' && loc.hostname !== 'localhost'
-  })
-
-  protected readonly showWizard = this.isLanHttp
+  protected readonly showWizard =
+    !inject(MASK_AS_HTTPS) &&
+    this.document.location.protocol === 'http:' &&
+    this.document.location.hostname !== 'localhost'
 
   protected readonly password = signal('')
   protected readonly loading = signal(false)

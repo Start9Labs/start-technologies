@@ -11,19 +11,26 @@ not the transport. WebAuthn enrollment, assertions and user-presence policy are 
 
 The bare `/rpc/v2` endpoint always requires encrypted admission. Deployment prefixes
 remain supported. There is no plaintext bare-RPC mode or URL negotiation selector.
-GUID continuations use `/rpc/v2/<guid>`; `/ws/rpc/<guid>` remains a compatibility alias.
-Legacy-origin continuations retain plaintext compatibility;
-secure-origin continuations require a fresh exchange from the initiating identity
-for that exact GUID. HTTP authentication remains independent.
+A client opens one encrypted connection to `/rpc/v2`, and every call on it, streamed
+responses included (`rpcstream`), travels over that connection. HTTP authentication
+remains independent.
+
+A GUID continuation is redeemed at the client's choice of route: `/rpc/v2/<guid>` requires a
+fresh encrypted exchange for that exact GUID from any identity, and `/ws/rpc/<guid>` is
+plaintext, kept for older clients; no current client redeems a GUID in plaintext. The GUID's
+entropy is the capability. `package.attach`, a bidirectional protocol, is the one continuation that is not
+deprecated; every streamed response is also available as an `rpcstream` on the session.
 
 The server obtains allowed signing names from `SignatureAuthContext`'s existing
 ingress policy. The request authority ranks an allowed candidate first; the verified
 proof determines the matched name. Dial-IP and proxy aliases do not change the
 client's selected signing identity. No query parameter selects a trusted context.
 
-There are two binary handshake records. Each record has a two-byte big-endian length
-and exactly two consecutive CBOR objects: a body followed by a structured proof.
-The record has at most 1,024 bytes, with CBOR nesting bounded at 16 levels. Extra
+A handshake has two binary records: a client hello and the server's answer. Each
+record has a two-byte big-endian length and exactly two consecutive CBOR objects: a body
+followed by a structured proof. A reject record is the one exception: a single unsigned
+body. A record has
+at most 1,024 bytes, with CBOR nesting bounded at 16 levels. Extra
 objects, trailing data, duplicate/unknown fields and invalid binary lengths are
 rejected. Maps use text keys; admission values are untagged. Binary fields are definite
 CBOR byte strings, not Base64 or integer arrays. CBOR integers preserve the full
@@ -41,12 +48,23 @@ Each body has `protocol: "Start-RPC-Session"`, `version: 1` and a `hello` map:
    SHA-256 of the exact captured client record contents, excluding the length prefix.
    Provisional setup and diagnostic recovery without an account identity include signed
    `temporary: true`; committed account identities omit it. Missing `temporary` means false for existing-server compatibility.
+3. Server → client, unsigned and in place of the server hello: `role: "reject"` and a
+   `reason` map whose `code` is one of:
+   - `malformed`: framing, CBOR, fields, role or noncontributory DH key;
+   - `unsupportedProtocol`: another `protocol` or `version`;
+   - `invalidSignature`: a proof valid for none of the server's allowed names, or not
+     covering the captured body;
+   - `wrongTarget`: a target other than the route's;
+   - `reusedNonce`: a nonce already accepted;
+   - `clockSkew`, with `timestamp`, the server's clock in Unix seconds as a CBOR integer.
 
-Temporary identities must not enter fingerprint history. Normal browser encrypted RPC and
-continuations reject them before sending application payloads; only explicit setup/init/diagnostic
-clients may accept them without warning or recording them. Secure-origin continuations retain
-the server identity's classification. Older clients reject the unfamiliar temporary field;
-committed-account handshakes retain their existing shape.
+   The checks that produce these classify the failure with the `Rejection` type; signed
+   HTTP reports the same failures through it.
+
+Temporary identities must not enter fingerprint history. Normal browser encrypted RPC
+rejects them before sending application payloads; only explicit setup/init/diagnostic
+clients may accept them without warning or recording them. Older clients reject the unfamiliar
+temporary field; committed-account handshakes retain their existing shape.
 
 The proof map contains:
 
@@ -66,12 +84,14 @@ The receiver rejects invalid proofs, protocol/version/role and noncontributory D
 The client also checks `clientHello` against the complete initiation it sent, binding
 the server response to its identity, proof, ephemeral key and target.
 
-The server checks the route-derived target and expected peer before nonce consumption
+The server checks the route-derived target before nonce consumption
 or callbacks. An RPC hello cannot authorize a continuation, or one GUID another.
-This also applies to server-first streams. RPC and GUID admission share the existing
-live `accept_nonce` clock/replay policy. `RequestReplayCheck` acquires its
-`SignatureAuthContext` owner weakly, when polled; it must not retain the context,
-copy clock/enrollment state or introduce a second nonce cache.
+RPC admission applies the live `accept_nonce` clock/replay policy. `RequestReplayCheck`
+acquires its `SignatureAuthContext` owner weakly, when polled; it must not retain the
+context, copy clock/enrollment state or introduce a second nonce cache. Continuation
+admission applies no clock or nonce check: its GUID is single-use and spent at the upgrade,
+so a replayed hello finds nothing to redeem, and it can never yield `clockSkew` or
+`reusedNonce`.
 
 A valid proof from an unregistered key completes admission but grants no permissions.
 It can call unauthenticated methods; protected methods check live registration and
@@ -79,10 +99,26 @@ authorization. Enrollment and revocation affect subsequent calls on the same ope
 connection. No callback receives unauthenticated plaintext as an admitted request.
 
 Each physical connection gets fresh DH keys, commitment and nonce. Client signing
-finishes before the 30-second network/admission deadline; provider handles may be
-reused, prepared hellos may not. The existing signed-timestamp freshness policy still
-applies while signing and connecting. There is no relaxed clock policy or hidden
-signing retry. The server signs only after validating the initiation.
+finishes before the 30-second network/admission deadline; provider handles may be reused,
+prepared hellos may not. The existing signed-timestamp freshness policy still applies to
+RPC admission while signing and connecting, and the server never relaxes it. Clients sign
+with the local clock.
+
+The server answers every admission failure with a reject record, logs its reason, and
+closes the connection. A handshake timeout, a lost connection or a server-side failure is
+not an admission decision and drops without a reply. On a `clockSkew` reject, the client
+signs one fresh hello, with a new ephemeral key and nonce, stamped with the reject's
+`timestamp`, before opening one new connection; it remembers nothing for later connections.
+A second `clockSkew` fails with a message that the device and server clocks disagree. Any
+other reject fails the connection
+with that reason, worded from the client's own translations, never from server text. A
+connection that ends without a reject keeps the generic transport error. An unsynchronized
+server checks no timestamps and never sends `clockSkew`. A rejected timestamp never reaches
+the nonce cache. Rejects are unsigned: an on-path attacker on `ws://` can forge one, but
+could already drop the connection, and a forged `clockSkew` time only makes the client sign
+a hello bound to its own ephemeral key.
+HTTP request proofs sign with the local clock. The server signs only after validating the
+initiation.
 
 The first message exposes the client's public identity on `ws://`; `wss://` protects
 it. Private signing keys never travel. Identity proof is separate from enrollment,

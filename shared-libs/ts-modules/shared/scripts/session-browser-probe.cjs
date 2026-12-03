@@ -106,16 +106,6 @@ const bundle = fs.readFileSync(
     console.log(
       'PASS eight awaited sequential RPC calls without manual disconnect',
     )
-    const guid = await page.evaluate(() => sessionProbe.subscribe())
-    await fetch(new URL(`probe/size?bytes=${5 * 1024 * 1024}`, native), {
-      method: 'POST',
-    })
-    const revision = await page.evaluate(() => sessionProbe.revision())
-    assert.deepEqual(revision, { length: 5 * 1024 * 1024 + 1, bom: 0xfeff })
-    console.log(
-      'PASS exact-GUID server-first admission and 5 MiB PatchDB revision with UTF-8 BOM',
-    )
-    await fetch(new URL('probe/size?bytes=0', native), { method: 'POST' })
     assert.equal(await page.evaluate(() => sessionProbe.numeric()), true)
     await page.reload()
     await page.waitForFunction(() => window.sessionProbe)
@@ -131,11 +121,6 @@ const bundle = fs.readFileSync(
     assert.equal(await page.evaluate(() => sessionProbe.revoke()), true)
     const clientCaptures = await capturedHellos(hellos)
     const serverCaptures = await capturedHellos(serverHellos)
-    assert.ok(
-      clientCaptures.some(
-        hello => hello.body.hello.target.continuation === guid,
-      ),
-    )
     assert.equal(plaintext, 0)
     assert.ok(binary > 20)
     assert.ok(clientCaptures.length >= 20)
@@ -150,6 +135,7 @@ const bundle = fs.readFileSync(
         hello => hello.body.protocol === 'Start-RPC-Session',
       ),
     )
+    assert.ok(clientCaptures.every(hello => hello.body.hello.target === 'rpc'))
     assert.ok(
       clientCaptures.every(
         hello =>

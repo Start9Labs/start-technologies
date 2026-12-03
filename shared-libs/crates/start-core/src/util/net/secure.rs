@@ -15,7 +15,9 @@ use super::{MAX_CLOSE_PAYLOAD_BYTES, MAX_CLOSE_REASON_BYTES};
 use crate::prelude::*;
 use crate::sign::AnyVerifyingKey;
 use crate::sign::commitment::request::RequestCommitment;
-use crate::sign::session::{PeerIdentity, PreparedClient, ServerIdentity, SessionCipher, Target};
+use crate::sign::session::{
+    PeerIdentity, PreparedClient, Rejection, ServerIdentity, SessionCipher, Target,
+};
 
 /// Logical RPC response limit before framing and encryption overhead.
 pub const DEFAULT_RPC_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
@@ -118,6 +120,19 @@ fn retaining_decoder(header: usize, maximum: usize) -> LengthDelimitedCodec {
         .length_adjustment(header as isize)
         .num_skip(0)
         .new_codec()
+}
+
+fn malformed_handshake() -> Error {
+    Rejection::Malformed {}.error(ErrorKind::InvalidRequest)
+}
+
+fn log_rejection(rejection: &Rejection) {
+    match rejection {
+        Rejection::Malformed {} | Rejection::UnsupportedProtocol {} => {
+            tracing::debug!(?rejection, "refused encrypted session hello")
+        }
+        _ => tracing::info!(?rejection, "refused encrypted session hello"),
+    }
 }
 
 fn invalid_message() -> Error {
@@ -286,7 +301,7 @@ impl HandshakeRecords {
             if let Some(mut record) = self
                 .decoder
                 .decode(&mut self.buffered)
-                .map_err(|_| invalid_message())?
+                .map_err(|_| malformed_handshake())?
             {
                 record.advance(RECORD_HEADER);
                 return Ok(record.to_vec());
@@ -302,7 +317,7 @@ impl HandshakeRecords {
                         ErrorKind::Network,
                     ));
                 }
-                _ => return Err(invalid_message()),
+                _ => return Err(malformed_handshake()),
             }
         }
     }
@@ -349,6 +364,7 @@ impl EncryptedSocket {
 
     /// Completes the initiator exchange before returning the verified remote identity.
     /// Preparing the identity separately keeps interactive signing outside the handshake deadline.
+    /// A server's rejection fails with its [`Rejection`]; a connection that ends without one does not.
     pub async fn initiate(
         mut socket: BoxWebSocket,
         prepared: PreparedClient,
@@ -358,6 +374,9 @@ impl EncryptedSocket {
             let mut records = HandshakeRecords::new();
             send_handshake(&mut socket, prepared.message()).await?;
             let response = records.receive(&mut socket).await?;
+            if let Some(rejection) = Rejection::from_record(&response) {
+                return Err(rejection.error(ErrorKind::InvalidSignature));
+            }
             let (peer, state) = prepared.finish(&response).await?;
             Ok((peer, Self::new(socket, state, records, incoming)))
         })
@@ -366,13 +385,13 @@ impl EncryptedSocket {
     }
 
     /// Completes the responder exchange, optionally restricting the admitted peer identity.
+    /// Every refused hello gets an unsigned reject record, then the connection closes.
     pub async fn accept<F, Fut>(
         mut socket: BoxWebSocket,
         identity: &ServerIdentity,
         contexts: &[InternedString],
         incoming: NonZeroUsize,
         target: &Target,
-        expected: Option<&AnyVerifyingKey>,
         accept_nonce: F,
     ) -> Result<(AnyVerifyingKey, InternedString, Self), Error>
     where
@@ -381,16 +400,24 @@ impl EncryptedSocket {
     {
         tokio::time::timeout(HANDSHAKE_TIMEOUT, async move {
             let mut records = HandshakeRecords::new();
-            let request = records.receive(&mut socket).await?;
-            let (peer, context, response, state) = crate::sign::session::accept(
-                identity,
-                contexts,
-                &request,
-                target,
-                expected,
-                accept_nonce,
-            )
-            .await?;
+            let accepted = match records.receive(&mut socket).await {
+                Ok(request) => {
+                    crate::sign::session::accept(identity, contexts, &request, target, accept_nonce)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let (peer, context, response, state) = match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    if let Some(rejection) = Rejection::of(&error) {
+                        log_rejection(rejection);
+                        send_handshake(&mut socket, &rejection.record()?).await?;
+                        let _ = socket.close().await;
+                    }
+                    return Err(error);
+                }
+            };
             send_handshake(&mut socket, &response).await?;
             Ok((peer, context, Self::new(socket, state, records, incoming)))
         })
