@@ -30,7 +30,7 @@ import {
 } from '@taiga-ui/core'
 import { TuiDataListWrapper, TuiSelect, TuiTooltip } from '@taiga-ui/kit'
 import { TuiCardLarge, TuiForm, TuiHeader } from '@taiga-ui/layout'
-import { distinctUntilChanged, filter, Subscription } from 'rxjs'
+import { defaultIfEmpty, distinctUntilChanged, filter, Subscription } from 'rxjs'
 import {
   PRESERVE_OVERWRITE,
   PreserveOverwriteResult,
@@ -265,8 +265,7 @@ export default class DrivesPage {
   readonly loading = signal(true)
   readonly shuttingDown = signal(false)
   private dialogSub?: Subscription
-  // The stable path of the pool to keep; false to overwrite, null undecided.
-  readonly preserved = signal<PreserveOverwriteResult | null>(null)
+  protected readonly preserved = signal<PreserveOverwriteResult | null>(null)
 
   readonly driveName = (drive: DiskInfo): string =>
     [drive.vendor, drive.model].filter(Boolean).join(' ') ||
@@ -342,12 +341,12 @@ export default class DrivesPage {
     const osDrive = this.form.controls.osDrive.value
     const dataDrive = this.form.controls.dataDrive.value
     if (!osDrive || !dataDrive) return
+    const preserved = this.preserved()
 
-    // Pre-installed: OS drive is fixed and never touched; warn only about the
-    // data drive being overwritten (unless we're preserving existing data).
+    // Pre-installed: the OS drive is never rewritten.
     if (this.stateService.osDrive) {
-      if (toGuid(dataDrive) && this.preserved()) {
-        this.installOs(false)
+      if (preserved) {
+        this.installOs(preserved)
       } else {
         this.dialogs
           .openConfirm({
@@ -360,23 +359,21 @@ export default class DrivesPage {
             },
           })
           .pipe(filter(Boolean))
-          .subscribe(() => {
-            this.installOs(true)
-          })
+          .subscribe(() => this.installOs())
       }
       return
     }
 
     const sameDevice = osDrive.stablePath === dataDrive.stablePath
-    if (this.preserved()) {
-      const otherStartOsData =
-        (!sameDevice && this.isStartOsPoolGuid(osDrive.guid)) ||
-        osDrive.partitions.filter(p => this.isStartOsPoolGuid(p.guid)).length >
-          Number(sameDevice)
+    if (preserved) {
+      const otherStartOsData = this.startOsPools(osDrive).some(
+        pool => pool.stablePath !== preserved,
+      )
       if (sameDevice && !otherStartOsData) {
-        this.installOs(false)
+        this.installOs(preserved)
       } else {
         this.showPreserveWarning(
+          preserved,
           otherStartOsData
             ? 'The OS drive contains other StartOS data, which will be overwritten.'
             : 'Data on the OS drive may be overwritten.',
@@ -394,50 +391,27 @@ export default class DrivesPage {
   private readonly isStartOsPoolGuid = (guid: string | null): boolean =>
     !!guid && (guid.startsWith('EMBASSY_') || guid.startsWith('STARTOS_'))
 
-  private startOsPools(drive: DiskInfo): StartOsPool[] {
-    const wholeDisk = this.isStartOsPoolGuid(drive.guid)
-      ? [{ stablePath: drive.stablePath, label: this.driveName(drive) }]
-      : []
-    return wholeDisk.concat(
-      drive.partitions
-        .filter(p => this.isStartOsPoolGuid(p.guid))
-        .map(p => {
-          const server = Object.values(p.startOs)[0]
-          return {
-            stablePath: p.stablePath,
-            label: [
-              server?.hostname,
-              server && `v${server.version}`,
-              this.formatCapacity(p.capacity),
-              p.logicalname,
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          }
-        }),
+  private startOsPools(drive: DiskInfo) {
+    return [drive, ...drive.partitions].filter(({ guid }) =>
+      this.isStartOsPoolGuid(guid),
     )
   }
 
-  // Mirror of the backend plan_data_drive (os_install/mod.rs): why a "Preserve"
-  // selection cannot keep the data, or null when the pool can be attached. An
-  // unselected OS drive never blocks — the choice is re-validated on selection.
+  // An unselected OS drive defers the layout check.
   private preserveBlockedReason(dataDrive: DiskInfo): i18nKey | null {
     const osDrive = this.stateService.osDrive
       ? null
       : this.form.controls.osDrive.value?.stablePath
-    const wholeDiskPool = this.isStartOsPoolGuid(dataDrive.guid)
-    const partitionPool = dataDrive.partitions.some(p =>
-      this.isStartOsPoolGuid(p.guid),
-    )
+    const [pool] = this.startOsPools(dataDrive)
     const sameDrive = osDrive === dataDrive.stablePath
 
-    if (wholeDiskPool) {
+    if (pool?.stablePath === dataDrive.stablePath) {
       return sameDrive
         ? 'The StartOS data on the selected data drive spans the entire drive, so the OS cannot be installed to the same drive without erasing it. To preserve your data, select a different OS drive. To erase it, choose "Overwrite".'
         : null
     }
 
-    if (partitionPool) {
+    if (pool) {
       if (sameDrive || osDrive === undefined) return null
 
       return osDrive
@@ -449,38 +423,37 @@ export default class DrivesPage {
   }
 
   private showPreserveOverwriteDialog() {
-    let selectionMade = false
     const drive = this.form.controls.dataDrive.value
     if (!drive) return
-
-    const filesystem =
-      drive.filesystem || drive.partitions.find(p => p.guid)?.filesystem || null
-    const isExt4 = filesystem === 'ext2'
 
     this.dialogs
       .openComponent<PreserveOverwriteResult>(PRESERVE_OVERWRITE, {
         data: {
-          isExt4,
           blockedReason: this.preserveBlockedReason(drive),
-          pools: this.startOsPools(drive),
+          pools: this.startOsPools(drive).map(
+            (pool): StartOsPool => ({
+              stablePath: pool.stablePath,
+              label: `${pool.logicalname} · ${this.formatCapacity(pool.capacity)} · ${pool.guid}`,
+              needsConversion: pool.filesystem === 'ext2',
+            }),
+          ),
         },
       })
-      .subscribe({
-        next: preserve => {
-          selectionMade = true
+      .pipe(defaultIfEmpty(null))
+      .subscribe(preserve => {
+        if (preserve === null) {
+          this.form.controls.dataDrive.reset()
+        } else {
           this.preserved.set(preserve)
-        },
-        complete: () => {
-          if (!selectionMade) {
-            // Dialog was dismissed without selection - clear the data drive
-            this.form.controls.dataDrive.reset()
-            this.preserved.set(null)
-          }
-        },
+        }
       })
   }
 
-  private showPreserveWarning(osWarning: i18nKey, dataWarning: i18nKey) {
+  private showPreserveWarning(
+    preserved: string,
+    osWarning: i18nKey,
+    dataWarning: i18nKey,
+  ) {
     this.dialogs
       .openConfirm({
         label: 'Warning',
@@ -494,9 +467,7 @@ export default class DrivesPage {
         },
       })
       .pipe(filter(Boolean))
-      .subscribe(() => {
-        this.installOs(false)
-      })
+      .subscribe(() => this.installOs(preserved))
   }
 
   private showFullWarning(sameDevice: boolean) {
@@ -514,12 +485,10 @@ export default class DrivesPage {
         },
       })
       .pipe(filter(Boolean))
-      .subscribe(() => {
-        this.installOs(true)
-      })
+      .subscribe(() => this.installOs())
   }
 
-  private async installOs(wipe: boolean) {
+  private async installOs(preserved?: string) {
     const osDrive = this.form.controls.osDrive.value!
     const dataDrive = this.form.controls.dataDrive.value!
 
@@ -529,8 +498,8 @@ export default class DrivesPage {
           // Null preserves the pre-installed OS.
           osDrive: this.stateService.osDrive ? null : osDrive.stablePath,
           dataDrive: {
-            stablePath: this.preserved() || dataDrive.stablePath,
-            wipe,
+            stablePath: preserved ?? dataDrive.stablePath,
+            wipe: preserved === undefined,
           },
         },
         { timeout: 5 * 60 * 1000 },

@@ -2353,6 +2353,13 @@ os-install.ambiguous-pool:
   fr_FR: "StartOS a trouvé plusieurs périphériques avec l’identifiant de pool de données %{guid}. Déconnectez les disques en double ou sauvegardez le pool avant de réinstaller."
   pl_PL: "StartOS znalazł więcej niż jedno urządzenie z identyfikatorem puli danych %{guid}. Przed ponowną instalacją odłącz zduplikowane dyski lub utwórz kopię zapasową puli."
 
+os-install.choose-pool-partition:
+  en_US: "More than one StartOS data pool exists on %{disk}. Specify the stable path of the partition to preserve, not the whole drive."
+  de_DE: "Auf %{disk} gibt es mehrere StartOS-Datenpools. Geben Sie den stabilen Pfad der zu erhaltenden Partition an, nicht den des ganzen Laufwerks."
+  es_ES: "Hay más de un grupo de datos de StartOS en %{disk}. Indique la ruta estable de la partición que desea conservar, no la de toda la unidad."
+  fr_FR: "Il y a plusieurs pools de données StartOS sur %{disk}. Indiquez le chemin stable de la partition à conserver, pas celui du disque entier."
+  pl_PL: "Na %{disk} jest więcej niż jedna pula danych StartOS. Podaj stabilną ścieżkę partycji, którą chcesz zachować, a nie całego dysku."
+
 os-install.no-startos-data-to-preserve:
   en_US: "\"Preserve\" was selected, but no StartOS data was found on %{disk}. If your data is on a different drive, select that drive instead. To erase %{disk} and start fresh, go back and choose \"Overwrite\"."
   de_DE: "\"Beibehalten\" wurde ausgewählt, aber auf %{disk} wurden keine StartOS-Daten gefunden. Wenn sich Ihre Daten auf einem anderen Laufwerk befinden, wählen Sie stattdessen dieses Laufwerk. Um %{disk} zu löschen und neu zu beginnen, gehen Sie zurück und wählen Sie \"Überschreiben\"."
