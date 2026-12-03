@@ -35,12 +35,9 @@ For example, if "Mullvad" connects via "Proton" and "Proton" connects via "Inter
 
 Neither provider holds both halves. To link you to your destination they would have to compare logs with each other, across whatever jurisdictions they operate in.
 
-A VPN can connect through another only when:
+A VPN can connect through another only when the tunnel of the VPN that it connects via can carry it: that VPN has an address of the same family (IPv4 or IPv6) and its `AllowedIPs` include this VPN's server address.
 
-- The tunnel of the VPN that it connects via can carry it: that VPN has an address of the same family (IPv4 or IPv6) and its `AllowedIPs` include this VPN's server address.
-- No other VPN uses the same server address.
-
-If a VPN's config names its server by hostname, the router looks the hostname up through the tunnel of the VPN it connects via, so the lookup never leaves through your WAN. It asks the DNS servers that profiles routed through that VPN use (see [DNS](#dns)), in plain DNS even when they are set to DNS-over-HTTPS. It uses the server's IPv4 address when that VPN can carry one, and looks the hostname up again if the server stops answering.
+If a VPN's config names its server by hostname, the router looks the hostname up through the tunnel of the VPN it connects via, so the lookup never leaves through your WAN. It asks those of the DNS servers that profiles routed through that VPN use (see [DNS](#dns)) that the VPN's tunnel can carry, in plain DNS even when they are set to DNS-over-HTTPS. It uses the server's IPv4 address when that VPN can carry one, and looks the hostname up again if the server stops answering.
 
 If a VPN goes down, every VPN that connects via it stops rather than reconnecting to its server over your WAN, so your home IP is never shown to the provider you meant to hide it from.
 
@@ -68,7 +65,7 @@ A profile routed through a VPN sends its DNS queries through the tunnel, using t
 1. The profile's own custom DNS servers, including DNS-over-HTTPS servers.
 1. The VPN's **DNS Servers** — from the config file's `DNS =` line, or set on the VPN's detail page.
 1. The custom servers in [WAN Settings](wan.md#dns).
-1. `1.1.1.1` (Cloudflare). The profile's DNS column then shows **Fallback (1.1.1.1)**.
+1. `1.1.1.1` (Cloudflare), by its IPv4 address and its IPv6 address `2606:4700:4700::1111`. The profile's DNS column then shows **Fallback (1.1.1.1)**.
 
 Like the rest of the profile's traffic, these queries fail closed: if the tunnel goes down, DNS stops rather than falling back to your WAN. They never go to your ISP's DNS servers.
 

@@ -2524,41 +2524,18 @@ pub(crate) fn rewrite_routing(
     // v6 routes if present.
     let vpn_has_v6 = outbound_supports_ipv6(cfgs, &profile.outbound);
 
-    // 3. Create routing table entry:
-    //    config route 'prt_<interface>'
-    //      option interface '<outbound>'
-    //      option target '0.0.0.0/0'
-    //      option table '<vlan_tag>'
-    //      option metric '1'   (beats the kill-switch fallback below)
-    cfgs["network"].append(
-        &NetworkRoute {
-            interface: profile.outbound.clone(),
-            target: "0.0.0.0/0".to_string(),
-            gateway: None,
-            netmask: None,
-            metric: Some(VPN_DEFAULT_ROUTE_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: None,
+    // 3. The per-VLAN table's defaults: through the VPN, else unreachable.
+    append_fail_closed_defaults(
+        cfgs,
+        &profile.outbound,
+        profile.id.vlan_tag as u32,
+        vpn_has_v6,
+        FailClosedDefaults {
+            route: &route_name,
+            block: &route_block_name,
+            route6: &route6_name,
+            block6: &route6_block_name,
         },
-        Some(&route_name),
-    )?;
-
-    // 3b. IPv4 kill-switch fallback: an `unreachable` default in the per-VLAN
-    //     table, attached to loopback (always up) at a higher metric than the
-    //     `dev <wg>` route above. While the WG interface is up the dev route
-    //     wins; the moment it goes down (netifd removes interface-bound routes)
-    //     this fallback catches the traffic with ENETUNREACH instead of letting
-    //     the ip rule fall through to the main table and leak out WAN.
-    cfgs["network"].append(
-        &NetworkRoute {
-            interface: "loopback".to_string(),
-            target: "0.0.0.0/0".to_string(),
-            metric: Some(VPN_KILLSWITCH_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: Some("unreachable".to_string()),
-            ..Default::default()
-        },
-        Some(&route_block_name),
     )?;
 
     // 4. Create connected route for the profile's local subnet so LAN traffic
@@ -2638,37 +2615,6 @@ pub(crate) fn rewrite_routing(
         Some(&rule6_name),
     )?;
 
-    // When the VPN carries v6, the per-VLAN default points at the tunnel.
-    if vpn_has_v6 {
-        cfgs["network"].append(
-            &NetworkRoute6 {
-                interface: profile.outbound.clone(),
-                target: "::/0".to_string(),
-                metric: Some(VPN_DEFAULT_ROUTE_METRIC),
-                table: Some(profile.id.vlan_tag as u32),
-                ..Default::default()
-            },
-            Some(&route6_name),
-        )?;
-    }
-
-    // IPv6 kill switch / fail-closed fallback: an `unreachable` default in the
-    // per-VLAN table, attached to loopback at a higher metric. For a v4-only VPN
-    // it is the only default (v6 is always blocked); for a v6-capable VPN it
-    // backstops the `dev <wg>` route when the tunnel interface goes down — so v6
-    // never falls through to wan6.
-    cfgs["network"].append(
-        &NetworkRoute6 {
-            interface: "loopback".to_string(),
-            target: "::/0".to_string(),
-            metric: Some(VPN_KILLSWITCH_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: Some("unreachable".to_string()),
-            ..Default::default()
-        },
-        Some(&route6_block_name),
-    )?;
-
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
     //    route via the main table, not the VPN tunnel. The marks are set by
     //    static nftables chains (fw4 has no UCI option for `ct status dnat` /
@@ -2692,6 +2638,72 @@ pub(crate) fn rewrite_routing(
     //    VPN clients via wg_X instead of being caught by the /24 subnet route
     crate::vpn_server::sync_peer_policy_routes(cfgs, &profile.id.interface)?;
 
+    Ok(())
+}
+
+/// Section names of the defaults `append_fail_closed_defaults` writes.
+pub(crate) struct FailClosedDefaults<'a> {
+    pub route: &'a str,
+    pub block: &'a str,
+    pub route6: &'a str,
+    pub block6: &'a str,
+}
+
+/// Appends a routing table's defaults through `outbound`, above `unreachable`
+/// defaults on loopback. netifd removes the routes through `outbound` while it
+/// is down, so the table then refuses traffic rather than falling through to
+/// the main table. The IPv6 route through `outbound` needs `carries_ipv6`.
+pub(crate) fn append_fail_closed_defaults(
+    cfgs: &mut Configs,
+    outbound: &str,
+    table: u32,
+    carries_ipv6: bool,
+    names: FailClosedDefaults,
+) -> Result<(), Error> {
+    cfgs["network"].append(
+        &NetworkRoute {
+            interface: outbound.to_string(),
+            target: "0.0.0.0/0".to_string(),
+            metric: Some(VPN_DEFAULT_ROUTE_METRIC),
+            table: Some(table),
+            ..Default::default()
+        },
+        Some(names.route),
+    )?;
+    cfgs["network"].append(
+        &NetworkRoute {
+            interface: "loopback".to_string(),
+            target: "0.0.0.0/0".to_string(),
+            metric: Some(VPN_KILLSWITCH_METRIC),
+            table: Some(table),
+            kind: Some("unreachable".to_string()),
+            ..Default::default()
+        },
+        Some(names.block),
+    )?;
+    if carries_ipv6 {
+        cfgs["network"].append(
+            &NetworkRoute6 {
+                interface: outbound.to_string(),
+                target: "::/0".to_string(),
+                metric: Some(VPN_DEFAULT_ROUTE_METRIC),
+                table: Some(table),
+                ..Default::default()
+            },
+            Some(names.route6),
+        )?;
+    }
+    cfgs["network"].append(
+        &NetworkRoute6 {
+            interface: "loopback".to_string(),
+            target: "::/0".to_string(),
+            metric: Some(VPN_KILLSWITCH_METRIC),
+            table: Some(table),
+            kind: Some("unreachable".to_string()),
+            ..Default::default()
+        },
+        Some(names.block6),
+    )?;
     Ok(())
 }
 

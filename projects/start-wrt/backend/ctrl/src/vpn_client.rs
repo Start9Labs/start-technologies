@@ -31,6 +31,9 @@ struct UciVpnClient {
     /// A chained VPN's server hostname, looked up through the VPN it connects via.
     #[uci(default)]
     pub server: Option<String>,
+    /// Selects this VPN's chain mark and routing table. Kept once assigned.
+    #[uci(default)]
+    pub chain_id: Option<u8>,
 }
 
 impl UciVpnClient {
@@ -725,11 +728,9 @@ fn validate_target(cfgs: &Configs, target: &str, self_label: &str) -> Result<(),
 /// Reject chaining onto a VPN that is disabled.
 ///
 /// `"Internet"` always passes; an unknown label falls through to
-/// `validate_target`'s `InvalidValue`. A disabled interface is never registered
-/// with netifd, so the `vcr_<iface>` chain route pinning this VPN's endpoint
-/// through its target is dropped at config-parse time and the endpoint traffic
-/// silently falls back to the WAN — a single-hop connection where the user
-/// asked for two, with every surface still reporting success.
+/// `validate_target`'s `InvalidValue`. A disabled interface never comes up, so
+/// its chain table holds only the `unreachable` defaults and a VPN chained
+/// through it could never connect.
 ///
 /// `set_enabled` holds the other half of this invariant, refusing to disable a
 /// VPN that something already chains through. Together they let
@@ -980,6 +981,7 @@ pub async fn create(
             target: req.target.clone(),
             mtu: None,
             server: None,
+            chain_id: None,
         };
         cfgs["startwrt"].append(&meta, Some(&interface_name))?;
 
@@ -988,7 +990,6 @@ pub async fn create(
             set_peer_endpoint_host(&mut cfgs, &interface_name, Some(&addr.to_string()), &arena);
         }
         guard_chain_hop(&cfgs, &interface_name)?;
-        guard_endpoint_unshared(&cfgs, &interface_name)?;
         // A config's MTU is kept only below what fits.
         if let Some(mtu) = parsed
             .mtu
@@ -1067,7 +1068,6 @@ pub async fn update(
                 set_peer_endpoint_host(&mut cfgs, &req.id, Some(&addr.to_string()), &arena);
             }
             guard_chain_hop(&cfgs, &req.id)?;
-            guard_endpoint_unshared(&cfgs, &req.id)?;
         }
 
         set_client_mtu(&mut cfgs, &req.id, req.mtu)?;
@@ -1075,6 +1075,11 @@ pub async fn update(
         let mut restart = apply_vpn_mtus(&mut cfgs, &arena);
         if retargeted && !restart.contains(&req.id) {
             restart.push(req.id.clone());
+        }
+        for iface in rewrite_vpn_chain_routes(&mut cfgs)? {
+            if !restart.contains(&iface) {
+                restart.push(iface);
+            }
         }
         restart.retain(|iface| wg_interface(&cfgs, iface).is_some_and(|wg| !wg.disabled()));
         let dns_changed = match &req.dns {
@@ -1084,8 +1089,6 @@ pub async fn update(
         if dns_changed {
             crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
         }
-
-        rewrite_vpn_chain_routes(&mut cfgs)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1508,12 +1511,20 @@ pub async fn set_enabled(
 
 // === VPN Chain Routing ===
 
-/// Name prefix of the route sending a chained VPN's endpoint through its target.
-const CHAIN_ROUTE_PREFIX: &str = "vcr_";
-/// Name prefix of the `unreachable` fallback beneath each chain route.
-const CHAIN_BLOCK_PREFIX: &str = "vcrb_";
-/// Metric of the chain fallback, above any metric netifd assigns.
-const CHAIN_BLOCK_METRIC: u32 = 2048;
+/// Name prefixes of the sections `rewrite_vpn_chain_routes` owns, with the
+/// per-address `vcr_`/`vcrb_` routes earlier releases wrote.
+const CHAIN_SECTION_PREFIXES: [&str; 8] = [
+    "vcm_", "vcm6_", "vct_", "vctb_", "vct6_", "vctb6_", "vcr_", "vcrb_",
+];
+/// The firewall mark bits holding a chain id. Disjoint from the DNAT-return
+/// mark (0x80) and the SNI divert mark (0x540001).
+const CHAIN_MARK_MASK: u32 = 0xff00_0000;
+const CHAIN_MARK_SHIFT: u32 = 24;
+/// Chain id N routes through table CHAIN_TABLE_BASE + N, clear of profile
+/// VLAN tables (≤ 4094) and the SNI divert table (5344).
+const CHAIN_TABLE_BASE: u32 = 6000;
+/// Ahead of DNAT-return and profile rules; the mark selects only chain traffic.
+const CHAIN_RULE_PRIORITY: u32 = 90;
 
 /// WireGuard's interface MTU when none is set.
 const DEFAULT_WG_MTU: u16 = 1420;
@@ -1668,7 +1679,8 @@ async fn resolve_server(cfgs: &Configs<'_>, interface: &str) -> Result<Option<Ip
             ErrorKind::InvalidValue,
         ));
     }
-    let found = crate::tunnel_dns::lookup(&host, &target.interface, &servers)
+    let mark = target.chain_id.map(chain_mark).unwrap_or_default();
+    let found = crate::tunnel_dns::lookup(&host, &target.interface, mark, &servers)
         .await
         .map_err(|e| {
             Error::new(
@@ -1795,45 +1807,6 @@ fn guard_chain_hop(cfgs: &Configs, interface: &str) -> Result<(), Error> {
                 } else {
                     allowed.join(", ")
                 }
-            ),
-            ErrorKind::InvalidValue,
-        ));
-    }
-
-    Ok(())
-}
-
-/// Reject a VPN whose endpoint address another VPN shares when either is chained.
-///
-/// A chain route captures every packet the router sends to that address.
-fn guard_endpoint_unshared(cfgs: &Configs, interface: &str) -> Result<(), Error> {
-    let Some(client) = client_by_interface(cfgs, interface) else {
-        return Ok(());
-    };
-    let Some(addr) =
-        get_peer_endpoint_host(cfgs, interface).and_then(|host| host.parse::<IpAddr>().ok())
-    else {
-        return Ok(());
-    };
-
-    let conflict = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciVpnClient>().ok())
-        .filter(|other| other.interface != interface)
-        .filter(|other| client.target != "Internet" || other.target != "Internet")
-        .find(|other| {
-            get_peer_endpoint_host(cfgs, &other.interface)
-                .and_then(|host| host.parse::<IpAddr>().ok())
-                == Some(addr)
-        });
-    if let Some(other) = conflict {
-        return Err(Error::new(
-            eyre!(
-                "'{}' and '{}' share the server {addr}; a VPN connecting through another \
-                 must be the only one using its server address",
-                client.label,
-                other.label
             ),
             ErrorKind::InvalidValue,
         ));
@@ -2073,132 +2046,153 @@ fn set_interface_mtu<'a>(
     false
 }
 
-/// Idempotently rebuild all VPN chain endpoint routes (`vcr_*`, `vcrb_*`).
+fn chain_mark(id: u8) -> u32 {
+    u32::from(id) << CHAIN_MARK_SHIFT
+}
+
+fn chain_table(id: u8) -> u32 {
+    CHAIN_TABLE_BASE + u32::from(id)
+}
+
+fn is_chain_section(name: &str) -> bool {
+    CHAIN_SECTION_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Give each VPN without a chain id the lowest one no VPN holds.
+fn assign_chain_ids(cfgs: &mut Configs) -> Result<(), Error> {
+    let mut held: std::collections::BTreeSet<u8> = cfgs["startwrt"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<UciVpnClient>().ok())
+        .filter_map(|c| c.chain_id)
+        .collect();
+    for section in &mut cfgs["startwrt"].sections {
+        let Ok(mut client) = section.get::<UciVpnClient>() else {
+            continue;
+        };
+        if client.chain_id.is_some() {
+            continue;
+        }
+        let id = (1..=u8::MAX).find(|id| !held.contains(id)).ok_or_else(|| {
+            Error::new(
+                eyre!(
+                    "No routing table is left for outbound VPN '{}'",
+                    client.label
+                ),
+                ErrorKind::InvalidValue,
+            )
+        })?;
+        held.insert(id);
+        client.chain_id = Some(id);
+        section.set(&client)?;
+    }
+    Ok(())
+}
+
+/// Idempotently rebuild VPN chain routing. Returns the interfaces whose
+/// `fwmark` changed; WireGuard applies it on bring-up.
 ///
-/// Each VPN client targeting another VPN gets a host route in the main table
-/// sending its peer endpoint through the target's tunnel interface, and an
-/// `unreachable` route on loopback beneath it: netifd drops the tunnel route
-/// while the target is down, and the endpoint must then be unreachable rather
-/// than reached over the WAN. A routed VPN gets `nohostroute`: netifd's own
-/// endpoint host route would copy the fallback as a unicast route over it.
-/// IPv4 endpoints produce `route` /32s; IPv6 endpoints `route6` /128s.
-pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    use uciedit::openwrt::{NetworkRoute, NetworkRoute6};
+/// Each VPN's chain mark selects a table holding a default through its tunnel
+/// above an `unreachable` default, for IPv4 and IPv6. A VPN connecting via
+/// another sets its WireGuard `fwmark` to that VPN's chain mark, so its
+/// packets reach their server only through that tunnel, whatever the server's
+/// address, and are refused while it is down. Lookups of a chained VPN's
+/// server name carry the same mark. A chained VPN gets `nohostroute`: netifd's
+/// endpoint host route would send router traffic to that server over the WAN.
+pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
+    use uciedit::openwrt::{NetworkRule, NetworkRule6};
 
-    // 1. Remove all existing chain route / route6 sections
-    cfgs["network"].sections.retain(|s| {
-        !s.name()
-            .map(|n| n.starts_with(CHAIN_ROUTE_PREFIX) || n.starts_with(CHAIN_BLOCK_PREFIX))
-            .unwrap_or(false)
-    });
+    cfgs["network"]
+        .sections
+        .retain(|s| !s.name().is_some_and(|n| is_chain_section(&n)));
+    assign_chain_ids(cfgs)?;
 
-    // 2. Build label → interface map from all VPN client entries
-    let vpn_clients: Vec<UciVpnClient> = cfgs["startwrt"]
+    let clients: Vec<UciVpnClient> = cfgs["startwrt"]
         .sections
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
         .collect();
 
-    let label_to_interface: std::collections::HashMap<&str, &str> = vpn_clients
-        .iter()
-        .map(|c| (c.label.as_str(), c.interface.as_str()))
-        .collect();
-
-    // 3. For each VPN client with target ≠ "Internet", create a chain route
-    let mut routed = std::collections::BTreeSet::new();
-    for client in &vpn_clients {
-        if client.target == "Internet" {
-            continue;
-        }
-
-        let Some(target_interface) = label_to_interface.get(client.target.as_str()) else {
+    for client in &clients {
+        let Some(id) = client.chain_id else {
             continue;
         };
-
-        let Some(endpoint_host) = get_peer_endpoint_host(cfgs, &client.interface) else {
-            continue;
-        };
-
-        // Only IP literals can be routed; `guard_chain_hop` refuses to chain a hostname.
-        let Ok(addr) = endpoint_host.parse::<IpAddr>() else {
-            continue;
-        };
-
-        routed.insert(client.interface.clone());
-        let route_name = format!("{CHAIN_ROUTE_PREFIX}{}", client.interface);
-        let block_name = format!("{CHAIN_BLOCK_PREFIX}{}", client.interface);
-        match addr {
-            IpAddr::V4(_) => {
-                let target = format!("{}/32", endpoint_host);
-                cfgs["network"].append(
-                    &NetworkRoute {
-                        interface: target_interface.to_string(),
-                        target: target.clone(),
-                        ..Default::default()
-                    },
-                    Some(&route_name),
-                )?;
-                cfgs["network"].append(
-                    &NetworkRoute {
-                        interface: "loopback".to_string(),
-                        target,
-                        metric: Some(CHAIN_BLOCK_METRIC),
-                        kind: Some("unreachable".to_string()),
-                        ..Default::default()
-                    },
-                    Some(&block_name),
-                )?;
-            }
-            IpAddr::V6(_) => {
-                let target = format!("{}/128", endpoint_host);
-                cfgs["network"].append(
-                    &NetworkRoute6 {
-                        interface: target_interface.to_string(),
-                        target: target.clone(),
-                        ..Default::default()
-                    },
-                    Some(&route_name),
-                )?;
-                cfgs["network"].append(
-                    &NetworkRoute6 {
-                        interface: "loopback".to_string(),
-                        target,
-                        metric: Some(CHAIN_BLOCK_METRIC),
-                        kind: Some("unreachable".to_string()),
-                        ..Default::default()
-                    },
-                    Some(&block_name),
-                )?;
-            }
-        }
+        let iface = &client.interface;
+        let mark = format!("{:#010x}/{CHAIN_MARK_MASK:#010x}", chain_mark(id));
+        cfgs["network"].append(
+            &NetworkRule {
+                mark: Some(mark.clone()),
+                lookup: chain_table(id),
+                priority: Some(CHAIN_RULE_PRIORITY),
+                ..Default::default()
+            },
+            Some(&format!("vcm_{iface}")),
+        )?;
+        cfgs["network"].append(
+            &NetworkRule6 {
+                mark: Some(mark),
+                lookup: chain_table(id),
+                priority: Some(CHAIN_RULE_PRIORITY),
+                ..Default::default()
+            },
+            Some(&format!("vcm6_{iface}")),
+        )?;
+        let carries_ipv6 = crate::profiles::outbound_supports_ipv6(cfgs, iface);
+        crate::profiles::append_fail_closed_defaults(
+            cfgs,
+            iface,
+            chain_table(id),
+            carries_ipv6,
+            crate::profiles::FailClosedDefaults {
+                route: &format!("vct_{iface}"),
+                block: &format!("vctb_{iface}"),
+                route6: &format!("vct6_{iface}"),
+                block6: &format!("vctb6_{iface}"),
+            },
+        )?;
     }
 
-    // 4. netifd's endpoint host route belongs only to unrouted VPNs
-    for client in &vpn_clients {
-        let routed = routed.contains(&client.interface);
+    let mut remarked = Vec::new();
+    for client in &clients {
+        let via = (client.target != "Internet")
+            .then(|| client_by_label(cfgs, &client.target))
+            .flatten();
+        let fwmark = via
+            .and_then(|target| target.chain_id)
+            .map(|id| format!("{:#x}", chain_mark(id)));
         for section in &mut cfgs["network"].sections {
-            if section.name().as_deref() == Some(client.interface.as_str()) {
-                set_nohostroute_option(section, routed);
+            if section.name().as_deref() != Some(client.interface.as_str()) {
+                continue;
             }
+            if set_interface_option(section, "fwmark", fwmark.as_deref()) {
+                remarked.push(client.interface.clone());
+            }
+            set_interface_option(section, "nohostroute", fwmark.is_some().then_some("1"));
         }
     }
 
-    Ok(())
+    Ok(remarked)
 }
 
-/// Set `nohostroute '1'`, or remove the option.
-fn set_nohostroute_option(section: &mut Section<'_>, on: bool) {
-    section.lines.retain(
-        |line| !matches!(line, Line::Option { option, .. } if option.as_str() == "nohostroute"),
-    );
-    if on {
+/// Set an interface option, or remove it. Returns whether it changed.
+fn set_interface_option(section: &mut Section<'_>, name: &str, value: Option<&str>) -> bool {
+    if option_value(section, name).as_deref() == value {
+        return false;
+    }
+    section
+        .lines
+        .retain(|line| !matches!(line, Line::Option { option, .. } if option.as_str() == name));
+    if let Some(value) = value {
         let arena = section.arena;
+        let name: &str = arena.alloc(name.to_string());
+        let value: &str = arena.alloc(value.to_string());
         section.lines.push(Line::Option {
-            option: Token::from_str("nohostroute", arena),
-            value: Token::from_str("1", arena),
+            option: Token::from_str(name, arena),
+            value: Token::from_str(value, arena),
             comment: LineComment::None,
         });
     }
+    true
 }
 
 /// The chain route sections and each VPN client's `nohostroute`, order-independent.
@@ -2206,11 +2200,7 @@ fn chain_route_snapshot(cfgs: &Configs) -> Vec<String> {
     let mut sections: Vec<String> = cfgs["network"]
         .sections
         .iter()
-        .filter(|s| {
-            s.name()
-                .map(|n| n.starts_with(CHAIN_ROUTE_PREFIX) || n.starts_with(CHAIN_BLOCK_PREFIX))
-                .unwrap_or(false)
-        })
+        .filter(|s| s.name().is_some_and(|n| is_chain_section(&n)))
         .map(|s| {
             s.lines
                 .iter()
@@ -2227,14 +2217,8 @@ fn chain_route_snapshot(cfgs: &Configs) -> Vec<String> {
         let nohostroute = cfgs["network"]
             .sections
             .iter()
-            .filter(|s| s.name().as_deref() == Some(client.interface.as_str()))
-            .flat_map(|s| s.lines.iter())
-            .find_map(|line| match line {
-                Line::Option { option, value, .. } if option.as_str() == "nohostroute" => {
-                    Some(value.as_str().to_string())
-                }
-                _ => None,
-            });
+            .find(|s| s.name().as_deref() == Some(client.interface.as_str()))
+            .and_then(|s| option_value(s, "nohostroute"));
         sections.push(format!("{} nohostroute={nohostroute:?}", client.interface));
     }
     sections.sort();
@@ -2308,7 +2292,7 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
     let unbracketed = unbracket_endpoint_hosts(&mut cfgs, &arena);
     let placed = place_server_names(&mut cfgs, &arena)?;
     let before = chain_route_snapshot(&cfgs);
-    rewrite_vpn_chain_routes(&mut cfgs)?;
+    let remarked = rewrite_vpn_chain_routes(&mut cfgs)?;
     let routes_changed = chain_route_snapshot(&cfgs) != before;
     let resized = apply_vpn_mtus(&mut cfgs, &arena);
     for interface in vpns_below_min_mtu(&cfgs) {
@@ -2318,7 +2302,12 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
         );
     }
 
-    if unbracketed.is_empty() && placed.is_empty() && !routes_changed && resized.is_empty() {
+    if unbracketed.is_empty()
+        && placed.is_empty()
+        && !routes_changed
+        && resized.is_empty()
+        && remarked.is_empty()
+    {
         return Ok(());
     }
 
@@ -2326,6 +2315,7 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
         .iter()
         .chain(&placed)
         .chain(&resized)
+        .chain(&remarked)
         .filter(|iface| wg_interface(&cfgs, iface).is_some_and(|wg| !wg.disabled()))
         .cloned()
         .collect();
@@ -2437,12 +2427,13 @@ async fn update_server_address(interface: &str) -> Result<(), Error> {
         let below_min = vpns_below_min_mtu(&cfgs);
         set_peer_endpoint_host(&mut cfgs, interface, Some(&addr), &arena);
         guard_chain_hop(&cfgs, interface)?;
-        guard_endpoint_unshared(&cfgs, interface)?;
         guard_mtus_fit(&cfgs, &below_min)?;
-        rewrite_vpn_chain_routes(&mut cfgs)?;
+        let remarked = rewrite_vpn_chain_routes(&mut cfgs)?;
         let mut restart = apply_vpn_mtus(&mut cfgs, &arena);
-        if !restart.iter().any(|iface| iface == interface) {
-            restart.insert(0, interface.to_string());
+        for iface in std::iter::once(interface.to_string()).chain(remarked) {
+            if !restart.contains(&iface) {
+                restart.insert(0, iface);
+            }
         }
         restart.retain(|iface| wg_interface(&cfgs, iface).is_some_and(|wg| !wg.disabled()));
         let label = client_by_interface(&cfgs, interface).map(|c| c.label);
@@ -3990,6 +3981,7 @@ MIID...snip...
             target: "Internet".into(),
             mtu: None,
             server: None,
+            chain_id: None,
         };
         cfgs["startwrt"]
             .append(&meta, Some(&interface_name))
@@ -4684,294 +4676,6 @@ config wireguard_wg_mullvad_sto 'sto_peer0'
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_creates_route() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ip_endpoints(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // sto targets dal, so vcr_wg_mullvad_sto should route sto's endpoint through dal
-        let route = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcr_wg_mullvad_sto"))
-            .expect("vcr_wg_mullvad_sto route should exist");
-
-        let route_data = route.get::<uciedit::openwrt::NetworkRoute>().unwrap();
-        assert_eq!(route_data.interface, "wg_mullvad_dal");
-        assert_eq!(route_data.target, "185.65.135.70/32");
-        assert!(
-            route_data.table.is_none(),
-            "should be in main routing table"
-        );
-
-        // dal targets Internet, so no vcr_wg_mullvad_dal route
-        assert!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some("vcr_wg_mullvad_dal"))
-                .is_none(),
-            "dal targets Internet — no chain route needed"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_skips_hostname() {
-        let dir = tempfile::tempdir().unwrap();
-        let key1 = gen_key();
-        let pub1 = gen_key();
-        let key2 = gen_key();
-        let pub2 = gen_key();
-
-        std::fs::write(
-            dir.path().join("startwrt"),
-            "\
-config vpn_client wg_a
-\toption interface 'wg_a'
-\toption label 'VPN A'
-\toption target 'Internet'
-
-config vpn_client wg_b
-\toption interface 'wg_b'
-\toption label 'VPN B'
-\toption target 'VPN A'
-",
-        )
-        .unwrap();
-
-        std::fs::write(
-            dir.path().join("network"),
-            format!(
-                "\
-config interface 'wg_a'
-\toption proto 'wireguard'
-\toption private_key '{key1}'
-
-config wireguard_wg_a 'a_peer0'
-\toption public_key '{pub1}'
-\toption endpoint_host '1.2.3.4'
-\toption endpoint_port '51820'
-
-config interface 'wg_b'
-\toption proto 'wireguard'
-\toption private_key '{key2}'
-
-config wireguard_wg_b 'b_peer0'
-\toption public_key '{pub2}'
-\toption endpoint_host 'vpn.example.com'
-\toption endpoint_port '51820'
-"
-            ),
-        )
-        .unwrap();
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // wg_b has a hostname endpoint — no route should be created
-        assert!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some("vcr_wg_b"))
-                .is_none(),
-            "hostname endpoints should be skipped"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_removes_stale() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ip_endpoints(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        // First call creates the route
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        assert!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("vcr_wg_mullvad_sto")),
-            "route should exist after first call"
-        );
-
-        // Change sto's target to Internet
-        for section in &mut cfgs["startwrt"].sections {
-            let Ok(mut meta) = section.get::<UciVpnClient>() else {
-                continue;
-            };
-            if meta.interface == "wg_mullvad_sto" {
-                meta.target = "Internet".to_string();
-                section.set(&meta).unwrap();
-                break;
-            }
-        }
-
-        // Second call should remove the stale route
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        assert!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some("vcr_wg_mullvad_sto"))
-                .is_none(),
-            "stale route should be removed after target changed to Internet"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_multihop() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_a = gen_key();
-        let pub_a = gen_key();
-        let key_b = gen_key();
-        let pub_b = gen_key();
-        let key_c = gen_key();
-        let pub_c = gen_key();
-
-        std::fs::write(
-            dir.path().join("startwrt"),
-            "\
-config vpn_client wg_c
-\toption interface 'wg_c'
-\toption label 'VPN C'
-\toption target 'Internet'
-
-config vpn_client wg_b
-\toption interface 'wg_b'
-\toption label 'VPN B'
-\toption target 'VPN C'
-
-config vpn_client wg_a
-\toption interface 'wg_a'
-\toption label 'VPN A'
-\toption target 'VPN B'
-",
-        )
-        .unwrap();
-
-        std::fs::write(
-            dir.path().join("network"),
-            format!(
-                "\
-config interface 'wg_a'
-\toption proto 'wireguard'
-\toption private_key '{key_a}'
-
-config wireguard_wg_a 'a_peer0'
-\toption public_key '{pub_a}'
-\toption endpoint_host '1.1.1.1'
-\toption endpoint_port '51820'
-
-config interface 'wg_b'
-\toption proto 'wireguard'
-\toption private_key '{key_b}'
-
-config wireguard_wg_b 'b_peer0'
-\toption public_key '{pub_b}'
-\toption endpoint_host '2.2.2.2'
-\toption endpoint_port '51820'
-
-config interface 'wg_c'
-\toption proto 'wireguard'
-\toption private_key '{key_c}'
-
-config wireguard_wg_c 'c_peer0'
-\toption public_key '{pub_c}'
-\toption endpoint_host '3.3.3.3'
-\toption endpoint_port '51820'
-"
-            ),
-        )
-        .unwrap();
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // A → B: A's endpoint (1.1.1.1) routed through B's interface
-        let route_a = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcr_wg_a"))
-            .expect("vcr_wg_a should exist");
-        let rd_a = route_a.get::<uciedit::openwrt::NetworkRoute>().unwrap();
-        assert_eq!(rd_a.interface, "wg_b");
-        assert_eq!(rd_a.target, "1.1.1.1/32");
-
-        // B → C: B's endpoint (2.2.2.2) routed through C's interface
-        let route_b = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcr_wg_b"))
-            .expect("vcr_wg_b should exist");
-        let rd_b = route_b.get::<uciedit::openwrt::NetworkRoute>().unwrap();
-        assert_eq!(rd_b.interface, "wg_c");
-        assert_eq!(rd_b.target, "2.2.2.2/32");
-
-        // C → Internet: no chain route for C
-        assert!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some("vcr_wg_c"))
-                .is_none(),
-            "C targets Internet — no chain route"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ip_endpoints(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // Should have exactly one vcr_* route
-        let vcr_count = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.name().map(|n| n.starts_with("vcr_")).unwrap_or(false))
-            .count();
-        assert_eq!(
-            vcr_count, 1,
-            "idempotent: should have exactly one chain route"
-        );
-
-        let route = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcr_wg_mullvad_sto"))
-            .expect("vcr_wg_mullvad_sto should still exist");
-        let rd = route.get::<uciedit::openwrt::NetworkRoute>().unwrap();
-        assert_eq!(rd.interface, "wg_mullvad_dal");
-        assert_eq!(rd.target, "185.65.135.70/32");
-    }
-
     // === validate_target tests ===
 
     fn setup_vpn_chain_configs(dir: &Path, clients: &[(&str, &str, &str)]) {
@@ -5093,8 +4797,6 @@ config wireguard_wg_c 'c_peer0'
 
     #[tokio::test]
     async fn test_guard_target_enabled_rejects_disabled_target() {
-        // Chaining onto a disabled VPN drops the vcr_ route at netifd
-        // config-parse time, silently degrading a two-hop chain to one hop.
         let dir = tempfile::tempdir().unwrap();
         setup_with_vpn_client(dir.path());
         // wg_proton is the only interface carrying `disabled`, so this hits it.
@@ -5202,71 +4904,6 @@ config wireguard_wg_inner 'in_peer0'
             Some("1.2.3.4"),
             "IPv4 endpoint pass-through unchanged"
         );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_ipv6_endpoint_emits_route6() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ipv6_endpoint(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // wg_inner has an IPv6 endpoint and targets wg_upstream → route6 /128
-        let route_section = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcr_wg_inner"))
-            .expect("vcr_wg_inner should exist for IPv6-endpoint chain hop");
-        assert_eq!(
-            route_section.ty(),
-            "route6",
-            "IPv6 endpoint must produce a route6 section, not route"
-        );
-        let route_data = route_section
-            .get::<uciedit::openwrt::NetworkRoute6>()
-            .unwrap();
-        assert_eq!(route_data.interface, "wg_upstream");
-        assert_eq!(route_data.target, "2001:db8::1/128");
-        assert!(
-            route_data.table.is_none(),
-            "chain routes live in main table"
-        );
-
-        // wg_upstream targets Internet → no chain route
-        assert!(
-            !cfgs["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("vcr_wg_upstream")),
-            "Internet-targeted VPN should not get a chain route"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_idempotent_v6() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ipv6_endpoint(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        // Exactly one route6 vcr_* section after two calls.
-        let vcr_count = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.name().map(|n| n.starts_with("vcr_")).unwrap_or(false))
-            .count();
-        assert_eq!(vcr_count, 1, "idempotent: one route6 vcr_* after two calls");
     }
 
     #[tokio::test]
@@ -5395,89 +5032,6 @@ config wireguard_wg_inner 'inner_peer0'
             ),
         )
         .unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_adds_unreachable_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ip_endpoints(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        let block = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcrb_wg_mullvad_sto"))
-            .expect("chain route needs a fail-closed fallback")
-            .get::<uciedit::openwrt::NetworkRoute>()
-            .unwrap();
-        assert_eq!(block.interface, "loopback");
-        assert_eq!(block.target, "185.65.135.70/32");
-        assert_eq!(block.kind.as_deref(), Some("unreachable"));
-        assert_eq!(block.metric, Some(CHAIN_BLOCK_METRIC));
-        assert!(block.table.is_none(), "fallback belongs in the main table");
-
-        let nohostroute = |iface: &str| {
-            cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some(iface))
-                .unwrap()
-                .lines
-                .iter()
-                .find_map(|line| match line {
-                    Line::Option { option, value, .. } if option.as_str() == "nohostroute" => {
-                        Some(value.as_str().to_string())
-                    }
-                    _ => None,
-                })
-        };
-        assert_eq!(nohostroute("wg_mullvad_sto").as_deref(), Some("1"));
-        assert_eq!(nohostroute("wg_mullvad_dal"), None);
-
-        assert!(
-            !cfgs["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("vcrb_wg_mullvad_dal")),
-            "an Internet-targeted VPN needs no fallback"
-        );
-
-        // Rebuilding keeps exactly one fallback.
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        let blocks = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.name().is_some_and(|n| n.starts_with(CHAIN_BLOCK_PREFIX)))
-            .count();
-        assert_eq!(blocks, 1);
-    }
-
-    #[tokio::test]
-    async fn test_rewrite_chain_routes_ipv6_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_chain_with_ipv6_endpoint(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-
-        let block = cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("vcrb_wg_inner"))
-            .expect("v6 chain route needs a fail-closed fallback");
-        assert_eq!(block.ty(), "route6");
-        let block = block.get::<uciedit::openwrt::NetworkRoute6>().unwrap();
-        assert_eq!(block.interface, "loopback");
-        assert_eq!(block.target, "2001:db8::1/128");
-        assert_eq!(block.kind.as_deref(), Some("unreachable"));
     }
 
     #[tokio::test]
@@ -5671,71 +5225,6 @@ config wireguard_wg_inner 'inner_peer0'
         assert!(!allowed_ip_covers("::/0", v4));
         assert!(allowed_ip_covers("::/0", v6));
         assert!(!allowed_ip_covers("0.0.0.0/0", v6));
-    }
-
-    #[tokio::test]
-    async fn test_guard_endpoint_unshared() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_two_hop(
-            dir.path(),
-            "1.2.3.4",
-            "1.2.3.4",
-            &["10.8.0.2/32"],
-            &["0.0.0.0/0"],
-            None,
-        );
-
-        let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-        // Chained VPN sharing its target's server: its chain route would
-        // capture the target's own packets.
-        assert!(guard_endpoint_unshared(&cfgs, "wg_inner").is_err());
-        // The Internet-targeted side sees the same conflict.
-        assert!(guard_endpoint_unshared(&cfgs, "wg_outer").is_err());
-
-        let dir = tempfile::tempdir().unwrap();
-        setup_two_hop(
-            dir.path(),
-            "5.6.7.8",
-            "1.2.3.4",
-            &["10.8.0.2/32"],
-            &["0.0.0.0/0"],
-            None,
-        );
-        let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-        guard_endpoint_unshared(&cfgs, "wg_inner").unwrap();
-        guard_endpoint_unshared(&cfgs, "wg_outer").unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_guard_endpoint_unshared_allows_unchained_pair() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_vpn_chain_configs(
-            dir.path(),
-            &[("wg_a", "A", "Internet"), ("wg_b", "B", "Internet")],
-        );
-        std::fs::write(
-            dir.path().join("network"),
-            "\
-config wireguard_wg_a 'a_peer0'
-\toption endpoint_host '1.2.3.4'
-
-config wireguard_wg_b 'b_peer0'
-\toption endpoint_host '1.2.3.4'
-",
-        )
-        .unwrap();
-
-        let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-        guard_endpoint_unshared(&cfgs, "wg_a").unwrap();
     }
 
     #[tokio::test]
@@ -6049,6 +5538,207 @@ config wireguard_wg_b 'b_peer0'
         let before = vpns_below_min_mtu(&cfgs);
         set_peer_endpoint_host(&mut cfgs, "wg_c", Some("2001:db8::3"), &arena);
         assert!(guard_mtus_fit(&cfgs, &before).is_err());
+    }
+
+    fn section<'c>(cfgs: &'c Configs, name: &str) -> Option<&'c Section<'c>> {
+        cfgs["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some(name))
+    }
+
+    fn interface_option(cfgs: &Configs, interface: &str, option: &str) -> Option<String> {
+        section(cfgs, interface).and_then(|s| option_value(s, option))
+    }
+
+    fn chain_id(cfgs: &Configs, interface: &str) -> u8 {
+        client_by_interface(cfgs, interface)
+            .unwrap()
+            .chain_id
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_chain_routing_sends_each_chained_vpn_through_its_target_table() {
+        use uciedit::openwrt::{NetworkRoute, NetworkRoute6, NetworkRule, NetworkRule6};
+
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["5.6.7.8", "2001:db8::2", "vpn.example.com"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        let remarked = rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        assert_eq!(remarked, ["wg_b", "wg_c"]);
+
+        let ids = ["wg_a", "wg_b", "wg_c"].map(|iface| chain_id(&cfgs, iface));
+        assert_eq!(ids, [1, 2, 3]);
+        for (iface, id) in ["wg_a", "wg_b", "wg_c"].into_iter().zip(ids) {
+            let table = CHAIN_TABLE_BASE + u32::from(id);
+            let mark = format!("{:#010x}/0xff000000", u32::from(id) << 24);
+            let rule = section(&cfgs, &format!("vcm_{iface}"))
+                .unwrap()
+                .get::<NetworkRule>()
+                .unwrap();
+            assert_eq!(rule.mark.as_deref(), Some(mark.as_str()));
+            assert_eq!(rule.lookup, table);
+            assert_eq!(rule.priority, Some(CHAIN_RULE_PRIORITY));
+            assert!(rule.src.is_none());
+            let rule6 = section(&cfgs, &format!("vcm6_{iface}"))
+                .unwrap()
+                .get::<NetworkRule6>()
+                .unwrap();
+            assert_eq!(rule6.mark.as_deref(), Some(mark.as_str()));
+            assert_eq!(rule6.lookup, table);
+
+            let route = section(&cfgs, &format!("vct_{iface}"))
+                .unwrap()
+                .get::<NetworkRoute>()
+                .unwrap();
+            assert_eq!(
+                (route.interface.as_str(), route.target.as_str(), route.table),
+                (iface, "0.0.0.0/0", Some(table))
+            );
+            let route6 = section(&cfgs, &format!("vct6_{iface}"))
+                .unwrap()
+                .get::<NetworkRoute6>()
+                .unwrap();
+            assert_eq!(
+                (
+                    route6.interface.as_str(),
+                    route6.target.as_str(),
+                    route6.table
+                ),
+                (iface, "::/0", Some(table))
+            );
+            let block = section(&cfgs, &format!("vctb_{iface}"))
+                .unwrap()
+                .get::<NetworkRoute>()
+                .unwrap();
+            assert_eq!(block.kind.as_deref(), Some("unreachable"));
+            assert_eq!(block.table, Some(table));
+            assert!(block.metric > route.metric);
+            let block6 = section(&cfgs, &format!("vctb6_{iface}"))
+                .unwrap()
+                .get::<NetworkRoute6>()
+                .unwrap();
+            assert_eq!(block6.kind.as_deref(), Some("unreachable"));
+            assert_eq!(block6.table, Some(table));
+        }
+
+        assert_eq!(interface_option(&cfgs, "wg_a", "fwmark"), None);
+        assert_eq!(interface_option(&cfgs, "wg_a", "nohostroute"), None);
+        assert_eq!(
+            interface_option(&cfgs, "wg_b", "fwmark").as_deref(),
+            Some("0x1000000")
+        );
+        assert_eq!(
+            interface_option(&cfgs, "wg_c", "fwmark").as_deref(),
+            Some("0x2000000")
+        );
+        for iface in ["wg_b", "wg_c"] {
+            assert_eq!(
+                interface_option(&cfgs, iface, "nohostroute").as_deref(),
+                Some("1")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_chain_table_routes_ipv6_only_through_a_vpn_with_an_ipv6_address() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_chain_with_ip_endpoints(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        assert!(section(&cfgs, "vct_wg_mullvad_dal").is_some());
+        assert!(section(&cfgs, "vct6_wg_mullvad_dal").is_none());
+        assert!(section(&cfgs, "vctb6_wg_mullvad_dal").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_endpoint_replacement_leaves_chain_routing_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        let before = chain_route_snapshot(&cfgs);
+        let fwmark = interface_option(&cfgs, "wg_c", "fwmark");
+
+        for addr in ["5.6.7.11", "2001:db8::3"] {
+            set_peer_endpoint_host(&mut cfgs, "wg_c", Some(addr), &arena);
+            assert!(rewrite_vpn_chain_routes(&mut cfgs).unwrap().is_empty());
+            assert_eq!(chain_route_snapshot(&cfgs), before);
+            assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), fwmark);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_chain_ids_survive_other_vpns_coming_and_going() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        let before = chain_route_snapshot(&cfgs);
+        assert!(rewrite_vpn_chain_routes(&mut cfgs).unwrap().is_empty());
+        assert_eq!(chain_route_snapshot(&cfgs), before);
+
+        cfgs["startwrt"].sections.retain(|s| {
+            s.get::<UciVpnClient>()
+                .map_or(true, |c| c.interface != "wg_b")
+        });
+        update_client_metadata(&mut cfgs, "wg_c", "C", "Internet").unwrap();
+        assert_eq!(rewrite_vpn_chain_routes(&mut cfgs).unwrap(), ["wg_c"]);
+        assert_eq!(chain_id(&cfgs, "wg_a"), 1);
+        assert_eq!(chain_id(&cfgs, "wg_c"), 3);
+        assert!(section(&cfgs, "vcm_wg_b").is_none());
+        assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), None);
+        assert_eq!(interface_option(&cfgs, "wg_c", "nohostroute"), None);
+
+        cfgs["startwrt"]
+            .append(
+                &UciVpnClient {
+                    interface: "wg_d".into(),
+                    label: "D".into(),
+                    target: "Internet".into(),
+                    mtu: None,
+                    server: None,
+                    chain_id: None,
+                },
+                Some("wg_d"),
+            )
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        assert_eq!(chain_id(&cfgs, "wg_d"), 2);
+    }
+
+    #[tokio::test]
+    async fn test_chain_routing_replaces_per_address_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            network
+                + "config route 'vcr_wg_b'\n\toption interface 'wg_a'\n\toption target '5.6.7.9/32'\n\n\
+                   config route 'vcrb_wg_b'\n\toption interface 'loopback'\n\toption target '5.6.7.9/32'\n\toption type 'unreachable'\n\toption metric '2048'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        assert!(section(&cfgs, "vcr_wg_b").is_none());
+        assert!(section(&cfgs, "vcrb_wg_b").is_none());
     }
 
     #[tokio::test]

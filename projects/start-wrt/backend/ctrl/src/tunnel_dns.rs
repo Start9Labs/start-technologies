@@ -15,17 +15,21 @@ use hickory_server::resolver::Resolver;
 
 use crate::prelude::*;
 
-/// Opens every socket bound to one network device.
+/// Opens every socket bound to one network device and carrying one firewall
+/// mark. The device keeps the traffic off every other link; the mark selects
+/// a route through that device.
 #[derive(Clone)]
 struct DeviceRuntime {
     runtime: TokioRuntimeProvider,
     device: String,
+    mark: u32,
 }
 
 impl DeviceRuntime {
     fn socket(&self, addr: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
         let socket = socket2::Socket::new(socket2::Domain::for_address(addr), kind, None)?;
         socket.bind_device(Some(self.device.as_bytes()))?;
+        socket.set_mark(self.mark)?;
         socket.set_nonblocking(true)?;
         Ok(socket)
     }
@@ -83,8 +87,14 @@ impl RuntimeProvider for DeviceRuntime {
     }
 }
 
-/// The addresses of `host`, asked of `servers` through `device` alone.
-pub async fn lookup(host: &str, device: &str, servers: &[IpAddr]) -> Result<Vec<IpAddr>, Error> {
+/// The addresses of `host`, asked of `servers` through `device` alone, routed
+/// by `mark`.
+pub async fn lookup(
+    host: &str,
+    device: &str,
+    mark: u32,
+    servers: &[IpAddr],
+) -> Result<Vec<IpAddr>, Error> {
     let mut config = ResolverConfig::from_parts(None, Vec::new(), Vec::new());
     for ip in servers {
         config.add_name_server(NameServerConfig::new(
@@ -105,6 +115,7 @@ pub async fn lookup(host: &str, device: &str, servers: &[IpAddr]) -> Result<Vec<
         DeviceRuntime {
             runtime: TokioRuntimeProvider::default(),
             device: device.to_string(),
+            mark,
         },
     )
     .with_options(opts)

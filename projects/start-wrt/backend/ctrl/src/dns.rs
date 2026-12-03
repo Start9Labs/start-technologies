@@ -105,12 +105,16 @@ pub fn profile_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -
     }
 }
 
-/// Resolvers through a VPN's tunnel when neither the VPN nor the system names any.
+/// Resolvers through a VPN's tunnel when neither the VPN nor the system names
+/// any: Cloudflare's 1.1.1.1, by IPv4 and IPv6.
 pub fn fallback_dns_servers() -> Vec<DnsServer> {
-    vec![DnsServer {
-        address: "1.1.1.1".into(),
-        ssl: false,
-    }]
+    ["1.1.1.1", "2606:4700:4700::1111"]
+        .into_iter()
+        .map(|address| DnsServer {
+            address: address.into(),
+            ssl: false,
+        })
+        .collect()
 }
 
 /// Addresses asked in plain DNS through a VPN's tunnel.

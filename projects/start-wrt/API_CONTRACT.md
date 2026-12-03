@@ -1522,7 +1522,7 @@ struct OutboundVpnCreateResponse {
 //
 // DNS for a profile routed through the VPN, first match wins: the profile's
 // custom servers, then the VPN's `list dns`, then the system custom servers —
-// then 1.1.1.1 (`dns_source = "fallback"`) —
+// then 1.1.1.1 and 2606:4700:4700::1111 (`dns_source = "fallback"`) —
 // all reached through the tunnel and failing closed with it (dnsmasq
 // `server <ip>@<iface>` for the VPN's own servers, a per-profile SmartDNS group
 // with `-interface <iface>` upstreams otherwise).
@@ -1537,34 +1537,36 @@ struct OutboundVpnCreateResponse {
 // `target` must be "Internet" or an existing VPN's label (else InvalidValue),
 // must not close a chain cycle (VpnChainCycle), and must not name a VPN that
 // is disabled (VpnDisabled) — a disabled interface is never registered with
-// netifd, so the vcr_<iface> chain route is dropped and the vcrb_<iface>
-// fallback leaves this VPN's endpoint unreachable. `vpn-client.set-enabled` holds the
+// netifd, so its chain table holds only the `unreachable` defaults and this
+// VPN could never connect. `vpn-client.set-enabled` holds the
 // other half of that invariant, refusing to disable a VPN that something
 // already chains through.
 //
-// A chained VPN (target ≠ "Internet") additionally needs (InvalidValue):
-//   * a target tunnel with an address of the endpoint's family whose peer
-//     AllowedIPs cover the endpoint;
-//   * an endpoint address no other VPN shares (checked for every VPN, since a
-//     chain route captures all router traffic to that address).
+// A chained VPN (target ≠ "Internet") additionally needs a target tunnel with
+// an address of the endpoint's family whose peer AllowedIPs cover the endpoint
+// (InvalidValue).
 //
 // A chained VPN's hostname Endpoint moves to the vpn_client section's
 // `server`, and the router looks it up in plain DNS through the target's
-// tunnel alone (Network on failure), asking those of the servers a profile
-// routed through the target would use that the target carries, and taking an IPv4 address the target carries
-// over an IPv6 one. The address becomes the peer's `endpoint_host`.
+// tunnel alone, carrying the target's chain mark (Network on failure). It asks
+// those of the servers a profile routed through the target would use that the
+// target carries, and takes an IPv4 address the target carries over an IPv6 one. The address becomes the peer's `endpoint_host`.
 // Retargeting to "Internet" moves the hostname back. While a chained tunnel
 // sends without a handshake for 180 seconds, the daemon looks the name up
 // again, with at least 120 elapsed seconds between attempts. A new address
-// rewrites the endpoint, chain routes and MTUs and restarts the tunnel.
+// rewrites the endpoint and MTUs and restarts the tunnel; routing is unchanged.
 // A bracketed IPv6 Endpoint is stored without its brackets.
 //
-// Routing: each chained VPN gets `vcr_<iface>` (endpoint /32 or /128 → target
-// tunnel, main table) plus `vcrb_<iface>`, an `unreachable` route on loopback
-// at metric 2048, so the endpoint is unreachable rather than reached over the
-// WAN while the target is down. A routed chained VPN's interface also gets
-// `nohostroute '1'`: netifd's endpoint host route would otherwise copy the
-// fallback as a unicast route over it.
+// Routing: each VPN's vpn_client section holds a `chain_id` N (1–255, kept
+// once assigned). Rules `vcm_<iface>`/`vcm6_<iface>` (priority 90) send
+// firewall mark N<<24 (mask 0xff000000) to table 6000+N, which holds a
+// default through the VPN's tunnel (`vct_`, and `vct6_` when the tunnel has an
+// IPv6 address) above `unreachable` defaults on loopback at metric 2048
+// (`vctb_`, `vctb6_`). A chained VPN's interface gets its target's mark as
+// WireGuard `fwmark`, and `nohostroute '1'`. Its packets therefore reach its
+// server only through the target's tunnel, whatever the server's address, and
+// are refused while the target is down. Boot replaces the per-address
+// `vcr_`/`vcrb_` routes earlier releases wrote.
 //
 // MTU: a saved MTU caps the path budget. The interface MTU is recalculated on
 // create, update, a WAN IPv4 or IPv6 change, endpoint refresh, and at boot.
@@ -2028,7 +2030,7 @@ struct Profile<ProfileId> {
     #[serde(default)]
     dns_override: Vec<DnsServer>,
     /// "system", "custom", "vpn", or "fallback" (a VPN-routed profile
-    /// resolving through the tunnel with 1.1.1.1)
+    /// resolving through the tunnel with 1.1.1.1 and its IPv6 address)
     dns_source: String,
 }
 // Response: Profile<ProfileId>
