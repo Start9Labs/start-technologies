@@ -8,12 +8,14 @@ What StartWRT defends against. The positions shared by every product, and the me
 - The separation between Security Profiles, and each profile's access to the WAN and to other profiles.
 - Per-device permissions: automatic port forwarding, DNS record publishing and router advertisements.
 - The names the router's DNS serves, and the traffic it routes, including through a VPN.
+- What a main router pushes to its [access points](docs/src/access-points.md): Wi-Fi passwords, profiles and port assignments.
 
 ## Trusted parties
 
 - **The owner.** The admin password, an enrolled UI key, an SSH key and the console each grant root on the router.
 - **The registry the router updates from**, reached over TLS. See Planned.
 - **Physical access to the router and its trunk cables.** A device that can send tagged frames on a trunk port can join any profile.
+- **The main router, for its access points.** An adopted access point serves exactly what its main router pushes, and takes firmware from the main router's update source.
 
 ## In scope
 
@@ -22,6 +24,9 @@ What StartWRT defends against. The positions shared by every product, and the me
 - **A device without a permission.** A device not granted automatic port forwarding, DNS publishing or router advertisements must not obtain their effect, other than by impersonating a device on its own profile (see Out of scope). A device that holds a permission uses it for itself only: it forwards ports to its own address and must not take over names or forwards another device owns.
 - **Names devices claim for themselves.** A hostname the owner assigned takes priority over a name a device claims through DHCP or mDNS.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
+- **A device on the trunk during adoption.** A router becomes an access point only of a main router that proves it knows the router's sticker Wi-Fi password or adoption code, and a main router adopts only a router that proves the same in return. Neither secret crosses the cable, and each proof binds both management-tunnel keys.
+- **An access point that cannot confirm its settings.** An access point serves Wi-Fi and its access ports only while its main router is in contact and it has applied the main router's current settings. It stops serving within about 45 seconds of losing either, starts without serving after a restart, and serves nothing of a main router that removed it.
+- **A device behind an access point.** It gets the same profile separation, device permissions and router-advertisement guard as on the main router. Only the main router reaches an adopted access point, through its management tunnel.
 - **Network privacy the product promises.** While an outbound VPN's kill switch is on, traffic routed through the VPN does not leave on the WAN when the tunnel is down.
 
 ## Out of scope
