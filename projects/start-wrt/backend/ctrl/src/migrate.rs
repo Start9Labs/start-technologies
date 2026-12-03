@@ -443,7 +443,7 @@ struct Timeserver {
     server: Vec<String>,
 }
 
-/// An NTP server list other than OpenWrt's stock one was set by the admin user, so shall be left unchanged.
+/// Leaves a server list other than OpenWrt's stock one unchanged.
 async fn use_generic_ntp_pool(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["system"]).await?;
