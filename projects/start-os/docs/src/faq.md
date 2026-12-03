@@ -1,6 +1,6 @@
 # FAQ
 
-Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
+Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, a moved drive that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
 
 ## Do I need a surge protector for my server?
 
@@ -29,15 +29,13 @@ A Start9 server boots from a USB installer on its own, with nothing to press and
 
 1. Flash the drive again, and use a different USB drive if you have one. Plug it into a USB 3 port, typically blue or marked "SS".
 
-If a freshly flashed drive still does not boot, connect a monitor and keyboard and pick the drive from the boot menu:
-
-- **Server Pure** — Needs no boot menu: the firmware boots a USB drive whenever one is plugged in. If a freshly flashed drive still does not boot, [get help](https://start9.com/help).
-
-- **Server One (2023)** — Press `F10` repeatedly from the moment you power on, and select the USB drive from the boot menu that appears. If StartOS starts before the menu appears, use the power button instead: with the server off, hold the power button for three seconds and release it. A menu of keys appears; press `F10` there.
-
-- **Server One (2024)** — Press `Del` repeatedly from the moment you power on to enter the BIOS. Under **Boot**, open **Boot Option Priorities** and set **Boot Option #1** to the USB drive, then press `F4` to save and restart.
+On a Server One, if a freshly flashed drive still does not boot, connect a monitor and keyboard, open the one-time boot menu as described for your model in [Accessing the BIOS](accessing-the-bios.md), and select the USB drive. On a Server Pure, USB boot is automatic; if a freshly flashed drive does not boot it, [get help](https://start9.com/help).
 
 For other hardware, see the [install guide](installing-startos.md#install) and the [Community Hub](https://community.start9.com). When firmware starts the installed disk first, StartOS searches for a plugged-in installer and boots it automatically. This works through both the normal and fallback UEFI loaders, so a correctly flashed plugged-in installer always takes priority over installed StartOS.
+
+## My server will not boot after I moved its drive to another server
+
+If the new server's firmware sees the drive but StartOS does not start, reinstall StartOS on it with your data kept. Flash a USB drive with the **latest** StartOS release, boot the server from it as described in [Installing StartOS](installing-startos.md), and choose **Preserve** when the installer finds your existing StartOS data. Your services and data are kept.
 
 ## During initial setup, I am unable to connect to "start.local".
 
@@ -108,7 +106,7 @@ If you would rather not use a terminal, paste the domain into [dnschecker.org](h
 
 - **The domain is private.** A private domain has no public record, so a public resolver never answers for it. It resolves only through the DNS server of the gateway it was added to: on an Ethernet or WiFi gateway your router must hand out StartOS as its DNS server, and on a StartTunnel gateway your device must be connected to the tunnel _and_ using the tunnel's resolver, with [DNS injection](/start-tunnel/dns-records.html) enabled for the server (the default). A phone runs only one VPN at a time, so turning on a privacy VPN such as ProtonVPN or Mullvad disconnects your StartTunnel tunnel and takes its resolver with it; private domains stop resolving until you switch back. If your device is connected and still gets no answer, check that the record appears on StartTunnel's DNS Records page, then re-import a freshly generated config for the device: configs generated before StartTunnel 1.1.0 have no `DNS =` line, so the device keeps asking its usual resolver. If the private domain is also a real domain with public records, a device that is not using the gateway's resolver gets the public answer instead, which can look like the name works while it points somewhere else entirely.
 
-- **The answer is the right address, but the page still does not load.** The right address is your gateway's public IP for a public domain, and your server's LAN IP or tunnel address for a private one. DNS is not the problem. For a private domain, confirm the device is actually on that network (the tunnel is connected, or you are on the LAN) and that you have [trusted your Root CA](trust-ca.md). For a public domain, run the port-forwarding test from the address's **Settings** on the service's [Interfaces](interfaces.md) tab.
+- **The answer is the right address, but the page still does not load.** The right address is your gateway's public IP for a public domain, and your server's LAN IP or tunnel address for a private one. DNS is not the problem. For a private domain, confirm the device is actually on that network (the tunnel is connected, or you are on the LAN) and that you have [trusted your Root CA](trust-ca.md). For a public domain, run the port-forwarding test from the address's **Settings** on the service's [Interfaces](interfaces.md) tab. If the domain uses Let's Encrypt and has no certificate yet, see [Troubleshooting Let's Encrypt](clearnet.md#troubleshooting-lets-encrypt).
 
 ## A public domain still loads after disabling it
 
@@ -160,17 +158,21 @@ To recover:
 2. Make sure your device is on the same network as the server. If you use a VPN, disconnect it to test.
 3. Reload the page. If a plain reload still shows the saved copy, do a hard refresh — the key combinations for each browser are listed [above](#i-am-unable-to-connect-to-my-servers-server-namelocal-url). If you were using an IP address, use `https://server-name.local` instead: it follows the server even when its IP changes.
 
+## Login says there have been too many attempts
+
+StartOS limits password attempts, and someone guessing your password can use them all up. Select **Sign in from the command line** under the error. [SSH](ssh.md) into your server, run the command it shows, then select **Continue**. The command enrolls this browser without a password, so the UI works normally even while the guessing continues.
+
 ## Can I add a second drive to give a service more storage?
 
-Not yet. StartOS keeps every service's data on a single data drive, the one chosen at the Select Drives step when [installing StartOS](installing-startos.md). There is no way to attach an additional drive to one service, and a drive plugged in after setup is only recognized as a [backup](backup-create.md) target.
+Partly. StartOS keeps every service's own data on a single data drive, the one chosen at the Select Drives step when [installing StartOS](installing-startos.md), and that data cannot move to another drive. A service that supports [shared volumes](shared-volumes.md) can keep shared files, such as a media library, on an external drive or a network share. A drive plugged in after setup can also be a [backup target](backups.md#backup-targets).
 
-If a service is running low on space, you have two options today:
+If a service is running low on space, you have these options:
+
+- **Use a shared volume.** If the service supports shared volumes, add an external drive or a CIFS share as a [shared volume](shared-volumes.md) and give the service access to it. Large files the service keeps there no longer use the data drive.
 
 - **Move to a larger data drive.** Install StartOS with the new drive as the data drive, then choose **Transfer** at [initial setup](initial-setup.md) and select your old data drive to move everything across. Keep the old drive connected until the transfer completes, and never boot from it as a StartOS server again.
 
 - **Keep large files on storage the service can reach over the network.** Some services can use storage outside your server on their own. Nextcloud, for example, can attach an SMB share, a WebDAV server or an S3 bucket through its built-in External Storage app, so a large library can live on a NAS or another computer. Check the service's own instructions for what it supports. Linking one service's files into another, such as NextExplorer into Nextcloud or Immich, does not add space, since those files are on the same data drive.
-
-Support for multiple drives is planned for StartOS 0.4.1. There is no release date yet.
 
 ## What does “Data drive metadata space is low” mean?
 
@@ -188,7 +190,7 @@ Yes, but it is not officially supported. StartOS identifies a service by its pac
 
 1. Build with `make x86` or `make arm` (see the [build guide](/packaging/makefile.html)), then [sideload](sideloading.md) the `.s9pk` or publish it to a [registry of your own](/packaging/host-registry.html). Repeat for each new release, keeping your ID.
 
-The fork is a separate service with its own settings, addresses, data and [backups](backup-create.md), and starts empty.
+The fork is a separate service with its own settings, addresses, data and [backups](backups.md), and starts empty.
 
 ## Can I give someone access to my server but not to some of its services?
 
@@ -196,7 +198,7 @@ No. StartOS has one administrator, protected by the master password, and no othe
 
 To let someone use a service without administering the server, give them the service's [address](interfaces.md) and an account in that service, never the master password.
 
-To revoke known administrative credentials, [change the master password](change-password.md) and remove their SSH keys under **System > SSH**. List web-interface and `start-cli` sessions with `start-cli auth session list`, then revoke each unwanted entry with `start-cli auth session kill --pubkey <ID>` for a `pubkey` entry or `start-cli auth session kill --token <ID>` for a `token` entry, using its ID from the list.
+To revoke known administrative credentials, [change the master password](change-password.md) and remove their SSH keys under **System > SSH**. List web-interface and `start-cli` sessions with `start-cli auth key list` and remove unwanted ones with `start-cli auth key remove <ID>`. List bearer tokens with `start-cli auth token list` and revoke unwanted ones with `start-cli auth token remove <ID>`.
 
 An SSH connection that is already open stays open until it ends; restarting the server closes it. Revoking credentials leaves in place any change they made to the server and any data they copied. If you no longer trust someone who had administrative access, [get help](https://start9.com/help) restoring trust in the server; changing credentials alone cannot establish that.
 

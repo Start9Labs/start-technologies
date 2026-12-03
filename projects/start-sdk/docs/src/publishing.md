@@ -29,7 +29,7 @@ The community registries, in promotion order:
 
 ### Initial Submission
 
-1. **Email <submissions@start9.com>** with a link to your public GitHub repository.
+1. **Email <submissions@start9.com>** with a link to your public GitHub repository. Its `SECURITY.md` must name a contact you read: vulnerability reports for your package go to you, not to Start9.
 2. Start9 **forks** your repo into the [Start9-Community GitHub organization](https://github.com/Start9-Community) and reviews it against this guide — correctness, conformance, docs, localization, CI. The review lands as a pull request on the fork, so you see every change before it merges.
 3. **The fork is the upstream from that point on.** Anything left for you to fix, and every later version, is a PR against the fork — not your original repo.
 
@@ -37,7 +37,7 @@ The community registries, in promotion order:
 
 Once your fork exists inside Start9-Community:
 
-1. **Open a PR** against the fork with your changes.
+1. **Open a PR** against the fork with your changes. If an AI agent wrote any of it, give its agent metadata in the PR description, each on a line of its own — `harness: <harness>`, `model: <model id>`, `effort: <level>` (`harness: claude-code`, `model: claude-opus-5-5`, `effort: high`), repeated for each agent — so Start9 can pick the AI reviewer to match.
 2. **Merge** — when Start9 merges the PR, a workflow automatically builds, tags, and deploys the package to **community-beta**. You don't run any publish commands yourself; the automation handles it.
 3. **Test the beta build.** This is where a release soaks: install it from community-beta, exercise it, and give other users a chance to.
 4. **Promote to production** — when you're ready to ship broadly, email <submissions@start9.com> or open an issue on the fork. Start9 promotes the current beta build to **community**. The go-ahead is yours to give, not Start9's.

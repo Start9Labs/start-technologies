@@ -10,7 +10,7 @@ use http::header::AUTHORIZATION;
 use imbl::OrdMap;
 use imbl_value::InternedString;
 use include_dir::Dir;
-use ipnet::{IpNet, Ipv6Net};
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use patch_db::PatchDb;
 use patch_db::json_ptr::ROOT;
 use rpc_toolkit::yajrc::RpcError;
@@ -27,18 +27,22 @@ use crate::db::model::public::{NetworkInterfaceInfo, NetworkInterfaceType};
 use crate::middleware::auth::Auth;
 use crate::middleware::auth::local::{LocalAuthContext, dial_addr, local_auth_header};
 use crate::middleware::auth::signature::{NonceCache, url_host_str};
-use crate::middleware::cors::Cors;
+use crate::middleware::db::SyncDb;
 use crate::net::dns_update::rfc2136::{DnsInjector, InjectedRecord, UpdateAuth};
 use crate::net::forward::{PortForwardController, nft_comments_with_prefix, nft_rule, nft_rule_v6};
 use crate::net::static_server::{EMPTY_DIR, UiContext};
 use crate::prelude::*;
 use crate::rpc_continuations::{OpenAuthedContinuations, RpcContinuations};
 use crate::tunnel::TUNNEL_DEFAULT_LISTEN;
+
+/// Legacy HTTP RPC version a tunnel serves.
+const TUNNEL_HTTP_RPC_VERSION: u8 = 0;
 use crate::tunnel::api::tunnel_api;
 use crate::tunnel::db::{DnsRecordEntry, DnsRecords, PortForward, PortForwards, TunnelDatabase};
 use crate::tunnel::dns::DnsProxyController;
+use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::migrations::run_migrations;
-use crate::tunnel::wg::{WIREGUARD_INTERFACE_NAME, WgServer, current_ifindex};
+use crate::tunnel::wg::{WIREGUARD_INTERFACE_NAME, WgServer, WgSubnetMap, current_ifindex};
 use crate::util::Invoke;
 use crate::util::collections::OrdMapIterMut;
 use crate::util::sync::{SyncMutex, Watch};
@@ -177,6 +181,7 @@ pub struct TunnelContextSeed {
     pub rpc_continuations: RpcContinuations,
     pub open_authed_continuations: OpenAuthedContinuations<Option<InternedString>>,
     pub auth_sig_nonce_cache: SyncMutex<NonceCache>,
+    pub server_identity: crate::sign::Signer,
     pub net_iface: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
     pub forward: PortForwardController,
     pub dns_proxy: DnsProxyController,
@@ -187,7 +192,8 @@ pub struct TunnelContextSeed {
     pub dns_allowed: Arc<SyncMutex<BTreeSet<IpAddr>>>,
     /// Per-injector TSIG keys, read live so the injector can verify UPDATEs.
     pub dns_keys: Arc<SyncMutex<BTreeMap<IpAddr, [u8; 32]>>>,
-    pub active_forwards: SyncMutex<BTreeMap<SocketAddrV4, Arc<()>>>,
+    pub active_forwards: SyncMutex<BTreeMap<ForwardAddress, Arc<()>>>,
+    /// Label edits must serialize with staged-forward rollback.
     pub forward_write_lock: tokio::sync::Mutex<()>,
     /// In-memory leases for auto (PCP-created) forwards/pinholes/SNI routes,
     /// reaped by [`crate::tunnel::forward::lease`] when a client stops renewing.
@@ -197,8 +203,7 @@ pub struct TunnelContextSeed {
     pub lease_wake: tokio::sync::Notify,
     /// Current WireGuard ifindex; listeners rebind after interface recreation.
     pub forward_ifindex: tokio::sync::watch::Sender<u32>,
-    /// Serializes `resync_egress`; its read-DB → install → prune isn't atomic,
-    /// so a concurrent reconcile could prune a rule another call just installed.
+    /// Serializes read/install/prune reconciliations against stale-snapshot rule deletion.
     pub egress_lock: tokio::sync::Mutex<()>,
     /// Proxy-NDP entries we've installed (client GUA -> WAN interface), so a
     /// resync can withdraw the ones that no longer apply. Only populated when a
@@ -210,6 +215,62 @@ pub struct TunnelContextSeed {
     /// kernel's neighbor table.
     pub v6_lock: tokio::sync::Mutex<()>,
     pub shutdown: Sender<Option<bool>>,
+}
+
+const INTRA_SUBNET_TAG: &str = "tunnel-intra-";
+
+fn intra_subnet_v6_hosts(subnets: &WgSubnetMap) -> BTreeMap<Ipv4Net, BTreeSet<Ipv6Addr>> {
+    let mut hosts = BTreeMap::new();
+    let mut owners = BTreeMap::<Ipv6Addr, usize>::new();
+    for (subnet, cfg) in &subnets.0 {
+        let Some(prefix) = cfg.ipv6 else {
+            continue;
+        };
+        let addresses: BTreeSet<_> = std::iter::once(subnet.addr())
+            .chain(cfg.clients.0.keys().copied())
+            .map(|ip| crate::tunnel::wg6::host_v6(prefix, ip))
+            .collect();
+        for addr in &addresses {
+            *owners.entry(*addr).or_default() += 1;
+        }
+        hosts.insert(*subnet, addresses);
+    }
+    for addresses in hosts.values_mut() {
+        addresses.retain(|addr| owners[addr] == 1);
+    }
+    hosts
+}
+
+/// Overlapping IPv6 prefixes must not grant private cross-subnet access.
+fn intra_subnet_rules(
+    subnets: &WgSubnetMap,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let wg =
+        format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname \"{WIREGUARD_INTERFACE_NAME}\"");
+    let mut v4 = BTreeMap::new();
+    let mut v6 = BTreeMap::new();
+    let v6_hosts = intra_subnet_v6_hosts(subnets);
+    for subnet in subnets.0.keys() {
+        let net = subnet.trunc();
+        let comment = format!("{INTRA_SUBNET_TAG}{net}");
+        if let Some(addresses) = v6_hosts.get(subnet).filter(|a| !a.is_empty()) {
+            let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
+            let hosts = if addresses.len() == 1 {
+                addresses[0].clone()
+            } else {
+                format!("{{ {} }}", addresses.join(", "))
+            };
+            v6.insert(
+                comment.clone(),
+                format!("{wg} ip6 saddr {hosts} ip6 daddr {hosts} ct state new accept"),
+            );
+        }
+        v4.insert(
+            comment,
+            format!("{wg} ip saddr {net} ip daddr {net} ct state new accept"),
+        );
+    }
+    (v4, v6)
 }
 
 /// Also tightens the files an earlier release left world-readable.
@@ -229,7 +290,77 @@ async fn restrict_datadir(datadir: &Path) -> Result<(), Error> {
 }
 
 #[derive(Clone)]
-pub struct TunnelContext(Arc<TunnelContextSeed>);
+pub struct TunnelContext(
+    Arc<TunnelContextSeed>,
+    Option<Arc<crate::middleware::auth::session::SecureSession>>,
+);
+
+impl SessionContext for TunnelContext {
+    fn secure_session(&self) -> Option<&crate::middleware::auth::session::SecureSession> {
+        self.1.as_deref()
+    }
+}
+impl TunnelContext {
+    pub(crate) fn replay_check(&self) -> crate::middleware::auth::signature::RequestReplayCheck {
+        crate::middleware::auth::signature::RequestReplayCheck::new(&self.0, |seed| {
+            Some(Self(seed, None))
+        })
+    }
+    pub(crate) fn server_identity(&self) -> Result<crate::sign::Signer, Error> {
+        Ok(self.server_identity.clone())
+    }
+    pub(crate) fn with_secure_session(
+        mut self,
+        session: crate::middleware::auth::session::SecureSession,
+    ) -> Self {
+        self.1 = Some(Arc::new(session));
+        self
+    }
+    #[cfg(test)]
+    pub(in crate::tunnel) async fn for_test(initial: TunnelDatabase) -> (tempfile::TempDir, Self) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tunnel.db");
+        let db =
+            TypedPatchDb::<TunnelDatabase>::load_unchecked(PatchDb::open(&db_path).await.unwrap());
+        db.put(&ROOT, &initial).await.unwrap();
+        let (shutdown, _) = tokio::sync::broadcast::channel(1);
+        let ctx = Self(
+            Arc::new(TunnelContextSeed {
+                listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+                db,
+                datadir: dir.path().to_path_buf(),
+                rpc_continuations: RpcContinuations::new(),
+                open_authed_continuations: OpenAuthedContinuations::new(),
+                auth_sig_nonce_cache: SyncMutex::new(Default::default()),
+                server_identity: crate::sign::AnySigningKey::generate().into(),
+                net_iface: Watch::new(OrdMap::new()),
+                forward: PortForwardController::failing_for_test(),
+                dns_proxy: DnsProxyController::new(),
+                sni: crate::tunnel::forward::sni::SniDemux::new(),
+                dns_injector: DnsInjector::new(
+                    Vec::new(),
+                    |_| false,
+                    |_| None,
+                    |_| {},
+                    |_, _, _| async { hickory_server::proto::op::ResponseCode::Refused },
+                ),
+                dns_allowed: Arc::new(SyncMutex::new(BTreeSet::new())),
+                dns_keys: Arc::new(SyncMutex::new(BTreeMap::new())),
+                active_forwards: SyncMutex::new(BTreeMap::new()),
+                forward_write_lock: tokio::sync::Mutex::new(()),
+                leases: SyncMutex::new(BTreeMap::new()),
+                lease_wake: tokio::sync::Notify::new(),
+                forward_ifindex: tokio::sync::watch::channel(0).0,
+                egress_lock: tokio::sync::Mutex::new(()),
+                v6_proxy: SyncMutex::new(BTreeMap::new()),
+                v6_lock: tokio::sync::Mutex::new(()),
+                shutdown,
+            }),
+            None,
+        );
+        (dir, ctx)
+    }
+}
 impl TunnelContext {
     #[instrument(skip_all)]
     pub async fn init(config: &TunnelConfig) -> Result<Self, Error> {
@@ -247,6 +378,7 @@ impl TunnelContext {
             db.put(&ROOT, &TunnelDatabase::init()).await?;
         }
         db.mutate(|db| run_migrations(db)).await.result?;
+        let server_identity = crate::sign::instance::load(&db).await?;
         let listen = config.tunnel_listen.unwrap_or(TUNNEL_DEFAULT_LISTEN);
         let ip_info = crate::net::utils::load_ip_info().await?;
         let net_iface = db
@@ -272,7 +404,9 @@ impl TunnelContext {
             "wg-forward",
             false,
             false,
-            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"),
+            &format!(
+                "iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname != \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"
+            ),
         )
         .await?;
         // The ct rule loads conntrack before its sysctls are accessed.
@@ -283,7 +417,9 @@ impl TunnelContext {
             "wg-forward",
             false,
             false,
-            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"),
+            &format!(
+                "iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname != \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"
+            ),
         )
         .await?;
         // Large TLS ClientHellos must fit the WireGuard path MTU.
@@ -362,9 +498,16 @@ impl TunnelContext {
                         .map(|s| s.prefix_len())
                         .unwrap_or(32);
                     active_forwards.insert(
-                        from,
+                        from.clone(),
                         forward
-                            .add_forward_range(from, to, count, prefix, None)
+                            .add_forward_range(
+                                from.address,
+                                to,
+                                count,
+                                prefix,
+                                None,
+                                from.transport,
+                            )
                             .await?,
                     );
                 }
@@ -395,32 +538,37 @@ impl TunnelContext {
             }
         }
 
-        let ctx = Self(Arc::new(TunnelContextSeed {
-            listen,
-            db,
-            datadir,
-            rpc_continuations: RpcContinuations::new(),
-            open_authed_continuations: OpenAuthedContinuations::new(),
-            auth_sig_nonce_cache: SyncMutex::new(Default::default()),
-            net_iface,
-            forward,
-            dns_proxy,
-            sni,
-            dns_injector,
-            dns_allowed,
-            dns_keys,
-            active_forwards: SyncMutex::new(active_forwards),
-            forward_write_lock: tokio::sync::Mutex::new(()),
-            leases: SyncMutex::new(BTreeMap::new()),
-            lease_wake: tokio::sync::Notify::new(),
-            forward_ifindex: tokio::sync::watch::channel(current_ifindex()).0,
-            egress_lock: tokio::sync::Mutex::new(()),
-            v6_proxy: SyncMutex::new(BTreeMap::new()),
-            v6_lock: tokio::sync::Mutex::new(()),
-            shutdown,
-        }));
+        let ctx = Self(
+            Arc::new(TunnelContextSeed {
+                listen,
+                db,
+                datadir,
+                rpc_continuations: RpcContinuations::new(),
+                open_authed_continuations: OpenAuthedContinuations::new(),
+                auth_sig_nonce_cache: SyncMutex::new(Default::default()),
+                server_identity,
+                net_iface,
+                forward,
+                dns_proxy,
+                sni,
+                dns_injector,
+                dns_allowed,
+                dns_keys,
+                active_forwards: SyncMutex::new(active_forwards),
+                forward_write_lock: tokio::sync::Mutex::new(()),
+                leases: SyncMutex::new(BTreeMap::new()),
+                lease_wake: tokio::sync::Notify::new(),
+                forward_ifindex: tokio::sync::watch::channel(current_ifindex()).0,
+                egress_lock: tokio::sync::Mutex::new(()),
+                v6_proxy: SyncMutex::new(BTreeMap::new()),
+                v6_lock: tokio::sync::Mutex::new(()),
+                shutdown,
+            }),
+            None,
+        );
 
         ctx.resync_egress().await?;
+        ctx.resync_subnet_forward().await?;
         ctx.resync_v6().await?;
         crate::tunnel::forward::pinhole::seed_pinholes(&ctx).await?;
         // Grant every restored auto entry a fresh lease so a client that never
@@ -439,7 +587,7 @@ impl TunnelContext {
 
     pub async fn gc_forwards(
         &self,
-        keep: &BTreeSet<SocketAddrV4>,
+        keep: &BTreeSet<ForwardAddress>,
         dropped_sni: &[(SocketAddrV4, String, SocketAddrV4)],
         dropped_fallbacks: &[(SocketAddrV4, SocketAddrV4)],
     ) -> Result<(), Error> {
@@ -461,8 +609,9 @@ impl TunnelContext {
         use crate::tunnel::forward::lease::LeaseKey;
         self.leases.mutate(|l| {
             l.retain(|k, _| match k {
-                LeaseKey::Dnat(s) | LeaseKey::Sni { source: s, .. } | LeaseKey::SniFallback(s) => {
-                    keep.contains(s)
+                LeaseKey::Dnat(s) => keep.contains(s),
+                LeaseKey::Sni { source: s, .. } | LeaseKey::SniFallback(s) => {
+                    keep.contains(&(*s).into())
                 }
                 LeaseKey::Pinhole(_) => true,
             })
@@ -487,6 +636,7 @@ impl TunnelContext {
             .sync(server, self.dns_injector.clone())
             .await?;
         self.resync_egress().await?;
+        self.resync_subnet_forward().await?;
         self.resync_v6().await
     }
 
@@ -614,7 +764,7 @@ impl TunnelContext {
             }
         }
         // Prune device-override rules whose device was removed or cleared its `wan_ip`.
-        for comment in nft_comments_with_prefix("postrouting", "tunnel-snat-dev-").await {
+        for comment in nft_comments_with_prefix("ip", "postrouting", "tunnel-snat-dev-").await {
             if !want_dev.contains(&comment) {
                 nft_rule("postrouting", &comment, true, false, "").await?;
             }
@@ -622,11 +772,35 @@ impl TunnelContext {
         Ok(())
     }
 
+    /// Reconciles private intra-subnet access; published ports retain their separate accepts.
+    pub async fn resync_subnet_forward(&self) -> Result<(), Error> {
+        let _guard = self.egress_lock.lock().await;
+        let (v4, v6) = intra_subnet_rules(&self.db.peek().await.as_wg().as_subnets().de()?);
+        for (comment, rule) in &v4 {
+            nft_rule("forward", comment, false, false, rule).await?;
+        }
+        for (comment, rule) in &v6 {
+            nft_rule_v6("forward", comment, false, false, rule).await?;
+        }
+        for comment in nft_comments_with_prefix("ip", "forward", INTRA_SUBNET_TAG).await {
+            if !v4.contains_key(&comment) {
+                nft_rule("forward", &comment, true, false, "").await?;
+            }
+        }
+        for comment in nft_comments_with_prefix("ip6", "forward", INTRA_SUBNET_TAG).await {
+            if !v6.contains_key(&comment) {
+                nft_rule_v6("forward", &comment, true, false, "").await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves forwards to each target's active WAN address.
     pub async fn resync_forward_keys(&self) -> Result<(), Error> {
+        let _guard = self.forward_write_lock.lock().await;
         let old = self.db.peek().await.as_port_forwards().de()?.0;
 
-        let mut want: BTreeMap<SocketAddrV4, PortForward> = BTreeMap::new();
+        let mut want: BTreeMap<ForwardAddress, PortForward> = BTreeMap::new();
         for (src, entry) in &old {
             match entry {
                 PortForward::Dnat {
@@ -640,7 +814,10 @@ impl TunnelContext {
                         .await
                         .unwrap_or(*src.ip());
                     want.insert(
-                        SocketAddrV4::new(ip, src.port()),
+                        ForwardAddress::new(
+                            SocketAddrV4::new(ip, src.port()),
+                            src.transport.clone(),
+                        ),
                         PortForward::Dnat {
                             target: *target,
                             label: label.clone(),
@@ -656,8 +833,8 @@ impl TunnelContext {
                             crate::tunnel::forward::igd::external_ipv4(self, *route.target.ip())
                                 .await
                                 .unwrap_or(*src.ip());
-                        let key = SocketAddrV4::new(ip, src.port());
-                        match want.entry(key).or_insert_with(|| PortForward::Sni {
+                        let key = ForwardAddress::from(SocketAddrV4::new(ip, src.port()));
+                        match want.entry(key.clone()).or_insert_with(|| PortForward::Sni {
                             routes: BTreeMap::new(),
                             fallback: None,
                         }) {
@@ -675,8 +852,8 @@ impl TunnelContext {
                         let ip = crate::tunnel::forward::igd::external_ipv4(self, *f.target.ip())
                             .await
                             .unwrap_or(*src.ip());
-                        let key = SocketAddrV4::new(ip, src.port());
-                        match want.entry(key).or_insert_with(|| PortForward::Sni {
+                        let key = ForwardAddress::from(SocketAddrV4::new(ip, src.port()));
+                        match want.entry(key.clone()).or_insert_with(|| PortForward::Sni {
                             routes: BTreeMap::new(),
                             fallback: None,
                         }) {
@@ -696,11 +873,11 @@ impl TunnelContext {
 
         reconcile_sni_demux(&self.sni, &old, &want);
 
-        let old_dnat: BTreeSet<SocketAddrV4> = old
+        let old_dnat: BTreeSet<ForwardAddress> = old
             .iter()
-            .filter_map(|(src, e)| matches!(e, PortForward::Dnat { .. }).then_some(*src))
+            .filter_map(|(src, e)| matches!(e, PortForward::Dnat { .. }).then_some(src.clone()))
             .collect();
-        let new_dnat: BTreeMap<SocketAddrV4, (SocketAddrV4, u16, bool)> = want
+        let new_dnat: BTreeMap<ForwardAddress, (SocketAddrV4, u16, bool)> = want
             .iter()
             .filter_map(|(src, e)| match e {
                 PortForward::Dnat {
@@ -708,7 +885,7 @@ impl TunnelContext {
                     enabled,
                     count,
                     ..
-                } => Some((*src, (*target, *count, *enabled))),
+                } => Some((src.clone(), (*target, *count, *enabled))),
                 _ => None,
             })
             .collect();
@@ -729,10 +906,17 @@ impl TunnelContext {
             let prefix = crate::tunnel::forward::igd::prefix_for(self, target.ip()).await;
             let rc = self
                 .forward
-                .add_forward_range(*src, *target, *count, prefix, None)
+                .add_forward_range(
+                    src.address,
+                    *target,
+                    *count,
+                    prefix,
+                    None,
+                    src.transport.clone(),
+                )
                 .await?;
             self.active_forwards.mutate(|m| {
-                m.insert(*src, rc);
+                m.insert(src.clone(), rc);
             });
         }
         self.forward.gc().await.log_err();
@@ -746,16 +930,16 @@ impl TunnelContext {
 }
 fn reconcile_sni_demux(
     sni: &Arc<crate::tunnel::forward::sni::SniDemux>,
-    old: &BTreeMap<SocketAddrV4, PortForward>,
-    want: &BTreeMap<SocketAddrV4, PortForward>,
+    old: &BTreeMap<ForwardAddress, PortForward>,
+    want: &BTreeMap<ForwardAddress, PortForward>,
 ) {
-    let routes = |map: &BTreeMap<SocketAddrV4, PortForward>, enabled_only: bool| {
+    let routes = |map: &BTreeMap<ForwardAddress, PortForward>, enabled_only: bool| {
         let mut out: BTreeMap<(SocketAddrV4, String), SocketAddrV4> = BTreeMap::new();
         for (source, entry) in map {
             if let PortForward::Sni { routes, .. } = entry {
                 for (hostname, route) in routes {
                     if !enabled_only || route.enabled {
-                        out.insert((*source, hostname.clone()), route.target);
+                        out.insert((source.address, hostname.clone()), route.target);
                     }
                 }
             }
@@ -786,7 +970,7 @@ fn reconcile_sni_demux(
         }
     }
 
-    let fallbacks = |map: &BTreeMap<SocketAddrV4, PortForward>, enabled_only: bool| {
+    let fallbacks = |map: &BTreeMap<ForwardAddress, PortForward>, enabled_only: bool| {
         let mut out = BTreeMap::new();
         for (source, entry) in map {
             if let PortForward::Sni {
@@ -795,7 +979,7 @@ fn reconcile_sni_demux(
             } = entry
             {
                 if !enabled_only || fallback.enabled {
-                    out.insert(*source, fallback.target);
+                    out.insert(source.clone(), fallback.target);
                 }
             }
         }
@@ -866,25 +1050,23 @@ impl CallRemote<TunnelContext> for CliContext {
         };
 
         let mut headers = HeaderMap::new();
-        let (url, sig_ctx) = if let Some(auth) = local_auth {
+        let (scheme, sig_ctx) = if let Some(auth) = local_auth {
             headers.insert(AUTHORIZATION, auth);
-            (format!("http://{tunnel_addr}/rpc/v0").parse()?, None)
+            ("http", None)
         } else if addr_from_config {
-            (
-                format!("https://{tunnel_addr}/rpc/v0").parse()?,
-                Some(url_host_str(tunnel_addr.ip())),
-            )
+            ("https", Some(url_host_str(tunnel_addr.ip())))
         } else {
             return Err(Error::new(eyre!("`--tunnel` required"), ErrorKind::InvalidRequest).into());
         };
 
+        let base: url::Url = format!("{scheme}://{tunnel_addr}").parse()?;
         method = method.strip_prefix("tunnel.").unwrap_or(method);
 
-        crate::middleware::auth::signature::call_remote(
-            self,
-            url,
+        self.call_rpc(
+            &base,
+            TUNNEL_HTTP_RPC_VERSION,
             headers,
-            sig_ctx.as_deref(),
+            sig_ctx.as_deref().unwrap_or_default(),
             method,
             params,
         )
@@ -904,8 +1086,15 @@ impl UiContext for TunnelContext {
     }
     fn middleware(server: rpc_toolkit::Server<Self>) -> rpc_toolkit::HttpServer<Self> {
         server
-            .middleware(Cors::new())
             .middleware(Auth::new().with_local_auth().with_signature_auth())
+            .middleware(SyncDb::new())
+    }
+    fn rpc_server_routes(self, server: rpc_toolkit::HttpServer<Self>) -> axum::Router {
+        crate::net::static_server::session_rpc_router(
+            self,
+            server.clone(),
+            axum::routing::any(server).layer(crate::middleware::cors::layer()),
+        )
     }
 }
 
@@ -950,7 +1139,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig, WgSubnetMap};
+    use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig};
 
     fn server_with_client(ipv6: Option<Ipv6Net>) -> WgServer {
         let mut server = WgServer::default();
@@ -992,6 +1181,135 @@ mod tests {
     }
 
     #[test]
+    fn subnet_forward_rules_admit_only_flows_within_a_subnet() {
+        let prefix: Ipv6Net = "2001:db8:abcd::/64".parse().unwrap();
+        let mut subnets = WgSubnetMap::default();
+        for (net, ipv6) in [
+            ("10.59.0.1/24", Some(prefix)),
+            ("10.59.1.1/24", Some(prefix)),
+            ("10.60.0.1/24", None),
+        ] {
+            subnets.0.insert(
+                net.parse().unwrap(),
+                WgSubnetConfig {
+                    ipv6,
+                    clients: WgSubnetClients(BTreeMap::from([(
+                        net.parse::<Ipv4Net>().unwrap().hosts().nth(1).unwrap(),
+                        WgConfig::generate("client".into(), WgClientKind::Client),
+                    )])),
+                    ..Default::default()
+                },
+            );
+        }
+        let (v4, v6) = intra_subnet_rules(&subnets);
+        let wg = "iifname \"wg-start-tunnel\" oifname \"wg-start-tunnel\"";
+        assert_eq!(
+            v4.into_iter().collect::<Vec<_>>(),
+            [
+                (
+                    "tunnel-intra-10.59.0.0/24".to_owned(),
+                    format!("{wg} ip saddr 10.59.0.0/24 ip daddr 10.59.0.0/24 ct state new accept")
+                ),
+                (
+                    "tunnel-intra-10.59.1.0/24".to_owned(),
+                    format!("{wg} ip saddr 10.59.1.0/24 ip daddr 10.59.1.0/24 ct state new accept")
+                ),
+                (
+                    "tunnel-intra-10.60.0.0/24".to_owned(),
+                    format!("{wg} ip saddr 10.60.0.0/24 ip daddr 10.60.0.0/24 ct state new accept")
+                ),
+            ]
+        );
+        assert_eq!(
+            v6.into_iter().collect::<Vec<_>>(),
+            [
+                (
+                    "tunnel-intra-10.59.0.0/24".to_owned(),
+                    format!(
+                        "{wg} ip6 saddr {{ 2001:db8:abcd::a3b:1, 2001:db8:abcd::a3b:2 }} ip6 daddr {{ 2001:db8:abcd::a3b:1, 2001:db8:abcd::a3b:2 }} ct state new accept"
+                    )
+                ),
+                (
+                    "tunnel-intra-10.59.1.0/24".to_owned(),
+                    format!(
+                        "{wg} ip6 saddr {{ 2001:db8:abcd::a3b:101, 2001:db8:abcd::a3b:102 }} ip6 daddr {{ 2001:db8:abcd::a3b:101, 2001:db8:abcd::a3b:102 }} ct state new accept"
+                    )
+                ),
+            ]
+        );
+    }
+
+    fn isolation_subnets(prefix_b: &str, client_b: &str) -> WgSubnetMap {
+        let mut subnets = WgSubnetMap::default();
+        for (net, prefix, client) in [
+            ("10.59.0.1/24", "2001:db8:abcd::/64", "10.59.0.2"),
+            ("10.59.1.1/24", prefix_b, client_b),
+        ] {
+            subnets.0.insert(
+                net.parse().unwrap(),
+                WgSubnetConfig {
+                    ipv6: Some(prefix.parse().unwrap()),
+                    clients: WgSubnetClients(BTreeMap::from([(
+                        client.parse().unwrap(),
+                        WgConfig::generate("client".into(), WgClientKind::Client),
+                    )])),
+                    ..Default::default()
+                },
+            );
+        }
+        subnets
+    }
+
+    #[test]
+    fn overlapping_v6_prefixes_do_not_share_private_access() {
+        let mut subnets = isolation_subnets("2001:db8:abcd::a3b:f0/124", "10.59.1.3");
+        let subnet_a = "10.59.0.1/24".parse().unwrap();
+        let subnet_b = "10.59.1.1/24".parse().unwrap();
+        let hosts = intra_subnet_v6_hosts(&subnets);
+        assert_eq!(
+            hosts[&subnet_a],
+            BTreeSet::from([
+                "2001:db8:abcd::a3b:1".parse().unwrap(),
+                "2001:db8:abcd::a3b:2".parse().unwrap(),
+            ])
+        );
+        assert_eq!(
+            hosts[&subnet_b],
+            BTreeSet::from([
+                "2001:db8:abcd::a3b:f1".parse().unwrap(),
+                "2001:db8:abcd::a3b:f3".parse().unwrap(),
+            ])
+        );
+        let (_, rules) = intra_subnet_rules(&subnets);
+        assert!(!rules["tunnel-intra-10.59.0.0/24"].contains("a3b:f3"));
+        assert!(!rules["tunnel-intra-10.59.1.0/24"].contains("a3b:2"));
+
+        subnets.0.remove(&subnet_b);
+        assert_eq!(intra_subnet_rules(&subnets).1.len(), 1);
+        subnets.0.get_mut(&subnet_a).unwrap().ipv6 = None;
+        assert!(intra_subnet_rules(&subnets).1.is_empty());
+    }
+
+    #[test]
+    fn v6_addresses_shared_between_subnets_get_no_private_accept() {
+        let subnets = isolation_subnets("2001:db8:abcd::a3b:0/120", "10.59.1.3");
+        let hosts = intra_subnet_v6_hosts(&subnets);
+        let shared = "2001:db8:abcd::a3b:1".parse().unwrap();
+        assert!(hosts.values().all(|addresses| !addresses.contains(&shared)));
+        assert!(
+            hosts[&"10.59.0.1/24".parse().unwrap()]
+                .contains(&"2001:db8:abcd::a3b:2".parse().unwrap())
+        );
+        assert!(
+            hosts[&"10.59.1.1/24".parse().unwrap()]
+                .contains(&"2001:db8:abcd::a3b:3".parse().unwrap())
+        );
+
+        let colliding = isolation_subnets("2001:db8:abcd::a3b:0/120", "10.59.1.2");
+        assert!(intra_subnet_rules(&colliding).1.is_empty());
+    }
+
+    #[test]
     fn no_delegated_prefix_means_no_v6_injector() {
         let server = server_with_client(None);
         assert_eq!(allowed_injectors(&server).len(), 1);
@@ -1018,7 +1336,7 @@ mod tests {
             },
         );
         let forwards = BTreeMap::from([(
-            source,
+            source.into(),
             PortForward::Sni {
                 routes,
                 fallback: None,

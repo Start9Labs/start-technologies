@@ -1,5 +1,6 @@
 import type { Api, RpcParamType, RpcReturnType } from './bindings'
 import { inject, Injectable } from '@angular/core'
+import type { RpcStreamOptions } from '@start9labs/start-core'
 import { pauseFor, RPCErrorDetails, RpcError } from '@start9labs/shared'
 import { GIT_HASH } from 'src/app/utils/workspace-config'
 import {
@@ -18,7 +19,8 @@ import {
   SetUciRes,
   VersionInfo,
   SystemUpdateReq,
-  SystemUpdateRes,
+  SystemUpdateStream,
+  LogsFollowStream,
   SetPasswordReq,
   SetPreferencesReq,
   VpnServer,
@@ -43,6 +45,8 @@ import {
   CheckInitializedRes,
   SetInitialPasswordReq,
   SetupStatusRes,
+  SetupFlashReq,
+  SetupFlashStream,
   LogEntry,
   LogsResponse,
   DeviceFromApi,
@@ -88,6 +92,7 @@ import {
   BackupCreateRes,
   BackupRestoreRes,
   DiagnosticsCreateRes,
+  WanOverlap,
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
@@ -133,6 +138,11 @@ export class MockApiService extends ApiService {
   async login(params: LoginReq): Promise<RpcReturnType<Api, 'auth.login'>> {
     await pauseFor(250)
 
+    return null
+  }
+
+  async checkEnrollment(): Promise<unknown> {
+    await pauseFor(1000)
     return null
   }
 
@@ -283,12 +293,18 @@ export class MockApiService extends ApiService {
     language: 'en_US',
     date: new Date().toISOString(),
     theme: 'system',
+    remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
     await pauseFor(250)
     return { ...this.mockSystemInfo, date: new Date().toISOString() }
+  }
+
+  async profilesWanOverlaps(): Promise<WanOverlap[]> {
+    await pauseFor(100)
+    return []
   }
 
   async configCheck(): Promise<ConfigCheck> {
@@ -321,9 +337,22 @@ export class MockApiService extends ApiService {
     ]
   }
 
-  async systemUpdate(params: SystemUpdateReq): Promise<SystemUpdateRes> {
-    await pauseFor(500)
-    return { target: '1.5.0', progress: 'mock-guid-1234' }
+  async systemUpdate(
+    params: SystemUpdateReq,
+    options?: RpcStreamOptions,
+  ): Promise<SystemUpdateStream> {
+    await pauseFor(500, options?.signal)
+    const target = params.targetVersion ?? '1.5.0'
+    this.mockSystemInfo.version = target
+    return {
+      initial: { target, progress: null },
+      items: (async function* () {
+        options?.signal?.throwIfAborted()
+        yield { overall: true, phases: [] }
+        options?.signal?.throwIfAborted()
+        return null
+      })(),
+    }
   }
 
   async systemRestart(): Promise<null> {
@@ -345,6 +374,14 @@ export class MockApiService extends ApiService {
     if (params.language !== undefined)
       this.mockSystemInfo.language = params.language
     if (params.theme !== undefined) this.mockSystemInfo.theme = params.theme
+    if (params.remoteAccess !== undefined) {
+      this.mockSystemInfo.remoteAccess = params.remoteAccess
+      this.logActivity(
+        'system',
+        'remote-access',
+        `Updated remote access to '${params.remoteAccess}'`,
+      )
+    }
     return null
   }
 
@@ -656,16 +693,21 @@ export class MockApiService extends ApiService {
 
   async wifiRegulatory(): Promise<WifiRegulatory> {
     await pauseFor(100)
-    const world = this.mockWifi.country === null
-    const channels24 = world
-      ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    const channels5 = world
-      ? [36, 40, 44, 48]
-      : [
-          36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
-          128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
-        ]
+    const { country } = this.mockWifi
+    const channels24 =
+      country === null || country === 'US'
+        ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    // The AW7916-NPD's FCC grant leaves out 52-144.
+    const channels5 =
+      country === null
+        ? [36, 40, 44, 48]
+        : country === 'US'
+          ? [36, 40, 44, 48, 149, 153, 157, 161, 165]
+          : [
+              36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
+              128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
+            ]
     return {
       countries: ['CA', 'CR', 'DE', 'FR', 'GB', 'MX', 'US'],
       bands: {
@@ -988,6 +1030,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === params.interface
                   ? { ...port.profile, fullname: newFullname }
@@ -1059,6 +1102,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === deleted.interface
                   ? null
@@ -1165,13 +1209,28 @@ export class MockApiService extends ApiService {
     return { setupMode: false, disk: { emmcFound: true, hasFirmware: true } }
   }
 
-  async getPubkey(): Promise<RpcReturnType<Api, 'setup.get-pubkey'>> {
-    await pauseFor(250)
+  async setupFlash(
+    params: SetupFlashReq,
+    options?: RpcStreamOptions,
+  ): Promise<SetupFlashStream> {
+    options?.signal?.throwIfAborted()
+    await pauseFor(250, options?.signal)
+    options?.signal?.throwIfAborted()
     return {
-      kty: 'EC',
-      crv: 'P-256',
-      x: 'yHTDYSfjU809fkSv9MmN4wuojf5c3cnD7ZDN13n-jz4',
-      y: '8Mpkn744A5KDag0DmX2YivB63srjbugYZzWc3JOpQXI',
+      initial: null,
+      items: (async function* () {
+        for (let step = 1; step <= 3; step++) {
+          await pauseFor(250, options?.signal)
+          options?.signal?.throwIfAborted()
+          yield {
+            phase: 'status' as const,
+            message: 'Configuring system...',
+            step,
+            totalSteps: 3,
+          }
+        }
+        return null
+      })(),
     }
   }
 
@@ -1180,9 +1239,20 @@ export class MockApiService extends ApiService {
     return null
   }
 
-  async followLogs(): Promise<RpcReturnType<Api, 'system.logs-follow'>> {
-    await pauseFor(250)
-    return { guid: 'MOCKLOGSFOLLOWGUIDAAAAAAAAAAAAAA' }
+  async followLogs(options?: RpcStreamOptions): Promise<LogsFollowStream> {
+    await pauseFor(250, options?.signal)
+    const signal = options?.signal
+    return {
+      initial: { guid: null },
+      items: (async function* () {
+        signal?.throwIfAborted()
+        await new Promise(resolve =>
+          signal?.addEventListener('abort', resolve, { once: true }),
+        )
+        signal?.throwIfAborted()
+        return null
+      })(),
+    }
   }
 
   async systemLogs(): Promise<LogsResponse> {
@@ -1825,22 +1895,21 @@ export class MockApiService extends ApiService {
 
     const sniMac = '00:1A:2B:3C:4D:5E'
     const pending = params.ports
-      .filter(p => p.enabled && p.ipv4 && !p.override_wan_ports)
+      .filter(
+        p =>
+          p.enabled && p.ipv4 && !p.override_wan_ports && p.protocol !== 'udp',
+      )
       .map(p => {
         const spec = p.ipv4_public_port || p.ports
         const [lo, hi = lo] = spec.split('-').map(Number)
         const router_service_ports =
-          p.protocol === 'tcp'
-            ? []
-            : this.mockVpnServers
-                .map(server => server.listen_port)
-                .filter(port => port >= lo && port <= hi)
-                .map(String)
+          this.mockSystemInfo.remoteAccess !== 'never'
+            ? ['80', '443', '22'].filter(
+                rp => Number(rp) >= lo && Number(rp) <= hi,
+              )
+            : []
         const hostname_route_ports =
-          p.protocol !== 'udp' &&
-          this.autoForwardAllowed.has(sniMac) &&
-          lo <= 443 &&
-          443 <= hi
+          this.autoForwardAllowed.has(sniMac) && lo <= 443 && 443 <= hi
             ? [
                 {
                   ports: '443',
@@ -2140,20 +2209,24 @@ export class MockApiService extends ApiService {
     wan_ipv6: true,
     wan_port: 'eth0',
     ports: {
-      eth0: { profile: null },
+      eth0: { profile: null, trunk: false },
       eth1: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth2: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth3: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
       usb_eth0: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
-      usb_eth1: { profile: null },
+      usb_eth1: { profile: null, trunk: false },
     },
     usb_ports: {
       usb_eth0: { present: true, active: true },
@@ -2192,6 +2265,7 @@ export class MockApiService extends ApiService {
         Object.entries(params.ports).map(([name, port]) => [
           name,
           {
+            trunk: port.trunk ?? false,
             profile: port.profile
               ? (this.mockProfiles.find(
                   p =>

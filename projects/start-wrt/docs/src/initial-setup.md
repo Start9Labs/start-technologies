@@ -6,6 +6,8 @@ After unboxing your Start9 router or completing a fresh install, follow these st
 
 1. Connect your modem or upstream router to the Ethernet port labeled **WAN**, and the included switch to the port labeled **LAN**, for wired devices on your network.
 
+   If you connect StartWRT behind another router rather than a modem, note that router's LAN address and subnet mask (often `192.168.0.1/24` or `192.168.1.1/24`). StartWRT's networks must not overlap that LAN range. See the [FAQ](faq.md#why-does-the-internet-stop-every-few-minutes-while-wi-fi-stays-connected).
+
 1. Power on the router.
 
 1. Connect your phone or computer to the router, either:
@@ -13,7 +15,7 @@ After unboxing your Start9 router or completing a fresh install, follow these st
    - **Over Ethernet:** plug it into the switch.
 
 > [!NOTE]
-> Routers sold in the United States ship without Wi-Fi. Set up over Ethernet, and see [Installing the Wi-Fi Module](wifi-module.md) to add it.
+> If your router has no Wi-Fi module, set up over Ethernet, and see [Installing the Wi-Fi Module](wifi-module.md) to add one.
 
 ## Create Your Admin Password
 

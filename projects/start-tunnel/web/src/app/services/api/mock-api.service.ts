@@ -1,8 +1,7 @@
 import { inject, Injectable } from '@angular/core'
-import { shareReplay, Subject, tap } from 'rxjs'
-import { WebSocketSubject } from 'rxjs/webSocket'
+import { defer, Observable, startWith, Subject, switchMap, tap } from 'rxjs'
 import { Api, ApiClient, ApiService } from './api.service'
-import { pauseFor } from '@start9labs/shared'
+import { DatabaseUpdate, pauseFor } from '@start9labs/shared'
 import {
   createRpcClient,
   RpcHandlers,
@@ -19,7 +18,8 @@ import {
   Revision,
 } from 'patch-db-client'
 import { toObservable } from '@angular/core/rxjs-interop'
-import { mockTunnelData } from '../patch-db/data-model'
+import { mockTunnelData, TunnelData } from '../patch-db/data-model'
+import { parseForwardKey } from '../../routes/home/routes/published-ports/utils'
 
 @Injectable({
   providedIn: 'root',
@@ -29,13 +29,6 @@ export class MockApiService extends ApiService {
   readonly mockWsSource$ = new Subject<Revision>()
   sequence = 1
   private readonly handlers: RpcHandlers<Api> = {
-    'db.subscribe': async () => {
-      await pauseFor(1000)
-      return {
-        dump: { id: 1, value: mockTunnelData },
-        guid: 'patch-db-guid',
-      }
-    },
     'auth.login': async params => {
       await pauseFor(1000)
       return null
@@ -384,47 +377,42 @@ export class MockApiService extends ApiService {
     'pinhole.update-label': async params => {
       await pauseFor(1000)
 
-      const key = `[${params.gua}]:${params.externalPort}`
-      const entry = mockTunnelData.pinholes6[key]
-      if (!entry) return null
-
-      entry.label = params.label ?? null
-      this.mockRevision([
-        {
-          op: PatchOp.REPLACE,
-          path: `/pinholes6/${key}/label`,
-          value: params.label,
-        },
-      ])
+      for (const key of pinholeKeys(params)) {
+        mockTunnelData.pinholes6[key]!.label = params.label ?? null
+        this.mockRevision([
+          {
+            op: PatchOp.REPLACE,
+            path: `/pinholes6/${key}/label`,
+            value: params.label,
+          },
+        ])
+      }
 
       return null
     },
     'pinhole.set-enabled': async params => {
       await pauseFor(1000)
 
-      const key = `[${params.gua}]:${params.externalPort}`
-      const entry = mockTunnelData.pinholes6[key]
-      if (!entry) return null
-
-      entry.enabled = params.enabled
-      this.mockRevision([
-        {
-          op: PatchOp.REPLACE,
-          path: `/pinholes6/${key}/enabled`,
-          value: params.enabled,
-        },
-      ])
+      for (const key of pinholeKeys(params)) {
+        mockTunnelData.pinholes6[key]!.enabled = params.enabled
+        this.mockRevision([
+          {
+            op: PatchOp.REPLACE,
+            path: `/pinholes6/${key}/enabled`,
+            value: params.enabled,
+          },
+        ])
+      }
 
       return null
     },
     'pinhole.remove': async params => {
       await pauseFor(1000)
 
-      const key = `[${params.gua}]:${params.externalPort}`
-      if (!mockTunnelData.pinholes6[key]) return null
-
-      delete mockTunnelData.pinholes6[key]
-      this.mockRevision([{ op: PatchOp.REMOVE, path: `/pinholes6/${key}` }])
+      for (const key of pinholeKeys(params)) {
+        delete mockTunnelData.pinholes6[key]
+        this.mockRevision([{ op: PatchOp.REMOVE, path: `/pinholes6/${key}` }])
+      }
 
       return null
     },
@@ -507,10 +495,22 @@ export class MockApiService extends ApiService {
       .subscribe()
   }
 
-  openWebsocket$<T>(guid: string): WebSocketSubject<T> {
-    return this.mockWsSource$.pipe(
-      shareReplay({ bufferSize: 1, refCount: true }),
-    ) as WebSocketSubject<T>
+  override watchDb$(): Observable<DatabaseUpdate<TunnelData>> {
+    return defer(() => pauseFor(1000)).pipe(
+      switchMap(() =>
+        this.mockWsSource$.pipe(
+          startWith<DatabaseUpdate<TunnelData>>({
+            id: 1,
+            value: mockTunnelData,
+          }),
+        ),
+      ),
+    )
+  }
+
+  async checkEnrollment(): Promise<unknown> {
+    await pauseFor(1000)
+    return null
   }
 
   /** The WAN IP a device's traffic egresses (device override > subnet > default). */
@@ -609,6 +609,19 @@ export class MockApiService extends ApiService {
 
     return null
   }
+}
+
+function pinholeKeys(params: T.Tunnel.RemovePinholeParamsInput): string[] {
+  const selected = new Set([params.transport ?? ['tcp', 'udp']].flat())
+  return Object.keys(mockTunnelData.pinholes6).filter(key => {
+    const { address, transport } = parseForwardKey(key)
+    return (
+      address === `[${params.gua}]:${params.externalPort}` &&
+      ((selected.has('tcp') && selected.has('udp')) ||
+        (selected.size === transport.length &&
+          transport.every(p => selected.has(p))))
+    )
+  })
 }
 
 function replaceSlashes(val: string) {

@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core'
+import type { RpcStreamClient, RpcStreamOptions } from '@start9labs/start-core'
 import type * as Bindings from './bindings'
 import type * as Events from './events'
 import type { Api, RpcParamType, RpcReturnType } from './bindings'
@@ -9,6 +10,8 @@ import type { Api, RpcParamType, RpcReturnType } from './bindings'
 export abstract class ApiService {
   abstract login(params: LoginReq): Promise<RpcReturnType<Api, 'auth.login'>>
   abstract logout(): Promise<RpcReturnType<Api, 'auth.logout'>>
+  /** Rejects while this browser's key is not enrolled, without signing out. */
+  abstract checkEnrollment(): Promise<unknown>
   abstract exec(params: ExecReq): Promise<ExecRes>
   abstract getFile(params: GetFileReq): Promise<GetFileRes>
   abstract setFile(params: SetFileReq): Promise<null>
@@ -16,8 +19,13 @@ export abstract class ApiService {
   abstract setUci(params: SetUciReq): Promise<SetUciRes>
   abstract systemInfo(timeout?: number): Promise<SystemInfoRes>
   abstract configCheck(): Promise<ConfigCheck>
+  abstract profilesWanOverlaps(): Promise<WanOverlap[]>
   abstract systemNewerVersions(): Promise<VersionInfo[]>
-  abstract systemUpdate(params: SystemUpdateReq): Promise<SystemUpdateRes>
+  /** Cancels observation, never an accepted update. A successful terminal precedes the reboot. */
+  abstract systemUpdate(
+    params: SystemUpdateReq,
+    options?: RpcStreamOptions,
+  ): Promise<SystemUpdateStream>
   abstract systemRestart(): Promise<null>
   abstract setPassword(params: SetPasswordReq): Promise<null>
   abstract setPreferences(
@@ -63,10 +71,14 @@ export abstract class ApiService {
     params: SetInitialPasswordReq,
   ): Promise<RpcReturnType<Api, 'auth.set-initial-password'>>
   abstract setupStatus(): Promise<SetupStatusRes>
-  abstract getPubkey(): Promise<RpcReturnType<Api, 'setup.get-pubkey'>>
+  /** Cancels observation, never accepted flashing. Successful termination confirms provisioning. */
+  abstract setupFlash(
+    params: SetupFlashReq,
+    options?: RpcStreamOptions,
+  ): Promise<SetupFlashStream>
   abstract systemFactoryReset(): Promise<null>
   abstract systemLogs(): Promise<LogsResponse>
-  abstract followLogs(): Promise<RpcReturnType<Api, 'system.logs-follow'>>
+  abstract followLogs(options?: RpcStreamOptions): Promise<LogsFollowStream>
   abstract devicesList(): Promise<DeviceFromApi[]>
   abstract devicesUpdate(params: DeviceUpdateReq): Promise<null>
   abstract devicesSetAutoForward(params: {
@@ -132,15 +144,6 @@ export abstract class ApiService {
     params: RpcParamType<Api, 'backup.restore'>,
   ): Promise<BackupRestoreRes>
   abstract diagnosticsCreate(): Promise<DiagnosticsCreateRes>
-
-  async encrypt(password: string): Promise<EncryptedWire> {
-    // A dynamic import of node-jose itself has only a default export.
-    const [{ encrypt }, pubkey] = await Promise.all([
-      import('./encrypt'),
-      this.getPubkey(),
-    ])
-    return encrypt(pubkey, password)
-  }
 }
 
 export type BackupCreateRes = RpcReturnType<Api, 'backup.create'>
@@ -181,6 +184,10 @@ export type LogEntry = Bindings.LogEntry
 
 export type LogsResponse = RpcReturnType<Api, 'system.logs'>
 
+export type LogsFollowStream = Awaited<
+  ReturnType<RpcStreamClient<Api>['system']['logsFollow']>
+>
+
 export type LoginReq = RpcParamType<Api, 'auth.login'>
 
 export type ExecReq = RpcParamType<Api, 'exec'>
@@ -202,6 +209,7 @@ export type SetUciReq = RpcParamType<Api, 'uci.set'>
 export type SetUciRes = RpcReturnType<Api, 'uci.set'>
 
 export type SystemInfoRes = RpcReturnType<Api, 'system.info'>
+export type WanOverlap = Bindings.WanOverlap
 
 export type ConfigCheck = RpcReturnType<Api, 'config.check'>
 
@@ -213,7 +221,9 @@ export type VersionInfo = RpcReturnType<Api, 'system.newer-versions'>[number]
 
 export type SystemUpdateReq = RpcParamType<Api, 'system.update'>
 
-export type SystemUpdateRes = RpcReturnType<Api, 'system.update'>
+export type SystemUpdateStream = Awaited<
+  ReturnType<RpcStreamClient<Api>['system']['update']>
+>
 
 export type FullProgress = Events.FullProgress
 
@@ -225,9 +235,12 @@ export type SetPasswordReq = RpcParamType<Api, 'auth.set-password'>
 
 export type Theme = 'dark' | 'light' | 'system'
 
+export type RemoteAccess = 'never' | 'behind-nat' | 'always'
+
 export type SetPreferencesReq = Partial<{
   language: string
   theme: Theme
+  remoteAccess: RemoteAccess
 }>
 
 export type VpnServerPeer = Bindings.VpnServerPeer
@@ -311,9 +324,10 @@ export type SetInitialPasswordReq = RpcParamType<
 
 export type SetupStatusRes = RpcReturnType<Api, 'setup.status'>
 
-export type EncryptedWire = Bindings.EncryptedWireInput
-
-export type SetupFlashReq = Events.FlashParamsInput
+export type SetupFlashReq = RpcParamType<Api, 'setup.flash'>
+export type SetupFlashStream = Awaited<
+  ReturnType<RpcStreamClient<Api>['setup']['flash']>
+>
 
 export type SetupFlashEvent = Events.SetupEvent
 

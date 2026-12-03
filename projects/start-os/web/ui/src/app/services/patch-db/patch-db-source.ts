@@ -1,20 +1,16 @@
 import { inject, Injectable, InjectionToken } from '@angular/core'
-import { Dump, Revision, Update } from 'patch-db-client'
-import { BehaviorSubject, EMPTY, Observable, throwError, timer } from 'rxjs'
 import {
-  bufferTime,
-  catchError,
-  filter,
-  skip,
-  startWith,
-  switchMap,
-  take,
-} from 'rxjs/operators'
-import { StateService } from 'src/app/services/state.service'
+  Cursor,
+  Dump,
+  Selection,
+  SubtreeEvent,
+  SubtreePatchDB,
+  SubtreeSource,
+} from 'patch-db-client'
+import { Observable } from 'rxjs'
+import { BehaviorSubject } from 'rxjs'
 import { ApiService } from '../api/embassy-api.service'
-import { AuthService } from '../auth.service'
 import { DataModel } from './data-model'
-import { LocalStorageBootstrap } from './local-storage-bootstrap'
 
 export const PATCH_CACHE = new InjectionToken('', {
   factory: () =>
@@ -24,42 +20,38 @@ export const PATCH_CACHE = new InjectionToken('', {
     }),
 })
 
+/** True while every path the app always watches is observed live. */
+export const PATCH_LIVE = new InjectionToken('', {
+  factory: () => new BehaviorSubject(false),
+})
+
+/** Paths watched for the whole session; the dashboard is live once they are. */
+export const ALWAYS_WATCHED: readonly (keyof DataModel)[][] = [
+  ['serverInfo'],
+  ['packageData'],
+  ['ui'],
+]
+
 @Injectable({
   providedIn: 'root',
 })
-export class PatchDbSource extends Observable<Update<DataModel>[]> {
+export class PatchDbSource implements SubtreeSource {
   private readonly api = inject(ApiService)
-  private readonly state = inject(StateService)
-  private readonly stream$ = inject(AuthService).isVerified$.pipe(
-    switchMap(verified =>
-      verified
-        ? this.api.rpc.db.subscribe({}).then(({ dump, guid }) => ({
-            guid,
-            dump: { ...dump, value: dump.value as DataModel },
-          }))
-        : EMPTY,
-    ),
-    switchMap(({ dump, guid }) =>
-      this.api.openWebsocket$<Revision>(guid).pipe(
-        bufferTime(250),
-        filter(revisions => !!revisions.length),
-        startWith([dump]),
-      ),
-    ),
-    catchError((_, original$) => {
-      this.state.retrigger(false, 2000)
 
-      return this.state.pipe(
-        skip(1), // skipping previous value stored due to shareReplay
-        filter(current => current === 'running'),
-        take(1),
-        switchMap(() => original$),
-      )
-    }),
-    startWith([inject(LocalStorageBootstrap).init()]),
-  )
+  subscribe(
+    path: string[],
+    since: Cursor | null,
+    selection: Selection,
+  ): Observable<SubtreeEvent> {
+    return this.api.watchDb$(path, since, selection)
+  }
 
-  constructor() {
-    super(subscriber => this.stream$.subscribe(subscriber))
+  update(subscription: string, selection: Selection): Promise<void> {
+    return this.api.updateDbSubscription(subscription, selection)
   }
 }
+
+export const PATCH_DB = new InjectionToken('', {
+  factory: () =>
+    new SubtreePatchDB<DataModel>(inject(PatchDbSource), inject(PATCH_CACHE)),
+})

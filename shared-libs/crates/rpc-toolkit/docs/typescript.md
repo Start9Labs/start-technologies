@@ -29,7 +29,7 @@ Every root generates a module pair, `Bindings { schemas, types }`:
 - The **schema module** is runtime code: one [zod](https://zod.dev) schema per
   Rust type, `export const Request: z.ZodObject<{...}> = object({...}).meta({ id: 'Request' })`,
   and for a handler tree the root as a plain object of schemas
-  (`export const Api = { _PARAMS, _RETURN, _CHILDREN }`). It imports `zod` and
+  (`export const Api = { _PARAMS, _RETURN, _ITEM, _FINAL, _CHILDREN }`). It imports `zod` and
   nothing else. Every declaration is annotated with its schema type, with member
   JSDoc inside the type literal: TypeScript's declaration emit drops comments
   from an inferred shape, so the annotation is what keeps field documentation in
@@ -56,6 +56,13 @@ type Params = RpcParamType<Api, 'users.create'>
 type Result = RpcReturnType<Api, 'users.create'>
 const inputSchema = z.toJSONSchema(schemas._CHILDREN.users._CHILDREN.create._PARAMS, { io: 'input' })
 ```
+
+Callable nodes carry independent `_ITEM` and `_FINAL` output schemas from the handler's
+`Item` and `Final` types. `Never` items mark non-streaming methods; unit terminals serialize
+as `null`. `RpcStreamItemType`, `RpcStreamFinalType`, `RpcIsStreaming` and
+`RpcStreamingMethod` select these facts. `RpcEndpointType` owns method-path lookup for
+all parameter, initial-result and stream projections. Opted-out methods expose unknown
+stream types and indeterminate streaming capability.
 
 A node's `_PARAMS` already includes every enclosing parent's parameters (`z.intersection(Parent, Own)`; a parent with no parameters adds nothing), so `RpcParamType` is a lookup and `z.toJSONSchema(node._PARAMS)` describes the whole request. A parent with a
 `root_handler` is callable at its own method path; the empty method selects the
@@ -85,13 +92,22 @@ deserialization shape and whose `z.output` is the serialization shape;
 `z.toJSONSchema(schema, { io: 'input' | 'output' })` renders either side. Where
 the two shapes agree the schema is plain zod. Where they differ, the
 narrowest differing part is wrapped in `wire(input, output)`, an identity
-`z.codec` the schema module defines: a field with `#[serde(default)]` becomes
-`wire(z.string().optional(), z.string())`; a split rename, an input alias or a
-directional skip wraps the whole struct or enum.
+`z.codec` the schema module defines: a field with `#[serde(default = "path")]`
+becomes `wire(z.string().optional(), z.string())`; a split rename, an input alias
+or a directional skip wraps the whole struct or enum.
+
+A field whose missing input serde fills with its type's `Default` renders as
+`.default(...)` instead, so decoding fills the same value: a field-level
+`#[serde(default)]` or an omitted `Option`, rendered from its own type rather than
+a wire override, a literal hint or `deserialize_with`. The value is `TS::DEFAULT`,
+set where the type fixes it: `null` for `Option`, `[]` for sequences and sets,
+`{}` for maps, `false`, `0` and `""` for `bool`, integers and `String`, passed
+through `Box`, `Arc`, `Rc` and `Cow`. Any other type, and a container-level
+`#[serde(default)]`, keeps the identity codec.
 
 `parse` runs the input side and then the output side, so it accepts values
 valid in both directions. Input-only required fields, split renames, aliases,
-omitted defaults and serialized non-finite floats can prevent parsing a value
+omitted defaults the identity codec carries and serialized non-finite floats can prevent parsing a value
 that is valid in one direction. The schemas are structural JSON validators,
 not serde: numeric precision, unknown-field rejection and application
 predicates stay with serde or the handler.

@@ -1,5 +1,649 @@
 _version: 2
 
+about.clear-nut:
+  en_US: "Disable UPS monitoring and clear its settings"
+  de_DE: "UPS-Überwachung deaktivieren und ihre Einstellungen löschen"
+  es_ES: "Desactivar la supervisión del SAI y borrar su configuración"
+  fr_FR: "Désactiver la surveillance de l'onduleur et effacer ses paramètres"
+  pl_PL: "Wyłącz monitorowanie UPS i wyczyść jego ustawienia"
+
+about.commands-push-subscriptions:
+  en_US: "Commands for managing browser push notification subscriptions"
+  de_DE: "Befehle zur Verwaltung von Browser-Push-Benachrichtigungsabonnements"
+  es_ES: "Comandos para gestionar las suscripciones a notificaciones push del navegador"
+  fr_FR: "Commandes pour gérer les abonnements aux notifications push du navigateur"
+  pl_PL: "Polecenia do zarządzania subskrypcjami powiadomień push przeglądarki"
+
+about.commands-shared-volumes:
+  en_US: "Commands for managing shared volumes"
+  de_DE: "Befehle zur Verwaltung gemeinsamer Volumes"
+  es_ES: "Comandos para gestionar volúmenes compartidos"
+  fr_FR: "Commandes pour gérer les volumes partagés"
+  pl_PL: "Polecenia do zarządzania współdzielonymi woluminami"
+
+about.container-action-clear:
+  en_US: "Remove registered actions"
+  de_DE: "Registrierte Aktionen entfernen"
+  es_ES: "Eliminar acciones registradas"
+  fr_FR: "Supprimer les actions enregistrées"
+  pl_PL: "Usuń zarejestrowane akcje"
+
+about.container-action-clear-tasks:
+  en_US: "Remove tasks this service created"
+  de_DE: "Von diesem Dienst erstellte Aufgaben entfernen"
+  es_ES: "Eliminar las tareas que creó este servicio"
+  fr_FR: "Supprimer les tâches créées par ce service"
+  pl_PL: "Usuń zadania utworzone przez tę usługę"
+
+about.container-action-create-task:
+  en_US: "Create a task for a service action (JSON parameters on stdin)"
+  de_DE: "Eine Aufgabe für eine Dienstaktion erstellen (JSON-Parameter über stdin)"
+  es_ES: "Crear una tarea para una acción de servicio (parámetros JSON por stdin)"
+  fr_FR: "Créer une tâche pour une action de service (paramètres JSON sur stdin)"
+  pl_PL: "Utwórz zadanie dla akcji usługi (parametry JSON na stdin)"
+
+about.container-action-export:
+  en_US: "Register an action (JSON parameters on stdin)"
+  de_DE: "Eine Aktion registrieren (JSON-Parameter über stdin)"
+  es_ES: "Registrar una acción (parámetros JSON por stdin)"
+  fr_FR: "Enregistrer une action (paramètres JSON sur stdin)"
+  pl_PL: "Zarejestruj akcję (parametry JSON na stdin)"
+
+about.container-action-get-input:
+  en_US: "Display an action's input form"
+  de_DE: "Das Eingabeformular einer Aktion anzeigen"
+  es_ES: "Mostrar el formulario de entrada de una acción"
+  fr_FR: "Afficher le formulaire de saisie d'une action"
+  pl_PL: "Wyświetl formularz danych wejściowych akcji"
+
+about.container-action-run:
+  en_US: "Run an action"
+  de_DE: "Eine Aktion ausführen"
+  es_ES: "Ejecutar una acción"
+  fr_FR: "Exécuter une action"
+  pl_PL: "Uruchom akcję"
+
+about.container-bind:
+  en_US: "Bind a host port to this service (JSON parameters on stdin)"
+  de_DE: "Einen Host-Port an diesen Dienst binden (JSON-Parameter über stdin)"
+  es_ES: "Vincular un puerto del host a este servicio (parámetros JSON por stdin)"
+  fr_FR: "Lier un port de l'hôte à ce service (paramètres JSON sur stdin)"
+  pl_PL: "Powiąż port hosta z tą usługą (parametry JSON na stdin)"
+
+about.container-bind-mount:
+  en_US: "Bind-mount a path inside this container"
+  de_DE: "Einen Pfad in diesem Container per Bind-Mount einhängen"
+  es_ES: "Montar una ruta con bind dentro de este contenedor"
+  fr_FR: "Monter un chemin en bind dans ce conteneur"
+  pl_PL: "Zamontuj ścieżkę (bind) wewnątrz tego kontenera"
+
+about.container-bind-range:
+  en_US: "Bind a range of host ports to this service (JSON parameters on stdin)"
+  de_DE: "Einen Bereich von Host-Ports an diesen Dienst binden (JSON-Parameter über stdin)"
+  es_ES: "Vincular un rango de puertos del host a este servicio (parámetros JSON por stdin)"
+  fr_FR: "Lier une plage de ports de l'hôte à ce service (paramètres JSON sur stdin)"
+  pl_PL: "Powiąż zakres portów hosta z tą usługą (parametry JSON na stdin)"
+
+about.container-check-dependencies:
+  en_US: "Check whether dependencies are satisfied"
+  de_DE: "Prüfen, ob Abhängigkeiten erfüllt sind"
+  es_ES: "Comprobar si se cumplen las dependencias"
+  fr_FR: "Vérifier si les dépendances sont satisfaites"
+  pl_PL: "Sprawdź, czy zależności są spełnione"
+
+about.container-clear-bindings:
+  en_US: "Remove this service's bindings"
+  de_DE: "Die Bindungen dieses Dienstes entfernen"
+  es_ES: "Eliminar los vínculos de este servicio"
+  fr_FR: "Supprimer les liaisons de ce service"
+  pl_PL: "Usuń powiązania tej usługi"
+
+about.container-clear-service-interfaces:
+  en_US: "Remove this service's exported interfaces"
+  de_DE: "Die exportierten Schnittstellen dieses Dienstes entfernen"
+  es_ES: "Eliminar las interfaces exportadas de este servicio"
+  fr_FR: "Supprimer les interfaces exportées de ce service"
+  pl_PL: "Usuń wyeksportowane interfejsy tej usługi"
+
+about.container-commands-action:
+  en_US: "Commands for this service's actions and tasks"
+  de_DE: "Befehle für die Aktionen und Aufgaben dieses Dienstes"
+  es_ES: "Comandos para las acciones y tareas de este servicio"
+  fr_FR: "Commandes pour les actions et tâches de ce service"
+  pl_PL: "Polecenia dla akcji i zadań tej usługi"
+
+about.container-commands-notification:
+  en_US: "Commands for this service's notifications"
+  de_DE: "Befehle für die Benachrichtigungen dieses Dienstes"
+  es_ES: "Comandos para las notificaciones de este servicio"
+  fr_FR: "Commandes pour les notifications de ce service"
+  pl_PL: "Polecenia dla powiadomień tej usługi"
+
+about.container-commands-plugin:
+  en_US: "Commands for this service's plugins"
+  de_DE: "Befehle für die Plugins dieses Dienstes"
+  es_ES: "Comandos para los complementos de este servicio"
+  fr_FR: "Commandes pour les plugins de ce service"
+  pl_PL: "Polecenia dla wtyczek tej usługi"
+
+about.container-commands-plugin-url:
+  en_US: "Commands for the URL plugin"
+  de_DE: "Befehle für das URL-Plugin"
+  es_ES: "Comandos para el complemento de URL"
+  fr_FR: "Commandes pour le plugin d'URL"
+  pl_PL: "Polecenia dla wtyczki URL"
+
+about.container-commands-subcontainer:
+  en_US: "Commands for this service's subcontainers"
+  de_DE: "Befehle für die Subcontainer dieses Dienstes"
+  es_ES: "Comandos para los subcontenedores de este servicio"
+  fr_FR: "Commandes pour les sous-conteneurs de ce service"
+  pl_PL: "Polecenia dla podkontenerów tej usługi"
+
+about.container-echo:
+  en_US: "Echo a message through the host"
+  de_DE: "Eine Nachricht über den Host zurückgeben"
+  es_ES: "Devolver un mensaje a través del host"
+  fr_FR: "Renvoyer un message via l'hôte"
+  pl_PL: "Odeślij wiadomość przez hosta"
+
+about.container-export-range-service-interface:
+  en_US: "Export a service interface over a port range (JSON parameters on stdin)"
+  de_DE: "Eine Dienstschnittstelle über einen Portbereich exportieren (JSON-Parameter über stdin)"
+  es_ES: "Exportar una interfaz de servicio en un rango de puertos (parámetros JSON por stdin)"
+  fr_FR: "Exporter une interface de service sur une plage de ports (paramètres JSON sur stdin)"
+  pl_PL: "Wyeksportuj interfejs usługi w zakresie portów (parametry JSON na stdin)"
+
+about.container-export-service-interface:
+  en_US: "Export a service interface (JSON parameters on stdin)"
+  de_DE: "Eine Dienstschnittstelle exportieren (JSON-Parameter über stdin)"
+  es_ES: "Exportar una interfaz de servicio (parámetros JSON por stdin)"
+  fr_FR: "Exporter une interface de service (paramètres JSON sur stdin)"
+  pl_PL: "Wyeksportuj interfejs usługi (parametry JSON na stdin)"
+
+about.container-get-container-ip:
+  en_US: "Display a service container's IP address"
+  de_DE: "Die IP-Adresse eines Dienstcontainers anzeigen"
+  es_ES: "Mostrar la dirección IP del contenedor de un servicio"
+  fr_FR: "Afficher l'adresse IP du conteneur d'un service"
+  pl_PL: "Wyświetl adres IP kontenera usługi"
+
+about.container-get-data-version:
+  en_US: "Display this service's data version"
+  de_DE: "Die Datenversion dieses Dienstes anzeigen"
+  es_ES: "Mostrar la versión de datos de este servicio"
+  fr_FR: "Afficher la version des données de ce service"
+  pl_PL: "Wyświetl wersję danych tej usługi"
+
+about.container-get-dependencies:
+  en_US: "Display this service's declared dependencies"
+  de_DE: "Die festgelegten Abhängigkeiten dieses Dienstes anzeigen"
+  es_ES: "Mostrar las dependencias declaradas de este servicio"
+  fr_FR: "Afficher les dépendances déclarées de ce service"
+  pl_PL: "Wyświetl zadeklarowane zależności tej usługi"
+
+about.container-get-host-info:
+  en_US: "Display a host's addresses and bindings"
+  de_DE: "Die Adressen und Bindungen eines Hosts anzeigen"
+  es_ES: "Mostrar las direcciones y vínculos de un host"
+  fr_FR: "Afficher les adresses et liaisons d'un hôte"
+  pl_PL: "Wyświetl adresy i powiązania hosta"
+
+about.container-get-installed-packages:
+  en_US: "List installed packages"
+  de_DE: "Installierte Pakete auflisten"
+  es_ES: "Listar los paquetes instalados"
+  fr_FR: "Lister les paquets installés"
+  pl_PL: "Wyświetl zainstalowane pakiety"
+
+about.container-get-os-ip:
+  en_US: "Display the StartOS host's IP address"
+  de_DE: "Die IP-Adresse des StartOS-Hosts anzeigen"
+  es_ES: "Mostrar la dirección IP del host StartOS"
+  fr_FR: "Afficher l'adresse IP de l'hôte StartOS"
+  pl_PL: "Wyświetl adres IP hosta StartOS"
+
+about.container-get-outbound-gateway:
+  en_US: "Display this service's outbound gateway"
+  de_DE: "Das ausgehende Gateway dieses Dienstes anzeigen"
+  es_ES: "Mostrar la puerta de enlace de salida de este servicio"
+  fr_FR: "Afficher la passerelle sortante de ce service"
+  pl_PL: "Wyświetl bramę wychodzącą tej usługi"
+
+about.container-get-service-interface:
+  en_US: "Display a service interface"
+  de_DE: "Eine Dienstschnittstelle anzeigen"
+  es_ES: "Mostrar una interfaz de servicio"
+  fr_FR: "Afficher une interface de service"
+  pl_PL: "Wyświetl interfejs usługi"
+
+about.container-get-service-manifest:
+  en_US: "Display a service's manifest"
+  de_DE: "Das Manifest eines Dienstes anzeigen"
+  es_ES: "Mostrar el manifiesto de un servicio"
+  fr_FR: "Afficher le manifeste d'un service"
+  pl_PL: "Wyświetl manifest usługi"
+
+about.container-get-service-port-forward:
+  en_US: "Display the network details of a binding"
+  de_DE: "Die Netzwerkdetails einer Bindung anzeigen"
+  es_ES: "Mostrar los detalles de red de un vínculo"
+  fr_FR: "Afficher les détails réseau d'une liaison"
+  pl_PL: "Wyświetl szczegóły sieciowe powiązania"
+
+about.container-get-shared-volumes:
+  en_US: "List the shared volumes granted to this service"
+  de_DE: "Die diesem Dienst gewährten gemeinsamen Volumes auflisten"
+  es_ES: "Listar los volúmenes compartidos concedidos a este servicio"
+  fr_FR: "Lister les volumes partagés accordés à ce service"
+  pl_PL: "Wyświetl współdzielone woluminy przyznane tej usłudze"
+
+about.container-get-ssl-certificate:
+  en_US: "Display a certificate chain for hostnames (JSON parameters on stdin)"
+  de_DE: "Eine Zertifikatskette für Hostnamen anzeigen (JSON-Parameter über stdin)"
+  es_ES: "Mostrar una cadena de certificados para nombres de host (parámetros JSON por stdin)"
+  fr_FR: "Afficher une chaîne de certificats pour des noms d'hôte (paramètres JSON sur stdin)"
+  pl_PL: "Wyświetl łańcuch certyfikatów dla nazw hostów (parametry JSON na stdin)"
+
+about.container-get-ssl-key:
+  en_US: "Display the private key for hostnames' certificate (JSON parameters on stdin)"
+  de_DE: "Den privaten Schlüssel des Zertifikats für Hostnamen anzeigen (JSON-Parameter über stdin)"
+  es_ES: "Mostrar la clave privada del certificado de los nombres de host (parámetros JSON por stdin)"
+  fr_FR: "Afficher la clé privée du certificat des noms d'hôte (paramètres JSON sur stdin)"
+  pl_PL: "Wyświetl klucz prywatny certyfikatu dla nazw hostów (parametry JSON na stdin)"
+
+about.container-get-status:
+  en_US: "Display a service's status"
+  de_DE: "Den Status eines Dienstes anzeigen"
+  es_ES: "Mostrar el estado de un servicio"
+  fr_FR: "Afficher l'état d'un service"
+  pl_PL: "Wyświetl stan usługi"
+
+about.container-get-system-smtp:
+  en_US: "Display the server's SMTP settings"
+  de_DE: "Die SMTP-Einstellungen des Servers anzeigen"
+  es_ES: "Mostrar la configuración SMTP del servidor"
+  fr_FR: "Afficher les paramètres SMTP du serveur"
+  pl_PL: "Wyświetl ustawienia SMTP serwera"
+
+about.container-git-info:
+  en_US: "Display the git hash of the running StartOS build"
+  de_DE: "Den Git-Hash des laufenden StartOS-Builds anzeigen"
+  es_ES: "Mostrar el hash de git de la compilación de StartOS en ejecución"
+  fr_FR: "Afficher le hash git de la version de StartOS en cours"
+  pl_PL: "Wyświetl hash git uruchomionej kompilacji StartOS"
+
+about.container-list-service-interfaces:
+  en_US: "List a service's interfaces"
+  de_DE: "Die Schnittstellen eines Dienstes auflisten"
+  es_ES: "Listar las interfaces de un servicio"
+  fr_FR: "Lister les interfaces d'un service"
+  pl_PL: "Wyświetl interfejsy usługi"
+
+about.container-mount:
+  en_US: "Mount a dependency's volume (JSON parameters on stdin)"
+  de_DE: "Ein Volume einer Abhängigkeit einhängen (JSON-Parameter über stdin)"
+  es_ES: "Montar un volumen de una dependencia (parámetros JSON por stdin)"
+  fr_FR: "Monter un volume d'une dépendance (paramètres JSON sur stdin)"
+  pl_PL: "Zamontuj wolumin zależności (parametry JSON na stdin)"
+
+about.container-mount-shared-volume:
+  en_US: "Mount a granted shared volume into a subcontainer"
+  de_DE: "Ein gewährtes gemeinsames Volume in einen Subcontainer einhängen"
+  es_ES: "Montar un volumen compartido concedido en un subcontenedor"
+  fr_FR: "Monter un volume partagé accordé dans un sous-conteneur"
+  pl_PL: "Zamontuj przyznany współdzielony wolumin w podkontenerze"
+
+about.container-notification-create:
+  en_US: "Send a notification from this service"
+  de_DE: "Eine Benachrichtigung von diesem Dienst senden"
+  es_ES: "Enviar una notificación desde este servicio"
+  fr_FR: "Envoyer une notification depuis ce service"
+  pl_PL: "Wyślij powiadomienie z tej usługi"
+
+about.container-pipe-wrap:
+  en_US: "Relay a command's standard streams through pipes"
+  de_DE: "Die Standardströme eines Befehls über Pipes weiterleiten"
+  es_ES: "Retransmitir los flujos estándar de un comando por tuberías"
+  fr_FR: "Relayer les flux standard d'une commande via des tubes"
+  pl_PL: "Przekaż standardowe strumienie polecenia przez potoki"
+
+about.container-plugin-url-clear-urls:
+  en_US: "Remove URLs this plugin exported (JSON parameters on stdin)"
+  de_DE: "Von diesem Plugin exportierte URLs entfernen (JSON-Parameter über stdin)"
+  es_ES: "Eliminar las URL que exportó este complemento (parámetros JSON por stdin)"
+  fr_FR: "Supprimer les URL exportées par ce plugin (paramètres JSON sur stdin)"
+  pl_PL: "Usuń adresy URL wyeksportowane przez tę wtyczkę (parametry JSON na stdin)"
+
+about.container-plugin-url-export-url:
+  en_US: "Export a URL to a host (JSON parameters on stdin)"
+  de_DE: "Eine URL an einen Host exportieren (JSON-Parameter über stdin)"
+  es_ES: "Exportar una URL a un host (parámetros JSON por stdin)"
+  fr_FR: "Exporter une URL vers un hôte (paramètres JSON sur stdin)"
+  pl_PL: "Wyeksportuj adres URL do hosta (parametry JSON na stdin)"
+
+about.container-plugin-url-register:
+  en_US: "Register this service as a URL plugin (JSON parameters on stdin)"
+  de_DE: "Diesen Dienst als URL-Plugin registrieren (JSON-Parameter über stdin)"
+  es_ES: "Registrar este servicio como complemento de URL (parámetros JSON por stdin)"
+  fr_FR: "Enregistrer ce service comme plugin d'URL (paramètres JSON sur stdin)"
+  pl_PL: "Zarejestruj tę usługę jako wtyczkę URL (parametry JSON na stdin)"
+
+about.container-rebuild:
+  en_US: "Rebuild this service's container"
+  de_DE: "Den Container dieses Dienstes neu erstellen"
+  es_ES: "Reconstruir el contenedor de este servicio"
+  fr_FR: "Reconstruire le conteneur de ce service"
+  pl_PL: "Odbuduj kontener tej usługi"
+
+about.container-restart:
+  en_US: "Restart this service"
+  de_DE: "Diesen Dienst neu starten"
+  es_ES: "Reiniciar este servicio"
+  fr_FR: "Redémarrer ce service"
+  pl_PL: "Uruchom ponownie tę usługę"
+
+about.container-retire-binding:
+  en_US: "Retire one of a host's bindings"
+  de_DE: "Eine Bindung eines Hosts stilllegen"
+  es_ES: "Retirar uno de los vínculos de un host"
+  fr_FR: "Retirer une des liaisons d'un hôte"
+  pl_PL: "Wycofaj jedno z powiązań hosta"
+
+about.container-retire-host:
+  en_US: "Retire one of this service's hosts"
+  de_DE: "Einen Host dieses Dienstes stilllegen"
+  es_ES: "Retirar uno de los hosts de este servicio"
+  fr_FR: "Retirer un des hôtes de ce service"
+  pl_PL: "Wycofaj jeden z hostów tej usługi"
+
+about.container-set-backup-progress:
+  en_US: "Report backup progress (JSON parameters on stdin)"
+  de_DE: "Sicherungsfortschritt melden (JSON-Parameter über stdin)"
+  es_ES: "Informar del progreso de la copia de seguridad (parámetros JSON por stdin)"
+  fr_FR: "Signaler la progression de la sauvegarde (paramètres JSON sur stdin)"
+  pl_PL: "Zgłoś postęp kopii zapasowej (parametry JSON na stdin)"
+
+about.container-set-data-version:
+  en_US: "Record this service's data version"
+  de_DE: "Die Datenversion dieses Dienstes festhalten"
+  es_ES: "Registrar la versión de datos de este servicio"
+  fr_FR: "Enregistrer la version des données de ce service"
+  pl_PL: "Zapisz wersję danych tej usługi"
+
+about.container-set-dependencies:
+  en_US: "Declare this service's current dependencies"
+  de_DE: "Die aktuellen Abhängigkeiten dieses Dienstes festlegen"
+  es_ES: "Declarar las dependencias actuales de este servicio"
+  fr_FR: "Déclarer les dépendances actuelles de ce service"
+  pl_PL: "Zadeklaruj bieżące zależności tej usługi"
+
+about.container-set-health:
+  en_US: "Report a health check result (JSON parameters on stdin)"
+  de_DE: "Ein Ergebnis einer Zustandsprüfung melden (JSON-Parameter über stdin)"
+  es_ES: "Informar del resultado de una comprobación de estado (parámetros JSON por stdin)"
+  fr_FR: "Signaler le résultat d'une vérification de santé (paramètres JSON sur stdin)"
+  pl_PL: "Zgłoś wynik kontroli stanu (parametry JSON na stdin)"
+
+about.container-set-init-progress:
+  en_US: "Report initialization progress (JSON parameters on stdin)"
+  de_DE: "Initialisierungsfortschritt melden (JSON-Parameter über stdin)"
+  es_ES: "Informar del progreso de la inicialización (parámetros JSON por stdin)"
+  fr_FR: "Signaler la progression de l'initialisation (paramètres JSON sur stdin)"
+  pl_PL: "Zgłoś postęp inicjalizacji (parametry JSON na stdin)"
+
+about.container-set-main-status:
+  en_US: "Report whether the main daemon is running"
+  de_DE: "Melden, ob der Hauptdienst läuft"
+  es_ES: "Informar si el proceso principal está en ejecución"
+  fr_FR: "Indiquer si le démon principal est en cours d'exécution"
+  pl_PL: "Zgłoś, czy główny proces działa"
+
+about.container-shutdown:
+  en_US: "Stop this service"
+  de_DE: "Diesen Dienst stoppen"
+  es_ES: "Detener este servicio"
+  fr_FR: "Arrêter ce service"
+  pl_PL: "Zatrzymaj tę usługę"
+
+about.container-subcontainer-create-fs:
+  en_US: "Create a subcontainer filesystem from an image"
+  de_DE: "Ein Subcontainer-Dateisystem aus einem Image erstellen"
+  es_ES: "Crear un sistema de archivos de subcontenedor a partir de una imagen"
+  fr_FR: "Créer un système de fichiers de sous-conteneur à partir d'une image"
+  pl_PL: "Utwórz system plików podkontenera z obrazu"
+
+about.container-subcontainer-destroy-fs:
+  en_US: "Destroy a subcontainer filesystem"
+  de_DE: "Ein Subcontainer-Dateisystem entfernen"
+  es_ES: "Destruir un sistema de archivos de subcontenedor"
+  fr_FR: "Détruire un système de fichiers de sous-conteneur"
+  pl_PL: "Usuń system plików podkontenera"
+
+about.container-subcontainer-exec:
+  en_US: "Run a command in a running subcontainer"
+  de_DE: "Einen Befehl in einem laufenden Subcontainer ausführen"
+  es_ES: "Ejecutar un comando en un subcontenedor en ejecución"
+  fr_FR: "Exécuter une commande dans un sous-conteneur en cours"
+  pl_PL: "Wykonaj polecenie w działającym podkontenerze"
+
+about.container-subcontainer-exec-command:
+  en_US: "Run a command in a subcontainer and wait for it"
+  de_DE: "Einen Befehl in einem Subcontainer ausführen und darauf warten"
+  es_ES: "Ejecutar un comando en un subcontenedor y esperar a que termine"
+  fr_FR: "Exécuter une commande dans un sous-conteneur et attendre sa fin"
+  pl_PL: "Wykonaj polecenie w podkontenerze i poczekaj na nie"
+
+about.container-subcontainer-launch:
+  en_US: "Launch a command in a subcontainer"
+  de_DE: "Einen Befehl in einem Subcontainer starten"
+  es_ES: "Lanzar un comando en un subcontenedor"
+  fr_FR: "Lancer une commande dans un sous-conteneur"
+  pl_PL: "Uruchom polecenie w podkontenerze"
+
+about.container-subcontainer-launch-init:
+  en_US: "Launch a subcontainer's init process"
+  de_DE: "Den Init-Prozess eines Subcontainers starten"
+  es_ES: "Lanzar el proceso init de un subcontenedor"
+  fr_FR: "Lancer le processus init d'un sous-conteneur"
+  pl_PL: "Uruchom proces init podkontenera"
+
+about.convert-backup:
+  en_US: "Convert a server's backup on a target to the current format"
+  de_DE: "Die Sicherung eines Servers auf einem Ziel in das aktuelle Format umwandeln"
+  es_ES: "Convertir la copia de seguridad de un servidor en un destino al formato actual"
+  fr_FR: "Convertir la sauvegarde d'un serveur sur une cible au format actuel"
+  pl_PL: "Przekonwertuj kopię zapasową serwera w miejscu docelowym do bieżącego formatu"
+
+about.create-backup-target:
+  en_US: "Create a backup target"
+  de_DE: "Ein Sicherungsziel erstellen"
+  es_ES: "Crear un destino de copia de seguridad"
+  fr_FR: "Créer une cible de sauvegarde"
+  pl_PL: "Utwórz miejsce docelowe kopii zapasowej"
+
+about.create-cifs-shared-volume:
+  en_US: "Create the volume on a CIFS network share"
+  de_DE: "Das Volume auf einer CIFS-Netzwerkfreigabe erstellen"
+  es_ES: "Crear el volumen en un recurso compartido de red CIFS"
+  fr_FR: "Créer le volume sur un partage réseau CIFS"
+  pl_PL: "Utwórz wolumin w udziale sieciowym CIFS"
+
+about.create-disk-shared-volume:
+  en_US: "Create the volume on an external drive partition"
+  de_DE: "Das Volume auf einer Partition eines externen Laufwerks erstellen"
+  es_ES: "Crear el volumen en una partición de una unidad externa"
+  fr_FR: "Créer le volume sur une partition d'un disque externe"
+  pl_PL: "Utwórz wolumin na partycji dysku zewnętrznego"
+
+about.create-local-shared-volume:
+  en_US: "Create the volume on the data drive"
+  de_DE: "Das Volume auf dem Datenlaufwerk erstellen"
+  es_ES: "Crear el volumen en la unidad de datos"
+  fr_FR: "Créer le volume sur le disque de données"
+  pl_PL: "Utwórz wolumin na dysku danych"
+
+about.create-shared-volume:
+  en_US: "Create a shared volume"
+  de_DE: "Ein gemeinsames Volume erstellen"
+  es_ES: "Crear un volumen compartido"
+  fr_FR: "Créer un volume partagé"
+  pl_PL: "Utwórz współdzielony wolumin"
+
+about.dns-status:
+  en_US: "Display the active DNS authority"
+  de_DE: "Die aktive DNS-Autorität anzeigen"
+  es_ES: "Mostrar la autoridad DNS activa"
+  fr_FR: "Afficher l'autorité DNS active"
+  pl_PL: "Wyświetl aktywne źródło DNS"
+
+about.edit-gateway:
+  en_US: "Rename a gateway or change its DNS servers"
+  de_DE: "Ein Gateway umbenennen oder seine DNS-Server ändern"
+  es_ES: "Renombrar una puerta de enlace o cambiar sus servidores DNS"
+  fr_FR: "Renommer une passerelle ou modifier ses serveurs DNS"
+  pl_PL: "Zmień nazwę bramy lub jej serwery DNS"
+
+about.exec-command-in-container:
+  en_US: "Run a command in a service container and print its output"
+  de_DE: "Einen Befehl in einem Dienstcontainer ausführen und seine Ausgabe anzeigen"
+  es_ES: "Ejecutar un comando en un contenedor de servicio y mostrar su salida"
+  fr_FR: "Exécuter une commande dans un conteneur de service et afficher sa sortie"
+  pl_PL: "Uruchom polecenie w kontenerze usługi i wyświetl jego wynik"
+
+about.find-backup-targets:
+  en_US: "Register attached partitions that contain StartOS backups"
+  de_DE: "Angeschlossene Partitionen mit StartOS-Sicherungen registrieren"
+  es_ES: "Registrar particiones conectadas que contienen copias de seguridad de StartOS"
+  fr_FR: "Enregistrer les partitions connectées contenant des sauvegardes StartOS"
+  pl_PL: "Zarejestruj podłączone partycje zawierające kopie zapasowe StartOS"
+
+about.inspect-backup-target:
+  en_US: "Check a backup target's availability and free space"
+  de_DE: "Verfügbarkeit und freien Speicher eines Sicherungsziels prüfen"
+  es_ES: "Comprobar la disponibilidad y el espacio libre de un destino de copia de seguridad"
+  fr_FR: "Vérifier la disponibilité et l'espace libre d'une cible de sauvegarde"
+  pl_PL: "Sprawdź dostępność i wolne miejsce miejsca docelowego kopii zapasowej"
+
+about.inspect-shared-volume:
+  en_US: "Check a shared volume's availability and free space"
+  de_DE: "Verfügbarkeit und freien Speicher eines gemeinsamen Volumes prüfen"
+  es_ES: "Comprobar la disponibilidad y el espacio libre de un volumen compartido"
+  fr_FR: "Vérifier la disponibilité et l'espace libre d'un volume partagé"
+  pl_PL: "Sprawdź dostępność i wolne miejsce współdzielonego woluminu"
+
+about.list-push-subscriptions:
+  en_US: "List browser push notification subscriptions"
+  de_DE: "Browser-Push-Benachrichtigungsabonnements auflisten"
+  es_ES: "Listar las suscripciones a notificaciones push del navegador"
+  fr_FR: "Lister les abonnements aux notifications push du navigateur"
+  pl_PL: "Wyświetl subskrypcje powiadomień push przeglądarki"
+
+about.list-shared-volumes:
+  en_US: "List shared volumes"
+  de_DE: "Gemeinsame Volumes auflisten"
+  es_ES: "Listar volúmenes compartidos"
+  fr_FR: "Lister les volumes partagés"
+  pl_PL: "Wyświetl współdzielone woluminy"
+
+about.nut-list-ups:
+  en_US: "List the UPS devices a NUT server serves"
+  de_DE: "Die von einem NUT-Server bereitgestellten USV-Geräte auflisten"
+  es_ES: "Listar los SAI que sirve un servidor NUT"
+  fr_FR: "Lister les onduleurs servis par un serveur NUT"
+  pl_PL: "Wyświetl urządzenia UPS udostępniane przez serwer NUT"
+
+about.nut-scan:
+  en_US: "Scan USB for UPS devices"
+  de_DE: "USB nach USV-Geräten durchsuchen"
+  es_ES: "Buscar dispositivos SAI en USB"
+  fr_FR: "Rechercher des onduleurs sur USB"
+  pl_PL: "Wyszukaj urządzenia UPS na USB"
+
+about.nut-status:
+  en_US: "Display the variables the monitored UPS reports"
+  de_DE: "Die von der überwachten USV gemeldeten Variablen anzeigen"
+  es_ES: "Mostrar las variables que informa el SAI supervisado"
+  fr_FR: "Afficher les variables signalées par l'onduleur surveillé"
+  pl_PL: "Wyświetl zmienne zgłaszane przez monitorowany UPS"
+
+about.refresh-registry:
+  en_US: "Refresh a connected registry's information and signers"
+  de_DE: "Informationen und Signierer einer verbundenen Registry aktualisieren"
+  es_ES: "Actualizar la información y los firmantes de un registro conectado"
+  fr_FR: "Actualiser les informations et les signataires d'un registre connecté"
+  pl_PL: "Odśwież informacje i podpisujących połączonego rejestru"
+
+about.remove-backup-target:
+  en_US: "Remove a backup target; deletes the data of a local target"
+  de_DE: "Ein Sicherungsziel entfernen; löscht die Daten eines lokalen Ziels"
+  es_ES: "Eliminar un destino de copia de seguridad; borra los datos de un destino local"
+  fr_FR: "Supprimer une cible de sauvegarde ; efface les données d'une cible locale"
+  pl_PL: "Usuń miejsce docelowe kopii zapasowej; usuwa dane lokalnego miejsca docelowego"
+
+about.remove-push-subscription:
+  en_US: "Remove a browser push notification subscription"
+  de_DE: "Ein Browser-Push-Benachrichtigungsabonnement entfernen"
+  es_ES: "Eliminar una suscripción a notificaciones push del navegador"
+  fr_FR: "Supprimer un abonnement aux notifications push du navigateur"
+  pl_PL: "Usuń subskrypcję powiadomień push przeglądarki"
+
+about.remove-shared-volume:
+  en_US: "Remove a shared volume; deletes the data of a local volume"
+  de_DE: "Ein gemeinsames Volume entfernen; löscht die Daten eines lokalen Volumes"
+  es_ES: "Eliminar un volumen compartido; borra los datos de un volumen local"
+  fr_FR: "Supprimer un volume partagé ; efface les données d'un volume local"
+  pl_PL: "Usuń współdzielony wolumin; usuwa dane woluminu lokalnego"
+
+about.remove-trusted-keys:
+  en_US: "Remove several trusted keys"
+  de_DE: "Mehrere vertrauenswürdige Schlüssel entfernen"
+  es_ES: "Eliminar varias claves de confianza"
+  fr_FR: "Supprimer plusieurs clés de confiance"
+  pl_PL: "Usuń kilka zaufanych kluczy"
+
+about.rename-backup-target:
+  en_US: "Rename a backup target"
+  de_DE: "Ein Sicherungsziel umbenennen"
+  es_ES: "Renombrar un destino de copia de seguridad"
+  fr_FR: "Renommer une cible de sauvegarde"
+  pl_PL: "Zmień nazwę miejsca docelowego kopii zapasowej"
+
+about.rename-shared-volume:
+  en_US: "Rename a shared volume"
+  de_DE: "Ein gemeinsames Volume umbenennen"
+  es_ES: "Renombrar un volumen compartido"
+  fr_FR: "Renommer un volume partagé"
+  pl_PL: "Zmień nazwę współdzielonego woluminu"
+
+about.set-nut:
+  en_US: "Configure UPS monitoring with Network UPS Tools"
+  de_DE: "UPS-Überwachung mit Network UPS Tools konfigurieren"
+  es_ES: "Configurar la supervisión del SAI con Network UPS Tools"
+  fr_FR: "Configurer la surveillance de l'onduleur avec Network UPS Tools"
+  pl_PL: "Skonfiguruj monitorowanie UPS za pomocą Network UPS Tools"
+
+about.set-nut-client:
+  en_US: "Monitor a UPS served by another NUT server"
+  de_DE: "Eine von einem anderen NUT-Server bereitgestellte USV überwachen"
+  es_ES: "Supervisar un SAI servido por otro servidor NUT"
+  fr_FR: "Surveiller un onduleur servi par un autre serveur NUT"
+  pl_PL: "Monitoruj UPS udostępniany przez inny serwer NUT"
+
+about.set-nut-server:
+  en_US: "Monitor a UPS connected directly to this server"
+  de_DE: "Eine direkt an diesen Server angeschlossene USV überwachen"
+  es_ES: "Supervisar un SAI conectado directamente a este servidor"
+  fr_FR: "Surveiller un onduleur connecté directement à ce serveur"
+  pl_PL: "Monitoruj UPS podłączony bezpośrednio do tego serwera"
+
+about.set-shared-volume-grant:
+  en_US: "Grant or revoke a package's access to a shared volume"
+  de_DE: "Den Zugriff eines Pakets auf ein gemeinsames Volume gewähren oder entziehen"
+  es_ES: "Conceder o revocar el acceso de un paquete a un volumen compartido"
+  fr_FR: "Accorder ou révoquer l'accès d'un paquet à un volume partagé"
+  pl_PL: "Przyznaj lub odbierz pakietowi dostęp do współdzielonego woluminu"
+
 about.sign-s9pk:
   en_US: "Add a supplemental package signature using the identity key"
   de_DE: "Eine zusätzliche Paketsignatur mit dem Identitätsschlüssel hinzufügen"
@@ -70,11 +714,11 @@ bins.mod.does-not-exist:
   pl_PL: "%{name} nie istnieje w MultiExecutable"
 
 bins.start-init.updating-firmware:
-  en_US: "Updating Firmware"
-  de_DE: "Firmware wird aktualisiert"
-  es_ES: "Actualizando firmware"
-  fr_FR: "Mise à jour du firmware"
-  pl_PL: "Aktualizacja oprogramowania"
+  en_US: "Updating firmware. Do not power off your server"
+  de_DE: "Firmware wird aktualisiert. Schalten Sie Ihren Server nicht aus"
+  es_ES: "Actualizando firmware. No apague su servidor"
+  fr_FR: "Mise à jour du firmware. N'éteignez pas votre serveur"
+  pl_PL: "Aktualizacja oprogramowania układowego. Nie wyłączaj serwera"
 
 bins.start-init.rebooting:
   en_US: "Rebooting"
@@ -124,6 +768,42 @@ bins.start-init.failed-to-kill-kiosk:
   es_ES: "Error al cerrar el kiosco: %{error}"
   fr_FR: "Échec de la fermeture du kiosque : %{error}"
   pl_PL: "Nie udało się zamknąć kiosku: %{error}"
+
+# firmware.rs
+firmware.failed-message:
+  en_US: "Updating server firmware to %{id} failed: %{error}. Contact Start9 support before restarting your server."
+  de_DE: "Die Aktualisierung der Server-Firmware auf %{id} ist fehlgeschlagen: %{error}. Wenden Sie sich an den Start9-Support, bevor Sie Ihren Server neu starten."
+  es_ES: "La actualización del firmware del servidor a %{id} falló: %{error}. Contacte con el soporte de Start9 antes de reiniciar su servidor."
+  fr_FR: "La mise à jour du firmware du serveur vers %{id} a échoué : %{error}. Contactez le support Start9 avant de redémarrer votre serveur."
+  pl_PL: "Aktualizacja oprogramowania układowego serwera do %{id} nie powiodła się: %{error}. Skontaktuj się z pomocą techniczną Start9 przed ponownym uruchomieniem serwera."
+
+firmware.failed-title:
+  en_US: "Firmware update failed"
+  de_DE: "Firmware-Aktualisierung fehlgeschlagen"
+  es_ES: "Error al actualizar el firmware"
+  fr_FR: "Échec de la mise à jour du firmware"
+  pl_PL: "Aktualizacja oprogramowania układowego nie powiodła się"
+
+firmware.interrupted-message:
+  en_US: "Updating server firmware to %{id} was interrupted before it finished. Contact Start9 support before restarting your server."
+  de_DE: "Die Aktualisierung der Server-Firmware auf %{id} wurde unterbrochen, bevor sie abgeschlossen war. Wenden Sie sich an den Start9-Support, bevor Sie Ihren Server neu starten."
+  es_ES: "La actualización del firmware del servidor a %{id} se interrumpió antes de terminar. Contacte con el soporte de Start9 antes de reiniciar su servidor."
+  fr_FR: "La mise à jour du firmware du serveur vers %{id} a été interrompue avant la fin. Contactez le support Start9 avant de redémarrer votre serveur."
+  pl_PL: "Aktualizacja oprogramowania układowego serwera do %{id} została przerwana przed zakończeniem. Skontaktuj się z pomocą techniczną Start9 przed ponownym uruchomieniem serwera."
+
+firmware.updated-message:
+  en_US: "Server firmware was updated from %{from} to %{id}."
+  de_DE: "Die Server-Firmware wurde von %{from} auf %{id} aktualisiert."
+  es_ES: "El firmware del servidor se actualizó de %{from} a %{id}."
+  fr_FR: "Le firmware du serveur a été mis à jour de %{from} vers %{id}."
+  pl_PL: "Oprogramowanie układowe serwera zostało zaktualizowane z %{from} do %{id}."
+
+firmware.updated-title:
+  en_US: "Firmware updated"
+  de_DE: "Firmware aktualisiert"
+  es_ES: "Firmware actualizado"
+  fr_FR: "Firmware mis à jour"
+  pl_PL: "Oprogramowanie układowe zaktualizowane"
 
 bins.startd.metrics-daemon-panicked:
   en_US: "Metrics daemon panicked!"
@@ -287,6 +967,14 @@ s9pk.init.start-cli-outdated:
   fr_FR: "start-cli %{running} est en retard sur la version publiée %{published}. Mettez-le à jour avec `apt upgrade` sous Debian, ou en relançant `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
   pl_PL: "start-cli %{running} jest starszy niż opublikowana wersja %{published}. Zaktualizuj go poleceniem `apt upgrade` w Debianie lub uruchamiając ponownie `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
 
+# s9pk/v2/manifest.rs
+s9pk.manifest.identity-mismatch:
+  en_US: "Requested %{id} %{version}, but the package archive is %{actual_id} %{actual_version}"
+  de_DE: "%{id} %{version} wurde angefordert, aber das Paketarchiv ist %{actual_id} %{actual_version}"
+  es_ES: "Se solicitó %{id} %{version}, pero el archivo del paquete es %{actual_id} %{actual_version}"
+  fr_FR: "%{id} %{version} a été demandé, mais l’archive du paquet est %{actual_id} %{actual_version}"
+  pl_PL: "Zażądano %{id} %{version}, ale archiwum pakietu to %{actual_id} %{actual_version}"
+
 # s9pk/v2/pack.rs
 s9pk.pack.git-hash-omitted:
   en_US: "No git commit found in %{path} — building without a commit hash in the manifest. Commit your work (or check that git is set up) to include it."
@@ -376,6 +1064,12 @@ s9pk.trailer.unsupported-version:
   es_ES: "Se ignora la versión no compatible del bloque adicional"
   fr_FR: "Version non prise en charge du bloc supplémentaire ignorée"
   pl_PL: "Pomijanie nieobsługiwanej wersji dodatkowego bloku"
+s9pk.v1-unsupported:
+  en_US: "This package uses the legacy v1 s9pk format, which is no longer supported. Obtain a current version of the package."
+  de_DE: "Dieses Paket verwendet das veraltete s9pk-Format v1, das nicht mehr unterstützt wird. Besorgen Sie eine aktuelle Version des Pakets."
+  es_ES: "Este paquete usa el formato s9pk v1 heredado, que ya no es compatible. Obtenga una versión actual del paquete."
+  fr_FR: "Ce paquet utilise l’ancien format s9pk v1, qui n’est plus pris en charge. Procurez-vous une version actuelle du paquet."
+  pl_PL: "Ten pakiet używa przestarzałego formatu s9pk v1, który nie jest już obsługiwany. Pobierz aktualną wersję pakietu."
 setup.opening-data-drive:
   en_US: "Opening data drive"
   de_DE: "Datenlaufwerk wird geöffnet"
@@ -552,13 +1246,6 @@ system.could-not-get-new-disk-metrics:
   fr_FR: "Impossible d'obtenir les nouvelles métriques disque : %{error}"
   pl_PL: "Nie można uzyskać nowych metryk dysku: %{error}"
 
-system.no-temperatures-available:
-  en_US: "No temperatures available"
-  de_DE: "Keine Temperaturen verfügbar"
-  es_ES: "No hay temperaturas disponibles"
-  fr_FR: "Aucune température disponible"
-  pl_PL: "Brak dostępnych temperatur"
-
 system.invalid-proc-stat-column:
   en_US: "Invalid /proc/stat column value: %{error}"
   de_DE: "Ungültiger /proc/stat-Spaltenwert: %{error}"
@@ -586,6 +1273,90 @@ system.field-missing-from-meminfo:
   es_ES: "%{field} falta en /proc/meminfo"
   fr_FR: "%{field} manquant dans /proc/meminfo"
   pl_PL: "%{field} brakuje w /proc/meminfo"
+
+system.temperature.critical-message:
+  en_US: "%{sensor} (%{id}) is at %{temperature}, at or above its critical limit of %{critical}. Your server may slow itself down or shut off to protect its hardware. Stop resource-heavy services and check its cooling now."
+  de_DE: "%{sensor} (%{id}) hat %{temperature} erreicht und liegt damit bei oder über seinem kritischen Grenzwert von %{critical}. Ihr Server kann sich drosseln oder abschalten, um seine Hardware zu schützen. Beenden Sie ressourcenintensive Dienste und prüfen Sie sofort die Kühlung."
+  es_ES: "%{sensor} (%{id}) está a %{temperature}, igual o por encima de su límite crítico de %{critical}. Su servidor puede ralentizarse o apagarse para proteger su hardware. Detenga los servicios que consumen muchos recursos y revise la refrigeración ahora."
+  fr_FR: "%{sensor} (%{id}) est à %{temperature}, au niveau ou au-dessus de sa limite critique de %{critical}. Votre serveur peut ralentir ou s’éteindre pour protéger son matériel. Arrêtez les services gourmands en ressources et vérifiez son refroidissement dès maintenant."
+  pl_PL: "%{sensor} (%{id}) ma %{temperature}, czyli osiągnął lub przekroczył swój limit krytyczny %{critical}. Serwer może zwolnić lub się wyłączyć, aby chronić sprzęt. Zatrzymaj usługi intensywnie używające zasobów i natychmiast sprawdź chłodzenie."
+
+system.temperature.critical-title:
+  en_US: "%{sensor} is critically hot"
+  de_DE: "%{sensor} ist kritisch heiß"
+  es_ES: "%{sensor} está críticamente caliente"
+  fr_FR: "%{sensor} est dangereusement chaud"
+  pl_PL: "%{sensor} jest krytycznie gorący"
+
+system.temperature.high-message:
+  en_US: "%{sensor} (%{id}) has been above %{high} for over %{minutes} minutes and is now at %{temperature}. Sustained heat can slow your server and shorten the life of its hardware. Make sure its vents are clear and its fans are working, and stop services you are not using."
+  de_DE: "%{sensor} (%{id}) liegt seit über %{minutes} Minuten über %{high} und hat jetzt %{temperature}. Anhaltende Hitze kann Ihren Server verlangsamen und die Lebensdauer seiner Hardware verkürzen. Sorgen Sie für freie Lüftungsöffnungen und funktionierende Lüfter und beenden Sie Dienste, die Sie nicht nutzen."
+  es_ES: "%{sensor} (%{id}) lleva más de %{minutes} minutos por encima de %{high} y ahora está a %{temperature}. El calor sostenido puede ralentizar su servidor y acortar la vida de su hardware. Asegúrese de que las rejillas de ventilación estén despejadas y los ventiladores funcionen, y detenga los servicios que no utilice."
+  fr_FR: "%{sensor} (%{id}) dépasse %{high} depuis plus de %{minutes} minutes et est maintenant à %{temperature}. Une chaleur prolongée peut ralentir votre serveur et réduire la durée de vie de son matériel. Vérifiez que ses aérations sont dégagées et que ses ventilateurs fonctionnent, et arrêtez les services que vous n’utilisez pas."
+  pl_PL: "%{sensor} (%{id}) od ponad %{minutes} minut przekracza %{high} i ma teraz %{temperature}. Długotrwałe przegrzewanie może spowolnić serwer i skrócić żywotność sprzętu. Upewnij się, że otwory wentylacyjne są drożne, a wentylatory działają, i zatrzymaj nieużywane usługi."
+
+system.temperature.high-title:
+  en_US: "%{sensor} is running hot"
+  de_DE: "%{sensor} läuft heiß"
+  es_ES: "%{sensor} está funcionando caliente"
+  fr_FR: "%{sensor} chauffe"
+  pl_PL: "%{sensor} się przegrzewa"
+
+system.temperature.sensor.chipset:
+  en_US: "Chipset"
+  de_DE: "Chipsatz"
+  es_ES: "Chipset"
+  fr_FR: "Chipset"
+  pl_PL: "Chipset"
+
+system.temperature.sensor.cpu:
+  en_US: "Processor"
+  de_DE: "Prozessor"
+  es_ES: "Procesador"
+  fr_FR: "Processeur"
+  pl_PL: "Procesor"
+
+system.temperature.sensor.gpu:
+  en_US: "Graphics"
+  de_DE: "Grafikeinheit"
+  es_ES: "Gráficos"
+  fr_FR: "Processeur graphique"
+  pl_PL: "Układ graficzny"
+
+system.temperature.sensor.memory:
+  en_US: "Memory"
+  de_DE: "Arbeitsspeicher"
+  es_ES: "Memoria"
+  fr_FR: "Mémoire"
+  pl_PL: "Pamięć"
+
+system.temperature.sensor.network:
+  en_US: "Network adapter"
+  de_DE: "Netzwerkadapter"
+  es_ES: "Adaptador de red"
+  fr_FR: "Carte réseau"
+  pl_PL: "Karta sieciowa"
+
+system.temperature.sensor.other:
+  en_US: "Sensor"
+  de_DE: "Sensor"
+  es_ES: "Sensor"
+  fr_FR: "Capteur"
+  pl_PL: "Czujnik"
+
+system.temperature.sensor.storage:
+  en_US: "Storage drive"
+  de_DE: "Speicherlaufwerk"
+  es_ES: "Unidad de almacenamiento"
+  fr_FR: "Disque de stockage"
+  pl_PL: "Dysk"
+
+system.temperature.sensor.system:
+  en_US: "System"
+  de_DE: "System"
+  es_ES: "Sistema"
+  fr_FR: "Système"
+  pl_PL: "System"
 
 system.trust-ca.fingerprint:
   en_US: "SHA-256 fingerprint"
@@ -1176,6 +1947,14 @@ error.backup-password-mismatch:
   fr_FR: "Mot de Passe de Sauvegarde Non Concordant"
   pl_PL: "Niezgodne Hasło Kopii Zapasowej"
 
+# db/mod.rs
+db.subscription-not-found:
+  en_US: "Database subscription %{subscription} has ended or does not exist"
+  de_DE: "Das Datenbankabonnement %{subscription} ist beendet oder existiert nicht"
+  es_ES: "La suscripción a la base de datos %{subscription} ha terminado o no existe"
+  fr_FR: "L'abonnement à la base de données %{subscription} est terminé ou n'existe pas"
+  pl_PL: "Subskrypcja bazy danych %{subscription} zakończyła się lub nie istnieje"
+
 # disk/main.rs
 disk.main.defrag-failed:
   en_US: "Filesystem optimization failed; continuing with the converted filesystem."
@@ -1275,12 +2054,33 @@ disk.mount.filesystem.cifs.hostname-unresolved:
   fr_FR: "Impossible de résoudre le nom d'hôte %{hostname} via %{resolver} : %{error}"
   pl_PL: "Nie udało się rozwiązać nazwy hosta %{hostname} przy użyciu %{resolver}: %{error}"
 
+disk.mount.filesystem.cifs.invalid-source:
+  en_US: "Enter a valid CIFS host, share path and credentials"
+  de_DE: "Einen gültigen CIFS-Host, Freigabepfad und Zugangsdaten eingeben"
+  es_ES: "Introduce un host CIFS, una ruta compartida y credenciales válidos"
+  fr_FR: "Saisissez un hôte CIFS, un chemin de partage et des identifiants valides"
+  pl_PL: "Podaj prawidłowy host CIFS, ścieżkę udziału i dane uwierzytelniające"
+
 disk.mount.filesystem.cifs.no-dns-addresses:
   en_US: "DNS returned no addresses"
   de_DE: "DNS hat keine Adressen zurückgegeben"
   es_ES: "DNS no devolvió ninguna dirección"
   fr_FR: "DNS n'a renvoyé aucune adresse"
   pl_PL: "DNS nie zwrócił żadnych adresów"
+
+disk.mount.filesystem.cifs.prompt-password:
+  en_US: "CIFS Password: "
+  de_DE: "CIFS-Passwort: "
+  es_ES: "Contraseña CIFS: "
+  fr_FR: "Mot de passe CIFS : "
+  pl_PL: "Hasło CIFS: "
+
+disk.util.missing-filesystem-uuid:
+  en_US: "This partition has no persistent filesystem UUID. Format the drive before using it as a volume."
+  de_DE: "Diese Partition hat keine dauerhafte Dateisystem-UUID. Das Laufwerk vor der Verwendung als Volume formatieren."
+  es_ES: "Esta partición no tiene un UUID de sistema de archivos persistente. Formatea la unidad antes de usarla como volumen."
+  fr_FR: "Cette partition n’a pas d’UUID de système de fichiers persistant. Formatez le disque avant de l’utiliser comme volume."
+  pl_PL: "Ta partycja nie ma trwałego identyfikatora UUID systemu plików. Sformatuj dysk przed użyciem go jako woluminu."
 
 disk.util.not-canonical-block-device:
   en_US: "not a canonical block device"
@@ -1494,7 +2294,13 @@ disk.format.unsupported-sector-size:
   fr_FR: "Ce disque utilise une taille de secteur non prise en charge (%{size} octets) ; StartOS peut formater des disques à secteurs de 512 ou 4096 octets"
   pl_PL: "Ten dysk używa nieobsługiwanego rozmiaru sektora (%{size} bajtów); StartOS może formatować dyski o sektorach 512 lub 4096 bajtów"
 
-# disk/mount/util.rs
+disk.mount.guard.in-use:
+  en_US: "This storage source is in use. Wait for its operations to finish before deleting it."
+  de_DE: "Diese Speicherquelle wird verwendet. Warte, bis ihre Vorgänge abgeschlossen sind, bevor du sie löschst."
+  es_ES: "Este origen de almacenamiento está en uso. Espera a que terminen sus operaciones antes de eliminarlo."
+  fr_FR: "Cette source de stockage est utilisée. Attendez la fin de ses opérations avant de la supprimer."
+  pl_PL: "To źródło pamięci masowej jest używane. Poczekaj na zakończenie operacji, zanim je usuniesz."
+
 disk.mount.binding:
   en_US: "Binding %{src} to %{dst}"
   de_DE: "Binde %{src} an %{dst}"
@@ -1502,7 +2308,34 @@ disk.mount.binding:
   fr_FR: "Liaison de %{src} à %{dst}"
   pl_PL: "Wiązanie %{src} do %{dst}"
 
-# install/mod.rs
+install.asset-not-found-on-registry:
+  en_US: "%{registry} does not offer the package asset %{sighash} for %{id} %{version} on this server"
+  de_DE: "%{registry} bietet das Paket-Asset %{sighash} für %{id} %{version} auf diesem Server nicht an"
+  es_ES: "%{registry} no ofrece el recurso de paquete %{sighash} para %{id} %{version} en este servidor"
+  fr_FR: "%{registry} ne propose pas la ressource de paquet %{sighash} pour %{id} %{version} sur ce serveur"
+  pl_PL: "%{registry} nie udostępnia zasobu pakietu %{sighash} dla %{id} %{version} na tym serwerze"
+
+install.invalid-min-max:
+  en_US: 'Must be one of "min", "max".'
+  de_DE: 'Muss entweder "min" oder "max" sein.'
+  es_ES: 'Debe ser "min" o "max".'
+  fr_FR: 'Doit être "min" ou "max".'
+  pl_PL: 'Musi to być "min" lub "max".'
+
+install.select-version:
+  en_US: "Multiple flavors of %{id} found. Please select one of the following versions to install:"
+  de_DE: "Mehrere Varianten von %{id} gefunden. Bitte eine der folgenden Versionen zur Installation auswählen:"
+  es_ES: "Se encontraron varias variantes de %{id}. Seleccione una de las siguientes versiones para instalar:"
+  fr_FR: "Plusieurs variantes de %{id} ont été trouvées. Sélectionnez une des versions suivantes à installer :"
+  pl_PL: "Znaleziono kilka wariantów %{id}. Wybierz jedną z następujących wersji do zainstalowania:"
+
+install.sideloading:
+  en_US: "Sideloading"
+  de_DE: "Lokales Paket wird geladen"
+  es_ES: "Cargando paquete local"
+  fr_FR: "Chargement du paquet local"
+  pl_PL: "Wczytywanie pakietu lokalnego"
+
 install.version-not-found-on-registry:
   en_US: "No version of %{id} that satisfies %{version} is available from %{registry}"
   de_DE: "Keine Version von %{id}, die %{version} erfüllt, ist bei %{registry} verfügbar"
@@ -1556,6 +2389,12 @@ os-install.partitioned-pool-unsupported-layout:
   pl_PL: "Dane StartOS na %{disk} znajdują się na partycji %{partition} obok starszej instalacji systemu i nie można ich zachować na tym urządzeniu. Aby wymazać dysk i zacząć od nowa, wybierz „Nadpisz”."
 
 # os_install/gpt.rs
+os-install.preserved-data-from-newer-version:
+  en_US: "The StartOS data on %{disk} was last used by StartOS %{version}, which this installer (StartOS %{current}) cannot set up. Nothing has been changed. Flash a USB drive with StartOS %{version} or newer, boot from it, and choose \"Preserve\" again."
+  de_DE: "Die StartOS-Daten auf %{disk} wurden zuletzt von StartOS %{version} verwendet, das dieses Installationsprogramm (StartOS %{current}) nicht einrichten kann. Es wurde nichts verändert. Schreiben Sie StartOS %{version} oder neuer auf einen USB-Stick, starten Sie davon und wählen Sie erneut \"Beibehalten\"."
+  es_ES: "Los datos de StartOS en %{disk} los usó por última vez StartOS %{version}, que este instalador (StartOS %{current}) no puede configurar. No se ha cambiado nada. Grabe StartOS %{version} o una versión más reciente en una unidad USB, arranque desde ella y vuelva a elegir \"Conservar\"."
+  fr_FR: "Les données StartOS sur %{disk} ont été utilisées en dernier par StartOS %{version}, que ce programme d'installation (StartOS %{current}) ne peut pas configurer. Rien n'a été modifié. Flashez StartOS %{version} ou une version plus récente sur une clé USB, démarrez dessus et choisissez à nouveau « Conserver »."
+  pl_PL: "Dane StartOS na %{disk} były ostatnio używane przez StartOS %{version}, którego ten instalator (StartOS %{current}) nie może skonfigurować. Nic nie zostało zmienione. Nagraj StartOS %{version} lub nowszy na dysk USB, uruchom z niego komputer i ponownie wybierz „Zachowaj”."
 os-install.protected-partition-overlaps-os-root-bytes:
   en_US: "Protected partition %{path} starts at sector %{first_lba}, leaving only %{available_bytes} bytes for the OS root partition (minimum is %{min_bytes} bytes)"
   de_DE: "Geschützte Partition %{path} beginnt bei Sektor %{first_lba} und lässt nur %{available_bytes} Bytes für die OS-Root-Partition übrig (Minimum ist %{min_bytes} Bytes)"
@@ -1791,61 +2630,12 @@ init.initializing:
   pl_PL: "Inicjalizowanie..."
 
 # backup/backup_bulk.rs
-backup.bulk.complete-title:
-  en_US: "Backup Complete"
-  de_DE: "Sicherung abgeschlossen"
-  es_ES: "Copia de seguridad completada"
-  fr_FR: "Sauvegarde terminée"
-  pl_PL: "Kopia zapasowa zakończona"
-
-backup.bulk.complete-message:
-  en_US: "Your backup has completed"
-  de_DE: "Ihre Sicherung wurde abgeschlossen"
-  es_ES: "Su copia de seguridad se ha completado"
-  fr_FR: "Votre sauvegarde est terminée"
-  pl_PL: "Twoja kopia zapasowa została zakończona"
-
-backup.bulk.complete-with-failures:
-  en_US: "Your backup has completed, but some package(s) failed to backup"
-  de_DE: "Ihre Sicherung wurde abgeschlossen, aber einige Pakete konnten nicht gesichert werden"
-  es_ES: "Su copia de seguridad se completó, pero algunos paquetes fallaron"
-  fr_FR: "Votre sauvegarde est terminée, mais certains paquets n'ont pas pu être sauvegardés"
-  pl_PL: "Twoja kopia zapasowa została zakończona, ale niektóre pakiety nie zostały zapisane"
-
-backup.bulk.legacy-present-title:
-  en_US: "Old Backup Still Present"
-  de_DE: "Alte Sicherung noch vorhanden"
-  es_ES: "Copia de seguridad antigua aún presente"
-  fr_FR: "Ancienne sauvegarde toujours présente"
-  pl_PL: "Stara kopia zapasowa nadal obecna"
-
-backup.bulk.legacy-present-message:
-  en_US: "This backup target still contains an old-format (V1) backup that is no longer needed. To free up space on the drive, go to the backup creation page and delete it."
-  de_DE: "Dieses Sicherungsziel enthält noch eine Sicherung im alten Format (V1), die nicht mehr benötigt wird. Um Speicherplatz auf dem Laufwerk freizugeben, öffnen Sie die Seite zur Sicherungserstellung und löschen Sie sie."
-  es_ES: "Este destino de copia de seguridad todavía contiene una copia en formato antiguo (V1) que ya no es necesaria. Para liberar espacio en la unidad, vaya a la página de creación de copias de seguridad y elimínela."
-  fr_FR: "Cette cible de sauvegarde contient encore une sauvegarde à l'ancien format (V1) qui n'est plus nécessaire. Pour libérer de l'espace sur le disque, accédez à la page de création de sauvegarde et supprimez-la."
-  pl_PL: "Ten cel kopii zapasowej nadal zawiera kopię w starym formacie (V1), która nie jest już potrzebna. Aby zwolnić miejsce na dysku, przejdź do strony tworzenia kopii zapasowej i usuń ją."
-
 backup.bulk.failed-error:
   en_US: "Backup Failed: %{error}"
   de_DE: "Sicherung fehlgeschlagen: %{error}"
   es_ES: "Copia de seguridad fallida: %{error}"
   fr_FR: "Échec de la sauvegarde : %{error}"
   pl_PL: "Kopia zapasowa nie powiodła się: %{error}"
-
-backup.bulk.failed-title:
-  en_US: "Backup Failed"
-  de_DE: "Sicherung fehlgeschlagen"
-  es_ES: "Copia de seguridad fallida"
-  fr_FR: "Échec de la sauvegarde"
-  pl_PL: "Kopia zapasowa nie powiodła się"
-
-backup.bulk.failed-message:
-  en_US: "Your backup failed to complete."
-  de_DE: "Ihre Sicherung konnte nicht abgeschlossen werden."
-  es_ES: "Su copia de seguridad no se pudo completar."
-  fr_FR: "Votre sauvegarde n'a pas pu être terminée."
-  pl_PL: "Twoja kopia zapasowa nie została ukończona."
 
 backup.bulk.password-mismatch:
   en_US: "The existing backup on this target was encrypted with a different password. Provide the password that was used to create it."
@@ -2029,6 +2819,14 @@ backup.trash.reclaimed-title:
   fr_FR: "Espace de sauvegarde récupéré"
   pl_PL: "Odzyskano miejsce po kopii zapasowej"
 
+# backup/mod.rs
+backup.prompt-password:
+  en_US: "Backup Password: "
+  de_DE: "Backup-Passwort: "
+  es_ES: "Contraseña de copia de seguridad: "
+  fr_FR: "Mot de passe de sauvegarde : "
+  pl_PL: "Hasło kopii zapasowej: "
+
 # backup/restore.rs
 backup.restore.package-error:
   en_US: "Error restoring package %{id}: %{error}"
@@ -2050,20 +2848,33 @@ backup.target.partial-mount:
   fr_FR: "Le système de fichiers de base a été monté avec succès sur %{path}."
   pl_PL: "Bazowy system plików został pomyślnie zamontowany w %{path}."
 
-# backup/target/cifs.rs
-backup.target.cifs.target-not-found:
-  en_US: "Backup Target ID %{id} Not Found"
-  de_DE: "Sicherungsziel-ID %{id} nicht gefunden"
-  es_ES: "ID de destino de copia de seguridad %{id} no encontrado"
-  fr_FR: "ID de cible de sauvegarde %{id} non trouvé"
-  pl_PL: "Nie znaleziono ID celu kopii zapasowej %{id}"
+backup.volume.invalid-generation:
+  en_US: "The volume backup has an invalid copy identifier"
+  de_DE: "Die Volume-Sicherung hat eine ungültige Kopiekennung"
+  es_ES: "La copia de seguridad del volumen tiene un identificador de copia no válido"
+  fr_FR: "La sauvegarde du volume contient un identifiant de copie invalide"
+  pl_PL: "Kopia zapasowa woluminu ma nieprawidłowy identyfikator kopii"
 
-backup.target.cifs.target-not-found-id:
-  en_US: "Backup Target ID %{id} Not Found"
-  de_DE: "Sicherungsziel-ID %{id} nicht gefunden"
-  es_ES: "ID de destino de copia de seguridad %{id} no encontrado"
-  fr_FR: "ID de cible de sauvegarde %{id} non trouvé"
-  pl_PL: "Nie znaleziono ID celu kopii zapasowej %{id}"
+backup.volume.overlapping-target:
+  en_US: "The backup target overlaps this volume. Choose a target outside the volume."
+  de_DE: "Das Sicherungsziel überschneidet sich mit diesem Volume. Wählen Sie ein Ziel außerhalb des Volumes."
+  es_ES: "El destino de la copia de seguridad se superpone con este volumen. Elija un destino fuera del volumen."
+  fr_FR: "La destination de sauvegarde chevauche ce volume. Choisissez une destination hors du volume."
+  pl_PL: "Cel kopii zapasowej nakłada się na ten wolumin. Wybierz cel poza woluminem."
+
+backup.volume.restore-error:
+  en_US: "Could not restore volume %{id}: %{error}"
+  de_DE: "Volume %{id} konnte nicht wiederhergestellt werden: %{error}"
+  es_ES: "No se pudo restaurar el volumen %{id}: %{error}"
+  fr_FR: "Impossible de restaurer le volume %{id} : %{error}"
+  pl_PL: "Nie udało się przywrócić woluminu %{id}: %{error}"
+
+backup.volume.volumes:
+  en_US: "Volumes"
+  de_DE: "Volumes"
+  es_ES: "Volúmenes"
+  fr_FR: "Volumes"
+  pl_PL: "Woluminy"
 
 # service/effects/net/plugin.rs
 net.plugin.manifest-missing-plugin:
@@ -2089,20 +2900,6 @@ net.host.private-domain-is-server-mdns:
   pl_PL: '„%{domain}” jest nazwą mDNS serwera i nie może zostać przypisana jako domena prywatna'
 
 # net/host/binding.rs
-net.host.binding.address-not-found:
-  en_US: "%{address} is not an address of binding %{port}. Its addresses are:"
-  de_DE: "%{address} ist keine Adresse der Bindung %{port}. Ihre Adressen sind:"
-  es_ES: "%{address} no es una dirección del vínculo %{port}. Sus direcciones son:"
-  fr_FR: "%{address} n'est pas une adresse de la liaison %{port}. Ses adresses sont :"
-  pl_PL: "%{address} nie jest adresem powiązania %{port}. Jego adresy to:"
-
-net.host.binding.choose-address:
-  en_US: "%{address} matches several addresses of binding %{port}; choose one:"
-  de_DE: "%{address} passt auf mehrere Adressen der Bindung %{port}; wählen Sie eine aus:"
-  es_ES: "%{address} coincide con varias direcciones del vínculo %{port}; elija una:"
-  fr_FR: "%{address} correspond à plusieurs adresses de la liaison %{port} ; choisissez-en une :"
-  pl_PL: "%{address} pasuje do kilku adresów powiązania %{port}; wybierz jeden:"
-
 net.host.binding.address-kind-ipv4:
   en_US: "IPv4"
   de_DE: "IPv4"
@@ -2124,6 +2921,13 @@ net.host.binding.address-kind-mdns:
   fr_FR: "mDNS"
   pl_PL: "mDNS"
 
+net.host.binding.address-kind-plugin:
+  en_US: "plugin"
+  de_DE: "Plugin"
+  es_ES: "plugin"
+  fr_FR: "plugin"
+  pl_PL: "wtyczka"
+
 net.host.binding.address-kind-private-domain:
   en_US: "private domain"
   de_DE: "private Domain"
@@ -2138,26 +2942,12 @@ net.host.binding.address-kind-public-domain:
   fr_FR: "domaine public"
   pl_PL: "domena publiczna"
 
-net.host.binding.address-kind-plugin:
-  en_US: "plugin"
-  de_DE: "Plugin"
-  es_ES: "plugin"
-  fr_FR: "plugin"
-  pl_PL: "wtyczka"
-
-net.host.binding.address-via:
-  en_US: "via %{gateways}"
-  de_DE: "über %{gateways}"
-  es_ES: "a través de %{gateways}"
-  fr_FR: "via %{gateways}"
-  pl_PL: "przez %{gateways}"
-
-net.host.binding.address-public:
-  en_US: "public"
-  de_DE: "öffentlich"
-  es_ES: "pública"
-  fr_FR: "publique"
-  pl_PL: "publiczny"
+net.host.binding.address-not-found:
+  en_US: "%{address} is not an address of binding %{port}. Its addresses are:"
+  de_DE: "%{address} ist keine Adresse der Bindung %{port}. Ihre Adressen sind:"
+  es_ES: "%{address} no es una dirección del vínculo %{port}. Sus direcciones son:"
+  fr_FR: "%{address} n'est pas une adresse de la liaison %{port}. Ses adresses sont :"
+  pl_PL: "%{address} nie jest adresem powiązania %{port}. Jego adresy to:"
 
 net.host.binding.address-private:
   en_US: "private"
@@ -2166,12 +2956,75 @@ net.host.binding.address-private:
   fr_FR: "privée"
   pl_PL: "prywatny"
 
+net.host.binding.address-public:
+  en_US: "public"
+  de_DE: "öffentlich"
+  es_ES: "pública"
+  fr_FR: "publique"
+  pl_PL: "publiczny"
+
 net.host.binding.address-ssl:
   en_US: "SSL"
   de_DE: "SSL"
   es_ES: "SSL"
   fr_FR: "SSL"
   pl_PL: "SSL"
+
+net.host.binding.address-unavailable:
+  en_US: "The address is no longer available. List the binding addresses again."
+  de_DE: "Die Adresse ist nicht mehr verfügbar. Listen Sie die Bindungsadressen erneut auf."
+  es_ES: "La dirección ya no está disponible. Vuelva a listar las direcciones del enlace."
+  fr_FR: "L’adresse n’est plus disponible. Affichez à nouveau les adresses de la liaison."
+  pl_PL: "Adres nie jest już dostępny. Wyświetl ponownie adresy powiązania."
+
+net.host.binding.address-via:
+  en_US: "via %{gateways}"
+  de_DE: "über %{gateways}"
+  es_ES: "a través de %{gateways}"
+  fr_FR: "via %{gateways}"
+  pl_PL: "przez %{gateways}"
+
+net.host.binding.choose-address:
+  en_US: "%{address} matches several addresses of binding %{port}; choose one:"
+  de_DE: "%{address} passt auf mehrere Adressen der Bindung %{port}; wählen Sie eine aus:"
+  es_ES: "%{address} coincide con varias direcciones del vínculo %{port}; elija una:"
+  fr_FR: "%{address} correspond à plusieurs adresses de la liaison %{port} ; choisissez-en une :"
+  pl_PL: "%{address} pasuje do kilku adresów powiązania %{port}; wybierz jeden:"
+
+net.host.binding.insecure-consent-required:
+  en_US: "Enabling this address requires --allow-insecure. Devices on this network, or private networks routed to it over IPv4, can read and alter the traffic, including passwords."
+  de_DE: "Das Aktivieren dieser Adresse erfordert --allow-insecure. Geräte in diesem Netzwerk oder über IPv4 dorthin gerouteten privaten Netzwerken können den Datenverkehr einschließlich Passwörtern lesen und verändern."
+  es_ES: "Activar esta dirección requiere --allow-insecure. Los dispositivos de esta red, o de redes privadas enrutadas hacia ella por IPv4, pueden leer y modificar el tráfico, incluidas las contraseñas."
+  fr_FR: "L’activation de cette adresse nécessite --allow-insecure. Les appareils de ce réseau, ou de réseaux privés acheminés vers celui-ci en IPv4, peuvent lire et modifier le trafic, y compris les mots de passe."
+  pl_PL: "Włączenie tego adresu wymaga --allow-insecure. Urządzenia w tej sieci lub w sieciach prywatnych kierowanych do niej przez IPv4 mogą odczytywać i zmieniać ruch, w tym hasła."
+
+net.host.binding.insecure-public:
+  en_US: "Plain HTTP whose TLS StartOS terminates cannot be exposed publicly."
+  de_DE: "Unverschlüsseltes HTTP, dessen TLS StartOS terminiert, kann nicht öffentlich freigegeben werden."
+  es_ES: "El HTTP sin cifrar cuyo TLS termina StartOS no puede exponerse públicamente."
+  fr_FR: "Le HTTP en clair dont StartOS termine TLS ne peut pas être exposé publiquement."
+  pl_PL: "Nieszyfrowany HTTP, dla którego StartOS kończy TLS, nie może być udostępniony publicznie."
+
+net.host.binding.reassign.no-assigned-port:
+  en_US: "The binding has no assigned port of the selected type"
+  de_DE: "Die Bindung hat keinen zugewiesenen Port des ausgewählten Typs"
+  es_ES: "La vinculación no tiene un puerto asignado del tipo seleccionado"
+  fr_FR: "La liaison n'a aucun port attribué du type sélectionné"
+  pl_PL: "Powiązanie nie ma przypisanego portu wybranego typu"
+
+net.host.binding.reassign.port-unavailable:
+  en_US: "Port %{port} is reserved or already allocated"
+  de_DE: "Port %{port} ist reserviert oder bereits zugewiesen"
+  es_ES: "El puerto %{port} está reservado o ya está asignado"
+  fr_FR: "Le port %{port} est réservé ou déjà attribué"
+  pl_PL: "Port %{port} jest zarezerwowany lub już przypisany"
+
+net.host.binding.reassign.server-ui-port:
+  en_US: "The server UI's SSL port must remain %{port}"
+  de_DE: "Der SSL-Port der Serveroberfläche muss %{port} bleiben"
+  es_ES: "El puerto SSL de la interfaz del servidor debe seguir siendo %{port}"
+  fr_FR: "Le port SSL de l'interface du serveur doit rester %{port}"
+  pl_PL: "Port SSL interfejsu serwera musi pozostać ustawiony na %{port}"
 
 # net/ssl.rs
 net.ssl.unreachable:
@@ -2302,6 +3155,203 @@ net.tunnel.timeout-waiting-for-remove:
   es_ES: "se agotó el tiempo esperando que la puerta de enlace %{gateway} sea eliminada de la base de datos"
   fr_FR: "délai d'attente dépassé pour la suppression de la passerelle %{gateway} de la base de données"
   pl_PL: "upłynął limit czasu oczekiwania na usunięcie bramy %{gateway} z bazy danych"
+
+# nut.rs
+nut.field-device-or-address:
+  en_US: "device or address"
+  de_DE: "Gerät oder Adresse"
+  es_ES: "dispositivo o dirección"
+  fr_FR: "périphérique ou adresse"
+  pl_PL: "urządzenie lub adres"
+
+nut.field-driver:
+  en_US: "driver"
+  de_DE: "Treiber"
+  es_ES: "controlador"
+  fr_FR: "pilote"
+  pl_PL: "sterownik"
+
+nut.field-monitor-password:
+  en_US: "monitor password"
+  de_DE: "Monitor-Passwort"
+  es_ES: "contraseña de monitorización"
+  fr_FR: "mot de passe de surveillance"
+  pl_PL: "hasło monitora"
+
+nut.field-monitor-username:
+  en_US: "monitor username"
+  de_DE: "Monitor-Benutzername"
+  es_ES: "nombre de usuario de monitorización"
+  fr_FR: "nom d’utilisateur de surveillance"
+  pl_PL: "nazwa użytkownika monitora"
+
+nut.field-network-client-password:
+  en_US: "client password"
+  de_DE: "Client-Passwort"
+  es_ES: "contraseña del cliente"
+  fr_FR: "mot de passe du client"
+  pl_PL: "hasło klienta"
+
+nut.field-network-client-username:
+  en_US: "client username"
+  de_DE: "Client-Benutzername"
+  es_ES: "nombre de usuario del cliente"
+  fr_FR: "nom d’utilisateur du client"
+  pl_PL: "nazwa użytkownika klienta"
+
+nut.field-product-id:
+  en_US: "product ID"
+  de_DE: "Produkt-ID"
+  es_ES: "ID de producto"
+  fr_FR: "identifiant de produit"
+  pl_PL: "identyfikator produktu"
+
+nut.field-serial:
+  en_US: "serial number"
+  de_DE: "Seriennummer"
+  es_ES: "número de serie"
+  fr_FR: "numéro de série"
+  pl_PL: "numer seryjny"
+
+nut.field-server-host:
+  en_US: "server host"
+  de_DE: "Server-Host"
+  es_ES: "host del servidor"
+  fr_FR: "hôte du serveur"
+  pl_PL: "host serwera"
+
+nut.field-ups-name:
+  en_US: "UPS name"
+  de_DE: "USV-Name"
+  es_ES: "nombre del SAI"
+  fr_FR: "nom de l’onduleur"
+  pl_PL: "nazwa UPS"
+
+nut.field-vendor-id:
+  en_US: "vendor ID"
+  de_DE: "Hersteller-ID"
+  es_ES: "ID de fabricante"
+  fr_FR: "identifiant de fabricant"
+  pl_PL: "identyfikator producenta"
+
+nut.invalid-identifier:
+  en_US: "Invalid NUT %{field}: use letters, numbers, dots, underscores, or hyphens"
+  de_DE: "Ungültiges NUT-Feld %{field}: Verwenden Sie Buchstaben, Zahlen, Punkte, Unterstriche oder Bindestriche"
+  es_ES: "Campo NUT %{field} no válido: use letras, números, puntos, guiones bajos o guiones"
+  fr_FR: "Champ NUT %{field} invalide : utilisez des lettres, des chiffres, des points, des traits de soulignement ou des traits d'union"
+  pl_PL: "Nieprawidłowe pole NUT %{field}: użyj liter, cyfr, kropek, podkreśleń lub myślników"
+
+nut.invalid-port:
+  en_US: "NUT port must be greater than 0"
+  de_DE: "Der NUT-Port muss größer als 0 sein"
+  es_ES: "El puerto NUT debe ser mayor que 0"
+  fr_FR: "Le port NUT doit être supérieur à 0"
+  pl_PL: "Port NUT musi być większy niż 0"
+
+nut.invalid-quoted:
+  en_US: "Invalid NUT %{field}: use printable ASCII except backslash or double quote"
+  de_DE: "Ungültiges NUT-Feld %{field}: Verwenden Sie druckbare ASCII-Zeichen außer Rückstrich oder doppeltem Anführungszeichen"
+  es_ES: "Campo NUT %{field} no válido: use caracteres ASCII imprimibles excepto barra inversa o comillas dobles"
+  fr_FR: "Champ NUT %{field} invalide : utilisez des caractères ASCII imprimables sauf barre oblique inverse ou guillemet double"
+  pl_PL: "Nieprawidłowe pole NUT %{field}: użyj drukowalnych znaków ASCII z wyjątkiem ukośnika odwrotnego i cudzysłowu"
+
+nut.invalid-token:
+  en_US: "Invalid NUT %{field}: use visible ASCII except #, backslash, or double quote"
+  de_DE: "Ungültiges NUT-Feld %{field}: Verwenden Sie sichtbare ASCII-Zeichen außer #, Rückstrich oder doppeltem Anführungszeichen"
+  es_ES: "Campo NUT %{field} no válido: use caracteres ASCII visibles excepto #, barra inversa o comillas dobles"
+  fr_FR: "Champ NUT %{field} invalide : utilisez des caractères ASCII visibles sauf #, barre oblique inverse ou guillemet double"
+  pl_PL: "Nieprawidłowe pole NUT %{field}: użyj widocznych znaków ASCII z wyjątkiem #, ukośnika odwrotnego i cudzysłowu"
+
+nut.disabled:
+  en_US: "Network UPS Tools is disabled"
+  de_DE: "Network UPS Tools ist deaktiviert"
+  es_ES: "Network UPS Tools está desactivado"
+  fr_FR: "Network UPS Tools est désactivé"
+  pl_PL: "Network UPS Tools jest wyłączony"
+
+nut.enabled-without-settings:
+  en_US: "Network UPS Tools cannot be enabled without configuration"
+  de_DE: "Network UPS Tools kann nicht ohne Konfiguration aktiviert werden"
+  es_ES: "Network UPS Tools no puede activarse sin configuración"
+  fr_FR: "Network UPS Tools ne peut pas être activé sans configuration"
+  pl_PL: "Nie można włączyć Network UPS Tools bez konfiguracji"
+
+nut.list-ups-failed:
+  en_US: "Could not list the UPS devices on the NUT server at %{target}: %{error}"
+  de_DE: "Die USV-Geräte auf dem NUT-Server unter %{target} konnten nicht aufgelistet werden: %{error}"
+  es_ES: "No se pudieron listar los dispositivos SAI del servidor NUT en %{target}: %{error}"
+  fr_FR: "Impossible de lister les onduleurs du serveur NUT à %{target} : %{error}"
+  pl_PL: "Nie udało się pobrać listy urządzeń UPS z serwera NUT pod adresem %{target}: %{error}"
+
+nut.list-ups-timeout:
+  en_US: "the NUT server did not respond"
+  de_DE: "der NUT-Server hat nicht geantwortet"
+  es_ES: "el servidor NUT no respondió"
+  fr_FR: "le serveur NUT n'a pas répondu"
+  pl_PL: "serwer NUT nie odpowiedział"
+
+nut.monitor-auth-failed:
+  en_US: "NUT rejected the monitoring login. Check the monitor username, password, and permissions on the UPS server."
+  de_DE: "NUT hat die Monitor-Anmeldung abgelehnt. Prüfen Sie Benutzername, Passwort und Berechtigungen auf dem USV-Server."
+  es_ES: "NUT rechazó el inicio de sesión de monitorización. Compruebe el usuario, la contraseña y los permisos en el servidor del SAI."
+  fr_FR: "NUT a refusé la connexion de surveillance. Vérifiez le nom d’utilisateur, le mot de passe et les autorisations sur le serveur de l’onduleur."
+  pl_PL: "NUT odrzucił logowanie monitora. Sprawdź nazwę użytkownika, hasło i uprawnienia na serwerze UPS."
+
+nut.monitor-check-timeout:
+  en_US: "NUT monitoring verification timed out. Check the UPS server and network connection."
+  de_DE: "Die Überprüfung der NUT-Überwachung hat das Zeitlimit überschritten. Prüfen Sie den USV-Server und die Netzwerkverbindung."
+  es_ES: "La verificación de monitorización de NUT agotó el tiempo de espera. Compruebe el servidor del SAI y la conexión de red."
+  fr_FR: "La vérification de la surveillance NUT a expiré. Vérifiez le serveur de l’onduleur et la connexion réseau."
+  pl_PL: "Przekroczono czas weryfikacji monitorowania NUT. Sprawdź serwer UPS i połączenie sieciowe."
+
+nut.monitor-not-running:
+  en_US: "The NUT shutdown monitor is not running. Check the NUT configuration and restart monitoring."
+  de_DE: "Der NUT-Abschaltmonitor läuft nicht. Prüfen Sie die NUT-Konfiguration und starten Sie die Überwachung neu."
+  es_ES: "El monitor de apagado de NUT no está en ejecución. Compruebe la configuración de NUT y reinicie la monitorización."
+  fr_FR: "Le moniteur d’arrêt NUT ne fonctionne pas. Vérifiez la configuration NUT et redémarrez la surveillance."
+  pl_PL: "Monitor wyłączania NUT nie działa. Sprawdź konfigurację NUT i uruchom ponownie monitorowanie."
+
+nut.prompt-password:
+  en_US: "NUT Password: "
+  de_DE: "NUT-Passwort: "
+  es_ES: "Contraseña de NUT: "
+  fr_FR: "Mot de passe NUT : "
+  pl_PL: "Hasło NUT: "
+
+nut.scan-failed:
+  en_US: "Could not scan for UPS devices: %{error}"
+  de_DE: "USV-Geräte konnten nicht gesucht werden: %{error}"
+  es_ES: "No se pudieron buscar dispositivos SAI: %{error}"
+  fr_FR: "Impossible de rechercher des onduleurs : %{error}"
+  pl_PL: "Nie udało się wyszukać urządzeń UPS: %{error}"
+
+nut.scan-timeout:
+  en_US: "Scanning for UPS devices timed out"
+  de_DE: "Die Suche nach USV-Geräten hat das Zeitlimit überschritten"
+  es_ES: "La búsqueda de dispositivos SAI agotó el tiempo de espera"
+  fr_FR: "La recherche d'onduleurs a expiré"
+  pl_PL: "Przekroczono limit czasu wyszukiwania urządzeń UPS"
+
+nut.reserved-username:
+  en_US: "NUT username %{username} is reserved for local shutdown monitoring"
+  de_DE: "Der NUT-Benutzername %{username} ist für die lokale Abschaltüberwachung reserviert"
+  es_ES: "El nombre de usuario NUT %{username} está reservado para la monitorización local de apagado"
+  fr_FR: "Le nom d’utilisateur NUT %{username} est réservé à la surveillance locale de l’arrêt"
+  pl_PL: "Nazwa użytkownika NUT %{username} jest zarezerwowana do lokalnego monitorowania wyłączania"
+
+nut.status-command-failed:
+  en_US: "NUT status command failed for %{target}: %{error}"
+  de_DE: "NUT-Statusbefehl für %{target} fehlgeschlagen: %{error}"
+  es_ES: "El comando de estado de NUT falló para %{target}: %{error}"
+  fr_FR: "La commande d'état NUT a échoué pour %{target} : %{error}"
+  pl_PL: "Polecenie statusu NUT nie powiodło się dla %{target}: %{error}"
+
+nut.status-missing:
+  en_US: "NUT status for %{target} did not include ups.status"
+  de_DE: "Der NUT-Status für %{target} enthielt kein ups.status"
+  es_ES: "El estado de NUT para %{target} no incluyó ups.status"
+  fr_FR: "L'état NUT pour %{target} ne contenait pas ups.status"
+  pl_PL: "Status NUT dla %{target} nie zawierał ups.status"
 
 # net/wifi.rs
 net.wifi.password-no-special-characters:
@@ -2703,6 +3753,14 @@ migration.initial-balance-failed:
   fr_FR: "Impossible de lancer l’équilibrage Btrfs initial ; le démarrage continue"
   pl_PL: "Nie udało się uruchomić początkowego równoważenia Btrfs; uruchamianie systemu jest kontynuowane"
 
+# version/v0_4_3.rs
+migration.wireguard-mtu-failed:
+  en_US: "Could not set the default MTU on every WireGuard gateway; continuing startup"
+  de_DE: "Die Standard-MTU konnte nicht für alle WireGuard-Gateways festgelegt werden; der Systemstart wird fortgesetzt"
+  es_ES: "No se pudo establecer la MTU predeterminada en todas las puertas de enlace WireGuard; el arranque continúa"
+  fr_FR: "Impossible de définir la MTU par défaut sur toutes les passerelles WireGuard ; le démarrage continue"
+  pl_PL: "Nie udało się ustawić domyślnego MTU na wszystkich bramach WireGuard; uruchamianie systemu jest kontynuowane"
+
 # registry/admin.rs
 registry.admin.unknown-signer:
   en_US: "Unknown signer"
@@ -2717,6 +3775,21 @@ registry.admin.signer-already-exists:
   es_ES: "Un firmante %{guid} (%{name}) ya existe con una clave coincidente"
   fr_FR: "Un signataire %{guid} (%{name}) existe déjà avec une clé correspondante"
   pl_PL: "Sygnatariusz %{guid} (%{name}) już istnieje z pasującym kluczem"
+
+# registry/reader.rs
+registry.reader.already-exists:
+  en_US: "Reader %{id} already holds key %{key}"
+  de_DE: "Leser %{id} besitzt bereits den Schlüssel %{key}"
+  es_ES: "El lector %{id} ya tiene la clave %{key}"
+  fr_FR: "Le lecteur %{id} détient déjà la clé %{key}"
+  pl_PL: "Czytelnik %{id} posiada już klucz %{key}"
+
+registry.reader.unknown-key:
+  en_US: "No registered reader holds key %{key}"
+  de_DE: "Kein registrierter Leser besitzt den Schlüssel %{key}"
+  es_ES: "Ningún lector registrado tiene la clave %{key}"
+  fr_FR: "Aucun lecteur enregistré ne détient la clé %{key}"
+  pl_PL: "Żaden zarejestrowany czytelnik nie posiada klucza %{key}"
 
 # registry/signer.rs
 registry.signer.not-accepted:
@@ -2742,20 +3815,6 @@ registry.context.missing-hostname:
   fr_FR: "Configuration requise manquante : registry-hostname"
   pl_PL: "Brak wymaganej konfiguracji: registry-hostname"
 
-registry.context.onion-tor-not-installed:
-  en_US: "Cannot reach this Tor (.onion) registry: the Tor service is not installed. Install and start it to use onion registries."
-  de_DE: "Diese Tor-(.onion-)Registry ist nicht erreichbar: Der Tor-Dienst ist nicht installiert. Installieren und starten Sie ihn, um Onion-Registries zu verwenden."
-  es_ES: "No se puede acceder a este registro Tor (.onion): el servicio Tor no está instalado. Instálalo e inícialo para usar registros onion."
-  fr_FR: "Impossible d'accéder à ce registre Tor (.onion) : le service Tor n'est pas installé. Installez-le et démarrez-le pour utiliser les registres onion."
-  pl_PL: "Nie można połączyć się z tym rejestrem Tor (.onion): usługa Tor nie jest zainstalowana. Zainstaluj ją i uruchom, aby korzystać z rejestrów onion."
-
-registry.context.onion-tor-not-running:
-  en_US: "Cannot reach this Tor (.onion) registry: the Tor service is not running. Start the Tor service to use onion registries."
-  de_DE: "Diese Tor-(.onion-)Registry ist nicht erreichbar: Der Tor-Dienst läuft nicht. Starten Sie den Tor-Dienst, um Onion-Registries zu verwenden."
-  es_ES: "No se puede acceder a este registro Tor (.onion): el servicio Tor no está en ejecución. Inicia el servicio Tor para usar registros onion."
-  fr_FR: "Impossible d'accéder à ce registre Tor (.onion) : le service Tor n'est pas démarré. Démarrez le service Tor pour utiliser les registres onion."
-  pl_PL: "Nie można połączyć się z tym rejestrem Tor (.onion): usługa Tor nie jest uruchomiona. Uruchom usługę Tor, aby korzystać z rejestrów onion."
-
 registry.context.registry-required:
   en_US: "`--registry` required"
   de_DE: "`--registry` erforderlich"
@@ -2777,6 +3836,27 @@ registry.db.pointer-outside-index:
   es_ES: "El puntero de suscripción debe estar en /index o por debajo"
   fr_FR: "Le pointeur d'abonnement doit être situé au niveau ou en dessous de /index"
   pl_PL: "Wskaźnik subskrypcji musi znajdować się w /index lub poniżej"
+
+registry.identity.changed:
+  en_US: "Warning: registry identity changed for %{target}.\nPrevious: %{previous}\nCurrent: %{current}\nThe connection continues. If this change was unexpected, verify the new fingerprint with the registry administrator through a trusted channel; it may indicate server replacement or interception."
+  de_DE: "Warnung: Die Registry-Identität für %{target} hat sich geändert.\nVorher: %{previous}\nJetzt: %{current}\nDie Verbindung wird fortgesetzt. Falls diese Änderung unerwartet war, bestätigen Sie den neuen Fingerabdruck beim Registry-Administrator über einen vertrauenswürdigen Kanal; sie kann auf einen Serveraustausch oder einen Abfangversuch hindeuten."
+  es_ES: "Advertencia: la identidad del registro ha cambiado para %{target}.\nAnterior: %{previous}\nActual: %{current}\nLa conexión continúa. Si no esperabas este cambio, verifica la nueva huella con el administrador del registro por un canal de confianza; puede indicar un reemplazo del servidor o una interceptación."
+  fr_FR: "Avertissement : l’identité du registre a changé pour %{target}.\nPrécédente : %{previous}\nActuelle : %{current}\nLa connexion continue. Si ce changement était inattendu, vérifiez la nouvelle empreinte auprès de l’administrateur du registre par un canal de confiance ; il peut signaler un remplacement du serveur ou une interception."
+  pl_PL: "Ostrzeżenie: zmieniła się tożsamość rejestru %{target}.\nPoprzednia: %{previous}\nObecna: %{current}\nPołączenie jest kontynuowane. Jeśli zmiana jest nieoczekiwana, zweryfikuj nowy odcisk z administratorem rejestru zaufanym kanałem; może oznaczać wymianę serwera lub przechwycenie połączenia."
+
+registry.identity.read-failed:
+  en_US: "Warning: could not read the remembered registry identity for %{target}: %{details}. The connection continues."
+  de_DE: "Warnung: Die gespeicherte Registry-Identität für %{target} konnte nicht gelesen werden: %{details}. Die Verbindung wird fortgesetzt."
+  es_ES: "Advertencia: no se pudo leer la identidad guardada del registro para %{target}: %{details}. La conexión continúa."
+  fr_FR: "Avertissement : impossible de lire l’identité mémorisée du registre pour %{target} : %{details}. La connexion continue."
+  pl_PL: "Ostrzeżenie: nie można odczytać zapamiętanej tożsamości rejestru %{target}: %{details}. Połączenie jest kontynuowane."
+
+registry.identity.write-failed:
+  en_US: "Warning: could not remember the verified registry identity for %{target}: %{details}. The connection continues."
+  de_DE: "Warnung: Die bestätigte Registry-Identität für %{target} konnte nicht gespeichert werden: %{details}. Die Verbindung wird fortgesetzt."
+  es_ES: "Advertencia: no se pudo guardar la identidad verificada del registro para %{target}: %{details}. La conexión continúa."
+  fr_FR: "Avertissement : impossible de mémoriser l’identité vérifiée du registre pour %{target} : %{details}. La connexion continue."
+  pl_PL: "Ostrzeżenie: nie można zapamiętać zweryfikowanej tożsamości rejestru %{target}: %{details}. Połączenie jest kontynuowane."
 
 # registry/os/asset/add.rs
 registry.os.asset.commitment-mismatch:
@@ -2874,6 +3954,13 @@ registry.package.add.must-specify-url:
   fr_FR: "Doit spécifier au moins 1 URL"
   pl_PL: "Należy podać co najmniej 1 adres URL"
 
+registry.package.add.readers-require-private:
+  en_US: "Readers apply only to a private s9pk"
+  de_DE: "Leser gelten nur für ein privates s9pk"
+  es_ES: "Los lectores solo se aplican a un s9pk privado"
+  fr_FR: "Les lecteurs ne s'appliquent qu'à un s9pk privé"
+  pl_PL: "Czytelnicy dotyczą wyłącznie prywatnego s9pk"
+
 registry.package.add.unauthorized:
   en_US: "Unauthorized"
   de_DE: "Nicht autorisiert"
@@ -2923,6 +4010,28 @@ registry.package.promote.version-not-found:
   fr_FR: "Version %{version} de %{id} introuvable dans le registre source"
   pl_PL: "Wersja %{version} pakietu %{id} nie znaleziona w rejestrze źródłowym"
 
+registry.package.promote.export-required:
+  en_US: "The source registry cannot export private s9pks; upgrade it to promote %{id}@%{version}"
+  de_DE: "Die Quell-Registry kann keine privaten s9pks exportieren; aktualisieren Sie sie, um %{id}@%{version} zu übertragen"
+  es_ES: "El registro de origen no puede exportar s9pk privados; actualícelo para promover %{id}@%{version}"
+  fr_FR: "Le registre source ne peut pas exporter de s9pk privés ; mettez-le à jour pour promouvoir %{id}@%{version}"
+  pl_PL: "Rejestr źródłowy nie może eksportować prywatnych s9pk; zaktualizuj go, aby promować %{id}@%{version}"
+
+registry.package.promote.destination-admin-required:
+  en_US: "Promoting a private s9pk with readers requires admin access to the destination registry's readers: %{error}"
+  de_DE: "Das Übertragen eines privaten s9pk mit Lesern erfordert Administratorzugriff auf die Leser der Ziel-Registry: %{error}"
+  es_ES: "Promover un s9pk privado con lectores requiere acceso de administrador a los lectores del registro de destino: %{error}"
+  fr_FR: "La promotion d'un s9pk privé avec des lecteurs nécessite un accès administrateur aux lecteurs du registre de destination : %{error}"
+  pl_PL: "Promowanie prywatnego s9pk z czytelnikami wymaga dostępu administratora do czytelników rejestru docelowego: %{error}"
+
+registry.package.promote.readers-unavailable:
+  en_US: "Promoting private s9pk %{commitment} without readers: its reader list is visible only to source registry admins and signers authorized for this version"
+  de_DE: "Privates s9pk %{commitment} wird ohne Leser übertragen: Die Leserliste ist nur für Administratoren der Quell-Registry und für Unterzeichner sichtbar, die für diese Version autorisiert sind"
+  es_ES: "Promoviendo el s9pk privado %{commitment} sin lectores: su lista de lectores solo es visible para los administradores del registro de origen y los firmantes autorizados para esta versión"
+  fr_FR: "Promotion du s9pk privé %{commitment} sans lecteurs : sa liste de lecteurs est réservée aux administrateurs du registre source et aux signataires autorisés pour cette version"
+  pl_PL: "Promowanie prywatnego s9pk %{commitment} bez czytelników: jego lista czytelników jest widoczna tylko dla administratorów rejestru źródłowego i sygnatariuszy uprawnionych do tej wersji"
+
+# registry/package/version.rs
 registry.package.cannot-remove-last-mirror:
   en_US: "Cannot remove last mirror from an s9pk"
   de_DE: "Letzter Spiegel kann nicht aus einem s9pk entfernt werden"
@@ -2945,6 +4054,13 @@ registry.package.sign.commitment-not-found:
   pl_PL: "%{id}@%{version} nie zawiera s9pk o sighash %{sighash}"
 
 # registry/package/index.rs
+registry.package.icon.hash-mismatch:
+  en_US: "icon bytes do not match %{name}"
+  de_DE: "Symboldaten stimmen nicht mit %{name} überein"
+  es_ES: "los bytes del icono no coinciden con %{name}"
+  fr_FR: "les octets de l'icône ne correspondent pas à %{name}"
+  pl_PL: "dane ikony nie odpowiadają %{name}"
+
 registry.package.icon.invalid-name:
   en_US: "invalid package icon name: %{name}"
   de_DE: "Ungültiger Paketsymbolname: %{name}"
@@ -2996,6 +4112,49 @@ registry.package.signer.not-authorized:
   fr_FR: "Le signataire %{signer} n'est pas autorisé à signer pour %{id}"
   pl_PL: "Sygnatariusz %{signer} nie jest autoryzowany do podpisywania %{id}"
 
+# registry/sync.rs
+registry.mirror.read-only:
+  en_US: "This registry mirrors %{upstream}; make index changes there"
+  de_DE: "Dieses Registry spiegelt %{upstream}; nehmen Sie Indexänderungen dort vor"
+  es_ES: "Este registro refleja %{upstream}; realice los cambios del índice allí"
+  fr_FR: "Ce registre est un miroir de %{upstream} ; modifiez l'index sur celui-ci"
+  pl_PL: "Ten rejestr odzwierciedla %{upstream}; wprowadzaj zmiany indeksu tam"
+
+registry.sync.closed:
+  en_US: "Registry connection closed"
+  de_DE: "Registry-Verbindung geschlossen"
+  es_ES: "Conexión con el registro cerrada"
+  fr_FR: "Connexion au registre fermée"
+  pl_PL: "Połączenie z rejestrem zostało zamknięte"
+
+registry.sync.not-saved:
+  en_US: "%{registry} is not a saved registry"
+  de_DE: "%{registry} ist keine gespeicherte Registry"
+  es_ES: "%{registry} no es un registro guardado"
+  fr_FR: "%{registry} n'est pas un registre enregistré"
+  pl_PL: "%{registry} nie jest zapisanym rejestrem"
+
+registry.sync.revision-before-start:
+  en_US: "Registry sent a revision before the subscription's initial response"
+  de_DE: "Die Registry hat vor der ersten Antwort des Abonnements eine Revision gesendet"
+  es_ES: "El registro envió una revisión antes de la respuesta inicial de la suscripción"
+  fr_FR: "Le registre a envoyé une révision avant la réponse initiale de l'abonnement"
+  pl_PL: "Rejestr wysłał rewizję przed początkową odpowiedzią subskrypcji"
+
+registry.sync.unreachable:
+  en_US: "%{registry} is unreachable: %{error}"
+  de_DE: "%{registry} ist nicht erreichbar: %{error}"
+  es_ES: "%{registry} no está accesible: %{error}"
+  fr_FR: "%{registry} est injoignable : %{error}"
+  pl_PL: "%{registry} jest nieosiągalny: %{error}"
+
+registry.sync.unrequested-replay:
+  en_US: "Registry resumed a subscription from a revision this server does not hold"
+  de_DE: "Die Registry hat ein Abonnement ab einer Revision fortgesetzt, die dieser Server nicht besitzt"
+  es_ES: "El registro reanudó una suscripción desde una revisión que este servidor no tiene"
+  fr_FR: "Le registre a repris un abonnement à partir d'une révision que ce serveur ne possède pas"
+  pl_PL: "Rejestr wznowił subskrypcję od rewizji, której ten serwer nie posiada"
+
 # sign/commitment/request.rs
 sign.commitment.request.unsupported-type:
   en_US: "Unsupported request commitment type %{ty}"
@@ -3003,6 +4162,14 @@ sign.commitment.request.unsupported-type:
   es_ES: "Tipo de compromiso de solicitud no admitido %{ty}"
   fr_FR: "Type d'engagement de requête non pris en charge %{ty}"
   pl_PL: "Nieobsługiwany typ zobowiązania żądania %{ty}"
+
+# sign/instance.rs
+sign.instance.invalid-database:
+  en_US: "Server identity database must be an object"
+  de_DE: "Die Datenbank der Serveridentität muss ein Objekt sein"
+  es_ES: "La base de datos de identidad del servidor debe ser un objeto"
+  fr_FR: "La base de données d'identité du serveur doit être un objet"
+  pl_PL: "Baza danych tożsamości serwera musi być obiektem"
 
 # sign/mod.rs
 sign.context-too-long:
@@ -3054,6 +4221,41 @@ sign.gpg.invalid-public-key:
   es_ES: "Use una clave pública de firma Ed25519 en formato PEM o GPG"
   fr_FR: "Utilisez une clé publique de signature Ed25519 au format PEM ou GPG"
   pl_PL: "Użyj publicznego klucza podpisującego Ed25519 w formacie PEM lub GPG"
+
+sign.session.malformed:
+  en_US: "malformed encrypted connection handshake"
+  de_DE: "fehlerhafter Handshake der verschlüsselten Verbindung"
+  es_ES: "negociación de conexión cifrada mal formada"
+  fr_FR: "négociation de connexion chiffrée mal formée"
+  pl_PL: "nieprawidłowe uzgadnianie szyfrowanego połączenia"
+
+sign.session.unsupported-protocol:
+  en_US: "unsupported encrypted connection protocol or version; update this client or the server"
+  de_DE: "nicht unterstütztes Protokoll oder nicht unterstützte Version der verschlüsselten Verbindung; aktualisieren Sie diesen Client oder den Server"
+  es_ES: "protocolo o versión de conexión cifrada no compatible; actualice este cliente o el servidor"
+  fr_FR: "protocole ou version de connexion chiffrée non pris en charge ; mettez à jour ce client ou le serveur"
+  pl_PL: "nieobsługiwany protokół lub wersja szyfrowanego połączenia; zaktualizuj tego klienta lub serwer"
+
+sign.session.wrong-target:
+  en_US: "the encrypted connection handshake was signed for a different endpoint"
+  de_DE: "der Handshake der verschlüsselten Verbindung wurde für einen anderen Endpunkt signiert"
+  es_ES: "la negociación de la conexión cifrada se firmó para otro punto de conexión"
+  fr_FR: "la négociation de la connexion chiffrée a été signée pour un autre point de terminaison"
+  pl_PL: "uzgadnianie szyfrowanego połączenia zostało podpisane dla innego punktu końcowego"
+
+service.exec.failed:
+  en_US: "Command exited with code %{code}"
+  de_DE: "Befehl wurde mit Code %{code} beendet"
+  es_ES: "El comando terminó con el código %{code}"
+  fr_FR: "La commande s'est terminée avec le code %{code}"
+  pl_PL: "Polecenie zakończyło się kodem %{code}"
+
+service.exec.timed-out:
+  en_US: "Command timed out and was terminated"
+  de_DE: "Zeitüberschreitung des Befehls; er wurde beendet"
+  es_ES: "El comando agotó el tiempo de espera y se terminó"
+  fr_FR: "La commande a expiré et a été arrêtée"
+  pl_PL: "Przekroczono limit czasu polecenia; zostało zakończone"
 
 service.mod.service-actor-held-after-shutdown:
   en_US: "ServiceActor held somewhere after actor shutdown"
@@ -3463,6 +4665,13 @@ context.cli.not-logged-in:
   pl_PL: "Nie zalogowano do %{host}; wprowadź hasło serwera, aby się zalogować."
 
 # context/rpc.rs
+context.rpc.registry-sync-unavailable:
+  en_US: "Registry synchronization is unavailable"
+  de_DE: "Die Synchronisierung der Registry ist nicht verfügbar"
+  es_ES: "La sincronización del registro no está disponible"
+  fr_FR: "La synchronisation du registre est indisponible"
+  pl_PL: "Synchronizacja rejestru jest niedostępna"
+
 context.rpc.rpc-context-dropped:
   en_US: "RpcContext is dropped"
   de_DE: "RpcContext wurde verworfen"
@@ -3555,6 +4764,22 @@ middleware.auth.unauthorized:
   fr_FR: "NON AUTORISÉ"
   pl_PL: "BRAK AUTORYZACJI"
 
+# diagnostic.rs
+diagnostic.prompt-server-password:
+  en_US: "Server password: "
+  de_DE: "Serverpasswort: "
+  es_ES: "Contraseña del servidor: "
+  fr_FR: "Mot de passe du serveur : "
+  pl_PL: "Hasło serwera: "
+
+# middleware/auth/password.rs
+middleware.auth.password-required:
+  en_US: "The server password is required."
+  de_DE: "Das Serverpasswort ist erforderlich."
+  es_ES: "Se requiere la contraseña del servidor."
+  fr_FR: "Le mot de passe du serveur est requis."
+  pl_PL: "Wymagane jest hasło serwera."
+
 # middleware/auth/session.rs
 middleware.auth.rate-limited-login:
   en_US: "Please limit login attempts to 3 per 20 seconds."
@@ -3605,6 +4830,20 @@ middleware.auth.invalid-request-signature:
   es_ES: "firma de solicitud no válida: no es válida para ninguna identidad que este servidor reconozca (nombre de host, dominio o dirección IP); probablemente la solicitud se firmó para una identidad de servidor diferente o con un cliente incompatible"
   fr_FR: "signature de requête invalide : invalide pour toute identité reconnue par ce serveur (nom d'hôte, domaine ou adresse IP) ; la requête a probablement été signée pour une identité de serveur différente ou par un client incompatible"
   pl_PL: "nieprawidłowy podpis żądania: nieważny dla żadnej tożsamości rozpoznawanej przez ten serwer (nazwa hosta, domena lub adres IP); żądanie zostało prawdopodobnie podpisane dla innej tożsamości serwera lub przez niezgodnego klienta"
+
+middleware.auth.request-body-too-large:
+  en_US: "Request body exceeds the configured size limit"
+  de_DE: "Der Anfragekörper überschreitet die konfigurierte Größenbegrenzung"
+  es_ES: "El cuerpo de la solicitud supera el límite de tamaño configurado"
+  fr_FR: "Le corps de la requête dépasse la taille maximale configurée"
+  pl_PL: "Treść żądania przekracza skonfigurowany limit rozmiaru"
+
+middleware.auth.session.client.clock-mismatch:
+  en_US: "This device's clock no longer matches the server's; try again"
+  de_DE: "Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut"
+  es_ES: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo"
+  fr_FR: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez"
+  pl_PL: "Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie"
 
 middleware.auth.timestamp-not-within-30s:
   en_US: "timestamp not within 30s of now; check this device's clock and the server's clock"
@@ -3780,6 +5019,76 @@ control.start-critical-task-check-failed:
   pl_PL: "Ostrzeżenie: zażądano uruchomienia usługi %{id}, ale sprawdzenie blokujących zadań krytycznych nie powiodło się"
 
 # shutdown.rs
+shared-volumes.access-denied:
+  en_US: "This service does not have the required volume access"
+  de_DE: "Dieser Dienst hat nicht den erforderlichen Zugriff auf das Volume"
+  es_ES: "Este servicio no tiene el acceso necesario al volumen"
+  fr_FR: "Ce service ne dispose pas de l'accès requis au volume"
+  pl_PL: "Ta usługa nie ma wymaganego dostępu do woluminu"
+
+shared-volumes.availability-watch-failed:
+  en_US: "Storage availability tracking failed: %{error}"
+  de_DE: "Die Überwachung der Speicherverfügbarkeit ist fehlgeschlagen: %{error}"
+  es_ES: "Falló el seguimiento de disponibilidad del almacenamiento: %{error}"
+  fr_FR: "Échec du suivi de disponibilité du stockage : %{error}"
+  pl_PL: "Śledzenie dostępności pamięci masowej nie powiodło się: %{error}"
+
+shared-volumes.backup-isolation:
+  en_US: "Volumes are inaccessible during service backup and restore"
+  de_DE: "Volumes sind während der Sicherung und Wiederherstellung eines Dienstes nicht zugänglich"
+  es_ES: "Los volúmenes no son accesibles durante la copia de seguridad y restauración de un servicio"
+  fr_FR: "Les volumes sont inaccessibles pendant la sauvegarde et la restauration d'un service"
+  pl_PL: "Woluminy są niedostępne podczas tworzenia kopii zapasowej i przywracania usługi"
+
+shared-volumes.invalid-drive:
+  en_US: "Select a detected external drive partition"
+  de_DE: "Eine erkannte externe Laufwerkspartition auswählen"
+  es_ES: "Selecciona una partición detectada de una unidad externa"
+  fr_FR: "Sélectionnez une partition de disque externe détectée"
+  pl_PL: "Wybierz wykrytą partycję dysku zewnętrznego"
+
+shared-volumes.invalid-path:
+  en_US: "Volume paths must stay within their permitted directory"
+  de_DE: "Volume-Pfade müssen innerhalb ihres zulässigen Verzeichnisses bleiben"
+  es_ES: "Las rutas de los volúmenes deben permanecer dentro de su directorio permitido"
+  fr_FR: "Les chemins des volumes doivent rester dans leur répertoire autorisé"
+  pl_PL: "Ścieżki woluminów muszą pozostawać w dozwolonym katalogu"
+
+shared-volumes.name-not-folder:
+  en_US: "A volume name must work as a folder name: no / and not . or .."
+  de_DE: "Ein Volume-Name muss als Ordnername taugen: kein / und nicht . oder .."
+  es_ES: "El nombre del volumen debe servir como nombre de carpeta: sin / y distinto de . o .."
+  fr_FR: "Le nom du volume doit pouvoir servir de nom de dossier : sans / et différent de . ou .."
+  pl_PL: "Nazwa woluminu musi nadawać się na nazwę folderu: bez / i inna niż . lub .."
+
+shared-volumes.name-required:
+  en_US: "Enter a volume name"
+  de_DE: "Einen Namen für das Volume eingeben"
+  es_ES: "Introduce un nombre para el volumen"
+  fr_FR: "Saisissez un nom de volume"
+  pl_PL: "Podaj nazwę woluminu"
+
+shared-volumes.name-taken:
+  en_US: "Another volume is already named %{name}"
+  de_DE: "Ein anderes Volume heißt bereits %{name}"
+  es_ES: "Ya existe otro volumen llamado %{name}"
+  fr_FR: "Un autre volume s'appelle déjà %{name}"
+  pl_PL: "Inny wolumin ma już nazwę %{name}"
+
+shared-volumes.not-cifs:
+  en_US: "Only CIFS share volumes can change their connection details"
+  de_DE: "Nur Volumes auf CIFS-Freigaben können ihre Verbindungsdaten ändern"
+  es_ES: "Solo los volúmenes de recursos compartidos CIFS pueden cambiar sus datos de conexión"
+  fr_FR: "Seuls les volumes de partages CIFS peuvent modifier leurs informations de connexion"
+  pl_PL: "Tylko woluminy udziałów CIFS mogą zmieniać dane połączenia"
+
+shared-volumes.source-unavailable:
+  en_US: "The volume source is unavailable. Check the source, network and credentials."
+  de_DE: "Die Volume-Quelle ist nicht verfügbar. Quelle, Netzwerk und Zugangsdaten prüfen."
+  es_ES: "La fuente del volumen no está disponible. Comprueba la fuente, la red y las credenciales."
+  fr_FR: "La source du volume est indisponible. Vérifiez la source, le réseau et les identifiants."
+  pl_PL: "Źródło woluminu jest niedostępne. Sprawdź źródło, sieć i dane uwierzytelniające."
+
 shutdown.beginning-restart:
   en_US: "Beginning server restart"
   de_DE: "Server-Neustart wird begonnen"
@@ -3837,6 +5146,13 @@ auth.couldnt-decode-password:
   fr_FR: "Impossible de décoder le mot de passe"
   pl_PL: "Nie można zdekodować hasła"
 
+auth.encrypted-session-required:
+  en_US: "An encrypted session is required for this password"
+  de_DE: "Für dieses Passwort ist eine verschlüsselte Sitzung erforderlich"
+  es_ES: "Se requiere una sesión cifrada para esta contraseña"
+  fr_FR: "Une session chiffrée est requise pour ce mot de passe"
+  pl_PL: "To hasło wymaga szyfrowanej sesji"
+
 auth.password-incorrect:
   en_US: "Password Incorrect"
   de_DE: "Passwort falsch"
@@ -3885,6 +5201,132 @@ tunnel.api.invalid-endpoint:
   es_ES: 'Introduce una dirección IPv4, IPv6 o un nombre DNS sin esquema, puerto ni ruta'
   fr_FR: 'Saisissez une adresse IPv4, IPv6 ou un nom DNS sans schéma, port ni chemin'
   pl_PL: 'Wprowadź adres IPv4, IPv6 lub nazwę DNS bez schematu, portu ani ścieżki'
+
+tunnel.api.invalid-name:
+  en_US: 'Names must not be empty or only whitespace, must contain no control characters, and must be at most %{max} characters long'
+  de_DE: 'Namen dürfen nicht leer sein oder nur aus Leerzeichen bestehen, keine Steuerzeichen enthalten und höchstens %{max} Zeichen lang sein'
+  es_ES: 'Los nombres no pueden estar vacíos ni contener solo espacios, no deben contener caracteres de control y deben tener como máximo %{max} caracteres'
+  fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
+  pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
+
+tunnel.forward.pcp.already-auto-dnat-other-client:
+  en_US: '%{source} is already an automatic DNAT forward for another client'
+  de_DE: '%{source} ist bereits eine automatische DNAT-Weiterleitung für einen anderen Client'
+  es_ES: '%{source} ya es un reenvío DNAT automático para otro cliente'
+  fr_FR: '%{source} est déjà une redirection DNAT automatique pour un autre client'
+  pl_PL: '%{source} jest już automatycznym przekierowaniem DNAT dla innego klienta'
+
+tunnel.forward.pcp.already-auto-dnat-range:
+  en_US: '%{source} is already an automatic DNAT range forward'
+  de_DE: '%{source} ist bereits eine automatische DNAT-Bereichsweiterleitung'
+  es_ES: '%{source} ya es un reenvío de rango DNAT automático'
+  fr_FR: '%{source} est déjà une redirection de plage DNAT automatique'
+  pl_PL: '%{source} jest już automatycznym przekierowaniem zakresu DNAT'
+
+tunnel.forward.pcp.already-dnat:
+  en_US: '%{source} is already a DNAT forward'
+  de_DE: '%{source} ist bereits eine DNAT-Weiterleitung'
+  es_ES: '%{source} ya es un reenvío DNAT'
+  fr_FR: '%{source} est déjà une redirection DNAT'
+  pl_PL: '%{source} jest już przekierowaniem DNAT'
+
+tunnel.forward.pcp.already-dnat-other-client:
+  en_US: '%{source} is already a DNAT forward for another client'
+  de_DE: '%{source} ist bereits eine DNAT-Weiterleitung für einen anderen Client'
+  es_ES: '%{source} ya es un reenvío DNAT para otro cliente'
+  fr_FR: '%{source} est déjà une redirection DNAT pour un autre client'
+  pl_PL: '%{source} jest już przekierowaniem DNAT dla innego klienta'
+
+tunnel.forward.pcp.already-dnat-range:
+  en_US: '%{source} is already a DNAT range forward'
+  de_DE: '%{source} ist bereits eine DNAT-Bereichsweiterleitung'
+  es_ES: '%{source} ya es un reenvío de rango DNAT'
+  fr_FR: '%{source} est déjà une redirection de plage DNAT'
+  pl_PL: '%{source} jest już przekierowaniem zakresu DNAT'
+
+tunnel.forward.pcp.diversion-setup-failed:
+  en_US: 'SNI diversion setup failed (code %{code})'
+  de_DE: 'Einrichtung der SNI-Umleitung fehlgeschlagen (Code %{code})'
+  es_ES: 'Error al configurar el desvío SNI (código %{code})'
+  fr_FR: 'Échec de la configuration du détournement SNI (code %{code})'
+  pl_PL: 'Nie udało się skonfigurować przekierowania SNI (kod %{code})'
+
+tunnel.forward.pcp.fallback-automatic-route:
+  en_US: 'fallback on %{source} is already an automatic route to %{target}'
+  de_DE: 'Fallback auf %{source} ist bereits eine automatische Route zu %{target}'
+  es_ES: 'el respaldo en %{source} ya es una ruta automática hacia %{target}'
+  fr_FR: 'le repli sur %{source} est déjà une route automatique vers %{target}'
+  pl_PL: 'trasa zapasowa na %{source} jest już automatyczną trasą do %{target}'
+
+tunnel.forward.pcp.fallback-held-by-other-client:
+  en_US: 'fallback on %{source} is held by another client'
+  de_DE: 'Fallback auf %{source} wird von einem anderen Client gehalten'
+  es_ES: 'el respaldo en %{source} pertenece a otro cliente'
+  fr_FR: 'le repli sur %{source} est détenu par un autre client'
+  pl_PL: 'trasa zapasowa na %{source} jest zajęta przez innego klienta'
+
+tunnel.forward.pcp.fallback-manual-route:
+  en_US: 'fallback on %{source} is already a manual route to %{target}'
+  de_DE: 'Fallback auf %{source} ist bereits eine manuelle Route zu %{target}'
+  es_ES: 'el respaldo en %{source} ya es una ruta manual hacia %{target}'
+  fr_FR: 'le repli sur %{source} est déjà une route manuelle vers %{target}'
+  pl_PL: 'trasa zapasowa na %{source} jest już ręczną trasą do %{target}'
+
+tunnel.forward.pcp.hostname-automatic-route:
+  en_US: 'SNI hostname %{hostname} on %{source} is already an automatic route to %{target}'
+  de_DE: 'SNI-Hostname %{hostname} auf %{source} ist bereits eine automatische Route zu %{target}'
+  es_ES: 'El nombre de host SNI %{hostname} en %{source} ya es una ruta automática hacia %{target}'
+  fr_FR: 'Le nom d’hôte SNI %{hostname} sur %{source} est déjà une route automatique vers %{target}'
+  pl_PL: 'Nazwa hosta SNI %{hostname} na %{source} jest już automatyczną trasą do %{target}'
+
+tunnel.forward.pcp.hostname-held-by-other-client:
+  en_US: 'SNI hostname %{hostname} on %{source} is held by another client'
+  de_DE: 'SNI-Hostname %{hostname} auf %{source} wird von einem anderen Client gehalten'
+  es_ES: 'El nombre de host SNI %{hostname} en %{source} pertenece a otro cliente'
+  fr_FR: 'Le nom d’hôte SNI %{hostname} sur %{source} est détenu par un autre client'
+  pl_PL: 'Nazwa hosta SNI %{hostname} na %{source} jest zajęta przez innego klienta'
+
+tunnel.forward.pcp.hostname-manual-route:
+  en_US: 'SNI hostname %{hostname} on %{source} is already a manual route to %{target}'
+  de_DE: 'SNI-Hostname %{hostname} auf %{source} ist bereits eine manuelle Route zu %{target}'
+  es_ES: 'El nombre de host SNI %{hostname} en %{source} ya es una ruta manual hacia %{target}'
+  fr_FR: 'Le nom d’hôte SNI %{hostname} sur %{source} est déjà une route manuelle vers %{target}'
+  pl_PL: 'Nazwa hosta SNI %{hostname} na %{source} jest już ręczną trasą do %{target}'
+
+tunnel.forward.pcp.not-sni-port:
+  en_US: '%{source} is not an SNI-demuxed port'
+  de_DE: '%{source} ist kein SNI-demultiplexter Port'
+  es_ES: '%{source} no es un puerto con demultiplexación SNI'
+  fr_FR: '%{source} n’est pas un port démultiplexé par SNI'
+  pl_PL: '%{source} nie jest portem z demultipleksacją SNI'
+
+tunnel.forward.pcp.overlaps-existing:
+  en_US: '%{source} overlaps an existing forward at %{conflict}'
+  de_DE: '%{source} überschneidet sich mit einer bestehenden Weiterleitung auf %{conflict}'
+  es_ES: '%{source} se superpone con un reenvío existente en %{conflict}'
+  fr_FR: '%{source} chevauche une redirection existante sur %{conflict}'
+  pl_PL: '%{source} nakłada się na istniejące przekierowanie na %{conflict}'
+
+tunnel.forward.pcp.sni-hostname-taken:
+  en_US: 'SNI hostname on %{source} is held by another client'
+  de_DE: 'SNI-Hostname auf %{source} wird von einem anderen Client gehalten'
+  es_ES: 'El nombre de host SNI en %{source} pertenece a otro cliente'
+  fr_FR: 'Le nom d’hôte SNI sur %{source} est détenu par un autre client'
+  pl_PL: 'Nazwa hosta SNI na %{source} jest zajęta przez innego klienta'
+
+tunnel.forward.pcp.sni-listener-failed:
+  en_US: 'SNI listener on %{source} could not bind'
+  de_DE: 'SNI-Listener auf %{source} konnte nicht gebunden werden'
+  es_ES: 'No se pudo enlazar el puerto de escucha SNI en %{source}'
+  fr_FR: 'L’écouteur SNI sur %{source} n’a pas pu être lié'
+  pl_PL: 'Nie udało się powiązać nasłuchiwania SNI na %{source}'
+
+util.actor.runtime-exited:
+  en_US: The task processor has stopped.
+  de_DE: Die Aufgabenverarbeitung wurde gestoppt.
+  es_ES: El procesador de tareas se ha detenido.
+  fr_FR: Le processeur de tâches est arrêté.
+  pl_PL: Przetwarzanie zadań zostało zatrzymane.
 
 util.crypto.invalid-backup-key:
   en_US: "The wrapped backup key is invalid or could not be authenticated."
@@ -4024,6 +5466,20 @@ util.rpc.unknown-scheme:
   pl_PL: "nieznany schemat: %{scheme}"
 
 # util/net.rs
+util.net.secure.invalid-message:
+  en_US: "Invalid encrypted WebSocket message"
+  de_DE: "Ungültige verschlüsselte WebSocket-Nachricht"
+  es_ES: "Mensaje WebSocket cifrado no válido"
+  fr_FR: "Message WebSocket chiffré invalide"
+  pl_PL: "Nieprawidłowa zaszyfrowana wiadomość WebSocket"
+
+util.net.secure.unexpected-peer:
+  en_US: "Encrypted connection authenticated an unexpected identity"
+  de_DE: "Die verschlüsselte Verbindung hat eine unerwartete Identität authentifiziert"
+  es_ES: "La conexión cifrada autenticó una identidad inesperada"
+  fr_FR: "La connexion chiffrée a authentifié une identité inattendue"
+  pl_PL: "Szyfrowane połączenie uwierzytelniło nieoczekiwaną tożsamość"
+
 util.net.websocket-ping-timeout:
   en_US: "Timeout: WebSocket did not respond to ping within %{timeout}"
   de_DE: "Zeitüberschreitung: WebSocket hat nicht innerhalb von %{timeout} auf Ping geantwortet"
@@ -4068,6 +5524,55 @@ help.arg.address:
   pl_PL: "Jeden z adresów powiązania (IP, <nazwa>.local lub domena), z :port, gdy obsługuje kilka portów; przyjmowany jest też HostnameInfo w JSON"
 
 
+help.arg.auth-key:
+  en_US: "Device key to enroll, in DER64 or PEM form"
+  de_DE: "Zu registrierender Geräteschlüssel im DER64- oder PEM-Format"
+  es_ES: "Clave de dispositivo a registrar, en formato DER64 o PEM"
+  fr_FR: "Clé d'appareil à enregistrer, au format DER64 ou PEM"
+  pl_PL: "Klucz urządzenia do zarejestrowania, w formacie DER64 lub PEM"
+
+help.arg.auth-key-name:
+  en_US: "Name shown for the key in the key list"
+  de_DE: "Name des Schlüssels in der Schlüsselliste"
+  es_ES: "Nombre que se muestra para la clave en la lista de claves"
+  fr_FR: "Nom affiché pour la clé dans la liste des clés"
+  pl_PL: "Nazwa klucza wyświetlana na liście kluczy"
+
+help.arg.backup-target-name:
+  en_US: "Backup target name"
+  de_DE: "Name des Sicherungsziels"
+  es_ES: "Nombre del destino de copia de seguridad"
+  fr_FR: "Nom de la cible de sauvegarde"
+  pl_PL: "Nazwa miejsca docelowego kopii zapasowej"
+
+help.arg.exec-stdin:
+  en_US: "Text written to the command's standard input"
+  de_DE: "Text, der in die Standardeingabe des Befehls geschrieben wird"
+  es_ES: "Texto escrito en la entrada estándar del comando"
+  fr_FR: "Texte écrit sur l'entrée standard de la commande"
+  pl_PL: "Tekst zapisywany na standardowe wejście polecenia"
+
+help.arg.exec-timeout-secs:
+  en_US: "Seconds before the command is terminated; defaults to 120"
+  de_DE: "Sekunden bis zum Beenden des Befehls; Standard ist 120"
+  es_ES: "Segundos antes de terminar el comando; por defecto 120"
+  fr_FR: "Secondes avant l'arrêt de la commande ; 120 par défaut"
+  pl_PL: "Sekundy do zakończenia polecenia; domyślnie 120"
+
+help.arg.gateway-automatic-dns:
+  en_US: "Use the DNS servers the gateway provides"
+  de_DE: "Die vom Gateway bereitgestellten DNS-Server verwenden"
+  es_ES: "Usar los servidores DNS que proporciona la puerta de enlace"
+  fr_FR: "Utiliser les serveurs DNS fournis par la passerelle"
+  pl_PL: "Używaj serwerów DNS dostarczanych przez bramę"
+
+help.arg.gateway-dns-server:
+  en_US: "Static DNS server; repeat for several"
+  de_DE: "Statischer DNS-Server; für mehrere wiederholen"
+  es_ES: "Servidor DNS estático; repetir para varios"
+  fr_FR: "Serveur DNS statique ; répéter pour plusieurs"
+  pl_PL: "Statyczny serwer DNS; powtórz dla kilku"
+
 help.arg.gua-wan:
   en_US: "Expose the IPv6 GUA to the WAN (false = LAN-only)"
   de_DE: "IPv6-GUA zum WAN freigeben (false = nur LAN)"
@@ -4081,6 +5586,13 @@ help.arg.all-revisions:
   es_ES: "Incluir revisiones reemplazadas de cada versión upstream"
   fr_FR: "Inclure les révisions remplacées de chaque version amont"
   pl_PL: "Uwzględnij zastąpione rewizje każdej wersji upstream"
+
+help.arg.allow-insecure-address:
+  en_US: "Accept plaintext traffic that devices on this network, or private networks routed to it over IPv4, can read and alter, including passwords"
+  de_DE: "Unverschlüsselten Datenverkehr akzeptieren, den Geräte in diesem Netzwerk oder über IPv4 dorthin gerouteten privaten Netzwerken einschließlich Passwörtern lesen und verändern können"
+  es_ES: "Aceptar tráfico sin cifrar que los dispositivos de esta red, o de redes privadas enrutadas hacia ella por IPv4, pueden leer y modificar, incluidas las contraseñas"
+  fr_FR: "Accepter le trafic en clair que les appareils de ce réseau, ou de réseaux privés acheminés vers celui-ci en IPv4, peuvent lire et modifier, y compris les mots de passe"
+  pl_PL: "Akceptuj nieszyfrowany ruch, w tym hasła, który urządzenia w tej sieci lub w sieciach prywatnych kierowanych do niej przez IPv4 mogą odczytywać i zmieniać"
 
 help.arg.allow-model-mismatch:
   en_US: "Allow database model mismatch"
@@ -4123,6 +5635,13 @@ help.arg.binding-enabled:
   es_ES: "Habilitar o deshabilitar este enlace"
   fr_FR: "Activer ou désactiver cette liaison"
   pl_PL: "Włącz lub wyłącz to powiązanie"
+
+help.arg.binding-ssl-port:
+  en_US: "Reassign the SSL port instead of the non-SSL port"
+  de_DE: "Den SSL-Port statt des Nicht-SSL-Ports neu zuweisen"
+  es_ES: "Reasignar el puerto SSL en lugar del puerto no SSL"
+  fr_FR: "Réattribuer le port SSL au lieu du port non SSL"
+  pl_PL: "Przypisz ponownie port SSL zamiast portu bez SSL"
 
 help.arg.ca-certificate:
   en_US: "PEM-encoded CA certificate"
@@ -4446,6 +5965,13 @@ help.arg.json-pointer:
   fr_FR: "Pointeur JSON vers une valeur spécifique"
   pl_PL: "Wskaźnik JSON do konkretnej wartości"
 
+help.arg.keep-cifs-password:
+  en_US: "Keep the stored password instead of prompting for one"
+  de_DE: "Das gespeicherte Passwort beibehalten statt danach zu fragen"
+  es_ES: "Conservar la contraseña guardada en lugar de solicitarla"
+  fr_FR: "Conserver le mot de passe enregistré au lieu de le demander"
+  pl_PL: "Zachowaj zapisane hasło zamiast o nie pytać"
+
 help.arg.keyboard-option:
   en_US: "Additional keyboard option"
   de_DE: "Zusätzliche Tastaturoption"
@@ -4558,6 +6084,20 @@ help.arg.mount-beneath:
   fr_FR: "Insérer sous le montage supérieur ; son démontage révèle ce montage"
   pl_PL: "Umieść pod najwyższym montowaniem; jego odmontowanie odsłoni to montowanie"
 
+help.arg.mount-readonly:
+  en_US: "Mount read-only"
+  de_DE: "Schreibgeschützt einhängen"
+  es_ES: "Montar en solo lectura"
+  fr_FR: "Monter en lecture seule"
+  pl_PL: "Zamontuj tylko do odczytu"
+
+help.arg.mountpoint:
+  en_US: "Path to mount at inside the subcontainer"
+  de_DE: "Einhängepfad im Subcontainer"
+  es_ES: "Ruta de montaje dentro del subcontenedor"
+  fr_FR: "Chemin de montage dans le sous-conteneur"
+  pl_PL: "Ścieżka montowania wewnątrz podkontenera"
+
 help.arg.multi-arch-s9pks:
   en_US: "Enable multi-architecture s9pk support"
   de_DE: "Multi-Architektur-s9pk-Unterstützung aktivieren"
@@ -4607,12 +6147,131 @@ help.arg.no-verify-sign:
   fr_FR: "Signer les engagements listés par le registre au lieu d'un s9pk local"
   pl_PL: "Podpisz zobowiązania wymienione w rejestrze zamiast lokalnego s9pk"
 
+help.arg.notification-data:
+  en_US: "Markdown details shown with the notification"
+  de_DE: "Markdown-Details, die mit der Benachrichtigung angezeigt werden"
+  es_ES: "Detalles en Markdown que se muestran con la notificación"
+  fr_FR: "Détails Markdown affichés avec la notification"
+  pl_PL: "Szczegóły w Markdown wyświetlane z powiadomieniem"
+
 help.arg.nowait:
   en_US: "Return immediately instead of waiting for graceful shutdown to complete"
   de_DE: "Sofort zurückkehren, anstatt auf den Abschluss des ordnungsgemäßen Herunterfahrens zu warten"
   es_ES: "Volver inmediatamente en lugar de esperar a que se complete el apagado controlado"
   fr_FR: "Renvoyer immédiatement au lieu d'attendre la fin de l'arrêt propre"
   pl_PL: "Zwróć natychmiast zamiast czekać na zakończenie kontrolowanego zamykania"
+
+help.arg.nut-bus:
+  en_US: "USB bus"
+  de_DE: "USB-Bus"
+  es_ES: "Bus USB"
+  fr_FR: "Bus USB"
+  pl_PL: "Magistrala USB"
+
+help.arg.nut-bus-port:
+  en_US: "USB port that pins a device without a serial number"
+  de_DE: "USB-Port, der ein Gerät ohne Seriennummer festlegt"
+  es_ES: "Puerto USB que fija un dispositivo sin número de serie"
+  fr_FR: "Port USB qui fixe un périphérique sans numéro de série"
+  pl_PL: "Port USB przypinający urządzenie bez numeru seryjnego"
+
+help.arg.nut-device-port:
+  en_US: "Device port, as reported by nut-scan"
+  de_DE: "Geräteport, wie von nut-scan gemeldet"
+  es_ES: "Puerto del dispositivo, tal como lo indica nut-scan"
+  fr_FR: "Port du périphérique, tel que signalé par nut-scan"
+  pl_PL: "Port urządzenia zgłoszony przez nut-scan"
+
+help.arg.nut-disabled:
+  en_US: "Store the settings without starting monitoring"
+  de_DE: "Die Einstellungen speichern, ohne die Überwachung zu starten"
+  es_ES: "Guardar la configuración sin iniciar la supervisión"
+  fr_FR: "Enregistrer les paramètres sans démarrer la surveillance"
+  pl_PL: "Zapisz ustawienia bez uruchamiania monitorowania"
+
+help.arg.nut-driver:
+  en_US: "NUT driver, as reported by nut-scan"
+  de_DE: "NUT-Treiber, wie von nut-scan gemeldet"
+  es_ES: "Controlador NUT, tal como lo indica nut-scan"
+  fr_FR: "Pilote NUT, tel que signalé par nut-scan"
+  pl_PL: "Sterownik NUT zgłoszony przez nut-scan"
+
+help.arg.nut-host:
+  en_US: "NUT server hostname or IP address"
+  de_DE: "Hostname oder IP-Adresse des NUT-Servers"
+  es_ES: "Nombre de host o dirección IP del servidor NUT"
+  fr_FR: "Nom d'hôte ou adresse IP du serveur NUT"
+  pl_PL: "Nazwa hosta lub adres IP serwera NUT"
+
+help.arg.nut-listen-all:
+  en_US: "Serve the UPS to other NUT clients on the network"
+  de_DE: "Die USV anderen NUT-Clients im Netzwerk bereitstellen"
+  es_ES: "Servir el SAI a otros clientes NUT de la red"
+  fr_FR: "Servir l'onduleur aux autres clients NUT du réseau"
+  pl_PL: "Udostępniaj UPS innym klientom NUT w sieci"
+
+help.arg.nut-monitor-username:
+  en_US: "Username for monitoring the remote UPS"
+  de_DE: "Benutzername für die Überwachung der entfernten USV"
+  es_ES: "Nombre de usuario para supervisar el SAI remoto"
+  fr_FR: "Nom d'utilisateur pour surveiller l'onduleur distant"
+  pl_PL: "Nazwa użytkownika do monitorowania zdalnego UPS"
+
+help.arg.nut-port:
+  en_US: "NUT server port"
+  de_DE: "Port des NUT-Servers"
+  es_ES: "Puerto del servidor NUT"
+  fr_FR: "Port du serveur NUT"
+  pl_PL: "Port serwera NUT"
+
+help.arg.nut-product:
+  en_US: "UPS product name"
+  de_DE: "Produktname der USV"
+  es_ES: "Nombre del producto del SAI"
+  fr_FR: "Nom du produit de l'onduleur"
+  pl_PL: "Nazwa produktu UPS"
+
+help.arg.nut-product-id:
+  en_US: "USB product ID"
+  de_DE: "USB-Produkt-ID"
+  es_ES: "ID de producto USB"
+  fr_FR: "Identifiant produit USB"
+  pl_PL: "Identyfikator produktu USB"
+
+help.arg.nut-remote-username:
+  en_US: "Username remote NUT clients authenticate with"
+  de_DE: "Benutzername, mit dem sich entfernte NUT-Clients anmelden"
+  es_ES: "Nombre de usuario con el que se autentican los clientes NUT remotos"
+  fr_FR: "Nom d'utilisateur des clients NUT distants"
+  pl_PL: "Nazwa użytkownika zdalnych klientów NUT"
+
+help.arg.nut-serial:
+  en_US: "UPS serial number"
+  de_DE: "Seriennummer der USV"
+  es_ES: "Número de serie del SAI"
+  fr_FR: "Numéro de série de l'onduleur"
+  pl_PL: "Numer seryjny UPS"
+
+help.arg.nut-ups-name:
+  en_US: "UPS name on the NUT server"
+  de_DE: "USV-Name auf dem NUT-Server"
+  es_ES: "Nombre del SAI en el servidor NUT"
+  fr_FR: "Nom de l'onduleur sur le serveur NUT"
+  pl_PL: "Nazwa UPS na serwerze NUT"
+
+help.arg.nut-vendor:
+  en_US: "UPS vendor name"
+  de_DE: "Herstellername der USV"
+  es_ES: "Nombre del fabricante del SAI"
+  fr_FR: "Nom du fabricant de l'onduleur"
+  pl_PL: "Nazwa producenta UPS"
+
+help.arg.nut-vendor-id:
+  en_US: "USB vendor ID"
+  de_DE: "USB-Hersteller-ID"
+  es_ES: "ID de fabricante USB"
+  fr_FR: "Identifiant fabricant USB"
+  pl_PL: "Identyfikator producenta USB"
 
 help.arg.nvidia-container:
   en_US: "Enable NVIDIA container support"
@@ -4720,6 +6379,13 @@ help.arg.pty-size:
   pl_PL: "Rozmiar terminala PTY (<wiersze>:<kolumny>[:<x>:<y>])"
 
 
+help.arg.push-endpoint:
+  en_US: "Push subscription endpoint URL"
+  de_DE: "Endpunkt-URL des Push-Abonnements"
+  es_ES: "URL del punto final de la suscripción push"
+  fr_FR: "URL du point de terminaison de l'abonnement push"
+  pl_PL: "Adres URL punktu końcowego subskrypcji push"
+
 help.arg.registry-hostname:
   en_US: "Registry server hostname"
   de_DE: "Registry-Server-Hostname"
@@ -4748,12 +6414,12 @@ help.arg.registry-name:
   fr_FR: "Nom du registre"
   pl_PL: "Nazwa rejestru"
 
-help.arg.registry-security-notifications:
-  en_US: "Enable OS security-update announcements from this registry"
-  de_DE: "Ankündigungen von OS-Sicherheitsupdates dieser Registry aktivieren"
-  es_ES: "Activar los avisos de actualizaciones de seguridad del SO de este registro"
-  fr_FR: "Activer les annonces de mises à jour de sécurité du système provenant de ce registre"
-  pl_PL: "Włącz powiadomienia o aktualizacjach bezpieczeństwa systemu z tego rejestru"
+help.arg.registry-mirror-of:
+  en_US: "Registry URL to mirror; this registry's index becomes read-only"
+  de_DE: "URL des zu spiegelnden Registrys; der Index dieses Registrys wird schreibgeschützt"
+  es_ES: "URL del registro que se reflejará; el índice de este registro pasa a ser de solo lectura"
+  fr_FR: "URL du registre à mettre en miroir ; l'index de ce registre passe en lecture seule"
+  pl_PL: "URL rejestru do odzwierciedlenia; indeks tego rejestru staje się tylko do odczytu"
 
 help.arg.registry-startwrt:
   en_US: "Serve StartWRT clients"
@@ -4818,6 +6484,13 @@ help.arg.server-id:
   fr_FR: "Identifiant unique du serveur"
   pl_PL: "Unikalny identyfikator serwera"
 
+help.arg.service-interface-id:
+  en_US: "Service interface identifier"
+  de_DE: "Kennung der Dienstschnittstelle"
+  es_ES: "Identificador de la interfaz de servicio"
+  fr_FR: "Identifiant de l'interface de service"
+  pl_PL: "Identyfikator interfejsu usługi"
+
 help.arg.set-as-default-outbound:
   en_US: "Set as the default outbound gateway"
   de_DE: "Als Standard-Ausgangs-Gateway festlegen"
@@ -4831,6 +6504,55 @@ help.arg.set-signer-name:
   es_ES: "Establecer el nombre del firmante"
   fr_FR: "Définir le nom du signataire"
   pl_PL: "Ustaw nazwę sygnatariusza"
+
+help.arg.shared-volume-disk-path:
+  en_US: "Directory on the partition, created if missing"
+  de_DE: "Verzeichnis auf der Partition, wird bei Bedarf erstellt"
+  es_ES: "Directorio en la partición; se crea si no existe"
+  fr_FR: "Répertoire sur la partition, créé s'il n'existe pas"
+  pl_PL: "Katalog na partycji, tworzony, jeśli nie istnieje"
+
+help.arg.shared-volume-grant-readonly:
+  en_US: "Grant read-only access"
+  de_DE: "Nur-Lese-Zugriff gewähren"
+  es_ES: "Conceder acceso de solo lectura"
+  fr_FR: "Accorder un accès en lecture seule"
+  pl_PL: "Przyznaj dostęp tylko do odczytu"
+
+help.arg.shared-volume-grant-revoke:
+  en_US: "Revoke the package's access"
+  de_DE: "Den Zugriff des Pakets entziehen"
+  es_ES: "Revocar el acceso del paquete"
+  fr_FR: "Révoquer l'accès du paquet"
+  pl_PL: "Odbierz pakietowi dostęp"
+
+help.arg.shared-volume-id:
+  en_US: "Shared volume ID"
+  de_DE: "Gemeinsame Volume-ID"
+  es_ES: "ID del volumen compartido"
+  fr_FR: "Identifiant du volume partagé"
+  pl_PL: "Identyfikator współdzielonego woluminu"
+
+help.arg.shared-volume-logicalname:
+  en_US: "Partition device path, e.g. /dev/sdb1"
+  de_DE: "Gerätepfad der Partition, z. B. /dev/sdb1"
+  es_ES: "Ruta del dispositivo de la partición, p. ej. /dev/sdb1"
+  fr_FR: "Chemin du périphérique de la partition, par ex. /dev/sdb1"
+  pl_PL: "Ścieżka urządzenia partycji, np. /dev/sdb1"
+
+help.arg.shared-volume-name:
+  en_US: "Shared volume name"
+  de_DE: "Name des gemeinsamen Volumes"
+  es_ES: "Nombre del volumen compartido"
+  fr_FR: "Nom du volume partagé"
+  pl_PL: "Nazwa współdzielonego woluminu"
+
+help.arg.shared-volume-subpath:
+  en_US: "Directory within the volume to mount"
+  de_DE: "Zu einhängendes Verzeichnis innerhalb des Volumes"
+  es_ES: "Directorio del volumen que se montará"
+  fr_FR: "Répertoire du volume à monter"
+  pl_PL: "Katalog woluminu do zamontowania"
 
 help.arg.signature-hash:
   en_US: "Hash for signature verification"
@@ -4944,6 +6666,13 @@ help.arg.squashfs-image-path:
   fr_FR: "Chemin vers le fichier image squashfs"
   pl_PL: "Ścieżka do pliku obrazu squashfs"
 
+help.arg.subcontainer-id:
+  en_US: "Subcontainer identifier"
+  de_DE: "Kennung des Subcontainers"
+  es_ES: "Identificador del subcontenedor"
+  fr_FR: "Identifiant du sous-conteneur"
+  pl_PL: "Identyfikator podkontenera"
+
 help.arg.subcontainer-name:
   en_US: "Guid of the subcontainer, or a prefix; use --name to select by name"
   de_DE: "Guid des Subcontainers oder ein Präfix davon; --name wählt nach Name aus"
@@ -4973,11 +6702,11 @@ help.arg.to-registry-url:
   pl_PL: "URL lub nazwa profilu rejestru docelowego do promowania"
 
 help.arg.token-name:
-  en_US: "Name shown for the token in the session list"
-  de_DE: "Name des Tokens in der Sitzungsliste"
-  es_ES: "Nombre que se muestra para el token en la lista de sesiones"
-  fr_FR: "Nom affiché pour le jeton dans la liste des sessions"
-  pl_PL: "Nazwa tokenu wyświetlana na liście sesji"
+  en_US: "Name shown for the token in the token list"
+  de_DE: "Name des Tokens in der Token-Liste"
+  es_ES: "Nombre que se muestra para el token en la lista de tokens"
+  fr_FR: "Nom affiché pour le jeton dans la liste des jetons"
+  pl_PL: "Nazwa tokenu wyświetlana na liście tokenów"
 
 help.arg.tor-proxy-url:
   en_US: "Tor SOCKS proxy URL"
@@ -5021,6 +6750,13 @@ help.arg.trusted-key-id:
   fr_FR: "Identifiant de la clé de confiance, tel qu'il apparaît dans la liste"
   pl_PL: "Identyfikator zaufanego klucza, taki jak na liście"
 
+help.arg.trusted-key-ids:
+  en_US: "Trusted key identifiers"
+  de_DE: "Kennungen vertrauenswürdiger Schlüssel"
+  es_ES: "Identificadores de claves de confianza"
+  fr_FR: "Identifiants des clés de confiance"
+  pl_PL: "Identyfikatory zaufanych kluczy"
+
 help.arg.trusted-key-name:
   en_US: "Name for the key; blank names each GPG key after its identity"
   de_DE: "Name des Schlüssels; leer benennt jeden GPG-Schlüssel nach seiner Identität"
@@ -5063,6 +6799,13 @@ help.arg.use-efi-boot:
   fr_FR: "Utiliser le mode de démarrage EFI"
   pl_PL: "Użyj trybu rozruchu EFI"
 
+help.arg.user-agent:
+  en_US: "User agent shown for the key in the key list"
+  de_DE: "User-Agent des Schlüssels in der Schlüsselliste"
+  es_ES: "Agente de usuario que se muestra para la clave en la lista de claves"
+  fr_FR: "Agent utilisateur affiché pour la clé dans la liste des clés"
+  pl_PL: "Agent użytkownika wyświetlany dla klucza na liście kluczy"
+
 help.arg.user-name:
   en_US: "User name to run as"
   de_DE: "Benutzername für die Ausführung"
@@ -5076,6 +6819,20 @@ help.arg.version-range:
   es_ES: "Restricción de rango de versión"
   fr_FR: "Contrainte de plage de version"
   pl_PL: "Ograniczenie zakresu wersji"
+
+help.arg.volume-ids-to-backup:
+  en_US: "Volume IDs to back up; omitted selects all volumes"
+  de_DE: "Zu sichernde Volume-IDs; ohne Angabe werden alle Volumes ausgewählt"
+  es_ES: "IDs de volúmenes para respaldar; si se omiten, se seleccionan todos"
+  fr_FR: "Identifiants des volumes à sauvegarder ; tous sont sélectionnés si omis"
+  pl_PL: "Identyfikatory woluminów do skopiowania; pominięcie wybiera wszystkie"
+
+help.arg.volume-ids-to-restore:
+  en_US: "Volume backup IDs to restore as new local volumes"
+  de_DE: "IDs der Volume-Sicherungen, die als neue lokale Volumes wiederhergestellt werden"
+  es_ES: "IDs de copias de seguridad para restaurar como nuevos volúmenes locales"
+  fr_FR: "Identifiants des sauvegardes à restaurer comme nouveaux volumes locaux"
+  pl_PL: "Identyfikatory kopii zapasowych do przywrócenia jako nowe woluminy lokalne"
 
 help.arg.wifi-country-code:
   en_US: "ISO 3166-1 alpha-2 WiFi country code"
@@ -5140,6 +6897,20 @@ help.arg.asset-url:
   fr_FR: "URL de la ressource"
   pl_PL: "URL zasobu"
 
+help.arg.backup-history-limit:
+  en_US: "Maximum number of backups to return"
+  de_DE: "Maximale Anzahl zurückzugebender Sicherungen"
+  es_ES: "Número máximo de copias de seguridad a devolver"
+  fr_FR: "Nombre maximum de sauvegardes à retourner"
+  pl_PL: "Maksymalna liczba kopii zapasowych do zwrócenia"
+
+help.arg.backup-history-offset:
+  en_US: "Number of most recent backups to skip"
+  de_DE: "Anzahl der neuesten Sicherungen, die übersprungen werden"
+  es_ES: "Número de copias de seguridad más recientes que se omiten"
+  fr_FR: "Nombre de sauvegardes les plus récentes à ignorer"
+  pl_PL: "Liczba najnowszych kopii zapasowych do pominięcia"
+
 help.arg.backup-password:
   en_US: "Password for backup encryption"
   de_DE: "Passwort für Backup-Verschlüsselung"
@@ -5189,6 +6960,20 @@ help.arg.cifs-username:
   fr_FR: "Nom d'utilisateur d'authentification CIFS"
   pl_PL: "Nazwa użytkownika uwierzytelniania CIFS"
 
+help.arg.registry-default-locale:
+  en_US: "Locale the registry's own text falls back to, such as en_US"
+  de_DE: "Gebietsschema, auf das die eigenen Texte des Registrys zurückfallen, z. B. en_US"
+  es_ES: "Configuración regional a la que recurren los textos propios del registro, como en_US"
+  fr_FR: "Paramètre régional de repli pour les textes propres au registre, par exemple en_US"
+  pl_PL: "Ustawienia regionalne, do których wracają własne teksty rejestru, np. en_US"
+
+help.arg.clear-registry-default-locale:
+  en_US: "Remove the registry default locale"
+  de_DE: "Das Standard-Gebietsschema des Registrys entfernen"
+  es_ES: "Eliminar la configuración regional predeterminada del registro"
+  fr_FR: "Supprimer le paramètre régional par défaut du registre"
+  pl_PL: "Usuń domyślne ustawienia regionalne rejestru"
+
 help.arg.clear-registry-description:
   en_US: "Remove the registry description"
   de_DE: "Die Registry-Beschreibung entfernen"
@@ -5216,6 +7001,27 @@ help.arg.db-apply-expr:
   es_ES: "Expresión de parche de base de datos a aplicar"
   fr_FR: "Expression de patch de base de données à appliquer"
   pl_PL: "Wyrażenie łatki bazy danych do zastosowania"
+
+help.arg.db-depth:
+  en_US: "Levels kept below the dumped subtree; deeper objects and arrays become empty"
+  de_DE: "Beibehaltene Ebenen unterhalb des ausgegebenen Teilbaums; tiefere Objekte und Arrays werden leer"
+  es_ES: "Niveles conservados bajo el subárbol volcado; los objetos y arreglos más profundos quedan vacíos"
+  fr_FR: "Niveaux conservés sous le sous-arbre exporté ; les objets et tableaux plus profonds deviennent vides"
+  pl_PL: "Poziomy zachowane poniżej zrzucanego poddrzewa; głębsze obiekty i tablice stają się puste"
+
+help.arg.db-exclude:
+  en_US: "JSON pointer to remove from the included data, relative to the dumped subtree; '*' matches any one segment"
+  de_DE: "JSON-Zeiger, der aus den einbezogenen Daten entfernt wird, relativ zum ausgegebenen Teilbaum; '*' passt auf ein beliebiges Segment"
+  es_ES: "Puntero JSON que se elimina de los datos incluidos, relativo al subárbol volcado; '*' coincide con cualquier segmento"
+  fr_FR: "Pointeur JSON à retirer des données incluses, relatif au sous-arbre exporté ; '*' correspond à un segment quelconque"
+  pl_PL: "Wskaźnik JSON usuwany z uwzględnionych danych, względem zrzucanego poddrzewa; '*' pasuje do dowolnego segmentu"
+
+help.arg.db-include:
+  en_US: "JSON pointer to keep, relative to the dumped subtree; '*' matches any one segment. Omitted keeps everything"
+  de_DE: "Beizubehaltender JSON-Zeiger, relativ zum ausgegebenen Teilbaum; '*' passt auf ein beliebiges Segment. Ohne Angabe bleibt alles erhalten"
+  es_ES: "Puntero JSON que se conserva, relativo al subárbol volcado; '*' coincide con cualquier segmento. Si se omite, se conserva todo"
+  fr_FR: "Pointeur JSON à conserver, relatif au sous-arbre exporté ; '*' correspond à un segment quelconque. Sans valeur, tout est conservé"
+  pl_PL: "Wskaźnik JSON do zachowania, względem zrzucanego poddrzewa; '*' pasuje do dowolnego segmentu. Pominięcie zachowuje wszystko"
 
 help.arg.db-path:
   en_US: "Path to the database"
@@ -5505,6 +7311,55 @@ help.arg.reset-reason:
   fr_FR: "Raison de la réinitialisation"
   pl_PL: "Powód resetowania"
 
+help.arg.reader-id:
+  en_US: "ID of the reader key"
+  de_DE: "ID des Leserschlüssels"
+  es_ES: "ID de la clave de lector"
+  fr_FR: "ID de la clé de lecteur"
+  pl_PL: "Identyfikator klucza czytelnika"
+
+help.arg.reader-key:
+  en_US: "Ed25519 public key of the reader, in PEM or DER Base64 format"
+  de_DE: "Öffentlicher Ed25519-Schlüssel des Lesers im PEM- oder DER-Base64-Format"
+  es_ES: "Clave pública Ed25519 del lector, en formato PEM o DER Base64"
+  fr_FR: "Clé publique Ed25519 du lecteur, au format PEM ou DER Base64"
+  pl_PL: "Klucz publiczny Ed25519 czytelnika w formacie PEM lub DER Base64"
+
+help.arg.reader-label:
+  en_US: "Label identifying the reader key"
+  de_DE: "Bezeichnung des Leserschlüssels"
+  es_ES: "Etiqueta que identifica la clave de lector"
+  fr_FR: "Libellé identifiant la clé de lecteur"
+  pl_PL: "Etykieta identyfikująca klucz czytelnika"
+
+help.arg.private-s9pk:
+  en_US: "Host the s9pk encrypted with a key derived from your identity, visible only to admins, publishers, and the given readers"
+  de_DE: "Das s9pk verschlüsselt mit einem aus Ihrer Identität abgeleiteten Schlüssel hosten, sichtbar nur für Administratoren, Herausgeber und die angegebenen Leser"
+  es_ES: "Alojar el s9pk cifrado con una clave derivada de su identidad, visible solo para administradores, publicadores y los lectores indicados"
+  fr_FR: "Héberger le s9pk chiffré avec une clé dérivée de votre identité, visible uniquement par les administrateurs, les éditeurs et les lecteurs indiqués"
+  pl_PL: "Hostuj s9pk zaszyfrowany kluczem pochodzącym z Twojej tożsamości, widoczny tylko dla administratorów, wydawców i wskazanych czytelników"
+
+help.arg.private-s9pk-mirror:
+  en_US: "Verify ciphertext with the registry's stored s9pk key"
+  de_DE: "Den Chiffretext mit dem im Registry gespeicherten s9pk-Schlüssel überprüfen"
+  es_ES: "Verificar el texto cifrado con la clave s9pk almacenada en el registro"
+  fr_FR: "Vérifier le texte chiffré avec la clé s9pk stockée dans le registre"
+  pl_PL: "Zweryfikuj szyfrogram za pomocą klucza s9pk przechowywanego w rejestrze"
+
+help.arg.s9pk-reader-key:
+  en_US: "Registered reader key allowed to see the private s9pk, in PEM or DER Base64 format"
+  de_DE: "Registrierter Leserschlüssel, der das private s9pk sehen darf, im PEM- oder DER-Base64-Format"
+  es_ES: "Clave de lector registrada que puede ver el s9pk privado, en formato PEM o DER Base64"
+  fr_FR: "Clé de lecteur enregistrée autorisée à voir le s9pk privé, au format PEM ou DER Base64"
+  pl_PL: "Zarejestrowany klucz czytelnika uprawniony do wyświetlania prywatnego s9pk, w formacie PEM lub DER Base64"
+
+help.arg.encrypted-s9pk-output-path:
+  en_US: "Path to write the encrypted s9pk to, or - for stdout; defaults to <stem>.encrypted.s9pk beside the input"
+  de_DE: "Pfad für das verschlüsselte s9pk oder - für die Standardausgabe; standardmäßig <stem>.encrypted.s9pk neben der Eingabe"
+  es_ES: "Ruta donde escribir el s9pk cifrado, o - para la salida estándar; por defecto <stem>.encrypted.s9pk junto a la entrada"
+  fr_FR: "Chemin où écrire le s9pk chiffré, ou - pour la sortie standard ; par défaut <stem>.encrypted.s9pk à côté de l'entrée"
+  pl_PL: "Ścieżka zapisu zaszyfrowanego s9pk lub - dla standardowego wyjścia; domyślnie <stem>.encrypted.s9pk obok pliku wejściowego"
+
 help.arg.s9pk-file-path:
   en_US: "Path to s9pk package file"
   de_DE: "Pfad zur s9pk-Paketdatei"
@@ -5555,11 +7410,11 @@ help.arg.ssh-fingerprint:
   pl_PL: "Odcisk palca klucza SSH"
 
 help.arg.ssh-public-key:
-  en_US: "SSH public key"
-  de_DE: "Öffentlicher SSH-Schlüssel"
-  es_ES: "Clave pública SSH"
-  fr_FR: "Clé publique SSH"
-  pl_PL: "Klucz publiczny SSH"
+  en_US: "SSH public key, passed as one quoted argument, e.g. \"$(cat ~/.ssh/id_ed25519.pub)\""
+  de_DE: "Öffentlicher SSH-Schlüssel, als ein Argument in Anführungszeichen übergeben, z. B. \"$(cat ~/.ssh/id_ed25519.pub)\""
+  es_ES: "Clave pública SSH, pasada como un único argumento entre comillas, p. ej. \"$(cat ~/.ssh/id_ed25519.pub)\""
+  fr_FR: "Clé publique SSH, passée comme un seul argument entre guillemets, p. ex. \"$(cat ~/.ssh/id_ed25519.pub)\""
+  pl_PL: "Klucz publiczny SSH, przekazany jako jeden argument w cudzysłowie, np. \"$(cat ~/.ssh/id_ed25519.pub)\""
 
 help.arg.tunnel-ip-address:
   en_US: "Tunnel server IP address"
@@ -5574,13 +7429,6 @@ help.arg.tunnel-name:
   es_ES: "Nombre del túnel"
   fr_FR: "Nom du tunnel"
   pl_PL: "Nazwa tunelu"
-
-help.arg.version-headline:
-  en_US: "Short headline for the version"
-  de_DE: "Kurze Überschrift für die Version"
-  es_ES: "Título corto para la versión"
-  fr_FR: "Titre court pour la version"
-  pl_PL: "Krótki nagłówek dla wersji"
 
 help.arg.wifi-enabled:
   en_US: "Enable or disable WiFi"
@@ -5821,6 +7669,13 @@ about.add-remove-update-backup-target:
   fr_FR: "Ajouter, supprimer ou mettre à jour une cible de sauvegarde"
   pl_PL: "Dodaj, usuń lub zaktualizuj cel kopii zapasowej"
 
+about.add-registry-reader:
+  en_US: "Register a key that private s9pks can grant read access to"
+  de_DE: "Einen Schlüssel registrieren, dem private s9pks Lesezugriff gewähren können"
+  es_ES: "Registrar una clave a la que los s9pk privados pueden conceder acceso de lectura"
+  fr_FR: "Enregistrer une clé à laquelle des s9pk privés peuvent accorder un accès en lecture"
+  pl_PL: "Zarejestruj klucz, któremu prywatne s9pk mogą przyznać dostęp do odczytu"
+
 about.add-signer:
   en_US: "Add signer"
   de_DE: "Unterzeichner hinzufügen"
@@ -6019,11 +7874,11 @@ about.commands-add-sign-remove-get-assets:
   pl_PL: "Polecenia dodania, podpisania, usunięcia lub pobrania zasobów rejestru"
 
 about.commands-auth-tokens:
-  en_US: "Create bearer tokens for API clients"
-  de_DE: "Bearer-Tokens für API-Clients erstellen"
-  es_ES: "Crear tokens de portador para clientes de la API"
-  fr_FR: "Créer des jetons porteurs pour les clients de l'API"
-  pl_PL: "Twórz tokeny okaziciela dla klientów API"
+  en_US: "Create, list and revoke bearer tokens for API clients"
+  de_DE: "Bearer-Tokens für API-Clients erstellen, auflisten und widerrufen"
+  es_ES: "Crear, listar y revocar tokens de portador para clientes de la API"
+  fr_FR: "Créer, lister et révoquer des jetons porteurs pour les clients de l'API"
+  pl_PL: "Twórz, wyświetlaj i unieważniaj tokeny okaziciela dla klientów API"
 
 about.commands-authentication:
   en_US: "Commands related to Authentication i.e. login, logout"
@@ -6045,6 +7900,13 @@ about.commands-backup:
   es_ES: "Comandos relacionados con la creación de respaldos y destinos de respaldo"
   fr_FR: "Commandes liées à la création de sauvegardes et aux cibles de sauvegarde"
   pl_PL: "Polecenia związane z tworzeniem kopii zapasowych i celami kopii zapasowych"
+
+about.commands-backup-history:
+  en_US: "Commands related to backup history"
+  de_DE: "Befehle zum Sicherungsverlauf"
+  es_ES: "Comandos relacionados con el historial de copias de seguridad"
+  fr_FR: "Commandes liées à l'historique des sauvegardes"
+  pl_PL: "Polecenia związane z historią kopii zapasowych"
 
 about.commands-backup-target:
   en_US: "Commands related to a backup target"
@@ -6068,11 +7930,11 @@ about.commands-diagnostic:
   pl_PL: "Polecenia wyświetlania logów, restartu serwera itp."
 
 about.commands-disk:
-  en_US: "Commands for listing disk info and repairing"
-  de_DE: "Befehle zum Auflisten von Festplatteninfo und Reparieren"
-  es_ES: "Comandos para listar información de disco y reparar"
-  fr_FR: "Commandes pour lister les informations de disque et réparer"
-  pl_PL: "Polecenia wyświetlania informacji o dysku i naprawy"
+  en_US: "Commands for formatting and repairing drives"
+  de_DE: "Befehle zum Formatieren und Reparieren von Laufwerken"
+  es_ES: "Comandos para formatear y reparar unidades"
+  fr_FR: "Commandes de formatage et de réparation des disques"
+  pl_PL: "Polecenia formatowania i naprawy dysków"
 
 about.commands-display-file-paths-contents-manifest:
   en_US: "Commands to display file paths, file contents, or manifest"
@@ -6270,6 +8132,20 @@ about.commands-registry-info:
   fr_FR: "Afficher ou modifier les informations du registre"
   pl_PL: "Wyświetl lub edytuj informacje rejestru"
 
+about.commands-registry-readers:
+  en_US: "Commands to add, list, edit, or remove registry reader keys"
+  de_DE: "Befehle zum Hinzufügen, Auflisten, Bearbeiten oder Entfernen von Leserschlüsseln der Registry"
+  es_ES: "Comandos para agregar, listar, editar o eliminar claves de lector del registro"
+  fr_FR: "Commandes pour ajouter, lister, modifier ou supprimer les clés de lecteur du registre"
+  pl_PL: "Polecenia do dodawania, wyświetlania, edytowania lub usuwania kluczy czytelników rejestru"
+
+about.commands-package-version:
+  en_US: "Commands for a single version of a package"
+  de_DE: "Befehle für eine einzelne Version eines Pakets"
+  es_ES: "Comandos para una sola versión de un paquete"
+  fr_FR: "Commandes pour une seule version d'un paquet"
+  pl_PL: "Polecenia dla pojedynczej wersji pakietu"
+
 about.commands-remove-assets:
   en_US: "Commands to remove image, iso, or squashfs files"
   de_DE: "Befehle zum Entfernen von Image-, ISO- oder Squashfs-Dateien"
@@ -6333,6 +8209,13 @@ about.commands-tunnel-web:
   fr_FR: "Commandes pour gérer l'interface web du tunnel"
   pl_PL: "Polecenia do zarządzania interfejsem webowym tunelu"
 
+about.commands-volume-backups:
+  en_US: "Commands related to volume backups"
+  de_DE: "Befehle für Volume-Sicherungen"
+  es_ES: "Comandos relacionados con las copias de seguridad de volúmenes"
+  fr_FR: "Commandes relatives aux sauvegardes de volumes"
+  pl_PL: "Polecenia dotyczące kopii zapasowych woluminów"
+
 about.commands-wifi:
   en_US: "Commands related to wifi networks i.e. add, connect, delete"
   de_DE: "Befehle zu WLAN-Netzwerken, z.B. hinzufügen, verbinden, löschen"
@@ -6395,13 +8278,6 @@ about.disable-webserver:
   es_ES: "Desactivar el servidor web"
   fr_FR: "Désactiver le serveur web"
   pl_PL: "Wyłącz serwer internetowy"
-
-about.display-all-auth-sessions:
-  en_US: "Display all auth sessions"
-  de_DE: "Alle Authentifizierungssitzungen anzeigen"
-  es_ES: "Mostrar todas las sesiones de autenticación"
-  fr_FR: "Afficher toutes les sessions d'authentification"
-  pl_PL: "Wyświetl wszystkie sesje uwierzytelniania"
 
 about.display-current-api:
   en_US: "Display the current api specification"
@@ -6578,6 +8454,20 @@ about.echo-message:
   fr_FR: "Renvoyer un message"
   pl_PL: "Odzew wiadomości"
 
+about.edit-os-version:
+  en_US: "Edit OS version metadata; omitted fields remain unchanged"
+  de_DE: "Metadaten einer OS-Version bearbeiten; ausgelassene Felder bleiben unverändert"
+  es_ES: "Editar metadatos de una versión del SO; los campos omitidos no cambian"
+  fr_FR: "Modifier les métadonnées d'une version du système ; les champs omis restent inchangés"
+  pl_PL: "Edytuj metadane wersji systemu; pominięte pola pozostają bez zmian"
+
+about.edit-registry-reader:
+  en_US: "Change the label of a registry reader key"
+  de_DE: "Die Bezeichnung eines Leserschlüssels der Registry ändern"
+  es_ES: "Cambiar la etiqueta de una clave de lector del registro"
+  fr_FR: "Modifier le libellé d'une clé de lecteur du registre"
+  pl_PL: "Zmień etykietę klucza czytelnika rejestru"
+
 about.edit-s9pk-manifest:
   en_US: "Edit s9pk manifest"
   de_DE: "s9pk-Manifest bearbeiten"
@@ -6591,6 +8481,13 @@ about.edit-signer:
   es_ES: "Editar información del firmante"
   fr_FR: "Modifier les informations du signataire"
   pl_PL: "Edytuj informacje o podpisującym"
+
+about.encrypt-s9pk:
+  en_US: "Write an s9pk encrypted with the key your identity derives for it, for hosting a private s9pk"
+  de_DE: "Ein s9pk schreiben, verschlüsselt mit dem Schlüssel, den Ihre Identität dafür ableitet, um ein privates s9pk zu hosten"
+  es_ES: "Escribir un s9pk cifrado con la clave que su identidad deriva para él, para alojar un s9pk privado"
+  fr_FR: "Écrire un s9pk chiffré avec la clé que votre identité en dérive, pour héberger un s9pk privé"
+  pl_PL: "Zapisz s9pk zaszyfrowany kluczem wyprowadzonym dla niego z Twojej tożsamości, aby hostować prywatny s9pk"
 
 about.enable-disable-wifi:
   en_US: "Enable or disable wifi"
@@ -6838,6 +8735,13 @@ about.list-admin-signers:
   fr_FR: "Lister les signataires administrateurs"
   pl_PL: "Wyświetl sygnatariuszy administratorów"
 
+about.list-auth-tokens:
+  en_US: "List bearer tokens"
+  de_DE: "Bearer-Tokens auflisten"
+  es_ES: "Listar tokens de portador"
+  fr_FR: "Lister les jetons porteurs"
+  pl_PL: "Wyświetl tokeny okaziciela"
+
 about.list-authorized-keys:
   en_US: "List authorized keys"
   de_DE: "Autorisierte Schlüssel auflisten"
@@ -6852,6 +8756,13 @@ about.list-available-wifi-networks:
   fr_FR: "Lister les réseaux wifi disponibles"
   pl_PL: "Wyświetl dostępne sieci wifi"
 
+about.list-backup-history:
+  en_US: "List past backups and their reports, newest first"
+  de_DE: "Vergangene Sicherungen und ihre Berichte auflisten, neueste zuerst"
+  es_ES: "Listar las copias de seguridad anteriores y sus informes, de la más reciente a la más antigua"
+  fr_FR: "Lister les sauvegardes passées et leurs rapports, les plus récentes en premier"
+  pl_PL: "Wyświetl poprzednie kopie zapasowe i ich raporty, od najnowszych"
+
 about.list-bindings-for-host:
   en_US: "List bindings for a host"
   de_DE: "Bindungen für einen Host auflisten"
@@ -6865,13 +8776,6 @@ about.list-devices-in-subnet:
   es_ES: "Listar dispositivos en una subred"
   fr_FR: "Lister les appareils dans un sous-réseau"
   pl_PL: "Wyświetl urządzenia w podsieci"
-
-about.list-disk-info:
-  en_US: "List disk information"
-  de_DE: "Festplatteninformationen auflisten"
-  es_ES: "Listar información del disco"
-  fr_FR: "Lister les informations du disque"
-  pl_PL: "Wyświetl informacje o dysku"
 
 about.list-existing-backup-targets:
   en_US: "List existing backup targets"
@@ -6922,13 +8826,6 @@ about.list-onion-services-with-keys-in-store:
   fr_FR: "Lister les services onion avec des clés en stockage"
   pl_PL: "Wyświetl usługi onion z kluczami w magazynie"
 
-about.list-or-kill-auth-sessions:
-  en_US: "List or kill auth sessions"
-  de_DE: "Authentifizierungssitzungen auflisten oder beenden"
-  es_ES: "Listar o terminar sesiones de autenticación"
-  fr_FR: "Lister ou terminer les sessions d'authentification"
-  pl_PL: "Wyświetl lub zakończ sesje uwierzytelniania"
-
 about.list-os-versions-index:
   en_US: "List OS versions index"
   de_DE: "Index der Betriebssystemversionen auflisten"
@@ -6970,6 +8867,20 @@ about.list-registry-info-packages:
   es_ES: "Listar información del registro y paquetes"
   fr_FR: "Lister les informations du registre et les packages"
   pl_PL: "Wyświetl informacje o rejestrze i pakiety"
+
+about.list-registry-readers:
+  en_US: "List registry reader keys"
+  de_DE: "Leserschlüssel der Registry auflisten"
+  es_ES: "Listar las claves de lector del registro"
+  fr_FR: "Lister les clés de lecteur du registre"
+  pl_PL: "Wyświetl klucze czytelników rejestru"
+
+about.export-package-version:
+  en_US: "Export a package version as stored, with its private keystreams and reader keys, for promotion"
+  de_DE: "Eine Paketversion wie gespeichert exportieren, mit ihren privaten Schlüsselströmen und Leserschlüsseln, zum Übertragen"
+  es_ES: "Exportar una versión de un paquete tal como está almacenada, con sus flujos de clave privados y claves de lector, para promoverla"
+  fr_FR: "Exporter une version de paquet telle que stockée, avec ses flux de clés privés et ses clés de lecteur, pour la promotion"
+  pl_PL: "Eksportuj wersję pakietu w postaci zapisanej, z jej prywatnymi strumieniami kluczy i kluczami czytelników, do promowania"
 
 about.list-signers:
   en_US: "List signers"
@@ -7174,6 +9085,13 @@ about.select-s9pk-for-device:
   fr_FR: "Sélectionner le meilleur s9pk compatible pour un appareil cible"
   pl_PL: "Wybierz najlepiej kompatybilny s9pk dla urządzenia docelowego"
 
+about.reassign-binding-port:
+  en_US: "Change a binding's assigned external port"
+  de_DE: "Den zugewiesenen externen Port einer Bindung ändern"
+  es_ES: "Cambiar el puerto externo asignado de una vinculación"
+  fr_FR: "Modifier le port externe attribué à une liaison"
+  pl_PL: "Zmień przypisany port zewnętrzny powiązania"
+
 about.rebuild-service-container:
   en_US: "Rebuild service container"
   de_DE: "Dienst-Container neu erstellen"
@@ -7201,6 +9119,13 @@ about.remove-admin-signer:
   es_ES: "Eliminar firmante de administrador"
   fr_FR: "Supprimer le signataire administrateur"
   pl_PL: "Usuń sygnatariusza administratora"
+
+about.remove-auth-tokens:
+  en_US: "Revoke bearer tokens"
+  de_DE: "Bearer-Tokens widerrufen"
+  es_ES: "Revocar tokens de portador"
+  fr_FR: "Révoquer des jetons porteurs"
+  pl_PL: "Unieważnij tokeny okaziciela"
 
 about.remove-authorized-key:
   en_US: "Remove authorized key"
@@ -7306,6 +9231,13 @@ about.remove-package-signer:
   es_ES: "Eliminar firmante de paquete"
   fr_FR: "Supprimer le signataire du package"
   pl_PL: "Usuń sygnatariusza pakietu"
+
+about.remove-registry-reader:
+  en_US: "Remove a registry reader key and revoke it from every private s9pk"
+  de_DE: "Einen Leserschlüssel der Registry entfernen und ihn für jedes private s9pk widerrufen"
+  es_ES: "Eliminar una clave de lector del registro y revocarla de cada s9pk privado"
+  fr_FR: "Supprimer une clé de lecteur du registre et la révoquer de chaque s9pk privé"
+  pl_PL: "Usuń klucz czytelnika rejestru i odwołaj go ze wszystkich prywatnych s9pk"
 
 about.remove-signer:
   en_US: "Remove signer and all their authorizations"
@@ -7433,6 +9365,13 @@ about.set-os-registry:
   fr_FR: "Utiliser un registre connecté pour les mises à jour de StartOS"
   pl_PL: "Używaj połączonego rejestru do aktualizacji StartOS"
 
+about.test-push-subscription:
+  en_US: "Send a test notification to a push subscription"
+  de_DE: "Eine Testbenachrichtigung an ein Push-Abonnement senden"
+  es_ES: "Enviar una notificación de prueba a una suscripción push"
+  fr_FR: "Envoyer une notification de test à un abonnement push"
+  pl_PL: "Wyślij powiadomienie testowe do subskrypcji push"
+
 about.uninitialize-webserver:
   en_US: "Uninitialize the webserver"
   de_DE: "Den Webserver deinitialisieren"
@@ -7467,6 +9406,13 @@ about.restore-packages-from-backup:
   es_ES: "Restaurar paquetes desde copia de seguridad"
   fr_FR: "Restaurer les packages depuis la sauvegarde"
   pl_PL: "Przywróć pakiety z kopii zapasowej"
+
+about.restore-volumes-from-backup:
+  en_US: "Restore volumes as new local copies"
+  de_DE: "Volumes als neue lokale Kopien wiederherstellen"
+  es_ES: "Restaurar volúmenes como nuevas copias locales"
+  fr_FR: "Restaurer les volumes sous forme de nouvelles copies locales"
+  pl_PL: "Przywróć woluminy jako nowe kopie lokalne"
 
 about.run-service-action:
   en_US: "Run a service action"
@@ -7594,6 +9540,13 @@ about.set-registry-description:
   es_ES: "Establecer la descripción del registro"
   fr_FR: "Définir la description du registre"
   pl_PL: "Ustaw opis rejestru"
+
+about.set-registry-default-locale:
+  en_US: "Set the locale the registry's own text falls back to"
+  de_DE: "Das Gebietsschema festlegen, auf das die eigenen Texte des Registrys zurückfallen"
+  es_ES: "Establecer la configuración regional a la que recurren los textos propios del registro"
+  fr_FR: "Définir le paramètre régional de repli pour les textes propres au registre"
+  pl_PL: "Ustaw ustawienia regionalne, do których wracają własne teksty rejestru"
 
 about.set-registry-name:
   en_US: "Set the registry name"
@@ -7805,13 +9758,6 @@ about.teardown-rebuild-containers:
   fr_FR: "Démonter et reconstruire les conteneurs"
   pl_PL: "Rozmontuj i przebuduj kontenery"
 
-about.terminate-auth-sessions:
-  en_US: "Terminate auth sessions"
-  de_DE: "Authentifizierungssitzungen beenden"
-  es_ES: "Terminar sesiones de autenticación"
-  fr_FR: "Terminer les sessions d'authentification"
-  pl_PL: "Zakończ sesje uwierzytelniania"
-
 about.test-dns-configuration-for-domain:
   en_US: "Test DNS configuration for a domain"
   de_DE: "DNS-Konfiguration für eine Domain testen"
@@ -7853,6 +9799,20 @@ about.update-categories-registry:
   es_ES: "Actualizar categorías en el registro"
   fr_FR: "Mettre à jour les catégories dans le registre"
   pl_PL: "Zaktualizuj kategorie w rejestrze"
+
+about.update-cifs-backup-target:
+  en_US: "Update the connection details of a CIFS backup target"
+  de_DE: "Die Verbindungsdaten eines CIFS-Sicherungsziels aktualisieren"
+  es_ES: "Actualizar los datos de conexión de un destino de copia de seguridad CIFS"
+  fr_FR: "Mettre à jour les informations de connexion d'une cible de sauvegarde CIFS"
+  pl_PL: "Zaktualizuj dane połączenia miejsca docelowego kopii zapasowej CIFS"
+
+about.update-cifs-shared-volume:
+  en_US: "Update the connection details of a CIFS shared volume"
+  de_DE: "Die Verbindungsdaten eines gemeinsamen CIFS-Volumes aktualisieren"
+  es_ES: "Actualizar los datos de conexión de un volumen compartido CIFS"
+  fr_FR: "Mettre à jour les informations de connexion d'un volume partagé CIFS"
+  pl_PL: "Zaktualizuj dane połączenia współdzielonego woluminu CIFS"
 
 about.update-db-record:
   en_US: "Update a database record"
@@ -8065,11 +10025,11 @@ trusted-keys.protected:
   pl_PL: "Kluczy oferowanych przez połączone rejestry nie można usunąć; zamiast tego cofnij zaufanie do nich"
 
 trusted-keys.registry-not-connected:
-  en_US: "Add this registry before using it for StartOS updates"
-  de_DE: "Fügen Sie diese Registry hinzu, bevor Sie sie für StartOS-Updates verwenden"
-  es_ES: "Añada este registro antes de usarlo para las actualizaciones de StartOS"
-  fr_FR: "Ajoutez ce registre avant de l’utiliser pour les mises à jour de StartOS"
-  pl_PL: "Dodaj ten rejestr, zanim użyjesz go dla aktualizacji StartOS"
+  en_US: "Connect this registry before using it."
+  de_DE: "Verbinden Sie diese Registry, bevor Sie sie verwenden."
+  es_ES: "Conecte este registro antes de utilizarlo."
+  fr_FR: "Connectez ce registre avant de l’utiliser."
+  pl_PL: "Połącz ten rejestr, zanim go użyjesz."
 
 version.http-auth-downgrade-requires-tls:
   en_US: "Cannot downgrade: an HTTP authentication policy has no TLS wrapper. Add TLS to this binding before downgrading."

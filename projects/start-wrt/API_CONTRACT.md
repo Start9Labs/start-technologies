@@ -1,10 +1,10 @@
 # StartWRT API Contract
 
-Complete RPC API contract for the StartWRT backend. All endpoints use **JSON-RPC 2.0** over a single HTTP POST endpoint. Request and response types are defined in Rust.
+Complete RPC API contract for the StartWRT backend. RPC uses **JSON-RPC 2.0** over signed ephemeral-DH WebSocket sessions at `/rpc/v2`; HTTP POST `/rpc/v1` remains for compatibility clients. Browser bootstrap and native missing-key/local-token calls use encrypted admission without enrollment. Request and response types are defined in Rust.
 
 **Goal:** The frontend should never touch UCI files, run shell commands, or read raw files. Every operation goes through a purpose-built RPC method. The backend handles all UCI manipulation, service restarts, and system queries internally.
 
-Every `/rpc/v1` response carries an `x-startwrt-git-hash` header with the firmware's build stamp (full git hash, `-modified` suffix on dirty builds — same value as `system.info`'s `gitHash`, exposed through CORS). The UI compares it against its baked-in `config.json` gitHash on every response, so an open tab detects a firmware update from its next request (including the periodic background form polls) even when the daemon restart was too quick to drop a connection.
+RPC replies carry generated `FirmwareMetadata` as `meta.gitHash`, including authorization errors; encrypted replies authenticate that value. Every `/rpc/v1` response also retains an `x-startwrt-git-hash` header with the firmware's build stamp (full git hash, `-modified` suffix on dirty builds — same value as `system.info`'s `gitHash`, exposed through CORS). The UI compares authenticated RPC metadata against its baked-in `config.json` gitHash on every response, so an open tab detects a firmware update from its next request (including the periodic background form polls) even when the daemon restart was too quick to drop a connection.
 
 ---
 
@@ -50,16 +50,20 @@ enum Protocol {
 
 ## 1. Auth
 
-A request is authorized if either credential is valid:
+A request is authorized through a verified encrypted peer or a compatibility credential:
 
-- **Request signature** — an `X-Start-Auth-Sig` header carrying an Ed25519 signature, by a key enrolled through `auth.login`, over a timestamp, a nonce, the body's BLAKE3 hash, and the server identity the client addressed (`router.lan`, `router.local`, any non-loopback address on the router's interfaces, or the enabled DDNS hostname; a loopback address only from a loopback peer). The protocol is `start-core`'s `SignatureAuth`; the browser holds a non-extractable WebCrypto key in IndexedDB. Timestamps must fall within 30 seconds of the router's clock once ntpd reports valid time; a replayed nonce is rejected.
+- **Encrypted session** — `/rpc/v2` requires the shared two-message captured-CBOR signed ephemeral-DH exchange. Generic request-commitment proofs authenticate independent client/server signing schemes; X25519, HKDF-SHA256 and AES-256-GCM use maintained standard implementations. Client signing finishes before connection/response deadlines without exporting its private key. The selected name follows the existing hostname/ingress policy. Following messages carry no per-request proof; enrollment/expiry/revocation and login hooks remain live per call. Rejected admission never falls back to plaintext. WebSocket GUIDs follow the [shared route-owned admission contract](../../shared-libs/crates/start-core/signed-session.md#admission): the redemption route chooses encryption, independently of the issuing request. Application close results are encrypted; physical EOF is not an authenticated update result.
+
+- **HTTP signature** — `X-Start-Auth-Sig` from a key enrolled through `auth.login`. Compatibility clients use `@start9labs/start-core`'s `auth.signRequest` over captured raw body bytes. It binds the body, timestamp, nonce and addressed server identity (`router.lan`, `router.local`, any non-loopback address on the router's interfaces, or the enabled DDNS hostname; a loopback address only from a loopback peer). Timestamps must fall within 30 seconds of the router's clock once ntpd reports valid time; a replayed nonce is rejected.
 - **Local auth token** — `Authorization: Bearer <token>`, where the token is the contents of `/run/startwrt/rpc.authcookie` (regenerated at daemon start, mode `0640`, `root:root`). `startwrt-cli` sends it only to loopback hosts.
 
-Endpoints registered with `authenticated: false` metadata answer without either. Enrolled keys persist in `/etc/startwrt/auth.db`, which sysupgrade keeps, and stay valid until revoked by `auth.logout`, `auth.session.kill`, or a password change, or until 24 hours after their `loggedIn` time, however recently they were used. The microSD wizard's Keep settings reflash does not carry them over. An expired key is rejected as unauthorized (code 34) on its next request. Before ntpd reports valid time the check judges age alone; afterwards a `loggedIn` more than 5 minutes in the future also counts as expired. The sweep that unenrolls expired keys runs hourly and waits for ntpd to report valid time.
+Keyed CLI calls use the shared encrypted transport with `~/.startwrt/id.key.pem`; fresh hello signing precedes transport deadlines. Local-token calls and calls without an initialized key use a client-lifetime unpersisted proof identity on the same encrypted transport; local tokens remain loopback-only and grant their existing authority. A malformed key or rejected encrypted admission does not fall back to plaintext. The CLI's `system update` consumes its progress through `rpcstream`; `system logs-follow` retains its ordinary GUID response.
+
+Endpoints registered with `authenticated: false` metadata answer without either. Enrolled keys persist in `/etc/startwrt/auth.db`, which sysupgrade keeps, and stay valid until revoked by `auth.logout`, `auth.key.remove`, or a password change, or until 24 hours after their `loggedIn` time, however recently they were used. The microSD wizard's Keep settings reflash does not carry them over. An expired key is rejected as unauthorized (code 34) on its next request. Before ntpd reports valid time the check judges age alone; afterwards a `loggedIn` more than 5 minutes in the future also counts as expired. The sweep that unenrolls expired keys runs hourly and waits for ntpd to report valid time.
 
 ### `auth.login`
 
-The request must be signed by the key it enrolls. A valid local auth token rejects the call as unnecessary. Before first-time setup sets a password, every login fails with Uninitialized (code 40).
+The call must prove the key it enrolls through encrypted admission or a compatibility request signature. A valid local auth token rejects the call as unnecessary. Before first-time setup sets a password, every login fails with Uninitialized (code 40).
 
 ```rust
 #[derive(Deserialize)]
@@ -86,41 +90,50 @@ unsigned local-token request is rejected as unnecessary.
 // Response: null
 ```
 
-### `auth.session.list`
+### `auth.key.add`
+
+Enrolls a key without a password or the login rate limit. The login page shows
+`startwrt-cli auth key add` with the browser's key and user agent when login is
+rate limited.
+
+```rust
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddKeyParams {
+    /// DER64 or PEM-encoded key to enroll
+    key: AnyVerifyingKey,
+    /// Shown in `auth.key.list`
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    user_agent: Option<String>,
+}
+// Response: null
+```
+
+### `auth.key.list`
 
 ```rust
 // Request: {}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionList {
+struct KeyList {
     /// The key that signed this request
     current: Option<String>,
-    sessions: Sessions,
-}
-
-struct Sessions {
     /// Enrolled keys by DER64 SPKI: { name, loggedIn, lastActive, userAgent }.
     /// `lastActive` is persisted at most hourly.
-    pubkeys: BTreeMap<String, Session>,
-    /// Empty on StartWRT.
-    tokens: BTreeMap<String, Session>,
+    keys: BTreeMap<String, Session>,
 }
 ```
 
-### `auth.session.kill`
-
-StartWRT revokes enrolled keys through `pubkeys`. The shared request also accepts
-`tokens`, but StartWRT has no bearer-token sessions.
+### `auth.key.remove`
 
 ```rust
 #[derive(Deserialize)]
-struct KillParams {
+struct RemoveKeyParams {
     /// DER64 or PEM-encoded keys to revoke
-    #[serde(default)]
-    pubkeys: Vec<AnyVerifyingKey>,
-    #[serde(default)]
-    tokens: Vec<String>,
+    keys: Vec<AnyVerifyingKey>,
 }
 // Response: null
 ```
@@ -176,22 +189,21 @@ struct CheckInitializedRes {
 ### `auth.set-initial-password`
 
 First-time setup: no auth required. Rejected once a password is already set.
-Enrolls nothing — the setup page runs over plain HTTP, where a browser cannot
-sign, so the user logs in afterwards over HTTPS.
+Enrolls nothing. Bootstrap possession works on ordinary HTTP through the shared encrypted transport; device-key login remains over HTTPS.
 
 ```rust
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SetInitialPasswordParams {
-    /// Encrypted to the `setup.get-pubkey` key; minimum 12 characters
-    /// (same rule as auth.set-password)
-    password: EncryptedWire,
+    /// Minimum 12 characters, as for auth.set-password.
+    password: PasswordType, // string within admitted RPC, or legacy EncryptedWire
     /// IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
     timezone: Option<String>,
 }
 // Response: null
 // Backend: decrypts the password, writes the root hash to /etc/shadow, revokes
-// every enrolled key, applies the timezone, disables the captive portal
+// every enrolled key, applies the timezone, disables the captive portal across
+// all dnsmasq instances. Subnet-triggered reconciliation cannot undo this cleanup.
 ```
 
 ---
@@ -215,6 +227,7 @@ struct SystemInfoResponse {
     language: String,
     date: String,  // ISO 8601
     theme: String,  // "dark" | "light" | "system"
+    remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
 }
 ```
@@ -241,7 +254,10 @@ struct VersionInfo {
 
 Initiate an OTA firmware update. Downloads the asset from the registry,
 verifies BLAKE3 hash + Ed25519 signatures, then runs `sysupgrade`.
-Returns a GUID for WebSocket progress streaming.
+A typed response stream (the web UI) receives `FullProgress` items and a null final
+result, or the update's error; `progress` is then null. Other callers receive a GUID
+for WebSocket progress streaming. Canceling observation does not cancel an accepted
+update, and revoking the requesting key ends observation.
 
 ```rust
 // Request:
@@ -259,13 +275,13 @@ struct UpdateSystemParams {
 #[serde(rename_all = "camelCase")]
 struct UpdateSystemRes {
     target: Option<String>,   // Version being installed
-    progress: Option<String>, // GUID for /ws/rpc/{guid}
+    progress: Option<String>, // GUID for /rpc/v2/{guid}; null on a response stream
 }
 ```
 
-#### WebSocket progress: `/ws/rpc/{guid}`
+#### Progress
 
-Connect via WebSocket to stream `FullProgress` JSON frames:
+Stream items, and the legacy `/rpc/v2/{guid}` WebSocket's JSON frames, are `FullProgress`:
 
 ```typescript
 type FullProgress = {
@@ -303,9 +319,27 @@ type Progress = null | boolean | { done: number; total: number | null; units: st
 struct SetPreferencesReq {
     language: Option<String>,  // "en_US" | "es_ES" | "de_DE" | "fr_FR" | "pl_PL"
     theme: Option<String>,  // "dark" | "light" | "system"
+    remote_access: Option<String>,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
 }
 // Response: null
 // A value outside its set is rejected with InvalidValue.
+```
+
+### `system.apply-remote-access`
+
+Internal endpoint, **not called from the frontend**. `startwrt-cli` runs it in
+its own process (it is not registered with `with_call_remote`), so the hook
+never reaches the daemon. Fired by the
+`/etc/hotplug.d/iface/99-startwrt-remote-access` hook (in `backend/hotplug/`)
+on `ifup`, `ifupdate`, and `ifdown` of `wan` or `wan6`.
+
+```rust
+// Request: {}
+// Response: null
+// Backend: re-applies the remote-access preference to the firewall against the
+// current WAN IPs, reloads the firewall, and kills WAN-side dropbear (SSH)
+// sessions from sources the mode no longer admits, so they don't survive a rule
+// change via conntrack ESTABLISHED state
 ```
 
 ### `system.set-timezone`
@@ -371,12 +405,15 @@ Live-streaming endpoint for the web UI. Not exposed to the CLI.
 
 #[derive(Serialize)]
 struct FollowLogsRes {
-    guid: Guid,
+    guid: Option<Guid>, // null on a response stream
 }
 // Response: FollowLogsRes
 ```
 
-1. Client opens a WebSocket to `/ws/rpc/{guid}` within 30 seconds; the GUID is single-use
+A typed response stream (the web UI) receives each `LogEntry` as a stream item and
+ends when `logread` exits or the requesting key is revoked. Without one:
+
+1. Client opens a WebSocket to `/rpc/v2/{guid}` within 30 seconds; the GUID is single-use
 2. Server spawns `logread -f` (dumps historical entries then follows new ones)
 3. Each line is parsed into `LogEntry` and sent as a JSON text frame
 4. Connection closes when either side disconnects, or when the key that requested it is revoked; child process is killed on drop
@@ -436,7 +473,8 @@ struct WanIpv4SetRequest {
     device: Option<String>,
 }
 // Response: null
-// Backend: updates UCI network.wan, restarts network
+// Backend: updates UCI network.wan, restarts network; preserves the route metric.
+//   The default metric ranks equal-prefix WAN routes behind profile routes.
 ```
 
 ### `wan.ipv6-get`
@@ -671,23 +709,18 @@ struct LanIpv4SetRequest {
 // Backend: updates UCI network.lan ipaddr (netmask /24) — and every profile's
 // addresses on a /16 block change — then clears DHCP leases, cycles only the LAN
 // interface (plus every profile interface on a block change) with ifdown/ifup,
-// reloads the firewall and dnsmasq, and restarts Wi-Fi.
+// reloads the firewall and dnsmasq, refreshes captive discovery, restarts Wi-Fi,
+// and drops carrier on the affected wired LAN ports. Readiness checks use each
+// interface's configured device, including VLAN devices.
 // Inbound VPN peers the change would break fail the call with
 //   ErrorKind::VpnPeersWouldBreak unless force is set.
-// Validation: address must fall inside an RFC 1918 block at one of the
-//   selectable /16 boundaries, else ErrorKind::InvalidRequest:
+// Validation: the Subnet rules under profiles, for the LAN and, on a block
+//   change, every profile it moves. The LAN address must fall inside an
+//   RFC 1918 block at one of the selectable /16 boundaries:
 //     10.0.0.0/8     — second octet 0..=255
 //     172.16.0.0/12  — second octet 16..=31
 //     192.168.0.0/16 — second octet == 168
-//   (3rd/4th octets unconstrained.) The same rule is enforced on the admin
-//   profile via profiles.set/create; non-admin profiles must additionally
-//   share the admin LAN's first two octets (stay inside its /16).
-//   The target /24 must not collide with another profile's subnet, else
-//   ErrorKind::SubnetCollision (same guard as profiles.create/profiles.edit;
-//   on a block change the check applies post-move, since every profile keeps
-//   its 3rd octet). A re-set of the current subnet always passes.
-//   Changing the address while a DHCP reservation sits in the old /24 (the old
-//   /16 on a block change) is rejected with ErrorKind::DhcpStaticHostsInSubnet.
+//   (3rd/4th octets unconstrained.) A re-set of the current address always passes.
 ```
 
 ### `lan.ipv6-get`
@@ -743,8 +776,12 @@ struct LanIpv6SetRequest {
 
 #[derive(Serialize, Deserialize)]
 struct Port<Id = ProfileId> {
-    /// Security profile assigned to this port, if any
+    /// Security profile assigned to this port, if any. Always `None` on a trunk.
     profile: Option<Id>,
+    /// Trunk: the port carries every profile as a tagged VLAN and no untagged
+    /// traffic, for a managed switch that assigns its own ports to profiles.
+    /// Defaults to `false` when omitted in a request.
+    trunk: bool,
 }
 
 #[derive(Serialize)]
@@ -818,6 +855,15 @@ struct EthernetSetResult {
 // applies the bridge-VLAN/WAN update, then reloads network + firewall.
 // A recorded USB port the request omits keeps its profile; a USB port as
 // `wan_port` fails with InvalidValue.
+//
+// Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
+// including Admin's, and a profile created later joins it too. A trunk turns
+// on bridge VLAN filtering even when Admin is the only profile. A port becoming
+// a trunk is not a profile change (its devices keep the VLAN the switch gives
+// them); a trunk returning to a profile is, and the preview places each device
+// behind it in the VLAN the switch tagged it with.
+// Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
+// port, or on a USB port.
 ```
 
 Note: `ProfileId` and `ProfileIdOpt` are shared types defined at the top of the contract.
@@ -1220,8 +1266,9 @@ struct PublishedPortsSetResult {
 ```
 
 The request is applied **unless** an enabled IPv4 forward without
-`override_wan_ports` would capture a port already in use on the WAN — a live input-chain ACCEPT rule, such as a VPN
-server's listen port or a rule added in LuCI. nftables applies prerouting DNAT before the routing
+`override_wan_ports` would capture a port already in use on the WAN — a live input-chain ACCEPT rule: Remote Access (80/443/22, including
+"When behind NAT" mode whenever the WAN address is private) or the VPN
+server's listen port. nftables applies prerouting DNAT before the routing
 decision, so such a forward silently diverts those router services to the
 device (issue #3451). In that case nothing is applied and
 `pending_wan_port_collisions` names the offending ports; the UI shows a
@@ -1233,8 +1280,8 @@ hostnames and owning devices filled in from the live demux — the real holder i
 hostname routes, and the dialog names them rather than blaming the router.
 The split is informational only: the override works identically and removes
 the displaced hostname routes when the manual rule is saved.
-Detection is transport-aware (WireGuard is UDP, so a TCP-only forward on its
-port collides with nothing) and skipped in configs-only
+Detection is transport-aware (Remote Access is TCP, WireGuard is UDP — a
+UDP-only forward on 443 collides with nothing) and skipped in configs-only
 mode (the CLI editor confirms implicitly).
 The automatic (PCP/UPnP) path refuses the same collision outright — a
 protocol client can't be asked.
@@ -1287,7 +1334,12 @@ by ClientHello SNI so several devices/hostnames share one port. These live in
 daemon memory (not UCI), always carry a lease (≤1h, device-renewed), and do
 not survive a daemon restart — the device re-asserts them. A demuxed port
 reads as router-reserved to manual and plain-auto forwards. Ports the router
-answers on itself refuse hostname routes. A route is granted only once its listener is actually bound
+answers on itself refuse hostname routes — except 443, where Remote Access
+coexists with the demux: while routes share the port, connections naming no
+routed hostname (e.g. browsing the router by IP, which sends no SNI) are piped
+to the router's own UI, admitted from exactly the sources the Remote Access
+mode allows (any in "always"; RFC1918 in "behind-nat" behind NAT; none in
+"never"). A route is granted only once its listener is actually bound
 (`NO_RESOURCES` / UPnP fault 501 otherwise), so a granted route can never
 leave the port open with nothing serving it.
 
@@ -1794,11 +1846,15 @@ struct WifiSetResult {
 // `InvalidValue` before anything is written; codes are upper-case, as in the
 // database, so `us` is rejected. `null` clears it and returns the radios to the
 // world domain.
-// A radio whose channel or width changes, or that is being enabled, is rejected
-// with `InvalidValue` unless `wifi.regulatory` lists that width for the channel
-// (`autoWidths` for "auto"), or when the radio's PHY mode cannot express the
-// width (HT stops at 40 MHz).
-// A call that changes `country` instead rejects any width above 80 MHz.
+// A radio whose band, channel or width changes, or that is being enabled, is
+// rejected with `InvalidValue` unless `wifi.regulatory` lists the channel in its
+// band with that width, or with any width when the radio has none (`autoWidths`
+// for "auto"), or when the radio's PHY mode cannot express the width (HT stops
+// at 40 MHz).
+// A call that changes `country` instead rejects any width above 80 MHz; once the
+// new country is in force, it moves a radio off a channel that country forbids
+// to "auto" and narrows a width its channel cannot carry, as the daemon does at
+// boot. Country changes apply even when a blackout defers the Wi-Fi reload.
 ```
 
 ### `wifi.blackout-get`
@@ -1897,7 +1953,7 @@ struct WifiRegulatory {
     countries: Vec<String>,
     /// What an access point may use under the country currently in force,
     /// keyed by band ("2g", "5g"). Re-read after a `wifi.set` that changes
-    /// `country`; a channel or width outside it leaves that radio down.
+    /// `country`.
     bands: HashMap<String, BandChannels>,
 }
 
@@ -1920,7 +1976,8 @@ struct ApChannel {
 // Response: WifiRegulatory
 // Backend: reads `iw phy <phy> channels` for every radio. A channel is usable
 // unless disabled or No IR; a width also needs the kernel's width flag on its
-// channels.
+// channels. Under the US and its territories, mt76 disables 5250-5730 MHz on an
+// MT7916 and keeps its 6 GHz channels No IR (the AW7916-NPD's FCC grant).
 ```
 
 ---
@@ -2015,15 +2072,34 @@ struct Profile<ProfileIdOpt> {
     dns_source: String,
 }
 // Response: ProfileId
-// Validation: gateway_ip must stay inside the LAN network block (see
-//   lan.ipv4-set). owns_lan profiles must be a valid RFC 1918 selection;
-//   others must share the admin LAN's first two octets, else InvalidRequest.
-//   outbound must be "wan" or an outbound VPN that vpn-client.list reports as
+// Errors: `ReservedVlanTag` (1028) for a vlan_tag of 0 or 4095 and above,
+//   `DuplicateVlanTag` for one another profile holds, Admin's included.
+// Validation: the Subnet rules below. outbound must be "wan" or an outbound VPN that vpn-client.list reports as
 //   enabled: an unknown interface (or one that is a VPN server rather than a
 //   client) is ErrorKind::NotFound, a disabled one ErrorKind::VpnDisabled.
 //   A disabled VPN's tunnel never comes up, so routing a profile through it
 //   would blackhole that profile.
 ```
+
+### Subnet rules
+
+Every write that adds or moves a profile or LAN gateway (`profiles.create`,
+`profiles.set`, `lan.ipv4-set`) is checked against the configuration it is
+about to save. Each added or moved `/24`:
+
+- stays inside the LAN network block; the LAN itself must be an RFC 1918
+  selection (`InvalidRequest`);
+- holds no other profile's `/24` (`SubnetCollision`);
+- leaves no DHCP reservation in the `/24` it moved off (`DhcpStaticHostsInSubnet`).
+
+Subnets the write leaves unchanged always pass, so an already conflicting
+configuration stays editable.
+
+A `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
+standard profile routes and the default WAN metric, equal or wider WAN networks
+do not displace a profile's route. More-specific WAN routes retain precedence
+and can prevent devices in their range from reaching the router. An explicit
+WAN metric is preserved and can change equal-prefix precedence.
 
 On create and set, `lan_access: "ALL"` stores `access_to_new_profiles: true`,
 `"SAME_PROFILE"` stores `false`, and `other_profiles` preserves the supplied flag.
@@ -2046,7 +2122,10 @@ struct ProfileSetRequest {
     force: bool,
 }
 // Response: ProfileId
-// Validation: same gateway_ip and outbound checks as profiles.create.
+// Validation: same checks as profiles.create; a LAN owner's change that moves
+//   the network block applies the Subnet rules to every profile it moves.
+// LAN ownership comes from the resolved interface; owns_lan is ignored on update.
+// VPN peer protection also uses the resolved interface for fullname-only lookups.
 // Inbound VPN peers the new subnet would break fail the call with
 //   ErrorKind::VpnPeersWouldBreak unless force is set.
 ```
@@ -2127,6 +2206,23 @@ struct ScheduleWindows {
 // 24-hour window; InvalidValue on overlap or gapless full-week coverage).
 ```
 
+### `profiles.wan-overlaps`
+
+```rust
+// Request: {}
+// Response: Vec<WanOverlap>, empty while the WAN has no IPv4 address
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WanOverlap {
+    profile: String,      // fullname
+    interface: String,
+    subnet: String,       // the profile's /24, e.g. "192.168.0.0/24"
+    wan_network: String,  // the overlapping WAN network, e.g. "192.168.0.0/24"
+}
+// Backend: every profile whose /24 overlaps a live or static WAN IPv4 network.
+```
+
 ---
 
 ## 12. SSH Keys
@@ -2204,18 +2300,22 @@ struct DiskState {
 }
 ```
 
+### `setup.flash`
+
+Public setup command requiring a typed response stream. `FlashParams` carries `mode`, `password: PasswordType` and optional `timezone`; unwrapped passwords require completed encrypted admission. Initial success is null, items are `SetupEvent` progress, and the final null confirms the actual provisioning result. Progress counters are not completion.
+
+The daemon's exclusion gate is shared with legacy `POST /api/setup/flash`. Accepted work retains that gate through worker completion; observation cancellation or transport loss never aborts firmware writes. No observer retries the command automatically. The non-Send operation reuses start-core's `make_send` runtime owner. Legacy NDJSON adapts the same operation result into Complete/Error events; typed RPC carries its outcome in the terminal instead. Legacy HTTP still requires JWE for passwords and retains the public-key endpoint. Unwrapped HTTP inputs return an NDJSON error before work starts.
+
 ### `setup.get-pubkey`
 
 No auth required. Returns the public half of an ephemeral P-256 key the daemon
-generates each time it starts. `auth.set-initial-password` and
-`/api/setup/flash` take the admin password encrypted to it, since both run over
-plain HTTP before the router's CA is trusted.
+generates each time it starts. `/api/setup/flash` and legacy HTTP first-password clients encrypt the admin password to it. New first-password and flash clients send a string inside admitted RPC; the shared password decoder rejects unwrapped input without a completed encrypted session.
 
 ```rust
 // Request: {}
 // Response: public JWK, e.g. { "kty": "EC", "crv": "P-256", "x": "…", "y": "…" }
 
-/// start-core's `EncryptedWire`, as StartOS setup sends it
+/// Legacy password envelope from start-core.
 struct EncryptedWire {
     /// JWE JSON serialization: alg ECDH-ES, enc A128CBC-HS256
     encrypted: Value,
@@ -2448,19 +2548,21 @@ struct ConfigCheck {
 
 ## HTTP Routes
 
-Every RPC method above is a JSON-RPC 2.0 call to a single endpoint: **`POST /rpc/v1`**.
+Every RPC method above uses JSON-RPC 2.0 through **`/rpc/v2`** for keyed browser/CLI sessions, or **`POST /rpc/v1`** for anonymous and compatibility callers.
 The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 
-| Route                                              | Method    | Auth                                       | Purpose                                                                                       |
-| -------------------------------------------------- | --------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `/rpc/v1`                                          | POST      | Request signature or local token (see § 1) | JSON-RPC 2.0 endpoint for all RPC methods                                                     |
-| `/rest/rpc/{guid}`                                 | GET/POST  | GUID capability (one-shot)                 | RPC continuation: binary download (backup, diagnostics) / upload (restore); 64 MiB body limit |
-| `/ws/rpc/{guid}`                                   | WebSocket | GUID capability (one-shot)                 | Streaming: update progress (`system.update`), live logs (`system.logs-follow`)                |
-| `/api/setup/flash`                                 | POST      | None (setup wizard)                        | Streams NDJSON `SetupEvent` progress while flashing the eMMC; one flash at a time             |
-| `/static/local-root-ca.crt`                        | GET       | None                                       | Root CA certificate download                                                                  |
-| `/static/local-root-ca.mobileconfig`               | GET       | None                                       | Root CA as an Apple configuration profile                                                     |
-| `/cgi-bin/*`, `/luci-static/*`, `/ubus`, `/ubus/*` | any       | LuCI's own; HTTPS only                     | Reverse proxy to uhttpd (LuCI) on localhost:8080; `/luci` redirects to `/cgi-bin/luci`        |
-| everything else                                    | any       | None                                       | Embedded web UI                                                                               |
+| Route                                              | Method                                  | Auth                                                                                                                                     | Purpose                                                                                         |
+| -------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `/rpc/v2`                                          | WebSocket GET / HTTP/2 extended CONNECT | Signed-DH admission + live authorization (see § 1)                                                                                       | Encrypted JSON-RPC for keyed browser and CLI calls                                              |
+| `/rpc/v1`                                          | POST                                    | Request signature or local token (see § 1)                                                                                               | JSON-RPC 2.0 compatibility/anonymous endpoint                                                   |
+| `/rest/rpc/{guid}`                                 | GET/POST                                | GUID capability (one-shot)                                                                                                               | RPC continuation: binary download (backup, diagnostics) / upload (restore); 64 MiB body limit   |
+| `/rpc/v2/{guid}`                                   | WebSocket                               | Single-use GUID capability + fresh signed-DH hello for that GUID from any identity valid for the server's names; no clock or nonce check | Encrypted legacy streaming: update progress (`system.update`), live logs (`system.logs-follow`) |
+| `/ws/rpc/{guid}`                                   | WebSocket                               | Same single-use GUID capability                                                                                                          | Plaintext legacy streaming                                                                      |
+| `/api/setup/flash`                                 | POST                                    | None (setup wizard)                                                                                                                      | Streams NDJSON `SetupEvent` progress while flashing the eMMC; one flash at a time               |
+| `/static/local-root-ca.crt`                        | GET                                     | None                                                                                                                                     | Root CA certificate download                                                                    |
+| `/static/local-root-ca.mobileconfig`               | GET                                     | None                                                                                                                                     | Root CA as an Apple configuration profile                                                       |
+| `/cgi-bin/*`, `/luci-static/*`, `/ubus`, `/ubus/*` | any                                     | LuCI's own; HTTPS only                                                                                                                   | Reverse proxy to uhttpd (LuCI) on localhost:8080; `/luci` redirects to `/cgi-bin/luci`          |
+| everything else                                    | any                                     | None                                                                                                                                     | Embedded web UI                                                                                 |
 
 ---
 
@@ -2470,8 +2572,9 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | ----------------------------------- | --------------- | --------------------------- |
 | `auth.login`                        | Auth            | Rate-limited                |
 | `auth.logout`                       | Auth            |                             |
-| `auth.session.list`                 | Auth            |                             |
-| `auth.session.kill`                 | Auth            |                             |
+| `auth.key.add`                      | Auth            |                             |
+| `auth.key.list`                     | Auth            |                             |
+| `auth.key.remove`                   | Auth            |                             |
 | `auth.verify-password`              | Auth            |                             |
 | `auth.set-password`                 | Auth            |                             |
 | `auth.check-initialized`            | Auth            | No auth                     |
@@ -2482,11 +2585,13 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `system.restart`                    | System          |                             |
 | `system.factory-reset`              | System          |                             |
 | `system.set-preferences`            | System          |                             |
+| `system.apply-remote-access`        | System          | Internal, hotplug           |
 | `system.set-timezone`               | System          |                             |
 | `system.get-timezones`              | System          | No auth                     |
 | `system.logs`                       | System          |                             |
 | `system.logs-follow`                | System          |                             |
 | `setup.status`                      | Setup           | No auth                     |
+| `setup.flash`                       | Setup           | Public typed stream         |
 | `setup.get-pubkey`                  | Setup           | No auth                     |
 | `wan.ipv4-get`                      | WAN             |                             |
 | `wan.ipv4-set`                      | WAN             |                             |

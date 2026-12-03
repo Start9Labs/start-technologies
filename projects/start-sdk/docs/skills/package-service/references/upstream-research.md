@@ -110,8 +110,10 @@ three files usually settle this section on their own.
   SMTP/IMAP, database wire, sync. A port you don't bind is a feature that silently
   doesn't work.
 - Which are `ui`, which are `api`, which are `p2p` — a label for the user, not a control.
-- Whether the service needs a **stable public URL** it knows about (federation, invites,
-  OAuth callbacks, webhooks). If so, `recipe-primary-url.md`.
+- Any setting that names the service's **own address** — external, base, root, public or
+  site URL — whether it feeds federation, invites and OAuth callbacks or only the links
+  in its UI, alerts and emails. Left unset, those links name the container. If there is
+  one, `recipe-primary-url.md`.
 - Outbound requirements: does it need to reach the internet, a LAN device, or another
   service on the box.
 
@@ -119,8 +121,8 @@ three files usually settle this section on their own.
 
 - What the user meets on first load: a setup wizard, a login with default credentials, an
   open instance awaiting registration, nothing at all.
-- Can an admin be created before first load? If not, the package's job is to _point_ the
-  user at the flow, not to fake it.
+- Can an admin be created before first load? If not, assess the first-run flow against
+  `recipe-admin-credentials.md` before deciding whether it may be exposed.
 - **Registration gating** — can public signup be disabled, and how
   (`recipe-registration-gating.md`).
 - OIDC / LDAP / SSO support, and whether any of it is needed for a good default.

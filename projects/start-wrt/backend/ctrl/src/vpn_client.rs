@@ -1063,7 +1063,7 @@ pub async fn update(
 
         let old_target = update_client_metadata(&mut cfgs, &req.id, &req.label, &req.target)?;
         set_admin_access(&mut cfgs, &req.id, req.admin_web, req.admin_ssh)?;
-        // Only on an actual retarget, mirroring guard_subnet_collision: a
+        // Only on an actual retarget, mirroring the subnet check: a
         // no-op edit (label, MTU) must not be blocked by a broken chain that
         // already exists in the stored config — otherwise a router that
         // already chains onto a disabled VPN becomes uneditable.

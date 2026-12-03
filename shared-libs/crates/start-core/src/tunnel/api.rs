@@ -13,9 +13,11 @@ use crate::db::model::public::NetworkInterfaceType;
 use crate::net::dns_update::rfc2136::InjectedRecord;
 use crate::net::forward::nft_rule;
 use crate::net::port_map::server::GatewayBackend;
+use crate::net::transport::Transport;
 use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
 use crate::tunnel::db::{DnsRecordEntry, PortForward, TunnelDatabase};
+use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::pinhole;
 use crate::tunnel::wg::{
     DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig,
@@ -597,11 +599,28 @@ pub struct AddSubnetParams {
 rpc_toolkit::reflect_ts!(AddSubnetParams);
 rpc_toolkit::ts_export!(AddSubnetParams, namespaces = ["tunnel"]);
 
+const MAX_NAME_LEN: usize = 64;
+
+/// A device name becomes a comment line in its WireGuard config.
+fn validate_name(name: &str) -> Result<(), Error> {
+    if name.trim().is_empty()
+        || name.chars().any(char::is_control)
+        || name.chars().count() > MAX_NAME_LEN
+    {
+        return Err(Error::new(
+            eyre!(t!("tunnel.api.invalid-name", max = MAX_NAME_LEN)),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
 pub async fn add_subnet(
     ctx: TunnelContext,
     AddSubnetParams { name }: AddSubnetParams,
     SubnetParams { mut subnet }: SubnetParams,
 ) -> Result<(), Error> {
+    validate_name(&name)?;
     if subnet.prefix_len() > 24 {
         return Err(Error::new(
             eyre!("invalid subnet"),
@@ -1007,6 +1026,7 @@ pub async fn add_device(
         kind,
     }: AddDeviceParams,
 ) -> Result<(), Error> {
+    validate_name(&name)?;
     let server = ctx
         .db
         .mutate(|db| {
@@ -1313,7 +1333,7 @@ pub async fn add_forward(
             ErrorKind::Network,
         )
     })?;
-    let source = SocketAddrV4::new(external_ip, external_port);
+    let source = ForwardAddress::from(SocketAddrV4::new(external_ip, external_port));
 
     let covers_80 =
         external_port <= 80 && 80 <= external_port.saturating_add(count.saturating_sub(1));
@@ -1338,14 +1358,8 @@ pub async fn add_forward(
                 ErrorKind::InvalidRequest,
             ));
         }
-        ctx.persist_sni_forward(source, target, &sni, None, false, label)
-            .await
-            .map_err(|code| {
-                Error::new(
-                    eyre!("SNI registration failed (code {code})"),
-                    ErrorKind::InvalidRequest,
-                )
-            })?;
+        ctx.persist_sni_forward(source.address, target, &sni, None, false, label)
+            .await?;
         return Ok(());
     }
 
@@ -1363,9 +1377,9 @@ pub async fn add_forward(
 
     ctx.db
         .mutate(|db| {
-            db.as_webserver().de()?.check_plain_forward(source, count)?;
+            db.as_webserver().de()?.check_plain_forward(source.address, count)?;
             db.as_port_forwards_mut().mutate(|pf| {
-                if let Some(conflict) = pf.overlapping(source, count) {
+                if let Some(conflict) = pf.overlapping(source.clone(), count) {
                     return Err(Error::new(
                         eyre!(
                             "external ports {external_port}-{} overlap an existing forward at {conflict}",
@@ -1377,7 +1391,7 @@ pub async fn add_forward(
                 if pf
                     .0
                     .insert(
-                        source,
+                        source.clone(),
                         PortForward::Dnat {
                             target,
                             label: label.clone(),
@@ -1403,7 +1417,14 @@ pub async fn add_forward(
     let prefix = crate::tunnel::forward::igd::prefix_for(&ctx, target.ip()).await;
     let rc = match ctx
         .forward
-        .add_forward_range(source, target, count, prefix, None)
+        .add_forward_range(
+            source.address,
+            target,
+            count,
+            prefix,
+            None,
+            source.transport.clone(),
+        )
         .await
     {
         Ok(rc) => rc,
@@ -1432,7 +1453,7 @@ pub async fn add_forward(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovePortForwardParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     /// Remove a single SNI route on `source`; omit to remove the whole forward.
     #[arg(long)]
     #[serde(default)]
@@ -1445,6 +1466,24 @@ rpc_toolkit::ts_export!(RemovePortForwardParams, namespaces = ["tunnel"]);
 pub async fn remove_forward(
     ctx: TunnelContext,
     RemovePortForwardParams { source, hostname }: RemovePortForwardParams,
+) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        remove_forward_at(&ctx, source, hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn remove_forward_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    hostname: Option<String>,
 ) -> Result<(), Error> {
     let entry = ctx
         .db
@@ -1465,13 +1504,13 @@ pub async fn remove_forward(
                 None => routes.iter().map(|(h, r)| (h.clone(), r.target)).collect(),
             };
             for (h, route_target) in to_remove {
-                ctx.remove_sni_routes(source, route_target, &[h], false)
+                ctx.remove_sni_routes(source.address, route_target, &[h], false)
                     .await;
             }
             // Removing the whole forward (no hostname) also drops its fallback.
             if hostname.is_none() {
                 if let Some(f) = fallback {
-                    ctx.remove_sni_fallback(source, f.target).await;
+                    ctx.remove_sni_fallback(source.address, f.target).await;
                 }
             }
             Ok(())
@@ -1495,7 +1534,7 @@ pub async fn remove_forward(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePortForwardLabelParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     label: Option<String>,
     /// Label a single SNI route on `source`; omit to label the DNAT forward.
     #[arg(long)]
@@ -1514,6 +1553,26 @@ pub async fn update_forward_label(
         hostname,
     }: UpdatePortForwardLabelParams,
 ) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        update_forward_label_at(&ctx, source, label.clone(), hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn update_forward_label_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    label: Option<String>,
+    hostname: Option<String>,
+) -> Result<(), Error> {
+    let _guard = ctx.forward_write_lock.lock().await;
     ctx.db
         .mutate(|db| {
             db.as_port_forwards_mut().mutate(|pf| {
@@ -1555,7 +1614,7 @@ pub async fn update_forward_label(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct SetPortForwardEnabledParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     #[arg(long)]
     enabled: bool,
     /// Toggle a single SNI route on `source`; omit for a DNAT forward.
@@ -1580,7 +1639,7 @@ enum ForwardToggle {
 
 fn update_forward_enabled(
     db: &mut Model<TunnelDatabase>,
-    source: SocketAddrV4,
+    source: ForwardAddress,
     enabled: bool,
     hostname: Option<&str>,
 ) -> Result<ForwardToggle, Error> {
@@ -1599,8 +1658,8 @@ fn update_forward_enabled(
                 count,
                 ..
             } => {
-                if enabled {
-                    web.check_plain_forward(source, *count)?;
+                if enabled && source.transport != Transport::udp() {
+                    web.check_plain_forward(source.address, *count)?;
                 }
                 *e = enabled;
                 Ok(ForwardToggle::Dnat {
@@ -1639,10 +1698,82 @@ pub async fn set_forward_enabled(
         hostname,
     }: SetPortForwardEnabledParams,
 ) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        set_forward_enabled_at(&ctx, source, enabled, hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn set_forward_enabled_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    enabled: bool,
+    hostname: Option<String>,
+) -> Result<(), Error> {
     let _guard = ctx.forward_write_lock.lock().await;
+    if enabled {
+        let sni_target = match ctx.db.peek().await.as_port_forwards().de()?.0.get(&source) {
+            Some(PortForward::Sni { routes, .. }) => {
+                let hostname = hostname.as_deref().ok_or_else(|| {
+                    Error::new(
+                        eyre!("--hostname is required to toggle an SNI route"),
+                        ErrorKind::InvalidRequest,
+                    )
+                })?;
+                let route = routes.get(hostname).ok_or_else(|| {
+                    Error::new(
+                        eyre!("No SNI route for {hostname} on {source}"),
+                        ErrorKind::NotFound,
+                    )
+                })?;
+                Some((hostname.to_owned(), route.target))
+            }
+            _ => None,
+        };
+        if let Some((hostname, target)) = sni_target {
+            ctx.sni
+                .prepare()
+                .await
+                .map_err(crate::tunnel::forward::pcp::sni_prepare_error)?;
+            let reg = ctx
+                .sni
+                .register_transaction(
+                    *source.ip(),
+                    source.port(),
+                    &[hostname.clone()],
+                    target,
+                    None,
+                )
+                .map_err(|code| {
+                    crate::tunnel::forward::pcp::sni_demux_error(
+                        source.address,
+                        Some(&hostname),
+                        code,
+                    )
+                })?;
+            if let Err(err) = ctx
+                .db
+                .mutate(|db| update_forward_enabled(db, source.clone(), true, Some(&hostname)))
+                .await
+                .result
+            {
+                ctx.sni.rollback(reg);
+                return Err(err);
+            }
+            return Ok(());
+        }
+    }
+
     let toggle = ctx
         .db
-        .mutate(|db| update_forward_enabled(db, source, enabled, hostname.as_deref()))
+        .mutate(|db| update_forward_enabled(db, source.clone(), enabled, hostname.as_deref()))
         .await
         .result?;
 
@@ -1652,7 +1783,14 @@ pub async fn set_forward_enabled(
                 let prefix = crate::tunnel::forward::igd::prefix_for(&ctx, target.ip()).await;
                 let rc = ctx
                     .forward
-                    .add_forward_range(source, target, count, prefix, None)
+                    .add_forward_range(
+                        source.address,
+                        target,
+                        count,
+                        prefix,
+                        None,
+                        source.transport.clone(),
+                    )
                     .await?;
                 ctx.active_forwards.mutate(|m| {
                     m.insert(source, rc);
@@ -1663,22 +1801,7 @@ pub async fn set_forward_enabled(
             }
         }
         ForwardToggle::Sni { hostname, target } => {
-            if enabled {
-                ctx.sni.prepare().await.map_err(|code| {
-                    Error::new(
-                        eyre!("SNI diversion setup failed (code {code})"),
-                        ErrorKind::Network,
-                    )
-                })?;
-                ctx.sni
-                    .register(*source.ip(), source.port(), &[hostname], target, None)
-                    .map_err(|code| {
-                        Error::new(
-                            eyre!("SNI registration failed (code {code})"),
-                            ErrorKind::InvalidRequest,
-                        )
-                    })?;
-            } else {
+            if !enabled {
                 ctx.sni
                     .unregister(*source.ip(), source.port(), &[hostname], target);
             }
@@ -1749,7 +1872,17 @@ pub async fn add_pinhole(
             ErrorKind::InvalidRequest,
         ));
     }
-    pinhole::add_pinhole(&ctx, gua, external_port, internal, count, label, false).await
+    pinhole::add_pinhole(
+        &ctx,
+        gua,
+        external_port,
+        internal,
+        count,
+        label,
+        false,
+        Transport::default(),
+    )
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1758,6 +1891,9 @@ pub async fn add_pinhole(
 pub struct RemovePinholeParams {
     gua: Ipv6Addr,
     external_port: u16,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(RemovePinholeParams);
@@ -1765,9 +1901,13 @@ rpc_toolkit::ts_export!(RemovePinholeParams, namespaces = ["tunnel"]);
 
 pub async fn remove_pinhole(
     ctx: TunnelContext,
-    RemovePinholeParams { gua, external_port }: RemovePinholeParams,
+    RemovePinholeParams {
+        gua,
+        external_port,
+        transport,
+    }: RemovePinholeParams,
 ) -> Result<(), Error> {
-    pinhole::remove_pinhole(&ctx, gua, external_port, false).await;
+    pinhole::remove_pinhole(&ctx, gua, external_port, false, transport).await;
     Ok(())
 }
 
@@ -1778,6 +1918,9 @@ pub struct UpdatePinholeLabelParams {
     gua: Ipv6Addr,
     external_port: u16,
     label: Option<String>,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(UpdatePinholeLabelParams);
@@ -1789,9 +1932,10 @@ pub async fn update_pinhole_label(
         gua,
         external_port,
         label,
+        transport,
     }: UpdatePinholeLabelParams,
 ) -> Result<(), Error> {
-    pinhole::set_pinhole_label(&ctx, gua, external_port, label).await
+    pinhole::set_pinhole_label(&ctx, gua, external_port, label, transport).await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1802,6 +1946,9 @@ pub struct SetPinholeEnabledParams {
     external_port: u16,
     #[arg(long)]
     enabled: bool,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(SetPinholeEnabledParams);
@@ -1813,9 +1960,10 @@ pub async fn set_pinhole_enabled(
         gua,
         external_port,
         enabled,
+        transport,
     }: SetPinholeEnabledParams,
 ) -> Result<(), Error> {
-    pinhole::set_pinhole_enabled(&ctx, gua, external_port, enabled).await
+    pinhole::set_pinhole_enabled(&ctx, gua, external_port, enabled, transport).await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1900,6 +2048,29 @@ pub async fn list_http_redirects(ctx: TunnelContext) -> Result<Vec<HttpRedirectS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_reject_control_characters_blanks_and_overlong_input() {
+        for name in [
+            "Phone",
+            "My Phone",
+            "Téléphone",
+            "x".repeat(MAX_NAME_LEN).as_str(),
+        ] {
+            assert!(validate_name(name).is_ok(), "{name:?}");
+        }
+        for name in [
+            "",
+            "   ",
+            "Phone\nPostUp = id",
+            "Phone\rPostUp = id",
+            "Phone\u{0}",
+            "Phone\u{85}",
+            "x".repeat(MAX_NAME_LEN + 1).as_str(),
+        ] {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+    }
 
     fn config_fixture(
         device_wan: Option<&str>,
@@ -2131,7 +2302,7 @@ mod tests {
         use crate::tunnel::db::PortForwards;
         use crate::tunnel::web::WebserverInfo;
 
-        let source = "203.0.113.4:442".parse().unwrap();
+        let source: ForwardAddress = "203.0.113.4:442".parse().unwrap();
         let target = "10.0.0.2:8442".parse().unwrap();
         let mut db = Model::new(&TunnelDatabase::default()).unwrap();
         db.as_webserver_mut()
@@ -2143,7 +2314,7 @@ mod tests {
             .unwrap();
         db.as_port_forwards_mut()
             .ser(&PortForwards(BTreeMap::from([(
-                source,
+                source.clone(),
                 PortForward::Dnat {
                     target,
                     label: None,
@@ -2153,7 +2324,7 @@ mod tests {
                 },
             )])))
             .unwrap();
-        let error = update_forward_enabled(&mut db, source, true, None)
+        let error = update_forward_enabled(&mut db, source.clone(), true, None)
             .err()
             .unwrap();
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
@@ -2161,9 +2332,9 @@ mod tests {
             db.as_port_forwards().de().unwrap().0[&source],
             PortForward::Dnat { enabled: false, .. }
         ));
-        update_forward_enabled(&mut db, source, false, None).unwrap();
+        update_forward_enabled(&mut db, source.clone(), false, None).unwrap();
         db.as_webserver_mut().as_enabled_mut().ser(&false).unwrap();
-        let toggle = update_forward_enabled(&mut db, source, true, None).unwrap();
+        let toggle = update_forward_enabled(&mut db, source.clone(), true, None).unwrap();
         assert!(matches!(toggle, ForwardToggle::Dnat { target: t, count: 3 } if t == target));
         assert!(matches!(
             db.as_port_forwards().de().unwrap().0[&source],
@@ -2182,7 +2353,7 @@ mod tests {
         use crate::tunnel::db::{PortForwards, SniRoute};
         use crate::tunnel::web::WebserverInfo;
 
-        let source = "203.0.113.4:443".parse().unwrap();
+        let source: ForwardAddress = "203.0.113.4:443".parse().unwrap();
         let target = "10.0.0.2:443".parse().unwrap();
         let mut db = Model::new(&TunnelDatabase::default()).unwrap();
         db.as_webserver_mut()
@@ -2194,7 +2365,7 @@ mod tests {
             .unwrap();
         db.as_port_forwards_mut()
             .ser(&PortForwards(BTreeMap::from([(
-                source,
+                source.clone(),
                 PortForward::Sni {
                     routes: BTreeMap::from([(
                         "service.example.com".to_owned(),
@@ -2210,7 +2381,7 @@ mod tests {
             )])))
             .unwrap();
         assert!(matches!(
-            update_forward_enabled(&mut db, source, true, Some("service.example.com")).unwrap(),
+            update_forward_enabled(&mut db, source.clone(), true, Some("service.example.com")).unwrap(),
             ForwardToggle::Sni { target: t, .. } if t == target
         ));
     }
@@ -2244,5 +2415,241 @@ mod tests {
         assert!(parse_dns_server("not-an-ip").is_err());
         assert!(parse_dns_server("1.1.1.1:99999").is_err());
         assert!(parse_dns_server("").is_err());
+    }
+
+    #[tokio::test]
+    async fn add_forward_sni_surfaces_actual_conflict_errors() {
+        let mut db = TunnelDatabase::default();
+        let mut subnet = WgSubnetConfig::default();
+        subnet.wan_ip = Some(Ipv4Addr::LOCALHOST);
+        subnet.clients.0.insert(
+            "10.59.0.2".parse().unwrap(),
+            WgConfig::generate("Server A".into(), WgClientKind::Server),
+        );
+        subnet.clients.0.insert(
+            "10.59.0.3".parse().unwrap(),
+            WgConfig::generate("Server B".into(), WgClientKind::Server),
+        );
+        db.wg
+            .subnets
+            .0
+            .insert("10.59.0.1/24".parse().unwrap(), subnet);
+        let auto_src: SocketAddrV4 = "127.0.0.1:443".parse().unwrap();
+        db.port_forwards.0.insert(
+            ForwardAddress::new(auto_src, Transport::tcp()),
+            PortForward::Dnat {
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: Some("PCP".to_string()),
+                enabled: true,
+                count: 1,
+                auto: true,
+            },
+        );
+        db.port_forwards.0.insert(
+            "127.0.0.1:5000".parse::<SocketAddrV4>().unwrap().into(),
+            PortForward::Dnat {
+                target: "10.59.0.2:5000".parse().unwrap(),
+                label: None,
+                enabled: true,
+                count: 3,
+                auto: false,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 443,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["b.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:443 is already an automatic DNAT forward for another client"
+        );
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 5001,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["overlap.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:5001 overlaps an existing forward at 127.0.0.1:5000"
+        );
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 5000,
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: None,
+                sni: vec!["range.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:5000 is already a DNAT range forward"
+        );
+
+        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let free_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: free_port,
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: Some("App A".to_string()),
+                sni: vec!["app.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: free_port,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["app.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            format!(
+                "SNI hostname app.example.com on 127.0.0.1:{free_port} is held by another client"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn update_forward_label_serializes_with_staged_sni_changes() {
+        let source: ForwardAddress = "127.0.0.1:443".parse::<SocketAddrV4>().unwrap().into();
+        let hostname = "app.example.com";
+        let mut db = TunnelDatabase::default();
+        db.port_forwards.0.insert(
+            source.clone(),
+            PortForward::Sni {
+                routes: std::collections::BTreeMap::from([(
+                    hostname.to_owned(),
+                    crate::tunnel::db::SniRoute {
+                        target: "10.59.0.2:443".parse().unwrap(),
+                        label: Some("original".to_owned()),
+                        enabled: true,
+                        auto: false,
+                    },
+                )]),
+                fallback: None,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+        let guard = ctx.forward_write_lock.lock().await;
+        let ctx_bg = ctx.clone();
+        let label_source = source.clone();
+        let mut update = tokio::spawn(async move {
+            update_forward_label(
+                ctx_bg,
+                UpdatePortForwardLabelParams {
+                    source: label_source,
+                    label: Some("edited".to_owned()),
+                    hostname: Some(hostname.to_owned()),
+                },
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut update)
+                .await
+                .is_err()
+        );
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&source),
+            Some(PortForward::Sni { routes, .. })
+                if routes[hostname].label.as_deref() == Some("original")
+        ));
+        drop(guard);
+        update.await.unwrap().unwrap();
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&source),
+            Some(PortForward::Sni { routes, .. })
+                if routes[hostname].label.as_deref() == Some("edited")
+        ));
+    }
+
+    #[tokio::test]
+    async fn set_forward_enabled_sni_bind_failure_leaves_db_disabled_and_demux_empty() {
+        let blocked = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked_src = match blocked.local_addr().unwrap() {
+            std::net::SocketAddr::V4(addr) => addr,
+            std::net::SocketAddr::V6(_) => unreachable!(),
+        };
+        let mut db = TunnelDatabase::default();
+        db.port_forwards.0.insert(
+            blocked_src.into(),
+            PortForward::Sni {
+                routes: std::collections::BTreeMap::from([(
+                    "app.example.com".to_string(),
+                    crate::tunnel::db::SniRoute {
+                        target: "10.59.0.2:443".parse().unwrap(),
+                        label: Some("App".to_string()),
+                        enabled: false,
+                        auto: false,
+                    },
+                )]),
+                fallback: None,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+
+        let err = set_forward_enabled(
+            ctx.clone(),
+            SetPortForwardEnabledParams {
+                source: blocked_src.into(),
+                enabled: true,
+                hostname: Some("app.example.com".to_string()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Network);
+        assert_eq!(
+            err.source.to_string(),
+            format!("SNI listener on {blocked_src} could not bind")
+        );
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&blocked_src.into()),
+            Some(PortForward::Sni { routes, .. })
+                if routes.get("app.example.com").is_some_and(|r| !r.enabled)
+        ));
+        assert!(ctx.sni.snapshot().is_empty());
     }
 }

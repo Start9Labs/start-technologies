@@ -5,11 +5,7 @@ use std::time::Duration;
 use clap::{ArgAction, Parser};
 use color_eyre::eyre::{Result, eyre};
 use exver::{Version, VersionRange};
-use futures::TryStreamExt;
-use imbl::OrdMap;
-use imbl_value::json;
 use itertools::Itertools;
-use patch_db::json_ptr::JsonPointer;
 use reqwest::{Client, Url};
 use rpc_toolkit::HandlerArgs;
 use serde::{Deserialize, Serialize};
@@ -19,7 +15,6 @@ use tracing::instrument;
 pub mod diagnostic;
 pub mod security;
 pub(crate) mod signer_files;
-pub mod signers;
 
 #[cfg(test)]
 mod signature_tests;
@@ -27,17 +22,18 @@ mod signature_tests;
 use crate::PLATFORM;
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::public::RestartReason;
+use crate::middleware::auth::signature::SigningContext;
 use crate::notifications::{NotificationLevel, notify};
 use crate::prelude::*;
 use crate::progress::{
-    FullProgressTracker, PhaseProgressTrackerHandle, PhasedProgressBar, ProgressUnits,
+    FullProgress, FullProgressTracker, PhaseProgressTrackerHandle, ProgressUnits, forward_progress,
+    progress_until_complete, with_cli_progress,
 };
 use crate::registry::asset::RegistryAsset;
-use crate::registry::context::{RegistryContext, RegistryUrlParams};
 use crate::registry::os::SIG_CONTEXT;
 use crate::registry::os::index::OsVersionInfo;
 use crate::registry::signer::AcceptSigners;
-use crate::rpc_continuations::{Guid, RpcContinuation};
+use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::s9pk::merkle_archive::source::multi_cursor_file::MultiCursorFile;
 use crate::sign::commitment::Commitment;
 use crate::sign::commitment::blake3::Blake3Commitment;
@@ -55,8 +51,10 @@ use crate::version::release_notes::{UpdateNotes, save_update_notes};
 #[serde(rename_all = "camelCase")]
 #[command(rename_all = "kebab-case")]
 pub struct UpdateSystemParams {
+    /// Fetches once from this registry instead of using the selected update registry's
+    /// synchronized releases.
     #[arg(help = "help.arg.registry-url")]
-    registry: Url,
+    registry: Option<Url>,
     /// Additional signer requirements checked before starting the update.
     #[arg(skip)]
     pub accept_signers: Option<AcceptSigners>,
@@ -70,9 +68,14 @@ pub struct UpdateSystemParams {
         help = "help.arg.update-target-version"
     )]
     target_version: Option<VersionRange>,
+    /// Requests a legacy progress GUID; rpcstream observes completion independently.
     #[arg(long = "no-progress", action = ArgAction::SetFalse, help = "help.arg.no-progress")]
     #[serde(default)]
     progress: bool,
+    #[arg(skip)]
+    #[visit(ts(skip))]
+    #[serde(rename = "__Auth_signer")]
+    signer: Option<InternedString>,
 }
 
 rpc_toolkit::reflect_ts!(UpdateSystemParams);
@@ -81,6 +84,7 @@ rpc_toolkit::ts_export!(UpdateSystemParams, namespaces = [""]);
 #[derive(Deserialize, Serialize, VisitFields)]
 pub struct UpdateSystemRes {
     target: Option<Version>,
+    /// Legacy progress continuation, absent for rpcstream observers.
     progress: Option<Guid>,
 }
 
@@ -88,15 +92,22 @@ rpc_toolkit::reflect_ts!(UpdateSystemRes);
 rpc_toolkit::ts_export!(UpdateSystemRes, namespaces = [""]);
 
 #[instrument(skip_all)]
+/// Canceling observation does not cancel an accepted update.
 pub async fn update_system(
-    ctx: RpcContext,
-    UpdateSystemParams {
-        target_version: target,
-        registry,
-        progress,
-        accept_signers,
-        trust,
-    }: UpdateSystemParams,
+    HandlerArgs {
+        context: ctx,
+        params:
+            UpdateSystemParams {
+                target_version: target,
+                registry,
+                progress,
+                accept_signers,
+                trust,
+                signer,
+            },
+        rpc_stream,
+        ..
+    }: HandlerArgs<RpcContext, UpdateSystemParams, rpc_toolkit::Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
     if ctx
         .db
@@ -114,7 +125,7 @@ pub async fn update_system(
             ErrorKind::InvalidRequest,
         ));
     }
-    let target = maybe_do_update(
+    let started = maybe_do_update(
         ctx.clone(),
         registry,
         target.unwrap_or(VersionRange::Any),
@@ -122,61 +133,45 @@ pub async fn update_system(
         trust,
     )
     .await?;
-    let progress = if progress && target.is_some() {
+    let Some(StartedUpdate {
+        target,
+        progress: tracker,
+        done,
+    }) = started
+    else {
+        if let Some(stream) = rpc_stream {
+            let _ = stream.close(Ok::<_, Error>(()));
+        }
+        return Ok(UpdateSystemRes {
+            target: None,
+            progress: None,
+        });
+    };
+    let source = progress_until_complete(tracker, async move {
+        done.await.with_kind(ErrorKind::Cancelled)?
+    });
+    let progress = if let Some(stream) = rpc_stream {
+        crate::auth::continuation_subscription(&ctx, signer)
+            .await?
+            .forward_stream(stream, source);
+        None
+    } else if progress {
         let guid = Guid::new();
-        ctx.clone()
-            .rpc_continuations
+        ctx.rpc_continuations
             .add(
                 guid.clone(),
-                RpcContinuation::ws(
-                    |mut ws| async move {
-                        if let Err(e) = async {
-                            let mut sub = ctx
-                                .db
-                                .subscribe(
-                                    "/public/serverInfo/statusInfo/updateProgress"
-                                        .parse::<JsonPointer>()
-                                        .with_kind(ErrorKind::Database)?,
-                                )
-                                .await;
-                            loop {
-                                let progress = ctx
-                                    .db
-                                    .peek()
-                                    .await
-                                    .into_public()
-                                    .into_server_info()
-                                    .into_status_info()
-                                    .into_update_progress()
-                                    .de()?;
-                                ws.send(axum::extract::ws::Message::Text(
-                                    serde_json::to_string(&progress)
-                                        .with_kind(ErrorKind::Serialization)?
-                                        .into(),
-                                ))
+                RpcContinuation::ws_authed(
+                    crate::auth::continuation_subscription(&ctx, signer).await?,
+                    WebSocketPolicy::Authenticated,
+                    move |socket| async move {
+                        if let Err(error) =
+                            forward_progress(socket, crate::progress::progress_with_null(source))
                                 .await
-                                .with_kind(ErrorKind::Network)?;
-                                if progress.is_none() {
-                                    return ws.normal_close("complete").await;
-                                }
-                                tokio::select! {
-                                    _ = sub.recv() => (),
-                                    res = async {
-                                        loop {
-                                            if ws.recv().await.transpose().with_kind(ErrorKind::Network)?.is_none() {
-                                                return Ok(())
-                                            }
-                                        }
-                                     } => {
-                                        return res
-                                    }
-                                }
-                            }
-                        }
-                        .await
                         {
-                            tracing::error!("{}", t!("update.error-returning-progress", error = e.to_string()));
-                            tracing::debug!("{e:?}")
+                            tracing::error!(
+                                "{}",
+                                t!("update.error-returning-progress", error = error.to_string())
+                            );
                         }
                     },
                     Duration::from_secs(30),
@@ -187,7 +182,10 @@ pub async fn update_system(
     } else {
         None
     };
-    Ok(UpdateSystemRes { target, progress })
+    Ok(UpdateSystemRes {
+        target: Some(target),
+        progress,
+    })
 }
 
 pub async fn cli_update_system(
@@ -195,58 +193,60 @@ pub async fn cli_update_system(
         context,
         parent_method,
         method,
+        params: UpdateSystemParams { progress, .. },
         raw_params,
         ..
     }: HandlerArgs<CliContext, UpdateSystemParams>,
 ) -> Result<(), Error> {
-    let res = from_value::<UpdateSystemRes>(
-        context
-            .call_remote::<RpcContext>(
-                &parent_method.into_iter().chain(method).join("."),
-                raw_params,
-            )
-            .await?,
-    )?;
-    match res.target {
+    let method = parent_method.into_iter().chain(method).join(".");
+    if !progress {
+        let result: UpdateSystemRes = from_value(
+            context
+                .call_remote::<RpcContext>(&method, raw_params)
+                .await?,
+        )?;
+        display_update_started(result);
+        return Ok(());
+    }
+    let response = context
+        .call_remote_stream::<FullProgress, ()>(&method, raw_params)
+        .await?;
+    render_update_progress(response).await
+}
+
+fn display_update_started(result: UpdateSystemRes) {
+    match result.target {
         None => println!("{}", t!("update.no-updates-available")),
-        Some(v) => {
-            if let Some(progress) = res.progress {
-                let mut ws = context.ws_continuation(progress).await?;
-                let mut progress = PhasedProgressBar::new(&t!(
-                    "update.updating-to-version",
-                    version = v.to_string()
-                ));
-                let mut prev = None;
-                while let Some(msg) = ws.try_next().await.with_kind(ErrorKind::Network)? {
-                    if let tokio_tungstenite::tungstenite::Message::Text(msg) = msg {
-                        if let Some(snap) =
-                            serde_json::from_str(&msg).with_kind(ErrorKind::Deserialization)?
-                        {
-                            progress.update(&snap);
-                            prev = Some(snap);
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                if let Some(mut prev) = prev {
-                    for phase in &mut prev.phases {
-                        phase.progress.set_complete();
-                    }
-                    prev.overall.set_complete();
-                    progress.update(&prev);
-                }
-                println!("{}", t!("update.complete-restart-to-apply"))
-            } else {
-                println!(
-                    "{}",
-                    t!("update.updating-to-version", version = v.to_string())
-                )
-            }
+        Some(version) => println!(
+            "{}",
+            t!("update.updating-to-version", version = version.to_string())
+        ),
+    }
+}
+
+async fn render_update_progress(
+    response: crate::util::rpc_client::RpcResponseStream<Value, FullProgress, ()>,
+) -> Result<(), Error> {
+    let result: UpdateSystemRes = from_value(response.initial)?;
+    match result.target {
+        None => {
+            response.items.finish().await?;
+            println!("{}", t!("update.no-updates-available"));
+        }
+        Some(version) => {
+            with_cli_progress(
+                response.items,
+                &t!("update.updating-to-version", version = version.to_string()),
+            )
+            .await?;
+            println!("{}", t!("update.complete-restart-to-apply"));
         }
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod continuation_tests;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -283,28 +283,48 @@ fn validate_update_signatures(
     asset.validate_all(SIG_CONTEXT, accept_signers)
 }
 
+struct StartedUpdate {
+    target: Version,
+    progress: FullProgressTracker,
+    done: tokio::task::JoinHandle<Result<(), Error>>,
+}
+
+/// Update listings exclude releases without a squashfs for this server's platform.
+fn version_query_params(source: &Version, target: &VersionRange) -> Value {
+    imbl_value::json!({
+        "sourceVersion": source,
+        "targetVersion": target,
+        "platform": &**PLATFORM,
+    })
+}
+
 #[instrument(skip_all)]
 async fn maybe_do_update(
     ctx: RpcContext,
-    registry: Url,
+    registry: Option<Url>,
     target: VersionRange,
     accept_signers: Option<AcceptSigners>,
     trust: bool,
-) -> Result<Option<Version>, Error> {
+) -> Result<Option<StartedUpdate>, Error> {
     let peeked = ctx.db.peek().await;
     let current_version = peeked.as_public().as_server_info().as_version().de()?;
-    let mut available = from_value::<BTreeMap<Version, OsVersionInfo>>(
-        ctx.call_remote_with::<RegistryContext, _>(
-            "os.version.get",
-            OrdMap::new(),
-            json!({
-                "sourceVersion": current_version,
-                "targetVersion": target,
-            }),
-            RegistryUrlParams { registry },
-        )
-        .await?,
-    )?;
+    let mut available: BTreeMap<Version, OsVersionInfo> = match &registry {
+        None => crate::registry::sync::synced_os_versions(&peeked)?,
+        Some(registry) => from_value(
+            crate::registry::context::call(
+                &ctx.client,
+                &ctx.signing_key()?,
+                registry,
+                reqwest::header::HeaderMap::new(),
+                "os.version.get",
+                version_query_params(&current_version, &target),
+            )
+            .await?,
+        )?,
+    };
+    available.retain(|version, info| {
+        version.satisfies(&target) && current_version.satisfies(&info.source_version)
+    });
     let Some((target_version, asset, notes)) = available.pop_last().and_then(target_asset) else {
         return Ok(None);
     };
@@ -370,7 +390,8 @@ async fn maybe_do_update(
         Some(Duration::from_millis(300)),
     )));
 
-    tokio::spawn(async move {
+    let observer = progress.clone();
+    let done = tokio::spawn(async move {
         let res = do_update(
             ctx.client.get(),
             asset,
@@ -428,11 +449,16 @@ async fn maybe_do_update(
                 UPDATE_FAILED_2.play().await.log_err();
                 UPDATE_FAILED_3.play().await.log_err();
                 UPDATE_FAILED_4.play().await.log_err();
+                return Err(e);
             }
         }
         Ok::<(), Error>(())
     });
-    Ok(Some(target_version))
+    Ok(Some(StartedUpdate {
+        target: target_version,
+        progress: observer,
+        done,
+    }))
 }
 
 pub(crate) struct UpdateProgressHandles {
@@ -541,5 +567,72 @@ mod tests {
         let default =
             UpdateSystemParams::try_parse_from(["update", "https://registry.start9.com"]).unwrap();
         assert!(!default.trust);
+    }
+
+    #[test]
+    fn update_registry_defaults_to_the_selected_source() {
+        let cli = UpdateSystemParams::try_parse_from(["update"]).unwrap();
+        assert!(cli.registry.is_none());
+        let rpc: UpdateSystemParams = from_value(imbl_value::json!({})).unwrap();
+        assert!(rpc.registry.is_none());
+    }
+
+    #[test]
+    fn update_query_keeps_other_platforms_from_hiding_an_available_release() {
+        use crate::registry::os::index::{OsIndex, OsVersionInfoMap};
+        use crate::registry::os::version::{GetOsVersionParams, select_versions};
+
+        let other_platform = if &**PLATFORM == "x86_64" {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        let release = |platform: &str| OsVersionInfo {
+            source_version: "*".parse().unwrap(),
+            squashfs: [(
+                platform.into(),
+                RegistryAsset {
+                    published_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                    urls: Vec::new(),
+                    commitment: Blake3Commitment {
+                        hash: crate::util::serde::Base64([0; 32]),
+                        size: 1,
+                    },
+                    signatures: Default::default(),
+                    private: None,
+                    readers: Default::default(),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let index = OsIndex {
+            versions: OsVersionInfoMap(BTreeMap::from([
+                ("0.4.0.6".parse().unwrap(), release(&PLATFORM)),
+                ("0.4.0.7".parse().unwrap(), release(other_platform)),
+            ])),
+        };
+        let params: GetOsVersionParams = from_value(version_query_params(
+            &"0.4.0.5".parse().unwrap(),
+            &VersionRange::Any,
+        ))
+        .unwrap();
+        let available: BTreeMap<Version, OsVersionInfo> = from_value(
+            select_versions(
+                &Model::new(&index).unwrap(),
+                params.source_version.as_ref(),
+                params.target_version.as_ref(),
+                params.platform.as_ref(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            available
+                .keys()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["0.4.0.6"]
+        );
     }
 }

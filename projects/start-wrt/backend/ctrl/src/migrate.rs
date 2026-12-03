@@ -11,7 +11,7 @@ use openssl::x509::X509;
 use startos::net::ssl::reissue_root_cert;
 use startos::util::io::{delete_file, maybe_read_file_to_string};
 use tokio::io::AsyncWriteExt;
-use uciedit::openwrt::{Dhcp, DhcpHost, FirewallRule, InterfaceProto, NetworkInterface};
+use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface};
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
 use crate::prelude::*;
@@ -26,6 +26,7 @@ const RECORD: &str = "etc/startwrt/migrations";
 /// one from any earlier release. The runner replays migrations after power
 /// loss before the record advances, after a restored backup without a
 /// record, and on a pre-runner install.
+/// Published entries keep their indices; the record stores their count.
 const MIGRATIONS: &[Migration] = &[
     Migration::RemoveEtcNftablesRules,
     Migration::StripUnreferencedWanZoneVpns,
@@ -42,7 +43,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::NameProfileFirewallSections,
     Migration::BindLuciToLoopback,
     Migration::DisableFlowOffloading,
-    Migration::RemoveWanRemoteAccess,
+    Migration::TurnOffRemoteAccess,
+    Migration::SplitAutomaticForwardTransports,
+    Migration::RankWanBehindProfiles,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -80,8 +83,11 @@ enum Migration {
     BindLuciToLoopback,
     /// Earlier releases offloaded established forwarded connections.
     DisableFlowOffloading,
-    /// Earlier releases could serve the web interface and SSH on the WAN.
-    RemoveWanRemoteAccess,
+    /// Earlier releases defaulted Remote Access to When behind NAT, stored as `default`.
+    TurnOffRemoteAccess,
+    SplitAutomaticForwardTransports,
+    /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
+    RankWanBehindProfiles,
 }
 
 impl Migration {
@@ -102,7 +108,13 @@ impl Migration {
             Migration::NameProfileFirewallSections => name_profile_firewall_sections(root).await,
             Migration::BindLuciToLoopback => bind_luci_to_loopback(root).await,
             Migration::DisableFlowOffloading => disable_flow_offloading(root).await,
-            Migration::RemoveWanRemoteAccess => remove_wan_remote_access(root).await,
+            Migration::TurnOffRemoteAccess => turn_off_remote_access(root).await,
+            Migration::SplitAutomaticForwardTransports => {
+                crate::port_control::split_legacy_forwards_uci(&uci_root(root))
+                    .await
+                    .map(|_| ())
+            }
+            Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
         }
     }
 
@@ -138,8 +150,12 @@ impl Migration {
             Migration::DisableFlowOffloading => {
                 "stop offloading established connections, which stalled traffic to Wi-Fi devices from other profiles"
             }
-            Migration::RemoveWanRemoteAccess => {
-                "stop serving the web interface and SSH on the WAN port"
+            Migration::TurnOffRemoteAccess => {
+                "turn off Remote Access if it was still set to When behind NAT"
+            }
+            Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
+            Migration::RankWanBehindProfiles => {
+                "keep devices able to reach the router when a profile shares the upstream network"
             }
         }
     }
@@ -466,30 +482,37 @@ async fn disable_flow_offloading(root: &Path) -> Result<(), Error> {
 
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "preferences")]
-struct RemoteAccessPreference {
+struct StoredRemoteAccess {
     remote_access: Option<String>,
 }
 
-async fn remove_wan_remote_access(root: &Path) -> Result<(), Error> {
-    const PREFIX: &str = "startwrt_remote_";
+/// Turns off `default` and an unset mode; any other mode stays.
+async fn turn_off_remote_access(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "startwrt"]).await?;
-    let rules = cfgs["firewall"].sections.len();
-    cfgs["firewall"].sections.retain(|section| {
-        !section.name().is_some_and(|n| n.starts_with(PREFIX))
-            && !section
-                .get::<FirewallRule>()
-                .is_ok_and(|rule| rule.name.starts_with(PREFIX))
-    });
-    let mut changed = cfgs["firewall"].sections.len() != rules;
+    let mut cfgs = parse_all(uci_root(root), &arena, &["startwrt", "firewall"]).await?;
+    let mut changed = false;
+    let mut legacy = true;
     for section in &mut cfgs["startwrt"].sections {
-        if let Some(mut prefs) = section.get_typed::<RemoteAccessPreference>()? {
-            if prefs.remote_access.is_some() {
-                prefs.remote_access = None;
-                section.set(&prefs)?;
-                changed = true;
+        if section.name().as_deref() != Some("preferences") {
+            continue;
+        }
+        if let Some(mut prefs) = section.get_typed::<StoredRemoteAccess>()? {
+            match prefs.remote_access.as_deref() {
+                Some("default") => {
+                    prefs.remote_access = Some("never".to_string());
+                    section.set(&prefs)?;
+                    changed = true;
+                }
+                Some(_) => legacy = false,
+                None => {}
             }
         }
+        break;
+    }
+    if legacy {
+        let sections = cfgs["firewall"].sections.len();
+        crate::system::apply_remote_access_config(&mut cfgs, "never", None, &[]);
+        changed |= cfgs["firewall"].sections.len() != sections;
     }
     if changed {
         dump_all(uci_root(root), cfgs).await?;
@@ -518,6 +541,29 @@ async fn pppoe_wan_ipv6(root: &Path) -> Result<(), Error> {
         if let Some(mut wan) = section.get_typed::<NetworkInterface>()? {
             if wan.proto == InterfaceProto::PPPOE && wan.ipv6.is_none() {
                 wan.ipv6 = Some("1".to_string());
+                section.set(&wan)?;
+                changed = true;
+            }
+        }
+        break;
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network"]).await?;
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        if section.name().as_deref() != Some(WAN_INTERFACE) {
+            continue;
+        }
+        if let Some(mut wan) = section.get_typed::<NetworkInterface>()? {
+            if wan.metric.is_none() {
+                wan.metric = Some(crate::wan::WAN_ROUTE_METRIC);
                 section.set(&wan)?;
                 changed = true;
             }
@@ -785,14 +831,6 @@ config host 'host_aabbccddeeff'
         dir
     }
 
-    fn pending_from(migration: Migration) -> String {
-        let index = MIGRATIONS
-            .iter()
-            .position(|m| std::mem::discriminant(m) == std::mem::discriminant(&migration))
-            .unwrap();
-        format!("{index}\n")
-    }
-
     fn write(dir: &tempfile::TempDir, path: &str, text: &str) {
         let path = dir.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -849,6 +887,50 @@ config forwarding
 
     fn current() -> String {
         format!("{}\n", MIGRATIONS.len())
+    }
+
+    fn pending(migration: Migration) -> String {
+        let index = MIGRATIONS
+            .iter()
+            .position(|m| std::mem::discriminant(m) == std::mem::discriminant(&migration))
+            .unwrap();
+        format!("{index}\n")
+    }
+
+    #[tokio::test]
+    async fn completed_remote_access_migration_still_splits_automatic_transports() {
+        let dir = router(Some("16\n"), true);
+        write(&dir, "etc/config/startwrt", &preferences(Some("always")));
+        write(
+            &dir,
+            "etc/config/firewall",
+            "config redirect 'apf_legacy'\n\toption name 'retained label'\n\toption src 'wan'\n\toption target 'DNAT'\n\toption _apf_label 'PCP'\n\toption enabled '0'\n\tlist proto 'tcp'\n\tlist proto 'udp'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(
+            read(&dir, "etc/config/startwrt"),
+            preferences(Some("always"))
+        );
+        let firewall = read(&dir, "etc/config/firewall");
+        let arena = Arena::new();
+        let parsed = uciedit::Config::parse_str(&arena, &firewall).unwrap();
+        assert_eq!(parsed.sections.len(), 2);
+        for protocol in ["tcp", "udp"] {
+            let section = parsed
+                .sections
+                .iter()
+                .find(|section| {
+                    section.name().as_deref() == Some(&format!("apf_legacy_{protocol}"))
+                })
+                .unwrap();
+            let redirect = section.get::<uciedit::openwrt::FirewallRedirect>().unwrap();
+            assert_eq!(redirect.proto, vec![protocol.to_string()]);
+            assert_eq!(redirect.name, "retained label");
+            assert_eq!(redirect.enabled.as_deref(), Some("0"));
+        }
+        run(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/firewall"), firewall);
     }
 
     #[tokio::test]
@@ -1002,6 +1084,24 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn wan_ranks_behind_profiles_unless_its_metric_is_set() {
+        const WAN: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
+        for (network, expected) in [
+            (WAN.to_string(), "\toption metric '10'\n"),
+            (
+                format!("{WAN}\toption metric '5'\n"),
+                "\toption metric '5'\n",
+            ),
+        ] {
+            let dir = router(None, true);
+            write(&dir, "etc/config/network", &network);
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
+        }
+    }
+
+    #[tokio::test]
     async fn log_retention_expands_only_the_shipped_size() {
         let dir = router(None, true);
         write(&dir, "etc/config/system", SHIPPED_SYSTEM);
@@ -1114,7 +1214,7 @@ config forwarding
     #[tokio::test]
     async fn flow_offloading_an_earlier_release_enabled_is_cleared() {
         let offloaded = format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '1'\n");
-        let before = pending_from(Migration::DisableFlowOffloading);
+        let before = pending(Migration::DisableFlowOffloading);
         let dir = router(Some(&before), true);
         write(&dir, "etc/config/firewall", &offloaded);
         run(dir.path()).await.unwrap();
@@ -1130,52 +1230,75 @@ config forwarding
         }
     }
 
-    #[tokio::test]
-    async fn wan_remote_access_is_removed() {
-        let firewall = "config rule 'startwrt_remote_443_ipv4_10'
-\toption name 'startwrt_remote_443_ipv4_10'
+    const REMOTE_ACCESS_FIREWALL: &str = "\
+config zone 'wan'
+\toption name 'wan'
+\toption input 'REJECT'
+
+config rule 'startwrt_remote_22_ipv4_10'
+\toption name 'startwrt_remote_22_ipv4_10'
 \toption src 'wan'
 \toption src_ip '10.0.0.0/8'
-\toption dest_port '443'
-\tlist proto 'tcp'
-\toption target 'ACCEPT'
-
-config rule
-\toption name 'startwrt_remote_22'
-\toption src 'wan'
 \toption dest_port '22'
 \tlist proto 'tcp'
 \toption target 'ACCEPT'
+\toption family 'ipv4'
 
-config rule 'allow_wireguard_vpn0'
-\toption name 'Allow-WireGuard-vpn0'
+config rule 'wg_server'
+\toption name 'wg_server'
 \toption src 'wan'
 \toption dest_port '51820'
 \tlist proto 'udp'
 \toption target 'ACCEPT'
 ";
-        let before = pending_from(Migration::RemoveWanRemoteAccess);
-        let dir = router(Some(&before), true);
-        write(&dir, "etc/config/firewall", firewall);
-        write(
-            &dir,
-            "etc/config/startwrt",
-            "config preferences 'preferences'\n\toption language 'de_DE'\n\toption remote_access 'always'\n",
-        );
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        let firewall = read(&dir, "etc/config/firewall");
-        assert!(!firewall.contains("startwrt_remote_"), "{firewall}");
-        assert!(firewall.contains("allow_wireguard_vpn0"), "{firewall}");
-        assert_eq!(
-            read(&dir, "etc/config/startwrt"),
-            "config preferences 'preferences'\n\toption language 'de_DE'\n"
-        );
 
-        let dir = router(Some(&before), true);
-        write(&dir, "etc/config/firewall", SHIPPED_FIREWALL_DEFAULTS);
-        run(dir.path()).await.unwrap();
-        assert_eq!(read(&dir, "etc/config/firewall"), SHIPPED_FIREWALL_DEFAULTS);
+    fn preferences(remote_access: Option<&str>) -> String {
+        let mut prefs =
+            "config preferences 'preferences'\n\toption language 'de_DE'\n\toption theme 'dark'\n"
+                .to_string();
+        if let Some(mode) = remote_access {
+            prefs.push_str(&format!("\toption remote_access '{mode}'\n"));
+        }
+        prefs
+    }
+
+    #[tokio::test]
+    async fn remote_access_on_the_old_default_is_turned_off() {
+        for (stored, expected) in [
+            (preferences(Some("default")), preferences(Some("never"))),
+            (preferences(None), preferences(None)),
+            (String::new(), String::new()),
+        ] {
+            let dir = router(Some(&pending(Migration::TurnOffRemoteAccess)), true);
+            write(&dir, "etc/config/startwrt", &stored);
+            write(&dir, "etc/config/firewall", REMOTE_ACCESS_FIREWALL);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+
+            let startwrt = read(&dir, "etc/config/startwrt");
+            assert_eq!(startwrt, expected);
+            let arena = Arena::new();
+            let parsed = uciedit::Config::parse_str(&arena, &startwrt).unwrap();
+            let prefs = crate::system::preferences(&parsed).unwrap();
+            assert_eq!(prefs.remote_access, "never");
+
+            let firewall = read(&dir, "etc/config/firewall");
+            assert!(!firewall.contains("startwrt_remote_"), "{firewall}");
+            assert!(firewall.contains("config rule 'wg_server'"), "{firewall}");
+            assert!(firewall.contains("config zone 'wan'"), "{firewall}");
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_access_chosen_by_the_owner_stays() {
+        for mode in ["never", "behind-nat", "always"] {
+            let dir = router(Some(&pending(Migration::TurnOffRemoteAccess)), true);
+            write(&dir, "etc/config/startwrt", &preferences(Some(mode)));
+            write(&dir, "etc/config/firewall", REMOTE_ACCESS_FIREWALL);
+            run(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/startwrt"), preferences(Some(mode)));
+            assert_eq!(read(&dir, "etc/config/firewall"), REMOTE_ACCESS_FIREWALL);
+        }
     }
 
     #[tokio::test]

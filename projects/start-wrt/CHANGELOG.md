@@ -5,6 +5,168 @@ All notable changes to StartWRT are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0]
+
+### Added
+
+- When too many login attempts block the web interface, **Sign in from the command line** shows a `startwrt-cli auth key add` command that enrolls the browser from the router without a password, so the interface keeps working during a password-guessing attack. `auth session list` and `kill` are replaced by `auth key list` and `auth key remove`.
+
+- On the four-port Start9 Router, holding the factory-reset pinhole button for 10-15 seconds, until the red light blinks rapidly, erases every setting and returns the router to its factory state.
+
+- An Ethernet port can be delegated to a managed switch: it carries every security profile to a VLAN-capable switch over one cable, so each of the switch's own ports can sit on a different profile. The Ethernet page shows each profile's VLAN ID for such a port, and devices behind the switch appear in the Devices list under the profile they land in.
+
+- Keeps the router reachable on overlapping profile and WAN /24s with the default routing settings, and warns about network overlaps. A narrower WAN network can still block some devices from the dashboard.
+- Changing a security profile's subnet briefly reconnects its wired LAN ports to prompt address renewal. Devices behind a switch may still need reconnecting.
+
+### Changed
+
+- `startwrt-cli --host` takes the router's base URL, such as `https://router.lan`, instead of its `/rpc/v1` endpoint.
+
+- On a phone, press and hold a button or link to see its tooltip.
+
+- In the United States and its territories, an MT7916 Wi-Fi module such as the AsiaRF AW7916-NPD is held to the channels its FCC certification covers: 5 GHz channels 36–48 and 149–165, with no radar-detection channels.
+- A saved Wi-Fi channel the selected country does not permit switches to Auto.
+
+- Reject invalid encrypted-admission CBOR representations before native or browser field interpretation.
+
+- Encrypt browser and CLI RPC, including anonymous setup and loopback local-token access, after signed ephemeral-DH admission, streaming responses over the same encrypted connection, while preserving HTTP/header compatibility and reconnect behavior.
+- Send first-time and flash passwords inside encrypted RPC without an extra password envelope; retain legacy HTTP/JWE and NDJSON setup compatibility.
+- Report interrupted flash observations as errors rather than leaving the wizard stalled, without aborting accepted firmware writes.
+- Establish CLI connections on the first call and reuse them for subsequent calls without silently repeating a possibly executed request.
+- Detect firmware changes through authenticated reply metadata and verify the requested version before reporting recovery from an interrupted update.
+- Remember the browser's verified server identity and warn on changes without blocking the connection, with fingerprint details for verification.
+- Persist the server's handshake signing key in the authentication PatchDB retained during sysupgrade.
+- Cancel pending device-key acquisition and enrollment across logout, replacement and rollback.
+- Bound replay-cache memory when clock synchronization is unavailable.
+- Preserve request IDs on middleware errors and consecutive browser RPC calls as prior connections finish closing.
+- Reject unsupported parameter shapes without dropping an authenticated connection.
+- Keep encrypted browser RPC available over HTTP/2 connections.
+- Cancel timed-out or disposed WebSocket requests without interrupting sibling calls, and release pending handlers when the socket closes.
+- Log decrypted browser RPC requests and replies to the developer console for 30 minutes after `rpcLog.enable()`, or a chosen number of minutes, until it expires or `rpcLog.disable()`.
+- Stream update progress and live logs over the encrypted RPC session instead of separate continuation sockets, in the web interface and the CLI's `system update`, ending log follow and update observation when the requesting key is revoked; older clients keep the GUID WebSocket.
+- Sign the browser's encrypted RPC connection with the router's clock when this device's clock is wrong, so the web interface and first-time setup still work.
+- Tell the web interface why the router refused an encrypted connection, so it shows the reason instead of a generic transport failure.
+
+### Fixed
+
+- Show Wi-Fi channel and width settings for the selected frequency bands.
+
+- Honor the requested TCP or UDP transport for automatic port mappings instead of forwarding both.
+
+- After a device moves to another Security Profile, its name resolves to its new address from the network it left within a minute, instead of to its old address for up to 12 hours.
+
+- Creating a profile through the API with an explicit VLAN ID now rejects 0, 4095 and above, and any ID another profile already holds, Admin's included.
+
+- Preserve floating-point RPC parameter precision when decoding requests.
+
+- Connecting a USB Ethernet adapter no longer slows down Wi-Fi.
+
+- Fixes Wi-Fi devices on the same security profile losing sight of each other after the router has been up for a day: a device that reconnected after the daily Wi-Fi group-key change could no longer receive broadcast traffic, so pings, casting (Chromecast, Google Home), printer discovery and other local-network discovery failed until the router restarted.
+
+### Security
+
+- Reject log connections whose credentials expired or were revoked during initialization.
+
+- Support diagnostics replace the sites in DNS query logs, every `.lan` and `.local` device name, and reverse-lookup names that spell out an address with tokens, so a report with DNS query logging turned on no longer lists what the household looked up.
+
+- Update the router kernel to fix CVE-2026-99284 and CVE-2026-99288 (NoisyTCP), which can allow local takeover or a remotely triggered crash.
+- Stop trusting the emSign ECC Root CA - G3 certificate authority, which browsers distrusted after keys for intermediate authorities it signed were compromised.
+
+- Bound incoming JSON-RPC request bodies before authentication and decoding to prevent unbounded memory use.
+
+- Stop showing the PPPoE password in the WAN IPv4 summary.
+
+## [1.4.0]
+
+### Added
+
+- The Activity log records each time the router starts, with its version and, when known, why it restarted; the settings changes an update made; and every SSH session, with its source address, key, and duration.
+- Sign-ins in the Activity log show the address and profile they came from and whether they came from a browser or another client, and a renamed device's entry names its old name.
+- A device's page notes when the device is trying to publish DNS records without permission, and the system log reports each refused source once instead of on every retry.
+
+- A page whose settings were changed in LuCI or by hand in a way StartWRT cannot show or keep now lists those changes, with their file and line and a link to LuCI, in place of its settings. Previously the page showed an error every few seconds, showed wrong values, or could overwrite the change on save. StartWRT also no longer turns off IPv6 at startup, or adds a second Admin profile, because of LAN settings it cannot read. A change StartWRT reads but does not manage, such as a second address on the LAN, is noted above the page's settings instead. An address written with a prefix length, a list of addresses, a static lease with several MAC addresses, and a firewall rule whose protocols are written as one option are now read.
+
+- A device's page lists the ports the device recently asked to open through automatic port forwarding while that permission was off.
+
+- **USB Ethernet adapters add LAN ports.** An adapter in one of the router's USB-A ports puts that USB port on the Ethernet page the first time a network device is plugged into it. Assign it a Security Profile like any Ethernet port. A new USB port starts in the Admin profile and keeps its profile while unplugged. Each port of a USB hub is a USB port of its own. An unplugged USB port can be removed from the page.
+
+### Changed
+
+- **`startwrt-cli auth session kill` takes `--pubkey <key>` for each sign-in to end**, in place of positional session IDs. The `auth.session.kill` RPC takes `pubkeys` in place of `ids`, and `auth.session.list` returns sessions as `{ pubkeys, tokens }`.
+
+- Changing the Security Profile of an Ethernet port or Wi-Fi password, or removing a profile's last Wi-Fi password, no longer deletes the reservations and published ports of the devices on it. The confirmation names the devices that keep them.
+- Deleting a Security Profile also deletes the reservations and published ports for it. The confirmation lists them.
+- A new reservation must be in the subnet of the profile the device is on and not reserved for another device. Reservations for profiles the device is not on are listed on its detail page as inactive, where they can be removed.
+- A published port for a profile its device is not on shows as Inactive.
+- An automatic port forward no longer stays open at a device's reserved address once the device takes an address on another profile.
+
+- **`startwrt-cli system set-preferences` and the `system.set-preferences` RPC take `behind-nat` for When behind NAT**, in place of `default`, which they reject. `system.info` reports the mode under the same name.
+
+- A device keeps an IPv4 reservation for each Security Profile. When it moves to another profile, its reservation and published ports for the old profile are kept and work again when it returns, whether the device moved itself or you changed the profile of its Ethernet port or Wi-Fi password.
+
+- **Device permission descriptions moved to the help panel.** The device page shows the permission switches alone; the help panel explains each one.
+
+- Changing an Ethernet port's Security Profile now asks for confirmation and explains how to reconnect a device that loses its connection afterwards, such as a device behind a switch.
+
+- Every network now answers Firefox's DNS-over-HTTPS canary domain, so Firefox's default-enabled DoH steps aside on all of them and device names resolve there. DoH a user turned on explicitly is untouched.
+
+- The name of a device with a reserved address no longer resolves from networks whose Security Profile cannot reach it.
+
+- Firmware updates share registry and signature handling with StartOS, retaining compatibility with legacy image signatures.
+
+- **Outbound VPN connection paths are drawn as nested tunnels.** A VPN's page shows where each tunnel in its chain starts and ends, which tunnels run inside which, and which server your traffic leaves from.
+
+- An outbound VPN's **Target** setting (called **Connects to** on its page) is now labelled **Connects via** everywhere. It chooses how the VPN reaches its own server: directly over the Internet, or through another VPN.
+
+- Improved wired throughput by spreading each Ethernet port's work across the router's processor cores.
+
+### Fixed
+
+- A device's name now resolves from every network whose Security Profile can reach it, not only from its own. A name you assign wins over the hostname the device sends, and a network's own device keeps a name another network's device also uses.
+
+- The Devices page no longer labels a device on another security profile as Admin when the router has no current neighbour entry for it, such as after it goes offline. It now shows the profile the bridge or the device's address places it on, or no profile when neither does.
+
+- The Devices page shows each device's IPv6 address consistently. It could disappear and return between refreshes, or never appear for a device that forwards traffic, such as a server running containers or virtual machines, or one that stayed connected while the router restarted.
+- A device with only an IPv6 address shows as online while the router can confirm it holds that address, instead of always offline.
+
+- A factory reset no longer stops short of rebooting after erasing the router's settings.
+
+- iPhones and iPads can install the Root CA of a router set up before StartWRT 1.2.0. Its fingerprint changes on update, and devices that already trust it keep trusting the router.
+
+- **Error and success text is readable in the light theme.** It used the dark theme's colours, which were too faint on a white background.
+
+- **The login page says why a login failed.** It reported an invalid password for every failure. A device clock more than 30 seconds off the router's now shows as a clock error, which you fix by correcting the device's time.
+
+- Saving a Security Profile keeps the firewall rules and forwardings added in LuCI, and the options LuCI added to the profile's own rules, where they were.
+
+- **Published ports save while the router has no global IPv6 address.** Losing the WAN's global IPv6 address blocked every published-port change, including IPv4-only ones, once any IPv6 forward existed. Existing IPv6 forwards keep their rule and show that the router has no global IPv6 address; only adding an IPv6 forward still needs one.
+
+- The web interface's certificate names whatever you opened it by — `router.lan`, `router.local`, the gateway address of any profile, the WAN address, or the DDNS hostname — so a device that trusts your Root CA no longer sees a name warning on any of them.
+- `router.lan` resolves to the asking profile's own IPv4 gateway instead of every profile's gateway.
+
+- StartWRT now reads settings that contain an apostrophe or a backslash the same way OpenWrt does. Previously, a Wi-Fi name like "Rich's Wi-Fi" saved through LuCI, or a profile name with an apostrophe once a WAN schedule had run, left StartWRT unable to read that configuration file.
+
+- Stop blank lines accumulating in router configuration files when settings are saved repeatedly.
+
+- Editing or deleting a Wi-Fi password after sorting the Passwords table now acts on the password you chose. Previously it could change or delete a different password.
+
+- **Editing a Wi-Fi password can change the password itself.** Edit offered only the label and security profile, so changing a password meant deleting and re-creating it. Changing a password may briefly disconnect all Wi-Fi devices; devices using the old password must reconnect with the new one. The dialog's help no longer calls the label the network name devices see. Saving an edit after the password was changed or deleted elsewhere displays an explicit error.
+
+### Security
+
+- **Backups are encrypted with your admin password.** Downloading a backup asks for the admin password, and restoring it asks for the admin password in effect when it was created. Backups from earlier versions still restore without a password.
+
+- The admin password set during setup is encrypted in the browser before it is sent to the router, in both the setup wizard and the Create admin password page.
+- LuCI opens only over HTTPS, so signing in to it no longer sends the admin password unencrypted: plain-HTTP requests to it redirect to HTTPS, and it no longer answers on port 8080.
+
+- **Support diagnostics leave out passwords and personal details.** The downloaded file removes passwords and keys, and replaces MAC addresses, public IP addresses, names and domains with placeholders. The logs kept on the router are unchanged.
+
+- Hostname routes admit WAN connections only when they are addressed to the router's WAN address.
+
+- The router no longer sends mDNS on the WAN: its `router.local` announcement and its lookups of LAN device names stay on the LAN.
+
+- **Remote Access defaults to Never.** Routers on the previous default, When behind NAT, switch to Never with this update. To keep managing the router from its upstream network, choose When behind NAT under Settings > General > Remote Access.
+
 ## [1.3.0]
 
 ### Added

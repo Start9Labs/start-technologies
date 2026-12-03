@@ -8,13 +8,19 @@ use crate::context::RpcContext;
 use crate::db::model::Database;
 use crate::middleware::auth::bearer::BearerAuth;
 use crate::middleware::auth::local::{LocalAuth, LocalAuthContext};
-use crate::middleware::auth::signature::{LoginMetadata, SignatureAuth, SignatureAuthContext};
+use crate::middleware::auth::password::ShadowPasswordAuth;
+use crate::middleware::auth::session::SessionContext;
+use crate::middleware::auth::signature::{
+    LoginMetadata, SignatureAuth, SignatureAuthorizationContext,
+};
 use crate::prelude::*;
 use crate::util::serde::const_true;
 
 pub mod bearer;
 pub mod local;
 mod login_rate_limit;
+pub mod password;
+pub mod session;
 pub mod signature;
 
 #[cfg(test)]
@@ -43,6 +49,7 @@ pub struct Auth<C: Context> {
     local: Option<DynMiddleware<C>>,
     bearer: Option<DynMiddleware<C>>,
     signature: Option<DynMiddleware<C>>,
+    password: Option<DynMiddleware<C>>,
 }
 impl<C: Context> Clone for Auth<C> {
     fn clone(&self) -> Self {
@@ -50,6 +57,7 @@ impl<C: Context> Clone for Auth<C> {
             local: self.local.clone(),
             bearer: self.bearer.clone(),
             signature: self.signature.clone(),
+            password: self.password.clone(),
         }
     }
 }
@@ -59,6 +67,7 @@ impl<C: Context> Auth<C> {
             local: None,
             bearer: None,
             signature: None,
+            password: None,
         }
     }
 
@@ -67,6 +76,7 @@ impl<C: Context> Auth<C> {
             .iter_mut()
             .chain(self.bearer.iter_mut())
             .chain(self.signature.iter_mut())
+            .chain(self.password.iter_mut())
     }
 }
 impl<C: LocalAuthContext> Auth<C> {
@@ -75,9 +85,15 @@ impl<C: LocalAuthContext> Auth<C> {
         self
     }
 }
-impl<C: SignatureAuthContext> Auth<C> {
+impl<C: SignatureAuthorizationContext> Auth<C> {
     pub fn with_signature_auth(mut self) -> Self {
         self.signature = Some(DynMiddleware::new(SignatureAuth::new()));
+        self
+    }
+}
+impl<C: SessionContext + Context> Auth<C> {
+    pub fn with_shadow_password_auth(mut self) -> Self {
+        self.password = Some(DynMiddleware::new(ShadowPasswordAuth::new()));
         self
     }
 }
@@ -107,6 +123,9 @@ impl<C: Context> Middleware<C> for Auth<C> {
     ) -> Result<(), RpcResponse> {
         let m: Metadata =
             from_value(metadata.clone()).map_err(|e| RpcResponse::from_result(Err(e)))?;
+        if let Some(params) = request.params.as_object_mut() {
+            params.retain(|key, _| !key.starts_with("__Auth_"));
+        }
         let mut authorized = false;
         let mut err = None;
         if let Some(local) = &mut self.local {
@@ -137,11 +156,22 @@ impl<C: Context> Middleware<C> for Auth<C> {
         }
         if let Some(signature) = &mut self.signature {
             match signature
-                .process_rpc_request(context, metadata, request)
+                .process_rpc_request(context, metadata.clone(), request)
                 .await
             {
                 Ok(()) => authorized = true,
                 Err(e) => err = Some(e),
+            }
+        }
+        if !authorized {
+            if let Some(password) = &mut self.password {
+                match password
+                    .process_rpc_request(context, metadata, request)
+                    .await
+                {
+                    Ok(()) => authorized = true,
+                    Err(e) => err = Some(e),
+                }
             }
         }
         match err {

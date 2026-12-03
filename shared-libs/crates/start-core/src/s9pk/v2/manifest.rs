@@ -36,6 +36,9 @@ pub struct Manifest {
     pub metadata: PackageMetadata,
     pub images: BTreeMap<ImageId, ImageConfig>,
     pub volumes: BTreeSet<VolumeId>,
+    /// Enables user-managed grants to shared volumes; grants default to none.
+    #[serde(default)]
+    pub shared_volumes: bool,
     #[serde(default)]
     pub dependencies: Dependencies,
     #[serde(default)]
@@ -45,6 +48,27 @@ pub struct Manifest {
 rpc_toolkit::reflect_ts!(Manifest);
 rpc_toolkit::ts_export!(Manifest, namespaces = [""]);
 impl Manifest {
+    /// Fails unless this manifest declares exactly the requested package and version.
+    /// A trusted signature establishes neither.
+    pub fn ensure_identity(&self, id: &PackageId, version: &VersionString) -> Result<(), Error> {
+        if &self.id == id && &self.version == version {
+            return Ok(());
+        }
+        Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "s9pk.manifest.identity-mismatch",
+                    id = id,
+                    version = version,
+                    actual_id = self.id,
+                    actual_version = self.version
+                )
+            ),
+            ErrorKind::ValidateS9pk,
+        ))
+    }
+
     pub fn validate_for<'a, T: Clone>(
         &self,
         arch: Option<&str>,
@@ -208,39 +232,43 @@ impl std::str::FromStr for LocaleString {
     }
 }
 impl LocaleString {
-    pub fn localize_for(&mut self, locale: &str) {
+    /// Resolves to the requested locale's exact or same-language translation, else the
+    /// owner's declared default, else an arbitrary stored one.
+    pub fn localize_for(&mut self, locale: Option<&str>, default: Option<&str>) {
         if let Self::LanguageMap(map) = self {
-            if let Some(translated) = map.remove(locale) {
-                *self = Self::Translated(translated);
-                return;
-            }
-            let prefix = locale.split_inclusive("_").next().unwrap();
-            let mut first = None;
-            for (lang, translated) in std::mem::take(map) {
-                if lang.starts_with(prefix) {
-                    *self = Self::Translated(translated);
-                    return;
-                }
-                if first.is_none() {
-                    first = Some(translated);
-                }
-            }
-            *self = Self::Translated(first.unwrap_or_default())
+            let requested = locale
+                .and_then(|locale| crate::best_locale(locale, map.keys().map(|l| &**l)))
+                .map(InternedString::intern);
+            let translated = requested
+                .and_then(|l| map.remove(&l))
+                .or_else(|| default.and_then(|default| map.remove(default)))
+                .or_else(|| map.values().next().cloned())
+                .unwrap_or_default();
+            *self = Self::Translated(translated);
         }
     }
-    pub fn localized_for(mut self, locale: &str) -> String {
-        self.localize_for(locale);
+    /// Locales of a language map; none for a plain string.
+    pub fn languages(&self) -> impl Iterator<Item = &InternedString> {
+        match self {
+            Self::LanguageMap(map) => Some(map.keys()),
+            Self::Translated(_) => None,
+        }
+        .into_iter()
+        .flatten()
+    }
+    pub fn localized_for(mut self, locale: Option<&str>, default: Option<&str>) -> String {
+        self.localize_for(locale, default);
         if let Self::Translated(s) = self {
             s
         } else {
             unreachable!()
         }
     }
-    pub fn localize(&mut self) {
-        self.localize_for(&*rust_i18n::locale());
+    pub fn localize(&mut self, default: Option<&str>) {
+        self.localize_for(Some(&*rust_i18n::locale()), default);
     }
-    pub fn localized(self) -> String {
-        self.localized_for(&*rust_i18n::locale())
+    pub fn localized(self, default: Option<&str>) -> String {
+        self.localized_for(Some(&*rust_i18n::locale()), default)
     }
 }
 impl<'de> Deserialize<'de> for LocaleString {
@@ -415,11 +443,6 @@ pub struct Description {
 rpc_toolkit::reflect_ts!(Description);
 rpc_toolkit::ts_export!(Description, namespaces = [""]);
 impl Description {
-    pub fn localize_for(&mut self, locale: &str) {
-        self.short.localize_for(locale);
-        self.long.localize_for(locale);
-    }
-
     /// The marketplace tile clamps `short` to two lines and hides the rest —
     /// about 80 characters; the headroom is for locales that need more words
     /// to say the same thing. `long` is rendered unclamped.
@@ -455,8 +478,39 @@ impl Description {
 }
 
 #[test]
-fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
-    let manifest: Manifest = serde_json::from_value(serde_json::json!({
+fn locale_resolution_prefers_requested_then_declared_default() {
+    let text = || -> LocaleString {
+        serde_json::from_str(r#"{"en_US":"English","de_DE":"Deutsch","pl_PL":"Polski"}"#).unwrap()
+    };
+    for (locale, default, expected) in [
+        (Some("pl_PL"), Some("de_DE"), "Polski"),
+        (Some("en_GB"), Some("de_DE"), "English"),
+        (Some("zz_ZZ"), Some("de_DE"), "Deutsch"),
+        (Some(""), Some("de_DE"), "Deutsch"),
+        (None, Some("pl_PL"), "Polski"),
+        (None, Some("de_DE"), "Deutsch"),
+    ] {
+        assert_eq!(text().localized_for(locale, default), expected);
+    }
+    for locale in [Some("zz_ZZ"), Some(""), None] {
+        for default in [None, Some("ja_JP")] {
+            let resolved = text().localized_for(locale, default);
+            assert!(["English", "Deutsch", "Polski"].contains(&&*resolved));
+        }
+    }
+    assert_eq!(
+        LocaleString::LanguageMap(InOMap::default()).localized_for(Some(""), None),
+        ""
+    );
+    assert_eq!(
+        LocaleString::Translated("Plain".into()).localized_for(Some("pl_PL"), Some("de_DE")),
+        "Plain"
+    );
+}
+
+#[cfg(test)]
+fn cross_arch_manifest() -> Manifest {
+    serde_json::from_value(serde_json::json!({
         "id": "test",
         "version": "1.0.0:0",
         "canMigrateTo": "*",
@@ -494,7 +548,34 @@ fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
             "arch": ["aarch64"]
         }
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn identity_requires_the_requested_id_and_version() {
+    let manifest = cross_arch_manifest();
+    let id: PackageId = "test".parse().unwrap();
+    let version: VersionString = "1.0.0:0".parse().unwrap();
+    manifest.ensure_identity(&id, &version).unwrap();
+
+    let other_id: PackageId = "other".parse().unwrap();
+    for (id, version) in [
+        (&other_id, version.clone()),
+        (&id, "1.0.1:0".parse().unwrap()),
+        (&id, "1.0.0:1".parse().unwrap()),
+        (&id, "#knots:1.0.0:0".parse().unwrap()),
+    ] {
+        let err = manifest.ensure_identity(id, &version).unwrap_err();
+        assert!(
+            matches!(err.kind, ErrorKind::ValidateS9pk),
+            "{id} {version}"
+        );
+    }
+}
+
+#[test]
+fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
+    let manifest = cross_arch_manifest();
     let image = manifest.images.values().next().unwrap();
     assert!(image.emulate_missing);
     let serialized = serde_json::to_value(image).unwrap();

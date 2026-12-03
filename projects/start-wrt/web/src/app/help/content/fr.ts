@@ -57,26 +57,34 @@ Réservez une adresse IP pour attribuer une adresse IPv4 fixe qui ne changera pa
 Retire un appareil hors ligne de votre liste d’appareils. Tout nom personnalisé ou paramètre d’IP réservée sera perdu. Si l’appareil se reconnecte, il apparaîtra comme un nouvel appareil.`,
   '/ethernet': `## Ethernet
 
+Chaque port attribue un profil de sécurité aux appareils qui y sont branchés, ou délègue ce choix à un switch administrable.
+
 ### Port
 
-Le port physique : un port Ethernet (par ex. eth0, eth1) ou un port USB équipé d’un adaptateur Ethernet USB (par ex. usb_eth0). Un port USB apparaît la première fois qu’un appareil réseau y est branché et conserve son profil quand rien n’y est branché. Chaque port d’un hub USB est un port USB à part entière. Un port USB sans adaptateur branché peut être supprimé.
+Le port physique : un port Ethernet (par ex. eth0, eth1) ou un port USB équipé d’un adaptateur Ethernet USB (par ex. usb_eth0). Un port USB apparaît la première fois qu’un appareil réseau y est branché et conserve son profil quand rien n’y est branché. Chaque port d’un hub USB est un port USB à part entière.
+
+**WAN** indique le port relié à votre modem ou au réseau en amont. Il n’a pas de profil de sécurité. Un seul port peut être WAN à la fois, et ce doit être un port Ethernet.
+
+**Non connecté** indique un port USB sans adaptateur branché. Supprimez-le avec le bouton corbeille ; il réapparaît, dans le profil Admin, la prochaine fois qu’un adaptateur y est branché.
 
 ### Profil de sécurité
 
-Le profil de sécurité par défaut attribué aux appareils connectés via le port Ethernet spécifié.
+Le profil de sécurité que rejoignent les appareils branchés sur le port. Le changer déconnecte brièvement le port, et la plupart de ses appareils se reconnectent dans le nouveau profil en quelques secondes. **Gérer les profils** ouvre la page Profils pour ajouter ou modifier des profils.
 
-### WAN
+### Déléguer
 
-Le port WAN (Wide Area Network) se connecte au modem de votre ISP ou au réseau en amont. Un seul port Ethernet peut être désigné comme WAN à la fois. Le port WAN doit être un port Ethernet.
+Confie le choix du profil à un switch administrable branché sur le port. Le port transporte chaque profil de sécurité sous forme de VLAN étiqueté, et la configuration du switch décide à quel profil appartient chacun de ses ports : quiconque peut se connecter au switch peut donc atteindre tous les profils. Le trafic qui atteint le port sans étiquette VLAN n’obtient aucun accès. Non disponible sur les ports USB.
+
+Un port délégué affiche **Switch administrable**, et son bouton **ID de VLAN** liste l’ID de VLAN de chaque profil. Configurez le switch avec ces ID ; Admin est toujours le VLAN 1.
 
 ### Changer le port WAN
 
-Utilisez le bouton « Changer le port WAN » pour réattribuer la désignation WAN à un autre port Ethernet. Cela interrompra votre connexion Internet et redémarrera le routeur. Assurez-vous que votre modem est branché sur le nouveau port WAN avant de confirmer.`,
+Déplace le WAN vers un autre port Ethernet. Cela interrompt votre connexion Internet et redémarre brièvement le réseau. Branchez votre modem sur le nouveau port WAN avant de confirmer.`,
   '/ethernet/dialog': `## Changer le port WAN
 
 Sélectionnez un nouveau port Ethernet pour servir de connexion WAN (Internet). Le port WAN actuel est présélectionné.
 
-Changer le port WAN interrompra immédiatement votre connexion Internet et redémarrera le routeur. Assurez-vous que votre modem ou le câble du réseau en amont est branché sur le nouveau port avant de confirmer.`,
+Changer le port WAN interrompra immédiatement votre connexion Internet et redémarrera brièvement le réseau. Assurez-vous que votre modem ou le câble du réseau en amont est branché sur le nouveau port avant de confirmer.`,
   '/inbound': `## VPN entrants
 
 Les serveurs VPN sont des applications logicielles qui fournissent un accès sécurisé et chiffré aux ressources du réseau interne, permettant aux clients d’établir une connexion entrante vers le réseau en toute sécurité via Internet depuis n’importe où dans le monde.
@@ -428,7 +436,7 @@ Téléchargez une sauvegarde de tous les paramètres du routeur, y compris les p
 Téléversez un fichier de sauvegarde précédemment créé pour restaurer tous les paramètres. Saisissez le mot de passe administrateur en vigueur lors de la création de la sauvegarde. Le routeur redémarrera après la restauration et tous les paramètres actuels seront écrasés.`,
   '/settings/general': `## Paramètres – Général
 
-<details><summary>Préférences</summary> Préférences générales pour l’interface utilisateur et le comportement du routeur.<h3>Thème</h3>Choisissez un thème sombre ou clair, ou conservez les paramètres de votre système appliqués à l’interface.<h3>Langue</h3>Configurez la langue préférée pour l’interface utilisateur du routeur. Ce paramètre affecte la langue affichée pour tous les menus, options et autres éléments de texte de l’interface web du routeur.<h3>Fuseau horaire</h3>Définissez le fuseau horaire local du routeur. Cela affecte les évènements planifiés tels que les plages d’extinction WAN et les plannings d’extinction Wi-Fi. </details> <details><summary>Sécurité</summary> Téléchargez votre certificat Root CA pour faire confiance aux connexions HTTPS depuis d’autres appareils. L’installation de ce certificat permet aux navigateurs et aux applications de vérifier l’identité du routeur sans avertissements de sécurité. </details> <details><summary>Mises à jour</summary> Lorsqu’une mise à jour est disponible, une bannière apparaît en haut de cette page. Vous pouvez consulter les notes de version avant de mettre à jour. Le routeur connaîtra une brève indisponibilité pendant le processus de mise à jour.</details>`,
+<details><summary>Préférences</summary> Préférences générales pour l’interface utilisateur et le comportement du routeur.<h3>Thème</h3>Choisissez un thème sombre ou clair, ou conservez les paramètres de votre système appliqués à l’interface.<h3>Langue</h3>Configurez la langue préférée pour l’interface utilisateur du routeur. Ce paramètre affecte la langue affichée pour tous les menus, options et autres éléments de texte de l’interface web du routeur.<h3>Fuseau horaire</h3>Définissez le fuseau horaire local du routeur. Cela affecte les évènements planifiés tels que les plages d’extinction WAN et les plannings d’extinction Wi-Fi. </details> <details><summary>Accès à distance</summary> Active l’accès à distance pour gérer les paramètres et configurations du routeur depuis l’extérieur du réseau local.<ul><li><b>Derrière un NAT</b> (Network Address Translation) : Autorise l’accès à distance uniquement lorsque le routeur fait partie d’un réseau privé utilisant le NAT. Le NAT est couramment utilisé dans les réseaux domestiques et des petites entreprises où plusieurs appareils partagent une seule adresse IP publique.</li><li><b>Jamais :</b> Désactive complètement l’accès à distance. Convient aux environnements où la sécurité est primordiale, comme les réseaux hautement sensibles ou isolés.</li><li><b>Toujours :</b> Active l’accès à distance en permanence. Idéal pour les environnements où une gestion à distance continue est nécessaire, comme un réseau d’entreprise où les administrateurs informatiques ont besoin d’un accès constant au routeur pour la surveillance et les mises à jour.</li></ul></details><details><summary>Sécurité</summary> Téléchargez votre certificat Root CA pour faire confiance aux connexions HTTPS depuis d’autres appareils. L’installation de ce certificat permet aux navigateurs et aux applications de vérifier l’identité du routeur sans avertissements de sécurité. </details> <details><summary>Mises à jour</summary> Lorsqu’une mise à jour est disponible, une bannière apparaît en haut de cette page. Vous pouvez consulter les notes de version avant de mettre à jour. Le routeur connaîtra une brève indisponibilité pendant le processus de mise à jour.</details>`,
   '/settings/logs': `## Paramètres – Journaux
 
 Les journaux enregistrent les évènements système et aident à diagnostiquer les problèmes. Utiles pour le dépannage et les demandes d’assistance.`,

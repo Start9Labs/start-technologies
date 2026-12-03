@@ -5,9 +5,9 @@ use std::time::Duration;
 use chrono::Utc;
 use clap::Parser;
 use color_eyre::eyre::eyre;
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::{Context, Empty, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::process::Command;
 use tokio::sync::broadcast::Receiver;
@@ -19,9 +19,10 @@ use crate::db::model::Database;
 use crate::db::model::public::RestartReason;
 use crate::disk::util::{get_available, get_used};
 use crate::logs::{LogSource, LogsParams, SYSTEM_UNIT};
+use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
 use crate::registry::device_info::DeviceInfo;
-use crate::rpc_continuations::{Guid, RpcContinuation, RpcContinuations};
+use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::shutdown::Shutdown;
 use crate::util::Invoke;
 use crate::util::cpupower::{
@@ -34,12 +35,21 @@ use crate::{MAIN_DATA, PACKAGE_DATA};
 
 mod disk_health;
 pub(crate) mod log_level;
+mod temperature;
 pub(crate) mod trust_ca;
+
+pub use temperature::{SensorKind, TemperatureSensor};
+
+#[cfg(test)]
+mod metrics_tests;
+#[cfg(test)]
+mod smtp_tests;
 
 pub fn experimental<C: Context>() -> ParentHandler<C> {
     ParentHandler::new().subcommand(
         "zram",
         from_fn_async(zram)
+            .with_metadata(EFFECT, Effect::Write.into())
             .no_display()
             .with_about("about.enable-zram")
             .with_call_remote::<CliContext>(),
@@ -362,12 +372,17 @@ fn format_ram(bytes: u64) -> String {
     }
 }
 
-pub fn logs<C: Context + AsRef<RpcContinuations>>() -> ParentHandler<C, LogsParams> {
-    crate::logs::logs(|_: &C, _| async { Ok(LogSource::Unit(SYSTEM_UNIT)) })
+pub fn logs<C: crate::logs::LogContext>(policy: WebSocketPolicy) -> ParentHandler<C, LogsParams> {
+    crate::logs::logs(
+        |_: &C, _| async { Ok(LogSource::Unit(SYSTEM_UNIT)) },
+        policy,
+    )
 }
 
-pub fn kernel_logs<C: Context + AsRef<RpcContinuations>>() -> ParentHandler<C, LogsParams> {
-    crate::logs::logs(|_: &C, _| async { Ok(LogSource::Kernel) })
+pub fn kernel_logs<C: crate::logs::LogContext>(
+    policy: WebSocketPolicy,
+) -> ParentHandler<C, LogsParams> {
+    crate::logs::logs(|_: &C, _| async { Ok(LogSource::Kernel) }, policy)
 }
 
 const DISABLE_KIOSK_PATH: &str =
@@ -415,6 +430,7 @@ pub fn kiosk<C: Context>() -> ParentHandler<C> {
                     .result?;
                 enable_kiosk().await
             })
+            .with_metadata(EFFECT, Effect::Write.into())
             .no_display()
             .with_about("about.enable-kiosk-mode")
             .with_call_remote::<CliContext>(),
@@ -435,6 +451,7 @@ pub fn kiosk<C: Context>() -> ParentHandler<C> {
                     .result?;
                 disable_kiosk().await
             })
+            .with_metadata(EFFECT, Effect::Write.into())
             .no_display()
             .with_about("about.disable-kiosk-mode")
             .with_call_remote::<CliContext>(),
@@ -568,7 +585,8 @@ impl<'de> Deserialize<'de> for GigaBytes {
 #[derive(Deserialize, Serialize, Clone, Debug, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricsGeneral {
-    pub temperature: Option<Celsius>,
+    #[serde(default)]
+    pub temperatures: Vec<TemperatureSensor>,
 }
 
 rpc_toolkit::reflect_ts!(MetricsGeneral);
@@ -622,7 +640,6 @@ pub struct Metrics {
 rpc_toolkit::reflect_ts!(Metrics);
 rpc_toolkit::ts_export!(Metrics, namespaces = [""]);
 
-// #[command(display(display_serializable))]
 pub async fn metrics(ctx: RpcContext) -> Result<Metrics, Error> {
     ctx.metrics_cache.read().or_not_found("No Metrics Found")
 }
@@ -630,7 +647,8 @@ pub async fn metrics(ctx: RpcContext) -> Result<Metrics, Error> {
 #[derive(Deserialize, Serialize, Clone, Debug, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricsFollowResponse {
-    pub guid: Guid,
+    /// Present for ordinary replies; typed observations use same-ID events.
+    pub guid: Option<Guid>,
     pub metrics: Metrics,
 }
 
@@ -649,51 +667,61 @@ pub struct MetricsFollowParams {
 
 rpc_toolkit::reflect_ts!(MetricsFollowParams);
 
-pub async fn metrics_follow(
-    ctx: RpcContext,
-    MetricsFollowParams { signer }: MetricsFollowParams,
-) -> Result<MetricsFollowResponse, Error> {
-    let mut local_cache = ctx.metrics_cache.clone();
-    let metrics = local_cache
-        .peek_and_mark_seen(|m| m.clone())
+/// Observes the existing sensor cache without owning its producer lifetime.
+fn observe_metrics(
+    mut cache: Watch<Option<Metrics>>,
+) -> Result<
+    (
+        Metrics,
+        impl futures::Stream<Item = Result<Metrics, Error>> + Unpin,
+    ),
+    Error,
+> {
+    let metrics = cache
+        .read_and_mark_seen()
         .or_not_found("No Metrics Found")?;
+    let updates = cache.filter_map(futures::future::ready).map(Ok);
+    Ok((metrics, updates))
+}
+
+pub async fn metrics_follow(
+    HandlerArgs {
+        context: ctx,
+        params: MetricsFollowParams { signer },
+        rpc_stream,
+        ..
+    }: HandlerArgs<RpcContext, MetricsFollowParams, Empty, Metrics>,
+) -> Result<MetricsFollowResponse, Error> {
+    let (metrics, updates) = observe_metrics(ctx.metrics_cache.clone())?;
+    if let Some(stream) = rpc_stream {
+        crate::auth::continuation_subscription(&ctx, signer)
+            .await?
+            .forward_stream(stream, updates);
+        return Ok(MetricsFollowResponse {
+            guid: None,
+            metrics,
+        });
+    }
     let guid = Guid::new();
     ctx.rpc_continuations
         .add(
             guid.clone(),
             RpcContinuation::ws_authed(
-                ctx.clone(),
-                signer,
+                crate::auth::continuation_subscription(&ctx, signer).await?,
+                WebSocketPolicy::Authenticated,
                 |mut ws| async move {
-                    let res = async {
-                        loop {
-                            use axum::extract::ws::Message;
-                            tokio::select! {
-                                _ = local_cache.changed() => {
-                                    ws.send(Message::Text(
-                                        local_cache
-                                            .peek(|m| serde_json::to_string(&m))
-                                            .with_kind(ErrorKind::Serialization)?
-                                            .into(),
-                                    )).await.with_kind(ErrorKind::Network)?;
-                                }
-                                msg = ws.recv() => {
-                                    if msg.transpose().with_kind(crate::ErrorKind::Network)?.is_none() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        Ok::<_, Error>("complete")
-                    }
-                    .await;
-                    ws.close_result(res).await.log_err();
+                    let result =
+                        crate::rpc_continuations::forward_json_stream(&mut ws, updates).await;
+                    ws.close_result(result).await.log_err();
                 },
                 Duration::from_secs(30),
             ),
         )
         .await;
-    Ok(MetricsFollowResponse { guid, metrics })
+    Ok(MetricsFollowResponse {
+        guid: Some(guid),
+        metrics,
+    })
 }
 
 pub async fn launch_metrics_task<F: FnMut() -> Receiver<Option<Shutdown>>>(
@@ -701,7 +729,7 @@ pub async fn launch_metrics_task<F: FnMut() -> Receiver<Option<Shutdown>>>(
     db: &TypedPatchDb<Database>,
     mut mk_shutdown: F,
 ) {
-    let init_temp = match get_temp().await {
+    let init_temp = match temperature::read().await {
         Ok(a) => Some(a),
         Err(e) => {
             tracing::error!(
@@ -794,7 +822,7 @@ pub async fn launch_metrics_task<F: FnMut() -> Receiver<Option<Shutdown>>>(
 
     cache.send(Some(Metrics {
         general: MetricsGeneral {
-            temperature: init_temp,
+            temperatures: init_temp.unwrap_or_default(),
         },
         memory: init_mem,
         cpu: init_cpu,
@@ -803,7 +831,7 @@ pub async fn launch_metrics_task<F: FnMut() -> Receiver<Option<Shutdown>>>(
 
     let mut task_vec = Vec::new();
     if should_launch_temp_task {
-        task_vec.push(launch_temp_task(cache, mk_shutdown()).boxed());
+        task_vec.push(launch_temp_task(cache, db, mk_shutdown()).boxed());
     }
     task_vec.push(launch_cpu_task(cache, proc_stat, mk_shutdown()).boxed());
     task_vec.push(launch_mem_task(cache, mk_shutdown()).boxed());
@@ -814,15 +842,13 @@ pub async fn launch_metrics_task<F: FnMut() -> Receiver<Option<Shutdown>>>(
 
 async fn launch_temp_task(
     cache: &Watch<Option<Metrics>>,
+    db: &TypedPatchDb<Database>,
     mut shutdown: Receiver<Option<Shutdown>>,
 ) {
+    let mut thermal_watch = temperature::ThermalWatch::default();
     loop {
-        match get_temp().await {
-            Ok(a) => {
-                cache.send_if_modified(|c| {
-                    c.as_mut().unwrap().general.temperature.replace(a) != Some(a)
-                });
-            }
+        let temperatures = match temperature::read().await {
+            Ok(a) => a,
             Err(e) => {
                 tracing::error!(
                     "{}",
@@ -832,8 +858,19 @@ async fn launch_temp_task(
                     )
                 );
                 tracing::debug!("{:?}", e);
+                Vec::new()
             }
-        }
+        };
+        thermal_watch.check(db, &temperatures).await;
+        cache.send_if_modified(|c| {
+            let general = &mut c.as_mut().unwrap().general;
+            if general.temperatures != temperatures {
+                general.temperatures = temperatures;
+                true
+            } else {
+                false
+            }
+        });
         tokio::select! {
             _ = shutdown.recv() => return,
             _ = tokio::time::sleep(tokio::time::Duration::from_secs(4)) => (),
@@ -933,40 +970,6 @@ async fn launch_disk_task(
             _ = tokio::time::sleep(tokio::time::Duration::from_secs(60)) => (),
         }
     }
-}
-
-#[instrument(skip_all)]
-async fn get_temp() -> Result<Celsius, Error> {
-    let temp = serde_json::from_slice::<serde_json::Value>(
-        &Command::new("sensors")
-            .arg("-j")
-            .invoke(ErrorKind::Filesystem)
-            .await?,
-    )
-    .with_kind(ErrorKind::Deserialization)?
-    .as_object()
-    .into_iter()
-    .flatten()
-    .flat_map(|(_, v)| v.as_object())
-    .flatten()
-    .flat_map(|(_, v)| v.as_object())
-    .flatten()
-    .filter_map(|(k, v)| {
-        // we have seen so far that `temp1` is always a composite reading of some sort, so we should just use that for each chip
-        if k.trim() == "temp1_input" {
-            v.as_f64()
-        } else {
-            None
-        }
-    })
-    .reduce(f64::max)
-    .ok_or_else(|| {
-        Error::new(
-            eyre!("{}", t!("system.no-temperatures-available")),
-            ErrorKind::Filesystem,
-        )
-    })?;
-    Ok(Celsius(temp))
 }
 
 #[derive(Debug, Clone)]
@@ -1327,19 +1330,31 @@ pub async fn test_smtp(
         .body("This is a test email sent from your StartOS Server".to_owned())?;
 
     let tls_parameters = TlsParameters::new(host.clone())?;
-    let transport = match security {
-        SmtpSecurity::Starttls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host)?
-            .port(port)
-            .tls(Tls::Required(tls_parameters)),
-        SmtpSecurity::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(&host)?
-            .port(port)
-            .tls(Tls::Wrapper(tls_parameters)),
-    }
-    .credentials(creds)
-    .build();
+    let ip = reachable_ip(crate::net::socks::connect_domain(host.clone(), port)).await?;
+    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(ip)
+        .port(port)
+        .tls(match security {
+            SmtpSecurity::Starttls => Tls::Required(tls_parameters),
+            SmtpSecurity::Tls => Tls::Wrapper(tls_parameters),
+        })
+        .credentials(creds)
+        .build();
 
     transport.send(message).await?;
     Ok(())
+}
+
+/// Resolution and connection share a 30-second deadline.
+async fn reachable_ip(
+    connect: impl std::future::Future<Output = Result<tokio::net::TcpStream, Error>>,
+) -> Result<String, Error> {
+    Ok(tokio::time::timeout(Duration::from_secs(30), connect)
+        .await
+        .with_kind(ErrorKind::Timeout)??
+        .peer_addr()
+        .with_kind(ErrorKind::Network)?
+        .ip()
+        .to_string())
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, VisitFields, Parser)]
@@ -1484,7 +1499,7 @@ pub async fn set_language(
 #[tokio::test]
 #[ignore]
 pub async fn test_get_temp() {
-    println!("{}", get_temp().await.unwrap())
+    println!("{:?}", temperature::read().await.unwrap())
 }
 
 #[tokio::test]

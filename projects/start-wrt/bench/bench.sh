@@ -15,12 +15,13 @@ CONSOLE_LOG=$BENCH_STATE_DIR/console.log
 SNAPSHOT_DIR=$BENCH_STATE_DIR/snapshots
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+source "$REPO_ROOT/build/rust-build-profile.sh"
 
 usage() {
 	cat <<'EOF'
 Usage: bench.sh <command> [args]
 
-  mgmt install|status|remove        the bench's own SSH port on the router; install and remove run on the console
+  mgmt install|status|remove        the bench's own SSH port on the router, independent of Remote Access
   preflight [--with-os]             check the bench hosts, the console, and router capabilities;
                                     os-bench fails the check only with --with-os
   deployed                          compare the local startwrt build with the router's binary
@@ -127,7 +128,7 @@ EOF
 			bad "router capability check failed"
 		fi
 	else
-		bad "ssh $WRT_HOST unreachable (is the management port installed? recover over the console)"
+		bad "ssh $WRT_HOST unreachable (is Remote Access on? recover over the console)"
 	fi
 
 	echo "LAN client ($OS_HOST)"
@@ -169,7 +170,8 @@ EOF
 }
 
 cmd_deployed() {
-	local bin=$REPO_ROOT/target/riscv64gc-unknown-linux-musl/${PROFILE:-release}/startwrt
+	set_build_profile
+	local bin=$REPO_ROOT/target/riscv64gc-unknown-linux-musl/$PROFILE/startwrt
 	[ -f "$bin" ] || die "no local build at $bin"
 	local here there
 	here=$(sha256sum "$bin" | cut -d' ' -f1)
@@ -445,23 +447,38 @@ cmd_lan_client() {
 	wrt "sh /tmp/bench/lan-client.sh$args"
 }
 
+is_rfc1918() {
+	case $1 in
+	10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 cmd_mgmt() {
 	case ${1:-status} in
 	install)
-		local wan me
-		wan=$(getent ahostsv4 "$(ssh_option "$WRT_HOST" hostname)" | awk 'NR == 1 { print $1 }')
-		me=$(ip -4 route get "$wan" 2>/dev/null | grep -Eo 'src [0-9.]+' | cut -d" " -f2)
-		[ -n "$me" ] || die "no local route to $WRT_HOST"
-		cmd_console run "uci -q delete dropbear.bench; uci set dropbear.bench=dropbear \
-&& uci set dropbear.bench.enable=1 && uci set dropbear.bench.Port=$MGMT_PORT \
-&& uci set dropbear.bench.PasswordAuth=off && uci set dropbear.bench.RootPasswordAuth=off \
-&& uci commit dropbear && { uci -q delete firewall.bench_mgmt; true; } \
-&& uci set firewall.bench_mgmt=rule && uci set firewall.bench_mgmt.name=bench_mgmt_ssh \
-&& uci set firewall.bench_mgmt.src=wan && uci set firewall.bench_mgmt.family=ipv4 \
-&& uci set firewall.bench_mgmt.src_ip=$me && uci set firewall.bench_mgmt.proto=tcp \
-&& uci set firewall.bench_mgmt.dest_port=$MGMT_PORT && uci set firewall.bench_mgmt.target=ACCEPT \
-&& uci commit firewall && /etc/init.d/dropbear reload && /etc/init.d/firewall reload >/dev/null 2>&1" ||
-			die "install runs on the console: bench.sh console start, then console login"
+		local me
+		me=$(wrt22 'echo "${SSH_CLIENT%% *}"') || die "install needs SSH on port 22, which Remote Access opens"
+		wrt22 "set -e
+uci -q delete dropbear.bench || true
+uci set dropbear.bench=dropbear
+uci set dropbear.bench.enable=1
+uci set dropbear.bench.Port=$MGMT_PORT
+uci set dropbear.bench.PasswordAuth=off
+uci set dropbear.bench.RootPasswordAuth=off
+uci commit dropbear
+uci -q delete firewall.bench_mgmt || true
+uci set firewall.bench_mgmt=rule
+uci set firewall.bench_mgmt.name=bench_mgmt_ssh
+uci set firewall.bench_mgmt.src=wan
+uci set firewall.bench_mgmt.family=ipv4
+uci set firewall.bench_mgmt.src_ip=$me
+uci set firewall.bench_mgmt.proto=tcp
+uci set firewall.bench_mgmt.dest_port=$MGMT_PORT
+uci set firewall.bench_mgmt.target=ACCEPT
+uci commit firewall
+/etc/init.d/dropbear reload
+/etc/init.d/firewall reload >/dev/null 2>&1"
 		sleep 2
 		ssh -p "$MGMT_PORT" -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" true ||
 			die "management port $MGMT_PORT does not answer"
@@ -473,8 +490,8 @@ cmd_mgmt() {
 		wrt "uci -q show dropbear.bench; uci -q show firewall.bench_mgmt" || die "no management SSH"
 		;;
 	remove)
-		cmd_console run "uci -q delete dropbear.bench; uci -q delete firewall.bench_mgmt; uci commit dropbear; uci commit firewall; /etc/init.d/firewall reload >/dev/null 2>&1; /etc/init.d/dropbear reload" ||
-			die "remove runs on the console: bench.sh console start, then console login"
+		wrt22 "uci -q delete dropbear.bench; uci -q delete firewall.bench_mgmt; uci commit dropbear; uci commit firewall; /etc/init.d/firewall reload >/dev/null 2>&1; /etc/init.d/dropbear reload" ||
+			die "remove needs SSH on port 22, which Remote Access opens"
 		echo "management SSH removed; point $WRT_HOST back at port 22"
 		;;
 	*) die "unknown mgmt command: $1" ;;
@@ -505,13 +522,12 @@ echo "$out"
 EOF
 )
 
-# Signs as the web UI does: start-core's X-Start-Auth-Sig over the exact request body.
 UI_SIGN=$(
 	cat <<'EOF'
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const [repoRoot, keyFile, ip, method, params] = process.argv.slice(1)
-const { blake3 } = require(require.resolve('@noble/hashes/blake3', { paths: [repoRoot] }))
+const { auth } = require(require('node:path').join(repoRoot, 'shared-libs/ts-modules/start-core/dist'))
 const password = fs.readFileSync(0, 'utf8').replace(/\n$/, '')
 
 let key
@@ -521,43 +537,20 @@ try {
 	key = crypto.generateKeyPairSync('ed25519').privateKey
 	fs.writeFileSync(keyFile, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
 }
-const spki = crypto.createPublicKey(key).export({ type: 'spki', format: 'der' })
-const pem = `-----BEGIN PUBLIC KEY-----\n${spki.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----\n`
-const b64url = bytes => Buffer.from(bytes).toString('base64url')
+const pem = crypto.createPublicKey(key).export({ type: 'spki', format: 'pem' })
 
-function sign(body) {
-	const bytes = Buffer.from(body)
-	const timestamp = BigInt(Math.floor(Date.now() / 1000))
-	const nonce = crypto.randomBytes(8).readBigUInt64BE()
-	const hash = blake3(bytes)
-	const context = Buffer.from(ip)
-	const commitment = Buffer.alloc(24)
-	commitment.writeBigInt64BE(timestamp, 0)
-	commitment.writeBigUInt64BE(nonce, 8)
-	commitment.writeBigUInt64BE(BigInt(bytes.length), 16)
-	const message = Buffer.concat([
-		Buffer.from('Start-Auth-Sig v2\0'),
-		Buffer.from([context.length]),
-		context,
-		Buffer.from([3]),
-		commitment,
-		hash,
-	])
-	const signature = crypto.sign(null, message, key)
-	return new URLSearchParams({
-		commitment: 'request',
-		timestamp: timestamp.toString(),
-		nonce: nonce.toString(),
-		size: bytes.length.toString(),
-		blake3: b64url(hash),
-		signer: b64url(spki),
-		signature: b64url(Buffer.concat([Buffer.from('3049300506032b65700440', 'hex'), signature])),
-	}).toString()
+async function main() {
+	const privateKey = await crypto.webcrypto.subtle.importKey(
+		'pkcs8', key.export({ type: 'pkcs8', format: 'der' }), 'Ed25519', false, ['sign'],
+	)
+	const identity = { privateKey, pubkeyPem: pem }
+	const login = JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'auth.login', params: { password, pubkey: pem } })
+	const req = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: JSON.parse(params) })
+	const sign = body => auth.signRequest(identity, ip, Buffer.from(body))
+	const [loginSig, reqSig, retrySig] = await Promise.all([sign(login), sign(req), sign(req)])
+	console.log([ip, login, loginSig, req, reqSig, retrySig].join('\n'))
 }
-
-const login = JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'auth.login', params: { password, pubkey: pem } })
-const req = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: JSON.parse(params) })
-console.log([ip, login, sign(login), req, sign(req), sign(req)].join('\n'))
+main()
 EOF
 )
 
@@ -617,15 +610,21 @@ cmd_smoke() {
 	cmd_lan_client down "$name" >/dev/null
 
 	echo "WAN (this machine)"
-	local ui ssh22
+	local mode expect ui ssh22
 	wan=$(ssh_option "$WRT_HOST" hostname)
+	mode=$(wrt 'uci -q get startwrt.preferences.remote_access' || echo never)
+	case $mode in
+	always) expect=open ;;
+	behind-nat | default) is_rfc1918 "$wan" && expect=open || expect=closed ;;
+	*) expect=closed ;;
+	esac
 	ui=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' "https://$wan/" || true)
 	wrt22 true 2>/dev/null && ssh22=open || ssh22=closed
 	[ "$ui" = 200 ] && ui=open || ui=closed
-	if [ "$ui" = closed ] && [ "$ssh22" = closed ]; then
-		ok "UI and SSH on port 22 closed from WAN"
+	if [ "$ui" = "$expect" ] && [ "$ssh22" = "$expect" ]; then
+		ok "Remote Access $mode: UI and SSH on port 22 $expect from WAN"
 	else
-		bad "expected UI and SSH on port 22 closed from WAN, UI $ui, SSH on port 22 $ssh22"
+		bad "Remote Access $mode: expected $expect from WAN, UI $ui, SSH on port 22 $ssh22"
 	fi
 
 	echo "router log"
