@@ -102,16 +102,8 @@ export class MockApiService extends ApiService {
 
       return null
     },
-    'device.show-config': async params => {
-      await pauseFor(1000)
-
-      const endpoint = params.endpoint ?? '203.0.113.42'
-      const host =
-        endpoint.includes(':') && !endpoint.startsWith('[')
-          ? `[${endpoint}]`
-          : endpoint
-      return MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
-    },
+    'device.show-config': async ({ endpoint }) => mockConfig(endpoint),
+    'device.rotate-keys': async ({ endpoint }) => mockConfig(endpoint),
     'device.set-dns-injection': async params => {
       await pauseFor(1000)
 
@@ -641,3 +633,14 @@ PresharedKey = 2JIBoK+Bxe7MJzX9zV+lFjqHxLTvehLp3piEROaNJjw=
 AllowedIPs = 10.59.0.0/24
 Endpoint = 203.0.113.42:51820
 PersistentKeepalive = 25`
+
+async function mockConfig(endpoint?: string | null): Promise<string> {
+  await pauseFor(1000)
+
+  endpoint ??= '203.0.113.42'
+  const host =
+    endpoint.includes(':') && !endpoint.startsWith('[')
+      ? `[${endpoint}]`
+      : endpoint
+  return MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
+}

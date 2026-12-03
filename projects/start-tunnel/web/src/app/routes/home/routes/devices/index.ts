@@ -140,6 +140,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                     </button>
                     <button
                       tuiOption
+                      iconStart="@tui.key-round"
+                      (click)="onRotateKeys(device)"
+                    >
+                      {{ 'Rotate keys' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
                       iconStart="@tui.laptop"
                       (click)="onSetKind(device, 'client')"
                     >
@@ -240,6 +247,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                       (click)="onConfig(device)"
                     >
                       {{ 'View Config' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
+                      iconStart="@tui.key-round"
+                      (click)="onRotateKeys(device)"
+                    >
+                      {{ 'Rotate keys' | i18n }}
                     </button>
                     <button
                       tuiOption
@@ -418,14 +432,32 @@ export default class Devices {
       .subscribe()
   }
 
-  async onConfig({ subnet, ip }: MappedDevice) {
+  protected onConfig({ subnet, ip }: MappedDevice) {
+    this.openConfig(subnet.range, ip)
+  }
+
+  private openConfig(subnet: string, ip: string, rotate = false) {
     this.dialogs
       .open(DEVICES_CONFIG, {
-        data: { subnet: subnet.range, ip },
+        data: { subnet, ip, rotate },
         closable: false,
         size: 'm',
       })
       .subscribe()
+  }
+
+  protected onRotateKeys({ subnet, ip }: MappedDevice): void {
+    this.dialogs
+      .open(TUI_CONFIRM, {
+        label: this.i18n.transform('Rotate keys?'),
+        data: {
+          content: this.i18n.transform(
+            'The device stays disconnected until you import its new config. Its forwards and pinholes are kept.',
+          ),
+        },
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() => this.openConfig(subnet.range, ip, true))
   }
 
   protected onDelete({ subnet, ip }: MappedDevice): void {

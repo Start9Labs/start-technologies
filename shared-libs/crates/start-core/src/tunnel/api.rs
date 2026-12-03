@@ -20,10 +20,11 @@ use crate::tunnel::db::{DnsRecordEntry, PortForward, TunnelDatabase};
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::pinhole;
 use crate::tunnel::wg::{
-    DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig,
+    DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgKey, WgSubnetClients,
+    WgSubnetConfig,
 };
 use crate::tunnel::wg6;
-use crate::util::serde::{HandlerExtSerde, display_serializable};
+use crate::util::serde::{Base64, HandlerExtSerde, display_serializable};
 
 pub fn tunnel_api<C: Context>() -> ParentHandler<C> {
     ParentHandler::new()
@@ -283,6 +284,13 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
             "show-config",
             from_fn_async(show_config)
                 .with_about("about.show-wireguard-configuration-for-device")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "rotate-keys",
+            from_fn_async(rotate_keys)
+                .with_metadata("sync_db", Value::Bool(true))
+                .with_about("about.rotate-device-wireguard-keys")
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
@@ -1204,18 +1212,46 @@ pub struct ShowConfigParams {
 rpc_toolkit::reflect_ts!(ShowConfigParams);
 rpc_toolkit::ts_export!(ShowConfigParams, namespaces = ["tunnel"]);
 
-pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
-    let peek = ctx.db.peek().await;
-    render_device_config(&peek, params, || {
-        ctx.net_iface.peek(|i| {
-            i.iter().find_map(|(_, info)| {
-                info.ip_info
-                    .as_ref()
-                    .and_then(|ip_info| ip_info.wan_ip)
-                    .map(IpAddr::from)
-            })
+fn interface_wan(ctx: &TunnelContext) -> Option<IpAddr> {
+    ctx.net_iface.peek(|i| {
+        i.iter().find_map(|(_, info)| {
+            info.ip_info
+                .as_ref()
+                .and_then(|ip_info| ip_info.wan_ip)
+                .map(IpAddr::from)
         })
     })
+}
+
+pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let peek = ctx.db.peek().await;
+    render_device_config(&peek, params, || interface_wan(&ctx))
+}
+
+pub async fn rotate_keys(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let wan = interface_wan(&ctx);
+    let (server, config) = ctx
+        .db
+        .mutate(|db| {
+            db.as_wg_mut()
+                .as_subnets_mut()
+                .as_idx_mut(&params.subnet)
+                .or_not_found(&params.subnet)?
+                .as_clients_mut()
+                .as_idx_mut(&params.ip)
+                .or_not_found(&params.ip)?
+                .mutate(|client| {
+                    client.key = Base64(WgKey::generate());
+                    client.psk = Base64(rand::random());
+                    Ok(())
+                })?;
+            let config = render_device_config(db, params, || wan)?;
+            Ok((db.as_wg().de()?, config))
+        })
+        .await
+        .result?;
+    ctx.sync_network(&server).await?;
+    Ok(config)
 }
 
 fn render_device_config(

@@ -153,6 +153,9 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 139,
   "The server refused a reused connection handshake; try again": 140,
   "This device's clock no longer matches the server's; try again": 141,
+  'Rotate keys': 142,
+  'Rotate keys?': 143,
+  'The device stays disconnected until you import its new config. Its forwards and pinholes are kept.': 144,
 }
 
 export default ENGLISH

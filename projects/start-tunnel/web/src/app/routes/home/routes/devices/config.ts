@@ -112,13 +112,14 @@ export class DevicesConfig {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
 
-  protected readonly context =
-    injectContext<
-      TuiDialogContext<
-        void,
-        Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'>
-      >
-    >()
+  protected readonly context = injectContext<
+    TuiDialogContext<
+      void,
+      Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'> & {
+        rotate?: boolean
+      }
+    >
+  >()
   protected readonly endpoint = signal(inject(DOCUMENT).location.hostname)
   protected readonly config = linkedSignal(() => {
     this.endpoint()
@@ -130,6 +131,8 @@ export class DevicesConfig {
       `data:application/octet-stream;charset=utf-8,${encodeURIComponent(this.config())}`,
   )
 
+  private rotate = !!this.context.data.rotate
+
   constructor() {
     this.generate()
   }
@@ -139,12 +142,14 @@ export class DevicesConfig {
     this.generating.set(true)
     try {
       await this.tasks.run(async () => {
+        const { subnet, ip } = this.context.data
+        const params = { subnet, ip, endpoint: this.endpoint() }
         this.config.set(
-          await this.api.rpc.device.showConfig({
-            ...this.context.data,
-            endpoint: this.endpoint(),
-          }),
+          this.rotate
+            ? await this.api.rpc.device.rotateKeys(params)
+            : await this.api.rpc.device.showConfig(params),
         )
+        this.rotate = false
       })
     } finally {
       this.generating.set(false)

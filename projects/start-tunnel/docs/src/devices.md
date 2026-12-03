@@ -89,6 +89,10 @@ mappings or a dedicated public address.
 
 If a device's subnet carries an [IPv6 prefix](/start-tunnel/ipv6.html), the device gets its own stable, globally-routable IPv6 address, shown in the **IPv6** column of the Servers and Clients tables. The address is computed from the prefix and the device's tunnel IP, so it never changes. It is the address to use when opening a pinhole from the CLI or adding a manual **AAAA** record on the [DNS Records](/start-tunnel/dns-records.html) page.
 
+## Rotating a device's keys
+
+To replace a device's WireGuard keys, for example after sharing a config or a database dump, use the device's actions menu and choose **Rotate keys**. StartTunnel generates a new key pair and preshared key, keeps the device's name, IP addresses, published ports, and pinholes, and shows the new config. Import it on the device as when [adding a device](#adding-a-device); the old config stops working immediately. From the CLI, run `start-tunnel device rotate-keys <SUBNET> <IP>`.
+
 ## Removing a Device
 
 1. Navigate to `Devices`, select the device, and click "Remove".

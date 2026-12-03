@@ -9414,6 +9414,13 @@ about.restore-volumes-from-backup:
   fr_FR: "Restaurer les volumes sous forme de nouvelles copies locales"
   pl_PL: "Przywróć woluminy jako nowe kopie lokalne"
 
+about.rotate-device-wireguard-keys:
+  en_US: "Generate new WireGuard keys for a device and display its new configuration"
+  de_DE: "Neue WireGuard-Schlüssel für ein Gerät erzeugen und seine neue Konfiguration anzeigen"
+  es_ES: "Generar nuevas claves WireGuard para un dispositivo y mostrar su nueva configuración"
+  fr_FR: "Générer de nouvelles clés WireGuard pour un appareil et afficher sa nouvelle configuration"
+  pl_PL: "Wygeneruj nowe klucze WireGuard dla urządzenia i wyświetl jego nową konfigurację"
+
 about.run-service-action:
   en_US: "Run a service action"
   de_DE: "Eine Dienstaktion ausführen"
