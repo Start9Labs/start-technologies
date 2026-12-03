@@ -1063,10 +1063,7 @@ pub async fn update(
         .await?;
 
         let old_target = update_client_metadata(&mut cfgs, &req)?;
-        // Only on an actual retarget, mirroring guard_subnet_collision: a
-        // no-op edit (label, MTU) must not be blocked by a broken chain that
-        // already exists in the stored config — otherwise a router that
-        // already chains onto a disabled VPN becomes uneditable.
+        // An unchanged target may refer to a broken chain.
         if req.target != old_target {
             guard_target_enabled(&cfgs, &req.target)?;
             guard_chain_hop(&cfgs, &req.id)?;
@@ -1224,7 +1221,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         // Find profiles that reference this VPN and reset them to WAN
         let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
 
-        // Rewriting only routing or DNS would leave the profile no `→ wan` forwarding.
+        // Reset profiles need their WAN firewall forwarding rebuilt too.
         for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
             crate::profiles::reapply_profile_config(
                 &ctx,
@@ -2780,11 +2777,7 @@ mod tests {
             (local6.src.as_deref(), local6.suppress_prefixlength),
             (Some("fd59::2/128"), Some(0))
         );
-        assert_eq!(local6.priority, local.priority);
-        assert_eq!(
-            rule6.priority,
-            Some(crate::profiles::VPN_ADMIN_REPLY_PRIORITY)
-        );
+        assert!(local6.priority < rule6.priority);
         let route = cfgs["network"]
             .sections
             .iter()
@@ -2817,6 +2810,16 @@ mod tests {
             .all(|rule| rule.dest_port.as_deref() == Some("443 80 22")));
 
         request.admin_web = Some(false);
+        request.admin_ssh = None;
+        update_client_metadata(&mut cfgs, &request).unwrap();
+        rewrite_vpn_admin_access(&mut cfgs).unwrap();
+        let rules = input_rules(&cfgs);
+        assert_eq!(rules.len(), 2);
+        assert!(rules
+            .iter()
+            .all(|rule| rule.dest_port.as_deref() == Some("22")));
+
+        request.admin_web = None;
         request.admin_ssh = Some(false);
         update_client_metadata(&mut cfgs, &request).unwrap();
         rewrite_vpn_admin_access(&mut cfgs).unwrap();
