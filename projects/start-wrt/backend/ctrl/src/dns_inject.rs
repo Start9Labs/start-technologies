@@ -328,7 +328,9 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let leases = crate::devices::current_leases().await.unwrap_or_default();
     let newest = newest_profile_leases(&snapshot, &leases);
     let observations = lease_observations(&snapshot, &newest);
-    writer.commit(&observations, chrono::Utc::now().timestamp()).await;
+    writer
+        .commit(&observations, chrono::Utc::now().timestamp())
+        .await;
     let remembered = crate::device_names::load_all();
     let hosts = host_names(&snapshot, &newest, &remembered);
     let neigh = tokio::process::Command::new("ip")
@@ -1269,8 +1271,9 @@ fn profile_hosts_content(
 /// per name and its own devices first. A name its own leases carry is left to
 /// them.
 ///
-/// Local names outrank cross-profile answers. Remembered names retain that
-/// priority when the profile's subnet changes.
+/// Invariant: another profile's device never takes a name one of `p`'s own
+/// devices holds, by lease, assignment, reservation or remembered lease. A
+/// remembered name stays with its profile when that profile's subnet changes.
 fn profile_host_names<'a>(
     p: &ProfileNet,
     hosts: &'a HostNames,
@@ -2449,7 +2452,11 @@ mod tests {
         leases: &[crate::devices::DhcpLease],
         remembered: &HashMap<String, crate::device_names::CachedName>,
     ) -> Vec<String> {
-        let hosts = host_names(snapshot, &newest_profile_leases(snapshot, leases), remembered);
+        let hosts = host_names(
+            snapshot,
+            &newest_profile_leases(snapshot, leases),
+            remembered,
+        );
         snapshot
             .profiles
             .iter()
@@ -2624,7 +2631,10 @@ mod tests {
         );
     }
 
-    fn remember_leases(snapshot: &NetSnapshot, leases: &[DhcpLease]) -> HashMap<String, CachedName> {
+    fn remember_leases(
+        snapshot: &NetSnapshot,
+        leases: &[DhcpLease],
+    ) -> HashMap<String, CachedName> {
         crate::device_names::observed_names(&lease_observations(
             snapshot,
             &newest_profile_leases(snapshot, leases),
@@ -2678,7 +2688,13 @@ mod tests {
         let reach = BTreeSet::from([("lan".into(), "vlan_guest".into())]);
         let remembered = remember_leases(
             &snapshot,
-            &[lease("dns_lan", assigned_mac, [192, 168, 1, 5].into(), "*", 0)],
+            &[lease(
+                "dns_lan",
+                assigned_mac,
+                [192, 168, 1, 5].into(),
+                "*",
+                0,
+            )],
         );
         let leases = [lease(
             "dns_guest",
