@@ -646,14 +646,10 @@ impl RemoteAccessActivation {
         wan_ipv6s: &[Ipv6Addr],
     ) -> Result<(), Error> {
         self.activate_pending(|| async {
-            let result = tokio::process::Command::new("/etc/init.d/firewall")
-                .arg("reload")
-                .invoke(ErrorKind::Network.into())
-                .await;
+            let result = crate::published_ports::reload_firewall_wait().await;
             // Established sessions outlive the reload through conntrack.
             kill_rejected_wan_ssh_sessions(mode, wan_ipv4, wan_ipv6s);
-            result?;
-            Ok(())
+            result
         })
         .await
     }
