@@ -369,9 +369,18 @@ export type ShutdownParamsInput = z.input<typeof schemas.ShutdownParams>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrength = z.output<typeof schemas.SignalStrength>
-export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSender = z.output<typeof schemas.SmtpSender>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSenderInput = z.input<typeof schemas.SmtpSender>
 
 /**
  * A 32-character uppercase base32 SMTP server identity.
@@ -627,7 +636,7 @@ export type SharedVolumeInspection = z.output<
 export type SharedVolumeParamsInput = z.input<typeof schemas.SharedVolumeParams>
 export type SharedVolumeSource = z.output<typeof schemas.SharedVolumeSource>
 export type SideloadResponse = z.output<typeof schemas.SideloadResponse>
-export type SmtpServer = z.output<typeof schemas.SmtpServer>
+export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
 export type SshAddParamsInput = z.input<typeof schemas.SshAddParams>
 
 /**
@@ -720,6 +729,7 @@ export type ResetPasswordParamsInput = z.input<
 export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
 export type SharedVolume = z.output<typeof schemas.SharedVolume>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
+export type SmtpServer = z.output<typeof schemas.SmtpServer>
 export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
 
 /**

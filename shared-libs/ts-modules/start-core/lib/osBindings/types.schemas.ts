@@ -1808,29 +1808,30 @@ export const SignalStrength: z.ZodInt = /* @__PURE__ */ z.int().meta({
   description:
     'So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal',
 })
-export const SmtpAssignment: z.ZodObject<{
-  /**
-   * Replaces the server's sender address for this service.
-   */
-  from: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  /**
-   * Replaces the server's sender address for this service.
-   */
-  from: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: "Replaces the server's sender address for this service.",
-    }),
-}).meta({
-  id: 'SmtpAssignment',
-})
 export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
     id: 'SmtpSecurity',
   })
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export const SmtpSender: z.ZodObject<{
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  account: z.ZodString
+  domain: z.ZodString
+}> = /* @__PURE__ */ object({
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  account: z.string(),
+  domain: z.string(),
+}).meta({
+  id: 'SmtpSender',
+  description:
+    'The address a service sends as, shown to recipients as `name <account@domain>`.',
+})
 
 /**
  * A 32-character uppercase base32 SMTP server identity.
@@ -4672,39 +4673,10 @@ export const SignerInfo: z.ZodObject<{
 }).meta({
   id: 'SignerInfo',
 })
-export const SmtpServer: z.ZodObject<{
-  name: z.ZodString
-  host: z.ZodString
-  port: z.ZodInt
-  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
-  username: z.ZodString
-  from: z.ZodString
-  /**
-   * The provider preset the server was entered with.
-   */
-  provider: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  assignments: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SmtpAssignment>>
-}> = /* @__PURE__ */ object({
-  name: z.string(),
-  host: z.string(),
-  port: z.int(),
-  security: wire(SmtpSecurity.optional(), SmtpSecurity),
-  username: z.string(),
-  from: z.string(),
-  /**
-   * The provider preset the server was entered with.
-   */
-  provider: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'The provider preset the server was entered with.',
-    }),
-  assignments: z.record(z.string(), SmtpAssignment).default(() => ({})),
-}).meta({
-  id: 'SmtpServer',
-})
+export const SmtpAssignment: z.ZodObject<{ from: typeof SmtpSender }> =
+  /* @__PURE__ */ object({ from: SmtpSender }).meta({
+    id: 'SmtpAssignment',
+  })
 export const SmtpValue: z.ZodCodec<
   z.ZodIntersection<
     z.ZodIntersection<
@@ -5427,13 +5399,12 @@ export const ImportSmtpSource: z.ZodUnion<
     z.ZodIntersection<
       z.ZodObject<{
         /**
-         * Assigns an identical existing server, or a new one with these values.
+         * Assigns the server for the same account, or a new one with these values.
          */
         kind: z.ZodLiteral<'value'>
       }>,
       z.ZodObject<{
         value: typeof SmtpValue
-        provider: z.ZodDefault<z.ZodNullable<z.ZodString>>
         name: z.ZodDefault<z.ZodNullable<z.ZodString>>
       }>
     >,
@@ -5460,19 +5431,15 @@ export const ImportSmtpSource: z.ZodUnion<
     z.intersection(
       object({
         /**
-         * Assigns an identical existing server, or a new one with these values.
+         * Assigns the server for the same account, or a new one with these values.
          */
         kind: z.literal('value').meta({
           description:
-            'Assigns an identical existing server, or a new one with these values.',
+            'Assigns the server for the same account, or a new one with these values.',
         }),
       }),
       object({
         value: SmtpValue,
-        provider: z
-          .string()
-          .nullable()
-          .default(() => null),
         name: z
           .string()
           .nullable()
@@ -6218,6 +6185,23 @@ export const SideloadParams: z.ZodObject<{
     }),
 }).meta({
   id: 'SideloadParams',
+})
+export const SmtpServer: z.ZodObject<{
+  name: z.ZodString
+  host: z.ZodString
+  port: z.ZodInt
+  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
+  username: z.ZodString
+  assignments: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SmtpAssignment>>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  host: z.string(),
+  port: z.int(),
+  security: wire(SmtpSecurity.optional(), SmtpSecurity),
+  username: z.string(),
+  assignments: z.record(z.string(), SmtpAssignment).default(() => ({})),
+}).meta({
+  id: 'SmtpServer',
 })
 export const Task: z.ZodObject<{
   packageId: typeof PackageId

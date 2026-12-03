@@ -550,10 +550,18 @@ export type SignalStrength = z.output<typeof schemas.SignalStrength>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrengthInput = z.input<typeof schemas.SignalStrength>
-export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
-export type SmtpAssignmentInput = z.input<typeof schemas.SmtpAssignment>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSender = z.output<typeof schemas.SmtpSender>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSenderInput = z.input<typeof schemas.SmtpSender>
 
 /**
  * A 32-character uppercase base32 SMTP server identity.
@@ -1240,8 +1248,8 @@ export type SignPackageParams = z.output<typeof schemas.SignPackageParams>
 export type SignPackageParamsInput = z.input<typeof schemas.SignPackageParams>
 export type SignerInfo = z.output<typeof schemas.SignerInfo>
 export type SignerInfoInput = z.input<typeof schemas.SignerInfo>
-export type SmtpServer = z.output<typeof schemas.SmtpServer>
-export type SmtpServerInput = z.input<typeof schemas.SmtpServer>
+export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
+export type SmtpAssignmentInput = z.input<typeof schemas.SmtpAssignment>
 export type SmtpValue = z.output<typeof schemas.SmtpValue>
 export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
 export type SshAddParams = z.output<typeof schemas.SshAddParams>
@@ -1484,6 +1492,8 @@ export type SharedVolume = z.output<typeof schemas.SharedVolume>
 export type SharedVolumeInput = z.input<typeof schemas.SharedVolume>
 export type SideloadParams = z.output<typeof schemas.SideloadParams>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
+export type SmtpServer = z.output<typeof schemas.SmtpServer>
+export type SmtpServerInput = z.input<typeof schemas.SmtpServer>
 export type Task = z.output<typeof schemas.Task>
 export type TaskParams = z.input<typeof schemas.Task>
 

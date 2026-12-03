@@ -9545,11 +9545,9 @@
             },
             "security": { "$ref": "#/$defs/SmtpSecurity" },
             "username": { "type": "string" },
-            "password": { "default": null, "type": ["string", "null"] },
-            "from": { "type": "string" },
-            "provider": { "default": null, "type": ["string", "null"] }
+            "password": { "default": null, "type": ["string", "null"] }
           },
-          "required": ["name", "host", "port", "username", "from"],
+          "required": ["name", "host", "port", "username"],
           "additionalProperties": true
         },
         "SmtpSecurity": { "type": "string", "enum": ["starttls", "tls"] }
@@ -9567,24 +9565,35 @@
           "properties": {
             "id": { "$ref": "#/$defs/SmtpServerId" },
             "packageId": { "$ref": "#/$defs/PackageId" },
-            "from": { "default": null, "type": ["string", "null"] }
+            "from": { "$ref": "#/$defs/SmtpSender" }
           },
-          "required": ["id", "packageId"],
+          "required": ["id", "packageId", "from"],
           "additionalProperties": true
         },
         "SmtpServerId": {
           "type": "string",
           "description": "A 32-character uppercase base32 SMTP server identity."
         },
-        "PackageId": { "type": "string" }
+        "PackageId": { "type": "string" },
+        "SmtpSender": {
+          "type": "object",
+          "properties": {
+            "name": { "default": null, "type": ["string", "null"] },
+            "account": { "type": "string" },
+            "domain": { "type": "string" }
+          },
+          "required": ["account", "domain"],
+          "additionalProperties": true,
+          "description": "The address a service sends as, shown to recipients as `name <account@domain>`."
+        }
       },
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/SmtpServerId" },
         "packageId": { "$ref": "#/$defs/PackageId" },
-        "from": { "default": null, "type": ["string", "null"] }
+        "from": { "$ref": "#/$defs/SmtpSender" }
       },
-      "required": ["id", "packageId"],
+      "required": ["id", "packageId", "from"],
       "additionalProperties": true
     }
   },
@@ -9624,12 +9633,6 @@
             },
             "security": { "$ref": "#/$defs/SmtpSecurity" },
             "username": { "type": "string" },
-            "from": { "type": "string" },
-            "provider": {
-              "default": null,
-              "description": "The provider preset the server was entered with.",
-              "type": ["string", "null"]
-            },
             "assignments": {
               "default": {},
               "type": "object",
@@ -9643,8 +9646,6 @@
             "port",
             "security",
             "username",
-            "from",
-            "provider",
             "assignments"
           ],
           "additionalProperties": true
@@ -9652,15 +9653,20 @@
         "SmtpSecurity": { "type": "string", "enum": ["starttls", "tls"] },
         "SmtpAssignment": {
           "type": "object",
-          "properties": {
-            "from": {
-              "default": null,
-              "description": "Replaces the server's sender address for this service.",
-              "type": ["string", "null"]
-            }
-          },
+          "properties": { "from": { "$ref": "#/$defs/SmtpSender" } },
           "required": ["from"],
           "additionalProperties": true
+        },
+        "SmtpSender": {
+          "type": "object",
+          "properties": {
+            "name": { "default": null, "type": ["string", "null"] },
+            "account": { "type": "string" },
+            "domain": { "type": "string" }
+          },
+          "required": ["name", "account", "domain"],
+          "additionalProperties": true,
+          "description": "The address a service sends as, shown to recipients as `name <account@domain>`."
         }
       }
     }
@@ -9738,9 +9744,10 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/$defs/SmtpServerId" },
+            "from": { "type": "string" },
             "to": { "type": "string" }
           },
-          "required": ["id", "to"],
+          "required": ["id", "from", "to"],
           "additionalProperties": true
         },
         "SmtpServerId": {
@@ -9751,9 +9758,10 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/SmtpServerId" },
+        "from": { "type": "string" },
         "to": { "type": "string" }
       },
-      "required": ["id", "to"],
+      "required": ["id", "from", "to"],
       "additionalProperties": true
     }
   },
@@ -9797,11 +9805,9 @@
               "default": null,
               "description": "Omitted keeps the stored password; empty clears it.",
               "type": ["string", "null"]
-            },
-            "from": { "type": "string" },
-            "provider": { "default": null, "type": ["string", "null"] }
+            }
           },
-          "required": ["id", "host", "port", "username", "from"],
+          "required": ["id", "host", "port", "username"],
           "additionalProperties": true
         },
         "SmtpServerId": {
@@ -9825,11 +9831,9 @@
           "default": null,
           "description": "Omitted keeps the stored password; empty clears it.",
           "type": ["string", "null"]
-        },
-        "from": { "type": "string" },
-        "provider": { "default": null, "type": ["string", "null"] }
+        }
       },
-      "required": ["id", "host", "port", "username", "from"],
+      "required": ["id", "host", "port", "username"],
       "additionalProperties": true
     }
   },

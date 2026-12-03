@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-smtp\-update \- Update an SMTP server\*(Aqs connection and account
 .SH SYNOPSIS
-\fBstart\-cli smtp update\fR <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-security\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] <\fB\-\-from\fR> [\fB\-\-provider\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+\fBstart\-cli smtp update\fR <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-security\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
 Update an SMTP server\*(Aqs connection and account
 .SH OPTIONS
@@ -33,12 +33,6 @@ SMTP authentication username
 .TP
 \fB\-\-password\fR \fI<PASSWORD>\fR
 New SMTP password; omit to keep the current one, empty to clear it
-.TP
-\fB\-\-from\fR \fI<FROM>\fR
-Email sender address
-.TP
-\fB\-\-provider\fR \fI<PROVIDER>\fR
-Provider preset the server was entered with
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -4,13 +4,19 @@
 .SH NAME
 start\-cli\-smtp\-assign \- Assign an SMTP server to a service
 .SH SYNOPSIS
-\fBstart\-cli smtp assign\fR [\fB\-\-from\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIPACKAGE_ID\fR>
+\fBstart\-cli smtp assign\fR [\fB\-\-from\-name\fR] <\fB\-\-from\-account\fR> <\fB\-\-from\-domain\fR> [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIPACKAGE_ID\fR>
 .SH DESCRIPTION
 Assign an SMTP server to a service
 .SH OPTIONS
 .TP
-\fB\-\-from\fR \fI<FROM>\fR
-Sender address for this service, replacing the server\*(Aqs
+\fB\-\-from\-name\fR \fI<NAME>\fR
+Display name recipients see before the service\*(Aqs address
+.TP
+\fB\-\-from\-account\fR \fI<ACCOUNT>\fR
+Part of the service\*(Aqs address before the @
+.TP
+\fB\-\-from\-domain\fR \fI<DOMAIN>\fR
+Part of the service\*(Aqs address after the @
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

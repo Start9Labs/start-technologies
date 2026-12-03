@@ -2209,13 +2209,12 @@ export const ImportSmtpSource: z.ZodUnion<
     z.ZodIntersection<
       z.ZodObject<{
         /**
-         * Assigns an identical existing server, or a new one with these values.
+         * Assigns the server for the same account, or a new one with these values.
          */
         kind: z.ZodLiteral<'value'>
       }>,
       z.ZodObject<{
         value: typeof SmtpValue
-        provider: z.ZodDefault<z.ZodNullable<z.ZodString>>
         name: z.ZodDefault<z.ZodNullable<z.ZodString>>
       }>
     >,
@@ -2242,19 +2241,15 @@ export const ImportSmtpSource: z.ZodUnion<
     z.intersection(
       object({
         /**
-         * Assigns an identical existing server, or a new one with these values.
+         * Assigns the server for the same account, or a new one with these values.
          */
         kind: z.literal('value').meta({
           description:
-            'Assigns an identical existing server, or a new one with these values.',
+            'Assigns the server for the same account, or a new one with these values.',
         }),
       }),
       object({
         value: SmtpValue,
-        provider: z
-          .string()
-          .nullable()
-          .default(() => null),
         name: z
           .string()
           .nullable()
