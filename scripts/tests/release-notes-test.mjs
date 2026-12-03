@@ -817,9 +817,10 @@ cmd_release
 })
 
 test('resume requires a drafted release with notes, inline changelog and attachment', t => {
-  const { root, env, run, git, commit, nodeExecutable } = releaseFixture(t)
+  const { root, env, run, git, commit, nodeExecutable, write } = releaseFixture(t)
   git('init', '-q')
   git('remote', 'add', 'origin', root)
+  write('projects/start-wrt/build.mk', 'STARTWRT_DIR := projects/start-wrt\n')
   commit()
   nodeExecutable(
     'bin/gh',

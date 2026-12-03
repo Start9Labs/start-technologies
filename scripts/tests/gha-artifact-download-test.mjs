@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { REPO } from './fixtures.mjs'
 import { artifactFixture } from './gha-artifact-fixture.mjs'
 
-function download(t, runs, glob) {
+function download(t, runs, glob, env = {}) {
   const f = artifactFixture(t, runs)
   const result = f.run(
     'bash',
@@ -16,7 +16,7 @@ function download(t, runs, glob) {
       glob,
       'out',
     ],
-    { env: f.env, encoding: 'utf8' },
+    { env: { ...f.env, ...env }, encoding: 'utf8' },
   )
   const dir = join(f.root, 'out')
   return { result, dir, files: () => readdirSync(dir).sort() }
@@ -51,13 +51,25 @@ test('saves each unexpired matching artifact of the run under its name', t => {
   )
 })
 
-test('fails when the run holds no matching artifact', t => {
+test('distinguishes a run with no matching artifacts', t => {
   const { result, files } = download(
     t,
     [{ id: 7, artifacts: ['x86_64.squashfs'] }],
     'startos-*_x86_64.squashfs',
   )
-  assert.notEqual(result.status, 0)
+  assert.equal(result.status, 3)
   assert.match(result.stderr, /no unexpired artifact matching/)
   assert.deepEqual(files(), [])
 })
+
+for (const endpoint of ['actions/runs/7/artifacts', 'actions/artifacts/7000']) {
+  test(`failure at ${endpoint} is not a missing artifact`, t => {
+    const { result } = download(
+      t,
+      [{ id: 7, artifacts: ['file.apk'] }],
+      '*.apk',
+      { GH_FAIL_MATCH: endpoint },
+    )
+    assert.equal(result.status, 1)
+  })
+}
