@@ -1,5 +1,5 @@
 import { Host, HostnameInfo, ServiceInterface } from '../osBindings'
-import { filledAddress } from './filledAddress'
+import { Filled, filledAddress } from './filledAddress'
 
 export type LauncherAccess = {
   accessType:
@@ -34,6 +34,7 @@ function isResolvable(
   return accessType !== 'tor' || h.public
 }
 
+/** The URL the launch button opens. Off the server, never a loopback, link-local or bridge address. */
 export function selectLaunchableAddress(
   ui: ServiceInterface,
   host: Host,
@@ -42,28 +43,31 @@ export function selectLaunchableAddress(
   const addresses = filledAddress(host, ui.addressInfo)
   if (!addresses.hostnames.length) return ''
 
+  const reachable: Filled =
+    access.accessType === 'localhost' ? addresses : addresses.nonLocal
+
   const preferredOrigin = origin(ui.preferredLauncherAddress)
   if (preferredOrigin) {
-    for (const h of addresses.nonLocal.hostnames) {
+    for (const h of reachable.hostnames) {
       const url = addresses.toUrl(h)
       if (isResolvable(h, access.accessType) && origin(url) === preferredOrigin)
         return url
     }
   }
 
-  const publicDomains = addresses.filter({
+  const publicDomains = reachable.filter({
     kind: 'domain',
     visibility: 'public',
   })
-  const wanIp = addresses.filter({ kind: 'ipv4', visibility: 'public' })
+  const wanIp = reachable.filter({ kind: 'ipv4', visibility: 'public' })
   const bestPublic = [publicDomains, wanIp].flatMap(h =>
     h.format('urlstring'),
   )[0]
-  const privateDomains = addresses.filter({
+  const privateDomains = reachable.filter({
     kind: 'domain',
     visibility: 'private',
   })
-  const mdns = addresses.filter({ kind: 'mdns' })
+  const mdns = reachable.filter({ kind: 'mdns' })
   const bestPrivate = [privateDomains, mdns].flatMap(h =>
     h.format('urlstring'),
   )[0]
@@ -72,7 +76,7 @@ export function selectLaunchableAddress(
   let onLan = false
   switch (access.accessType) {
     case 'ipv4':
-      matching = addresses.nonLocal
+      matching = reachable
         .filter({
           kind: 'ipv4',
           predicate: h => h.hostname === access.hostname,
@@ -81,7 +85,7 @@ export function selectLaunchableAddress(
       onLan = true
       break
     case 'ipv6':
-      matching = addresses.nonLocal
+      matching = reachable
         .filter({
           kind: 'ipv6',
           predicate: h => h.hostname === access.hostname,

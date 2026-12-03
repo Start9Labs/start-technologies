@@ -1,6 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
-import { TuiTable } from '@taiga-ui/addon-table'
 import { TuiInput, TuiTextfield, TuiTitle } from '@taiga-ui/core'
 import { TuiSkeleton } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
@@ -26,16 +25,8 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
         </tui-textfield>
       </aside>
     </header>
-    <table
-      tuiTable
-      [devicesOnline]="online()"
-      [tuiSkeleton]="loading()"
-    ></table>
-    <table
-      tuiTable
-      [devicesOffline]="offline()"
-      [tuiSkeleton]="loading()"
-    ></table>
+    <table [devicesOnline]="online()" [tuiSkeleton]="loading()"></table>
+    <table [devicesOffline]="offline()" [tuiSkeleton]="loading()"></table>
   `,
   styles: `
     aside {
@@ -68,7 +59,6 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     TuiHeader,
     TuiTitle,
     TuiTextfield,
-    TuiTable,
     TuiSkeleton,
     TuiInput,
     DevicesOnline,

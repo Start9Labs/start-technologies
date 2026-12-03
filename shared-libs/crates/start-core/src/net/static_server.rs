@@ -204,7 +204,7 @@ impl UiContext for DiagnosticContext {
     fn middleware(server: Server<Self>) -> HttpServer<Self> {
         server
             .middleware(RequireJson)
-            .middleware(Auth::new().with_local_auth())
+            .middleware(Auth::new().with_local_auth().with_shadow_password_auth())
     }
     fn apply_outer_layers(self, router: Router) -> Router {
         local_hosts_only(router)
@@ -284,11 +284,23 @@ fn is_local_host(host: &str) -> bool {
 /// Encrypted RPC and legacy-compatible continuation routes.
 pub fn session_rpc_router<C>(ctx: C, server: HttpServer<C>, rpc: MethodRouter) -> Router
 where
-    C: crate::middleware::auth::signature::SignatureAuthContext + Clone + AsRef<RpcContinuations>,
+    C: crate::middleware::auth::signature::SignatureAuthContext
+        + Clone
+        + AsRef<RpcContinuations>
+        + Sync,
 {
-    use crate::middleware::auth::session::RpcSessionUpgrader;
+    use crate::middleware::auth::session::{RpcSessionUpgrader, redeem_encrypted_continuation};
 
-    rpc_router(ctx, rpc).route(RpcSessionUpgrader::PATH, RpcSessionUpgrader::route(server))
+    rpc_router(ctx.clone(), rpc)
+        .route(RpcSessionUpgrader::PATH, RpcSessionUpgrader::route(server))
+        .route(
+            &format!("{}/{{guid}}", RpcSessionUpgrader::PATH),
+            any(
+                move |x::Path(guid): x::Path<Guid>, request: x::Request| async move {
+                    redeem_encrypted_continuation(&ctx, ctx.as_ref(), guid, request).await
+                },
+            ),
+        )
 }
 
 pub fn rpc_router<C: Context + Clone + AsRef<RpcContinuations>>(
@@ -298,24 +310,12 @@ pub fn rpc_router<C: Context + Clone + AsRef<RpcContinuations>>(
     let continuation = any({
         let ctx = ctx.clone();
         move |x::Path(guid): x::Path<Guid>, ws: axum::extract::ws::WebSocketUpgrade| async move {
-            match AsRef::<RpcContinuations>::as_ref(&ctx)
-                .get_ws_handler(&guid)
+            crate::middleware::auth::session::redeem_plaintext_continuation(ctx.as_ref(), guid, ws)
                 .await
-            {
-                Some(cont) => cont.on_upgrade(ws, guid),
-                _ => not_found(),
-            }
         }
     });
     Router::new()
         .route("/rpc/{*path}", rpc)
-        .route(
-            &format!(
-                "{}/{{guid}}",
-                crate::middleware::auth::session::RpcSessionUpgrader::PATH,
-            ),
-            continuation.clone(),
-        )
         .route(
             &format!("{}/{{guid}}", RpcContinuations::LEGACY_WS_PATH),
             continuation,

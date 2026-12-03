@@ -212,13 +212,7 @@ async fn divert_infra(ipv6: bool) -> Result<bool, Error> {
             .await
             .unwrap_or_default();
         if !String::from_utf8_lossy(&chain).contains("sni-divert") {
-            Command::new("nft")
-                .args(["-f", "-"])
-                .input(Some(&mut std::io::Cursor::new(divert_mark_rule_family(
-                    family,
-                ))))
-                .invoke(ErrorKind::Network)
-                .await?;
+            crate::net::forward::nft_apply_script(&divert_mark_rule_family(family)).await?;
             repaired = true;
         }
     }
