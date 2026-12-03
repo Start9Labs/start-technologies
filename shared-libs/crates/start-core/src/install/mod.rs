@@ -153,7 +153,7 @@ pub async fn install(
             device_info: Some(device),
             other_versions: None,
             all_revisions: false,
-            reader: Default::default(),
+            requester: Default::default(),
         },
     )?)?;
 
