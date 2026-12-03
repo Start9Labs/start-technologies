@@ -39,6 +39,11 @@ export type PreserveOverwriteResult = string | false
     TuiTitle,
     i18nPipe,
   ],
+  styles: `
+    tui-radio-list {
+      overflow-wrap: anywhere;
+    }
+  `,
   template: `
     <header tuiHeader>
       <hgroup tuiTitle>

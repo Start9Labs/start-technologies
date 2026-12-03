@@ -30,7 +30,12 @@ import {
 } from '@taiga-ui/core'
 import { TuiDataListWrapper, TuiSelect, TuiTooltip } from '@taiga-ui/kit'
 import { TuiCardLarge, TuiForm, TuiHeader } from '@taiga-ui/layout'
-import { defaultIfEmpty, distinctUntilChanged, filter, Subscription } from 'rxjs'
+import {
+  defaultIfEmpty,
+  distinctUntilChanged,
+  filter,
+  Subscription,
+} from 'rxjs'
 import {
   PRESERVE_OVERWRITE,
   PreserveOverwriteResult,
@@ -397,7 +402,7 @@ export default class DrivesPage {
     )
   }
 
-  // An unselected OS drive defers the layout check.
+  // Mirrors plan_data_drive in os_install/mod.rs. An unselected OS drive defers the check.
   private preserveBlockedReason(dataDrive: DiskInfo): i18nKey | null {
     const osDrive = this.stateService.osDrive
       ? null
