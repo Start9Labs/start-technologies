@@ -22,8 +22,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
       - name: Install start-cli
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-start-cli@master
       - name: Discover build matrix
@@ -73,8 +72,7 @@ jobs:
           cp ~/.startos/id.key.pem .startos/build.key.pem
         shell: bash
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
       - name: Build (make ${{ matrix.target || '(default)' }})
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/build-s9pk@master
         with:
