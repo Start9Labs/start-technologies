@@ -443,27 +443,34 @@ struct Timeserver {
     server: Vec<String>,
 }
 
-/// Leaves a server list other than OpenWrt's stock one unchanged.
+/// Rewrites only `system.ntp`, the section `sysntpd` reads. Leaves a custom list unchanged.
 async fn use_generic_ntp_pool(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["system"]).await?;
-    let mut changed = false;
-    for section in &mut cfgs["system"].sections {
-        if let Some(mut timeserver) = section.get_typed::<Timeserver>()? {
-            if timeserver.server
-                == (0..4)
-                    .map(|i| format!("{i}.openwrt.pool.ntp.org"))
-                    .collect::<Vec<_>>()
-            {
-                timeserver.server = (0..4).map(|i| format!("{i}.pool.ntp.org")).collect();
-                section.set(&timeserver)?;
-                changed = true;
-            }
-        }
+    let uci = uci_root(root);
+    let mut cfgs = parse_all(&uci, &arena, &["system"]).await?;
+    let Some(section) = cfgs["system"]
+        .sections
+        .iter_mut()
+        .find(|section| section.name().as_deref() == Some("ntp"))
+    else {
+        return Ok(());
+    };
+    let Some(mut timeserver) = section.get_typed::<Timeserver>()? else {
+        return Ok(());
+    };
+    if timeserver.server
+        != [
+            "0.openwrt.pool.ntp.org",
+            "1.openwrt.pool.ntp.org",
+            "2.openwrt.pool.ntp.org",
+            "3.openwrt.pool.ntp.org",
+        ]
+    {
+        return Ok(());
     }
-    if changed {
-        dump_all(uci_root(root), cfgs).await?;
-    }
+    timeserver.server = (0..4).map(|i| format!("{i}.pool.ntp.org")).collect();
+    section.set(&timeserver)?;
+    dump_all(&uci, cfgs).await?;
     Ok(())
 }
 
@@ -935,29 +942,38 @@ config forwarding
 
     #[tokio::test]
     async fn ntp_uses_generic_pool_unless_changed() {
-        let shipped = include_str!("../../firstboot_config/system")
-            .replace(".pool.ntp.org", ".openwrt.pool.ntp.org");
-        let dir = router(Some(&pending(Migration::UseGenericNtpPool)), true);
-        write(&dir, "etc/config/system", &shipped);
-        run(dir.path()).await.unwrap();
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        let system = read(&dir, "etc/config/system");
-        for i in 0..4 {
-            assert!(
-                system.contains(&format!("list server '{i}.pool.ntp.org'")),
-                "{system}"
-            );
+        const PATH: &str = "etc/config/system";
+        const LEGACY_NTP: &str = "\
+config timeserver 'ntp'
+\toption enabled '1'
+\toption enable_server '0'
+\tlist server '0.openwrt.pool.ntp.org'
+\tlist server '1.openwrt.pool.ntp.org'
+\tlist server '2.openwrt.pool.ntp.org'
+\tlist server '3.openwrt.pool.ntp.org'
+";
+        let system = "config system\n\toption hostname 'router'\n\n";
+        let unused_ntp = LEGACY_NTP.replacen("'ntp'", "'unused'", 1);
+        let before = format!("{system}{LEGACY_NTP}\n{unused_ntp}");
+        let after = format!(
+            "{system}{}\n{unused_ntp}",
+            LEGACY_NTP.replace(".openwrt.", "."),
+        );
+        let pending = pending(Migration::UseGenericNtpPool);
+        let dir = router(None, true);
+        write(&dir, PATH, &before);
+        for _ in 0..2 {
+            write(&dir, RECORD, &pending);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, PATH), after);
         }
-        assert!(!system.contains("openwrt"), "{system}");
-        assert!(system.contains("option hostname 'router'"), "{system}");
-        assert!(system.contains("option enable_server '0'"), "{system}");
 
-        let custom = shipped.replace("3.openwrt.pool.ntp.org", "time.example.com");
-        let dir = router(Some(&pending(Migration::UseGenericNtpPool)), true);
-        write(&dir, "etc/config/system", &custom);
+        let custom = before.replacen("3.openwrt.pool.ntp.org", "time.example.com", 1);
+        let dir = router(Some(&pending), true);
+        write(&dir, PATH, &custom);
         run(dir.path()).await.unwrap();
-        assert_eq!(read(&dir, "etc/config/system"), custom);
+        assert_eq!(read(&dir, PATH), custom);
     }
 
     #[tokio::test]
