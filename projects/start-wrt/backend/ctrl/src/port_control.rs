@@ -1714,12 +1714,7 @@ fn sni_port_conflicts(firewall: &uciedit::Config<'_>, port: u16) -> bool {
             continue;
         }
         // Remote Access on 443 is served through the SNI fallback.
-        if port == 443
-            && (rule.name.starts_with(crate::system::REMOTE_RULE_PREFIX)
-                || sec
-                    .name()
-                    .is_some_and(|n| n.starts_with(crate::system::REMOTE_RULE_PREFIX)))
-        {
+        if port == 443 && crate::system::is_remote_access_section(sec) {
             continue;
         }
         if rule.target != FirewallTarget::ACCEPT || rule.enabled.as_deref() == Some("0") {

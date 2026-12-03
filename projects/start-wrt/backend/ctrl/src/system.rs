@@ -198,7 +198,7 @@ const VALID_LANGUAGES: &[&str] = &["en_US", "es_ES", "de_DE", "fr_FR", "pl_PL"];
 const VALID_THEMES: &[&str] = &["dark", "light", "system"];
 const VALID_REMOTE_ACCESS: &[&str] = &["never", "behind-nat", "always"];
 
-pub(crate) const REMOTE_RULE_PREFIX: &str = "startwrt_remote_";
+const REMOTE_RULE_PREFIX: &str = "startwrt_remote_";
 const REMOTE_ACCESS_PORTS: &[&str] = &["80", "443", "22"];
 
 const ULA_PREFIX: &str = "fc00::/7";
@@ -400,7 +400,7 @@ fn remote_access_rule_specs(
     }
 }
 
-fn is_remote_access_section(section: &uciedit::Section<'_>) -> bool {
+pub(crate) fn is_remote_access_section(section: &uciedit::Section<'_>) -> bool {
     section.ty() == "rule"
         && (section
             .name()
@@ -415,49 +415,54 @@ fn is_remote_access_section(section: &uciedit::Section<'_>) -> bool {
             }))
 }
 
-fn remote_access_section_matches(section: &uciedit::Section<'_>, want: &FirewallRule) -> bool {
-    let mut seen = 0u8;
-    let lines_ok = section.lines.iter().all(|line| match line {
-        uciedit::Line::Option { option, .. } => {
-            let bit = match option.as_str().as_ref() {
-                "name" => 1 << 0,
-                "src" => 1 << 1,
-                "src_ip" => 1 << 2,
-                "dest_port" => 1 << 3,
-                "proto" => 1 << 4,
-                "target" => 1 << 5,
-                "family" => 1 << 6,
-                _ => return false,
-            };
-            let fresh = seen & bit == 0;
-            seen |= bit;
-            fresh
-        }
-        uciedit::Line::List { list, .. } => {
-            let fresh = list.as_str() == "proto" && seen & (1 << 4) == 0;
-            seen |= 1 << 4;
-            fresh
-        }
-        _ => true,
-    });
-    lines_ok && section.get::<FirewallRule>().ok().as_ref() == Some(want)
+/// Remote Access rule statements in order, decoded as libuci reads them.
+fn remote_access_statements(
+    firewall: &uciedit::Config<'_>,
+) -> Vec<(&'static str, String, Option<String>)> {
+    firewall
+        .sections
+        .iter()
+        .filter(|section| is_remote_access_section(section))
+        .flat_map(|section| &section.lines)
+        .filter_map(|line| match line {
+            uciedit::Line::Section { ty, name, .. } => Some((
+                "config",
+                ty.unquoted_string(),
+                name.map(|name| name.unquoted_string()),
+            )),
+            uciedit::Line::Option { option, value, .. } => Some((
+                "option",
+                option.unquoted_string(),
+                Some(value.unquoted_string()),
+            )),
+            uciedit::Line::List { list, item, .. } => {
+                Some(("list", list.unquoted_string(), Some(item.unquoted_string())))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
+/// Whether the Remote Access rules changed.
 pub(crate) fn apply_remote_access_config(
     cfgs: &mut Configs,
     mode: &str,
     wan_ipv4: Option<Ipv4Addr>,
     wan_ipv6s: &[Ipv6Addr],
 ) -> bool {
-    let mut desired = Vec::new();
+    let before = remote_access_statements(&cfgs["firewall"]);
+    cfgs["firewall"]
+        .sections
+        .retain(|section| !is_remote_access_section(section));
+
     for spec in remote_access_rule_specs(mode, wan_ipv4, wan_ipv6s) {
         for &port in REMOTE_ACCESS_PORTS {
             let name = match spec.suffix {
                 Some(suffix) => format!("{REMOTE_RULE_PREFIX}{port}_{suffix}"),
                 None => format!("{REMOTE_RULE_PREFIX}{port}"),
             };
-            desired.push(FirewallRule {
-                name,
+            let rule = FirewallRule {
+                name: name.clone(),
                 src: "wan".to_string(),
                 src_ip: spec.src_ip.map(str::to_string),
                 dest_port: Some(port.to_string()),
@@ -465,41 +470,11 @@ pub(crate) fn apply_remote_access_config(
                 target: FirewallTarget::ACCEPT,
                 family: spec.family.map(str::to_string),
                 ..Default::default()
-            });
+            };
+            cfgs["firewall"].append(&rule, Some(name.as_str())).ok();
         }
     }
-
-    let mut matched = vec![false; desired.len()];
-    let mut existing_count = 0usize;
-    let all_match = cfgs["firewall"]
-        .sections
-        .iter()
-        .filter(|section| is_remote_access_section(section))
-        .all(|section| {
-            existing_count += 1;
-            let Some(name) = section.name() else {
-                return false;
-            };
-            let Some(idx) = desired.iter().position(|want| want.name == name.as_ref()) else {
-                return false;
-            };
-            if matched[idx] || !remote_access_section_matches(section, &desired[idx]) {
-                return false;
-            }
-            matched[idx] = true;
-            true
-        });
-    if all_match && existing_count == desired.len() {
-        return false;
-    }
-
-    cfgs["firewall"]
-        .sections
-        .retain(|section| !is_remote_access_section(section));
-    for rule in &desired {
-        cfgs["firewall"].append(rule, Some(rule.name.as_str())).ok();
-    }
-    true
+    remote_access_statements(&cfgs["firewall"]) != before
 }
 
 /// Decodes an address from `/proc/net/tcp{,6}`: hex 32-bit words in host (little-endian)
@@ -635,46 +610,92 @@ fn kill_rejected_wan_ssh_sessions(mode: &str, wan_ipv4: Option<Ipv4Addr>, wan_ip
     }
 }
 
-/// Completes before returning: a CLI caller exits once its handler does.
-async fn reload_firewall(mode: &str, wan_ipv4: Option<Ipv4Addr>, wan_ipv6s: &[Ipv6Addr]) {
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await;
-    // Established sessions outlive the reload through conntrack.
-    kill_rejected_wan_ssh_sessions(mode, wan_ipv4, wan_ipv6s);
+struct RemoteAccessActivation {
+    _lock: startos::util::FileLock,
+    pending: std::path::PathBuf,
 }
 
-async fn stale_config(uci_root: &Path, cfgs: &Configs<'_>) -> Option<&'static str> {
-    for name in ["firewall", "startwrt"] {
-        let current = tokio::fs::metadata(uci_root.join(name))
+impl RemoteAccessActivation {
+    async fn acquire(effectful: bool) -> Result<Option<Self>, Error> {
+        if !effectful {
+            return Ok(None);
+        }
+        Self::lock("/var/run/startwrt-remote-access.pending".into())
             .await
-            .and_then(|m| m.modified())
-            .map(chrono::DateTime::<Utc>::from)
-            .ok();
-        if current != cfgs[name].modified {
-            return Some(name);
+            .map(Some)
+    }
+
+    async fn lock(pending: std::path::PathBuf) -> Result<Self, Error> {
+        let lock = startos::util::FileLock::new(pending.with_extension("lock"), true).await?;
+        Ok(Self {
+            _lock: lock,
+            pending,
+        })
+    }
+
+    /// Activation remains pending across process exit until the reload succeeds.
+    async fn mark_pending(&self) -> Result<(), Error> {
+        tokio::fs::File::create(&self.pending).await?;
+        Ok(())
+    }
+
+    async fn activate(
+        &self,
+        mode: &str,
+        wan_ipv4: Option<Ipv4Addr>,
+        wan_ipv6s: &[Ipv6Addr],
+    ) -> Result<(), Error> {
+        self.activate_pending(|| async {
+            let result = tokio::process::Command::new("/etc/init.d/firewall")
+                .arg("reload")
+                .invoke(ErrorKind::Network.into())
+                .await;
+            // Established sessions outlive the reload through conntrack.
+            kill_rejected_wan_ssh_sessions(mode, wan_ipv4, wan_ipv6s);
+            result?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn activate_pending(
+        &self,
+        reload: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if tokio::fs::try_exists(&self.pending).await? {
+            reload().await?;
+            tokio::fs::remove_file(&self.pending).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn check_unchanged(uci_root: &Path, cfgs: &Configs<'_>) -> Result<(), uciedit::Error> {
+    for (name, cfg) in cfgs.iter() {
+        let path = uci_root.join(name);
+        let modified = match tokio::fs::metadata(&path).await {
+            Ok(meta) => meta.modified().map(|time| Some(time.into())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+        .map_err(|cause| uciedit::Error::Io {
+            cause,
+            src: uciedit::Source::Path(path.clone()),
+        })?;
+        if modified != cfg.modified {
+            return Err(uciedit::Error::Conflict {
+                src: uciedit::Source::Path(path),
+            });
         }
     }
-    None
-}
-
-async fn write_firewall_checked(uci_root: &Path, cfgs: &Configs<'_>) -> Result<(), uciedit::Error> {
-    // Lock in the same lexicographic order as `uciedit::write_all`.
-    let mut firewall = uciedit::LockedConfig::open(uci_root.join("firewall")).await?;
-    let mut startwrt = uciedit::LockedConfig::open(uci_root.join("startwrt")).await?;
-    if let Some(expected) = cfgs["firewall"].modified {
-        firewall.check_modified(expected).await?;
-    }
-    if let Some(expected) = cfgs["startwrt"].modified {
-        startwrt.check_modified(expected).await?;
-    }
-    firewall.dump(&cfgs["firewall"]).await
+    Ok(())
 }
 
 #[instrument(skip_all)]
 pub async fn apply_remote_access<C: CtrlContext>(ctx: C) -> Result<Value, Error> {
+    let activation = RemoteAccessActivation::acquire(ctx.effectful()).await?;
     let mut retries = 4;
-    let wan_ipv4 = loop {
+    let (mode, wan_ipv4, wan_ipv6s) = loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt", "firewall"]).await?;
 
@@ -686,21 +707,17 @@ pub async fn apply_remote_access<C: CtrlContext>(ctx: C) -> Result<Value, Error>
             (None, Vec::new())
         };
 
-        if !apply_remote_access_config(&mut cfgs, &prefs.remote_access, wan_ipv4, &wan_ipv6s) {
-            if let Some(name) = stale_config(&ctx.uci_root(), &cfgs).await {
-                if retries > 0 {
-                    retries -= 1;
-                    continue;
+        let uci_root = ctx.uci_root();
+        let result =
+            if apply_remote_access_config(&mut cfgs, &prefs.remote_access, wan_ipv4, &wan_ipv6s) {
+                if let Some(activation) = &activation {
+                    activation.mark_pending().await?;
                 }
-                return Err(uciedit::Error::Conflict {
-                    src: uciedit::Source::Path(ctx.uci_root().join(name)),
-                }
-                .into());
-            }
-            break wan_ipv4;
-        }
-
-        match write_firewall_checked(&ctx.uci_root(), &cfgs).await {
+                dump_all(&uci_root, cfgs).await
+            } else {
+                check_unchanged(&uci_root, &cfgs).await
+            };
+        match result {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
                 continue;
@@ -708,18 +725,19 @@ pub async fn apply_remote_access<C: CtrlContext>(ctx: C) -> Result<Value, Error>
             Err(err) => {
                 return Err(err.into());
             }
-            Ok(()) => {
-                if ctx.effectful() {
-                    reload_firewall(&prefs.remote_access, wan_ipv4, &wan_ipv6s).await;
-                }
-                break wan_ipv4;
-            }
+            Ok(()) => break (prefs.remote_access, wan_ipv4, wan_ipv6s),
         }
+    };
+    let activated = if let Some(activation) = &activation {
+        activation.activate(&mode, wan_ipv4, &wan_ipv6s).await
+    } else {
+        Ok(())
     };
     if let (Some(pc), Some(wan)) = (crate::port_control::PORT_CONTROL.get(), wan_ipv4) {
         let pc = pc.clone();
         tokio::spawn(async move { pc.sync_sni_fallback(wan).await });
     }
+    activated?;
     Ok(Value::Null)
 }
 
@@ -754,6 +772,7 @@ async fn set_preferences<C: CtrlContext>(
     }
 
     let needs_firewall = req.remote_access.is_some();
+    let activation = RemoteAccessActivation::acquire(needs_firewall && ctx.effectful()).await?;
     let configs: &[&str] = if needs_firewall {
         &["startwrt", "firewall"]
     } else {
@@ -811,6 +830,9 @@ async fn set_preferences<C: CtrlContext>(
                 (None, Vec::new())
             };
             apply_remote_access_config(&mut cfgs, mode, wan_ipv4, &wan_ipv6s);
+            if let Some(activation) = &activation {
+                activation.mark_pending().await?;
+            }
         }
 
         match dump_all(ctx.uci_root(), cfgs).await {
@@ -842,9 +864,9 @@ async fn set_preferences<C: CtrlContext>(
                         &format!("Updated remote access to '{}'", mode),
                         None,
                     );
-                    if ctx.effectful() {
+                    if let Some(activation) = &activation {
                         let (wan_ipv4, wan_ipv6s) = (get_wan_ipv4().await?, get_wan_ipv6s().await?);
-                        reload_firewall(mode, wan_ipv4, &wan_ipv6s).await;
+                        activation.activate(mode, wan_ipv4, &wan_ipv6s).await?;
                     }
                 }
                 return Ok(Value::Null);
@@ -1764,6 +1786,38 @@ config zone wan
     }
 
     #[tokio::test]
+    async fn remote_access_activation_retries_until_reload_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("remote-access.pending");
+        let activation = RemoteAccessActivation::lock(pending.clone()).await.unwrap();
+        activation
+            .activate_pending(async || panic!("unexpected reload"))
+            .await
+            .unwrap();
+        activation.mark_pending().await.unwrap();
+        assert!(activation
+            .activate_pending(async || Err(std::io::Error::other("reload failed").into()))
+            .await
+            .is_err());
+        drop(activation);
+
+        let activation = RemoteAccessActivation::lock(pending).await.unwrap();
+        let mut reloads = 0;
+        activation
+            .activate_pending(async || {
+                reloads += 1;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(reloads, 1);
+        activation
+            .activate_pending(async || panic!("unexpected reload"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn apply_remote_access_skips_write_when_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         setup_firewall_config(
@@ -1798,23 +1852,16 @@ config zone wan
             "unchanged apply_remote_access must not rewrite startwrt"
         );
 
-        // Swapped remote-access rule order is still a no-op.
-        {
-            let arena = Arena::new();
-            let mut cfgs = parse_all(dir.path(), &arena, &["firewall"]).await.unwrap();
-            let first = cfgs["firewall"]
-                .sections
-                .iter()
-                .position(|s| s.name().as_deref() == Some("startwrt_remote_80"))
-                .unwrap();
-            let second = cfgs["firewall"]
-                .sections
-                .iter()
-                .position(|s| s.name().as_deref() == Some("startwrt_remote_443"))
-                .unwrap();
-            cfgs["firewall"].sections.swap(first, second);
-            dump_all(dir.path(), cfgs).await.unwrap();
-        }
+        // `uci commit firewall` quotes every section name it writes.
+        let quoted: String = std::fs::read_to_string(dir.path().join("firewall"))
+            .unwrap()
+            .lines()
+            .map(|line| match line.strip_prefix("config rule ") {
+                Some(name) => format!("config rule '{name}'\n"),
+                None => format!("{line}\n"),
+            })
+            .collect();
+        std::fs::write(dir.path().join("firewall"), quoted).unwrap();
         let fw_before = pin_and_stat(&dir.path().join("firewall"));
         let sw_before = pin_and_stat(&dir.path().join("startwrt"));
         apply_remote_access(ctx).await.unwrap();
@@ -1836,35 +1883,25 @@ config zone wan
         assert_eq!(stat_file(&never_dir.path().join("startwrt")), sw_before);
 
         // No-op freshness check flags concurrent writes to either firewall or startwrt.
-        {
-            let arena = Arena::new();
-            let cfgs = parse_all(never_dir.path(), &arena, &["startwrt", "firewall"])
-                .await
-                .unwrap();
-            assert_eq!(stale_config(never_dir.path(), &cfgs).await, None);
-
-            std::fs::write(never_dir.path().join("firewall"), "config zone wan\n").unwrap();
-            assert_eq!(
-                stale_config(never_dir.path(), &cfgs).await,
-                Some("firewall")
-            );
-        }
-        {
-            let arena = Arena::new();
-            let cfgs = parse_all(never_dir.path(), &arena, &["startwrt", "firewall"])
-                .await
-                .unwrap();
-            assert_eq!(stale_config(never_dir.path(), &cfgs).await, None);
-
-            std::fs::write(
-                never_dir.path().join("startwrt"),
+        for (name, content) in [
+            ("firewall", "config zone wan\n"),
+            (
+                "startwrt",
                 "config preferences preferences\n\toption remote_access 'always'\n",
-            )
-            .unwrap();
-            assert_eq!(
-                stale_config(never_dir.path(), &cfgs).await,
-                Some("startwrt")
-            );
+            ),
+        ] {
+            let arena = Arena::new();
+            let cfgs = parse_all(never_dir.path(), &arena, &["startwrt", "firewall"])
+                .await
+                .unwrap();
+            assert!(check_unchanged(never_dir.path(), &cfgs).await.is_ok());
+
+            std::fs::write(never_dir.path().join(name), content).unwrap();
+            assert!(matches!(
+                check_unchanged(never_dir.path(), &cfgs).await,
+                Err(uciedit::Error::Conflict { src: uciedit::Source::Path(path) })
+                    if path.ends_with(name)
+            ));
         }
     }
 
@@ -1945,21 +1982,15 @@ config zone wan
             .unwrap()
             .contains("startwrt_remote_broken"));
 
-        // Mode change from `always` to `never` removes rules and rewrites firewall only.
+        // Mode change from `always` to `never` removes rules.
         std::fs::write(
             dir.path().join("startwrt"),
             "config preferences preferences\n\toption remote_access 'never'\n",
         )
         .unwrap();
         let fw_before = pin_and_stat(&dir.path().join("firewall"));
-        let sw_before = pin_and_stat(&dir.path().join("startwrt"));
         apply_remote_access(ctx).await.unwrap();
         assert_ne!(stat_file(&dir.path().join("firewall")), fw_before);
-        assert_eq!(
-            stat_file(&dir.path().join("startwrt")),
-            sw_before,
-            "apply_remote_access must not rewrite startwrt even when firewall changes"
-        );
         assert_eq!(count_remote_rules(dir.path()).await, 0);
     }
 

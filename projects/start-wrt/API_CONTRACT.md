@@ -337,9 +337,9 @@ on `ifup`, `ifupdate`, and `ifdown` of `wan` or `wan6`.
 // Request: {}
 // Response: null
 // Backend: reconciles the remote-access firewall rules against the preference
-// and current WAN IPs; when the rules change, writes UCI, reloads the firewall,
-// and kills WAN-side dropbear (SSH) sessions from sources the mode no longer
-// admits, so they don't survive a rule change via conntrack ESTABLISHED state
+// and current WAN IPs; writes firewall UCI when the rules change. Reloads the
+// firewall for pending changes, including a previous failed reload, and kills
+// WAN-side dropbear (SSH) sessions from sources the mode no longer admits.
 ```
 
 ### `system.set-timezone`
