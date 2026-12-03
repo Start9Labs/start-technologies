@@ -37,7 +37,7 @@ use crate::db::model::public::{
 };
 use crate::mcp::{EFFECT, Effect};
 use crate::net::dns::{GatewayDns, OutboundDnsUpdate, validate_dns_update};
-use crate::net::forward::{START9_BRIDGE_IFACE, nft_ensure_base};
+use crate::net::forward::{START9_BRIDGE_IFACE, nft_apply_script, nft_ensure_base};
 use crate::net::gateway::device::DeviceProxy;
 use crate::net::host::all_hosts;
 use crate::net::port_map::{candidate_gateways, probe};
@@ -2228,11 +2228,7 @@ pub(super) async fn reconcile_mangle_rules(
             iface = iface.as_str(),
         ));
     }
-    Command::new("nft")
-        .arg(&script)
-        .invoke(ErrorKind::Network)
-        .await?;
-    Ok(())
+    nft_apply_script(&script).await
 }
 
 /// Rebuilds the chain `mangle_output` jumps to. The default-outbound reconciler
@@ -2251,11 +2247,7 @@ async fn reconcile_local_outbound_mark(selected: bool) -> Result<(), Error> {
             ));
         }
     }
-    Command::new("nft")
-        .arg(&script)
-        .invoke(ErrorKind::Network)
-        .await?;
-    Ok(())
+    nft_apply_script(&script).await
 }
 
 /// Observed inactivity does not acknowledge completed rule retirement.

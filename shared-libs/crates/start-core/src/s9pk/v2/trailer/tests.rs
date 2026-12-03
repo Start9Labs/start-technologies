@@ -171,7 +171,7 @@ async fn s9pk_trailer_verified_map_and_local_load() {
             .unwrap();
     }
     let source = Arc::<[u8]>::from(bytes("mixed.s9pk"));
-    let loaded = load(source.clone(), || panic!("v2"), None).await.unwrap();
+    let loaded = load(source.clone()).await.unwrap();
     assert_eq!(loaded.signatures().await.unwrap(), signatures);
     let mut corrupt = source.to_vec();
     corrupt[35] ^= 1;
@@ -210,12 +210,10 @@ async fn s9pk_trailer_local_load_requires_a_valid_embedded_signature() {
     key(0)
         .verify_commitment(&commitment, "s9pk", &signature)
         .unwrap();
-    load(Arc::<[u8]>::from(valid.clone()), || panic!("v2"), None)
-        .await
-        .unwrap();
+    load(Arc::<[u8]>::from(valid.clone())).await.unwrap();
     let mut corrupt = valid;
     corrupt[35] ^= 1;
-    let result = load(Arc::<[u8]>::from(corrupt), || panic!("v2"), None).await;
+    let result = load(Arc::<[u8]>::from(corrupt)).await;
     assert_eq!(result.err().unwrap().kind, ErrorKind::InvalidSignature);
 }
 
@@ -229,8 +227,6 @@ async fn sideload_request_signatures_are_verified_against_the_uploaded_archive()
         )]);
         crate::s9pk::load_for_sideload(
             source.clone(),
-            || panic!("v2"),
-            None,
             &signatures,
             crate::trusted_keys::signer_policy(Some(vec![key(index)])),
         )
@@ -255,8 +251,6 @@ async fn sideload_request_signatures_are_verified_against_the_uploaded_archive()
         let signatures = signatures.into_iter().collect();
         let result = crate::s9pk::load_for_sideload(
             source.clone(),
-            || panic!("v2"),
-            None,
             &signatures,
             crate::trusted_keys::signer_policy(pins),
         )
@@ -273,8 +267,6 @@ async fn sideload_request_signatures_are_verified_against_the_uploaded_archive()
         assert_eq!(
             crate::s9pk::load_for_sideload(
                 Arc::<[u8]>::from(corrupt.clone()),
-                || panic!("v2"),
-                None,
                 &signatures,
                 policy,
             )
@@ -324,8 +316,6 @@ async fn sideload_request_signatures_allow_loading_and_progress_before_the_trail
         Duration::from_secs(5),
         crate::s9pk::load_for_sideload(
             source.clone(),
-            || panic!("v2"),
-            None,
             &signatures,
             crate::trusted_keys::signer_policy(Some(vec![key(0)])),
         ),

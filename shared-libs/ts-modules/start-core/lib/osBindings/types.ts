@@ -384,8 +384,6 @@ export type QueryDnsRes = z.output<typeof schemas.QueryDnsRes>
  * IPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.
  */
 export type QueryDnsResInput = z.input<typeof schemas.QueryDnsRes>
-export type ReaderParams = z.output<typeof schemas.ReaderParams>
-export type ReaderParamsInput = z.input<typeof schemas.ReaderParams>
 
 /**
  * A migration or backup recovery source with a caller-selected backup password representation.
@@ -454,6 +452,8 @@ export type ReplayId = z.output<typeof schemas.ReplayId>
 export type ReplayIdInput = z.input<typeof schemas.ReplayId>
 export type RequestCommitment = z.output<typeof schemas.RequestCommitment>
 export type RequestCommitmentInput = z.input<typeof schemas.RequestCommitment>
+export type RequesterParams = z.output<typeof schemas.RequesterParams>
+export type RequesterParamsInput = z.input<typeof schemas.RequesterParams>
 export type RestartReason = z.output<typeof schemas.RestartReason>
 export type RestartReasonInput = z.input<typeof schemas.RestartReason>
 
