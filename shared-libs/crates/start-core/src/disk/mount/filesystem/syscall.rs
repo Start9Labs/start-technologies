@@ -315,6 +315,64 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
     check(r, "mount_setattr")
 }
 
+const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
+
+/// Mounts a filesystem whose stashed creator credentials carry the given filesystem IDs.
+/// Keeps every capability; only the filesystem IDs change.
+pub fn mount_with_fs_ids(
+    fs_type: &str,
+    options: &str,
+    mountpoint: &Path,
+    readonly: bool,
+    uid: u32,
+    gid: u32,
+) -> Result<(), Error> {
+    let fs_type = cstr_str(fs_type)?;
+    let options = cstr_str(options)?;
+    let target = cstr_path(mountpoint)?;
+    // Credentials are per thread; this thread exits with the altered ones.
+    std::thread::spawn(move || -> Result<(), Error> {
+        let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS) };
+        check(bits as i64, "PR_GET_SECUREBITS")?;
+        check(
+            unsafe {
+                libc::prctl(
+                    libc::PR_SET_SECUREBITS,
+                    (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
+                )
+            } as i64,
+            "PR_SET_SECUREBITS",
+        )?;
+        unsafe {
+            libc::setfsgid(gid);
+            libc::setfsuid(uid);
+        }
+        // Both calls return the previous ID, so a repeat reports the current one.
+        if unsafe { libc::setfsgid(gid) } as u32 != gid
+            || unsafe { libc::setfsuid(uid) } as u32 != uid
+        {
+            return Err(Error::new(
+                eyre!("failed to set filesystem IDs to {uid}:{gid}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+        check(
+            unsafe {
+                libc::mount(
+                    fs_type.as_ptr(),
+                    target.as_ptr(),
+                    fs_type.as_ptr(),
+                    if readonly { libc::MS_RDONLY } else { 0 },
+                    options.as_ptr() as *const libc::c_void,
+                )
+            } as i64,
+            "mount",
+        )
+    })
+    .join()
+    .map_err(|_| Error::new(eyre!("mount thread panicked"), ErrorKind::Unknown))?
+}
+
 /// A detached mount fd (from `open_tree`/`open_tree_attr`). Not visible at any
 /// path until [`DetachedMount::attach`]; dropping the fd discards it.
 #[derive(Debug)]

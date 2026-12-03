@@ -4412,6 +4412,20 @@ service.effects.dependency.volume-missing:
   fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
   pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
 
+service.effects.subcontainer.invalid-persist-path:
+  en_US: "%{path} cannot be persisted: it must be a subdirectory of its volume outside .startos-overlay-work"
+  de_DE: "%{path} kann nicht persistiert werden: Es muss ein Unterverzeichnis seines Volumes außerhalb von .startos-overlay-work sein"
+  es_ES: "%{path} no se puede persistir: debe ser un subdirectorio de su volumen fuera de .startos-overlay-work"
+  fr_FR: "%{path} ne peut pas être persisté : il doit être un sous-répertoire de son volume en dehors de .startos-overlay-work"
+  pl_PL: "%{path} nie może być utrwalona: musi być podkatalogiem woluminu poza .startos-overlay-work"
+
+service.effects.subcontainer.invalid-volume-layer:
+  en_US: "%{layer} is not a volume layer; expected <volume>:<subpath>"
+  de_DE: "%{layer} ist keine Volume-Ebene; erwartet <volume>:<subpath>"
+  es_ES: "%{layer} no es una capa de volumen; se esperaba <volume>:<subpath>"
+  fr_FR: "%{layer} n'est pas une couche de volume ; attendu <volume>:<subpath>"
+  pl_PL: "%{layer} nie jest warstwą woluminu; oczekiwano <volume>:<subpath>"
+
 service.effects.subcontainer.sync.unknown-group:
   en_US: "unknown group: %{group}"
   de_DE: "unbekannte Gruppe: %{group}"
@@ -4425,6 +4439,13 @@ service.effects.subcontainer.sync.unknown-user:
   es_ES: "usuario desconocido: %{user}"
   fr_FR: "utilisateur inconnu : %{user}"
   pl_PL: "nieznany użytkownik: %{user}"
+
+service.effects.subcontainer.volume-not-found:
+  en_US: "volume %{volume} is not declared by this package"
+  de_DE: "Volume %{volume} ist von diesem Paket nicht deklariert"
+  es_ES: "el volumen %{volume} no está declarado por este paquete"
+  fr_FR: "le volume %{volume} n'est pas déclaré par ce paquet"
+  pl_PL: "wolumin %{volume} nie jest zadeklarowany przez ten pakiet"
 
 # service/service_actor.rs
 service.service-actor.error-synchronizing-state:
@@ -6658,12 +6679,26 @@ help.arg.subcontainer-id:
   fr_FR: "Identifiant du sous-conteneur"
   pl_PL: "Identyfikator podkontenera"
 
+help.arg.subcontainer-layer:
+  en_US: "Read-only layer over the image, as <volume>:<subpath>; repeat to stack, topmost first"
+  de_DE: "Schreibgeschützte Ebene über dem Image als <volume>:<subpath>; wiederholen zum Stapeln, oberste zuerst"
+  es_ES: "Capa de solo lectura sobre la imagen, como <volume>:<subpath>; repetir para apilar, la superior primero"
+  fr_FR: "Couche en lecture seule au-dessus de l'image, sous la forme <volume>:<subpath> ; répéter pour empiler, la plus haute en premier"
+  pl_PL: "Warstwa tylko do odczytu nad obrazem, jako <volume>:<subpath>; powtórz, aby nałożyć, najwyższa pierwsza"
+
 help.arg.subcontainer-name:
   en_US: "Guid of the subcontainer, or a prefix; use --name to select by name"
   de_DE: "Guid des Subcontainers oder ein Präfix davon; --name wählt nach Name aus"
   es_ES: "Guid del subcontenedor, o un prefijo; use --name para seleccionar por nombre"
   fr_FR: "Guid du sous-conteneur, ou un préfixe ; utilisez --name pour sélectionner par nom"
   pl_PL: "Guid podkontenera lub jego prefiks; użyj --name, aby wybrać według nazwy"
+
+help.arg.subcontainer-persist:
+  en_US: "Writable top layer kept after the subcontainer is destroyed, as <volume>:<subpath>"
+  de_DE: "Beschreibbare oberste Ebene, die nach dem Entfernen des Subcontainers erhalten bleibt, als <volume>:<subpath>"
+  es_ES: "Capa superior escribible que se conserva tras destruir el subcontenedor, como <volume>:<subpath>"
+  fr_FR: "Couche supérieure inscriptible conservée après la destruction du sous-conteneur, sous la forme <volume>:<subpath>"
+  pl_PL: "Zapisywalna górna warstwa zachowywana po usunięciu podkontenera, jako <volume>:<subpath>"
 
 help.arg.target-disk:
   en_US: "Target disk for installation"

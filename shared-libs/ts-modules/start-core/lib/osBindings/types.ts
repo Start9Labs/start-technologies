@@ -768,12 +768,6 @@ export type CreateNotificationParams = z.output<
 export type CreateNotificationParamsInput = z.input<
   typeof schemas.CreateNotificationParams
 >
-export type CreateSubcontainerFsParams = z.output<
-  typeof schemas.CreateSubcontainerFsParams
->
-export type CreateSubcontainerFsParamsInput = z.input<
-  typeof schemas.CreateSubcontainerFsParams
->
 export type CurrentDependencyKind = z.output<
   typeof schemas.CurrentDependencyKind
 >
@@ -1310,6 +1304,16 @@ export type VersionSignerParamsInput = z.input<
 >
 export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
+
+/**
+ * A directory in one of the package's own volumes, used as an overlay layer.
+ */
+export type VolumeLayer = z.output<typeof schemas.VolumeLayer>
+
+/**
+ * A directory in one of the package's own volumes, used as an overlay layer.
+ */
+export type VolumeLayerInput = z.input<typeof schemas.VolumeLayer>
 export type WifiInfo = z.output<typeof schemas.WifiInfo>
 export type WifiInfoInput = z.input<typeof schemas.WifiInfo>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>
@@ -1354,6 +1358,12 @@ export type ConversionJob = z.output<typeof schemas.ConversionJob>
  * Latest observed conversion attempt for one target/server backup.
  */
 export type ConversionJobInput = z.input<typeof schemas.ConversionJob>
+export type CreateSubcontainerFsParams = z.output<
+  typeof schemas.CreateSubcontainerFsParams
+>
+export type CreateSubcontainerFsParamsInput = z.input<
+  typeof schemas.CreateSubcontainerFsParams
+>
 export type CurrentDependencyInfo = z.output<
   typeof schemas.CurrentDependencyInfo
 >

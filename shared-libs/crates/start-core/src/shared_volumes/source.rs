@@ -460,7 +460,7 @@ pub(super) async fn prepare_external_source(
     })
 }
 
-fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
+pub(crate) fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
     use nix::errno::Errno;
     use nix::sys::stat::{Mode, mkdirat};
     let relative = confined_relative(path)?;

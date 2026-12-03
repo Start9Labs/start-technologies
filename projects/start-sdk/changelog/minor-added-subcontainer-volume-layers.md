@@ -1,0 +1,5 @@
+---
+release-notes: true
+---
+
+- Extend an image at runtime with volume layers: `persist` keeps a subcontainer's writes in a directory of one of the package's volumes, and `layers` stacks such directories, read-only, over the image of later subcontainers. Packages can install libraries or drivers once and reuse them. The package builds, invalidates and backs up its layers; `layers` and `persist` are part of a daemon's `configHash`. Requires StartOS 0.4.3.

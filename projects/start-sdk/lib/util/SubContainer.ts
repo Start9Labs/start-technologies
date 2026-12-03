@@ -16,6 +16,35 @@ import { PathQueue } from './PathQueue'
 export const execFile = promisify(cp.execFile)
 const False = () => false
 
+/** A directory in one of the package's own volumes, used as an overlay layer. */
+export type VolumeLayer<Manifest extends T.SDKManifest> = {
+  volume: Manifest['volumes'][number]
+  /** Relative to the volume root. */
+  subpath: string
+}
+
+/**
+ * The image a subcontainer launches from, and the volume layers over it.
+ *
+ * The package owns its layers' contents, including invalidating them when
+ * the image changes. A persisted layer must not be in use by any other
+ * subcontainer, as a layer or persisted, while this one is mounted.
+ */
+export type SubContainerImage<Manifest extends T.SDKManifest> = {
+  /** Must be declared in the manifest. */
+  imageId: keyof Manifest['images'] & T.ImageId
+  /** Rbinds the host's `/run` if true. */
+  sharedRun?: boolean
+  /** Read-only layers over the image, topmost first. Each subpath must exist. */
+  layers?: VolumeLayer<Manifest>[]
+  /**
+   * Writable top layer kept after the subcontainer is destroyed, created if
+   * absent. Later subcontainers can stack it through `layers`. Unset discards
+   * writes with the subcontainer. The subpath cannot be the volume root.
+   */
+  persist?: VolumeLayer<Manifest> | null
+}
+
 export type ExecOptions = {
   input?: string | Buffer
   /** How long to wait before SIGKILL, in ms (default 30000). `null` waits as long as the command takes — use it whenever the runtime is set by the size of the data or the speed of a disk. */
@@ -282,16 +311,13 @@ export const SubContainer = {
    * access to `rootfs` / `guid` / `subpath()`.
    *
    * @param effects The effects context the subcontainer will run under
-   * @param image Image to launch from (must be declared in the manifest); `sharedRun` rbinds the host's `/run` if true
+   * @param image Image to launch from (must be declared in the manifest); see {@link SubContainerImage}
    * @param mounts Initial mounts applied at materialization (declared so they participate in `Daemons.dynamic`'s `configHash`)
    * @param name Debug/identification name (does not affect identity)
    */
   of<Manifest extends T.SDKManifest, Effects extends T.Effects = T.Effects>(
     effects: Effects,
-    image: {
-      imageId: keyof Manifest['images'] & T.ImageId
-      sharedRun?: boolean
-    },
+    image: SubContainerImage<Manifest>,
     mounts: Mounts<Manifest> | null,
     name: string,
   ): SubContainerLazy<Manifest, Effects> {
@@ -314,16 +340,13 @@ export const SubContainer = {
    * `Daemons.dynamic`.
    *
    * @param effects The effects context the subcontainer will run under
-   * @param image Image to launch from; `sharedRun` rbinds the host's `/run` if true
+   * @param image Image to launch from; see {@link SubContainerImage}
    * @param mounts Mounts applied during construction
    * @param name Debug/identification name (does not affect identity)
    */
   eager<Manifest extends T.SDKManifest, Effects extends T.Effects = T.Effects>(
     effects: Effects,
-    image: {
-      imageId: keyof Manifest['images'] & T.ImageId
-      sharedRun?: boolean
-    },
+    image: SubContainerImage<Manifest>,
     mounts: Mounts<Manifest> | null,
     name: string,
   ): Promise<SubContainerEager<Manifest, Effects>> {
@@ -342,7 +365,7 @@ export const SubContainer = {
    * Use for one-off command execution that needs a fresh filesystem.
    *
    * @param effects The effects context the subcontainer will run under
-   * @param image Image to launch from; `sharedRun` rbinds the host's `/run` if true
+   * @param image Image to launch from; see {@link SubContainerImage}
    * @param mounts Mounts applied during construction
    * @param name Debug/identification name (does not affect identity)
    * @param fn Function to invoke with the eager subcontainer
@@ -354,10 +377,7 @@ export const SubContainer = {
     Effects extends T.Effects = T.Effects,
   >(
     effects: Effects,
-    image: {
-      imageId: keyof Manifest['images'] & T.ImageId
-      sharedRun?: boolean
-    },
+    image: SubContainerImage<Manifest>,
     mounts: Mounts<Manifest> | null,
     name: string,
     fn: (sub: SubContainerEager<Manifest, Effects>) => Promise<T_>,
@@ -462,19 +482,22 @@ export class SubContainerEager<
    */
   static async _of<Manifest extends T.SDKManifest, Effects extends T.Effects>(
     effects: Effects,
-    image: {
-      imageId: keyof Manifest['images'] & T.ImageId
-      sharedRun?: boolean
-    },
+    image: SubContainerImage<Manifest>,
     mounts: Mounts<Manifest> | null,
     name: string,
     identity: symbol,
     onCreate?: (sub: SubContainerEager<Manifest, Effects>) => void,
   ): Promise<SubContainerEager<Manifest, Effects>> {
-    const { imageId, sharedRun } = image
+    const { imageId, sharedRun, layers, persist } = image
+    const toVolumeLayer = (layer: VolumeLayer<Manifest>) => ({
+      volumeId: layer.volume,
+      subpath: layer.subpath,
+    })
     const [rootfs, guid] = await effects.subcontainer.createFs({
       imageId,
       name,
+      layers: (layers ?? []).map(toVolumeLayer),
+      persist: persist ? toVolumeLayer(persist) : null,
     })
 
     try {
@@ -972,6 +995,8 @@ export class SubContainerLazy<
   readonly identity: symbol = Symbol('subcontainer')
   readonly imageId: keyof Manifest['images'] & T.ImageId
   readonly sharedRun: boolean
+  readonly layers: VolumeLayer<Manifest>[]
+  readonly persist: VolumeLayer<Manifest> | null
   readonly name: string
   /** The mounts declared at construction. Read by `Daemons.dynamic`'s configHash. */
   readonly mounts: Mounts<Manifest> | null
@@ -995,16 +1020,15 @@ export class SubContainerLazy<
 
   constructor(
     readonly effects: Effects,
-    image: {
-      imageId: keyof Manifest['images'] & T.ImageId
-      sharedRun?: boolean
-    },
+    image: SubContainerImage<Manifest>,
     mounts: Mounts<Manifest> | null,
     name: string,
   ) {
     super()
     this.imageId = image.imageId
     this.sharedRun = image.sharedRun ?? false
+    this.layers = image.layers ?? []
+    this.persist = image.persist ?? null
     this.mounts = mounts
     this.name = name
   }
@@ -1020,7 +1044,12 @@ export class SubContainerLazy<
   eager(): Promise<SubContainerEager<Manifest, Effects>> {
     return (this.materialized ??= SubContainerEager._of<Manifest, Effects>(
       this.effects,
-      { imageId: this.imageId, sharedRun: this.sharedRun },
+      {
+        imageId: this.imageId,
+        sharedRun: this.sharedRun,
+        layers: this.layers,
+        persist: this.persist,
+      },
       this.mounts,
       this.name,
       this.identity,

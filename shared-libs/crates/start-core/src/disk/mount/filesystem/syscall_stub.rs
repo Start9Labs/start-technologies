@@ -48,6 +48,17 @@ pub fn open_beneath(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
+pub fn mount_with_fs_ids(
+    _fs_type: &str,
+    _options: &str,
+    _mountpoint: &Path,
+    _readonly: bool,
+    _uid: u32,
+    _gid: u32,
+) -> Result<(), Error> {
+    unsupported()
+}
+
 pub fn open_tree_clone_fd(_source: BorrowedFd, _recursive: bool) -> Result<OwnedFd, Error> {
     unsupported()
 }
