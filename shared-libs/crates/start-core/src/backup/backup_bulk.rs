@@ -324,10 +324,8 @@ async fn perform_backup(
                 .transpose()?
                 .unwrap_or_else(|| id.to_string());
             // Backup progress clients display the text after `volume/` verbatim.
-            let phase = progress.add_phase(
-                InternedString::intern(&format!("volume/{name}")),
-                Some(100),
-            );
+            let phase =
+                progress.add_phase(InternedString::intern(&format!("volume/{name}")), Some(100));
             Ok((id.clone(), (name, phase)))
         })
         .collect::<Result<_, Error>>()?;

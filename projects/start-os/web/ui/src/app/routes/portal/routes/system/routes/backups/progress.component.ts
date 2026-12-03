@@ -25,9 +25,10 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
       }
     </header>
     @for (phase of backupProgress()?.phases; track phase.name) {
-      @let volumeName = phase.name.startsWith(volumePhasePrefix)
-        ? phase.name.slice(volumePhasePrefix.length)
-        : null;
+      @let volumeName =
+        phase.name.startsWith(volumePhasePrefix)
+          ? phase.name.slice(volumePhasePrefix.length)
+          : null;
       @let pkg = volumeName === null ? pkgs()?.[phase.name] : undefined;
       @let leaf = phase.progress | leafProgress;
       @let percent = leaf | installingProgress;
