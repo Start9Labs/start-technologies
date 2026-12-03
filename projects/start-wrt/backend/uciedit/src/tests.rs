@@ -1228,31 +1228,10 @@ fn test_unknown_interface_proto_roundtrip() {
 #[cfg(target_os = "linux")]
 mod locked_config {
     use std::os::unix::fs::MetadataExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::{Duration, Instant, SystemTime};
 
     use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let nanos = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir =
-                std::env::temp_dir().join(format!("uciedit-{name}-{}-{nanos}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn write_old(path: &Path, text: &str) {
         std::fs::write(path, text).unwrap();
@@ -1295,16 +1274,19 @@ mod locked_config {
 
     #[tokio::test]
     async fn writer_waiting_on_a_replaced_file_conflicts() {
-        let dir = TempDir::new("contended-write");
-        let path = dir.0.join("cfg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cfg");
         write_old(&path, "config base 'x'\n");
-        let read_a = read_all(&dir.0, &["cfg"]).await.unwrap();
-        let read_b = read_all(&dir.0, &["cfg"]).await.unwrap();
+        let read_a = read_all(dir.path(), &["cfg"]).await.unwrap();
+        let read_b = read_all(dir.path(), &["cfg"]).await.unwrap();
         let expected_a = read_a.entries[0].1.unwrap();
 
         let mut a = LockedConfig::open(path.clone()).await.unwrap();
         let held = std::fs::metadata(&path).unwrap();
-        let b = tokio::spawn(write_all(dir.0.clone(), frozen(read_b, "config b 'b'\n")));
+        let b = tokio::spawn(write_all(
+            dir.path().to_path_buf(),
+            frozen(read_b, "config b 'b'\n"),
+        ));
 
         wait_for_flock_waiter(&held, &b).await;
 
@@ -1321,16 +1303,21 @@ mod locked_config {
     }
 
     #[tokio::test]
-    async fn dump_keeps_the_lock_on_the_written_file() {
-        let dir = TempDir::new("dump-relock");
-        let path = dir.0.join("cfg");
+    async fn dump_replaces_and_locks_config_with_tmp_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cfg.tmp");
         write_old(&path, "config base 'x'\n");
+        let original = std::fs::metadata(&path).unwrap();
 
         let mut locked = LockedConfig::open(path.clone()).await.unwrap();
-        locked.dump_bytes(b"config a 'a'\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), locked.dump_bytes(b"config a 'a'\n"))
+            .await
+            .expect("dump must not wait on its own config lock")
+            .unwrap();
 
         let named = std::fs::metadata(&path).unwrap();
         let held = locked.locked.metadata().await.unwrap();
+        assert_ne!((original.dev(), original.ino()), (named.dev(), named.ino()));
         assert_eq!((held.dev(), held.ino()), (named.dev(), named.ino()));
         assert_eq!(
             locked.get_modified().await.unwrap(),
@@ -1357,15 +1344,14 @@ mod locked_config {
                 !waiter.is_finished(),
                 "the second writer finished without waiting on the lock"
             );
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(1));
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
     #[tokio::test]
     async fn writer_waiting_on_a_deleted_file_locks_its_recreation() {
-        let dir = TempDir::new("deleted");
-        let path = dir.0.join("cfg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cfg");
         write_old(&path, "config base 'x'\n");
 
         let a = LockedConfig::open(path.clone()).await.unwrap();

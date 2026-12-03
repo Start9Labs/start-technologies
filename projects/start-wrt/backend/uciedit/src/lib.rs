@@ -236,8 +236,7 @@ impl Error {
     }
 }
 
-/// Holds an exclusive `flock` on the file the path names, including after
-/// `dump_bytes` replaces that file.
+/// Serializes `uciedit` writers with an exclusive `flock` on the config inode.
 pub struct LockedConfig {
     path: PathBuf,
     locked: fd_lock_rs::FdLock<tokio::fs::File>,
@@ -333,28 +332,42 @@ impl LockedConfig {
         self.dump_bytes(text.as_bytes()).await
     }
 
+    /// Atomically replaces the config with a fresh inode and keeps it locked.
     pub async fn dump_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        use std::os::unix::fs::PermissionsExt;
+
         let io_err = |cause| Error::Io {
             cause,
             src: Source::Path(self.path.clone()),
         };
-        let tmp_path = self.path.with_extension("tmp");
-        let mut tmp_file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .read(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .await
-            .map_err(io_err)?;
-        tmp_file.write_all(bytes).await.map_err(io_err)?;
-        tmp_file.flush().await.map_err(io_err)?;
-        tmp_file.sync_all().await.map_err(io_err)?;
-        let replacement = lock_exclusive(tmp_file, &self.path).await?;
-        tokio::fs::rename(&tmp_path, &self.path)
-            .await
-            .map_err(io_err)?;
-        self.locked = replacement;
+        let join_err = |cause| io_err(std::io::Error::other(cause));
+        let parent = self
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let staged = tokio::task::spawn_blocking(move || {
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o666))
+                .tempfile_in(parent)
+        })
+        .await
+        .map_err(join_err)?
+        .map_err(io_err)?;
+        let (file, staging_path) = staged.into_parts();
+        let mut file = tokio::fs::File::from_std(file);
+        file.write_all(bytes).await.map_err(io_err)?;
+        file.flush().await.map_err(io_err)?;
+        file.sync_all().await.map_err(io_err)?;
+        let replacement = lock_exclusive(file, &self.path).await?;
+        let path = self.path.clone();
+        self.locked = tokio::task::spawn_blocking(move || {
+            staging_path.persist(path)?;
+            Ok::<_, tempfile::PathPersistError>(replacement)
+        })
+        .await
+        .map_err(join_err)?
+        .map_err(|err| io_err(err.error))?;
         Ok(())
     }
 }

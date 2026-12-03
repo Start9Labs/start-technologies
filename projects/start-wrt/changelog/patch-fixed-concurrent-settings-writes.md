@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- A setting saved at the same moment as another change to the same configuration is no longer silently lost.
+- Fixed a race that could silently drop one of two concurrent settings changes.
