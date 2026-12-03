@@ -286,6 +286,13 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
+            "rotate-keys",
+            from_fn_async(rotate_keys)
+                .with_metadata("sync_db", Value::Bool(true))
+                .with_about("about.rotate-device-wireguard-keys")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
             "set-dns-injection",
             from_fn_async(set_dns_injection)
                 .with_metadata("sync_db", Value::Bool(true))
@@ -342,28 +349,18 @@ pub async fn set_dns_injection(
         enabled,
     }: SetDnsInjectionParams,
 ) -> Result<(), Error> {
-    ctx.db
-        .mutate(|db| {
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_dns_injection_mut()
-                .ser(&enabled)
-        })
-        .await
-        .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if enabled {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
-    Ok(())
+    ctx.update_dns_injectors(|db| {
+        db.as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?
+            .as_clients_mut()
+            .as_idx_mut(&ip)
+            .or_not_found(&ip)?
+            .as_allow_dns_injection_mut()
+            .ser(&enabled)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -432,46 +429,21 @@ pub async fn set_device_kind(
     ctx: TunnelContext,
     SetDeviceKindParams { subnet, ip, kind }: SetDeviceKindParams,
 ) -> Result<(), Error> {
-    let autoconfig = matches!(kind, WgClientKind::Server);
-    ctx.db
-        .mutate(|db| {
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_kind_mut()
-                .ser(&kind)?;
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_dns_injection_mut()
-                .ser(&autoconfig)?;
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_auto_port_forward_mut()
-                .ser(&autoconfig)
-        })
-        .await
-        .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if autoconfig {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
+    let autoconfig = kind.defaults_to_autoconfig();
+    ctx.update_dns_injectors(|db| {
+        let client = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?
+            .as_clients_mut()
+            .as_idx_mut(&ip)
+            .or_not_found(&ip)?;
+        client.as_kind_mut().ser(&kind)?;
+        client.as_allow_dns_injection_mut().ser(&autoconfig)?;
+        client.as_allow_auto_port_forward_mut().ser(&autoconfig)
+    })
+    .await?;
     // A device demoted to client no longer hosts anything, so drop every forward
     // it held (manual included), not just the automatic ones.
     if !autoconfig {
@@ -632,33 +604,25 @@ pub async fn add_subnet(
         .next()
         .ok_or_else(|| Error::new(eyre!("invalid subnet"), ErrorKind::InvalidRequest))?;
     subnet = Ipv4Net::new_assert(addr, subnet.prefix_len());
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let map = db.as_wg_mut().as_subnets_mut();
-            if let Some(s) = map
-                .keys()?
-                .into_iter()
-                .find(|s| s != &subnet && (s.contains(&subnet) || subnet.contains(s)))
-            {
-                return Err(Error::new(
-                    eyre!("{subnet} overlaps with existing subnet {s}"),
-                    ErrorKind::InvalidRequest,
-                ));
-            }
-            map.upsert(&subnet, || {
-                Ok(WgSubnetConfig::new(InternedString::default()))
-            })?
-            .as_name_mut()
-            .ser(&name)?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-    // sync_network → resync_egress installs this subnet's postrouting rule.
-    ctx.sync_network(&server).await?;
-
-    Ok(())
+    ctx.update_wireguard(move |db| {
+        let map = db.as_wg_mut().as_subnets_mut();
+        if let Some(s) = map
+            .keys()?
+            .into_iter()
+            .find(|s| s != &subnet && (s.contains(&subnet) || subnet.contains(s)))
+        {
+            return Err(Error::new(
+                eyre!("{subnet} overlaps with existing subnet {s}"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        map.upsert(&subnet, || {
+            Ok(WgSubnetConfig::new(InternedString::default()))
+        })?
+        .as_name_mut()
+        .ser(&name)
+    })
+    .await
 }
 
 pub async fn remove_subnet(
@@ -666,15 +630,12 @@ pub async fn remove_subnet(
     _: Empty,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
-    let (server, gc) = ctx
-        .db
-        .mutate(|db| {
+    let gc = ctx
+        .update_wireguard(move |db| {
             db.as_wg_mut().as_subnets_mut().remove(&subnet)?;
-            Ok((db.as_wg().de()?, db.gc_forwards()?))
+            db.gc_forwards()
         })
-        .await
-        .result?;
-    ctx.sync_network(&server).await?;
+        .await?;
     ctx.gc_forwards(&gc.keep_sources, &gc.dropped_sni, &gc.dropped_fallbacks)
         .await?;
 
@@ -781,31 +742,23 @@ pub async fn set_subnet_dns(
         }
     };
 
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            if let DnsConfig::Device { ip } = &dns {
-                if subnet_model.as_clients().as_idx(ip).is_none() {
-                    return Err(Error::new(
-                        eyre!("no device with ip {ip} on subnet {subnet}"),
-                        ErrorKind::InvalidRequest,
-                    ));
-                }
+    ctx.update_dns_proxies(|db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        if let DnsConfig::Device { ip } = &dns {
+            if subnet_model.as_clients().as_idx(ip).is_none() {
+                return Err(Error::new(
+                    eyre!("no device with ip {ip} on subnet {subnet}"),
+                    ErrorKind::InvalidRequest,
+                ));
             }
-            subnet_model.as_dns_mut().ser(&dns)?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-
-    // Client configs always point DNS at the subnet's `.1`, so a mode switch
-    // only changes the proxy's upstreams — no `server.sync()` / wg-quick bounce.
-    ctx.dns_proxy.sync(&server, ctx.dns_injector.clone()).await
+        }
+        subnet_model.as_dns_mut().ser(&dns)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -933,35 +886,27 @@ pub async fn set_subnet_ipv6(
         }
     }
 
-    ctx.db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            // Reject a prefix too small to give every host on the subnet (the
-            // server `.1` and each device) a distinct IPv6 — inside the mutate so
-            // a concurrent add can't slip a colliding device in between the check
-            // and the write.
-            if let Some(net) = prefix {
-                let clients = subnet_model.as_clients().de()?;
-                let hosts = std::iter::once(subnet.addr()).chain(clients.0.into_keys());
-                if let Some((a, b, addr)) = wg6::first_v6_collision(net, hosts) {
-                    return Err(Error::new(
-                        eyre!(
-                            "prefix {net} is too small: {a} and {b} would both get IPv6 {addr}; give them IPs whose low bits differ, or use a larger prefix"
-                        ),
-                        ErrorKind::InvalidRequest,
-                    ));
-                }
+    ctx.update_wireguard(move |db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        if let Some(net) = prefix {
+            let clients = subnet_model.as_clients().de()?;
+            let hosts = std::iter::once(subnet.addr()).chain(clients.0.into_keys());
+            if let Some((a, b, addr)) = wg6::first_v6_collision(net, hosts) {
+                return Err(Error::new(
+                    eyre!(
+                        "prefix {net} is too small: {a} and {b} would both get IPv6 {addr}; give them IPs whose low bits differ, or use a larger prefix"
+                    ),
+                    ErrorKind::InvalidRequest,
+                ));
             }
-            subnet_model.as_ipv6_mut().ser(&prefix)
-        })
-        .await
-        .result?;
-    let server = ctx.db.peek().await.as_wg().de()?;
-    ctx.sync_network(&server).await
+        }
+        subnet_model.as_ipv6_mut().ser(&prefix)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1027,92 +972,79 @@ pub async fn add_device(
     }: AddDeviceParams,
 ) -> Result<(), Error> {
     validate_name(&name)?;
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            // The subnet's IPv6 prefix (if any) — every host gets a /128 out of
-            // it, so a new device must not map to one already taken.
-            let prefix = subnet_model.as_ipv6().de()?;
-            subnet_model
-                .as_clients_mut()
-                .mutate(|WgSubnetClients(clients)| {
-                    let server_v4 = subnet.addr();
-                    let ip = if let Some(ip) = ip {
-                        ip
-                    } else {
-                        // Auto-assign the first free IP that also has a free IPv6
-                        // (a small prefix can exhaust IPv6 before IPv4).
-                        subnet
-                            .hosts()
-                            .find(|ip| {
-                                !clients.contains_key(ip)
-                                    && *ip != server_v4
-                                    && prefix.map_or(true, |p| {
-                                        wg6::v6_conflict(
-                                            p,
-                                            *ip,
-                                            std::iter::once(server_v4)
-                                                .chain(clients.keys().copied()),
-                                        )
-                                        .is_none()
-                                    })
-                            })
-                            .ok_or_else(|| {
-                                Error::new(
-                                    eyre!("no available ips in subnet"),
-                                    ErrorKind::InvalidRequest,
-                                )
-                            })?
-                    };
+    ctx.update_wireguard(move |db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        let prefix = subnet_model.as_ipv6().de()?;
+        subnet_model
+            .as_clients_mut()
+            .mutate(|WgSubnetClients(clients)| {
+                let server_v4 = subnet.addr();
+                let ip = if let Some(ip) = ip {
+                    ip
+                } else {
+                    // The IPv6 pool can be exhausted before IPv4.
+                    subnet
+                        .hosts()
+                        .find(|ip| {
+                            !clients.contains_key(ip)
+                                && *ip != server_v4
+                                && prefix.map_or(true, |p| {
+                                    wg6::v6_conflict(
+                                        p,
+                                        *ip,
+                                        std::iter::once(server_v4).chain(clients.keys().copied()),
+                                    )
+                                    .is_none()
+                                })
+                        })
+                        .ok_or_else(|| {
+                            Error::new(
+                                eyre!("no available ips in subnet"),
+                                ErrorKind::InvalidRequest,
+                            )
+                        })?
+                };
 
-                    if ip.octets()[3] == 0 || ip.octets()[3] == 255 {
-                        return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
-                    }
-                    if ip == server_v4 {
-                        return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
-                    }
-                    if !subnet.contains(&ip) {
+                if ip.octets()[3] == 0 || ip.octets()[3] == 255 {
+                    return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
+                }
+                if ip == server_v4 {
+                    return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
+                }
+                if !subnet.contains(&ip) {
+                    return Err(Error::new(eyre!("ip not in subnet"), ErrorKind::InvalidRequest));
+                }
+                if let Some(p) = prefix {
+                    let existing = std::iter::once(server_v4)
+                        .chain(clients.keys().copied().filter(|c| *c != ip));
+                    if let Some(conflict) = wg6::v6_conflict(p, ip, existing) {
+                        let addr = wg6::host_v6(p, ip);
+                        let with = if conflict == server_v4 {
+                            "the tunnel itself".to_string()
+                        } else {
+                            format!("device {conflict}")
+                        };
                         return Err(Error::new(
-                            eyre!("ip not in subnet"),
+                            eyre!(
+                                "device {ip} would take IPv6 {addr}, which collides with {with}; choose an IP whose low bits differ, or use a larger IPv6 prefix"
+                            ),
                             ErrorKind::InvalidRequest,
                         ));
                     }
-                    // No two hosts may share an IPv6 address.
-                    if let Some(p) = prefix {
-                        let existing = std::iter::once(server_v4)
-                            .chain(clients.keys().copied().filter(|c| *c != ip));
-                        if let Some(conflict) = wg6::v6_conflict(p, ip, existing) {
-                            let addr = wg6::host_v6(p, ip);
-                            let with = if conflict == server_v4 {
-                                "the tunnel itself".to_string()
-                            } else {
-                                format!("device {conflict}")
-                            };
-                            return Err(Error::new(
-                                eyre!(
-                                    "device {ip} would take IPv6 {addr}, which collides with {with}; choose an IP whose low bits differ, or use a larger IPv6 prefix"
-                                ),
-                                ErrorKind::InvalidRequest,
-                            ));
-                        }
-                    }
-                    let client = clients
-                        .entry(ip)
-                        .or_insert_with(|| WgConfig::generate(name.clone(), kind));
-                    client.name = name;
+                }
+                let client = clients
+                    .entry(ip)
+                    .or_insert_with(|| WgConfig::generate(name.clone(), kind));
+                client.name = name;
 
-                    Ok(())
-                })?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-    ctx.sync_network(&server).await
+                Ok(())
+            })
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1134,9 +1066,8 @@ pub async fn remove_device(
     // their leases) before it's gone. `gc_forwards` below reclaims v4/SNI for any
     // departed client, but not v6 pinholes, so clear them here.
     crate::tunnel::forward::clear_for_peer(&ctx, ip, false).await?;
-    let (server, gc) = ctx
-        .db
-        .mutate(|db| {
+    let gc = ctx
+        .update_wireguard(move |db| {
             db.as_wg_mut()
                 .as_subnets_mut()
                 .as_idx_mut(&subnet)
@@ -1144,11 +1075,9 @@ pub async fn remove_device(
                 .as_clients_mut()
                 .remove(&ip)?
                 .or_not_found(&ip)?;
-            Ok((db.as_wg().de()?, db.gc_forwards()?))
+            db.gc_forwards()
         })
-        .await
-        .result?;
-    ctx.sync_network(&server).await?;
+        .await?;
     ctx.gc_forwards(&gc.keep_sources, &gc.dropped_sni, &gc.dropped_fallbacks)
         .await
 }
@@ -1204,22 +1133,51 @@ pub struct ShowConfigParams {
 rpc_toolkit::reflect_ts!(ShowConfigParams);
 rpc_toolkit::ts_export!(ShowConfigParams, namespaces = ["tunnel"]);
 
-pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
-    let peek = ctx.db.peek().await;
-    render_device_config(&peek, params, || {
-        ctx.net_iface.peek(|i| {
-            i.iter().find_map(|(_, info)| {
-                info.ip_info
-                    .as_ref()
-                    .and_then(|ip_info| ip_info.wan_ip)
-                    .map(IpAddr::from)
-            })
+fn interface_wan(ctx: &TunnelContext) -> Option<IpAddr> {
+    ctx.net_iface.peek(|i| {
+        i.iter().find_map(|(_, info)| {
+            info.ip_info
+                .as_ref()
+                .and_then(|ip_info| ip_info.wan_ip)
+                .map(IpAddr::from)
         })
     })
 }
 
+pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let peek = ctx.db.peek().await;
+    render_device_config(&peek, params, || interface_wan(&ctx))
+}
+
+/// Replaces a device's credentials without changing its addresses or forwarding rules.
+/// A render error leaves the saved credentials unchanged. Success confirms live activation.
+pub async fn rotate_keys(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let wan = interface_wan(&ctx);
+    ctx.update_wireguard(move |db| rotate_device_config(db, params, wan))
+        .await
+}
+
+fn rotate_device_config(
+    db: &mut Model<TunnelDatabase>,
+    params: ShowConfigParams,
+    wan: Option<IpAddr>,
+) -> Result<String, Error> {
+    db.as_wg_mut()
+        .as_subnets_mut()
+        .as_idx_mut(&params.subnet)
+        .or_not_found(&params.subnet)?
+        .as_clients_mut()
+        .as_idx_mut(&params.ip)
+        .or_not_found(&params.ip)?
+        .mutate(|client| {
+            client.rotate_credentials();
+            Ok(())
+        })?;
+    render_device_config(db, params, || wan)
+}
+
 fn render_device_config(
-    peek: &Model<super::db::TunnelDatabase>,
+    peek: &Model<TunnelDatabase>,
     ShowConfigParams {
         subnet,
         ip,
@@ -2101,6 +2059,89 @@ mod tests {
             endpoint: endpoint.map(str::to_owned),
             local_addr: local.map(|addr| addr.parse().unwrap()),
         }
+    }
+
+    #[tokio::test]
+    async fn rotation_replaces_only_the_selected_devices_credentials() {
+        let mut initial = config_fixture(Some("9.9.9.9"), None);
+        let endpoint = Some("vpn.example.com");
+        let params = config_params(endpoint, None);
+        let (subnet, ip) = (params.subnet, params.ip);
+        let clients = &mut initial.wg.subnets.0.get_mut(&subnet).unwrap().clients.0;
+        let client = clients.get_mut(&ip).unwrap();
+        client.kind = WgClientKind::Server;
+        client.allow_dns_injection = true;
+        clients.insert(
+            "10.59.0.3".parse().unwrap(),
+            WgConfig::generate("Other device".into(), WgClientKind::Client),
+        );
+        initial.port_forwards.0.insert(
+            "9.9.9.9:443".parse().unwrap(),
+            PortForward::Dnat {
+                target: SocketAddrV4::new(ip, 8443),
+                label: None,
+                enabled: true,
+                count: 1,
+                auto: false,
+            },
+        );
+        initial.pinholes6.0.insert(
+            "[2001:db8:abcd::a3b:2]:443".parse().unwrap(),
+            super::super::db::Pinhole {
+                label: None,
+                enabled: true,
+                count: 1,
+                internal_port: None,
+                auto: false,
+            },
+        );
+        let (_temp, ctx) = TunnelContext::for_test(initial).await;
+        let mut expected = ctx.db.peek().await.de().unwrap();
+        let config = ctx
+            .db
+            .mutate(|db| rotate_device_config(db, params, None))
+            .await
+            .result
+            .unwrap();
+        let saved = ctx.db.peek().await.de().unwrap();
+        let rotated = &saved.wg.subnets.0[&subnet].clients.0[&ip];
+        let old = expected
+            .wg
+            .subnets
+            .0
+            .get_mut(&subnet)
+            .unwrap()
+            .clients
+            .0
+            .get_mut(&ip)
+            .unwrap();
+        assert!(old.key.verifying_key().as_bytes() != rotated.key.verifying_key().as_bytes());
+        assert!(old.psk.0 != rotated.psk.0);
+        old.key = rotated.key.clone();
+        old.psk = rotated.psk;
+        assert!(serde_json::to_value(expected).unwrap() == serde_json::to_value(saved).unwrap());
+        let retrieved = show_config(ctx, config_params(endpoint, None))
+            .await
+            .unwrap();
+        assert!(config == retrieved);
+    }
+
+    #[tokio::test]
+    async fn rotation_with_an_unusable_endpoint_leaves_the_database_unchanged() {
+        let (_temp, ctx) = TunnelContext::for_test(config_fixture(Some("192.168.1.2"), None)).await;
+        let before = ctx.db.dump(&patch_db::json_ptr::ROOT).await;
+        for endpoint in [None, Some("http://vpn.example.com")] {
+            let error = ctx
+                .db
+                .mutate(|db| rotate_device_config(db, config_params(endpoint, None), None))
+                .await
+                .result
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        }
+        let after = ctx.db.dump(&patch_db::json_ptr::ROOT).await;
+        assert_eq!(before.id, after.id);
+        assert!(before.value == after.value);
     }
 
     #[test]

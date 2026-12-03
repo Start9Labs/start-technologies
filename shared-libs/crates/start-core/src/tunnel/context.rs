@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::ops::Deref;
+use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -78,26 +79,7 @@ impl TunnelConfig {
     }
 }
 
-/// WireGuard client IPs whose `allow_dns_injection` toggle is on.
-fn allowed_injectors(server: &WgServer) -> BTreeSet<IpAddr> {
-    let mut out = BTreeSet::new();
-    for (_, subnet) in &server.subnets.0 {
-        for (ip, client) in &subnet.clients.0 {
-            if client.allow_dns_injection {
-                out.insert(IpAddr::V4(*ip));
-                // The client's v6 under the subnet's delegated prefix is the
-                // same device — a v6-sourced UPDATE is equally authorized.
-                if let Some(prefix) = subnet.ipv6 {
-                    out.insert(IpAddr::V6(crate::tunnel::wg6::host_v6(prefix, *ip)));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Allowed-injector client IPs -> their per-device TSIG key (derived from the
-/// WireGuard PSK), so the injector can cryptographically verify each UPDATE.
+/// IPv4 and IPv6 addresses of authorized injectors share each peer's TSIG key.
 fn injector_keys(server: &WgServer) -> BTreeMap<IpAddr, [u8; 32]> {
     let mut out = BTreeMap::new();
     for (_, subnet) in &server.subnets.0 {
@@ -184,14 +166,12 @@ pub struct TunnelContextSeed {
     pub server_identity: crate::sign::Signer,
     pub net_iface: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
     pub forward: PortForwardController,
-    pub dns_proxy: DnsProxyController,
+    dns_proxy: DnsProxyController,
     pub sni: Arc<crate::tunnel::forward::sni::SniDemux>,
     pub dns_injector: Arc<DnsInjector>,
-    /// Injector authorizer reads this live, so a toggle change takes effect
-    /// without rebuilding the injector.
-    pub dns_allowed: Arc<SyncMutex<BTreeSet<IpAddr>>>,
-    /// Per-injector TSIG keys, read live so the injector can verify UPDATEs.
-    pub dns_keys: Arc<SyncMutex<BTreeMap<IpAddr, [u8; 32]>>>,
+    dns_keys: Arc<SyncMutex<BTreeMap<IpAddr, [u8; 32]>>>,
+    /// WireGuard and DNS edits serialize persistence and live application.
+    wireguard_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub active_forwards: SyncMutex<BTreeMap<ForwardAddress, Arc<()>>>,
     /// Label edits must serialize with staged-forward rollback.
     pub forward_write_lock: tokio::sync::Mutex<()>,
@@ -344,8 +324,8 @@ impl TunnelContext {
                     |_| {},
                     |_, _, _| async { hickory_server::proto::op::ResponseCode::Refused },
                 ),
-                dns_allowed: Arc::new(SyncMutex::new(BTreeSet::new())),
-                dns_keys: Arc::new(SyncMutex::new(BTreeMap::new())),
+                dns_keys: Arc::new(SyncMutex::new(injector_keys(&initial.wg))),
+                wireguard_write_lock: Arc::default(),
                 active_forwards: SyncMutex::new(BTreeMap::new()),
                 forward_write_lock: tokio::sync::Mutex::new(()),
                 leases: SyncMutex::new(BTreeMap::new()),
@@ -435,16 +415,15 @@ impl TunnelContext {
         let dns_proxy = DnsProxyController::new();
         let peek = db.peek().await;
         let wg = peek.as_wg().de()?;
-        let dns_allowed = Arc::new(SyncMutex::new(allowed_injectors(&wg)));
         let dns_keys = Arc::new(SyncMutex::new(injector_keys(&wg)));
         let dns_injector = {
             let seed = seed_records(&peek.as_dns_records().de()?);
-            let allowed = dns_allowed.clone();
+            let allowed = dns_keys.clone();
             let keys = dns_keys.clone();
             let persist_db = db.clone();
             DnsInjector::new(
                 seed,
-                move |src| allowed.peek(|s| s.contains(&src)),
+                move |src| allowed.peek(|keys| keys.contains_key(&src)),
                 move |src| keys.peek(|m| m.get(&src).copied()),
                 move |records| {
                     let db = persist_db.clone();
@@ -552,8 +531,8 @@ impl TunnelContext {
                 dns_proxy,
                 sni,
                 dns_injector,
-                dns_allowed,
                 dns_keys,
+                wireguard_write_lock: Arc::default(),
                 active_forwards: SyncMutex::new(active_forwards),
                 forward_write_lock: tokio::sync::Mutex::new(()),
                 leases: SyncMutex::new(BTreeMap::new()),
@@ -619,10 +598,68 @@ impl TunnelContext {
         self.forward.gc().await
     }
 
-    /// Reload the wg interface, then rebind the per-subnet DNS proxies. The
-    /// proxies bind to the addresses `wg-quick up` (re)creates, so the rebind
-    /// must follow `server.sync()`.
-    pub async fn sync_network(&self, server: &WgServer) -> Result<(), Error> {
+    /// Accepted edits finish applying if the RPC connection closes.
+    pub(super) async fn update_wireguard<T, F>(&self, edit: F) -> Result<T, Error>
+    where
+        T: UnwindSafe + Send + 'static,
+        F: FnOnce(&mut Model<TunnelDatabase>) -> Result<T, Error> + UnwindSafe + Send + 'static,
+    {
+        let guard = self.wireguard_write_lock.clone().lock_owned().await;
+        let ctx = self.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let (server, output) = ctx.persist_wireguard(edit).await?;
+            let applied = ctx.sync_network(&server).await;
+            if let Err(error) = &applied {
+                tracing::error!(%error, "Failed to apply saved WireGuard configuration");
+            }
+            applied.with_ctx(|error| (error.kind, t!("tunnel.api.wireguard-apply-failed")))?;
+            Ok(output)
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)?
+    }
+
+    pub(super) async fn update_dns_injectors(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send,
+    ) -> Result<(), Error> {
+        let _guard = self.wireguard_write_lock.lock().await;
+        let (server, ()) = self.persist_wireguard(edit).await?;
+        self.refresh_injector_keys(&server);
+        Ok(())
+    }
+
+    pub(super) async fn update_dns_proxies(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send,
+    ) -> Result<(), Error> {
+        let _guard = self.wireguard_write_lock.lock().await;
+        let (server, ()) = self.persist_wireguard(edit).await?;
+        self.dns_proxy
+            .sync(&server, self.dns_injector.clone())
+            .await
+    }
+
+    async fn persist_wireguard<T: UnwindSafe + Send>(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<T, Error> + UnwindSafe + Send,
+    ) -> Result<(WgServer, T), Error> {
+        self.db
+            .mutate(|db| {
+                let output = edit(db)?;
+                Ok((db.as_wg().de()?, output))
+            })
+            .await
+            .result
+    }
+
+    fn refresh_injector_keys(&self, server: &WgServer) {
+        self.dns_keys.mutate(|keys| *keys = injector_keys(server));
+    }
+
+    /// DNS proxies bind after the WireGuard interface addresses come up.
+    async fn sync_network(&self, server: &WgServer) -> Result<(), Error> {
         server.sync().await?;
         let ifindex = current_ifindex();
         self.forward_ifindex.send_if_modified(|cur| {
@@ -630,8 +667,7 @@ impl TunnelContext {
             *cur = ifindex;
             changed
         });
-        self.dns_allowed.mutate(|s| *s = allowed_injectors(server));
-        self.dns_keys.mutate(|m| *m = injector_keys(server));
+        self.refresh_injector_keys(server);
         self.dns_proxy
             .sync(server, self.dns_injector.clone())
             .await?;
@@ -1171,13 +1207,38 @@ mod tests {
         let v4 = IpAddr::V4(Ipv4Addr::new(10, 59, 0, 2));
         let v6 = IpAddr::V6("2001:db8:abcd::a3b:2".parse().unwrap());
 
-        let allowed = allowed_injectors(&server);
-        assert!(allowed.contains(&v4));
-        assert!(allowed.contains(&v6));
-
         let keys = injector_keys(&server);
         assert!(keys.contains_key(&v4));
         assert_eq!(keys.get(&v4), keys.get(&v6), "same device, same TSIG key");
+    }
+
+    #[tokio::test]
+    async fn dns_injection_toggle_updates_both_address_families() {
+        let wg = server_with_client(Some("2001:db8:abcd::/64".parse().unwrap()));
+        let initial_keys = injector_keys(&wg);
+        let (_temp, ctx) = TunnelContext::for_test(TunnelDatabase {
+            wg,
+            ..Default::default()
+        })
+        .await;
+        for enabled in [false, true] {
+            let params = serde_json::from_value(serde_json::json!({
+                "subnet": "10.59.0.1/24",
+                "ip": "10.59.0.2",
+                "enabled": enabled,
+            }))
+            .unwrap();
+            crate::tunnel::api::set_dns_injection(ctx.clone(), params)
+                .await
+                .unwrap();
+            ctx.dns_keys.peek(|keys| {
+                if enabled {
+                    assert!(*keys == initial_keys);
+                } else {
+                    assert!(keys.is_empty());
+                }
+            });
+        }
     }
 
     #[test]
@@ -1312,7 +1373,6 @@ mod tests {
     #[test]
     fn no_delegated_prefix_means_no_v6_injector() {
         let server = server_with_client(None);
-        assert_eq!(allowed_injectors(&server).len(), 1);
         assert_eq!(injector_keys(&server).len(), 1);
     }
 
