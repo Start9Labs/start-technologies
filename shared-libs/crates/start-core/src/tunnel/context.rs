@@ -1117,6 +1117,7 @@ fn forward_parts(old: &BTreeMap<ForwardAddress, PortForward>) -> Vec<ForwardPart
         .collect()
 }
 
+// The rebuilt map has no overlapping forward spans per IP and protocol.
 // Stationary forwards take precedence over forwards moving to their address.
 fn rekey_forwards(
     parts: &[ForwardPart<'_>],
@@ -1147,7 +1148,7 @@ fn rekey_forwards(
     (want.0, lease_moves)
 }
 
-// Pinhole leases retain their original keys and deadlines.
+// Forward leases survive only for retained mappings. Pinhole leases remain unchanged.
 fn reconcile_leases(leases: &SyncMutex<Leases>, moved: &[(LeaseKey, LeaseKey)]) {
     leases.mutate(|l| {
         let mut next = BTreeMap::new();
