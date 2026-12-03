@@ -897,7 +897,7 @@ fn setup_not_completed() -> Error {
 
 #[instrument(skip_all)]
 pub async fn exit(ctx: SetupContext) -> Result<(), Error> {
-    if !ctx.result.initialized() {
+    if ctx.setup_running() {
         return Err(setup_not_completed());
     }
     let shutdown = if let Some((rootfs, config)) = ctx.install_rootfs.replace(None) {

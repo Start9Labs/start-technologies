@@ -157,13 +157,14 @@ impl SetupContext {
         self.execution.peek(|execution| execution.task.is_some())
     }
 
-    /// Systemd owns volume teardown if setup is still running at shutdown.
+    pub(crate) fn setup_running(&self) -> bool {
+        self.setup_started() && !self.result.initialized()
+    }
+
+    /// Closes setup admission. Drops the volume export while setup runs.
     pub(crate) fn prepare_shutdown(&self, shutdown: &mut Shutdown) {
-        let in_progress = self.execution.mutate(|execution| {
-            execution.shutting_down = true;
-            execution.task.is_some() && !self.result.initialized()
-        });
-        if in_progress && shutdown.disk_guid.take().is_some() {
+        self.execution.mutate(|e| e.shutting_down = true);
+        if self.setup_running() && shutdown.disk_guid.take().is_some() {
             tracing::warn!("Leaving data volume teardown to systemd: setup is still running");
         }
     }

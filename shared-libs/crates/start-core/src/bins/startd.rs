@@ -154,7 +154,7 @@ async fn inner_main(
 
 const DB_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Exports only after PatchDB confirms storage has closed.
+/// Keeps the volume export only once PatchDB confirms storage has closed.
 async fn close_db_for_export(mut shutdown: Shutdown, db: &Path, timeout: Duration) -> Shutdown {
     if shutdown.disk_guid.is_none() {
         return shutdown;
