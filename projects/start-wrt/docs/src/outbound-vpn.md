@@ -83,7 +83,7 @@ An outbound VPN can let devices on the private network behind its server reach t
 
 1. Connect your device to the same VPN server, then browse to the router's address in the tunnel: the config file's `Address` without its prefix length, such as `https://10.59.246.2`.
 
-The router accepts these connections only from private addresses (RFC 1918, and ULA for IPv6) arriving through the tunnel, and answers through the tunnel whichever of the server's networks your device is on. WireGuard drops traffic from any address the config's `AllowedIPs` does not cover, so `AllowedIPs` must include the network your device is on.
+The router accepts new connections to the tunnel address from private addresses (RFC 1918, or ULA for IPv6) arriving through that tunnel, and replies through the same tunnel. The config's `AllowedIPs` must include the network your device is on. Each outbound VPN with Router access must have its own tunnel addresses so replies go to the right server.
 
 > [!WARNING]
 > Anyone the VPN server lets through can reach the router's login page, including the server's operator. Turn router access on only for a server you control, never for a commercial VPN provider.

@@ -17,7 +17,6 @@ import {
   TuiFile,
   TuiFiles,
   TuiSelect,
-  TuiSwitch,
 } from '@taiga-ui/kit'
 import { TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
@@ -25,6 +24,7 @@ import { switchMap } from 'rxjs'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { RouterAccess } from './router-access'
 import {
   AddClientDialogData,
   configDnsServers,
@@ -91,25 +91,7 @@ import {
           }}
         </div>
       }
-      <fieldset>
-        <legend>{{ 'Router access' | i18n }}</legend>
-        <label tuiLabel>
-          <input tuiSwitch type="checkbox" formControlName="admin_web" />
-          {{ 'Allow access to the web interface' | i18n }}
-        </label>
-        <label tuiLabel>
-          <input tuiSwitch type="checkbox" formControlName="admin_ssh" />
-          {{ 'Allow SSH access' | i18n }}
-        </label>
-        @if (form.value.admin_web || form.value.admin_ssh) {
-          <div tuiNotification size="s" appearance="warning">
-            {{
-              "Anyone this VPN's server lets through can reach these, including the server's operator. Allow them only on a VPN server you control, such as StartTunnel."
-                | i18n
-            }}
-          </div>
-        }
-      </fieldset>
+      <fieldset [vpnRouterAccess]="form.controls"></fieldset>
       <footer>
         <button
           tuiButton
@@ -142,7 +124,7 @@ import {
     TuiButton,
     TuiInput,
     TuiNotification,
-    TuiSwitch,
+    RouterAccess,
     i18nPipe,
   ],
 })

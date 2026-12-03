@@ -1566,18 +1566,15 @@ struct OutboundVpnCreateResponse {
 // VPN gets the chain MTU: the target's MTU (default 1420) less 60 (IPv4
 // endpoint) or 80 (IPv6), floored at 1280.
 //
-// Router access: with `admin_web` (TCP 443 and 80) or `admin_ssh` (TCP 22),
-// the VPN keeps its `vpn_<iface>` zone whether or not a profile routes through
-// it, and `startwrt_vpn_admin_<iface>_<port>_<n>` input rules admit those ports
-// from RFC 1918 and ULA sources in that zone. Each such VPN gets a routing
-// table from 5345 up (above the shared divert table) holding a default route
-// through its tunnel, and `vpn_admin_<iface>_rule_<n>` ip rules (priority 120)
-// sending traffic from each of the tunnel's own addresses through it, so
-// replies reach clients on any subnet behind the server. Ahead of them,
-// `vpn_admin_<iface>_local_<n>` rules (priority 110, `lookup main
-// suppress_prefixlength 0`) keep replies to a destination with a specific
-// route in main, such as a LAN device, off the tunnel. The peer's AllowedIPs
-// still decide which sources WireGuard accepts.
+// Router access: `admin_web` (TCP 443 and 80) and `admin_ssh` (TCP 22)
+// admit new connections from RFC 1918 or ULA sources to the VPN's own tunnel
+// addresses. The peer's AllowedIPs still govern which sources WireGuard accepts.
+// Each opted-in VPN gets a reply table (5345 and up) and a priority-120 source
+// rule per tunnel address, behind a priority-110 `lookup main
+// suppress_prefixlength 0` rule that keeps replies to a destination with a
+// specific route in main, such as a LAN device, off the tunnel. Opted-in VPNs cannot share a reply source address,
+// including while disabled. Disabling both options removes the generated
+// input and routing rules and releases the zone if no profile uses it.
 ```
 
 ### `vpn-client.update`

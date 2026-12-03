@@ -2707,8 +2707,7 @@ pub(crate) const VPN_ROUTING_PRIORITY: u32 = 200;
 /// Sends traffic from an outbound VPN's own addresses to any specific route in
 /// main. Ahead of VPN_ADMIN_REPLY_PRIORITY.
 pub(crate) const VPN_ADMIN_LOCAL_PRIORITY: u32 = 110;
-/// Source rule returning traffic from an outbound VPN's own addresses through
-/// its tunnel. Behind DNAT_RETURN_PRIORITY.
+/// Outbound VPN replies defer to DNAT-return routing.
 pub(crate) const VPN_ADMIN_REPLY_PRIORITY: u32 = 120;
 /// IPv6 cross-VLAN escape rule: must fire before VPN_ROUTING_PRIORITY so
 /// specific (sibling-LAN /64) destinations escape to the main table before
@@ -2982,15 +2981,13 @@ pub(crate) fn strip_unreferenced_wan_zone_vpns(cfgs: &mut Configs) -> Result<boo
     Ok(false)
 }
 
-/// After routing changes, remove `vpn_<X>` zones (and any forwardings or rules
-/// that reference them) when no profile uses `wg_X` as outbound and its server
-/// may not manage the router.
+/// A VPN zone survives while a profile or router access uses it.
 pub(crate) fn cleanup_orphaned_vpn_zones(cfgs: &mut Configs) {
     let referenced_vpns = profile_vpn_outbounds(cfgs);
     let referenced_zone_names: std::collections::HashSet<String> = referenced_vpns
         .iter()
         .cloned()
-        .chain(crate::vpn_client::admin_vpns(cfgs))
+        .chain(crate::vpn_client::vpn_admin_ports(cfgs).into_keys())
         .map(|wg| resolve_outbound_zone(&wg))
         .collect();
 

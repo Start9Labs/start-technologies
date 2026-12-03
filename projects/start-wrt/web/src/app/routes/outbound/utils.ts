@@ -106,6 +106,8 @@ const labelValidators = (existingLabels: string[]) => [
   CustomValidators.interfaceNameLength('wg_', 15),
 ]
 
+const routerAccessDefaults = { admin_web: false, admin_ssh: false }
+
 export function getOutboundVpnForm(
   builder: NonNullableFormBuilder,
   existingLabels: string[],
@@ -120,8 +122,7 @@ export function getOutboundVpnForm(
       Validators.max(1500),
     ]),
     dns: builder.control('', [dnsListValidator]),
-    admin_web: false,
-    admin_ssh: false,
+    ...routerAccessDefaults,
   })
 }
 
@@ -137,8 +138,7 @@ export function getAddOutboundVpnForm(
     }),
     target: builder.control('Internet', [Validators.required]),
     dns: builder.control('', [dnsListValidator]),
-    admin_web: false,
-    admin_ssh: false,
+    ...routerAccessDefaults,
   })
 }
 

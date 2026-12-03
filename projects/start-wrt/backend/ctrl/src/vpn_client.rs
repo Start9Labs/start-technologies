@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use clap::Parser;
@@ -7,7 +8,7 @@ use uciedit::openwrt::{
     FirewallRule, FirewallTarget, NetworkRoute, NetworkRoute6, NetworkRule, NetworkRule6,
 };
 use uciedit::{
-    dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
+    dump_all, parse_all, Arena, Config, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
 use crate::prelude::*;
@@ -1061,9 +1062,8 @@ pub async fn update(
         )
         .await?;
 
-        let old_target = update_client_metadata(&mut cfgs, &req.id, &req.label, &req.target)?;
-        set_admin_access(&mut cfgs, &req.id, req.admin_web, req.admin_ssh)?;
-        // Only on an actual retarget, mirroring the subnet check: a
+        let old_target = update_client_metadata(&mut cfgs, &req)?;
+        // Only on an actual retarget, mirroring guard_subnet_collision: a
         // no-op edit (label, MTU) must not be blocked by a broken chain that
         // already exists in the stored config — otherwise a router that
         // already chains onto a disabled VPN becomes uneditable.
@@ -1125,14 +1125,12 @@ pub async fn update(
     }
 }
 
-/// Set a VPN client's label and target, carrying a rename into the targets of
-/// the VPNs chained through it. Returns the previous target.
+/// Returns the previous target. A rename also updates dependent VPNs' targets.
 fn update_client_metadata(
     cfgs: &mut Configs,
-    id: &str,
-    label: &str,
-    target: &str,
+    req: &OutboundVpnUpdateRequest,
 ) -> Result<String, Error> {
+    let (id, label, target) = (req.id.as_str(), req.label.as_str(), req.target.as_str());
     let label_conflict = cfgs["startwrt"]
         .sections
         .iter()
@@ -1156,6 +1154,8 @@ fn update_client_metadata(
         previous = Some((meta.label.clone(), meta.target.clone()));
         meta.label = label.to_string();
         meta.target = target.to_string();
+        meta.admin_web = req.admin_web.or(meta.admin_web).filter(|on| *on);
+        meta.admin_ssh = req.admin_ssh.or(meta.admin_ssh).filter(|on| *on);
         section.set(&meta)?;
         break;
     }
@@ -1224,12 +1224,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         // Find profiles that reference this VPN and reset them to WAN
         let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
 
-        // Re-apply each affected profile's FULL config (firewall + dhcp + dns +
-        // routing) now that its outbound is "wan". This rebuilds the firewall
-        // forwarding as `<zone> → wan` (the dedicated vpn_<wg> zone + its
-        // forwarding are torn down by cleanup_orphaned_vpn_zones below). Running
-        // only rewrite_routing/rewrite_dns here would leave the profile with no
-        // `→ wan` forwarding, blocking all of its WAN traffic.
+        // Rewriting only routing or DNS would leave the profile no `→ wan` forwarding.
         for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
             crate::profiles::reapply_profile_config(
                 &ctx,
@@ -1275,11 +1270,6 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         crate::vpn_server::sync_vpn_peer_cross_routes(&mut cfgs)?;
 
         rewrite_vpn_admin_access(&mut cfgs)?;
-        // Remove any orphaned VPN interfaces from the WAN firewall zone.
-        // This is more robust than removing just the deleted VPN — it also
-        // cleans up any previously orphaned entries.
-        crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
-
         rewrite_vpn_chain_routes(&mut cfgs)?;
 
         match dump_all("/etc/config", cfgs).await {
@@ -1404,11 +1394,6 @@ pub async fn set_enabled(
             }
         }
 
-        // When disabling, reset any profiles that route through this VPN back to
-        // WAN and re-apply their full config so the firewall forwarding is
-        // rebuilt as `<zone> → wan` (see reapply_profile_config). The disabled
-        // VPN's now-unused vpn_<wg> zone + stale forwarding are then removed by
-        // cleanup_orphaned_vpn_zones.
         if !req.enabled {
             let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
             for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
@@ -1508,62 +1493,35 @@ pub async fn set_enabled(
     }
 }
 
-// === Router Access Through a VPN ===
-
-/// Name prefix of the input rules admitting a VPN to the router's own services.
 const ADMIN_RULE_PREFIX: &str = "startwrt_vpn_admin_";
-/// Name prefix of the routes and rules returning replies through the tunnel.
 const ADMIN_ROUTE_PREFIX: &str = "vpn_admin_";
-/// Above every VLAN-tag table and the shared divert table.
+// Above the VLAN-tag and divert tables.
 const ADMIN_TABLE_BASE: u32 = startos::net::transparent::DIVERT_TABLE + 1;
 const MAIN_TABLE: u32 = 254;
-const PRIVATE_V4: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const PRIVATE_V4: &str = "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16";
 const PRIVATE_V6: &str = "fc00::/7";
-const WEB_PORTS: &[&str] = &["443", "80"];
-const SSH_PORTS: &[&str] = &["22"];
+const WEB_PORTS: &str = "443 80";
+const SSH_PORTS: &str = "22";
 
-/// VPN interfaces whose servers may reach the router's own services.
-pub(crate) fn admin_vpns(cfgs: &Configs) -> std::collections::BTreeSet<String> {
+/// Opted-in VPNs and their allowed TCP port lists, in interface order.
+pub(crate) fn vpn_admin_ports(cfgs: &Configs) -> BTreeMap<String, String> {
     cfgs["startwrt"]
         .sections
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
-        .filter(|meta| meta.admin_web == Some(true) || meta.admin_ssh == Some(true))
-        .map(|meta| meta.interface)
+        .filter_map(|meta| {
+            let ports = [(meta.admin_web, WEB_PORTS), (meta.admin_ssh, SSH_PORTS)]
+                .into_iter()
+                .filter_map(|(on, ports)| (on == Some(true)).then_some(ports))
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!ports.is_empty()).then_some((meta.interface, ports))
+        })
         .collect()
 }
 
-fn set_admin_access(
-    cfgs: &mut Configs,
-    id: &str,
-    web: Option<bool>,
-    ssh: Option<bool>,
-) -> Result<(), Error> {
-    if web.is_none() && ssh.is_none() {
-        return Ok(());
-    }
-    for section in &mut cfgs["startwrt"].sections {
-        let Ok(mut meta) = section.get::<UciVpnClient>() else {
-            continue;
-        };
-        if meta.interface != id {
-            continue;
-        }
-        if let Some(web) = web {
-            meta.admin_web = web.then_some(true);
-        }
-        if let Some(ssh) = ssh {
-            meta.admin_ssh = ssh.then_some(true);
-        }
-        section.set(&meta)?;
-    }
-    Ok(())
-}
-
-/// Admits private sources on each VPN allowed to manage the router, and
-/// returns traffic from the tunnel's own addresses through the tunnel unless
-/// main has a specific route for its destination.
-pub(crate) fn rewrite_vpn_admin_access(cfgs: &mut Configs) -> Result<(), Error> {
+/// A reply source address must identify one opted-in tunnel, even when disabled.
+fn rewrite_vpn_admin_access(cfgs: &mut Configs) -> Result<(), Error> {
     cfgs["firewall"]
         .sections
         .retain(|s| !s.name().is_some_and(|n| n.starts_with(ADMIN_RULE_PREFIX)));
@@ -1571,119 +1529,139 @@ pub(crate) fn rewrite_vpn_admin_access(cfgs: &mut Configs) -> Result<(), Error> 
         .sections
         .retain(|s| !s.name().is_some_and(|n| n.starts_with(ADMIN_ROUTE_PREFIX)));
 
-    let mut clients: Vec<UciVpnClient> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciVpnClient>().ok())
-        .filter(|meta| meta.admin_web == Some(true) || meta.admin_ssh == Some(true))
-        .collect();
-    clients.sort_by(|a, b| a.interface.cmp(&b.interface));
-
-    for (table, client) in (ADMIN_TABLE_BASE..).zip(&clients) {
-        let wg = &client.interface;
-        let Some(iface) = wg_interface(cfgs, wg) else {
+    let mut reply_sources = BTreeMap::new();
+    for (table, (wg, ports)) in (ADMIN_TABLE_BASE..).zip(vpn_admin_ports(cfgs)) {
+        let Some(iface) = wg_interface(cfgs, &wg) else {
             continue;
         };
-        let zone = crate::profiles::ensure_vpn_outbound_zone(cfgs, wg)?;
+        let addrs: BTreeSet<IpAddr> = iface
+            .addresses
+            .iter()
+            .filter_map(|address| address.split('/').next()?.parse().ok())
+            .collect();
+        for &addr in &addrs {
+            if let Some(other) = reply_sources.insert(addr, wg.clone()) {
+                return Err(Error::new(
+                    eyre!(
+                        "{wg} and {other} both use {addr}; router access needs unique tunnel addresses"
+                    ),
+                    ErrorKind::InvalidValue,
+                ));
+            }
+        }
 
-        let ports = [
-            (client.admin_web == Some(true), WEB_PORTS),
-            (client.admin_ssh == Some(true), SSH_PORTS),
-        ]
-        .into_iter()
-        .filter(|(on, _)| *on)
-        .flat_map(|(_, ports)| ports.iter().copied());
-        for port in ports {
-            let sources = PRIVATE_V4
-                .iter()
-                .map(|block| ("ipv4", *block))
-                .chain([("ipv6", PRIVATE_V6)]);
-            for (index, (family, block)) in sources.enumerate() {
-                let name = format!("{ADMIN_RULE_PREFIX}{wg}_{port}_{index}");
-                cfgs["firewall"].append(
-                    &FirewallRule {
-                        name: name.clone(),
-                        src: zone.clone(),
-                        src_ip: Some(block.to_string()),
-                        dest_port: Some(port.to_string()),
-                        proto: vec!["tcp".to_string()],
-                        target: FirewallTarget::ACCEPT,
-                        family: Some(family.to_string()),
+        let zone = crate::profiles::ensure_vpn_outbound_zone(cfgs, &wg)?;
+        append_admin_input_rules(&mut cfgs["firewall"], &wg, &zone, &ports, &addrs)?;
+        append_admin_reply_routes(&mut cfgs["network"], &wg, table, &addrs)?;
+    }
+    crate::profiles::cleanup_orphaned_vpn_zones(cfgs);
+    Ok(())
+}
+
+fn append_admin_input_rules(
+    firewall: &mut Config<'_>,
+    wg: &str,
+    zone: &str,
+    ports: &str,
+    addrs: &BTreeSet<IpAddr>,
+) -> Result<(), Error> {
+    for (ipv4, family, sources) in [(true, "ipv4", PRIVATE_V4), (false, "ipv6", PRIVATE_V6)] {
+        let destinations = addrs
+            .iter()
+            .filter(|addr| addr.is_ipv4() == ipv4)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if destinations.is_empty() {
+            continue;
+        }
+        let name = format!("{ADMIN_RULE_PREFIX}{wg}_{family}");
+        firewall.append(
+            &FirewallRule {
+                name: name.clone(),
+                src: zone.to_string(),
+                src_ip: Some(sources.to_string()),
+                dest_ip: Some(destinations),
+                dest_port: Some(ports.to_string()),
+                proto: vec!["tcp".to_string()],
+                target: FirewallTarget::ACCEPT,
+                family: Some(family.to_string()),
+                ..Default::default()
+            },
+            Some(&name),
+        )?;
+    }
+    Ok(())
+}
+
+fn append_admin_reply_routes(
+    network: &mut Config<'_>,
+    wg: &str,
+    table: u32,
+    addrs: &BTreeSet<IpAddr>,
+) -> Result<(), Error> {
+    let rules = [
+        (
+            "local",
+            MAIN_TABLE,
+            Some(0),
+            crate::profiles::VPN_ADMIN_LOCAL_PRIORITY,
+        ),
+        (
+            "rule",
+            table,
+            None,
+            crate::profiles::VPN_ADMIN_REPLY_PRIORITY,
+        ),
+    ];
+    for (index, addr) in addrs.iter().enumerate() {
+        for (kind, lookup, suppress_prefixlength, priority) in rules {
+            let name = format!("{ADMIN_ROUTE_PREFIX}{wg}_{kind}_{index}");
+            match addr {
+                IpAddr::V4(addr) => network.append(
+                    &NetworkRule {
+                        src: Some(format!("{addr}/32")),
+                        lookup,
+                        priority: Some(priority),
+                        suppress_prefixlength,
                         ..Default::default()
                     },
                     Some(&name),
-                )?;
+                )?,
+                IpAddr::V6(addr) => network.append(
+                    &NetworkRule6 {
+                        src: Some(format!("{addr}/128")),
+                        lookup,
+                        priority: Some(priority),
+                        suppress_prefixlength,
+                        ..Default::default()
+                    },
+                    Some(&name),
+                )?,
             }
         }
-
-        let addrs: Vec<IpAddr> = iface
-            .addresses
-            .iter()
-            .filter_map(|a| a.split('/').next()?.parse().ok())
-            .collect();
-        let rules = [
-            (
-                "local",
-                MAIN_TABLE,
-                Some(0),
-                crate::profiles::VPN_ADMIN_LOCAL_PRIORITY,
-            ),
-            (
-                "rule",
-                table,
-                None,
-                crate::profiles::VPN_ADMIN_REPLY_PRIORITY,
-            ),
-        ];
-        for (index, addr) in addrs.iter().enumerate() {
-            for (kind, lookup, suppress_prefixlength, priority) in rules {
-                let name = format!("{ADMIN_ROUTE_PREFIX}{wg}_{kind}_{index}");
-                match addr {
-                    IpAddr::V4(addr) => cfgs["network"].append(
-                        &NetworkRule {
-                            src: Some(format!("{addr}/32")),
-                            lookup,
-                            priority: Some(priority),
-                            suppress_prefixlength,
-                            ..Default::default()
-                        },
-                        Some(&name),
-                    )?,
-                    IpAddr::V6(addr) => cfgs["network"].append(
-                        &NetworkRule6 {
-                            src: Some(format!("{addr}/128")),
-                            lookup,
-                            priority: Some(priority),
-                            suppress_prefixlength,
-                            ..Default::default()
-                        },
-                        Some(&name),
-                    )?,
-                }
-            }
-        }
-        if addrs.iter().any(IpAddr::is_ipv4) {
-            cfgs["network"].append(
-                &NetworkRoute {
-                    interface: wg.clone(),
-                    target: "0.0.0.0/0".to_string(),
-                    table: Some(table),
-                    ..Default::default()
-                },
-                Some(&format!("{ADMIN_ROUTE_PREFIX}{wg}_route")),
-            )?;
-        }
-        if addrs.iter().any(IpAddr::is_ipv6) {
-            cfgs["network"].append(
-                &NetworkRoute6 {
-                    interface: wg.clone(),
-                    target: "::/0".to_string(),
-                    table: Some(table),
-                    ..Default::default()
-                },
-                Some(&format!("{ADMIN_ROUTE_PREFIX}{wg}_route6")),
-            )?;
-        }
+    }
+    if addrs.iter().any(IpAddr::is_ipv4) {
+        network.append(
+            &NetworkRoute {
+                interface: wg.to_string(),
+                target: "0.0.0.0/0".to_string(),
+                table: Some(table),
+                ..Default::default()
+            },
+            Some(&format!("{ADMIN_ROUTE_PREFIX}{wg}_route")),
+        )?;
+    }
+    if addrs.iter().any(IpAddr::is_ipv6) {
+        network.append(
+            &NetworkRoute6 {
+                interface: wg.to_string(),
+                target: "::/0".to_string(),
+                table: Some(table),
+                ..Default::default()
+            },
+            Some(&format!("{ADMIN_ROUTE_PREFIX}{wg}_route6")),
+        )?;
     }
     Ok(())
 }
@@ -2713,7 +2691,6 @@ mod tests {
             .await
             .unwrap();
         rewrite_vpn_admin_access(&mut cfgs).unwrap();
-        crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
 
         let zone = cfgs["firewall"]
             .sections
@@ -2722,26 +2699,35 @@ mod tests {
             .find(|z| z.name == "vpn_wg_st")
             .expect("zone kept while the VPN manages the router");
         assert_eq!(zone.input, FirewallTarget::REJECT);
-        let rules: Vec<FirewallRule> = cfgs["firewall"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<FirewallRule>().ok())
-            .filter(|r| r.name.starts_with(ADMIN_RULE_PREFIX))
-            .collect();
-        assert_eq!(rules.len(), 8);
-        assert!(rules
-            .iter()
-            .all(|r| r.src == "vpn_wg_st" && r.target == FirewallTarget::ACCEPT));
-        let mut ports: Vec<_> = rules.iter().filter_map(|r| r.dest_port.clone()).collect();
-        ports.dedup();
-        assert_eq!(ports, ["443", "80"]);
-        let mut sources: Vec<_> = rules.iter().filter_map(|r| r.src_ip.clone()).collect();
-        sources.sort();
-        sources.dedup();
-        assert_eq!(
-            sources,
-            ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
-        );
+        let input_rules = |cfgs: &Configs<'_>| {
+            cfgs["firewall"]
+                .sections
+                .iter()
+                .filter_map(|s| s.get::<FirewallRule>().ok())
+                .collect::<Vec<_>>()
+        };
+        let rules = input_rules(&cfgs);
+        assert_eq!(rules.len(), 2);
+        for (family, sources, destination) in [
+            (
+                "ipv4",
+                "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
+                "10.59.246.2",
+            ),
+            ("ipv6", "fc00::/7", "fd59::2"),
+        ] {
+            let rule = rules
+                .iter()
+                .find(|rule| rule.family.as_deref() == Some(family))
+                .unwrap();
+            assert_eq!(rule.src, "vpn_wg_st");
+            assert_eq!(rule.dest, None);
+            assert_eq!(rule.src_ip.as_deref(), Some(sources));
+            assert_eq!(rule.dest_ip.as_deref(), Some(destination));
+            assert_eq!(rule.dest_port.as_deref(), Some("443 80"));
+            assert_eq!(rule.proto, ["tcp"]);
+            assert_eq!(rule.target, FirewallTarget::ACCEPT);
+        }
 
         let rule = cfgs["network"]
             .sections
@@ -2795,6 +2781,10 @@ mod tests {
             (Some("fd59::2/128"), Some(0))
         );
         assert_eq!(local6.priority, local.priority);
+        assert_eq!(
+            rule6.priority,
+            Some(crate::profiles::VPN_ADMIN_REPLY_PRIORITY)
+        );
         let route = cfgs["network"]
             .sections
             .iter()
@@ -2812,29 +2802,70 @@ mod tests {
             .sections
             .iter()
             .filter_map(|s| s.get::<NetworkRoute6>().ok())
-            .any(|r| r.table == Some(ADMIN_TABLE_BASE) && r.target == "::/0"));
+            .any(|r| r.table == Some(ADMIN_TABLE_BASE)
+                && r.target == "::/0"
+                && r.interface == "wg_st"));
 
-        set_admin_access(&mut cfgs, "wg_st", None, Some(true)).unwrap();
+        let mut request = vpn_update("wg_st", "Tunnel", "Internet");
+        request.admin_ssh = Some(true);
+        update_client_metadata(&mut cfgs, &request).unwrap();
         rewrite_vpn_admin_access(&mut cfgs).unwrap();
-        let ports: Vec<_> = cfgs["firewall"]
-            .sections
+        let rules = input_rules(&cfgs);
+        assert_eq!(rules.len(), 2);
+        assert!(rules
             .iter()
-            .filter_map(|s| s.get::<FirewallRule>().ok())
-            .filter(|r| r.name.starts_with(ADMIN_RULE_PREFIX))
-            .filter_map(|r| r.dest_port)
-            .collect();
-        assert_eq!(ports.len(), 12);
-        assert!(ports.iter().any(|p| p == "22"));
+            .all(|rule| rule.dest_port.as_deref() == Some("443 80 22")));
 
-        set_admin_access(&mut cfgs, "wg_st", Some(false), Some(false)).unwrap();
+        request.admin_web = Some(false);
+        request.admin_ssh = Some(false);
+        update_client_metadata(&mut cfgs, &request).unwrap();
         rewrite_vpn_admin_access(&mut cfgs).unwrap();
-        crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
         assert!(cfgs["firewall"].sections.is_empty());
         assert!(!cfgs["network"]
             .sections
             .iter()
             .any(|s| s.name().is_some_and(|n| n.starts_with(ADMIN_ROUTE_PREFIX))));
-        assert!(admin_vpns(&cfgs).is_empty());
+    }
+
+    #[tokio::test]
+    async fn admin_access_rejects_shared_reply_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_two_hop(
+            dir.path(),
+            "192.0.2.1",
+            "192.0.2.2",
+            &["10.9.0.2/24"],
+            &["0.0.0.0/0"],
+            None,
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt", "firewall"])
+            .await
+            .unwrap();
+
+        let mut outer = vpn_update("wg_outer", "Outer", "Internet");
+        outer.admin_web = Some(true);
+        update_client_metadata(&mut cfgs, &outer).unwrap();
+        rewrite_vpn_admin_access(&mut cfgs).unwrap();
+
+        let mut inner = vpn_update("wg_inner", "Inner", "Outer");
+        inner.admin_ssh = Some(true);
+        update_client_metadata(&mut cfgs, &inner).unwrap();
+        let error = rewrite_vpn_admin_access(&mut cfgs).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::InvalidValue), "{error}");
+        assert!(error.to_string().contains("10.9.0.2"));
+    }
+
+    fn vpn_update(id: &str, label: &str, target: &str) -> OutboundVpnUpdateRequest {
+        OutboundVpnUpdateRequest {
+            id: id.into(),
+            label: label.into(),
+            target: target.into(),
+            mtu: None,
+            dns: None,
+            admin_web: None,
+            admin_ssh: None,
+        }
     }
 
     /// Write base configs: two profiles (Admin/lan/vlan99, Guest/guest/vlan101)
@@ -5547,7 +5578,7 @@ config wireguard_wg_b 'b_peer0'
 
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let err = update_client_metadata(&mut cfgs, "wg_b", "B2", "C").unwrap_err();
+        let err = update_client_metadata(&mut cfgs, &vpn_update("wg_b", "B2", "C")).unwrap_err();
         assert!(matches!(err.kind, ErrorKind::VpnChainCycle), "{err}");
     }
 
@@ -5558,7 +5589,8 @@ config wireguard_wg_b 'b_peer0'
 
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let old_target = update_client_metadata(&mut cfgs, "wg_b", "B2", "Internet").unwrap();
+        let old_target =
+            update_client_metadata(&mut cfgs, &vpn_update("wg_b", "B2", "Internet")).unwrap();
         assert_eq!(old_target, "Internet");
         let c = client_by_interface(&cfgs, "wg_c").unwrap();
         assert_eq!(c.target, "B2");
