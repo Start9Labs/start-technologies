@@ -1555,8 +1555,8 @@ struct OutboundVpnCreateResponse {
 // over an IPv6 one. The address becomes the peer's `endpoint_host`.
 // Retargeting to "Internet" moves the hostname back. While a chained tunnel
 // sends without a handshake for 180 seconds, the daemon looks the name up
-// again, at most every 120 seconds, and on a new address rewrites the
-// endpoint, chain routes and MTUs and restarts the tunnel.
+// again, with at least 120 elapsed seconds between attempts. A new address
+// rewrites the endpoint, chain routes and MTUs and restarts the tunnel.
 // A bracketed IPv6 Endpoint is stored without its brackets.
 //
 // Routing: each chained VPN gets `vcr_<iface>` (endpoint /32 or /128 → target

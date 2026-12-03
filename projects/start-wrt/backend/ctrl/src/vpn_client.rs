@@ -1,4 +1,5 @@
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
@@ -2344,15 +2345,24 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
     Ok(())
 }
 
-/// How often chained VPNs' server names are checked.
-const SERVER_LOOKUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
-/// The least time between lookups of one server name.
-const SERVER_LOOKUP_RETRY_SECS: u64 = 120;
+const SERVER_LOOKUP_INTERVAL: Duration = Duration::from_secs(30);
+const SERVER_LOOKUP_COOLDOWN: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Default)]
 struct ServerLookupState {
     tx_bytes: Option<u64>,
-    attempted_at: u64,
+    next_lookup_at: Option<Instant>,
+}
+
+impl ServerLookupState {
+    // Clock corrections do not reset or extend the retry cooldown.
+    fn admit_lookup(&mut self, now: Instant) -> bool {
+        if self.next_lookup_at.is_some_and(|deadline| now < deadline) {
+            return false;
+        }
+        self.next_lookup_at = Some(now + SERVER_LOOKUP_COOLDOWN);
+        true
+    }
 }
 
 /// Keep each chained VPN's server address current, looking its name up again
@@ -2401,10 +2411,9 @@ async fn refresh_server_addresses(
                 && state.tx_bytes.is_some_and(|tx| s.tx_bytes > tx)
         });
         state.tx_bytes = stats.map(|s| s.tx_bytes);
-        if (has_endpoint && !unanswered) || now < state.attempted_at + SERVER_LOOKUP_RETRY_SECS {
+        if (has_endpoint && !unanswered) || !state.admit_lookup(Instant::now()) {
             continue;
         }
-        state.attempted_at = now;
         if let Err(e) = update_server_address(&interface).await {
             tracing::warn!("Could not update the server address of {interface}: {e}");
         }
@@ -2771,6 +2780,16 @@ mod tests {
             at,
             attempt_at: None,
         }
+    }
+
+    #[test]
+    fn server_lookup_allows_an_initial_attempt_and_retries_on_elapsed_time() {
+        let mut state = ServerLookupState::default();
+        let now = Instant::now();
+        assert!(state.admit_lookup(now));
+        assert!(!state.admit_lookup(now + Duration::from_secs(119)));
+        assert!(state.admit_lookup(now + Duration::from_secs(120)));
+        assert!(!state.admit_lookup(now + Duration::from_secs(120)));
     }
 
     #[test]
