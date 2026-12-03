@@ -119,12 +119,24 @@ async fn idle_setup_shutdown_keeps_export_and_closes_setup_admission() {
 }
 
 #[tokio::test]
-async fn setup_exit_is_refused_only_while_setup_runs() {
+async fn idle_setup_exit_accepts_the_request_and_closes_setup_admission() {
     let (context, _server) = context();
     let mut exit = context.shutdown.subscribe();
     crate::setup::exit(context.clone()).await.unwrap();
     assert!(exit.recv().await.unwrap().is_none());
+    assert_eq!(
+        context
+            .run_setup(|| async { unreachable!() })
+            .unwrap_err()
+            .kind,
+        ErrorKind::Cancelled
+    );
+}
 
+#[tokio::test]
+async fn setup_exit_is_refused_while_setup_runs_but_allowed_after_failure() {
+    let (context, _server) = context();
+    let mut exit = context.shutdown.subscribe();
     let (finish, pending) = oneshot::channel();
     context
         .run_setup(|| async move {
