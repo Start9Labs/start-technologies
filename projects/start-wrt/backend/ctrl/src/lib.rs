@@ -33,6 +33,7 @@ pub mod logs;
 pub mod luci_proxy;
 pub mod migrate;
 pub mod peer;
+pub mod permissions;
 pub mod port_control;
 pub mod profiles;
 pub mod progress;

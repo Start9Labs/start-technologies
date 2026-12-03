@@ -16,7 +16,7 @@ use crate::middleware::auth::signature::{
 use crate::net::static_server::{bad_request, not_found, server_error};
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
-use crate::registry::package::index::{PackageIndex, PackageVersionInfo, Reader};
+use crate::registry::package::index::{PackageIndex, PackageVersionInfo, Requester, Tier};
 use crate::sign::Signer;
 use crate::util::DataUrl;
 
@@ -232,8 +232,8 @@ pub async fn stored_icon(ctx: &RegistryContext, path: &str, mut request: Request
     };
     let cache_control = async {
         let db = ctx.db.peek().await;
-        let reader = Reader::resolve(&db, key.as_ref())?;
-        icon_cache_control(db.as_index().as_package(), path, reader.as_ref())
+        let requester = Requester::resolve(&db, key.as_ref())?;
+        icon_cache_control(db.as_index().as_package(), path, requester.as_ref())
     }
     .await;
     let cache_control = match cache_control {
@@ -273,17 +273,17 @@ fn version_icons(version: &Model<PackageVersionInfo>) -> Result<BTreeSet<Interne
 fn icon_cache_control(
     index: &Model<PackageIndex>,
     path: &str,
-    reader: Option<&Reader>,
+    requester: Option<&Requester>,
 ) -> Result<Option<&'static str>, Error> {
     let mut private_access = false;
     for (_, package) in index.as_packages().as_entries()? {
-        let publisher = package.is_publisher(reader)?;
-        for (_, version) in package.as_versions().as_entries()? {
+        for (v, version) in package.as_versions().as_entries()? {
             if version_icons(version)?.contains(path) {
-                if version.is_visible_to(None, false)? {
+                if version.is_visible_to(None, Tier::Unprivileged)? {
                     return Ok(Some(ICON_CACHE_CONTROL));
                 }
-                private_access |= version.is_visible_to(reader, publisher)?;
+                private_access |=
+                    version.is_visible_to(requester, package.tier(requester, Some(&v))?)?;
             }
         }
     }
@@ -346,7 +346,7 @@ mod tests {
         use crate::rpc_continuations::Guid;
 
         let reader_id = Guid::new();
-        let reader = Reader {
+        let requester = Requester {
             reader_ids: [reader_id.clone()].into(),
             ..Default::default()
         };
@@ -377,7 +377,7 @@ mod tests {
         for path in ["blake3/secret.png", "blake3/dependency.png"] {
             assert_eq!(icon_cache_control(&index, path, None).unwrap(), None);
             assert_eq!(
-                icon_cache_control(&index, path, Some(&reader)).unwrap(),
+                icon_cache_control(&index, path, Some(&requester)).unwrap(),
                 Some("private, no-store")
             );
         }
@@ -386,7 +386,7 @@ mod tests {
             Some(ICON_CACHE_CONTROL)
         );
         assert_eq!(
-            icon_cache_control(&index, "blake3/missing.png", Some(&reader)).unwrap(),
+            icon_cache_control(&index, "blake3/missing.png", Some(&requester)).unwrap(),
             None
         );
     }
