@@ -80,8 +80,8 @@ PatchDb::put / apply / apply_function / mutate
   ▼
 Store::apply(DiffPatch)
   ├─ Apply patch in-memory (with undo on failure)
-  ├─ For file-backed stores: serialize patch as CBOR, append to file (the commit point)
-  ├─ For file-backed stores: compact (rewrite snapshot) every 4096 revisions; failure never fails the write
+  ├─ For file-backed stores: append and sync the CBOR patch (the commit point)
+  ├─ For file-backed stores: compact every 4096 revisions without changing the write result
   └─ Broadcast::send(Revision)
        ├─ Append to the bounded revision history
        ├─ Scope and project each patch once per subscribed pointer and projection
@@ -233,10 +233,9 @@ is a sequence of CBOR values:
 ```
 
 - On open, the file is read sequentially: revision counter, then root value, then patches are replayed
-- On write, new patches are appended as CBOR
-- Every 4096 revisions, the file is compacted: a fresh snapshot is written atomically to a `.bak` file, the main file is rewritten from it, and the `.bak` is removed
-- On open, a leftover `.bak` replaces the main file. While one exists, writes commit by replacing the `.bak` with a fresh snapshot rather than appending
-- A write that returns `Err` did not commit, in memory or on disk; one that returns `Ok` is durable
+- Every 4096 revisions, a synced snapshot atomically replaces the log. After a failed directory sync, the store confirms a durable replacement before accepting another append.
+- On open, a legacy `.bak` takes precedence over the log.
+- `Err` means the change did not commit, in memory or on disk; `Ok` means it is durable. If recovery cannot confirm rollback of a failed append, the process exits without a write result.
 - A `.failed` file logs patches that couldn't be applied (data recovery aid)
 
 ## Concurrency model
@@ -245,5 +244,5 @@ is a sequence of CBOR values:
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
 - JSON dumps are cached per pointer until any database revision. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
-- `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
-- `FdLock` provides OS-level file locking for cross-process safety
+- `FdLock` excludes other opens of the current inode. A replacement is locked before publication; an opener rejects a handle for an inode the path no longer names.
+- A dispatched file-backed write keeps the write lock until it finishes, even if its caller stops waiting.
