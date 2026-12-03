@@ -18,7 +18,7 @@
 
 If `compress()` succeeded (wrote patched state to disk) but a later step failed, `Drop` rolled back the in-memory state while the on-disk state already reflected the patch. On next startup, the file replayed the patch, creating a permanent divergence.
 
-**Fix:** Compaction is an optimization that never fails a write. A write commits by its durable append, and compaction follows it. A write that returns Err left neither memory nor the store file holding the change; one that returns Ok is durable. While a `.bak` that open would restore exists, writes commit by replacing the backup instead of appending to the main file.
+**Fix:** A write commits at its synced append. Compaction replaces the log with a snapshot of the same committed revision. The store reports a failed write only after confirming rollback.
 
 #### 3. `push_start_idx` doesn't update existing segment ranges — FIXED
 
@@ -90,7 +90,7 @@ If multiple revisions queued up, the `Stream` implementation applied one at a ti
 
 If `remove_file(bak)` failed after the main file was successfully rewritten, the error propagated. On next open, `Store::open` saw the stale `.bak` file and renamed it over the successfully compacted main file.
 
-**Fix:** Backup removal failure fails only the compaction. The store keeps committing writes by replacing the backup until a later compaction removes it.
+**Fix:** Compaction installs a snapshot directly at the store path. Open recovers legacy backups before any appends.
 
 #### 11. `DbWatch::sync` permanently desynchronizes on patch error — IGNORED
 
@@ -138,7 +138,7 @@ All `watch$` overloads claimed `NonNullable<...>`, but runtime values can be `nu
 
 Entries were inserted on open but never cleaned up on close. Unbounded growth over the lifetime of a process that opens many different database files.
 
-**Fix:** `Store::close()` now removes the entry from `OPEN_STORES`.
+**Fix:** `FdLock` excludes concurrent openers without a process-local map.
 
 #### 16. `Broadcast::send` clones patches per subscriber under write lock — DEFERRED
 
