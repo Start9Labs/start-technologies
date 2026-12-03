@@ -1100,8 +1100,13 @@ pub fn system<C: CtrlContext>() -> ParentHandler<C> {
             "update",
             from_fn_async(crate::update::update_system)
                 .with_metadata("get_signer", Value::Bool(true))
-                .with_display_serializable()
-                .with_call_remote::<CliContext>(),
+                .no_cli(),
+        )
+        .subcommand(
+            "update",
+            from_fn_async(crate::update::cli_update_system)
+                .no_display()
+                .with_about("Update StartWRT and show its progress"),
         )
         .subcommand(
             "set-preferences",
