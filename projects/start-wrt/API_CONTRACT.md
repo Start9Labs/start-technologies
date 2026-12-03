@@ -1493,6 +1493,10 @@ struct OutboundVpn {
     /// Seconds since the tunnel's latest handshake, measured on the router.
     /// null when it has never completed one.
     last_handshake_secs: Option<u64>,
+    /// Private addresses behind the tunnel may reach the router's web interface.
+    admin_web: bool,
+    /// Private addresses behind the tunnel may reach the router's SSH server.
+    admin_ssh: bool,
 }
 
 #[serde(rename_all = "kebab-case")]
@@ -1522,6 +1526,10 @@ struct OutboundVpnCreateRequest {
     /// Replaces the .conf's `DNS =` servers. null/absent keeps them.
     #[serde(default)]
     dns: Option<Vec<IpAddr>>,
+    #[serde(default)]
+    admin_web: bool,
+    #[serde(default)]
+    admin_ssh: bool,
 }
 
 #[derive(Serialize)]
@@ -1578,6 +1586,17 @@ struct OutboundVpnCreateResponse {
 // fallback as a unicast route over it. With no MTU in the .conf, a chained
 // VPN gets the chain MTU: the target's MTU (default 1420) less 60 (IPv4
 // endpoint) or 80 (IPv6), floored at 1280.
+//
+// Router access: `admin_web` (TCP 443 and 80) and `admin_ssh` (TCP 22)
+// admit new connections from RFC 1918 or ULA sources to the VPN's own tunnel
+// addresses. The peer's AllowedIPs still govern which sources WireGuard accepts.
+// Each opted-in VPN gets a reply table (5345 and up) and a priority-120 source
+// rule per tunnel address. A priority-110 `lookup main suppress_prefixlength 0`
+// rule prefers specific routes in main, including for LAN clients that dial
+// the tunnel address. A remote client's address must not have a competing
+// specific main route through another interface. Opted-in VPNs cannot share a
+// reply source address, including while disabled. Turning off both options
+// removes their input and routing rules and releases any unused zone.
 ```
 
 ### `vpn-client.update`
@@ -1597,6 +1616,12 @@ struct OutboundVpnUpdateRequest {
     /// Replaces the interface's `list dns`. null/absent keeps it.
     #[serde(default)]
     dns: Option<Vec<IpAddr>>,
+    /// null/absent keeps it.
+    #[serde(default)]
+    admin_web: Option<bool>,
+    /// null/absent keeps it.
+    #[serde(default)]
+    admin_ssh: Option<bool>,
 }
 // Response: null
 // Backend: updates label+target metadata and the interface `mtu` and `dns`

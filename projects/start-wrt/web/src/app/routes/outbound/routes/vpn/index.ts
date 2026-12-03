@@ -35,6 +35,7 @@ import { TuiHeader } from '@taiga-ui/layout'
 import { filter } from 'rxjs'
 import { Footer } from 'src/app/components/footer'
 import { Form } from 'src/app/components/form'
+import { RouterAccess } from 'src/app/routes/outbound/router-access'
 import { OutboundService } from 'src/app/routes/outbound/service'
 import {
   getOutboundVpnForm,
@@ -137,6 +138,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           }
         </div>
       </section>
+      <fieldset [vpnRouterAccess]="form.controls"></fieldset>
       @if (data()) {
         <footer appFooter>
           <button
@@ -177,6 +179,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     TuiNotification,
     Footer,
     Form,
+    RouterAccess,
     VPNSummary,
     TuiSkeleton,
     i18nPipe,

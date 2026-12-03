@@ -616,4 +616,8 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 659,
   "The server refused a reused connection handshake; try again": 660,
   "This device's clock no longer matches the server's; try again": 661,
+  'Router access': 662,
+  'Allow access to the web interface': 663,
+  'Allow SSH access': 664,
+  "Anyone this VPN's server lets through can reach these, including the server's operator. Allow them only on a VPN server you control, such as StartTunnel.": 665,
 }

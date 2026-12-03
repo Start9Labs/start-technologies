@@ -495,6 +495,9 @@ pub struct NetworkRule {
     pub mark: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
+    /// `FRA_SUPPRESS_PREFIXLEN`: suppress matches whose prefix length is ≤ this value.
+    #[uci(default)]
+    pub suppress_prefixlength: Option<u32>,
 }
 
 #[derive(Debug, TypedSection, Default)]

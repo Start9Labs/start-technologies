@@ -611,4 +611,8 @@ export default {
   659: 'Esta conexión se firmó para otro punto de conexión',
   660: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   661: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  662: 'Acceso al router',
+  663: 'Permitir el acceso a la interfaz web',
+  664: 'Permitir el acceso SSH',
+  665: 'Cualquiera a quien el servidor de esta VPN deje pasar puede acceder a ellos, incluido el operador del servidor. Permítalos solo en un servidor VPN que usted controle, como StartTunnel.',
 } satisfies i18n

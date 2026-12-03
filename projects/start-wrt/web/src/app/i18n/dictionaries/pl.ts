@@ -611,4 +611,8 @@ export default {
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  662: 'Dostęp do routera',
+  663: 'Zezwól na dostęp do interfejsu WWW',
+  664: 'Zezwól na dostęp SSH',
+  665: 'Każdy, kogo serwer tej sieci VPN przepuści, może z nich skorzystać, w tym operator serwera. Zezwalaj na nie tylko na serwerze VPN, który kontrolujesz, takim jak StartTunnel.',
 } satisfies i18n

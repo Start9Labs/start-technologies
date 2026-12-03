@@ -611,4 +611,8 @@ export default {
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  662: 'Routerzugriff',
+  663: 'Zugriff auf die Weboberfläche erlauben',
+  664: 'SSH-Zugriff erlauben',
+  665: 'Jeder, den der Server dieses VPNs durchlässt, kann diese erreichen, auch der Betreiber des Servers. Erlauben Sie sie nur auf einem VPN-Server, den Sie selbst kontrollieren, etwa StartTunnel.',
 } satisfies i18n

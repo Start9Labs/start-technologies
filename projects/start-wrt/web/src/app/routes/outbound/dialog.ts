@@ -24,6 +24,7 @@ import { switchMap } from 'rxjs'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { RouterAccess } from './router-access'
 import {
   AddClientDialogData,
   configDnsServers,
@@ -90,6 +91,7 @@ import {
           }}
         </div>
       }
+      <fieldset [vpnRouterAccess]="form.controls"></fieldset>
       <footer>
         <button
           tuiButton
@@ -122,6 +124,7 @@ import {
     TuiButton,
     TuiInput,
     TuiNotification,
+    RouterAccess,
     i18nPipe,
   ],
 })

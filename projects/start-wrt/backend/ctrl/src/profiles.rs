@@ -2719,6 +2719,10 @@ const DNAT_RETURN_PRIORITY: u32 = 100;
 /// Explicit priority for source-based VPN ip rules, ensuring they don't
 /// collide with DNAT_RETURN_PRIORITY through netifd auto-assignment.
 pub(crate) const VPN_ROUTING_PRIORITY: u32 = 200;
+/// A specific main route takes precedence, including for overlapping networks.
+pub(crate) const VPN_ADMIN_LOCAL_PRIORITY: u32 = 110;
+/// Outbound VPN replies defer to DNAT-return routing.
+pub(crate) const VPN_ADMIN_REPLY_PRIORITY: u32 = 120;
 /// IPv6 cross-VLAN escape rule: must fire before VPN_ROUTING_PRIORITY so
 /// specific (sibling-LAN /64) destinations escape to the main table before
 /// the per-VLAN default route captures them.
@@ -2752,6 +2756,7 @@ fn ensure_dnat_return_rule(cfgs: &mut Configs) -> Result<(), Error> {
             lookup: 254, // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
+            ..Default::default()
         },
         Some(DNAT_RETURN_RULE),
     )?;
@@ -2990,13 +2995,14 @@ pub(crate) fn strip_unreferenced_wan_zone_vpns(cfgs: &mut Configs) -> Result<boo
     Ok(false)
 }
 
-/// After routing changes, remove `vpn_<X>` zones (and any forwardings or rules
-/// that reference them) when no profile uses `wg_X` as outbound.
+/// A VPN zone survives while a profile or router access uses it.
 pub(crate) fn cleanup_orphaned_vpn_zones(cfgs: &mut Configs) {
     let referenced_vpns = profile_vpn_outbounds(cfgs);
     let referenced_zone_names: std::collections::HashSet<String> = referenced_vpns
         .iter()
-        .map(|wg| resolve_outbound_zone(wg))
+        .cloned()
+        .chain(crate::vpn_client::vpn_admin_ports(cfgs).into_keys())
+        .map(|wg| resolve_outbound_zone(&wg))
         .collect();
 
     // 1. Collect orphaned vpn_<X> zone names.
@@ -6086,6 +6092,7 @@ config dhcp 'lan'
                     lookup: 99,
                     mark: Some("0xdead/0xdead".into()),
                     priority: Some(999),
+                    ..Default::default()
                 },
                 Some("dnat_return"),
             )
