@@ -1759,6 +1759,14 @@ s9pk.init.start-cli-outdated:
   fr_FR: "start-cli %{running} est en retard sur la version publiée %{published}. Mettez-le à jour avec `apt upgrade` sous Debian, ou en relançant `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
   pl_PL: "start-cli %{running} jest starszy niż opublikowana wersja %{published}. Zaktualizuj go poleceniem `apt upgrade` w Debianie lub uruchamiając ponownie `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
 
+# s9pk/v2/manifest.rs
+s9pk.manifest.identity-mismatch:
+  en_US: "Requested %{id} %{version}, but the package archive is %{actual_id} %{actual_version}"
+  de_DE: "%{id} %{version} wurde angefordert, aber das Paketarchiv ist %{actual_id} %{actual_version}"
+  es_ES: "Se solicitó %{id} %{version}, pero el archivo del paquete es %{actual_id} %{actual_version}"
+  fr_FR: "%{id} %{version} a été demandé, mais l’archive du paquet est %{actual_id} %{actual_version}"
+  pl_PL: "Zażądano %{id} %{version}, ale archiwum pakietu to %{actual_id} %{actual_version}"
+
 # s9pk/v2/pack.rs
 s9pk.pack.git-hash-omitted:
   en_US: "No git commit found in %{path} — building without a commit hash in the manifest. Commit your work (or check that git is set up) to include it."
@@ -3113,6 +3121,13 @@ disk.mount.binding:
   es_ES: "Vinculando %{src} a %{dst}"
   fr_FR: "Liaison de %{src} à %{dst}"
   pl_PL: "Wiązanie %{src} do %{dst}"
+
+install.asset-not-found-on-registry:
+  en_US: "%{registry} does not offer the package asset %{sighash} for %{id} %{version} on this server"
+  de_DE: "%{registry} bietet das Paket-Asset %{sighash} für %{id} %{version} auf diesem Server nicht an"
+  es_ES: "%{registry} no ofrece el recurso de paquete %{sighash} para %{id} %{version} en este servidor"
+  fr_FR: "%{registry} ne propose pas la ressource de paquet %{sighash} pour %{id} %{version} sur ce serveur"
+  pl_PL: "%{registry} nie udostępnia zasobu pakietu %{sighash} dla %{id} %{version} na tym serwerze"
 
 install.invalid-min-max:
   en_US: 'Must be one of "min", "max".'

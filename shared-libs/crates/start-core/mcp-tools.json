@@ -8779,6 +8779,11 @@
             "registry": { "type": "string" },
             "id": { "$ref": "#/$defs/PackageId" },
             "version": { "$ref": "#/$defs/Version" },
+            "sighash": {
+              "default": null,
+              "description": "Root sighash of the registry asset to install. Unset installs the asset preferred for this device.",
+              "type": ["string", "null"]
+            },
             "trust": {
               "default": false,
               "description": "Accepts an untrusted signer without skipping signature or integrity verification.",
@@ -8833,6 +8838,11 @@
         "registry": { "type": "string" },
         "id": { "$ref": "#/$defs/PackageId" },
         "version": { "$ref": "#/$defs/Version" },
+        "sighash": {
+          "default": null,
+          "description": "Root sighash of the registry asset to install. Unset installs the asset preferred for this device.",
+          "type": ["string", "null"]
+        },
         "trust": {
           "default": false,
           "description": "Accepts an untrusted signer without skipping signature or integrity verification.",
