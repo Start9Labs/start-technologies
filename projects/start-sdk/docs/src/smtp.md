@@ -12,6 +12,8 @@ smtp: true,
 
 This adds an **Email** page to the service in StartOS; it assigns no server. Without it, StartOS refuses to assign the service a server and `sdk.getSmtp` is unavailable.
 
+Requires StartOS 0.4.3 and an SMTP-capable Start CLI 3.0.0 or later. If the CLI drops the opt-in while packing, the build rejects the archive and removes it.
+
 ## Read the assigned server
 
 ```ts
