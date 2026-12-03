@@ -32,7 +32,12 @@ struct UciVpnClient {
     pub server: Option<String>,
 }
 
-// === Public API Types ===
+impl UciVpnClient {
+    // A saved MTU caps the path budget without raising it.
+    fn mtu_within(&self, budget: u16) -> u16 {
+        self.mtu.map_or(budget, |mtu| mtu.min(budget))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct OutboundVpn {
@@ -1903,9 +1908,9 @@ fn fitting_mtu_within(cfgs: &Configs, interface: &str, seen: &mut Vec<String>) -
     let outer = match client_by_interface(cfgs, interface) {
         Some(client) if client.target != "Internet" => {
             match client_by_label(cfgs, &client.target) {
-                Some(target) if !seen.contains(&target.interface) => target
-                    .mtu
-                    .unwrap_or_else(|| fitting_mtu_within(cfgs, &target.interface, seen)),
+                Some(target) if !seen.contains(&target.interface) => {
+                    target.mtu_within(fitting_mtu_within(cfgs, &target.interface, seen))
+                }
                 _ => DEFAULT_WG_MTU,
             }
         }
@@ -1916,21 +1921,19 @@ fn fitting_mtu_within(cfgs: &Configs, interface: &str, seen: &mut Vec<String>) -
         .min(MAX_WG_MTU as u16)
 }
 
-/// The interfaces whose MTU falls below the minimum.
-fn vpns_below_min_mtu(cfgs: &Configs) -> Vec<String> {
+/// The interfaces whose path budget cannot fit the minimum MTU.
+pub(crate) fn vpns_below_min_mtu(cfgs: &Configs) -> Vec<String> {
     cfgs["startwrt"]
         .sections
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
-        .filter(|c| c.mtu.is_none())
         .filter(|c| fitting_mtu(cfgs, &c.interface) < MIN_WG_MTU as u16)
         .map(|c| c.interface)
         .collect()
 }
 
-/// Reject a change that leaves a VPN an MTU below the minimum. VPNs already
-/// below it do not block.
-fn guard_mtus_fit(cfgs: &Configs, before: &[String]) -> Result<(), Error> {
+/// Rejects newly infeasible MTUs; existing infeasible paths remain editable.
+pub(crate) fn guard_mtus_fit(cfgs: &Configs, before: &[String]) -> Result<(), Error> {
     let Some(client) = vpns_below_min_mtu(cfgs)
         .into_iter()
         .find(|iface| !before.contains(iface))
@@ -1955,7 +1958,7 @@ pub(crate) fn apply_vpn_mtus<'a>(cfgs: &mut Configs<'a>, arena: &'a Arena) -> Ve
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
         .map(|c| {
-            let mtu = c.mtu.unwrap_or_else(|| fitting_mtu(cfgs, &c.interface));
+            let mtu = c.mtu_within(fitting_mtu(cfgs, &c.interface));
             (c.interface, mtu)
         })
         .collect();
@@ -2398,9 +2401,11 @@ async fn update_server_address(interface: &str) -> Result<(), Error> {
         if get_peer_endpoint_host(&cfgs, interface).as_deref() == Some(addr.as_str()) {
             return Ok(());
         }
+        let below_min = vpns_below_min_mtu(&cfgs);
         set_peer_endpoint_host(&mut cfgs, interface, Some(&addr), &arena);
         guard_chain_hop(&cfgs, interface)?;
         guard_endpoint_unshared(&cfgs, interface)?;
+        guard_mtus_fit(&cfgs, &below_min)?;
         rewrite_vpn_chain_routes(&mut cfgs)?;
         let mut restart = apply_vpn_mtus(&mut cfgs, &arena);
         if !restart.iter().any(|iface| iface == interface) {
@@ -2869,7 +2874,6 @@ mod tests {
     }
 
     #[derive(Clone)]
-    #[allow(dead_code)]
     struct TestContext(PathBuf);
 
     impl Context for TestContext {
@@ -5505,6 +5509,17 @@ config wireguard_wg_inner 'inner_peer0'
         let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["1.1.1.1".parse::<IpAddr>().unwrap()]);
 
+        cfgs["startwrt"]
+            .append(
+                &uciedit::openwrt::UciSystemDns {
+                    servers: vec![r#"{"address":"9.9.9.9","ssl":false}"#.to_owned()],
+                },
+                Some("system_dns"),
+            )
+            .unwrap();
+        let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
+        assert_eq!(servers, ["9.9.9.9".parse::<IpAddr>().unwrap()]);
+
         set_interface_dns(
             &mut cfgs,
             "wg_outer",
@@ -5814,6 +5829,31 @@ config wireguard_wg_b 'b_peer0'
     }
 
     #[tokio::test]
+    async fn test_saved_mtu_cannot_raise_the_usable_tunnel_mtu() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_two_hop(
+            dir.path(),
+            "5.6.7.8",
+            "1.2.3.4",
+            &["10.8.0.2/32"],
+            &["0.0.0.0/0"],
+            Some(1500),
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        set_client_mtu(&mut cfgs, "wg_inner", Some(1500)).unwrap();
+        apply_vpn_mtus(&mut cfgs, &arena);
+        assert_eq!(wg_interface(&cfgs, "wg_outer").unwrap().mtu, Some(1440));
+        assert_eq!(wg_interface(&cfgs, "wg_inner").unwrap().mtu, Some(1380));
+        assert_eq!(
+            client_by_interface(&cfgs, "wg_inner").unwrap().mtu,
+            Some(1500)
+        );
+    }
+
+    #[tokio::test]
     async fn test_update_rejects_cycle_through_renamed_label() {
         // C chains through B; renaming B while pointing it at C closes B2 → C → B2.
         let dir = tempfile::tempdir().unwrap();
@@ -5917,6 +5957,46 @@ config wireguard_wg_b 'b_peer0'
                 guard_mtus_fit(&cfgs, &vpns_below_min_mtu(&cfgs)).unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_wan_pppoe_preserves_a_chain_at_the_ipv6_minimum() {
+        use crate::wan::{ipv4_set, WanIpv4Mode, WanIpv4SetRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["2001:db8::1", "2001:db8::2", "5.6.7.8"]).await;
+        let network = dir.path().join("network");
+        let before = std::fs::read_to_string(&network).unwrap();
+        let err = ipv4_set(
+            TestContext(dir.path().to_path_buf()),
+            DeserializeStdin(WanIpv4SetRequest {
+                mode: WanIpv4Mode::Pppoe,
+                address: None,
+                netmask: None,
+                gateway: None,
+                username: Some("user".into()),
+                password: Some("password".into()),
+                device: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::InvalidValue), "{err}");
+        assert_eq!(std::fs::read_to_string(&network).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn test_saved_mtu_cannot_bypass_the_ipv6_minimum_after_an_endpoint_change() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["2001:db8::1", "2001:db8::2", "5.6.7.8"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        set_client_mtu(&mut cfgs, "wg_c", Some(1280)).unwrap();
+        let before = vpns_below_min_mtu(&cfgs);
+        set_peer_endpoint_host(&mut cfgs, "wg_c", Some("2001:db8::3"), &arena);
+        assert!(guard_mtus_fit(&cfgs, &before).is_err());
     }
 
     #[tokio::test]

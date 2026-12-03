@@ -1547,6 +1547,7 @@ struct OutboundVpnCreateResponse {
 //     AllowedIPs cover the endpoint;
 //   * an endpoint address no other VPN shares (checked for every VPN, since a
 //     chain route captures all router traffic to that address).
+//
 // A chained VPN's hostname Endpoint moves to the vpn_client section's
 // `server`, and the router looks it up in plain DNS through the target's
 // tunnel alone (Network on failure), asking the servers a profile routed
@@ -1565,11 +1566,10 @@ struct OutboundVpnCreateResponse {
 // `nohostroute '1'`: netifd's endpoint host route would otherwise copy the
 // fallback as a unicast route over it.
 //
-// MTU: every VPN's interface `mtu` is its own MTU, else `default_mtu`. It is
-// rewritten for every VPN on create, update, a WAN IPv4 or IPv6 change, and at
-// boot, and each enabled tunnel whose MTU changed is restarted. Create and
-// update refuse (InvalidValue) a change that leaves a VPN without its own MTU a
-// `default_mtu` below 1280; a VPN already below it does not block.
+// MTU: a saved MTU caps the path budget. The interface MTU is recalculated on
+// create, update, a WAN IPv4 or IPv6 change, endpoint refresh, and at boot.
+// An edit or endpoint refresh cannot make an additional VPN's path budget
+// fall below 1280 (InvalidValue). Existing paths below the minimum remain editable.
 ```
 
 ### `vpn-client.update`

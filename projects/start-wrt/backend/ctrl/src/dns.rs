@@ -113,23 +113,18 @@ pub fn fallback_dns_servers() -> Vec<DnsServer> {
     }]
 }
 
-/// Addresses asked in plain DNS through a VPN's tunnel, in `profile_dns`'s order.
+/// Addresses asked in plain DNS through a VPN's tunnel.
 pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
-    let own: Vec<String> = vpn_dns_servers(cfgs, vpn_interface);
-    let addresses = if !own.is_empty() {
-        own
-    } else {
-        let system = get_system_dns_servers(cfgs);
-        if system.is_empty() {
-            fallback_dns_servers()
-        } else {
-            system
+    match profile_dns(cfgs, vpn_interface, &[]) {
+        ProfileDns::Group { servers, .. } => servers
+            .iter()
+            .filter_map(|server| server.address.parse().ok())
+            .collect(),
+        ProfileDns::Vpn { servers, .. } => {
+            servers.iter().filter_map(|ip| ip.parse().ok()).collect()
         }
-        .into_iter()
-        .map(|s| s.address)
-        .collect()
-    };
-    addresses.iter().filter_map(|s| s.parse().ok()).collect()
+        ProfileDns::Isp | ProfileDns::System => Vec::new(),
+    }
 }
 
 /// The `list dns` entries of a VPN interface that are IP addresses.

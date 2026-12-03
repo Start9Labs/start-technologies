@@ -10,7 +10,7 @@ use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::{get_wan_ipv6s, has_global_ipv6};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::{profiles, CtrlContext};
+use crate::{profiles, vpn_client, CtrlContext};
 
 /// Returns the serde-serialized string representation of an enum variant (e.g. "dhcp", "6rd").
 fn serde_name(v: &impl Serialize) -> String {
@@ -398,6 +398,7 @@ pub async fn ipv4_set<C: CtrlContext>(
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
+        let below_min = vpn_client::vpns_below_min_mtu(&cfgs);
 
         let mut found = false;
         for section in &mut cfgs["network"].sections {
@@ -456,7 +457,8 @@ pub async fn ipv4_set<C: CtrlContext>(
             ));
         }
 
-        crate::vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
+        vpn_client::guard_mtus_fit(&cfgs, &below_min)?;
+        vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -633,6 +635,7 @@ pub async fn ipv6_set<C: CtrlContext>(
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
+        let below_min = vpn_client::vpns_below_min_mtu(&cfgs);
 
         let wan6_idx = cfgs["network"]
             .sections
@@ -719,7 +722,8 @@ pub async fn ipv6_set<C: CtrlContext>(
             }
         }
 
-        crate::vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
+        vpn_client::guard_mtus_fit(&cfgs, &below_min)?;
+        vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
