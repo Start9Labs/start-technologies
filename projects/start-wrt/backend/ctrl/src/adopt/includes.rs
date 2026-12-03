@@ -50,14 +50,33 @@ fn effect(include: &Path) -> String {
         .unwrap_or_else(|| format!("adds the firewall rules in {}", include.display()))
 }
 
-/// Links every staged include into `live` and drops links to removed ones.
-pub(super) fn sync(
-    staged: &Path,
-    live: &Path,
-    write: bool,
-    report: &mut AdoptReport,
-) -> Result<(), Error> {
+pub(super) struct Pending {
+    links: Vec<(PathBuf, PathBuf)>,
+    stale: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Pending {
+    /// Only StartWRT-owned links may be removed.
+    pub(super) fn apply(self) -> Result<(), Error> {
+        for (source, target) in self.links {
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir).with_kind(ErrorKind::Filesystem)?;
+            }
+            std::os::unix::fs::symlink(&source, &target).with_kind(ErrorKind::Filesystem)?;
+        }
+        for (target, source) in self.stale {
+            if std::fs::read_link(&target).is_ok_and(|linked| linked == source) {
+                std::fs::remove_file(&target).with_kind(ErrorKind::Filesystem)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn plan(staged: &Path, live: &Path, report: &mut AdoptReport) -> Result<Pending, Error> {
     let mut includes = Vec::new();
+    let mut links = Vec::new();
+    let mut stale = Vec::new();
     files(staged, Path::new(""), &mut includes)?;
     for include in includes {
         let source = staged.join(&include);
@@ -65,34 +84,23 @@ pub(super) fn sync(
         if std::fs::read_link(&target).is_ok_and(|linked| linked == source) {
             continue;
         }
-        report.note("firewall", effect(&include));
-        report.reload.firewall = true;
-        if write {
-            link(&source, &target)?;
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => report.conflict(
+                "firewall",
+                format!("{} is already in use", target.display()),
+                "an unoccupied path for the StartWRT firewall include",
+                None,
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                report.note("firewall", effect(&include));
+                links.push((source, target));
+            }
+            Err(e) => return Err(e).with_kind(ErrorKind::Filesystem),
         }
     }
-    let mut stale = Vec::new();
     stale_links(staged, live, &mut stale)?;
-    for target in stale {
-        report.reload.firewall = true;
-        if write {
-            std::fs::remove_file(&target).with_kind(ErrorKind::Filesystem)?;
-        }
-    }
-    Ok(())
-}
-
-fn link(source: &Path, target: &Path) -> Result<(), Error> {
-    if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).with_kind(ErrorKind::Filesystem)?;
-    }
-    match std::fs::remove_file(target) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(e).with_kind(ErrorKind::Filesystem)
-        }
-        _ => {}
-    }
-    std::os::unix::fs::symlink(source, target).with_kind(ErrorKind::Filesystem)
+    report.reload.firewall = !links.is_empty() || !stale.is_empty();
+    Ok(Pending { links, stale })
 }
 
 /// Regular files under `root`, relative to it.
@@ -115,7 +123,7 @@ fn files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
 }
 
 /// Links under `dir` into `staged` whose target is gone.
-fn stale_links(staged: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+fn stale_links(staged: &Path, dir: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -127,10 +135,11 @@ fn stale_links(staged: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
         let kind = entry.file_type().with_kind(ErrorKind::Filesystem)?;
         if kind.is_dir() {
             stale_links(staged, &path, out)?;
-        } else if kind.is_symlink()
-            && std::fs::read_link(&path).is_ok_and(|t| t.starts_with(staged) && !t.exists())
-        {
-            out.push(path);
+        } else if kind.is_symlink() {
+            let source = std::fs::read_link(&path).with_kind(ErrorKind::Filesystem)?;
+            if source.starts_with(staged) && !source.exists() {
+                out.push((path, source));
+            }
         }
     }
     Ok(())
@@ -156,17 +165,15 @@ mod tests {
             &staged,
             "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
         );
-        write(&live, "table-pre/10-startwrt-dnat-mark.nft");
         write(&live, "table-pre/user.nft");
 
         let mut preview = AdoptReport::default();
-        sync(&staged, &live, false, &mut preview).unwrap();
+        let pending = plan(&staged, &live, &mut preview).unwrap();
         assert_eq!(preview.changes.len(), 2);
+        assert!(preview.reload.firewall);
         assert!(std::fs::read_link(live.join("table-pre/10-startwrt-dnat-mark.nft")).is_err());
 
-        let mut applied = AdoptReport::default();
-        sync(&staged, &live, true, &mut applied).unwrap();
-        assert!(applied.reload.firewall);
+        pending.apply().unwrap();
         for include in [
             "table-pre/10-startwrt-dnat-mark.nft",
             "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
@@ -179,9 +186,27 @@ mod tests {
         assert!(live.join("table-pre/user.nft").is_file());
 
         let mut again = AdoptReport::default();
-        sync(&staged, &live, true, &mut again).unwrap();
+        plan(&staged, &live, &mut again).unwrap().apply().unwrap();
         assert!(again.changes.is_empty());
         assert!(!again.reload.firewall);
+    }
+
+    #[test]
+    fn a_user_include_blocks_adoption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = tmp.path().join("startwrt/nftables.d");
+        let live = tmp.path().join("nftables.d");
+        let include = "table-pre/10-startwrt-dnat-mark.nft";
+        write(&staged, include);
+        write(&live, include);
+
+        let mut report = AdoptReport::default();
+        plan(&staged, &live, &mut report).unwrap();
+
+        assert!(report.blockers().next().is_some());
+        assert!(std::fs::symlink_metadata(live.join(include))
+            .unwrap()
+            .is_file());
     }
 
     #[test]
@@ -190,11 +215,14 @@ mod tests {
         let staged = tmp.path().join("startwrt/nftables.d");
         let live = tmp.path().join("nftables.d");
         write(&staged, "table-pre/10-startwrt-dnat-mark.nft");
-        sync(&staged, &live, true, &mut AdoptReport::default()).unwrap();
+        plan(&staged, &live, &mut AdoptReport::default())
+            .unwrap()
+            .apply()
+            .unwrap();
         std::fs::remove_file(staged.join("table-pre/10-startwrt-dnat-mark.nft")).unwrap();
 
         let mut report = AdoptReport::default();
-        sync(&staged, &live, true, &mut report).unwrap();
+        plan(&staged, &live, &mut report).unwrap().apply().unwrap();
         assert!(report.reload.firewall);
         assert!(
             std::fs::symlink_metadata(live.join("table-pre/10-startwrt-dnat-mark.nft")).is_err()
@@ -205,12 +233,13 @@ mod tests {
     fn no_staging_directory_changes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let mut report = AdoptReport::default();
-        sync(
+        plan(
             &tmp.path().join("absent"),
             &tmp.path().join("nftables.d"),
-            true,
             &mut report,
         )
+        .unwrap()
+        .apply()
         .unwrap();
         assert!(report.changes.is_empty());
         assert!(!tmp.path().join("nftables.d").exists());

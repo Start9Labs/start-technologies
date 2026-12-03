@@ -501,9 +501,15 @@ async fn inner_main() -> Result<(), Error> {
         // LuCI reverse proxy — forwards to uhttpd on localhost:8080
         .route("/cgi-bin/{*rest}", any(luci_proxy::handler))
         .route("/luci-static/{*rest}", any(luci_proxy::handler))
-        .route("/ubus", any(luci_proxy::handler))
-        .route("/ubus/", any(luci_proxy::handler))
-        .route("/ubus/{*rest}", any(luci_proxy::handler))
+        .route(luci_proxy::UBUS_PREFIX, any(luci_proxy::handler))
+        .route(
+            &format!("{}/", luci_proxy::UBUS_PREFIX),
+            any(luci_proxy::handler),
+        )
+        .route(
+            &format!("{}/{{*rest}}", luci_proxy::UBUS_PREFIX),
+            any(luci_proxy::handler),
+        )
         // Convenience redirect: /luci → /cgi-bin/luci
         .route(
             "/luci",

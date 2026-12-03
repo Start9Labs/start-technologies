@@ -16,6 +16,7 @@ use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{profiles, CtrlContext};
 
 pub const LAN_INTERFACE: &str = "lan";
+/// Profile subnets are /24s carved from the LAN's /16.
 pub const LAN_NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 const ROUTER_LAN_SECTION: &str = "startwrt_router_lan";
 

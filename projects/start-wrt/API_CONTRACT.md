@@ -2548,7 +2548,8 @@ session (the router's root password), and a StartWRT firmware image refuses both
 with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
-the HTTP→HTTPS redirect.
+the HTTP→HTTPS redirect. For the LuCI proxy, the package enforces uhttpd's RFC1918
+filter against the original connection addresses.
 
 ### `adopt.status`
 
@@ -2600,7 +2601,9 @@ struct Conflict {
 
 The opt-in; one apply runs at a time. Asserts the requirement set
 (`backend/ctrl/src/adopt/assert.rs`), links the firewall includes and reloads the
-services whose config changed. A first adopt also brings the stock-config
+services whose config changed. Required reloads that fail leave the reload marker
+in place and do not record the opt-in. An occupied include path StartWRT doesn't
+own blocks adoption before configuration is written. A first adopt also brings the stock-config
 snapshot taken at install up to date (every saved file but `uhttpd` and `luci`),
 applies the migrations a removed install's record leaves pending (reloading
 network, firewall, dnsmasq and odhcpd when any applied) and records the opt-in
