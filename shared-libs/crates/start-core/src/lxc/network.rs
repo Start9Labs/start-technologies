@@ -3,7 +3,7 @@ use tokio::process::Command;
 use crate::lxc::slot::{
     CONTAINER_NET, CONTAINER_NET_V6, HOST_IP, HOST_IPV6, OS_LISTEN_IP, OS_LISTEN_IPV6,
 };
-use crate::net::forward::{START9_BRIDGE_IFACE, enable_forwarding};
+use crate::net::forward::{START9_BRIDGE_IFACE, enable_forwarding, nft_apply_script};
 use crate::prelude::*;
 use crate::util::Invoke;
 
@@ -45,11 +45,7 @@ pub async fn ensure() -> Result<(), Error> {
         .args(["link", "set", START9_BRIDGE_IFACE, "up"])
         .invoke(ErrorKind::Network)
         .await?;
-    Command::new("nft")
-        .arg(masquerade_rules())
-        .invoke(ErrorKind::Network)
-        .await?;
-    Ok(())
+    nft_apply_script(&masquerade_rules()).await
 }
 
 /// Masquerades container traffic that leaves the container network.
