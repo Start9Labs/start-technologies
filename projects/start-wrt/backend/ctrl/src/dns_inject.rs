@@ -56,7 +56,8 @@ use crate::{CliContext, CtrlContext, Error, ServerContext};
 /// arrivals. Both sit above SmartDNS's 5300–9394 range.
 pub(crate) const DNS_UPDATE_PORT_LAN: u16 = 9553;
 pub(crate) const DNS_UPDATE_PORT_WG: u16 = 9554;
-/// The nft guard's socket identity; outside policy-routing mark masks.
+/// Matched by the guard in `13-startwrt-dns-update-divert.nft`. Clear of
+/// every policy-routing mark.
 const DNS_UPDATE_SOCKET_MARK: u32 = 0x0100_0000;
 
 /// Directory rebuild and sweep cadence.
