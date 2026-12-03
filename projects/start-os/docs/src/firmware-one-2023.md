@@ -1,6 +1,6 @@
 # Flashing Firmware - Server One (2023)
 
-Start9's 2023 Server One was the Intel NUC11ATKC4, whose BIOS was refered to as "ATJSLCPX" by Intel, and whose latest release was AT0043.cap before they officially discontinued support for the product line.
+The Server One (2023) uses the Intel NUC11ATKC2 with the ATJSLCPX BIOS. This guide covers the mirrored Intel release 0043. [ASUS publishes newer releases](https://www.asus.com/supportonly/nuc11atkc2/helpdesk_bios/), which Start9 has not verified on this server.
 
 This page updates the BIOS of the Server One (2023) only. **If you were told to "_flash your device_", you are looking for [Installing StartOS](installing-startos.md) instead.**
 
@@ -16,6 +16,9 @@ This page updates the BIOS of the Server One (2023) only. **If you were told to 
 - A USB stick, formatted FAT32.
 
 ## BIOS Update Steps
+
+> [!WARNING]
+> Check the installed BIOS version before flashing: in StartOS, [connect via SSH](ssh.md) and run `sudo dmidecode -s bios-version`, which prints a version like `ATJSLCPX.0043.2023.1004.1549`. If it is 0043 or newer, skip the flash. Do not downgrade to 0043.
 
 1. Download [Intel_ATJSLCPX-AT0043.cap](assets/firmware/binaries/Intel_ATJSLCPX-AT0043.cap) to the USB stick
 
