@@ -117,7 +117,9 @@ impl FileStorage {
     }
 
     fn directory(&self) -> &Path {
-        self.path.parent().expect("canonical store path has a parent")
+        self.path
+            .parent()
+            .expect("canonical store path has a parent")
     }
 
     /// Keeps the inode named by the store path locked across replacement.
