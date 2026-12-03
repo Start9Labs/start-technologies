@@ -457,10 +457,10 @@ comparison can be made. Required-change 1 below is scoped accordingly.
 > interface stops mattering for authorization: a spoofed source never
 > completes the handshake, and a UDP update must carry a TSIG. Device-bound
 > sockets also died silently whenever netifd recreated the bridge. One
-> listener now binds 169.254.53.53:9553, an address the daemon holds on `lo`
-> and outside every profile subnet, with `IP_FREEBIND`.
-> `13-startwrt-dns-update-divert.nft` `dnat`s to it and drops any outside
-> arrival there that the divert did not deliver. The listener relays a TCP
+> listener binds 169.254.53.53:9553 with `IP_FREEBIND`. Netifd owns the
+> address on `lo`, outside every profile subnet.
+> `13-startwrt-dns-update-divert.nft` delivers port-53 DNS publishing traffic
+> there and drops it if the address is not local. The listener relays a TCP
 > query to the dnsmasq of the source's profile.
 
 Phase 1 does **not** merely accept LAN source-address spoofing — it closes the

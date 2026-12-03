@@ -52,9 +52,8 @@ use crate::recent::Recent;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{CliContext, CtrlContext, Error, ServerContext};
 
-/// The divert target in `13-startwrt-dns-update-divert.nft`, held on `lo`.
-/// Outside every subnet a profile may use.
-const DNS_UPDATE_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 53, 53);
+/// The divert target, provisioned by netifd on `lo` outside profile subnets.
+pub(crate) const DNS_UPDATE_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 53, 53);
 /// Above SmartDNS's 5300–9394 range.
 const DNS_UPDATE_PORT: u16 = 9553;
 
@@ -291,8 +290,7 @@ async fn run_refresh(di: Arc<DnsInject>) {
     }
 }
 
-/// One refresher pass: rebuild the directory, sweep stale records, restore
-/// the listener and its address.
+/// Rebuilds the directory, sweeps stale records and retries a failed listener bind.
 async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let uci_root = di.uci_root.clone();
     let snapshot = uci_task(move || async move {
@@ -829,23 +827,7 @@ fn log_refusal(src: IpAddr, why: &Refusal) {
 
 // ── Listeners ──────────────────────────────────────────────
 
-/// Restores the listener address on `lo` and binds the listener once. A
-/// failure is retried next refresh.
 async fn ensure_listener(di: &Arc<DnsInject>) {
-    if let Err(e) = tokio::process::Command::new("ip")
-        .args([
-            "-4",
-            "addr",
-            "replace",
-            &format!("{DNS_UPDATE_ADDR}/32"),
-            "dev",
-            "lo",
-        ])
-        .invoke(ErrorKind::Network.into())
-        .await
-    {
-        tracing::warn!("dns-inject could not hold {DNS_UPDATE_ADDR} on lo: {e}");
-    }
     let mut listener = di.listener.lock().await;
     if listener.is_some() {
         return;
@@ -1388,17 +1370,27 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, host)
     }
 
+    const DIVERT_RULES: &str = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+
     #[test]
     fn divert_rules_leave_wan_arrivals_to_published_ports() {
-        let target = format!("dnat ip to {DNS_UPDATE_ADDR}:{DNS_UPDATE_PORT}");
-        let rules: Vec<&str> = include_str!("../../nftables/13-startwrt-dns-update-divert.nft")
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_addr = {DNS_UPDATE_ADDR}")
+        }));
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_port = {DNS_UPDATE_PORT}")
+        }));
+        let rules: Vec<_> = DIVERT_RULES
             .lines()
             .map(str::trim)
             .filter(|l| l.contains(" dnat ip to "))
             .collect();
         assert_eq!(rules.len(), 4, "{rules:?}");
         for rule in &rules {
-            assert!(rule.ends_with(&target), "{rule}");
+            assert!(
+                rule.ends_with("dnat ip to $startwrt_dns_update_addr:$startwrt_dns_update_port"),
+                "{rule}"
+            );
         }
         let (lan, wg): (Vec<&str>, Vec<&str>) = rules
             .iter()
@@ -1415,26 +1407,23 @@ mod tests {
 
     #[test]
     fn outside_arrivals_reach_the_listener_only_through_the_divert() {
-        let include = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
-        let chain = include
-            .split("chain startwrt_dns_update_guard {")
-            .nth(1)
-            .expect("guard chain");
-        let chain = &chain[..chain.find("\n}").expect("guard chain end")];
-        let rules: Vec<&str> = chain
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        assert_eq!(
-            rules,
-            [
-                "type filter hook input priority filter - 1; policy accept;".to_string(),
-                format!(
-                    "iifname != \"lo\" ip daddr {DNS_UPDATE_ADDR} ct status & dnat == 0 counter drop"
-                ),
-            ]
-        );
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_guard {\n",
+            "\ttype filter hook input priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr ct status dnat accept\n",
+            "\tiifname != \"lo\" ip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
+    }
+
+    #[test]
+    fn divert_target_is_not_forwarded_when_the_local_address_is_absent() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_no_forward {\n",
+            "\ttype filter hook forward priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
     }
 
     /// A query relayed over TCP reads its source's profile view, whichever

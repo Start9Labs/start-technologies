@@ -352,14 +352,18 @@ fn signing_identities(
     crate::ssl::ROUTER_NAMES
         .into_iter()
         .map(InternedString::intern)
-        .chain(addresses.into_iter().map(url_host_str))
+        .chain(
+            addresses
+                .into_iter()
+                .filter(|ip| *ip != IpAddr::V4(crate::dns_inject::DNS_UPDATE_ADDR))
+                .map(url_host_str),
+        )
         .chain(ddns)
         .collect()
 }
 
-/// Excludes loopback, which start-core grants to loopback peers alone,
-/// link-local IPv6, which a URL can only name with a zone, and link-local
-/// IPv4, which the router holds only for internal listeners.
+/// Excludes loopback, which start-core grants to loopback peers alone, and
+/// link-local IPv6, which a URL can only name with a zone.
 fn interface_addresses() -> Vec<IpAddr> {
     let Ok(addrs) = nix::ifaddrs::getifaddrs() else {
         return Vec::new();
@@ -368,9 +372,7 @@ fn interface_addresses() -> Vec<IpAddr> {
         .filter_map(|ifaddr| {
             let addr = ifaddr.address?;
             if let Some(v4) = addr.as_sockaddr_in() {
-                Some(v4.ip())
-                    .filter(|ip| !ip.is_link_local())
-                    .map(IpAddr::V4)
+                Some(IpAddr::V4(v4.ip()))
             } else {
                 addr.as_sockaddr_in6()
                     .map(|v6| v6.ip())
@@ -830,7 +832,12 @@ mod tests {
     #[test]
     fn signing_identities_cover_router_name_addresses_and_ddns() {
         let identities = signing_identities(
-            ["192.168.0.1".parse().unwrap(), "fd00::1".parse().unwrap()],
+            [
+                "192.168.0.1".parse().unwrap(),
+                "fd00::1".parse().unwrap(),
+                "169.254.1.1".parse().unwrap(),
+                crate::dns_inject::DNS_UPDATE_ADDR.into(),
+            ],
             Some("home.example.com".into()),
         );
         let expected: BTreeSet<InternedString> = [
@@ -838,6 +845,7 @@ mod tests {
             "router.local",
             "192.168.0.1",
             "[fd00::1]",
+            "169.254.1.1",
             "home.example.com",
         ]
         .into_iter()
