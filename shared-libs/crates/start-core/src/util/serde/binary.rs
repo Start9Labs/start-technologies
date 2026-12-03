@@ -45,7 +45,7 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for ByteString<T> {
 }
 
 /// A CBOR integer whose JavaScript decoder may return a bigint.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, VisitFields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, VisitFields)]
 #[serde(transparent)]
 #[visit(opaque, ts(type = "z.union([z.bigint(), z.number().int().safe()])"))]
 pub struct Integer<T>(pub T);

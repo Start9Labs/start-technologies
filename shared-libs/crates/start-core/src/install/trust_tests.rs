@@ -1,7 +1,6 @@
 use ed25519_dalek::SigningKey;
 
 use super::*;
-use crate::registry::asset::RegistryAsset;
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::sign::ed25519::Ed25519ph;
 use crate::sign::{AnySignature, AnyVerifyingKey, SignatureMap, SignatureScheme};
@@ -24,6 +23,8 @@ fn package_commitment_requires_an_enabled_marketplace_signer() {
         urls: vec![],
         commitment,
         signatures: SignatureMap::from([(public.clone(), AnySignature::Ed25519ph(signature))]),
+        private: None,
+        readers: Default::default(),
     };
     let id = public.interned_der64();
     let mut keys = TrustedKeys::from([(
@@ -151,6 +152,8 @@ async fn package_request_pins_use_update_policy_and_remain_required_with_overrid
         urls: vec![],
         commitment: package.as_archive().commitment().await.unwrap(),
         signatures,
+        private: None,
+        readers: Default::default(),
     };
     let source = std::sync::Arc::<[u8]>::from(tokio::fs::read(&path).await.unwrap());
     for (server, client, expected) in [
@@ -183,15 +186,9 @@ async fn package_request_pins_use_update_policy_and_remain_required_with_overrid
             (server, client) => server.or(client),
         };
         assert_eq!(
-            load_for_sideload(
-                source.clone(),
-                || panic!("v2"),
-                None,
-                &request.signatures,
-                policy
-            )
-            .await
-            .is_ok(),
+            load_for_sideload(source.clone(), &request.signatures, policy)
+                .await
+                .is_ok(),
             expected
         );
     }
@@ -222,4 +219,33 @@ async fn package_request_pins_use_update_policy_and_remain_required_with_overrid
     install["version"] = serde_json::json!("1.0.0:0");
     let params: InstallParams = serde_json::from_value(install).unwrap();
     assert!(params.accept_signers.is_some());
+}
+
+#[test]
+fn requested_sighash_selects_only_that_asset() {
+    let asset = |seed| RegistryAsset {
+        published_at: chrono::Utc::now(),
+        urls: vec![],
+        commitment: MerkleArchiveCommitment {
+            root_sighash: Base64([seed; 32]),
+            root_maxsize: 1,
+        },
+        signatures: SignatureMap::new(),
+        private: None,
+        readers: Default::default(),
+    };
+    let s9pks = vec![
+        (HardwareRequirements::default(), asset(1)),
+        (HardwareRequirements::default(), asset(2)),
+    ];
+    let root = |a: Option<&RegistryAsset<MerkleArchiveCommitment>>| {
+        a.map(|a| a.commitment.root_sighash.0[0])
+    };
+    assert_eq!(root(requested_asset(&s9pks, None)), Some(1));
+    assert_eq!(
+        root(requested_asset(&s9pks, Some(&Base64([2; 32])))),
+        Some(2)
+    );
+    assert_eq!(root(requested_asset(&s9pks, Some(&Base64([3; 32])))), None);
+    assert_eq!(root(requested_asset(&[], None)), None);
 }

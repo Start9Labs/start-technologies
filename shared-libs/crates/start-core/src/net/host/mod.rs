@@ -15,7 +15,8 @@ use crate::context::RpcContext;
 use crate::db::model::DatabaseModel;
 use crate::db::model::public::{GatewayType, NetworkInterfaceInfo, NetworkInterfaceType};
 use crate::hostname::ServerHostname;
-use crate::net::forward::AvailablePorts;
+use crate::mcp::{EFFECT, Effect};
+use crate::net::forward::{AvailablePorts, START9_BRIDGE_HOSTNAME, START9_BRIDGE_IFACE};
 use crate::net::host::address::{HostAddress, PublicDomainConfig, address_api};
 use crate::net::host::binding::{
     BindInfo, BindOptions, BindingRanges, Bindings, RangeBindInfo, binding, internal_span,
@@ -160,6 +161,7 @@ impl Model<Host> {
         available_ports: &AvailablePorts,
     ) -> Result<(), Error> {
         let previous = self.as_bindings().de()?;
+        let previous_ranges = self.as_binding_ranges().de()?;
         self.derive_addresses(mdns, gateways, available_ports)?;
         self.as_bindings_mut().mutate(|bindings| {
             for (port, binding) in bindings.iter_mut() {
@@ -167,6 +169,15 @@ impl Model<Host> {
                     .get(port)
                     .map_or_else(Default::default, |info| info.addresses.clone());
                 binding.addresses.resolve_address_groups(&addresses);
+            }
+            Ok(())
+        })?;
+        self.as_binding_ranges_mut().mutate(|ranges| {
+            for (port, range) in ranges.iter_mut() {
+                let addresses = previous_ranges
+                    .get(port)
+                    .map_or_else(Default::default, |info| info.addresses.clone());
+                range.addresses.resolve_address_groups(&addresses);
             }
             Ok(())
         })?;
@@ -182,6 +193,9 @@ impl Model<Host> {
     ) -> Result<(), Error> {
         let this = self.destructure_mut();
         this.private_domains.remove(&mdns.local_domain_name())?;
+        let bridge_hostname = InternedString::from_static(START9_BRIDGE_HOSTNAME);
+        this.private_domains.remove(&bridge_hostname)?;
+        this.public_domains.remove(&bridge_hostname)?;
 
         // ips
         for (_, bind) in this.bindings.as_entries_mut()? {
@@ -225,6 +239,30 @@ impl Model<Host> {
                             ssl: true,
                             public: false,
                             hostname: host.clone(),
+                            port: Some(port),
+                            metadata,
+                        });
+                    }
+                }
+                if gid.as_str() == START9_BRIDGE_IFACE {
+                    let host = bridge_hostname.clone();
+                    let metadata = HostnameMetadata::PrivateDomain {
+                        gateways: BTreeSet::from([gid.clone()]),
+                    };
+                    if let Some(port) = net.assigned_port.filter(|_| opt.wants_plain_port()) {
+                        available.insert(HostnameInfo {
+                            ssl: opt.secure.map_or(false, |s| s.ssl),
+                            public: false,
+                            hostname: host.clone(),
+                            port: Some(port),
+                            metadata: metadata.clone(),
+                        });
+                    }
+                    if let Some(port) = net.assigned_ssl_port {
+                        available.insert(HostnameInfo {
+                            ssl: true,
+                            public: false,
+                            hostname: host,
                             port: Some(port),
                             metadata,
                         });
@@ -929,6 +967,7 @@ pub fn host_api<C: Context>() -> ParentHandler<C, RequiresPackageId> {
         .subcommand(
             "list",
             from_fn_async(list_hosts)
+                .with_metadata(EFFECT, Effect::Read.into())
                 .with_inherited(|RequiresPackageId { package }, _| package)
                 .with_custom_display_fn(|_, ids| {
                     for id in ids {
@@ -997,7 +1036,7 @@ mod tests {
     };
     use crate::hostname::ServerHostname;
     use crate::net::forward::AvailablePorts;
-    use crate::net::host::binding::BindOptions;
+    use crate::net::host::binding::{BindOptions, DerivedAddressInfo};
     use crate::net::service_interface::HostnameMetadata;
     use crate::prelude::*;
 
@@ -1074,6 +1113,70 @@ mod tests {
             add_ssl: None,
             secure: Some(crate::net::host::binding::Security { ssl: false }),
             proxy: None,
+        }
+    }
+
+    #[test]
+    fn the_bridge_serves_the_server_name_on_the_bindings_own_ports() {
+        use crate::net::forward::{START9_BRIDGE_HOSTNAME, START9_BRIDGE_IFACE};
+        use crate::net::host::binding::Security;
+
+        let bridge = NetworkInterfaceInfo {
+            ip_info: Some(Arc::new(IpInfo {
+                device_type: Some(NetworkInterfaceType::Bridge),
+                subnets: ["10.0.3.1/24".parse::<IpNet>().unwrap()]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let gateways: OrdMap<_, _> = [(gw(START9_BRIDGE_IFACE), bridge)].into_iter().collect();
+        let mut ports = AvailablePorts::new();
+        ports.set_ssl(443, true);
+        let mut host = host();
+        host.add_binding(
+            &mut ports,
+            10009,
+            BindOptions {
+                transport: Default::default(),
+                preferred_external_port: 443,
+                secure: Some(Security { ssl: true }),
+                add_ssl: None,
+                proxy: None,
+            },
+            false,
+        )
+        .unwrap();
+        host.add_binding(&mut ports, 8332, plain(8332), false)
+            .unwrap();
+        host.as_private_domains_mut()
+            .insert(
+                &InternedString::intern(START9_BRIDGE_HOSTNAME),
+                &BTreeSet::from([gw("eth0")]),
+            )
+            .unwrap();
+        converge(&mut host, &gateways, &ports);
+        let host = host.de().unwrap();
+        assert!(host.private_domains.is_empty());
+
+        for (port, ssl) in [(10009, true), (8332, false)] {
+            let binding = &host.bindings[&port];
+            let named: Vec<_> = binding
+                .enabled_addresses()
+                .into_iter()
+                .filter(|a| a.hostname == START9_BRIDGE_HOSTNAME)
+                .collect();
+            assert_eq!(named.len(), 1, "{port}");
+            let row = named[0];
+            assert!(row.is_internal());
+            assert_eq!(row.ssl, ssl);
+            let expected = if ssl {
+                binding.net.assigned_ssl_port
+            } else {
+                binding.net.assigned_port
+            };
+            assert_eq!(row.port, expected);
         }
     }
 
@@ -1490,5 +1593,299 @@ mod tests {
                 addresses.enabled().into_iter().cloned().collect()
             );
         }
+    }
+
+    const DOMAIN: &str = "smp.example.com";
+
+    fn exported_host(ports: &mut AvailablePorts, port: u16) -> Model<Host> {
+        use crate::net::service_interface::{AddressInfo, ServiceInterface, ServiceInterfaceType};
+
+        let mut host = host();
+        host.add_binding(ports, port, plain(port), false).unwrap();
+        host.as_bindings_mut()
+            .mutate(|b| {
+                let id: crate::ServiceInterfaceId = "ui".parse().unwrap();
+                b.get_mut(&port).unwrap().interfaces.insert(
+                    id.clone(),
+                    ServiceInterface {
+                        id,
+                        name: "ui".into(),
+                        description: String::new(),
+                        masked: false,
+                        address_info: AddressInfo {
+                            username: None,
+                            host_id: "host".parse().unwrap(),
+                            internal_port: port,
+                            scheme: Some(InternedString::intern("http")),
+                            ssl_scheme: None,
+                            suffix: String::new(),
+                        },
+                        interface_type: ServiceInterfaceType::Ui,
+                        preferred_launcher_address: None,
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        host
+    }
+
+    fn add_public_domain(host: &mut Model<Host>) {
+        host.as_public_domains_mut()
+            .insert(
+                &InternedString::intern(DOMAIN),
+                &PublicDomainConfig {
+                    gateway: gw("wg-in"),
+                    acme: None,
+                },
+            )
+            .unwrap();
+    }
+
+    fn converge(
+        host: &mut Model<Host>,
+        gateways: &OrdMap<GatewayId, NetworkInterfaceInfo>,
+        ports: &AvailablePorts,
+    ) {
+        host.update_addresses(
+            &ServerHostname::new(InternedString::intern("server")).unwrap(),
+            gateways,
+            ports,
+        )
+        .unwrap();
+    }
+
+    fn reconnect(
+        host: &mut Model<Host>,
+        gateways: &mut OrdMap<GatewayId, NetworkInterfaceInfo>,
+        ports: &AvailablePorts,
+        change: impl FnOnce(&mut NetworkInterfaceInfo),
+    ) {
+        let mut info = gateways[&gw("wg-in")].clone();
+        change(&mut info);
+        gateways.insert(gw("wg-in"), info);
+        converge(host, gateways, ports);
+    }
+
+    fn set_wan_ip(info: &mut NetworkInterfaceInfo, wan_ip: Option<Ipv4Addr>) {
+        Arc::make_mut(info.ip_info.as_mut().unwrap()).wan_ip = wan_ip;
+    }
+
+    fn on(addresses: &DerivedAddressInfo) -> Vec<String> {
+        addresses
+            .enabled()
+            .into_iter()
+            .filter(|a| a.public)
+            .map(|a| match a.to_socket_addr() {
+                Some(sa) => sa.to_string(),
+                None => a.hostname.to_string(),
+            })
+            .collect()
+    }
+
+    fn binding_on(host: &Model<Host>, port: u16) -> Vec<String> {
+        on(&host.de().unwrap().bindings[&port].addresses)
+    }
+
+    fn forward_srcs(host: &Model<Host>) -> Vec<String> {
+        host.de()
+            .unwrap()
+            .port_forwards
+            .iter()
+            .map(|f| f.src.to_string())
+            .collect()
+    }
+
+    /// The operator's switch on the plain public domain, which groups its gateway's public IPs.
+    fn switch_domain(addresses: &mut DerivedAddressInfo, port: u16, enabled: bool) {
+        let address = addresses
+            .available
+            .iter()
+            .find(|a| &*a.hostname == DOMAIN && a.port == Some(port))
+            .unwrap()
+            .clone();
+        crate::net::host::binding::set_address_enabled_with_consent(
+            addresses, &address, enabled, false,
+        )
+        .unwrap();
+    }
+
+    fn switch_binding_domain(host: &mut Model<Host>, port: u16, enabled: bool) {
+        host.as_bindings_mut()
+            .mutate(|b| {
+                switch_domain(&mut b.get_mut(&port).unwrap().addresses, port, enabled);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn single_gateway() -> OrdMap<GatewayId, NetworkInterfaceInfo> {
+        [(gw("wg-in"), wireguard(GatewayType::InboundOutbound))]
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn an_enabled_plain_domain_keeps_its_wan_ip_on_through_a_new_lease() {
+        let mut gateways = single_gateway();
+        let mut ports = AvailablePorts::new();
+        let mut host = exported_host(&mut ports, 5223);
+        add_public_domain(&mut host);
+        converge(&mut host, &gateways, &ports);
+        switch_binding_domain(&mut host, 5223, true);
+        converge(&mut host, &gateways, &ports);
+        assert_eq!(binding_on(&host, 5223), ["198.51.100.2:5223", DOMAIN]);
+
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            set_wan_ip(info, Some(Ipv4Addr::new(203, 0, 113, 9)))
+        });
+
+        assert_eq!(binding_on(&host, 5223), ["203.0.113.9:5223", DOMAIN]);
+        assert_eq!(forward_srcs(&host), ["203.0.113.9:5223"]);
+    }
+
+    #[test]
+    fn an_enabled_plain_domain_keeps_its_wan_ip_on_through_a_lan_first_reconnect() {
+        let mut gateways = single_gateway();
+        let mut ports = AvailablePorts::new();
+        let mut host = exported_host(&mut ports, 5223);
+        add_public_domain(&mut host);
+        converge(&mut host, &gateways, &ports);
+        switch_binding_domain(&mut host, 5223, true);
+        converge(&mut host, &gateways, &ports);
+
+        reconnect(&mut host, &mut gateways, &ports, |info| info.ip_info = None);
+        assert_eq!(binding_on(&host, 5223), [DOMAIN]);
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            *info = wireguard(GatewayType::InboundOutbound);
+            set_wan_ip(info, None);
+        });
+        assert_eq!(binding_on(&host, 5223), [DOMAIN]);
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            set_wan_ip(info, Some(Ipv4Addr::new(203, 0, 113, 9)))
+        });
+
+        assert_eq!(binding_on(&host, 5223), ["203.0.113.9:5223", DOMAIN]);
+        assert_eq!(forward_srcs(&host), ["203.0.113.9:5223"]);
+    }
+
+    #[test]
+    fn a_disabled_plain_domain_leaves_the_new_wan_ip_off() {
+        let mut gateways = single_gateway();
+        let mut ports = AvailablePorts::new();
+        let mut host = exported_host(&mut ports, 5223);
+        add_public_domain(&mut host);
+        converge(&mut host, &gateways, &ports);
+        switch_binding_domain(&mut host, 5223, true);
+        converge(&mut host, &gateways, &ports);
+        switch_binding_domain(&mut host, 5223, false);
+        converge(&mut host, &gateways, &ports);
+
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            set_wan_ip(info, Some(Ipv4Addr::new(203, 0, 113, 9)))
+        });
+
+        assert!(binding_on(&host, 5223).is_empty());
+        assert!(forward_srcs(&host).is_empty());
+    }
+
+    #[test]
+    fn a_bare_wan_ip_opt_in_does_not_follow_a_new_lease() {
+        let mut gateways = single_gateway();
+        let mut ports = AvailablePorts::new();
+        let mut host = exported_host(&mut ports, 9735);
+        converge(&mut host, &gateways, &ports);
+        host.as_bindings_mut()
+            .mutate(|b| {
+                let addresses = &mut b.get_mut(&9735).unwrap().addresses;
+                addresses
+                    .enabled
+                    .insert("198.51.100.2:9735".parse().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        converge(&mut host, &gateways, &ports);
+        assert_eq!(forward_srcs(&host), ["198.51.100.2:9735"]);
+
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            set_wan_ip(info, Some(Ipv4Addr::new(203, 0, 113, 9)))
+        });
+
+        assert!(binding_on(&host, 9735).is_empty());
+        assert!(forward_srcs(&host).is_empty());
+    }
+
+    #[test]
+    fn an_enabled_plain_domain_keeps_its_range_wan_ip_on_through_a_link_drop() {
+        let mut gateways = single_gateway();
+        let mut ports = AvailablePorts::new();
+        let mut host = host();
+        add_public_domain(&mut host);
+        host.add_binding_range(&mut ports, 28332, 40000, 4, false, Default::default())
+            .unwrap();
+        converge(&mut host, &gateways, &ports);
+        host.as_binding_ranges_mut()
+            .mutate(|r| {
+                switch_domain(&mut r.get_mut(&28332).unwrap().addresses, 40000, true);
+                Ok(())
+            })
+            .unwrap();
+        converge(&mut host, &gateways, &ports);
+        let range_on =
+            |host: &Model<Host>| on(&host.de().unwrap().binding_ranges[&28332].addresses);
+        assert_eq!(range_on(&host), ["198.51.100.2:40000", DOMAIN]);
+
+        reconnect(&mut host, &mut gateways, &ports, |info| info.ip_info = None);
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            *info = wireguard(GatewayType::InboundOutbound);
+            set_wan_ip(info, None);
+        });
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            set_wan_ip(info, Some(Ipv4Addr::new(203, 0, 113, 9)))
+        });
+
+        assert_eq!(range_on(&host), ["203.0.113.9:40000", DOMAIN]);
+    }
+
+    fn dual_stack(guas: &[&str]) -> NetworkInterfaceInfo {
+        let mut info = wireguard(GatewayType::InboundOutbound);
+        let ip_info = Arc::make_mut(info.ip_info.as_mut().unwrap());
+        ip_info.subnets = ["192.0.2.2/24"]
+            .iter()
+            .chain(guas)
+            .map(|s| s.parse::<IpNet>().unwrap())
+            .collect();
+        info
+    }
+
+    #[test]
+    fn an_enabled_plain_domain_keeps_its_gua_public_through_a_prefix_move() {
+        let mut gateways: OrdMap<GatewayId, NetworkInterfaceInfo> =
+            [(gw("wg-in"), dual_stack(&["2001:db8:1::5/64"]))]
+                .into_iter()
+                .collect();
+        let mut ports = AvailablePorts::new();
+        let mut host = exported_host(&mut ports, 5223);
+        add_public_domain(&mut host);
+        converge(&mut host, &gateways, &ports);
+        switch_binding_domain(&mut host, 5223, true);
+        converge(&mut host, &gateways, &ports);
+        assert_eq!(
+            binding_on(&host, 5223),
+            ["198.51.100.2:5223", "[2001:db8:1::5]:5223", DOMAIN]
+        );
+
+        reconnect(&mut host, &mut gateways, &ports, |info| info.ip_info = None);
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            *info = dual_stack(&[]);
+        });
+        reconnect(&mut host, &mut gateways, &ports, |info| {
+            *info = dual_stack(&["2001:db8:2::5/64"]);
+        });
+
+        assert_eq!(
+            binding_on(&host, 5223),
+            ["198.51.100.2:5223", "[2001:db8:2::5]:5223", DOMAIN]
+        );
     }
 }

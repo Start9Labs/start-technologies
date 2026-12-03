@@ -1,6 +1,6 @@
 # FAQ
 
-Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
+Common issues encountered during setup and daily use of StartOS, including a USB installer that will not boot, a moved drive that will not boot, network connectivity problems, diagnostic mode, clock sync failures, domains that do not resolve, running out of storage, running two copies of a service, and service-specific troubleshooting.
 
 ## Do I need a surge protector for my server?
 
@@ -29,15 +29,13 @@ A Start9 server boots from a USB installer on its own, with nothing to press and
 
 1. Flash the drive again, and use a different USB drive if you have one. Plug it into a USB 3 port, typically blue or marked "SS".
 
-If a freshly flashed drive still does not boot, connect a monitor and keyboard and pick the drive from the boot menu:
-
-- **Server Pure** — Needs no boot menu: the firmware boots a USB drive whenever one is plugged in. If a freshly flashed drive still does not boot, [get help](https://start9.com/help).
-
-- **Server One (2023)** — Press `F10` repeatedly from the moment you power on, and select the USB drive from the boot menu that appears. If StartOS starts before the menu appears, use the power button instead: with the server off, hold the power button for three seconds and release it. A menu of keys appears; press `F10` there.
-
-- **Server One (2024)** — Press `Del` repeatedly from the moment you power on to enter the BIOS. Under **Boot**, open **Boot Option Priorities** and set **Boot Option #1** to the USB drive, then press `F4` to save and restart.
+On a Server One, if a freshly flashed drive still does not boot, connect a monitor and keyboard, open the one-time boot menu as described for your model in [Accessing the BIOS](accessing-the-bios.md), and select the USB drive. On a Server Pure, USB boot is automatic; if a freshly flashed drive does not boot it, [get help](https://start9.com/help).
 
 For other hardware, see the [install guide](installing-startos.md#install) and the [Community Hub](https://community.start9.com). When firmware starts the installed disk first, StartOS searches for a plugged-in installer and boots it automatically. This works through both the normal and fallback UEFI loaders, so a correctly flashed plugged-in installer always takes priority over installed StartOS.
+
+## My server will not boot after I moved its drive to another server
+
+If the new server's firmware sees the drive but StartOS does not start, reinstall StartOS on it with your data kept. Flash a USB drive with the **latest** StartOS release, boot the server from it as described in [Installing StartOS](installing-startos.md), and choose **Preserve** when the installer finds your existing StartOS data. Your services and data are kept.
 
 ## During initial setup, I am unable to connect to "start.local".
 
@@ -160,6 +158,10 @@ To recover:
 2. Make sure your device is on the same network as the server. If you use a VPN, disconnect it to test.
 3. Reload the page. If a plain reload still shows the saved copy, do a hard refresh — the key combinations for each browser are listed [above](#i-am-unable-to-connect-to-my-servers-server-namelocal-url). If you were using an IP address, use `https://server-name.local` instead: it follows the server even when its IP changes.
 
+## Login says there have been too many attempts
+
+StartOS limits password attempts, and someone guessing your password can use them all up. Select **Sign in from the command line** under the error. [SSH](ssh.md) into your server, run the command it shows, then select **Continue**. The command enrolls this browser without a password, so the UI works normally even while the guessing continues.
+
 ## Can I add a second drive to give a service more storage?
 
 Partly. StartOS keeps every service's own data on a single data drive, the one chosen at the Select Drives step when [installing StartOS](installing-startos.md), and that data cannot move to another drive. A service that supports [shared volumes](shared-volumes.md) can keep shared files, such as a media library, on an external drive or a network share. A drive plugged in after setup can also be a [backup target](backups.md#backup-targets).
@@ -196,7 +198,7 @@ No. StartOS has one administrator, protected by the master password, and no othe
 
 To let someone use a service without administering the server, give them the service's [address](interfaces.md) and an account in that service, never the master password.
 
-To revoke known administrative credentials, [change the master password](change-password.md) and remove their SSH keys under **System > SSH**. List web-interface and `start-cli` sessions with `start-cli auth session list`, then revoke each unwanted entry with `start-cli auth session kill --pubkey <ID>` for a `pubkey` entry or `start-cli auth session kill --token <ID>` for a `token` entry, using its ID from the list.
+To revoke known administrative credentials, [change the master password](change-password.md) and remove their SSH keys under **System > SSH**. List web-interface and `start-cli` sessions with `start-cli auth key list` and remove unwanted ones with `start-cli auth key remove <ID>`. List bearer tokens with `start-cli auth token list` and revoke unwanted ones with `start-cli auth token remove <ID>`.
 
 An SSH connection that is already open stays open until it ends; restarting the server closes it. Revoking credentials leaves in place any change they made to the server and any data they copied. If you no longer trust someone who had administrative access, [get help](https://start9.com/help) restoring trust in the server; changing credentials alone cannot establish that.
 

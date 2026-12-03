@@ -1,8 +1,7 @@
 import { inject, Injectable } from '@angular/core'
-import { shareReplay, Subject, tap } from 'rxjs'
-import { WebSocketSubject } from 'rxjs/webSocket'
+import { defer, Observable, startWith, Subject, switchMap, tap } from 'rxjs'
 import { Api, ApiClient, ApiService } from './api.service'
-import { pauseFor } from '@start9labs/shared'
+import { DatabaseUpdate, pauseFor } from '@start9labs/shared'
 import {
   createRpcClient,
   RpcHandlers,
@@ -19,7 +18,7 @@ import {
   Revision,
 } from 'patch-db-client'
 import { toObservable } from '@angular/core/rxjs-interop'
-import { mockTunnelData } from '../patch-db/data-model'
+import { mockTunnelData, TunnelData } from '../patch-db/data-model'
 import { parseForwardKey } from '../../routes/home/routes/published-ports/utils'
 
 @Injectable({
@@ -30,13 +29,6 @@ export class MockApiService extends ApiService {
   readonly mockWsSource$ = new Subject<Revision>()
   sequence = 1
   private readonly handlers: RpcHandlers<Api> = {
-    'db.subscribe': async () => {
-      await pauseFor(1000)
-      return {
-        dump: { id: 1, value: mockTunnelData },
-        guid: 'patch-db-guid',
-      }
-    },
     'auth.login': async params => {
       await pauseFor(1000)
       return null
@@ -503,10 +495,22 @@ export class MockApiService extends ApiService {
       .subscribe()
   }
 
-  openWebsocket$<T>(guid: string): WebSocketSubject<T> {
-    return this.mockWsSource$.pipe(
-      shareReplay({ bufferSize: 1, refCount: true }),
-    ) as WebSocketSubject<T>
+  override watchDb$(): Observable<DatabaseUpdate<TunnelData>> {
+    return defer(() => pauseFor(1000)).pipe(
+      switchMap(() =>
+        this.mockWsSource$.pipe(
+          startWith<DatabaseUpdate<TunnelData>>({
+            id: 1,
+            value: mockTunnelData,
+          }),
+        ),
+      ),
+    )
+  }
+
+  async checkEnrollment(): Promise<unknown> {
+    await pauseFor(1000)
+    return null
   }
 
   /** The WAN IP a device's traffic egresses (device override > subnet > default). */

@@ -395,12 +395,14 @@ The `fn` returns an object with `result` and `message`:
 
 `loading` and `failure` require a `message` string. Other states accept an optional message.
 
+`fn` receives an `AbortSignal` that aborts when the check stops. Stopping never waits for a check in flight, so pass the signal to anything the check could block on, such as `subcontainer.exec(command, { abort: signal })`.
+
 ### Built-in Health Check Helpers
 
 Available on `sdk.healthCheck`:
 
 - **`checkPortListening(effects, port, { successMessage, errorMessage })`** — checks if a TCP port has a listening socket, or a UDP port is bound, by reading `/proc/net`. A TCP connection left in `TIME_WAIT` after its process exits does not count. Lightweight, no network I/O. Preferred for daemon readiness checks.
-- **`checkWebUrl(effects, url, { successMessage, errorMessage })`** — fetches a URL, succeeds on any HTTP response.
+- **`checkWebUrl(effects, url, { accept, signal, successMessage, errorMessage })`** — fetches a URL, succeeds on any HTTP response. Pass `accept: r => r.ok` to fail on a non-2xx status, and the check's `signal` to abort the request when the check stops.
 - **`runHealthScript(command, subcontainer, { errorMessage })`** — runs a command in a subcontainer, succeeds on exit code 0.
 
 ### Gateway Consistency
@@ -543,6 +545,9 @@ import { writeFile } from 'node:fs/promises'
 // Write a generated config to subcontainer rootfs
 await writeFile(`${await appSub.rootfs}/app/config.py`, generateConfig({ secretKey, allowedHosts }))
 ```
+
+> [!WARNING]
+> A file built as a string is only as safe as its escaping. Never interpolate a user's value between bare quotes (`name = "${v}"`): a quote and a newline in it close the string and add keys of their own. Encode each value for the format — `JSON.stringify(v)` is a valid YAML double-quoted scalar and, with DEL escaped, a valid TOML basic string — and for line-based formats (torrc, nginx) refuse control characters and a trailing `\` in the field's `patterns`. A [file model](file-models.md) serializes for you; prefer one wherever the format has a `FileHelper`.
 
 > [!WARNING]
 > If the config file is managed by a FileModel, do NOT read it and write it back to rootfs. Mount it from the volume instead — the file already exists there.
