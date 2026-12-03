@@ -62,10 +62,8 @@ const NEW_SERVER_LINK = `~${SMTP_LINK.join('/')}`
     }
 
     .preview {
-      align-self: center;
-      min-inline-size: 0;
+      flex-basis: 100%;
       margin: 0;
-      margin-inline-end: auto;
       color: var(--tui-text-secondary);
       overflow-wrap: anywhere;
 
