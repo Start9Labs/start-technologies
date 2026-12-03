@@ -801,7 +801,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<OutboundVpn>, Error> {
                 used_by,
                 supports_ipv6,
                 mtu: meta.mtu,
-                default_mtu: fitting_mtu(&cfgs, &meta.interface),
+                default_mtu: default_mtu(&cfgs, &meta.interface),
                 dns,
                 status: OutboundVpnStatus::Disabled,
                 last_handshake_secs: None,
@@ -1640,12 +1640,15 @@ fn chosen_server_address(
 }
 
 /// The resolvers a chained VPN's server name is asked of, through the tunnel
-/// of the VPN it connects via.
+/// of the VPN it connects via. Omits resolvers that tunnel cannot carry.
 fn server_lookup(cfgs: &Configs, interface: &str) -> Option<(String, UciVpnClient, Vec<IpAddr>)> {
     let client = client_by_interface(cfgs, interface)?;
     let host = client.server.clone()?;
     let target = client_by_label(cfgs, &client.target)?;
-    let servers = crate::dns::tunnel_dns_servers(cfgs, &target.interface);
+    let servers = crate::dns::tunnel_dns_servers(cfgs, &target.interface)
+        .into_iter()
+        .filter(|ip| tunnel_carries(cfgs, &target.interface, *ip))
+        .collect();
     Some((host, target, servers))
 }
 
@@ -1655,6 +1658,15 @@ async fn resolve_server(cfgs: &Configs<'_>, interface: &str) -> Result<Option<Ip
     let Some((host, target, servers)) = server_lookup(cfgs, interface) else {
         return Ok(None);
     };
+    if servers.is_empty() {
+        return Err(Error::new(
+            eyre!(
+                "Could not look up '{host}': '{}' carries none of its DNS servers' addresses",
+                target.label
+            ),
+            ErrorKind::InvalidValue,
+        ));
+    }
     let found = crate::tunnel_dns::lookup(&host, &target.interface, &servers)
         .await
         .map_err(|e| {
@@ -1908,9 +1920,9 @@ fn fitting_mtu_within(cfgs: &Configs, interface: &str, seen: &mut Vec<String>) -
     let outer = match client_by_interface(cfgs, interface) {
         Some(client) if client.target != "Internet" => {
             match client_by_label(cfgs, &client.target) {
-                Some(target) if !seen.contains(&target.interface) => {
-                    target.mtu_within(fitting_mtu_within(cfgs, &target.interface, seen))
-                }
+                Some(target) if !seen.contains(&target.interface) => target.mtu_within(
+                    fitting_mtu_within(cfgs, &target.interface, seen).max(MIN_WG_MTU as u16),
+                ),
                 _ => DEFAULT_WG_MTU,
             }
         }
@@ -1919,6 +1931,12 @@ fn fitting_mtu_within(cfgs: &Configs, interface: &str, seen: &mut Vec<String>) -
     outer
         .saturating_sub(tunnel_overhead(cfgs, interface))
         .min(MAX_WG_MTU as u16)
+}
+
+/// The MTU a VPN uses without its own. Never below the IPv6 minimum: a chain
+/// an earlier release saved past its path budget keeps that release's 1280.
+pub(crate) fn default_mtu(cfgs: &Configs, interface: &str) -> u16 {
+    fitting_mtu(cfgs, interface).max(MIN_WG_MTU as u16)
 }
 
 /// The interfaces whose path budget cannot fit the minimum MTU.
@@ -1958,7 +1976,7 @@ pub(crate) fn apply_vpn_mtus<'a>(cfgs: &mut Configs<'a>, arena: &'a Arena) -> Ve
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
         .map(|c| {
-            let mtu = c.mtu_within(fitting_mtu(cfgs, &c.interface));
+            let mtu = c.mtu_within(default_mtu(cfgs, &c.interface));
             (c.interface, mtu)
         })
         .collect();
@@ -2292,6 +2310,12 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
     rewrite_vpn_chain_routes(&mut cfgs)?;
     let routes_changed = chain_route_snapshot(&cfgs) != before;
     let resized = apply_vpn_mtus(&mut cfgs, &arena);
+    for interface in vpns_below_min_mtu(&cfgs) {
+        tracing::warn!(
+            "{interface} connects via VPNs whose overhead leaves less than {MIN_WG_MTU}; it keeps \
+             MTU {MIN_WG_MTU}, which packets through its chain may exceed"
+        );
+    }
 
     if unbracketed.is_empty() && placed.is_empty() && !routes_changed && resized.is_empty() {
         return Ok(());
@@ -5261,7 +5285,7 @@ config wireguard_wg_inner 'in_peer0'
                     used_by: vec![],
                     supports_ipv6: wg.addresses.iter().any(|a| a.contains(':')),
                     mtu: meta.mtu,
-                    default_mtu: fitting_mtu(&cfgs, &meta.interface),
+                    default_mtu: default_mtu(&cfgs, &meta.interface),
                     dns: vec![],
                     status: OutboundVpnStatus::Disabled,
                     last_handshake_secs: None,
@@ -5529,6 +5553,15 @@ config wireguard_wg_inner 'inner_peer0'
         let (host, target, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(host, "vpn.example.com");
         assert_eq!(target.interface, "wg_outer");
+        assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
+
+        set_interface_dns(
+            &mut cfgs,
+            "wg_outer",
+            &["2001:db8::53".parse().unwrap(), "10.8.0.1".parse().unwrap()],
+            &arena,
+        );
+        let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
     }
 
@@ -5997,6 +6030,21 @@ config wireguard_wg_b 'b_peer0'
         let before = vpns_below_min_mtu(&cfgs);
         set_peer_endpoint_host(&mut cfgs, "wg_c", Some("2001:db8::3"), &arena);
         assert!(guard_mtus_fit(&cfgs, &before).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_a_legacy_chain_past_its_budget_keeps_the_ipv6_minimum() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["2001:db8::1", "2001:db8::2", "2001:db8::3"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(fitting_mtu(&cfgs, "wg_c"), 1260);
+        apply_vpn_mtus(&mut cfgs, &arena);
+        assert_eq!(wg_interface(&cfgs, "wg_c").unwrap().mtu, Some(1280));
+        assert_eq!(default_mtu(&cfgs, "wg_c"), 1280);
+        assert_eq!(vpns_below_min_mtu(&cfgs), ["wg_c"]);
     }
 
     #[tokio::test]

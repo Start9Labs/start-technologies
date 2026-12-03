@@ -1550,8 +1550,8 @@ struct OutboundVpnCreateResponse {
 //
 // A chained VPN's hostname Endpoint moves to the vpn_client section's
 // `server`, and the router looks it up in plain DNS through the target's
-// tunnel alone (Network on failure), asking the servers a profile routed
-// through the target would use and taking an IPv4 address the target carries
+// tunnel alone (Network on failure), asking those of the servers a profile
+// routed through the target would use that the target carries, and taking an IPv4 address the target carries
 // over an IPv6 one. The address becomes the peer's `endpoint_host`.
 // Retargeting to "Internet" moves the hostname back. While a chained tunnel
 // sends without a handshake for 180 seconds, the daemon looks the name up
@@ -1569,7 +1569,8 @@ struct OutboundVpnCreateResponse {
 // MTU: a saved MTU caps the path budget. The interface MTU is recalculated on
 // create, update, a WAN IPv4 or IPv6 change, endpoint refresh, and at boot.
 // An edit or endpoint refresh cannot make an additional VPN's path budget
-// fall below 1280 (InvalidValue). Existing paths below the minimum remain editable.
+// fall below 1280 (InvalidValue). Existing paths below the minimum remain
+// editable, and their interface MTU and `default_mtu` stay at 1280.
 ```
 
 ### `vpn-client.update`
