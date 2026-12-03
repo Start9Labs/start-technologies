@@ -86,8 +86,9 @@ projects/start-wrt/bench/virt/incus-rig.sh create wrt-rig-1 --remote <remote> --
   --authorized-keys ~/.ssh/id_ed25519_wrtbench.pub
 ```
 
-The image must carry the QEMU drivers above. It prints the `wrt-rig` and `wrt-bench` SSH
-aliases, with the router's management port reached through the rig for either WAN mode.
+The image must carry the QEMU drivers above. After an authenticated management SSH command
+succeeds on the restarted router, `create` prints the `wrt-rig` and `wrt-bench` SSH aliases.
+Both WAN modes reach the management port through the rig.
 Set `IdentityFile` on both aliases if the private key is not offered by `ssh-agent`. The rig's
 address must be routable from this machine; otherwise reach it with
 `ProxyCommand incus exec -T [--project P] <remote>:<name> -- socat -d0 - TCP:127.0.0.1:22`.

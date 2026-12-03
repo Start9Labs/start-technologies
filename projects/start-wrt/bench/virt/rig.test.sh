@@ -22,6 +22,52 @@ with_remote_access_closed() (
 	[ -f "$RIG_RUN/powered-off" ]
 )
 
+waits_for_ssh_even_with_a_cached_address() (
+	running() { return 0; }
+	wan_addr() { echo 192.0.2.5; }
+	router_ssh() {
+		[ "$*" = '192.0.2.5 3022 true' ] || die "unexpected management SSH command"
+		ssh_attempts=$((ssh_attempts + 1))
+		[ "$ssh_attempts" = 2 ]
+	}
+	sleep() { :; }
+	ssh_attempts=0
+	echo 3022 >"$MGMT_PORT_FILE"
+	cmd_wait_management >"$TEST_DIR/management-address"
+	[ "$ssh_attempts" = 2 ]
+	[ "$(<"$TEST_DIR/management-address")" = 192.0.2.5 ]
+)
+
+provision_reads_the_same_password_from_file_and_stdin() (
+	local_password='fixture password with a \ and trailing space '
+	file=$TEST_DIR/password
+	printf '%s' "$local_password" >"$file"
+	[ "$(provision_password "$file")" = "$local_password" ]
+	[ "$(provision_password - <"$file")" = "$local_password" ]
+	if (provision_password - <<<'') >/dev/null 2>&1; then die "blank password accepted"; fi
+)
+
+failed_passwd_aborts_provisioning() (
+	running() { return 0; }
+	boot_media() { echo emmc; }
+	console_size() { echo 0; }
+	console_type() { :; }
+	console_wait() {
+		case $2 in
+		'login: *$') echo 'StartWRT login: ' ;;
+		'Password: *$|# *$') echo 'root@StartWRT:~# ' ;;
+		'[Pp]assword: *$') echo 'Password: ' ;;
+		'# *$') printf '__RIG_PASSWD_1__\nroot@StartWRT:~# \n' ;;
+		*) return 1 ;;
+		esac
+	}
+	touch "$RIG_KEY"
+	if (cmd_provision --password-file - <<<'fixture password') >"$TEST_DIR/provision-output" 2>&1; then
+		die "provision accepted a failed password change"
+	fi
+	grep -Fxq 'rig: passwd failed' "$TEST_DIR/provision-output"
+)
+
 reboot_after_relay_drains() (
 	local_boots=0
 	load_kernel() { echo /dev/mmcblk0p6; }
@@ -83,6 +129,9 @@ incus_exec_preserves_command_options() (
 )
 
 with_remote_access_closed
+waits_for_ssh_even_with_a_cached_address
+provision_reads_the_same_password_from_file_and_stdin
+failed_passwd_aborts_provisioning
 reboot_after_relay_drains
 oversized_images_leave_media_intact
 gpt_partition_with_empty_slot

@@ -86,6 +86,7 @@ Usage: rig.sh <command> [args]
                                     copy the stopped router's disks and management endpoint
   wan-addr [--wait SECONDS]         print the router's WAN IPv4 address: the rig's DHCP lease in sim
                                     mode, the address provisioning recorded in uplink mode
+  wait-management [SECONDS]       print the WAN address once management SSH accepts the rig key
 
 Environment: RIG_DIR, RIG_RUN, RIG_SMP, RIG_MEM, EMMC_SIZE, SD_SIZE, BOOT_PART_SIZE, SIM_WAN_V4, SIM_WAN_V6
 EOF
@@ -500,6 +501,21 @@ cmd_wan_addr() {
 	echo "$addr"
 }
 
+cmd_wait_management() {
+	local timeout=${1:-600} start=$SECONDS addr port
+	[ -r "$MGMT_PORT_FILE" ] || die "no management SSH port provisioned"
+	port=$(<"$MGMT_PORT_FILE")
+	while running; do
+		if addr=$(wan_addr) && [ -n "$addr" ] && router_ssh "$addr" "$port" true >/dev/null 2>&1; then
+			printf '%s\n' "$addr"
+			return
+		fi
+		((SECONDS - start < timeout)) || die "management SSH did not answer within ${timeout}s"
+		sleep 2
+	done
+	die "router stopped before management SSH answered"
+}
+
 cmd_status() {
 	if running; then
 		local state
@@ -568,13 +584,20 @@ console_run() {
 router_ssh() {
 	local wan=$1 port=$2
 	shift 2
-	ssh -i "$RIG_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+	timeout 20s ssh -i "$RIG_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
 		-o "UserKnownHostsFile=$RIG_KNOWN_HOSTS" -o HostKeyAlias=startwrt-router \
 		-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=5 \
 		-o ServerAliveCountMax=2 -p "$port" "root@$wan" "$@"
 }
 
-# Turns a router booted from a fresh eMMC into a bench router: admin password, SSH key, Remote Access.
+provision_password() {
+	local password
+	[ "$1" = - ] || [ -r "$1" ] || die "provision needs --password-file"
+	password=$(head -n 1 -- "$1") || return
+	[ -n "$password" ] || die "provision needs a nonempty password"
+	printf '%s' "$password"
+}
+
 cmd_provision() {
 	local password_file='' keys_file='' remote_access=behind-nat mgmt_port='' from out password key wan
 	while [ $# -gt 0 ]; do
@@ -598,12 +621,7 @@ cmd_provision() {
 		*) die "unknown provision option $1" ;;
 		esac
 	done
-	if [ "$password_file" = - ]; then
-		IFS= read -r password || die "no password on stdin"
-	else
-		[ -r "$password_file" ] || die "provision needs --password-file"
-		password=$(head -n 1 "$password_file")
-	fi
+	password=$(provision_password "$password_file") || return
 	case $remote_access in
 	never | behind-nat | always) ;;
 	*) die "unknown Remote Access mode: $remote_access" ;;
@@ -621,14 +639,15 @@ cmd_provision() {
 	out=$(console_wait "$from" 'Password: *$|# *$' 30) || die "console login failed"
 	grep -Eq '# *$' <<<"$out" || die "root already has a password; provision needs a fresh router"
 	from=$(console_size)
-	console_type "passwd root"
+	console_type 'passwd root; printf "\n__RIG_PASSWD_%s__\n" "$?"'
 	console_wait "$from" '[Pp]assword: *$' 30 >/dev/null || die "passwd did not prompt"
 	from=$(console_size)
 	console_type "$password"
 	console_wait "$from" '[Pp]assword: *$' 30 >/dev/null || die "passwd did not ask again"
 	from=$(console_size)
 	console_type "$password"
-	console_wait "$from" '# *$' 30 >/dev/null || die "passwd failed"
+	out=$(console_wait "$from" '# *$' 30) || die "passwd failed"
+	grep -Fxq '__RIG_PASSWD_0__' <<<"$out" || die "passwd failed"
 	if [ -n "$keys_file" ]; then
 		while IFS= read -r key; do
 			[ -n "$key" ] || continue
@@ -709,6 +728,7 @@ main() {
 	snapshot) cmd_snapshot "$@" ;;
 	provision) cmd_provision "$@" ;;
 	wan-addr) cmd_wan_addr "$@" ;;
+	wait-management) cmd_wait_management "$@" ;;
 	_supervise) supervise ;;
 	-h | --help | help | "") usage ;;
 	*)

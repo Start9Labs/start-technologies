@@ -138,10 +138,10 @@ cmd_create() {
 
 	local rig_ip wan_ip
 	rig_ip=$(in_rig "$name" sh -c "ip -4 -o addr show dev eth0 | awk '{print \$4}' | cut -d/ -f1 | head -1")
-	wan_ip=$(in_rig "$name" startwrt-rig wan-addr --wait 600)
+	wan_ip=$(in_rig "$name" startwrt-rig wait-management)
 	cat <<EOF
 
-==> rig ready. Add to ~/.ssh/config:
+==> management SSH is ready. Add to ~/.ssh/config:
 
 Host wrt-rig
   HostName $rig_ip

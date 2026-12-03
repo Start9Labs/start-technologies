@@ -61,6 +61,17 @@ failed_router_probe() {
 	cmd_preflight
 }
 
+virtual_preflight_ignores_proxy_stderr() {
+	preflight_fixture
+	WRT_RIG=fixture-rig
+	rig() {
+		[ "$*" = status ] || return 1
+		echo 'warning: fixture SSH proxy diagnostic' >&2
+		echo 'running: fixture'
+	}
+	cmd_preflight
+}
+
 smoke_vlan_client() {
 	cmd_lan_client() {
 		case $1 in
@@ -264,6 +275,7 @@ check 0 optional_os_alias
 check 1 required_os_alias
 check 1 missing_veth
 check 1 failed_router_probe
+check 0 virtual_preflight_ignores_proxy_stderr
 check 0 smoke_vlan_client
 check 0 rpc_json_encoding
 check 0 rpc_remote_authorization_retry
