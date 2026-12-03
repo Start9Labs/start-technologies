@@ -755,9 +755,12 @@ pub async fn cli_download(
         )
         .await?,
     )?;
-    let PackageVersionInfo {
-        s9pks: mut s9pk, ..
-    } = match res.best.len() {
+    let (
+        version,
+        PackageVersionInfo {
+            s9pks: mut s9pk, ..
+        },
+    ) = match res.best.len() {
         0 => {
             return Err(Error::new(
                 eyre!(
@@ -771,7 +774,7 @@ pub async fn cli_download(
                 ErrorKind::NotFound,
             ));
         }
-        1 => res.best.pop_first().unwrap().1,
+        1 => res.best.pop_first().unwrap(),
         _ => {
             let choices = res.best.keys().cloned().collect::<Vec<_>>();
             let version = choose(
@@ -779,7 +782,7 @@ pub async fn cli_download(
                 &choices,
             )
             .await?;
-            res.best.remove(version).unwrap()
+            res.best.remove_entry(version).unwrap()
         }
     };
     if let Some(arch) = &arch {
@@ -870,6 +873,11 @@ pub async fn cli_download(
     let (mut parsed, source) = s9pk
         .download_to(&dest_tmp, ctx.client.clone(), download_progress)
         .await?;
+    if let Err(e) = parsed.as_manifest().ensure_identity(id, &version) {
+        drop((parsed, source));
+        delete_file(&dest_tmp).await.log_err();
+        return Err(e);
+    }
     if let Some(size) = source.size().await {
         verify_progress.set_total(size);
     }
