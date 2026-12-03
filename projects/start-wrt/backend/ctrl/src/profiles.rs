@@ -2704,7 +2704,7 @@ const DNAT_RETURN_PRIORITY: u32 = 100;
 /// Explicit priority for source-based VPN ip rules, ensuring they don't
 /// collide with DNAT_RETURN_PRIORITY through netifd auto-assignment.
 pub(crate) const VPN_ROUTING_PRIORITY: u32 = 200;
-/// A specific route in main precedes the VPN reply table.
+/// A specific main route takes precedence, including for overlapping networks.
 pub(crate) const VPN_ADMIN_LOCAL_PRIORITY: u32 = 110;
 /// Outbound VPN replies defer to DNAT-return routing.
 pub(crate) const VPN_ADMIN_REPLY_PRIORITY: u32 = 120;

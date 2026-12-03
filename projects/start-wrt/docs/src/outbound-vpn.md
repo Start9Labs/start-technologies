@@ -83,7 +83,9 @@ An outbound VPN can let devices on the private network behind its server reach t
 
 1. Connect your device to the same VPN server, then browse to the router's address in the tunnel: the config file's `Address` without its prefix length, such as `https://10.59.246.2`.
 
-The router accepts new connections to the tunnel address from private addresses (RFC 1918, or ULA for IPv6) arriving through that tunnel. The config's `AllowedIPs` must include the network your device is on. Each outbound VPN with Router access must have its own tunnel addresses, and your device's network must not overlap any network the router reaches directly, such as its LANs: the router answers an address on one of its own networks there, not through the tunnel.
+The router accepts new connections to the tunnel address from private addresses (RFC 1918, or ULA for IPv6) arriving through that tunnel. The config's `AllowedIPs` must include the network your device is on. Each outbound VPN with Router access must have its own tunnel addresses.
+
+Use a remote client subnet that does not overlap a subnet the router reaches through another interface, such as a LAN profile. The router prefers specific routes over the tunnel's default route when it replies.
 
 > [!WARNING]
 > Anyone the VPN server lets through can reach the router's login page, including the server's operator. Turn router access on only for a server you control, never for a commercial VPN provider.

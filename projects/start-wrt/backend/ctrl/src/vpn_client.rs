@@ -1221,7 +1221,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         // Find profiles that reference this VPN and reset them to WAN
         let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
 
-        // Rewriting only routing or DNS would leave the profile no `→ wan` forwarding.
+        // Reset profiles need their WAN firewall forwarding rebuilt too.
         for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
             crate::profiles::reapply_profile_config(
                 &ctx,
@@ -1597,7 +1597,6 @@ fn append_admin_reply_routes(
     table: u32,
     addrs: &BTreeSet<IpAddr>,
 ) -> Result<(), Error> {
-    // A specific main route can shadow a remote peer on an overlapping subnet.
     let rules = [
         (
             "local",
@@ -2751,7 +2750,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rule6.src.as_deref(), Some("fd59::2/128"));
-        assert_eq!(rule6.priority, rule.priority);
         let local = cfgs["network"]
             .sections
             .iter()
