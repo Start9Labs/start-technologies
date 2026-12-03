@@ -1586,8 +1586,9 @@ struct OutboundVpnCreateResponse {
 // default through the VPN's tunnel (`vct_`, and `vct6_` when the tunnel has an
 // IPv6 address) above `unreachable` defaults on loopback at metric 2048
 // (`vctb_`, `vctb6_`). A chained VPN's interface gets its target's mark as
-// WireGuard `fwmark`, and `nohostroute '1'`. If no parent rule routes a
-// reserved mark, `vcm_block`/`vcm6_block` terminate the lookup before WAN.
+// WireGuard `fwmark`, and `nohostroute '1'`. If no parent table routes a
+// reserved mark, two terminal rejects per family stop the lookup before WAN.
+// Each reject keeps the mark blocked while netifd replaces the other.
 // `vcm6_out_<iface>` selects the same IPv6 table for DNS sockets bound to
 // the tunnel. The migration replaces `vcr_`/`vcrb_` routes with parent rules
 // before starting `network`.

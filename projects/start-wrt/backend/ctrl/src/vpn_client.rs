@@ -2129,9 +2129,9 @@ fn assign_chain_ids(cfgs: &mut Configs, boot_id: &str) -> Result<(), Error> {
 /// Idempotently rebuild VPN chain routing. Returns the interfaces whose
 /// `fwmark` changed; WireGuard applies it on bring-up.
 ///
-/// Endpoint changes do not change the parent policy. Marked traffic uses only
-/// its parent table or fails, including while netifd replaces the lookup rules.
-/// Bound IPv6 DNS sockets use that table without a mark.
+/// Endpoint changes preserve the parent policy. Chain marks cannot fall through
+/// to WAN during netifd reload, even after the parent is retired.
+/// Bound IPv6 DNS sockets use the parent table without a mark.
 pub(crate) fn rewrite_vpn_chain_routes(
     cfgs: &mut Configs,
     boot_id: &str,
@@ -2198,31 +2198,35 @@ pub(crate) fn rewrite_vpn_chain_routes(
         )?;
     }
 
-    // netifd must replace the terminal rules after the lookups they protect.
+    // Distinct priorities keep one reject installed during netifd reload.
     let mark = Some(format!("0x0/{CHAIN_MARK_MASK:#010x}"));
     let action = Some("unreachable".to_string());
-    let priority = Some(CHAIN_REJECT_PRIORITY);
     let invert = Some(true);
-    cfgs["network"].append(
-        &NetworkRule {
-            mark: mark.clone(),
-            invert,
-            action: action.clone(),
-            priority,
-            ..Default::default()
-        },
-        Some("vcm_block"),
-    )?;
-    cfgs["network"].append(
-        &NetworkRule6 {
-            mark,
-            invert,
-            action,
-            priority,
-            ..Default::default()
-        },
-        Some("vcm6_block"),
-    )?;
+    for (suffix, priority) in [
+        ("block", Some(CHAIN_REJECT_PRIORITY)),
+        ("block_backup", Some(CHAIN_REJECT_PRIORITY + 1)),
+    ] {
+        cfgs["network"].append(
+            &NetworkRule {
+                mark: mark.clone(),
+                invert,
+                action: action.clone(),
+                priority,
+                ..Default::default()
+            },
+            Some(&format!("vcm_{suffix}")),
+        )?;
+        cfgs["network"].append(
+            &NetworkRule6 {
+                mark: mark.clone(),
+                invert,
+                action: action.clone(),
+                priority,
+                ..Default::default()
+            },
+            Some(&format!("vcm6_{suffix}")),
+        )?;
+    }
 
     let mut remarked = Vec::new();
     for client in &clients {
@@ -5699,35 +5703,38 @@ config wireguard_wg_inner 'inner_peer0'
             assert_eq!(block6.table, Some(table));
         }
 
-        let reject = section(&cfgs, "vcm_block")
-            .unwrap()
-            .get::<NetworkRule>()
-            .unwrap();
-        let reject6 = section(&cfgs, "vcm6_block")
-            .unwrap()
-            .get::<NetworkRule6>()
-            .unwrap();
-        for (mark, invert, action, priority, table) in [
-            (
-                reject.mark,
-                reject.invert,
-                reject.action,
-                reject.priority,
-                reject.lookup,
-            ),
-            (
-                reject6.mark,
-                reject6.invert,
-                reject6.action,
-                reject6.priority,
-                reject6.lookup,
-            ),
-        ] {
-            assert_eq!(mark.as_deref(), Some("0x0/0xff000000"));
-            assert_eq!(invert, Some(true));
-            assert_eq!(action.as_deref(), Some("unreachable"));
-            assert_eq!(priority, Some(91));
-            assert!(table.is_none());
+        for (suffix, expected_priority) in [("block", 91), ("block_backup", 92)] {
+            let reject = section(&cfgs, &format!("vcm_{suffix}"))
+                .unwrap()
+                .get::<NetworkRule>()
+                .unwrap();
+            let reject6 = section(&cfgs, &format!("vcm6_{suffix}"))
+                .unwrap()
+                .get::<NetworkRule6>()
+                .unwrap();
+            assert!(reject6.in_iface.is_none() && reject6.out_iface.is_none());
+            for (mark, invert, action, priority, table) in [
+                (
+                    reject.mark,
+                    reject.invert,
+                    reject.action,
+                    reject.priority,
+                    reject.lookup,
+                ),
+                (
+                    reject6.mark,
+                    reject6.invert,
+                    reject6.action,
+                    reject6.priority,
+                    reject6.lookup,
+                ),
+            ] {
+                assert_eq!(mark.as_deref(), Some("0x0/0xff000000"));
+                assert_eq!(invert, Some(true));
+                assert_eq!(action.as_deref(), Some("unreachable"));
+                assert_eq!(priority, Some(expected_priority));
+                assert!(table.is_none());
+            }
         }
         let last_rules: Vec<_> = cfgs["network"]
             .sections
@@ -5735,9 +5742,12 @@ config wireguard_wg_inner 'inner_peer0'
             .rev()
             .filter(|s| matches!(s.ty().as_ref(), "rule" | "rule6"))
             .filter_map(|s| s.name().map(|name| name.into_owned()))
-            .take(2)
+            .take(4)
             .collect();
-        assert_eq!(last_rules, ["vcm6_block", "vcm_block"]);
+        assert_eq!(
+            last_rules,
+            ["vcm6_block_backup", "vcm_block_backup", "vcm6_block", "vcm_block"]
+        );
 
         assert_eq!(interface_option(&cfgs, "wg_a", "fwmark"), None);
         assert_eq!(interface_option(&cfgs, "wg_a", "nohostroute"), None);
@@ -5818,6 +5828,8 @@ config wireguard_wg_inner 'inner_peer0'
         assert_eq!(chain_id(&cfgs, "wg_a"), 1);
         assert_eq!(chain_id(&cfgs, "wg_c"), 3);
         assert!(section(&cfgs, "vcm_wg_b").is_none());
+        assert!(section(&cfgs, "vcm_block_backup").is_some());
+        assert!(section(&cfgs, "vcm6_block_backup").is_some());
         assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), None);
         assert_eq!(interface_option(&cfgs, "wg_c", "nohostroute"), None);
 
