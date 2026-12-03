@@ -61,53 +61,19 @@ fn invalid_key() -> Error {
     )
 }
 
-fn flattened_gpg_key() -> Error {
+fn flattened_public_key() -> Error {
     Error::new(
         eyre!("{}", t!("sign.gpg.flattened-public-key")),
         ErrorKind::InvalidRequest,
     )
 }
 
-fn is_flattened_pgp_public_key(rest: &str) -> bool {
-    !rest.contains('\n')
-        && rest
-            .split_once(PGP_PUBLIC_KEY_END)
-            .is_some_and(|(body, trailing)| trailing.is_empty() && !body.trim().is_empty())
-}
-
-fn normalize_pem_public_key(trimmed: &str) -> Result<Option<String>, Error> {
-    let Some(rest) = trimmed.strip_prefix(PEM_PUBLIC_KEY_BEGIN) else {
-        if trimmed.starts_with("-----BEGIN ") {
-            return Err(invalid_key());
-        }
-        return Ok(None);
-    };
-    let (body, trailing) = rest
-        .split_once(PEM_PUBLIC_KEY_END)
-        .ok_or_else(invalid_key)?;
-    if !trailing.is_empty() {
-        return Err(invalid_key());
-    }
-    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.is_empty() || !compact.is_ascii() {
-        return Err(invalid_key());
-    }
-    let mut normalized = String::with_capacity(
-        PEM_PUBLIC_KEY_BEGIN.len()
-            + PEM_PUBLIC_KEY_END.len()
-            + compact.len()
-            + compact.len().div_ceil(64)
-            + 2,
-    );
-    normalized.push_str(PEM_PUBLIC_KEY_BEGIN);
-    normalized.push('\n');
-    for start in (0..compact.len()).step_by(64) {
-        normalized.push_str(&compact[start..(start + 64).min(compact.len())]);
-        normalized.push('\n');
-    }
-    normalized.push_str(PEM_PUBLIC_KEY_END);
-    normalized.push('\n');
-    Ok(Some(normalized))
+fn is_flattened_key_block(rest: &str, end: &str) -> bool {
+    rest.split_once(end).is_some_and(|(body, trailing)| {
+        trailing.is_empty()
+            && !body.trim().is_empty()
+            && (!body.starts_with(['\n', '\r']) || !body.ends_with(['\n', '\r']))
+    })
 }
 
 pub(crate) fn parse_public_keys(values: &[String]) -> Result<ImportedPublicKeys, Error> {
@@ -115,14 +81,28 @@ pub(crate) fn parse_public_keys(values: &[String]) -> Result<ImportedPublicKeys,
     for value in values {
         let trimmed = value.trim();
         if let Some(rest) = trimmed.strip_prefix(PGP_PUBLIC_KEY_BEGIN) {
-            if is_flattened_pgp_public_key(rest) {
-                return Err(flattened_gpg_key());
+            match parse_gpg_keys(value) {
+                Ok(gpg) => {
+                    imported.keys.extend(gpg.keys);
+                    imported.gpg_exports.extend(gpg.gpg_exports);
+                }
+                Err(_) if is_flattened_key_block(rest, PGP_PUBLIC_KEY_END) => {
+                    return Err(flattened_public_key());
+                }
+                Err(err) => return Err(err),
             }
-            let gpg = parse_gpg_keys(value)?;
-            imported.keys.extend(gpg.keys);
-            imported.gpg_exports.extend(gpg.gpg_exports);
-        } else if let Some(pem) = normalize_pem_public_key(trimmed)? {
-            imported.keys.insert(pem.parse()?);
+        } else if let Some(rest) = trimmed.strip_prefix(PEM_PUBLIC_KEY_BEGIN) {
+            match trimmed.parse() {
+                Ok(key) => {
+                    imported.keys.insert(key);
+                }
+                Err(_) if is_flattened_key_block(rest, PEM_PUBLIC_KEY_END) => {
+                    return Err(flattened_public_key());
+                }
+                Err(err) => return Err(err),
+            }
+        } else if trimmed.starts_with("-----BEGIN ") {
+            return Err(invalid_key());
         } else {
             imported.keys.insert(trimmed.parse()?);
         }
@@ -657,17 +637,14 @@ mod tests {
     }
 
     #[test]
-    fn imports_flattened_and_whitespace_varied_pem_public_keys() {
+    fn imports_valid_pem_and_der64_public_keys() {
         let raw = "MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=";
         let expected: AnyVerifyingKey = raw.parse().unwrap();
         let multiline = expected.to_string();
         for input in [
             multiline.as_str(),
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY----- MCowBQYD K2VwAyEA GaAYxsY7iO5GyQrC A5vcLWYIQyoKImp0 du4WWvIzr2Y= -----END PUBLIC KEY-----",
-            "  \t-----BEGIN PUBLIC KEY-----\r\n\tMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\r\n-----END PUBLIC KEY-----\r\n  ",
+            "  -----BEGIN PUBLIC KEY-----\r\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\r\n-----END PUBLIC KEY-----\r\n  ",
             "-----BEGIN PUBLIC KEY-----\rMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\r-----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY-----MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=-----END PUBLIC KEY-----",
             raw,
             "  MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n",
         ] {
@@ -682,40 +659,68 @@ mod tests {
     #[test]
     fn rejects_malformed_or_non_public_key_pem_inputs() {
         for input in [
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY----- trailing",
-            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n-----END PUBLIC KEY-----\ntrailing",
             "-----BEGIN PRIVATE KEY-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n-----END PRIVATE KEY-----",
             "-----BEGIN CERTIFICATE-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n-----END CERTIFICATE-----",
             "-----BEGIN PRIVATE KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PRIVATE KEY-----",
-            "-----BEGIN PUBLIC KEY----- -----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=",
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=é -----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY----- -----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----",
         ] {
             let err = parse_public_keys(&[input.into()]).unwrap_err();
             assert_eq!(err.kind, ErrorKind::InvalidRequest, "input: {input:?}");
+            assert_eq!(
+                err.source.to_string(),
+                t!("sign.gpg.invalid-public-key").as_ref(),
+                "input: {input:?}"
+            );
         }
         for input in [
-            "-----BEGIN PUBLIC KEY----- not!valid!base64 -----END PUBLIC KEY-----",
-            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q= -----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY----- trailing",
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n-----END PUBLIC KEY-----\ntrailing",
+            "-----BEGIN PUBLIC KEY----- -----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=",
+            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY----- -----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYD K2VwAyEA GaAYxsY7iO5GyQrC A5vcLWYIQyoKImp0 du4WWvIzr2Y=\n-----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\r\n\tMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\r\n-----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=é\n-----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\nnot!valid!base64\n-----END PUBLIC KEY-----",
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q=\n-----END PUBLIC KEY-----",
             "prefix -----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----",
         ] {
             let err = parse_public_keys(&[input.into()]).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Deserialization, "input: {input:?}");
+            assert_ne!(
+                err.source.to_string(),
+                t!("sign.gpg.flattened-public-key").as_ref(),
+                "input: {input:?}"
+            );
         }
     }
 
     #[test]
-    fn rejects_flattened_armored_pgp_key_with_line_break_guidance() {
+    fn rejects_flattened_pem_and_pgp_keys_with_line_break_guidance() {
         let source = include_str!("fixtures/start9-public.asc");
         let flattened = source.lines().collect::<Vec<_>>().join(" ");
-        for input in [flattened.clone(), format!("  {flattened}\n")] {
-            let err = parse_public_keys(&[input]).unwrap_err();
-            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        for input in [
+            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----"
+                .into(),
+            "-----BEGIN PUBLIC KEY----- MCowBQYD K2VwAyEA GaAYxsY7iO5GyQrC A5vcLWYIQyoKImp0 du4WWvIzr2Y= -----END PUBLIC KEY-----"
+                .into(),
+            "-----BEGIN PUBLIC KEY-----MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=-----END PUBLIC KEY-----"
+                .into(),
+            "  -----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----\n"
+                .into(),
+            "-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y=\n-----END PUBLIC KEY-----"
+                .into(),
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGaAYxsY7iO5GyQrCA5vcLWYIQyoKImp0du4WWvIzr2Y= -----END PUBLIC KEY-----"
+                .into(),
+            flattened.clone(),
+            format!("  {flattened}\n"),
+        ] {
+            let err = parse_public_keys(&[input.clone()]).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "input: {input:?}");
             assert_eq!(
                 err.source.to_string(),
-                t!("sign.gpg.flattened-public-key").as_ref()
+                t!("sign.gpg.flattened-public-key").as_ref(),
+                "input: {input:?}"
             );
         }
 
