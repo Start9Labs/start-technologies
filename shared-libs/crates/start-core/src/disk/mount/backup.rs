@@ -19,7 +19,6 @@ use crate::disk::mount::guard::SubPath;
 use crate::disk::util::BackupUnencryptedMetadata;
 use crate::disk::{BACKUP_DIR_NAME, ENCRYPTED_DATA_DIR};
 use crate::prelude::*;
-use crate::rpc_continuations::Guid;
 use crate::util::crypto::{unwrap_backup_key, wrap_backup_key};
 use crate::util::io::{AtomicFile, blocking_fs};
 use crate::util::serde::IoFormat;
@@ -431,25 +430,8 @@ async fn save_unencrypted_metadata(
 ) -> Result<(), Error> {
     let bytes = IoFormat::Json.to_vec(metadata)?;
     let directory = directory.try_clone()?;
-    blocking_fs(move || {
-        let temporary = format!(
-            "{}.{}.tmp",
-            BackupUnencryptedMetadata::FILE_NAME,
-            Guid::new()
-        );
-        let result = (|| {
-            let mut file = directory.create_new(&temporary, 0)?;
-            std::io::Write::write_all(&mut file, &bytes)?;
-            file.sync_all()?;
-            directory.rename(&temporary, BackupUnencryptedMetadata::FILE_NAME)?;
-            directory.sync()
-        })();
-        if result.is_err() {
-            let _ = directory.remove_file(&temporary);
-        }
-        result
-    })
-    .await
+    blocking_fs(move || directory.replace_file(BackupUnencryptedMetadata::FILE_NAME, &bytes, None))
+        .await
 }
 
 impl<G: GenericMountGuard> std::fmt::Debug for BackupMountGuard<G> {

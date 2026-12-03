@@ -33,6 +33,10 @@ pub(crate) fn pinned_path(fd: &Fd) -> PathBuf {
     ))
 }
 
+pub(crate) fn as_fd(fd: &Fd) -> std::os::fd::BorrowedFd<'_> {
+    fd.as_fd()
+}
+
 pub(crate) fn dup(fd: &Fd) -> io::Result<Fd> {
     fd.try_clone()
 }

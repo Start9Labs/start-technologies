@@ -19,6 +19,10 @@ pub(crate) fn pinned_path(fd: &Fd) -> PathBuf {
     match *fd {}
 }
 
+pub(crate) fn as_fd(fd: &Fd) -> std::os::fd::BorrowedFd<'_> {
+    match *fd {}
+}
+
 pub(crate) fn dup(fd: &Fd) -> io::Result<Fd> {
     match *fd {}
 }

@@ -202,6 +202,31 @@ impl Dir {
         sys::fsync(&self.inner)
     }
 
+    /// Durably replaces the named entry, a link included, with a regular file.
+    pub fn replace_file(
+        &self,
+        rel: impl AsRef<Path>,
+        contents: &[u8],
+        owner: Option<(u32, u32)>,
+    ) -> io::Result<()> {
+        let (parent, name) = self.parent(rel.as_ref())?;
+        let temporary = temporary_name(name);
+        let result = (|| {
+            let mut file = parent.create_new(&temporary, 0)?;
+            if let Some((uid, gid)) = owner {
+                std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
+            }
+            io::Write::write_all(&mut file, contents)?;
+            file.sync_all()?;
+            parent.rename(&temporary, name)?;
+            parent.sync()
+        })();
+        if result.is_err() {
+            let _ = parent.remove_file(&temporary);
+        }
+        result
+    }
+
     fn parent<'a>(&self, rel: &'a Path) -> io::Result<(Self, &'a OsStr)> {
         let rel = relative(rel)?;
         let name = rel.file_name().ok_or_else(|| invalid(rel))?;
@@ -210,11 +235,23 @@ impl Dir {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl std::os::fd::AsFd for Dir {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.inner.as_fd()
+        sys::as_fd(&self.inner)
     }
+}
+
+fn temporary_name(name: &OsStr) -> OsString {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut temporary = OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    temporary
 }
 
 fn relative(rel: &Path) -> io::Result<&Path> {

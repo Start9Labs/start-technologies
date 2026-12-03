@@ -134,3 +134,25 @@ fn creates_renames_and_lists() {
     let pinned = Dir::open(nested.pinned_path()).unwrap();
     assert!(pinned.read_dir("").unwrap().is_empty());
 }
+
+#[test]
+fn replace_file_replaces_a_link_without_writing_through_it() {
+    let f = fixture();
+    symlink(f.outside.join("secret"), f.root.join("inner/linked")).unwrap();
+    let dir = Dir::open(&f.root).unwrap();
+    let owner = std::fs::metadata(&f.root).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    dir.replace_file(
+        "inner/linked",
+        b"replaced",
+        Some((owner.uid(), owner.gid())),
+    )
+    .unwrap();
+    assert_eq!(dir.metadata("inner/linked").unwrap().kind, Kind::File);
+    assert_eq!(dir.read("inner/linked").unwrap(), b"replaced");
+    assert_eq!(
+        std::fs::read(f.outside.join("secret")).unwrap(),
+        b"server secret"
+    );
+    assert_eq!(dir.read_dir("inner").unwrap().len(), 2);
+}
