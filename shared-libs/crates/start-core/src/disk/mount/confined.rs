@@ -112,3 +112,48 @@ impl GenericMountGuard for ConfinedMount {
         ConfinedMount::unmount(self, false).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires root + mount privileges"]
+    async fn attaches_beneath_the_root_and_detaches_by_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, rootfs, outside) = (
+            tmp.path().join("source"),
+            tmp.path().join("rootfs"),
+            tmp.path().join("outside"),
+        );
+        for dir in [&source, &rootfs, &outside] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(source.join("marker"), b"mounted").unwrap();
+        let root = Dir::open(&rootfs).unwrap();
+
+        let mount = ConfinedMount::attach(&source, &root, Path::new("media/startos/volume"))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(mount.path().join("marker")).unwrap(),
+            b"mounted"
+        );
+        assert_eq!(
+            std::fs::read(rootfs.join("media/startos/volume/marker")).unwrap(),
+            b"mounted"
+        );
+        std::fs::rename(rootfs.join("media"), rootfs.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, rootfs.join("media")).unwrap();
+        mount.unmount(true).await.unwrap();
+        assert!(!rootfs.join("moved/startos/volume").exists());
+        assert_eq!(std::fs::read(source.join("marker")).unwrap(), b"mounted");
+
+        assert!(
+            ConfinedMount::attach(&source, &root, Path::new("media/startos/volume"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+}
