@@ -18,7 +18,7 @@ This page updates the BIOS of the Server One (2023) only. **If you were told to 
 ## BIOS Update Steps
 
 > [!WARNING]
-> Check the installed BIOS version before flashing: in StartOS, [connect via SSH](ssh.md) and run `sudo dmidecode -s bios-version`, which prints a version like `ATJSLCPX.0043.2023.1004.1549`. If it is 0043 or newer, skip the flash. Do not downgrade to 0043.
+> [Check the installed BIOS version](accessing-the-bios.md#find-your-bios-version) before flashing. The version looks like `ATJSLCPX.0043.2023.1004.1549`. If it is 0043 or newer, skip the flash. Do not downgrade to 0043.
 
 1. Download [Intel_ATJSLCPX-AT0043.cap](assets/firmware/binaries/Intel_ATJSLCPX-AT0043.cap) to the USB stick
 
