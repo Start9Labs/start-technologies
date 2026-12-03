@@ -609,7 +609,7 @@ async fn route_vpn_chains_by_parent(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
     let before = [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()];
-    crate::vpn_client::rewrite_vpn_chain_routes(&mut cfgs)?;
+    crate::vpn_client::rewrite_vpn_chain_routes(&mut cfgs, &crate::boot::id().await?)?;
     if [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()] != before {
         dump_all(uci_root(root), cfgs).await?;
     }

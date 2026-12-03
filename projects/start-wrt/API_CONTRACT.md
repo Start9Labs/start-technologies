@@ -1558,8 +1558,9 @@ struct OutboundVpnCreateResponse {
 // A bracketed IPv6 Endpoint is stored without its brackets.
 //
 // Routing: each VPN's vpn_client section holds a `chain_id` N (1–255, kept
-// once assigned; a new VPN skips any N a running tunnel's `fwmark` still
-// carries). Rules `vcm_<iface>`/`vcm6_<iface>` (priority 90) send
+// once assigned). Deletion retires N for the rest of this router boot, even
+// across daemon restarts. Saved managed WireGuard marks also reserve their N.
+// Rules `vcm_<iface>`/`vcm6_<iface>` (priority 90) send
 // firewall mark N<<24 (mask 0xff000000) to table 6000+N, which holds a
 // default through the VPN's tunnel (`vct_`, and `vct6_` when the tunnel has an
 // IPv6 address) above `unreachable` defaults on loopback at metric 2048

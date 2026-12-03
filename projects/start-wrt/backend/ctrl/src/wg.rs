@@ -226,39 +226,9 @@ pub async fn show_dump(interface: &str) -> Option<Vec<WgPeerStats>> {
     Some(parse_dump(&String::from_utf8_lossy(&out)))
 }
 
-/// The firewall marks in a `wg show all fwmark`, skipping interfaces without one.
-pub fn parse_fwmarks(output: &str) -> Vec<u32> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mark = line.split('\t').nth(1)?.trim();
-            u32::from_str_radix(mark.strip_prefix("0x")?, 16).ok()
-        })
-        .collect()
-}
-
-/// The firewall marks live WireGuard interfaces send with.
-pub async fn live_fwmarks() -> Result<Vec<u32>, Error> {
-    use crate::invoke::Invoke;
-
-    let out = tokio::process::Command::new("wg")
-        .args(["show", "all", "fwmark"])
-        .invoke(ErrorKind::Network.into())
-        .await?;
-    Ok(parse_fwmarks(&String::from_utf8_lossy(&out)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_fwmarks_skips_unmarked_interfaces() {
-        assert_eq!(
-            parse_fwmarks("wg_a\toff\nwg_b\t0x1000000\nwg_c\t0x3000000\n"),
-            [0x0100_0000, 0x0300_0000]
-        );
-    }
 
     #[test]
     fn parse_dump_reads_peers() {

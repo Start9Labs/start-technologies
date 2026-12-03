@@ -933,6 +933,7 @@ pub async fn create(
         parsed.dns = dns;
     }
     let interface_name = sanitize_interface_name(&req.label)?;
+    let boot_id = crate::boot::id().await?;
 
     let mut retries = 4;
     loop {
@@ -984,7 +985,6 @@ pub async fn create(
             chain_id: None,
         };
         cfgs["startwrt"].append(&meta, Some(&interface_name))?;
-        assign_chain_ids(&mut cfgs, &crate::wg::live_fwmarks().await?)?;
 
         place_server_name(&mut cfgs, &interface_name, &arena)?;
         if let Some(addr) = resolve_server(&cfgs, &interface_name).await? {
@@ -1001,7 +1001,7 @@ pub async fn create(
         guard_mtus_fit(&cfgs, &below_min)?;
         apply_vpn_mtus(&mut cfgs, &arena);
 
-        rewrite_vpn_chain_routes(&mut cfgs)?;
+        rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1044,6 +1044,7 @@ pub async fn update(
     if let Some(mtu) = req.mtu {
         validate_mtu(mtu.into())?;
     }
+    let boot_id = crate::boot::id().await?;
 
     let mut retries = 4;
     loop {
@@ -1077,7 +1078,7 @@ pub async fn update(
         if retargeted && !restart.contains(&req.id) {
             restart.push(req.id.clone());
         }
-        for iface in rewrite_vpn_chain_routes(&mut cfgs)? {
+        for iface in rewrite_vpn_chain_routes(&mut cfgs, &boot_id)? {
             if !restart.contains(&iface) {
                 restart.push(iface);
             }
@@ -1191,6 +1192,7 @@ fn update_client_metadata(
 #[instrument(skip_all)]
 pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Result<(), Error> {
     let interface_name = &args.id;
+    let boot_id = crate::boot::id().await?;
 
     let mut retries = 4;
     loop {
@@ -1202,21 +1204,14 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         )
         .await?;
 
-        // Block deletion if other VPNs chain through this one
-        let this_label = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnClient>().ok())
-            .find(|meta| meta.interface == *interface_name)
-            .map(|meta| meta.label.clone())
-            .ok_or_else(|| {
-                Error::new(
-                    eyre!("VPN client {} not found", interface_name),
-                    ErrorKind::NotFound,
-                )
-            })?;
-
-        let dependents = get_vpn_dependents(&cfgs, &this_label);
+        let client = client_by_interface(&cfgs, interface_name).ok_or_else(|| {
+            Error::new(
+                eyre!("VPN client {} not found", interface_name),
+                ErrorKind::NotFound,
+            )
+        })?;
+        let this_label = &client.label;
+        let dependents = get_vpn_dependents(&cfgs, this_label);
         if !dependents.is_empty() {
             return Err(Error::new(
                 eyre!("VPN '{}' has dependents: {:?}", this_label, dependents),
@@ -1263,13 +1258,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
             .sections
             .retain(|section| section.ty() != peer_type);
 
-        // Remove vpn_client metadata from startwrt
-        cfgs["startwrt"].sections.retain(|section| {
-            if let Ok(meta) = section.get::<UciVpnClient>() {
-                return meta.interface != *interface_name;
-            }
-            true
-        });
+        retire_vpn_client(&mut cfgs, &client, &boot_id)?;
 
         // Rebuild cross-subnet routes (affected profiles switched to WAN)
         crate::profiles::sync_cross_subnet_routes(&mut cfgs)?;
@@ -1282,7 +1271,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         // cleans up any previously orphaned entries.
         crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
 
-        rewrite_vpn_chain_routes(&mut cfgs)?;
+        rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1370,6 +1359,7 @@ pub async fn set_enabled(
     DeserializeStdin(req): DeserializeStdin<OutboundVpnSetEnabledRequest>,
 ) -> Result<(), Error> {
     let interface_name = &req.id;
+    let boot_id = crate::boot::id().await?;
 
     let mut retries = 4;
     loop {
@@ -1459,7 +1449,7 @@ pub async fn set_enabled(
         // tables left by removed/reset profiles don't retain stale vxr_ entries.
         crate::vpn_server::sync_vpn_peer_cross_routes(&mut cfgs)?;
 
-        rewrite_vpn_chain_routes(&mut cfgs)?;
+        rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -2058,21 +2048,55 @@ fn is_chain_section(name: &str) -> bool {
     CHAIN_SECTION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// Give each VPN without a chain id the lowest one that neither a VPN holds
-/// nor a mark in `live_marks` carries. A retargeted or deleted VPN's mark
-/// stays in a running tunnel's `fwmark` until that tunnel restarts.
-fn assign_chain_ids(cfgs: &mut Configs, live_marks: &[u32]) -> Result<(), Error> {
+#[derive(TypedSection)]
+#[uci(ty = "vpn_chain_retired")]
+struct RetiredChainId {
+    id: u8,
+    boot_id: String,
+}
+
+// Retire in the same UCI file that releases the active ID.
+fn retire_vpn_client(cfgs: &mut Configs, client: &UciVpnClient, boot_id: &str) -> Result<(), Error> {
+    let config = &mut cfgs["startwrt"];
+    if let Some(id) = client.chain_id {
+        config.append(
+            &RetiredChainId {
+                id,
+                boot_id: boot_id.to_owned(),
+            },
+            None,
+        )?;
+    }
+    config.sections.retain(|s| {
+        !s.get::<UciVpnClient>()
+            .is_ok_and(|meta| meta.interface == client.interface)
+    });
+    Ok(())
+}
+
+// Saved WireGuard interfaces can outlive their VPN metadata.
+fn saved_chain_id(section: &Section<'_>) -> Option<u8> {
+    let mark = option_value(section, "fwmark")?;
+    let mark = u32::from_str_radix(mark.strip_prefix("0x")?, 16).ok()?;
+    Some(((mark & CHAIN_MARK_MASK) >> CHAIN_MARK_SHIFT) as u8)
+}
+
+// Pending WireGuard setup can outlive the UCI entries it read.
+fn assign_chain_ids(cfgs: &mut Configs, boot_id: &str) -> Result<(), Error> {
+    cfgs["startwrt"].sections.retain(|s| {
+        !s.get::<RetiredChainId>()
+            .is_ok_and(|retired| retired.boot_id != boot_id)
+    });
     let mut held: std::collections::BTreeSet<u8> = cfgs["startwrt"]
         .sections
         .iter()
-        .filter_map(|s| s.get::<UciVpnClient>().ok())
-        .filter_map(|c| c.chain_id)
-        .chain(
-            live_marks
-                .iter()
-                .map(|mark| ((mark & CHAIN_MARK_MASK) >> CHAIN_MARK_SHIFT) as u8)
-                .filter(|id| *id != 0),
-        )
+        .filter_map(|s| {
+            s.get::<UciVpnClient>()
+                .ok()
+                .and_then(|client| client.chain_id)
+                .or_else(|| s.get::<RetiredChainId>().ok().map(|retired| retired.id))
+        })
+        .chain(cfgs["network"].sections.iter().filter_map(saved_chain_id))
         .collect();
     for section in &mut cfgs["startwrt"].sections {
         let Ok(mut client) = section.get::<UciVpnClient>() else {
@@ -2084,7 +2108,8 @@ fn assign_chain_ids(cfgs: &mut Configs, live_marks: &[u32]) -> Result<(), Error>
         let id = (1..=u8::MAX).find(|id| !held.contains(id)).ok_or_else(|| {
             Error::new(
                 eyre!(
-                    "No routing table is left for outbound VPN '{}'",
+                    "No routing table is left for outbound VPN '{}'; deleted VPNs release \
+                     their IDs after a reboot",
                     client.label
                 ),
                 ErrorKind::InvalidValue,
@@ -2103,13 +2128,16 @@ fn assign_chain_ids(cfgs: &mut Configs, live_marks: &[u32]) -> Result<(), Error>
 /// Endpoint changes do not change the parent policy. Marked traffic uses only
 /// its parent table or fails, including while netifd replaces the lookup rules.
 /// Bound IPv6 DNS sockets use that table without a mark.
-pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
+pub(crate) fn rewrite_vpn_chain_routes(
+    cfgs: &mut Configs,
+    boot_id: &str,
+) -> Result<Vec<String>, Error> {
     use uciedit::openwrt::{NetworkRule, NetworkRule6};
 
     cfgs["network"]
         .sections
         .retain(|s| !s.name().is_some_and(|n| is_chain_section(&n)));
-    assign_chain_ids(cfgs, &[])?;
+    assign_chain_ids(cfgs, boot_id)?;
 
     let clients: Vec<UciVpnClient> = cfgs["startwrt"]
         .sections
@@ -2332,7 +2360,7 @@ pub async fn heal_vpn_clients(uci_root: impl AsRef<std::path::Path>) -> Result<(
     let unbracketed = unbracket_endpoint_hosts(&mut cfgs, &arena);
     let placed = place_server_names(&mut cfgs, &arena)?;
     let before = chain_route_snapshot(&cfgs);
-    let remarked = rewrite_vpn_chain_routes(&mut cfgs)?;
+    let remarked = rewrite_vpn_chain_routes(&mut cfgs, &crate::boot::id().await?)?;
     let routes_changed = chain_route_snapshot(&cfgs) != before;
     let resized = apply_vpn_mtus(&mut cfgs, &arena);
     for interface in vpns_below_min_mtu(&cfgs) {
@@ -2789,6 +2817,7 @@ mod tests {
     use crate::CtrlContext;
 
     const NOW: u64 = 1_800_000_000;
+    const BOOT_ID: &str = "boot-a";
 
     fn stats(latest_handshake: u64, rx_bytes: u64, tx_bytes: u64) -> TunnelStats {
         TunnelStats {
@@ -5601,7 +5630,7 @@ config wireguard_wg_inner 'inner_peer0'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        let remarked = rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        let remarked = rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         assert_eq!(remarked, ["wg_b", "wg_c"]);
 
         let ids = ["wg_a", "wg_b", "wg_c"].map(|iface| chain_id(&cfgs, iface));
@@ -5732,7 +5761,7 @@ config wireguard_wg_inner 'inner_peer0'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         assert!(section(&cfgs, "vct_wg_mullvad_dal").is_some());
         assert!(section(&cfgs, "vct6_wg_mullvad_dal").is_none());
         assert!(section(&cfgs, "vctb6_wg_mullvad_dal").is_some());
@@ -5746,43 +5775,52 @@ config wireguard_wg_inner 'inner_peer0'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         let before = chain_route_snapshot(&cfgs);
         let fwmark = interface_option(&cfgs, "wg_c", "fwmark");
 
         for addr in ["5.6.7.11", "2001:db8::3"] {
             set_peer_endpoint_host(&mut cfgs, "wg_c", Some(addr), &arena);
-            assert!(rewrite_vpn_chain_routes(&mut cfgs).unwrap().is_empty());
+            assert!(rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID)
+                .unwrap()
+                .is_empty());
             assert_eq!(chain_route_snapshot(&cfgs), before);
             assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), fwmark);
         }
     }
 
     #[tokio::test]
-    async fn test_chain_ids_survive_other_vpns_coming_and_going() {
+    async fn test_chain_id_is_not_reused_until_the_router_reboots() {
         let dir = tempfile::tempdir().unwrap();
         three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         let before = chain_route_snapshot(&cfgs);
-        assert!(rewrite_vpn_chain_routes(&mut cfgs).unwrap().is_empty());
+        assert!(rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID)
+            .unwrap()
+            .is_empty());
         assert_eq!(chain_route_snapshot(&cfgs), before);
 
-        cfgs["startwrt"].sections.retain(|s| {
-            s.get::<UciVpnClient>()
-                .map_or(true, |c| c.interface != "wg_b")
-        });
         update_client_metadata(&mut cfgs, "wg_c", "C", "Internet").unwrap();
-        assert_eq!(rewrite_vpn_chain_routes(&mut cfgs).unwrap(), ["wg_c"]);
+        let parent = client_by_interface(&cfgs, "wg_b").unwrap();
+        retire_vpn_client(&mut cfgs, &parent, BOOT_ID).unwrap();
+        assert_eq!(
+            rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap(),
+            ["wg_c"]
+        );
         assert_eq!(chain_id(&cfgs, "wg_a"), 1);
         assert_eq!(chain_id(&cfgs, "wg_c"), 3);
         assert!(section(&cfgs, "vcm_wg_b").is_none());
         assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), None);
         assert_eq!(interface_option(&cfgs, "wg_c", "nohostroute"), None);
 
+        dump_all(dir.path(), cfgs).await.unwrap();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
         cfgs["startwrt"]
             .append(
                 &UciVpnClient {
@@ -5796,22 +5834,25 @@ config wireguard_wg_inner 'inner_peer0'
                 Some("wg_d"),
             )
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
-        assert_eq!(chain_id(&cfgs, "wg_d"), 2);
+        let mut next_boot = cfgs.clone();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
+        assert_eq!(chain_id(&cfgs, "wg_d"), 4);
+        rewrite_vpn_chain_routes(&mut next_boot, "boot-b").unwrap();
+        assert_eq!(chain_id(&next_boot, "wg_d"), 2);
     }
 
     #[tokio::test]
-    async fn test_a_new_chain_id_skips_marks_live_tunnels_still_carry() {
+    async fn test_a_saved_fwmark_reserves_the_id_even_without_its_parent() {
         let dir = tempfile::tempdir().unwrap();
         three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         cfgs["startwrt"].sections.retain(|s| {
-            s.get::<UciVpnClient>()
-                .map_or(true, |c| c.interface != "wg_b")
+            !s.get::<UciVpnClient>()
+                .is_ok_and(|c| ["wg_b", "wg_c"].contains(&c.interface.as_str()))
         });
         cfgs["startwrt"]
             .append(
@@ -5826,8 +5867,8 @@ config wireguard_wg_inner 'inner_peer0'
                 Some("wg_d"),
             )
             .unwrap();
-        assign_chain_ids(&mut cfgs, &[chain_mark(2)]).unwrap();
-        assert_eq!(chain_id(&cfgs, "wg_d"), 4);
+        rewrite_vpn_chain_routes(&mut cfgs, "boot-b").unwrap();
+        assert_eq!(chain_id(&cfgs, "wg_d"), 3);
     }
 
     #[tokio::test]
@@ -5846,7 +5887,7 @@ config wireguard_wg_inner 'inner_peer0'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         assert!(section(&cfgs, "vcr_wg_b").is_none());
         assert!(section(&cfgs, "vcrb_wg_b").is_none());
     }
@@ -5903,10 +5944,10 @@ config wireguard_wg_inner 'inner_peer0'
         assert!(unbracket_endpoint_hosts(&mut cfgs, &arena).is_empty());
 
         let before = chain_route_snapshot(&cfgs);
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         let after = chain_route_snapshot(&cfgs);
         assert_ne!(before, after, "missing chain routes must count as a change");
-        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
         assert_eq!(
             after,
             chain_route_snapshot(&cfgs),
