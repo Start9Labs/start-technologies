@@ -43,6 +43,8 @@ use tokio_util::sync::CancellationToken;
 use uciedit::openwrt::{DhcpHost, FirewallForwarding, FirewallZone, NetworkInterface};
 use uciedit::{parse_all, Arena, Configs, Line, LineComment, Section, Token};
 
+use crate::device_names::{CachedName, LeaseName, Observation};
+use crate::devices::{lease_rank, DhcpLease};
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
 use crate::permissions::{self, Permission};
@@ -322,9 +324,13 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     })
     .await?;
 
+    let writer = crate::device_names::writer().await;
     let leases = crate::devices::current_leases().await.unwrap_or_default();
-    crate::device_names::commit(&lease_observations(&leases), chrono::Utc::now().timestamp()).await;
-    let hosts = host_names(&snapshot, &leases, &crate::device_names::load_all());
+    let newest = newest_profile_leases(&snapshot, &leases);
+    let observations = lease_observations(&snapshot, &newest);
+    writer.commit(&observations, chrono::Utc::now().timestamp()).await;
+    let remembered = crate::device_names::load_all();
+    let hosts = host_names(&snapshot, &newest, &remembered);
     let neigh = tokio::process::Command::new("ip")
         .args(["neigh", "show"])
         .invoke(ErrorKind::Network.into())
@@ -486,86 +492,113 @@ fn servable_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// MAC → its newest lease with an IPv4 address.
-fn newest_leases(
-    leases: &[crate::devices::DhcpLease],
-) -> BTreeMap<&str, (&crate::devices::DhcpLease, Ipv4Addr)> {
-    let mut newest: BTreeMap<&str, (&crate::devices::DhcpLease, Ipv4Addr)> = BTreeMap::new();
+struct ProfileLease<'a> {
+    lease: &'a DhcpLease,
+    ip: Ipv4Addr,
+    profile: &'a ProfileNet,
+    served_here: bool,
+}
+
+fn newest_profile_leases<'a>(
+    snapshot: &'a NetSnapshot,
+    leases: &'a [DhcpLease],
+) -> BTreeMap<&'a str, ProfileLease<'a>> {
+    let mut newest: BTreeMap<&str, ProfileLease<'_>> = BTreeMap::new();
     for lease in leases {
         let Ok(ip) = lease.ip.parse::<Ipv4Addr>() else {
             continue;
         };
-        let held = newest.entry(lease.mac.as_str()).or_insert((lease, ip));
-        if crate::devices::lease_rank(lease) > crate::devices::lease_rank(held.0) {
-            *held = (lease, ip);
+        let Some(profile) = profile_for(&snapshot.profiles, ip) else {
+            continue;
+        };
+        let instance_profile = lease
+            .instance
+            .as_deref()
+            .and_then(|instance| instance.strip_prefix("dns_"));
+        if instance_profile.is_some_and(|interface| interface != profile.interface) {
+            continue;
+        }
+        let mac = lease.mac.as_str();
+        if newest
+            .get(mac)
+            .is_none_or(|held| lease_rank(lease) > lease_rank(held.lease))
+        {
+            newest.insert(
+                mac,
+                ProfileLease {
+                    lease,
+                    ip,
+                    profile,
+                    served_here: instance_profile.is_some(),
+                },
+            );
         }
     }
     newest
 }
 
-/// Each device's newest lease hostname, for the name cache.
+fn servable_device_name<'a>(
+    snapshot: &'a NetSnapshot,
+    mac: &str,
+    hostname: Option<&'a str>,
+) -> Option<(&'a str, bool)> {
+    let assigned = snapshot.named.get(mac).map(String::as_str);
+    let name = assigned.or(hostname).filter(|name| servable_name(name))?;
+    Some((name, assigned.is_some()))
+}
+
 fn lease_observations(
-    leases: &[crate::devices::DhcpLease],
-) -> Vec<crate::device_names::Observation> {
-    newest_leases(leases)
-        .into_values()
-        .filter_map(|(lease, ip)| {
-            Some(crate::device_names::Observation {
-                mac: lease.mac.clone(),
-                hostname: Some(lease.sent_hostname()?.to_string()),
-                lease_ip: Some(ip),
+    snapshot: &NetSnapshot,
+    newest: &BTreeMap<&str, ProfileLease<'_>>,
+) -> Vec<Observation> {
+    newest
+        .values()
+        .filter_map(|current| {
+            let hostname = current.lease.sent_hostname();
+            servable_device_name(snapshot, &current.lease.mac, hostname)?;
+            let hostname = hostname.map(str::to_owned);
+            Some(Observation {
+                mac: current.lease.mac.clone(),
+                hostname: hostname.clone(),
+                lease_name: Some(LeaseName {
+                    profile: current.profile.interface.clone(),
+                    hostname,
+                }),
                 fingerprint: None,
             })
         })
         .collect()
 }
 
-/// Every device's name: the one set on the device, else its lease hostname, at
-/// its lease address, else at each of its reservations. A device without a
-/// lease also keeps its name in the profile of its remembered lease.
 fn host_names(
     snapshot: &NetSnapshot,
-    leases: &[crate::devices::DhcpLease],
-    remembered: &HashMap<String, crate::device_names::CachedName>,
+    newest: &BTreeMap<&str, ProfileLease<'_>>,
+    remembered: &HashMap<String, CachedName>,
 ) -> HostNames {
-    let valid = servable_name;
     let mut hosts = HostNames::default();
-    let newest = newest_leases(leases);
-    for (lease, ip) in newest.values() {
-        let Some(p) = profile_for(&snapshot.profiles, *ip) else {
-            continue;
-        };
-        if lease.instance.as_deref() == Some(format!("dns_{}", p.interface).as_str())
-            && valid(&lease.hostname)
-        {
+    for current in newest.values() {
+        if current.served_here && servable_name(&current.lease.hostname) {
             hosts
                 .leased
-                .entry(p.interface.clone())
+                .entry(current.profile.interface.clone())
                 .or_default()
-                .insert(lease.hostname.to_ascii_lowercase());
+                .insert(current.lease.hostname.to_ascii_lowercase());
         }
     }
     for (mac, cached) in remembered {
         if newest.contains_key(mac.as_str()) {
             continue;
         }
-        let Some(name) = snapshot
-            .named
-            .get(mac)
-            .or(cached.hostname.as_ref())
-            .filter(|n| valid(n))
-        else {
+        let Some(lease_name) = &cached.lease_name else {
             continue;
         };
-        let Some(p) = cached
-            .lease_ip
-            .and_then(|ip| profile_for(&snapshot.profiles, ip))
+        let Some((name, _)) = servable_device_name(snapshot, mac, lease_name.hostname.as_deref())
         else {
             continue;
         };
         hosts
             .remembered
-            .entry(p.interface.clone())
+            .entry(lease_name.profile.clone())
             .or_default()
             .insert(name.to_ascii_lowercase());
     }
@@ -576,16 +609,12 @@ fn host_names(
         .collect();
     for mac in macs {
         let lease = newest.get(mac);
-        let configured = snapshot.named.get(mac);
-        let Some(name) = configured
-            .map(String::as_str)
-            .or_else(|| lease.map(|(l, _)| l.hostname.as_str()))
-            .filter(|n| valid(n))
-        else {
+        let hostname = lease.and_then(|l| l.lease.sent_hostname());
+        let Some((name, assigned)) = servable_device_name(snapshot, mac, hostname) else {
             continue;
         };
         let ips = match lease {
-            Some((_, ip)) => vec![*ip],
+            Some(l) => vec![l.ip],
             None => snapshot.reserved.get(mac).cloned().unwrap_or_default(),
         };
         for ip in ips {
@@ -596,10 +625,7 @@ fn host_names(
                 name: name.to_ascii_lowercase(),
                 ip,
                 profile: p.interface.clone(),
-                rank: (
-                    configured.is_some(),
-                    lease.map_or(0, |(l, _)| crate::devices::lease_rank(l)),
-                ),
+                rank: (assigned, lease.map_or(0, |l| lease_rank(l.lease))),
             });
         }
     }
@@ -1243,8 +1269,8 @@ fn profile_hosts_content(
 /// per name and its own devices first. A name its own leases carry is left to
 /// them.
 ///
-/// Invariant: another profile's device never takes a name one of `p`'s own
-/// devices holds, by lease, assignment, reservation or remembered lease.
+/// Local names outrank cross-profile answers. Remembered names retain that
+/// priority when the profile's subnet changes.
 fn profile_host_names<'a>(
     p: &ProfileNet,
     hosts: &'a HostNames,
@@ -2423,7 +2449,7 @@ mod tests {
         leases: &[crate::devices::DhcpLease],
         remembered: &HashMap<String, crate::device_names::CachedName>,
     ) -> Vec<String> {
-        let hosts = host_names(snapshot, leases, remembered);
+        let hosts = host_names(snapshot, &newest_profile_leases(snapshot, leases), remembered);
         snapshot
             .profiles
             .iter()
@@ -2549,17 +2575,25 @@ mod tests {
             ("lan".into(), "vlan_guest".into()),
             ("vlan_guest".into(), "lan".into()),
         ]);
-        let remembered = HashMap::from([
-            (
-                "AB:00:00:00:00:01".to_string(),
-                crate::device_names::CachedName::leased("NAS", Ipv4Addr::new(192, 168, 1, 5)),
-            ),
-            // Back online on guest: its lease, not its memory, places it.
-            (
-                "AB:00:00:00:00:03".to_string(),
-                crate::device_names::CachedName::leased("laptop", Ipv4Addr::new(192, 168, 1, 7)),
-            ),
-        ]);
+        let remembered = remember_leases(
+            &snapshot,
+            &[
+                lease(
+                    "dns_lan",
+                    "AB:00:00:00:00:01",
+                    [192, 168, 1, 5].into(),
+                    "NAS",
+                    0,
+                ),
+                lease(
+                    "dns_lan",
+                    "AB:00:00:00:00:03",
+                    [192, 168, 1, 7].into(),
+                    "laptop",
+                    0,
+                ),
+            ],
+        );
         let leases = [
             lease(
                 "dns_guest",
@@ -2587,6 +2621,80 @@ mod tests {
             "192.168.101.50 nas.lan\n192.168.101.51 laptop.lan\n",
             "with nothing remembered, a name lan's devices do not hold resolves \
              to guest's device"
+        );
+    }
+
+    fn remember_leases(snapshot: &NetSnapshot, leases: &[DhcpLease]) -> HashMap<String, CachedName> {
+        crate::device_names::observed_names(&lease_observations(
+            snapshot,
+            &newest_profile_leases(snapshot, leases),
+        ))
+    }
+
+    #[test]
+    fn renumbering_a_profile_does_not_transfer_its_remembered_names() {
+        let (mut snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_iot".into(), "vlan_guest".into()),
+        ]);
+        let former_lease = lease(
+            "dns_lan",
+            "AB:00:00:00:00:01",
+            [192, 168, 1, 5].into(),
+            "nas",
+            0,
+        );
+        let remembered = remember_leases(&snapshot, std::slice::from_ref(&former_lease));
+        let remembered =
+            serde_json::from_str(&serde_json::to_string(&remembered).unwrap()).unwrap();
+        snapshot.profiles[0].gateway = [192, 168, 2, 1].into();
+        snapshot.profiles[2].gateway = [192, 168, 1, 1].into();
+        let leases = [
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:02",
+                [192, 168, 101, 50].into(),
+                "nas",
+                0,
+            ),
+            former_lease,
+        ];
+        let rendered = rendered_names_remembering(&snapshot, &reach, &leases[..1], &remembered);
+        assert_eq!(rendered[0], "");
+        assert_eq!(rendered[2], "192.168.101.50 nas.lan\n");
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered),
+            rendered,
+            "an instance still holding an old lease cannot transfer the name"
+        );
+    }
+
+    #[test]
+    fn a_remembered_lease_keeps_a_configured_name_without_a_dhcp_hostname() {
+        let (mut snapshot, _) = name_fixture();
+        let assigned_mac = "AB:00:00:00:00:01";
+        snapshot.named.insert(assigned_mac.into(), "printer".into());
+        let reach = BTreeSet::from([("lan".into(), "vlan_guest".into())]);
+        let remembered = remember_leases(
+            &snapshot,
+            &[lease("dns_lan", assigned_mac, [192, 168, 1, 5].into(), "*", 0)],
+        );
+        let leases = [lease(
+            "dns_guest",
+            "AB:00:00:00:00:02",
+            [192, 168, 101, 50].into(),
+            "printer",
+            0,
+        )];
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered)[0],
+            ""
+        );
+        snapshot.named.remove(assigned_mac);
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered)[0],
+            "192.168.101.50 printer.lan\n"
         );
     }
 
