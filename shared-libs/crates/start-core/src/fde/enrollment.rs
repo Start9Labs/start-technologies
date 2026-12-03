@@ -1,5 +1,6 @@
 //! Enable-owned signing identities and shared MOK-request authentication.
 //! Firmware approval codes authorize enrollment, never data unlock or recovery.
+//! Stopping setup must preserve enrolled image-signing authority for re-enable.
 
 use std::fmt;
 use std::os::unix::fs::DirBuilderExt;
