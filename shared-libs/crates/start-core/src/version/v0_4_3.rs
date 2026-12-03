@@ -79,10 +79,15 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
         .and_then(|public| public.get_mut("serverInfo"))
         .and_then(Value::as_object_mut)
         .and_then(|info| info.remove("smtp"))
-        .filter(|smtp| !smtp.is_null())
     else {
         return Ok(());
     };
+    if smtp.is_null() {
+        if let Some(private) = db.get_mut("private").and_then(Value::as_object_mut) {
+            private.remove("legacySmtpServer");
+        }
+        return Ok(());
+    }
     let id = db["private"]["legacySmtpServer"]
         .as_str()
         .filter(|id| !db["public"]["smtpServers"][*id].is_null())
@@ -617,5 +622,14 @@ mod tests {
             json!({ "service": { "from": null } })
         );
         assert_eq!(db["private"]["legacySmtpServer"], json!(id));
+
+        restore_system_smtp(&mut db).unwrap();
+        db["public"]["serverInfo"]["smtp"] = Value::Null;
+        move_system_smtp_to_table(&mut db).unwrap();
+        assert!(db["private"]["legacySmtpServer"].is_null());
+        assert_eq!(
+            db["public"]["smtpServers"][&*id]["assignments"],
+            json!({ "service": { "from": null } })
+        );
     }
 }

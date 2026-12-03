@@ -20,6 +20,7 @@ use crate::service::effects::context::EffectContext;
 use crate::service::effects::net::ssl::Algorithm;
 use crate::service::rpc::{CallbackHandle, CallbackId};
 use crate::service::{Service, ServiceActorSeed};
+use crate::smtp::SmtpRead;
 use crate::status::StatusInfo;
 use crate::util::collections::EqMap;
 use crate::util::future::NonDetachingJoinHandle;
@@ -193,8 +194,7 @@ pub struct ServiceCallbacks {
     get_status: Arc<DbWatchedCallbacks<PackageId>>,
     get_service_interface: Arc<DbWatchedCallbacks<(PackageId, ServiceInterfaceId)>>,
     list_service_interfaces: Arc<DbWatchedCallbacks<PackageId>>,
-    get_smtp: Arc<DbWatchedCallbacks<PackageId>>,
-    get_system_smtp: Arc<DbWatchedCallbacks<PackageId>>,
+    get_smtp: Arc<DbWatchedCallbacks<(PackageId, SmtpRead)>>,
     get_service_manifest: Arc<DbWatchedCallbacks<PackageId>>,
     get_shared_volumes: Arc<DbWatchedCallbacks<PackageId>>,
 }
@@ -210,7 +210,6 @@ impl Default for ServiceCallbacks {
             get_service_interface: Arc::new(DbWatchedCallbacks::new("get_service_interface")),
             list_service_interfaces: Arc::new(DbWatchedCallbacks::new("list_service_interfaces")),
             get_smtp: Arc::new(DbWatchedCallbacks::invalidation("get_smtp")),
-            get_system_smtp: Arc::new(DbWatchedCallbacks::invalidation("get_system_smtp")),
             get_service_manifest: Arc::new(DbWatchedCallbacks::new("get_service_manifest")),
             get_shared_volumes: Arc::new(DbWatchedCallbacks::invalidation("get_shared_volumes")),
         }
@@ -248,7 +247,6 @@ impl ServiceCallbacks {
         self.get_service_interface.gc();
         self.list_service_interfaces.gc();
         self.get_smtp.gc();
-        self.get_system_smtp.gc();
         self.get_service_manifest.gc();
         self.get_shared_volumes.gc();
     }
@@ -276,17 +274,13 @@ impl ServiceCallbacks {
     pub(super) fn add_get_smtp<T: Send + 'static>(
         &self,
         package_id: PackageId,
-        legacy: bool,
+        scope: SmtpRead,
         watch: TypedDbWatch<T>,
         relevant: impl FnMut(&Value) -> bool + Send + 'static,
         handler: CallbackHandler,
     ) {
-        let callbacks = if legacy {
-            &self.get_system_smtp
-        } else {
-            &self.get_smtp
-        };
-        callbacks.add_filtered(package_id, watch, relevant, handler);
+        self.get_smtp
+            .add_filtered((package_id, scope), watch, relevant, handler);
     }
 
     pub(super) fn add_get_host_info(

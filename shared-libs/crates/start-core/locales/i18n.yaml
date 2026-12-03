@@ -5118,13 +5118,6 @@ shared-volumes.source-unavailable:
   pl_PL: "Źródło woluminu jest niedostępne. Sprawdź źródło, sieć i dane uwierzytelniające."
 
 # smtp.rs
-smtp.import-closed:
-  en_US: "This service can no longer import SMTP settings"
-  de_DE: "Dieser Dienst kann keine SMTP-Einstellungen mehr importieren"
-  es_ES: "Este servicio ya no puede importar configuración SMTP"
-  fr_FR: "Ce service ne peut plus importer de paramètres SMTP"
-  pl_PL: "Ta usługa nie może już importować ustawień SMTP"
-
 smtp.imported-name:
   en_US: "%{host} (from %{package})"
   de_DE: "%{host} (aus %{package})"

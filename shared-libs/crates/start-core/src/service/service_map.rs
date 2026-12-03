@@ -286,7 +286,7 @@ impl ServiceMap {
                                 db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
                             {
                                 let prev = pde.as_state_info().expect_installed()?.de()?;
-                                let (had_smtp, has_smtp) = (prev.manifest.smtp, manifest.smtp);
+                                let opens_import = !prev.manifest.smtp && manifest.smtp;
                                 pde.as_state_info_mut().ser(&PackageState::Updating(
                                     UpdatingState {
                                         manifest: prev.manifest,
@@ -297,16 +297,8 @@ impl ServiceMap {
                                         },
                                     },
                                 ))?;
-                                if !has_smtp {
-                                    crate::smtp::unassign_in(db, &id)?;
-                                    crate::smtp::close_import_window(db, &id)?;
-                                } else if !had_smtp {
-                                    db.as_private_mut().as_smtp_import_pending_mut().mutate(
-                                        |pending| {
-                                            pending.insert(id.clone());
-                                            Ok(())
-                                        },
-                                    )?;
+                                if opens_import {
+                                    crate::smtp::open_import_window(db, &id)?;
                                 }
                             } else {
                                 let installing = InstallingState {

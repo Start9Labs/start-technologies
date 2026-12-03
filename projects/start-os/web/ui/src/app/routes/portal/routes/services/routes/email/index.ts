@@ -1,6 +1,6 @@
 import { Component, computed, inject, input, linkedSignal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
-import { FormsModule } from '@angular/forms'
+import { FormsModule, NgModel } from '@angular/forms'
 import { RouterLink } from '@angular/router'
 import { DocsLinkDirective, i18nPipe, TaskService } from '@start9labs/shared'
 import {
@@ -45,19 +45,23 @@ import { SmtpServerForm } from '../../../system/routes/smtp/form'
       >
         <label tuiLabel>{{ 'SMTP server' | i18n }}</label>
         <input
+          #selection="ngModel"
           tuiSelect
+          [placeholder]="'None' | i18n"
           [ngModel]="assigned()?.id ?? null"
-          (ngModelChange)="assign($event, assigned()?.from ?? null)"
+          (ngModelChange)="choose($event, selection)"
         />
-        <tui-data-list *tuiDropdown>
-          <button tuiOption [value]="null">{{ 'None' | i18n }}</button>
+        <tui-data-list *tuiDropdown="let close">
+          <button tuiOption (click)="close(); assign(null, null)">
+            {{ 'None' | i18n }}
+          </button>
           @for (server of servers(); track server.id) {
             <button tuiOption [value]="server.id">{{ server.name }}</button>
           }
         </tui-data-list>
       </tui-textfield>
       @if (assigned(); as current) {
-        <form (submit.prevent)="assign(current.id, from().trim() || null)">
+        <form (submit.prevent)="assign(current.id, from())">
           <tui-textfield>
             <label tuiLabel>{{ 'From address for this service' | i18n }}</label>
             <input
@@ -151,10 +155,29 @@ export default class ServiceEmail {
       }
     )
   })
-  protected readonly from = linkedSignal(() => this.assigned()?.from ?? '')
+  private readonly savedSender = computed(
+    (assignment = this.assigned()) => ({
+      packageId: this.pkgId(),
+      id: assignment?.id,
+      from: assignment?.from ?? '',
+    }),
+    {
+      equal: (a, b) =>
+        a.packageId === b.packageId && a.id === b.id && a.from === b.from,
+    },
+  )
+  protected readonly from = linkedSignal(() => this.savedSender().from)
 
   protected readonly stringify = (id: string | null) =>
     id ? (this.catalog()[id]?.name ?? id) : this.i18n.transform('None')
+
+  protected async choose(id: string | null, selection: NgModel) {
+    if (!(await this.assign(id, this.assigned()?.from ?? null))) {
+      selection.control.setValue(this.assigned()?.id ?? null, {
+        emitViewToModelChange: false,
+      })
+    }
+  }
 
   protected assign(id: string | null, from: string | null) {
     return this.tasks.run(

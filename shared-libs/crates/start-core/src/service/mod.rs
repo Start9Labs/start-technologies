@@ -604,7 +604,7 @@ impl Service {
                         if let Ok(service) = Self::install(
                             ctx.clone(),
                             s9pk,
-                            &s9pk_path,
+                            &new_s9pk,
                             &None,
                             init_kind,
                             None::<Never>,
@@ -626,31 +626,30 @@ impl Service {
                 match async {
                     let s9pk = S9pk::open(s9pk_path, Some(id)).await?;
                     ctx.db
-                        .mutate({
-                            |db| {
-                                db.as_public_mut()
-                                    .as_package_data_mut()
-                                    .as_idx_mut(id)
-                                    .or_not_found(id)?
-                                    .as_state_info_mut()
-                                    .map_mutate(|s| {
-                                        if let PackageState::Updating(UpdatingState {
-                                            manifest,
-                                            ..
-                                        }) = s
-                                        {
-                                            Ok(PackageState::Installed(InstalledState { manifest }))
-                                        } else {
-                                            Err(Error::new(
-                                                eyre!(
-                                                    "{}",
-                                                    t!("service.mod.race-condition-detected")
-                                                ),
-                                                ErrorKind::Database,
-                                            ))
-                                        }
-                                    })
-                            }
+                        .mutate(|db| {
+                            let installed = db
+                                .as_public_mut()
+                                .as_package_data_mut()
+                                .as_idx_mut(id)
+                                .or_not_found(id)?
+                                .as_state_info_mut()
+                                .map_mutate(|state| {
+                                    if let PackageState::Updating(UpdatingState { manifest, .. }) =
+                                        state
+                                    {
+                                        Ok(PackageState::Installed(InstalledState { manifest }))
+                                    } else {
+                                        Err(Error::new(
+                                            eyre!("{}", t!("service.mod.race-condition-detected")),
+                                            ErrorKind::Database,
+                                        ))
+                                    }
+                                })?;
+                            crate::smtp::finish_installation(
+                                db,
+                                id,
+                                installed.as_manifest(ManifestPreference::Old).smtp,
+                            )
                         })
                         .await
                         .result?;
@@ -795,6 +794,7 @@ impl Service {
 
         ctx.db
             .mutate(|db| {
+                crate::smtp::finish_installation(db, &manifest.id, manifest.smtp)?;
                 let entry = db
                     .as_public_mut()
                     .as_package_data_mut()

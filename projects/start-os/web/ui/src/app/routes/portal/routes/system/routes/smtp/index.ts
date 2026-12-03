@@ -258,7 +258,7 @@ export default class Smtp {
     )
     if (!confirmed) return
     await this.tasks.run(
-      () => this.api.rpc.smtp.remove({ id, force: true }),
+      () => this.api.rpc.smtp.remove({ id, force: used > 0 }),
       'Removing',
     )
   }

@@ -12,7 +12,7 @@ function recorder() {
   return { calls, effects }
 }
 
-const custom = (host: string, from: string) => ({
+const custom = (host: string, from: string, port = '587') => ({
   selection: 'custom' as const,
   value: {
     provider: {
@@ -22,7 +22,7 @@ const custom = (host: string, from: string) => ({
         from,
         username: 'me',
         password: 'secret',
-        security: { selection: 'starttls' as const, value: { port: '587' } },
+        security: { selection: 'starttls' as const, value: { port } },
       },
     },
   },
@@ -69,6 +69,8 @@ test('disabled, missing and incomplete selections close the window', async () =>
     { selection: 'disabled' as const, value: {} },
     null,
     custom('', ''),
+    custom('smtp.example.com', 'sender@example.com', ''),
+    custom('smtp.example.com', 'sender@example.com', '65536'),
   ]) {
     const { calls, effects } = recorder()
     await importLegacySmtp(effects, selection)

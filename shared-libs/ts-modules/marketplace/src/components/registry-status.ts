@@ -56,9 +56,10 @@ export class RegistryStatus {
   template: `
     <span [marketplaceRegistryStatus]="status()"></span>
     @if (status() === 'error') {
-      <tui-icon
-        [tuiTooltip]="error() || ('Error details are not available' | i18n)"
-      />
+      <tui-icon [tuiTooltip]="details" />
+      <ng-template #details>
+        {{ error() || ('Error details are not available' | i18n) }}
+      </ng-template>
     }
   `,
   styles: `

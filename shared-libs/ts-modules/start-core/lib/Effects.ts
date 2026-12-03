@@ -316,7 +316,8 @@ export type Effects = {
   getSmtp(options: { callback?: () => void }): Promise<SmtpValue | null>
   /**
    * Moves this service's own SMTP settings into the server's SMTP servers and assigns the
-   * result. Accepted once, after the update that first declares `smtp: true`.
+   * result. Accepted once after the update that first declares `smtp: true`. A closed import
+   * window returns the current assignment without changing it.
    */
   importSmtp(
     options: RPC.RpcParamType<RPC.Effects, 'import-smtp'>,

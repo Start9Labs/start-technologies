@@ -3,8 +3,8 @@ import { Effects } from '../Effects'
 
 /**
  * Moves a selection stored by the deprecated `smtpInputSpec` into the server's SMTP servers,
- * assigning the result to this service. Call it once, from the `up` migration of the first
- * version that declares `smtp: true`. Resolves to the assigned server's id, or `null`.
+ * assigning the result to this service. Call from the `up` migration of the first version that
+ * declares `smtp: true`. A retry returns the current assignment's id or `null`.
  *
  * `disabled` closes the import window, unless `keepWindow` leaves it open for a later
  * `effects.importSmtp` from settings the service reads itself.
@@ -23,7 +23,13 @@ export async function importLegacySmtp(
   if (selection?.selection === 'custom') {
     const { selection: provider, value } = selection.value.provider
     const port = Number(value.security.value.port)
-    if (value.host && value.from && Number.isInteger(port)) {
+    if (
+      value.host &&
+      value.from &&
+      Number.isInteger(port) &&
+      port > 0 &&
+      port <= 65535
+    ) {
       return effects.importSmtp({
         source: {
           kind: 'value',

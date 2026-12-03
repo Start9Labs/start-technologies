@@ -1,26 +1,14 @@
-import { inject, Injectable } from '@angular/core'
+import { inject, Service } from '@angular/core'
 import { i18nPipe, TaskService } from '@start9labs/shared'
 import { inputSpec, ISB, IST, T } from '@start9labs/start-core'
+import { firstValueFrom } from 'rxjs'
 
 import { FormComponent } from 'src/app/routes/portal/components/form.component'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 
-const PROVIDER_HOSTS: Record<string, string> = {
-  'smtp.forwardemail.net': 'forwardemail',
-  'smtp.gmail.com': 'gmail',
-  'smtp.mailgun.org': 'mailgun',
-  'smtp.protonmail.ch': 'protonmail',
-  'smtp.sendgrid.net': 'sendgrid',
-}
-
-const providerOf = ({ provider, host }: T.SmtpServer) =>
-  provider ||
-  PROVIDER_HOSTS[host] ||
-  (host.endsWith('.amazonaws.com') ? 'ses' : 'other')
-
-@Injectable({ providedIn: 'root' })
+@Service()
 export class SmtpServerForm {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
@@ -56,32 +44,12 @@ export class SmtpServerForm {
   }
 
   async edit(id: string, server: T.SmtpServer) {
-    await this.open(
-      'Edit SMTP server',
-      {
-        name: server.name,
-        provider: {
-          selection: providerOf(server),
-          value: {
-            host: server.host,
-            security: {
-              selection: server.security,
-              value: { port: String(server.port) },
-            },
-            from: server.from,
-            username: server.username,
-            password: null,
-          },
-        },
-      },
-      async value => {
-        const { password, ...rest } = this.server(value)
-        await this.api.rpc.smtp.update({ id, ...rest, password })
-        if (value.name && value.name !== server.name) {
-          await this.api.rpc.smtp.rename({ id, name: value.name })
-        }
-      },
-    )
+    await this.open('Edit SMTP server', server, async value => {
+      await this.api.rpc.smtp.update({ id, ...this.server(value) })
+      if (value.name && value.name !== server.name) {
+        await this.api.rpc.smtp.rename({ id, name: value.name })
+      }
+    })
   }
 
   private async formSpec() {
@@ -109,35 +77,55 @@ export class SmtpServerForm {
     }
   }
 
-  private open(
+  private async open(
     label: 'Add SMTP server' | 'Edit SMTP server',
-    value: object | undefined,
+    server: T.SmtpServer | undefined,
     save: (value: typeof this.spec._TYPE) => Promise<void>,
   ) {
-    return new Promise<void>(async resolve => {
-      this.formDialog
-        .open(FormComponent, {
-          label,
-          data: {
-            spec: await this.formSpec(),
-            value,
-            note: value
-              ? {
-                  text: this.i18n.transform(
-                    'Leave the password empty to keep it.',
-                  ),
-                }
-              : undefined,
-            buttons: [
-              {
-                text: this.i18n.transform('Save'),
-                handler: async (input: typeof this.spec._TYPE) =>
-                  this.tasks.run(() => save(input), 'Saving'),
-              },
-            ],
+    const spec = await this.formSpec()
+    const { variants } = spec['provider'] as IST.ValueSpecUnion
+    const value = server && {
+      name: server.name,
+      provider: {
+        selection:
+          server.provider && Object.hasOwn(variants, server.provider)
+            ? server.provider
+            : 'other',
+        value: {
+          host: server.host,
+          security: {
+            selection: server.security,
+            value: { port: String(server.port) },
           },
-        })
-        .subscribe({ complete: resolve })
-    })
+          from: server.from,
+          username: server.username,
+          password: null,
+        },
+      },
+    }
+    await firstValueFrom(
+      this.formDialog.open(FormComponent, {
+        label,
+        data: {
+          spec,
+          value,
+          note: server
+            ? {
+                text: this.i18n.transform(
+                  'Leave the password empty to keep it.',
+                ),
+              }
+            : undefined,
+          buttons: [
+            {
+              text: this.i18n.transform('Save'),
+              handler: (input: typeof this.spec._TYPE) =>
+                this.tasks.run(() => save(input), 'Saving'),
+            },
+          ],
+        },
+      }),
+      { defaultValue: undefined },
+    )
   }
 }

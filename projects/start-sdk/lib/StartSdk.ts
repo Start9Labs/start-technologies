@@ -637,8 +637,8 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       smtp: {
         /**
          * Moves a selection stored by the deprecated `smtpInputSpec` into the server's SMTP
-         * servers and assigns it to this service. Call once, from the `up` migration of the first
-         * version that declares `smtp: true`.
+         * servers and assigns it to this service. Call from the `up` migration of the first version
+         * that declares `smtp: true`. A retry returns the current assignment without updating it.
          */
         importLegacy: (
           effects: Manifest extends { smtp: true } ? Effects : never,

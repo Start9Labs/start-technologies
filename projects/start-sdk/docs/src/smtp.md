@@ -77,6 +77,6 @@ down: IMPOSSIBLE,
 - **system** assigns the server the old server-wide setting became, with `customFrom` as the service's from address.
 - **custom** adds the credentials as a new server, or reuses an identical one, and assigns it.
 
-StartOS accepts one import per service, after the update that first declares `smtp: true`; any later call is refused, and so is one after the user has assigned a server by hand. An app whose own settings hold the credentials, readable only once its daemon is up, passes `{ keepWindow: true }` so a disabled store selection leaves the import open. It then calls `effects.importSmtp` itself, from `main` or a oneshot, with `{ source: { kind: 'value', value }, from: null }`, or `{ source: { kind: 'none' }, from: null }` when the app has nothing to import.
+StartOS accepts one import per service, after the update that first declares `smtp: true`. A retry after the window closes returns the current assignment and leaves it unchanged, including when the user chose a server or None. An app whose own settings hold the credentials, readable only once its daemon is up, passes `{ keepWindow: true }` so a disabled store selection leaves the import open. It then calls `effects.importSmtp` itself, from `main` or a oneshot, with `{ source: { kind: 'value', value }, from: null }`, or `{ source: { kind: 'none' }, from: null }` when the app has nothing to import.
 
 Remove the package's SMTP action, its stored selection and any `getSystemSmtp` calls in the same version.

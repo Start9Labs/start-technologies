@@ -21,7 +21,7 @@ You need credentials from a provider that will send mail for you. [SMTP Credenti
 
 1. From the server's menu, choose **Send test email** and send yourself a test. Remember to check your spam folder. If the email goes to spam, mark it as not spam.
 
-You can add as many servers as you like. The **Used by** column shows which services send through each one; removing a server stops their email.
+You can add as many servers as you like. The **Used by** column shows services assigned to each server. Removing the server migrated from the old system-wide setting also turns off mail for services still using that setting.
 
 ## Assigning a Server to a Service
 
@@ -33,4 +33,4 @@ You can add as many servers as you like. The **Used by** column shows which serv
 
 The server you choose replaces any email settings made inside the service itself.
 
-When a service is updated to a version that supports this page, the SMTP settings it already had are added to the list of servers and assigned to it automatically, so it keeps sending mail. Identical settings used by several services become one server.
+When a service is updated to a version that supports this page, the SMTP settings it already had are added to the list of servers and assigned to it automatically, so it keeps sending mail. Identical settings used by several services become one server. Once moved, these settings live in StartOS and are not part of a [backup](backups.md#what-a-backup-does-not-include).
