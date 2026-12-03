@@ -5209,6 +5209,13 @@ tunnel.api.invalid-name:
   fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
   pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
 
+tunnel.api.wireguard-apply-failed:
+  en_US: 'The change was saved but could not be fully applied. Restart the StartTunnel service to apply the saved configuration.'
+  de_DE: 'Die Änderung wurde gespeichert, konnte aber nicht vollständig angewendet werden. Starten Sie den StartTunnel-Dienst neu, um die gespeicherte Konfiguration anzuwenden.'
+  es_ES: 'Se guardó el cambio, pero no se pudo aplicar por completo. Reinicie el servicio StartTunnel para aplicar la configuración guardada.'
+  fr_FR: 'La modification a été enregistrée, mais son application est incomplète. Redémarrez le service StartTunnel pour appliquer la configuration enregistrée.'
+  pl_PL: 'Zmiana została zapisana, ale nie udało się jej w pełni zastosować. Uruchom ponownie usługę StartTunnel, aby zastosować zapisaną konfigurację.'
+
 tunnel.forward.pcp.already-auto-dnat-other-client:
   en_US: '%{source} is already an automatic DNAT forward for another client'
   de_DE: '%{source} ist bereits eine automatische DNAT-Weiterleitung für einen anderen Client'

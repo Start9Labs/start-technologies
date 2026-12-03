@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { FormsModule } from '@angular/forms'
-import { ErrorService, TaskService } from '@start9labs/shared'
+import { DialogService, ErrorService, TaskService } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiComparator, TuiTable } from '@taiga-ui/addon-table'
@@ -23,7 +23,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
 import { TunnelData } from 'src/app/services/patch-db/data-model'
 import { DEVICES_ADD } from './add'
-import { DEVICES_CONFIG } from './config'
+import {
+  DEFAULT_DEVICE_ENDPOINT,
+  DEVICES_CONFIG,
+  DeviceConfigData,
+} from './config'
 import { deviceIpv6, MappedDevice } from './utils'
 
 type DeviceRow = { name: string; subnet: { name: string }; ip: string }
@@ -312,6 +316,8 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
 })
 export default class Devices {
   private readonly dialogs = inject(TuiResponsiveDialogService)
+  private readonly configDialogs = inject(DialogService)
+  private readonly defaultEndpoint = inject(DEFAULT_DEVICE_ENDPOINT)
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
   private readonly errorService = inject(ErrorService)
@@ -433,31 +439,38 @@ export default class Devices {
   }
 
   protected onConfig({ subnet, ip }: MappedDevice) {
-    this.openConfig(subnet.range, ip)
+    this.openConfig({ subnet: subnet.range, ip })
   }
 
-  private openConfig(subnet: string, ip: string, rotate = false) {
-    this.dialogs
-      .open(DEVICES_CONFIG, {
-        data: { subnet, ip, rotate },
-        closable: false,
-        size: 'm',
-      })
+  private openConfig(data: DeviceConfigData) {
+    this.configDialogs
+      .openComponent(DEVICES_CONFIG, { data, closable: false, size: 'm' })
       .subscribe()
   }
 
   protected onRotateKeys({ subnet, ip }: MappedDevice): void {
-    this.dialogs
-      .open(TUI_CONFIRM, {
-        label: this.i18n.transform('Rotate keys?'),
+    this.configDialogs
+      .openConfirm({
+        label: 'Rotate keys?',
         data: {
-          content: this.i18n.transform(
-            'The device stays disconnected until you import its new config. Its forwards and pinholes are kept.',
-          ),
+          content:
+            'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.',
+          yes: 'Rotate keys',
+          no: 'Cancel',
         },
       })
       .pipe(filter(Boolean))
-      .subscribe(() => this.openConfig(subnet.range, ip, true))
+      .subscribe(() =>
+        this.tasks.run(async () => {
+          const device = { subnet: subnet.range, ip }
+          const endpoint = this.defaultEndpoint
+          const config = await this.api.rpc.device.rotateKeys({
+            ...device,
+            endpoint,
+          })
+          this.openConfig({ ...device, initial: { endpoint, config } })
+        }),
+      )
   }
 
   protected onDelete({ subnet, ip }: MappedDevice): void {
