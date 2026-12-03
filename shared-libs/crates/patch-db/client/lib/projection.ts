@@ -516,12 +516,13 @@ export function extension(
   value: unknown,
 ): Operation<unknown>[] {
   const ops: Operation<unknown>[] = []
-  const set = (path: string[], inArray: boolean, value: unknown) =>
+  const set = (path: string[], inArray: boolean, value: unknown) => {
     ops.push({
       op: inArray || !path.length ? PatchOp.REPLACE : PatchOp.ADD,
       path: pathFromArray(path),
       value: projectValue(wider, path, value),
     } as Operation<unknown>)
+  }
   const walk = (path: string[], inArray: boolean, value: unknown) => {
     if (gains(held, wider, path)) return set(path, inArray, value)
     if (wholeBelow(held, path)) return
