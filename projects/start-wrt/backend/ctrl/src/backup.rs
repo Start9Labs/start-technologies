@@ -390,17 +390,22 @@ async fn restore(
                                 Error::new(eyre!("Failed to read upload: {e}"), ErrorKind::Network)
                             })?;
 
-                    let tmp = Path::new("/tmp/backup-restore.tar.gz");
                     let (listing, log_history) = async {
                         let archive = decrypted_archive(body_bytes.into(), password).await?;
-                        let listing = prepare_restore_archive(tmp, archive).await?;
+                        let dir = tempfile::Builder::new()
+                            .prefix("startwrt-restore-")
+                            .tempdir_in("/tmp")?;
+                        let tmp = dir.path().join("backup.tar.gz");
+                        let listing = prepare_restore_archive(&tmp, archive).await?;
                         let log_history = crate::logs::snapshot_history(Path::new("/")).await;
                         let applied = Command::new("sysupgrade")
                             .arg("--restore-backup")
-                            .arg(tmp)
+                            .arg(&tmp)
                             .invoke(ErrorKind::Filesystem.into())
                             .await;
-                        remove_temp_file(tmp).await;
+                        if let Err(e) = dir.close() {
+                            tracing::warn!("failed to remove temporary backup directory: {e}");
+                        }
                         applied?;
                         Ok::<_, Error>((listing, log_history))
                     }
@@ -859,7 +864,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_restore_archive_strips_activity_log_and_cleans_up_invalid_archive() {
+    async fn prepared_restore_preserves_local_history_when_extracted() {
         let tmp_dir = tempfile::tempdir().unwrap();
 
         let archive = build_tar_gz(&[
@@ -871,6 +876,8 @@ mod tests {
             ),
             ("var/lib/startwrt/activity.db", 0o644, None, b"backup-db"),
             ("var/lib/startwrt/activity.db-journal", 0o644, None, b"j"),
+            ("etc/startwrt/activity.db", 0o644, None, b"legacy-db"),
+            ("etc/startwrt/activity.db-journal", 0o644, None, b"legacy-j"),
         ]);
         let ok_path = tmp_dir.path().join("valid-restore.tar.gz");
         let listing = prepare_restore_archive(&ok_path, Zeroizing::new(archive))
@@ -878,8 +885,31 @@ mod tests {
             .unwrap();
         assert!(listing.contains("etc/config/system"));
         assert!(!listing.contains("activity.db"), "{listing}");
-        assert!(ok_path.exists());
 
+        let root = tmp_dir.path().join("router");
+        let local = root.join(crate::activity::ACTIVITY_DB.trim_start_matches('/'));
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"local history").unwrap();
+        Command::new("tar")
+            .arg("-C")
+            .arg(&root)
+            .arg("-xzf")
+            .arg(&ok_path)
+            .invoke(ErrorKind::Filesystem.into())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), b"local history");
+        assert!(!local.with_file_name("activity.db-journal").exists());
+        assert!(!root.join(crate::migrate::LEGACY_ACTIVITY_DB).exists());
+        assert_eq!(
+            std::fs::read(root.join("etc/config/system")).unwrap(),
+            b"config system 'restored'\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_restore_archive_rejects_invalid_and_oversized_archives() {
+        let tmp_dir = tempfile::tempdir().unwrap();
         let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
         let chunk = vec![0u8; 1 << 20];
         for _ in 0..(MAX_BACKUP_BYTES >> 20) {
