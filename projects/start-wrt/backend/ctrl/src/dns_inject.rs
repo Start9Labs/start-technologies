@@ -501,22 +501,23 @@ struct ProfileLease<'a> {
     served_here: bool,
 }
 
+/// Unattributed lease files cannot place a device in a profile.
 fn newest_profile_leases<'a>(
     snapshot: &'a NetSnapshot,
     leases: &'a [DhcpLease],
 ) -> BTreeMap<&'a str, ProfileLease<'a>> {
     let mut newest: BTreeMap<&str, ProfileLease<'_>> = BTreeMap::new();
     for lease in leases {
+        let Some(instance) = lease.instance.as_deref() else {
+            continue;
+        };
         let Ok(ip) = lease.ip.parse::<Ipv4Addr>() else {
             continue;
         };
         let Some(profile) = profile_for(&snapshot.profiles, ip) else {
             continue;
         };
-        let instance_profile = lease
-            .instance
-            .as_deref()
-            .and_then(|instance| instance.strip_prefix("dns_"));
+        let instance_profile = instance.strip_prefix("dns_");
         if instance_profile.is_some_and(|interface| interface != profile.interface) {
             continue;
         }
@@ -549,12 +550,14 @@ fn servable_device_name<'a>(
     Some((name, assigned.is_some()))
 }
 
+/// Durable claims require a lease from the profile's own instance.
 fn lease_observations(
     snapshot: &NetSnapshot,
     newest: &BTreeMap<&str, ProfileLease<'_>>,
 ) -> Vec<Observation> {
     newest
         .values()
+        .filter(|current| current.served_here)
         .filter_map(|current| {
             let hostname = current.lease.sent_hostname();
             servable_device_name(snapshot, &current.lease.mac, hostname)?;
@@ -2532,6 +2535,7 @@ mod tests {
         assert_eq!(rendered[0], "192.168.1.110 debian.lan\n");
         assert_eq!(rendered[1], rendered[0]);
         assert_eq!(rendered[2], "");
+        assert!(remember_leases(&snapshot, &leases).is_empty());
     }
 
     #[test]
@@ -2660,7 +2664,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&remembered).unwrap()).unwrap();
         snapshot.profiles[0].gateway = [192, 168, 2, 1].into();
         snapshot.profiles[2].gateway = [192, 168, 1, 1].into();
-        let leases = [
+        let mut leases = [
             lease(
                 "dns_guest",
                 "AB:00:00:00:00:02",
@@ -2678,6 +2682,13 @@ mod tests {
             rendered,
             "an instance still holding an old lease cannot transfer the name"
         );
+        leases[1].instance = None;
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered),
+            rendered,
+            "a stopped instance's old lease cannot transfer the name"
+        );
+        assert!(!remember_leases(&snapshot, &leases).contains_key(&leases[1].mac));
     }
 
     #[test]
