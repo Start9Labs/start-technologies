@@ -147,6 +147,7 @@ fn defer_if_expired(ctx: &TunnelContext, key: &LeaseKey, now: Instant) {
 
 /// Reap every lapsed auto mapping, returning the soonest still-pending expiry
 /// (the reaper's next wake-up), or `None` if no leases remain.
+/// A mapping whose removal fails keeps its lease for a retry.
 async fn reap_expired(ctx: &TunnelContext) -> Option<Instant> {
     let now = Instant::now();
     let expired = ctx.leases.peek(|l| expired_keys(l, now));
@@ -155,16 +156,7 @@ async fn reap_expired(ctx: &TunnelContext) -> Option<Instant> {
             LeaseKey::Dnat(source) => reap_dnat(ctx, source.clone(), now).await,
             LeaseKey::Sni { source, hostname } => reap_sni(ctx, *source, hostname, now).await,
             LeaseKey::SniFallback(source) => reap_sni_fallback(ctx, *source, now).await,
-            LeaseKey::Pinhole(k) => {
-                if ctx
-                    .leases
-                    .peek(|l| l.get(&key).is_none_or(|exp| *exp > now))
-                {
-                    continue;
-                }
-                reap_pinhole(ctx, k.clone()).await;
-                remove_if_expired(ctx, &key, now);
-            }
+            LeaseKey::Pinhole(k) => reap_pinhole(ctx, k.clone(), now).await,
         }
     }
     ctx.leases.peek(|l| l.values().min().copied())
@@ -290,7 +282,14 @@ async fn reap_sni_fallback(ctx: &TunnelContext, source: SocketAddrV4, now: Insta
     }
 }
 
-async fn reap_pinhole(ctx: &TunnelContext, key: PinholeAddress) {
+async fn reap_pinhole(ctx: &TunnelContext, key: PinholeAddress, now: Instant) {
+    let lease_key = LeaseKey::Pinhole(key.clone());
+    if ctx
+        .leases
+        .peek(|l| l.get(&lease_key).is_none_or(|exp| *exp > now))
+    {
+        return;
+    }
     if crate::tunnel::forward::pinhole::remove_pinhole(
         ctx,
         *key.ip(),
@@ -301,6 +300,21 @@ async fn reap_pinhole(ctx: &TunnelContext, key: PinholeAddress) {
     .await
     {
         tracing::info!("PCP lease lapsed: removed auto pinhole {key}");
+        remove_if_expired(ctx, &lease_key, now);
+        return;
+    }
+    let retained = ctx
+        .db
+        .peek()
+        .await
+        .as_pinholes6()
+        .de()
+        .log_err()
+        .is_none_or(|pinholes| pinholes.0.get(&key).is_some_and(|ph| ph.auto));
+    if retained {
+        defer_if_expired(ctx, &lease_key, now);
+    } else {
+        remove_if_expired(ctx, &lease_key, now);
     }
 }
 
@@ -492,7 +506,10 @@ mod tests {
         let (_dir_err, ctx_err) = TunnelContext::for_test(TunnelDatabase::default()).await;
         ctx_err
             .db
-            .put(&ROOT, &imbl_value::json!({ "portForwards": "corrupt" }))
+            .put(
+                &ROOT,
+                &imbl_value::json!({ "portForwards": "corrupt", "pinholes6": "corrupt" }),
+            )
             .await
             .unwrap();
         let before = Instant::now();
@@ -503,11 +520,15 @@ mod tests {
             );
             l.insert(dead_route_key.clone(), before - Duration::from_secs(1));
             l.insert(fb_key.clone(), before - Duration::from_secs(1));
+            l.insert(
+                LeaseKey::Pinhole("[2001:db8::2]:443".parse().unwrap()),
+                before - Duration::from_secs(1),
+            );
         });
         let next = reap_expired(&ctx_err).await.expect("backoff deadline");
         assert!(next >= before + REAP_RETRY_BACKOFF);
         ctx_err.leases.peek(|l| {
-            assert_eq!(l.len(), 3);
+            assert_eq!(l.len(), 4);
             assert!(l.values().all(|exp| *exp >= before + REAP_RETRY_BACKOFF));
         });
     }
