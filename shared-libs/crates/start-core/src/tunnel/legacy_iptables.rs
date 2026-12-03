@@ -12,37 +12,40 @@ const PRE_RELEASE_WG_RULES: [&str; 2] = [
     "-A FORWARD -i wg-start-tunnel -m conntrack --ctstate NEW -j ACCEPT",
 ];
 
-/// Diagnoses legacy `FORWARD DROP` state without changing live or saved firewall rules.
-pub(super) async fn warn_if_blocking() {
-    let mut sources = Vec::new();
+/// StartTunnel owns the host firewall. The nftables forwarding policy must already be active.
+pub(super) async fn reset_pre_release_forward_policy() {
     for backend in ["iptables-legacy", "iptables-nft"] {
         let save = format!("{backend}-save");
-        match Command::new(&save).invoke(ErrorKind::Network).await {
-            Ok(ruleset) => {
-                if has_pre_release_forward_drop(&String::from_utf8_lossy(&ruleset)) {
-                    sources.push(format!("live {backend}"));
-                }
+        let ruleset = match Command::new(&save).invoke(ErrorKind::Network).await {
+            Ok(ruleset) => ruleset,
+            Err(e) => {
+                tracing::debug!("{save}: {e}");
+                continue;
             }
-            Err(e) => tracing::debug!("{save}: {e}"),
+        };
+        if has_pre_release_forward_drop(&String::from_utf8_lossy(&ruleset)) {
+            match Command::new(backend)
+                .args(["-w", "5", "-P", "FORWARD", "ACCEPT"])
+                .invoke(ErrorKind::Network)
+                .await
+            {
+                Ok(_) => tracing::info!(
+                    "Reset the StartTunnel pre-release FORWARD policy to ACCEPT in {backend}"
+                ),
+                Err(e) => tracing::warn!(
+                    "Could not reset the StartTunnel pre-release FORWARD policy in {backend}: {e}"
+                ),
+            }
         }
     }
     match maybe_read_file_to_string(SAVED_RULESET).await {
         Ok(Some(ruleset)) if has_pre_release_forward_drop(&ruleset) => {
-            sources.push(format!("saved {SAVED_RULESET}"));
+            tracing::warn!(
+                "{SAVED_RULESET} still contains the StartTunnel pre-release FORWARD DROP policy and may restore it at boot"
+            );
         }
         Ok(_) => (),
         Err(e) => tracing::debug!("{SAVED_RULESET}: {e}"),
-    }
-    if !sources.is_empty() {
-        tracing::warn!(
-            "Found a FORWARD DROP policy alongside the StartTunnel 0.4.0 pre-release \
-             WireGuard rule in {}. This policy may block port forwards added since the \
-             upgrade when the ruleset is active. If DROP is left over from the pre-release, \
-             set the FORWARD policy to ACCEPT in the affected backends and any ruleset \
-             restored at boot. If DROP is intentional, allow the intended forwards in that \
-             ruleset instead. StartTunnel's nftables forwarding policy still applies.",
-            sources.join(", ")
-        );
     }
 }
 

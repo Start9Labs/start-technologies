@@ -522,7 +522,7 @@ impl TunnelContext {
         tokio::spawn(crate::tunnel::forward::igd::run(ctx.clone()));
         tokio::spawn(crate::tunnel::forward::lease::run(ctx.clone()));
         #[cfg(target_os = "linux")]
-        tokio::spawn(crate::tunnel::legacy_iptables::warn_if_blocking());
+        tokio::spawn(crate::tunnel::legacy_iptables::reset_pre_release_forward_policy());
 
         Ok(ctx)
     }
