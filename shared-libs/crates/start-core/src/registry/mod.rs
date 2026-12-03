@@ -19,7 +19,8 @@ use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfoMiddleware;
 use crate::registry::os::index::OsIndex;
-use crate::registry::package::index::{PackageIndex, ReaderParams};
+use crate::registry::package::index::{PackageIndex, Requester, RequesterParams};
+use crate::registry::reader::ReaderKey;
 use crate::registry::signer::SignerInfo;
 use crate::rpc_continuations::{Guid, RpcContinuations};
 use crate::s9pk::manifest::LocaleString;
@@ -40,6 +41,7 @@ mod migrations;
 pub mod mirror;
 pub mod os;
 pub mod package;
+pub mod reader;
 pub mod signer;
 pub mod sync;
 pub mod upstream;
@@ -86,12 +88,24 @@ pub struct FullIndex {
     pub signers: BTreeMap<Guid, SignerInfo>,
     #[serde(default)]
     pub trust_signers: BTreeSet<Guid>,
+    /// Keys allowed to read the private s9pks that list them. Admin-only.
+    #[serde(default)]
+    pub readers: BTreeMap<Guid, ReaderKey>,
 }
 
 rpc_toolkit::reflect_ts!(FullIndex);
 rpc_toolkit::ts_export!(FullIndex, namespaces = [""]);
 
 impl Model<FullIndex> {
+    /// Drops what the requester cannot see, and the reader directory for non-admins.
+    pub fn retain_visible(&mut self, requester: Option<&Requester>) -> Result<(), Error> {
+        self.as_package_mut().retain_visible(requester)?;
+        if !requester.is_some_and(|requester| requester.admin) {
+            self.as_readers_mut().ser(&BTreeMap::new())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn retain_registered_package_signatures(&mut self) -> Result<(), Error> {
         let signers = self.as_signers().de()?;
         self.as_package_mut().mutate(|packages| {
@@ -133,12 +147,12 @@ impl Model<FullIndex> {
 
 pub async fn get_full_index(
     ctx: RegistryContext,
-    params: ReaderParams,
+    params: RequesterParams,
 ) -> Result<FullIndex, Error> {
     let db = ctx.db.peek().await;
-    let reader = params.reader(&db)?;
+    let requester = params.requester(&db)?;
     let mut index = db.into_index();
-    index.as_package_mut().retain_visible(reader.as_ref())?;
+    index.retain_visible(requester.as_ref())?;
     index.de()
 }
 
@@ -216,18 +230,36 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
     use axum::extract as x;
     use axum::routing::{any, get};
     let server = registry_server(ctx.clone());
-    let continuation = get({
+    let plaintext = get({
         let ctx = ctx.clone();
         move |x::Path(path): x::Path<String>, ws: axum::extract::ws::WebSocketUpgrade| async move {
             match Guid::from(&path) {
-                None => {
-                    tracing::debug!("No Guid Path");
-                    bad_request()
+                None => bad_request(),
+                Some(guid) => {
+                    crate::middleware::auth::session::redeem_plaintext_continuation(
+                        &ctx.rpc_continuations,
+                        guid,
+                        ws,
+                    )
+                    .await
                 }
-                Some(guid) => match ctx.rpc_continuations.get_ws_handler(&guid).await {
-                    Some(cont) => cont.on_upgrade(ws, guid),
-                    _ => not_found(),
-                },
+            }
+        }
+    });
+    let encrypted = get({
+        let ctx = ctx.clone();
+        move |x::Path(path): x::Path<String>, request: x::Request| async move {
+            match Guid::from(&path) {
+                None => bad_request(),
+                Some(guid) => {
+                    crate::middleware::auth::session::redeem_encrypted_continuation(
+                        &ctx,
+                        &ctx.rpc_continuations,
+                        guid,
+                        request,
+                    )
+                    .await
+                }
             }
         }
     });
@@ -246,11 +278,11 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
         )
         .route(
             &format!("{}/{{*path}}", RpcSessionUpgrader::PATH),
-            continuation.clone(),
+            encrypted,
         )
         .route(
             &format!("{}/{{*path}}", RpcContinuations::LEGACY_WS_PATH),
-            continuation,
+            plaintext,
         )
         .route(
             "/rest/rpc/{*path}",

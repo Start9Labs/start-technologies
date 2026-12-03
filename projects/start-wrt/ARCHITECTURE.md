@@ -68,7 +68,7 @@ Additional HTTP routes:
 
 - `POST /api/setup/flash` — legacy NDJSON flash observation; the wizard uses typed `setup.flash` over encrypted RPC
 - `GET|POST /rest/rpc/{guid}` — Continuation endpoint for backup/restore/diagnostics
-- `GET /rpc/v2/{guid}` — legacy WebSocket continuation for update progress and live logs; the web UI streams both over encrypted RPC. `/ws/rpc/{guid}` remains a compatibility alias
+- `GET /rpc/v2/{guid}` — encrypted GUID WebSocket continuation for update progress and live logs; `GET /ws/rpc/{guid}` redeems the same capability in plaintext. The web UI streams both over encrypted RPC.
 - `GET /static/local-root-ca.crt`, `GET /static/local-root-ca.mobileconfig` — Root CA download, as a certificate or an Apple configuration profile (no auth)
 - `/cgi-bin/*`, `/luci-static/*`, `/ubus/*` — LuCI reverse proxy (localhost:8080), HTTPS only (plain HTTP redirects); `/luci` redirects to `/cgi-bin/luci`
 - Fallback — Serves embedded web UI
@@ -109,11 +109,11 @@ The core concept. Each profile creates:
 
 Devices receive a profile based on how they join the network:
 
-| Entry Point     | Mechanism                                                                                                                                                                                       |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **WiFi**        | One SSID, many passwords. Each password maps to a profile via `wpa_psk_file` with dynamic VLAN.                                                                                                 |
-| **Ethernet**    | Bridge VLAN port assignments — each physical port tagged to a profile's VLAN. OpenWrt maps UCI `bridge-vlan` config to DSA hardware tables or software bridge filtering depending on the board. |
-| **Inbound VPN** | Each WireGuard server interface bound to a profile.                                                                                                                                             |
+| Entry Point     | Mechanism                                                                                                                                                                                                                                                      |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **WiFi**        | One SSID, many passwords. Each password maps to a profile via `wpa_psk_file` with dynamic VLAN.                                                                                                                                                                |
+| **Ethernet**    | Bridge VLAN port assignments — each physical port tagged to a profile's VLAN, or a trunk carrying every profile tagged for a managed switch. OpenWrt maps UCI `bridge-vlan` config to DSA hardware tables or software bridge filtering depending on the board. |
+| **Inbound VPN** | Each WireGuard server interface bound to a profile.                                                                                                                                                                                                            |
 
 Profile orchestration spans five UCI configs: `startwrt`, `network`, `firewall`, `dhcp`, `wireless`.
 A profile save rewrites only the firewall sections named `profile_<interface>_*`; sections added in LuCI

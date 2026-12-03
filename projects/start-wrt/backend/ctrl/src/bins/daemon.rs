@@ -9,6 +9,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{header, Response};
 use axum::routing::{any, get, post};
 use axum::{Extension, Json};
+use futures::future::Either;
 use startos::middleware::auth::local::LocalAuthContext;
 use startos::middleware::auth::session::RpcSessionUpgrader;
 use startos::net::tls::TlsListener;
@@ -35,7 +36,7 @@ fn ndjson_error(message: &str) -> Response<Body> {
         .unwrap()
 }
 
-async fn ws_continuation_handler(
+async fn plaintext_continuation_handler(
     axum::extract::Path(guid): axum::extract::Path<String>,
     ws: axum::extract::ws::WebSocketUpgrade,
     Extension(continuations): Extension<Arc<RpcContinuations>>,
@@ -46,10 +47,29 @@ async fn ws_continuation_handler(
     let Some(guid) = continuations::Guid::from(&guid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+    startos::middleware::auth::session::redeem_plaintext_continuation(&continuations, guid, ws)
+        .await
+}
+
+async fn encrypted_continuation_handler(
+    axum::extract::Path(guid): axum::extract::Path<String>,
+    Extension(ctx): Extension<ServerContext>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let Some(guid) = continuations::Guid::from(&guid) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let continuations = ctx.continuations.clone();
+    startos::middleware::auth::session::redeem_encrypted_continuation(
+        &ctx,
+        &continuations,
+        guid,
+        request,
+    )
+    .await
 }
 
 pub(crate) async fn setup_flash_handler(
@@ -189,8 +209,8 @@ async fn inner_main() -> Result<(), Error> {
         if let Err(e) = crate::init::restore_wifi_if_needed().await {
             tracing::error!("WiFi auto-restore failed: {e}");
         }
-        if let Err(e) = crate::wifi::heal_channel_widths("/etc/config").await {
-            tracing::error!("WiFi channel width repair failed: {e}");
+        if let Err(e) = crate::wifi::heal_channels("/etc/config").await {
+            tracing::error!("WiFi channel repair failed: {e}");
         }
 
         // netifd raises the radios at boot whatever the blackout schedule says.
@@ -377,11 +397,11 @@ async fn inner_main() -> Result<(), Error> {
         // HTTP/2 WebSockets upgrade with CONNECT.
         .route(
             &format!("{}/{{guid}}", RpcSessionUpgrader::PATH),
-            any(ws_continuation_handler),
+            any(encrypted_continuation_handler),
         )
         .route(
             &format!("{}/{{guid}}", RpcContinuations::LEGACY_WS_PATH),
-            any(ws_continuation_handler),
+            any(plaintext_continuation_handler),
         )
         .route("/api/setup/flash", post(setup_flash_handler))
         // Root CA download (no auth required)
@@ -441,7 +461,13 @@ async fn inner_main() -> Result<(), Error> {
         let https_listener = startos::net::utils::bind_tokio_listener_reuse_port(https_addr)
             .with_kind(ErrorKind::Network)?;
         tracing::info!("HTTPS listening on {}", https_addr);
-        let tls = TlsListener::new(https_listener, tls);
+        let remote_access = crate::port_control::PORT_CONTROL
+            .get()
+            .and_then(|pc| pc.take_ui_handoff());
+        let tls = TlsListener::new(
+            vec![Either::Left(https_listener), Either::Right(remote_access)],
+            tls,
+        );
         listeners.insert(WebserverListener::Https, tls.into_dyn());
     } else {
         tracing::warn!("HTTPS disabled — TLS setup failed, serving HTTP only");

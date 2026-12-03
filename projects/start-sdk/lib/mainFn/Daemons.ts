@@ -74,7 +74,7 @@ export type Ready = {
    *
    * The SDK ships several built-in helpers on `sdk.healthCheck`:
    * - `checkPortListening` — checks whether a TCP port is listening or a UDP port is bound
-   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response
+   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response, or on those its `accept` option allows
    * - `runHealthScript` — runs a command in a subcontainer and succeeds on exit 0
    *
    * @example
@@ -85,8 +85,10 @@ export type Ready = {
    *     errorMessage: 'Web server is not listening',
    *   })
    * ```
+   *
+   * The signal aborts when the check stops; its result is then discarded.
    */
-  fn: () => Promise<HealthCheckResult> | HealthCheckResult
+  fn: (signal: AbortSignal) => Promise<HealthCheckResult> | HealthCheckResult
   /**
    * Duration in milliseconds during which `failure` results are reported
    * as `starting` instead, giving the daemon time to initialize without

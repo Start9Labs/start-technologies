@@ -1,36 +1,34 @@
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use futures::future::Either;
 use tokio::net::TcpListener;
 
 use super::ipv4_listener_addr;
 use crate::net::web_server::{Accept, AcceptStream, TcpMetadata};
 use crate::prelude::*;
-use crate::tunnel::forward::sni::{FallbackSource, SniDemux};
+use crate::tunnel::forward::sni::{FallbackSource, LocalHandoff, LocalSink, SniDemux};
 
 pub(crate) struct UiListener {
-    listeners: Vec<TcpListener>,
-    fallback: Option<(Arc<SniDemux>, SocketAddrV4, SocketAddrV4)>,
+    listeners: Vec<Either<TcpListener, LocalHandoff>>,
+    fallback: Option<(Arc<SniDemux>, SocketAddrV4, LocalSink)>,
 }
 
 impl UiListener {
     pub(crate) fn bind(addr: SocketAddr, sni: Arc<SniDemux>) -> Result<Self, Error> {
         let mut listeners = Vec::new();
         if let Some(addr) = direct_ipv6_addr(addr) {
-            listeners.push(crate::net::utils::bind_tokio_listener_v6_only(addr)?);
+            listeners.push(Either::Left(
+                crate::net::utils::bind_tokio_listener_v6_only(addr)?,
+            ));
         }
         let fallback = if let Some(external) = ipv4_listener_addr(addr) {
-            let listener = crate::net::utils::bind_tokio_listener(
-                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into(),
-            )?;
-            let SocketAddr::V4(target) = listener.local_addr()? else {
-                unreachable!()
-            };
+            let (sink, handoff) = LocalHandoff::channel();
             sni.register_local_fallback(
                 *external.ip(),
                 external.port(),
-                target,
+                sink.clone(),
                 FallbackSource::Any,
             )
             .map_err(|code| {
@@ -43,8 +41,8 @@ impl UiListener {
                     ErrorKind::Network,
                 )
             })?;
-            listeners.push(listener);
-            Some((sni, external, target))
+            listeners.push(Either::Right(handoff));
+            Some((sni, external, sink))
         } else {
             None
         };
@@ -85,15 +83,15 @@ impl Accept for UiListener {
 
 impl Drop for UiListener {
     fn drop(&mut self) {
-        if let Some((sni, external, target)) = &self.fallback {
-            sni.unregister_fallback(*external.ip(), external.port(), *target);
+        if let Some((sni, external, sink)) = &self.fallback {
+            sni.unregister_local_fallback(*external.ip(), external.port(), sink);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv6Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -117,14 +115,25 @@ mod tests {
         UiListener::check_available((Ipv6Addr::UNSPECIFIED, port).into()).unwrap();
     }
 
+    /// A probed port can be taken by a parallel test before it is bound again.
+    fn bind_on_free_port(ip: Ipv6Addr) -> (UiListener, u16) {
+        for _ in 0..16 {
+            let port = std::net::TcpListener::bind((ip, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            if let Ok(ui) = UiListener::bind((ip, port).into(), SniDemux::new()) {
+                return (ui, port);
+            }
+        }
+        panic!("no free port on {ip}");
+    }
+
     #[tokio::test]
     async fn ui_ipv6_and_dual_stack_listeners_remain_reachable() {
         for ip in [Ipv6Addr::LOCALHOST, Ipv6Addr::UNSPECIFIED] {
-            let probe = std::net::TcpListener::bind((ip, 0)).unwrap();
-            let port = probe.local_addr().unwrap().port();
-            drop(probe);
-            let demux = SniDemux::new();
-            let mut ui = UiListener::bind((ip, port).into(), demux).unwrap();
+            let (mut ui, port) = bind_on_free_port(ip);
             let mut destinations = vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port))];
             if ip.is_unspecified() {
                 destinations.push((Ipv4Addr::LOCALHOST, port).into());
