@@ -113,7 +113,8 @@ async fn setup_or_init(
         server.serve_ui_for(ctx.clone());
 
         let mut shutdown = ctx.shutdown.subscribe();
-        if let Some(shutdown) = shutdown.recv().await.expect("context dropped") {
+        if let Some(mut shutdown) = shutdown.recv().await.expect("context dropped") {
+            ctx.prepare_shutdown(&mut shutdown);
             if let Some(Ok((_, rpc_ctx))) = ctx.result.get() {
                 rpc_ctx.clone().shutdown().await;
             }

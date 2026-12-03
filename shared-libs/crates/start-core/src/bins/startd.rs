@@ -154,22 +154,22 @@ async fn inner_main(
 
 const DB_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Drops the volume export when the database file stays open past the timeout.
+/// Exports only after PatchDB confirms storage has closed.
 async fn close_db_for_export(mut shutdown: Shutdown, db: &Path, timeout: Duration) -> Shutdown {
+    if shutdown.disk_guid.is_none() {
+        return shutdown;
+    }
     match tokio::time::timeout(timeout, PatchDb::close_storage_at(db)).await {
-        Ok(Ok(())) => (),
+        Ok(Ok(())) => return shutdown,
         Ok(Err(e)) => {
-            tracing::error!("Error closing database storage: {e}");
+            tracing::error!("Skipping data volume export: cannot close database storage: {e}");
             tracing::debug!("{e:?}");
         }
         Err(_) => {
-            if shutdown.disk_guid.take().is_some() {
-                tracing::error!(
-                    "Skipping data volume export: database storage did not close in time"
-                );
-            }
+            tracing::error!("Skipping data volume export: database storage did not close in time")
         }
     }
+    shutdown.disk_guid = None;
     shutdown
 }
 
@@ -243,9 +243,9 @@ pub fn main(args: impl IntoIterator<Item = OsString>) {
                 }
             };
             Ok::<_, Error>(match shutdown {
-                Some(shutdown) => Some(
-                    close_db_for_export(shutdown, Path::new(MAIN_DB), DB_CLOSE_TIMEOUT).await,
-                ),
+                Some(shutdown) => {
+                    Some(close_db_for_export(shutdown, Path::new(MAIN_DB), DB_CLOSE_TIMEOUT).await)
+                }
                 None => None,
             })
         });
@@ -330,6 +330,17 @@ mod tests {
             "startd still holds embassy.db open when export runs: {open_fds:?}"
         );
         assert_eq!(shutdown.disk_guid.as_deref(), Some("test-disk-guid"));
+        assert!(shutdown.restart);
+    }
+
+    #[tokio::test]
+    async fn unresolved_db_path_skips_export_and_keeps_power_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, []).unwrap();
+        let db_path = file.join("embassy.db");
+        let shutdown = close_db_for_export(requested(true), &db_path, Duration::from_secs(5)).await;
+        assert!(shutdown.disk_guid.is_none());
         assert!(shutdown.restart);
     }
 

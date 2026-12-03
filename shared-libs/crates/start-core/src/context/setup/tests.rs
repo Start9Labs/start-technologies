@@ -63,6 +63,89 @@ async fn failed_setup_retains_its_error_without_marking_progress_complete() {
     );
 }
 
+#[tokio::test]
+async fn power_actions_during_setup_leave_volume_teardown_to_systemd() {
+    for restart in [false, true] {
+        let (context, _server) = context();
+        context
+            .disk_guid
+            .set(InternedString::intern("test-volume"))
+            .unwrap();
+        let (finish, pending) = oneshot::channel();
+        context
+            .run_setup(|| async move {
+                pending.await.unwrap();
+                Err(Error::new(
+                    eyre!("setup fixture failure"),
+                    ErrorKind::Filesystem,
+                ))
+            })
+            .unwrap();
+        let mut power_action = context.shutdown.subscribe();
+        if restart {
+            crate::setup::restart(context.clone()).await.unwrap();
+        } else {
+            crate::setup::shutdown(context.clone()).await.unwrap();
+        }
+        let mut shutdown = power_action.recv().await.unwrap().unwrap();
+        assert!(shutdown.disk_guid.is_some());
+        context.prepare_shutdown(&mut shutdown);
+        assert!(shutdown.disk_guid.is_none());
+        assert_eq!(shutdown.restart, restart);
+        finish.send(()).unwrap();
+        assert_eq!(
+            observe(&context).await.unwrap_err().kind,
+            ErrorKind::Filesystem
+        );
+    }
+}
+
+#[tokio::test]
+async fn idle_setup_shutdown_keeps_export_and_closes_setup_admission() {
+    let (context, _server) = context();
+    let mut shutdown = Shutdown {
+        disk_guid: Some(InternedString::intern("test-volume")),
+        restart: false,
+    };
+    context.prepare_shutdown(&mut shutdown);
+    assert!(shutdown.disk_guid.is_some());
+    assert_eq!(
+        context
+            .run_setup(|| async { unreachable!() })
+            .unwrap_err()
+            .kind,
+        ErrorKind::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn setup_exit_requires_a_finished_setup() {
+    let (context, _server) = context();
+    let mut exit = context.shutdown.subscribe();
+    assert_eq!(
+        crate::setup::exit(context.clone()).await.unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    assert!(matches!(
+        exit.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    context
+        .run_setup(|| async {
+            Err(Error::new(
+                eyre!("setup fixture failure"),
+                ErrorKind::Filesystem,
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        observe(&context).await.unwrap_err().kind,
+        ErrorKind::Filesystem
+    );
+    crate::setup::exit(context).await.unwrap();
+    assert!(exit.recv().await.unwrap().is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_reservation_runs_the_accepted_closure_and_never_a_rejected_contender() {
     let (context, _server) = context();

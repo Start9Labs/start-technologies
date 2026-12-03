@@ -46,7 +46,6 @@ struct OpenStoreGuard {
 }
 impl Drop for OpenStoreGuard {
     fn drop(&mut self) {
-        // Removes the entry before releasing the mutex.
         if let Ok(mut lock) = OPEN_STORES.lock() {
             lock.remove(&self.path);
         }
@@ -526,18 +525,28 @@ impl PatchDb {
             let _ = store.into_inner().close().await;
         }
     }
-    /// Closes the file in whichever store has it open. Later writes through that store fail.
+    /// Closes this process's database file while existing handles retain read access.
+    ///
+    /// Later writes through those handles fail. The caller must prevent new opens.
+    /// Returns `WouldBlock` if the path is reserved but its store is unavailable.
     pub async fn close_storage_at<P: AsRef<Path>>(path: P) -> Result<(), Error> {
-        let Ok(path) = tokio::fs::canonicalize(path).await else {
-            return Ok(());
+        let path = match tokio::fs::canonicalize(path.as_ref()).await {
+            Ok(path) => path,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => path.as_ref().to_path_buf(),
+            Err(err) => return Err(err.into()),
         };
         let store = OPEN_STORES
             .lock()
             .unwrap()
             .get(&path)
-            .and_then(|open| open.store.upgrade());
+            .map(|open| open.store.upgrade());
         match store {
-            Some(store) => PatchDb { store }.close_storage().await,
+            Some(Some(store)) => PatchDb { store }.close_storage().await,
+            Some(None) => Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "database storage is reserved",
+            )
+            .into()),
             None => Ok(()),
         }
     }
