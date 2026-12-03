@@ -122,7 +122,7 @@ export interface FormContext<Value> {
       display: flex;
       justify-content: flex-end;
       padding: 1rem 0;
-      margin-block-start: var(--app-form-footer-gap, 1rem);
+      margin-block-start: 1rem;
       gap: 1rem;
     }
 

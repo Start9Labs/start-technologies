@@ -908,7 +908,6 @@ export class MockApiService extends ApiService implements StartupApiService {
     },
     'smtp.add': async ({ password, name, ...server }) => {
       await pauseFor(1000)
-      this.mockRejectDuplicateSmtp(server)
       const id = this.guid()
       const value: T.SmtpServer = {
         ...server,
@@ -927,7 +926,6 @@ export class MockApiService extends ApiService implements StartupApiService {
         `/smtpServers/${id}`,
       )
       if (!server) throw new Error('SMTP server not found')
-      this.mockRejectDuplicateSmtp(fields, id)
       await this.mockRevision<unknown>([
         {
           op: PatchOp.REPLACE,
@@ -2302,28 +2300,6 @@ export class MockApiService extends ApiService implements StartupApiService {
 
   private proxyId = 0
   // wifi
-
-  // smtp
-
-  private mockRejectDuplicateSmtp(
-    account: Pick<T.SmtpServer, 'host' | 'port' | 'username'> & {
-      security?: T.SmtpSecurity
-    },
-    except?: string,
-  ) {
-    const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')
-    const existing = Object.entries(servers).find(
-      ([id, server]) =>
-        id !== except &&
-        server.host.trim().toLowerCase() ===
-          account.host.trim().toLowerCase() &&
-        server.port === account.port &&
-        server.security === (account.security ?? 'starttls') &&
-        server.username === account.username,
-    )
-    if (existing)
-      throw new Error(`This account is already set up as ${existing[1].name}`)
-  }
 
   private mockUnassign(packageId: string) {
     const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')

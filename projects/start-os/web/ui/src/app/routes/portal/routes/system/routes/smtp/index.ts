@@ -224,7 +224,6 @@ export default class Smtp {
         required: true,
         default: sender ? senderAddress(sender) : null,
         placeholder: 'Name <you@example.com>',
-        patterns: [utils.Patterns.emailWithName],
       }),
       to: ISB.Value.text({
         name: this.i18n.transform('To'),

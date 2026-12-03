@@ -1,23 +1,11 @@
-import { Component, inject, input, viewChild } from '@angular/core'
-import {
-  takeUntilDestroyed,
-  toObservable,
-  toSignal,
-} from '@angular/core/rxjs-interop'
-import { Router } from '@angular/router'
+import { Component, inject, input } from '@angular/core'
+import { toObservable, toSignal } from '@angular/core/rxjs-interop'
 import { DocsLinkDirective, i18nPipe, TaskService } from '@start9labs/shared'
-import { ISB, T } from '@start9labs/start-core'
+import { ISB } from '@start9labs/start-core'
 import { TuiButton, TuiTitle } from '@taiga-ui/core'
 import { TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
-import {
-  combineLatest,
-  distinctUntilChanged,
-  EMPTY,
-  filter,
-  map,
-  switchMap,
-} from 'rxjs'
+import { combineLatest, distinctUntilChanged, map, switchMap } from 'rxjs'
 
 import { FormComponent } from 'src/app/routes/portal/components/form.component'
 import { senderAddress } from 'src/app/routes/portal/routes/system/routes/smtp/sender'
@@ -27,11 +15,7 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 import { getManifest } from 'src/app/utils/get-package-data'
 
-const NEW_SERVER = '__new__'
-const DOMAIN =
-  '^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$'
-const ACCOUNT =
-  "^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*$"
+const NEW_SERVER_LINK = `~${SMTP_LINK.join('/')}`
 
 @Component({
   template: `
@@ -50,7 +34,7 @@ const ACCOUNT =
         </a>
       </header>
       @if (email(); as config) {
-        @for (form of [config]; track form.key) {
+        @for (form of [config]; track form.assignmentKey) {
           <app-form
             #appForm
             [spec]="form.spec"
@@ -77,17 +61,11 @@ const ACCOUNT =
       margin-block-end: 1rem;
     }
 
-    app-form {
-      --app-form-footer-gap: 2rem;
-      position: relative;
-      display: block;
-    }
-
     .preview {
-      position: absolute;
-      inset-inline: 0;
+      align-self: center;
+      min-inline-size: 0;
       margin: 0;
-      transform: translateY(-2.25rem);
+      margin-inline-end: auto;
       color: var(--tui-text-secondary);
       overflow-wrap: anywhere;
 
@@ -111,25 +89,8 @@ export default class ServiceEmail {
   private readonly tasks = inject(TaskService)
   private readonly i18n = inject(i18nPipe)
   private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
-  private readonly router = inject(Router)
 
   public readonly pkgId = input.required<string>()
-
-  private readonly form = viewChild(FormComponent)
-
-  constructor() {
-    toObservable(this.form)
-      .pipe(
-        switchMap(form => form?.form.valueChanges ?? EMPTY),
-        filter(
-          value =>
-            (value as { smtp?: { value?: { server?: string } } }).smtp?.value
-              ?.server === NEW_SERVER,
-        ),
-        takeUntilDestroyed(),
-      )
-      .subscribe(() => this.router.navigate(SMTP_LINK))
-  }
 
   protected readonly email = toSignal(
     toObservable(this.pkgId).pipe(
@@ -145,9 +106,7 @@ export default class ServiceEmail {
             return {
               pkgId,
               title: pkg ? getManifest(pkg).title : '',
-              servers: Object.fromEntries(
-                Object.entries(servers).map(([id, { name }]) => [id, name]),
-              ),
+              options: this.serverOptions(servers),
               id: assigned?.[0] ?? null,
               from: assigned?.[1].assignments[pkgId]?.from ?? null,
             }
@@ -155,10 +114,10 @@ export default class ServiceEmail {
         ),
       ),
       distinctUntilChanged((a, b) => JSON.stringify(a) === JSON.stringify(b)),
-      switchMap(async ({ pkgId, title, servers, id, from }) => {
-        const spec = this.spec(servers, title)
+      switchMap(async ({ pkgId, title, options, id, from }) => {
+        const spec = this.spec(options, title)
         return {
-          key: JSON.stringify([pkgId, servers, id, from]),
+          assignmentKey: JSON.stringify([pkgId, id, from]),
           spec: await configBuilderToSpec(spec),
           value: {
             smtp: id
@@ -185,11 +144,26 @@ export default class ServiceEmail {
     ),
   )
 
-  private spec(servers: Record<string, string>, title: string) {
-    const values: Record<string, string> = {
-      ...servers,
-      [NEW_SERVER]: this.i18n.transform('New SMTP server'),
+  private serverOptions(servers: DataModel['smtpServers']) {
+    const entries = Object.entries(servers)
+    const newServer = this.i18n.transform('New SMTP server')
+    const counts = new Map([[newServer, 1]])
+    for (const [, { name }] of entries) {
+      counts.set(name, (counts.get(name) ?? 0) + 1)
     }
+    const options: Record<string, string> = Object.fromEntries(
+      entries.map(([id, { name, host, username }], index) => [
+        id,
+        (counts.get(name) ?? 0) > 1
+          ? `${name} — ${username}, ${host} (#${index + 1})`
+          : name,
+      ]),
+    )
+    options[NEW_SERVER_LINK] = newServer
+    return options
+  }
+
+  private spec(values: Record<string, string>, title: string) {
     return ISB.InputSpec.of({
       smtp: ISB.Value.union({
         name: this.i18n.transform('SMTP'),
@@ -204,7 +178,7 @@ export default class ServiceEmail {
             spec: ISB.InputSpec.of({
               server: ISB.Value.select({
                 name: this.i18n.transform('SMTP server'),
-                default: Object.keys(servers)[0] ?? '',
+                default: null,
                 values,
               }),
               domain: ISB.Value.text({
@@ -215,12 +189,6 @@ export default class ServiceEmail {
                 required: true,
                 default: null,
                 placeholder: 'example.com',
-                patterns: [
-                  {
-                    regex: DOMAIN,
-                    description: this.i18n.transform('Must be a valid domain'),
-                  },
-                ],
               }),
               account: ISB.Value.text({
                 name: this.i18n.transform('From account'),
@@ -230,14 +198,6 @@ export default class ServiceEmail {
                 required: true,
                 default: null,
                 placeholder: 'no-reply',
-                patterns: [
-                  {
-                    regex: ACCOUNT,
-                    description: this.i18n.transform(
-                      'Must be a valid account name',
-                    ),
-                  },
-                ],
               }),
               name: ISB.Value.text({
                 name: this.i18n.transform('From name'),
@@ -255,37 +215,29 @@ export default class ServiceEmail {
     })
   }
 
-  /** The address the form describes, once its parts are valid. */
   protected preview(value: unknown) {
-    const from = this.sender(value)
-    return from && senderAddress(from)
-  }
-
-  private sender(value: unknown): T.SmtpSender | null {
-    const { smtp } = value as {
-      smtp?: { selection: string; value: Record<string, string | null> }
-    }
+    const { smtp } = value as Partial<ReturnType<ServiceEmail['spec']>['_TYPE']>
     if (smtp?.selection !== 'enabled') return null
-    const domain = smtp.value['domain']?.trim() ?? ''
-    const account = smtp.value['account']?.trim() ?? ''
-    return new RegExp(DOMAIN).test(domain) && new RegExp(ACCOUNT).test(account)
-      ? { name: smtp.value['name']?.trim() || null, account, domain }
+    const { account, domain, name } = smtp.value
+    const trimmedAccount = account?.trim()
+    const trimmedDomain = domain?.trim()
+    return trimmedAccount && trimmedDomain
+      ? senderAddress({
+          account: trimmedAccount,
+          domain: trimmedDomain,
+          name: name?.trim() || null,
+        })
       : null
   }
 
-  private async save(packageId: string, value: unknown) {
-    const { smtp } = value as {
-      smtp: { selection: string; value: { server: string } }
+  private save(
+    packageId: string,
+    { smtp }: ReturnType<ServiceEmail['spec']>['_TYPE'],
+  ) {
+    if (smtp.selection === 'disabled') {
+      return this.api.rpc.smtp.unassign({ packageId })
     }
-    const from = this.sender(value)
-    if (smtp.selection === 'enabled' && from) {
-      await this.api.rpc.smtp.assign({
-        id: smtp.value.server,
-        packageId,
-        from,
-      })
-    } else {
-      await this.api.rpc.smtp.unassign({ packageId })
-    }
+    const { server, ...from } = smtp.value
+    return this.api.rpc.smtp.assign({ id: server, packageId, from })
   }
 }

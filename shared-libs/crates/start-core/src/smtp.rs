@@ -113,20 +113,24 @@ impl SmtpSender {
 
     fn parse(from: &str) -> Result<Self, Error> {
         let mailbox = from.trim().parse::<lettre::message::Mailbox>()?;
-        Ok(Self {
-            name: mailbox.name.filter(|name| !name.is_empty()),
+        Self {
+            name: mailbox.name,
             account: mailbox.email.user().to_owned(),
             domain: mailbox.email.domain().to_owned(),
-        })
+        }
+        .normalized()
     }
 
-    /// The address as recipients see it, quoted where the name needs it.
+    /// The mailbox address and display name, or an error for invalid input.
     pub fn address(&self) -> Result<String, Error> {
-        Ok(lettre::message::Mailbox::new(
+        let mailbox = lettre::message::Mailbox::new(
             self.name.clone(),
             lettre::Address::new(&self.account, &self.domain)?,
-        )
-        .to_string())
+        );
+        let mut address = String::new();
+        std::fmt::write(&mut address, format_args!("{mailbox}"))
+            .map_err(|_| lettre::address::AddressError::InvalidInput)?;
+        Ok(address)
     }
 }
 
@@ -1169,6 +1173,19 @@ mod tests {
         assert_eq!(
             SmtpSender::parse("Example News <news@example.com>").unwrap(),
             sender(Some("Example News")).normalized().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_sender_with_a_multiline_name_is_rejected() {
+        assert!(
+            SmtpSender {
+                name: Some("Example\nNews".to_owned()),
+                account: "news".to_owned(),
+                domain: "example.com".to_owned(),
+            }
+            .normalized()
+            .is_err()
         );
     }
 
