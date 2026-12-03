@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Usage: node unpublished-sdk.mjs <package.tgz> <command> [args...]
+// Runs the command with npm serving the tarball's version until npm publishes it.
 import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -24,7 +26,9 @@ const escapedName = manifest.name.replace('/', '%2f')
 const tarballPath = `/${manifest.name}/-/${manifest.name.split('/').pop()}-${manifest.version}.tgz`
 
 async function upstreamPackument(resource, accept = 'application/json') {
-  const response = await fetch(`${upstream}${resource}`, { headers: { accept } })
+  const response = await fetch(`${upstream}${resource}`, {
+    headers: { accept },
+  })
   if (response.status === 404)
     return { name: manifest.name, 'dist-tags': {}, versions: {} }
   if (!response.ok) throw new Error(`${upstream} answered ${response.status}`)
