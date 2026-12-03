@@ -1573,7 +1573,10 @@ struct OutboundVpnCreateResponse {
 // table from 5345 up (above the shared divert table) holding a default route
 // through its tunnel, and `vpn_admin_<iface>_rule_<n>` ip rules (priority 120)
 // sending traffic from each of the tunnel's own addresses through it, so
-// replies reach clients on any subnet behind the server. The peer's AllowedIPs
+// replies reach clients on any subnet behind the server. Ahead of them,
+// `vpn_admin_<iface>_local_<n>` rules (priority 110, `lookup main
+// suppress_prefixlength 0`) keep replies to a destination with a specific
+// route in main, such as a LAN device, off the tunnel. The peer's AllowedIPs
 // still decide which sources WireGuard accepts.
 ```
 

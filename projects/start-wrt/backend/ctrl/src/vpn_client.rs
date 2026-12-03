@@ -1516,6 +1516,7 @@ const ADMIN_RULE_PREFIX: &str = "startwrt_vpn_admin_";
 const ADMIN_ROUTE_PREFIX: &str = "vpn_admin_";
 /// Above every VLAN-tag table and the shared divert table.
 const ADMIN_TABLE_BASE: u32 = startos::net::transparent::DIVERT_TABLE + 1;
+const MAIN_TABLE: u32 = 254;
 const PRIVATE_V4: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 const PRIVATE_V6: &str = "fc00::/7";
 const WEB_PORTS: &[&str] = &["443", "80"];
@@ -1560,7 +1561,8 @@ fn set_admin_access(
 }
 
 /// Admits private sources on each VPN allowed to manage the router, and
-/// returns traffic from the tunnel's own addresses through the tunnel.
+/// returns traffic from the tunnel's own addresses through the tunnel unless
+/// main has a specific route for its destination.
 pub(crate) fn rewrite_vpn_admin_access(cfgs: &mut Configs) -> Result<(), Error> {
     cfgs["firewall"]
         .sections
@@ -1619,27 +1621,45 @@ pub(crate) fn rewrite_vpn_admin_access(cfgs: &mut Configs) -> Result<(), Error> 
             .iter()
             .filter_map(|a| a.split('/').next()?.parse().ok())
             .collect();
+        let rules = [
+            (
+                "local",
+                MAIN_TABLE,
+                Some(0),
+                crate::profiles::VPN_ADMIN_LOCAL_PRIORITY,
+            ),
+            (
+                "rule",
+                table,
+                None,
+                crate::profiles::VPN_ADMIN_REPLY_PRIORITY,
+            ),
+        ];
         for (index, addr) in addrs.iter().enumerate() {
-            let name = format!("{ADMIN_ROUTE_PREFIX}{wg}_rule_{index}");
-            match addr {
-                IpAddr::V4(addr) => cfgs["network"].append(
-                    &NetworkRule {
-                        src: Some(format!("{addr}/32")),
-                        lookup: table,
-                        priority: Some(crate::profiles::VPN_ADMIN_REPLY_PRIORITY),
-                        ..Default::default()
-                    },
-                    Some(&name),
-                )?,
-                IpAddr::V6(addr) => cfgs["network"].append(
-                    &NetworkRule6 {
-                        src: Some(format!("{addr}/128")),
-                        lookup: table,
-                        priority: Some(crate::profiles::VPN_ADMIN_REPLY_PRIORITY),
-                        ..Default::default()
-                    },
-                    Some(&name),
-                )?,
+            for (kind, lookup, suppress_prefixlength, priority) in rules {
+                let name = format!("{ADMIN_ROUTE_PREFIX}{wg}_{kind}_{index}");
+                match addr {
+                    IpAddr::V4(addr) => cfgs["network"].append(
+                        &NetworkRule {
+                            src: Some(format!("{addr}/32")),
+                            lookup,
+                            priority: Some(priority),
+                            suppress_prefixlength,
+                            ..Default::default()
+                        },
+                        Some(&name),
+                    )?,
+                    IpAddr::V6(addr) => cfgs["network"].append(
+                        &NetworkRule6 {
+                            src: Some(format!("{addr}/128")),
+                            lookup,
+                            priority: Some(priority),
+                            suppress_prefixlength,
+                            ..Default::default()
+                        },
+                        Some(&name),
+                    )?,
+                }
             }
         }
         if addrs.iter().any(IpAddr::is_ipv4) {
@@ -2671,8 +2691,6 @@ mod tests {
         wg_conf(private_key, public_key).replace("DNS = 10.2.0.1\n", "")
     }
 
-    /// Write base configs: two profiles (Admin/lan/vlan99, Guest/guest/vlan101)
-    /// with network interfaces. No VPN client or server.
     #[tokio::test]
     async fn admin_access_admits_private_sources_and_routes_replies_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -2749,6 +2767,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rule6.src.as_deref(), Some("fd59::2/128"));
+        let local = cfgs["network"]
+            .sections
+            .iter()
+            .find_map(|s| {
+                s.get::<NetworkRule>()
+                    .ok()
+                    .filter(|r| r.lookup == MAIN_TABLE)
+            })
+            .expect("a LAN destination escapes the tunnel");
+        assert_eq!(
+            (local.src.as_deref(), local.suppress_prefixlength),
+            (Some("10.59.246.2/32"), Some(0))
+        );
+        assert!(local.priority < rule.priority);
+        let local6 = cfgs["network"]
+            .sections
+            .iter()
+            .find_map(|s| {
+                s.get::<NetworkRule6>()
+                    .ok()
+                    .filter(|r| r.lookup == MAIN_TABLE)
+            })
+            .expect("a LAN destination escapes the tunnel over IPv6");
+        assert_eq!(
+            (local6.src.as_deref(), local6.suppress_prefixlength),
+            (Some("fd59::2/128"), Some(0))
+        );
+        assert_eq!(local6.priority, local.priority);
         let route = cfgs["network"]
             .sections
             .iter()
@@ -2791,6 +2837,8 @@ mod tests {
         assert!(admin_vpns(&cfgs).is_empty());
     }
 
+    /// Write base configs: two profiles (Admin/lan/vlan99, Guest/guest/vlan101)
+    /// with network interfaces. No VPN client or server.
     fn setup_base_configs(dir: &Path) {
         std::fs::write(
             dir.join("startwrt"),

@@ -2704,6 +2704,9 @@ const DNAT_RETURN_PRIORITY: u32 = 100;
 /// Explicit priority for source-based VPN ip rules, ensuring they don't
 /// collide with DNAT_RETURN_PRIORITY through netifd auto-assignment.
 pub(crate) const VPN_ROUTING_PRIORITY: u32 = 200;
+/// Sends traffic from an outbound VPN's own addresses to any specific route in
+/// main. Ahead of VPN_ADMIN_REPLY_PRIORITY.
+pub(crate) const VPN_ADMIN_LOCAL_PRIORITY: u32 = 110;
 /// Source rule returning traffic from an outbound VPN's own addresses through
 /// its tunnel. Behind DNAT_RETURN_PRIORITY.
 pub(crate) const VPN_ADMIN_REPLY_PRIORITY: u32 = 120;
@@ -2740,6 +2743,7 @@ fn ensure_dnat_return_rule(cfgs: &mut Configs) -> Result<(), Error> {
             lookup: 254, // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
+            ..Default::default()
         },
         Some(DNAT_RETURN_RULE),
     )?;
@@ -6074,6 +6078,7 @@ config dhcp 'lan'
                     lookup: 99,
                     mark: Some("0xdead/0xdead".into()),
                     priority: Some(999),
+                    ..Default::default()
                 },
                 Some("dnat_return"),
             )
