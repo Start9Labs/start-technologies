@@ -120,7 +120,6 @@ export interface FormContext<Value> {
 
     footer {
       display: flex;
-      flex-wrap: wrap;
       justify-content: flex-end;
       padding: 1rem 0;
       margin-block-start: 1rem;

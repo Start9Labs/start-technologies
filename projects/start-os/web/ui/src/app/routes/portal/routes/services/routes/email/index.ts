@@ -1,13 +1,26 @@
-import { Component, inject, input } from '@angular/core'
+import { Component, computed, inject, input, viewChild } from '@angular/core'
 import { toObservable, toSignal } from '@angular/core/rxjs-interop'
-import { DocsLinkDirective, i18nPipe, TaskService } from '@start9labs/shared'
+import {
+  DocsLinkDirective,
+  escapeHtml,
+  i18nPipe,
+  TaskService,
+} from '@start9labs/shared'
 import { ISB } from '@start9labs/start-core'
 import { TuiButton, TuiTitle } from '@taiga-ui/core'
 import { TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
-import { combineLatest, distinctUntilChanged, map, switchMap } from 'rxjs'
+import {
+  combineLatest,
+  distinctUntilChanged,
+  map,
+  of,
+  startWith,
+  switchMap,
+} from 'rxjs'
 
 import { FormComponent } from 'src/app/routes/portal/components/form.component'
+import { FORM_LIVE_FOOTNOTE } from 'src/app/routes/portal/components/form/live-footnote'
 import { senderAddress } from 'src/app/routes/portal/routes/system/routes/smtp/sender'
 import { SMTP_LINK } from 'src/app/routes/portal/routes/system/system.const'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
@@ -36,18 +49,10 @@ const NEW_SERVER_LINK = `~${SMTP_LINK.join('/')}`
       @if (email(); as config) {
         @for (form of [config]; track form.assignmentKey) {
           <app-form
-            #appForm
             [spec]="form.spec"
             [value]="form.value"
             [buttons]="form.buttons"
-          >
-            @if (preview(appForm.form.value); as address) {
-              <p class="preview">
-                {{ 'Recipients see' | i18n }}
-                <b>{{ address }}</b>
-              </p>
-            }
-          </app-form>
+          ></app-form>
         }
       }
     </section>
@@ -60,20 +65,18 @@ const NEW_SERVER_LINK = `~${SMTP_LINK.join('/')}`
     header {
       margin-block-end: 1rem;
     }
-
-    .preview {
-      flex-basis: 100%;
-      margin: -1.5rem 0 0.5rem;
-      padding-inline-start: var(--tui-height-m);
-      color: var(--tui-text-secondary);
-      overflow-wrap: anywhere;
-
-      b {
-        color: var(--tui-text-primary);
-      }
-    }
   `,
   host: { class: 'g-subpage' },
+  providers: [
+    {
+      provide: FORM_LIVE_FOOTNOTE,
+      useFactory: () => {
+        const page = inject(ServiceEmail)
+        return (path: readonly string[]) =>
+          path.join('.') === 'smtp.value.name' ? page.previewText() : null
+      },
+    },
+  ],
   imports: [
     DocsLinkDirective,
     i18nPipe,
@@ -90,6 +93,25 @@ export default class ServiceEmail {
   private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
 
   public readonly pkgId = input.required<string>()
+
+  private readonly appForm = viewChild(FormComponent)
+  private readonly formValue = toSignal(
+    toObservable(this.appForm).pipe(
+      switchMap(form =>
+        form
+          ? form.form.valueChanges.pipe(startWith(form.form.value))
+          : of(null),
+      ),
+    ),
+    { initialValue: null },
+  )
+  readonly previewText = computed(() => {
+    const address = this.preview(this.formValue())
+    return (
+      address &&
+      `${this.i18n.transform('Recipients see')} <b>${escapeHtml(address)}</b>`
+    )
+  })
 
   protected readonly email = toSignal(
     toObservable(this.pkgId).pipe(
