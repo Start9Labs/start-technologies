@@ -3,6 +3,7 @@ import {
   computed,
   DOCUMENT,
   inject,
+  InjectionToken,
   linkedSignal,
   signal,
 } from '@angular/core'
@@ -24,6 +25,16 @@ import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
+
+type DeviceAddress = Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'>
+
+export type DeviceConfigData = DeviceAddress & {
+  initial?: { endpoint: string; config: string }
+}
+
+export const DEFAULT_DEVICE_ENDPOINT = new InjectionToken('Device endpoint', {
+  factory: () => inject(DOCUMENT).location.hostname,
+})
 
 @Component({
   template: `
@@ -112,15 +123,11 @@ export class DevicesConfig {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
 
-  protected readonly context = injectContext<
-    TuiDialogContext<
-      void,
-      Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'> & {
-        rotate?: boolean
-      }
-    >
-  >()
-  protected readonly endpoint = signal(inject(DOCUMENT).location.hostname)
+  protected readonly context =
+    injectContext<TuiDialogContext<void, DeviceConfigData>>()
+  protected readonly endpoint = signal(
+    this.context.data.initial?.endpoint ?? inject(DEFAULT_DEVICE_ENDPOINT),
+  )
   protected readonly config = linkedSignal(() => {
     this.endpoint()
     return ''
@@ -131,10 +138,13 @@ export class DevicesConfig {
       `data:application/octet-stream;charset=utf-8,${encodeURIComponent(this.config())}`,
   )
 
-  private rotate = !!this.context.data.rotate
-
   constructor() {
-    this.generate()
+    const initial = this.context.data.initial
+    if (initial) {
+      this.config.set(initial.config)
+    } else {
+      void this.generate()
+    }
   }
 
   protected async generate() {
@@ -143,13 +153,13 @@ export class DevicesConfig {
     try {
       await this.tasks.run(async () => {
         const { subnet, ip } = this.context.data
-        const params = { subnet, ip, endpoint: this.endpoint() }
         this.config.set(
-          this.rotate
-            ? await this.api.rpc.device.rotateKeys(params)
-            : await this.api.rpc.device.showConfig(params),
+          await this.api.rpc.device.showConfig({
+            subnet,
+            ip,
+            endpoint: this.endpoint(),
+          }),
         )
-        this.rotate = false
       })
     } finally {
       this.generating.set(false)

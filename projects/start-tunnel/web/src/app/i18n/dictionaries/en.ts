@@ -155,7 +155,7 @@ export const ENGLISH: Record<string, number> = {
   "This device's clock no longer matches the server's; try again": 141,
   'Rotate keys': 142,
   'Rotate keys?': 143,
-  'The device stays disconnected until you import its new config. Its forwards and pinholes are kept.': 144,
+  'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.': 144,
 }
 
 export default ENGLISH

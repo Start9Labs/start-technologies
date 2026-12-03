@@ -108,7 +108,7 @@ Remove a device from a subnet.
 
 ### `start-tunnel device rotate-keys <SUBNET> <IP>`
 
-Generate a new key pair and preshared key for a device and print its new WireGuard configuration. The device keeps its IP addresses, published ports, and pinholes; its old configuration stops working.
+Generate a new key pair and preshared key for a device and print its new WireGuard configuration. The device keeps its IP addresses, published ports, and pinholes; its old configuration stops working after the change is applied. See [Rotating a device's keys](./devices.md#rotating-a-devices-keys) for the effect on connected devices and how to import the configuration.
 
 - `--endpoint <HOST>` — As for `show-config`.
 
