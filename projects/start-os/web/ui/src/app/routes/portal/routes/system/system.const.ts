@@ -6,6 +6,14 @@ export const TRUSTED_KEYS_MENU_ITEM = {
 
 export const TRUSTED_KEYS_LINK = ['/system', TRUSTED_KEYS_MENU_ITEM.link]
 
+export const SMTP_MENU_ITEM = {
+  icon: '@tui.mail',
+  item: 'SMTP',
+  link: 'email',
+} as const
+
+export const SMTP_LINK = ['/system', SMTP_MENU_ITEM.link]
+
 export const SYSTEM_MENU = [
   [
     {
@@ -37,11 +45,7 @@ export const SYSTEM_MENU = [
       item: 'StartOS UI',
       link: 'interfaces',
     },
-    {
-      icon: '@tui.mail',
-      item: 'SMTP',
-      link: 'email',
-    },
+    SMTP_MENU_ITEM,
     {
       icon: '@tui.wifi',
       item: 'WiFi',

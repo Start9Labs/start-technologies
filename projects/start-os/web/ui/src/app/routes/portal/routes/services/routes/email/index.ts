@@ -12,6 +12,7 @@ import {
 import { TuiChevron, TuiSelect } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 
+import { SMTP_LINK } from 'src/app/routes/portal/routes/system/system.const'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
 import { SmtpServerForm } from '../../../system/routes/smtp/form'
@@ -86,7 +87,7 @@ import { SmtpServerForm } from '../../../system/routes/smtp/form'
         <button tuiButton size="s" appearance="secondary" (click)="add()">
           {{ 'Add a server' | i18n }}
         </button>
-        <a tuiButton size="s" appearance="flat" routerLink="/system/smtp">
+        <a tuiButton size="s" appearance="flat" [routerLink]="smtpLink">
           {{ 'Manage SMTP servers' | i18n }}
         </a>
       </footer>
@@ -167,6 +168,8 @@ export default class ServiceEmail {
     },
   )
   protected readonly from = linkedSignal(() => this.savedSender().from)
+
+  protected readonly smtpLink = SMTP_LINK
 
   protected readonly stringify = (id: string | null) =>
     id ? (this.catalog()[id]?.name ?? id) : this.i18n.transform('None')
