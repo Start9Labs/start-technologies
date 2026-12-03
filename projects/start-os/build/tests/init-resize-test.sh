@@ -73,6 +73,8 @@ get_variables() {
 }
 check_variables() { return 0; }
 sfdisk() {
+    # Read the partition specification just as sfdisk does.
+    cat > /dev/null
     printf '%s\n' "$*" >> "$SFDISK_LOG"
 }
 partx() { return 0; }
