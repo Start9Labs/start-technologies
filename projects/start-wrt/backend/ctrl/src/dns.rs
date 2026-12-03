@@ -14,7 +14,7 @@ use crate::CtrlContext;
 /// `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
 pub struct DnsServer {
-    pub address: String, // always an IPv4 address
+    pub address: String,
     pub ssl: bool,
 }
 rpc_toolkit::reflect_ts!(DnsServer);

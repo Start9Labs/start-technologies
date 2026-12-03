@@ -1563,10 +1563,11 @@ struct OutboundVpnCreateResponse {
 // default through the VPN's tunnel (`vct_`, and `vct6_` when the tunnel has an
 // IPv6 address) above `unreachable` defaults on loopback at metric 2048
 // (`vctb_`, `vctb6_`). A chained VPN's interface gets its target's mark as
-// WireGuard `fwmark`, and `nohostroute '1'`. Its packets therefore reach its
-// server only through the target's tunnel, whatever the server's address, and
-// are refused while the target is down. Boot replaces the per-address
-// `vcr_`/`vcrb_` routes earlier releases wrote.
+// WireGuard `fwmark`, and `nohostroute '1'`. If no parent rule routes a
+// reserved mark, `vcm_block`/`vcm6_block` terminate the lookup before WAN.
+// `vcm6_out_<iface>` selects the same IPv6 table for DNS sockets bound to
+// the tunnel. The migration replaces `vcr_`/`vcrb_` routes with parent rules
+// before starting `network`.
 //
 // MTU: a saved MTU caps the path budget. The interface MTU is recalculated on
 // create, update, a WAN IPv4 or IPv6 change, endpoint refresh, and at boot.

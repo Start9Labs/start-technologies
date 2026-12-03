@@ -2564,7 +2564,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule {
             src: Some(network_addr),
-            lookup: profile.id.vlan_tag as u32,
+            lookup: Some(profile.id.vlan_tag as u32),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -2598,7 +2598,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: 254, // main
+            lookup: Some(254), // main
             suppress_prefixlength: Some(0),
             priority: Some(VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
@@ -2608,7 +2608,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: profile.id.vlan_tag as u32,
+            lookup: Some(profile.id.vlan_tag as u32),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -2745,10 +2745,10 @@ fn ensure_dnat_return_rule(cfgs: &mut Configs) -> Result<(), Error> {
         .retain(|s| s.name().as_deref() != Some(DNAT_RETURN_RULE));
     cfgs["network"].append(
         &NetworkRule {
-            src: None,
-            lookup: 254, // main table
+            lookup: Some(254), // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
+            ..Default::default()
         },
         Some(DNAT_RETURN_RULE),
     )?;
@@ -2771,7 +2771,7 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
         .retain(|s| s.name().as_deref() != Some(DNAT_RETURN_RULE6));
     cfgs["network"].append(
         &NetworkRule6 {
-            lookup: 254, // main table
+            lookup: Some(254), // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
             ..Default::default()
@@ -5817,7 +5817,7 @@ config dhcp 'lan'
             .expect("rule section prr_guest should exist");
         let rule_data = rule.get::<NetworkRule>().unwrap();
         assert_eq!(rule_data.src.as_deref(), Some("192.168.101.0/24"));
-        assert_eq!(rule_data.lookup, 101);
+        assert_eq!(rule_data.lookup, Some(101));
         assert_eq!(rule_data.priority, Some(200));
 
         // Verify dnat_return ip rule was created for port-forward reply routing
@@ -5828,7 +5828,7 @@ config dhcp 'lan'
             .expect("dnat_return rule should exist when VPN routing is active");
         let dnat_data = dnat_rule.get::<NetworkRule>().unwrap();
         assert_eq!(dnat_data.mark.as_deref(), Some("0x80/0x80"));
-        assert_eq!(dnat_data.lookup, 254);
+        assert_eq!(dnat_data.lookup, Some(254));
         assert_eq!(dnat_data.priority, Some(100));
         assert!(dnat_data.src.is_none());
 
@@ -6076,10 +6076,10 @@ config dhcp 'lan'
         cfgs["network"]
             .append(
                 &NetworkRule {
-                    src: None,
-                    lookup: 99,
+                    lookup: Some(99),
                     mark: Some("0xdead/0xdead".into()),
                     priority: Some(999),
+                    ..Default::default()
                 },
                 Some("dnat_return"),
             )
@@ -6114,7 +6114,7 @@ config dhcp 'lan'
         );
         let data = dnat_rules[0].get::<NetworkRule>().unwrap();
         assert_eq!(data.mark.as_deref(), Some("0x80/0x80"));
-        assert_eq!(data.lookup, 254);
+        assert_eq!(data.lookup, Some(254));
         assert_eq!(data.priority, Some(100));
         assert!(data.src.is_none());
     }
@@ -7404,7 +7404,7 @@ config dhcp 'guest'
             .expect("prl6_guest rule6 should exist");
         let escape_data = escape.get::<NetworkRule6>().unwrap();
         assert_eq!(escape_data.in_iface.as_deref(), Some("guest"));
-        assert_eq!(escape_data.lookup, 254);
+        assert_eq!(escape_data.lookup, Some(254));
         assert_eq!(escape_data.suppress_prefixlength, Some(0));
         assert_eq!(escape_data.priority, Some(150));
 
@@ -7416,7 +7416,7 @@ config dhcp 'guest'
             .expect("prr6_guest rule6 should exist");
         let rule6_data = rule6.get::<NetworkRule6>().unwrap();
         assert_eq!(rule6_data.in_iface.as_deref(), Some("guest"));
-        assert_eq!(rule6_data.lookup, 101);
+        assert_eq!(rule6_data.lookup, Some(101));
         assert_eq!(rule6_data.priority, Some(200));
         assert!(rule6_data.suppress_prefixlength.is_none());
 
@@ -7493,7 +7493,8 @@ config dhcp 'guest'
             .get::<NetworkRule6>()
             .unwrap();
         assert_eq!(
-            rule6.lookup, 254,
+            rule6.lookup,
+            Some(254),
             "dnat_return6 must look up the main table"
         );
         assert_eq!(rule6.mark.as_deref(), Some("0x80/0x80"));

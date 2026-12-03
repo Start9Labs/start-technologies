@@ -1509,8 +1509,6 @@ pub async fn set_enabled(
     }
 }
 
-// === VPN Chain Routing ===
-
 /// Name prefixes of the sections `rewrite_vpn_chain_routes` owns, with the
 /// per-address `vcr_`/`vcrb_` routes earlier releases wrote.
 const CHAIN_SECTION_PREFIXES: [&str; 8] = [
@@ -1525,6 +1523,7 @@ const CHAIN_MARK_SHIFT: u32 = 24;
 const CHAIN_TABLE_BASE: u32 = 6000;
 /// Ahead of DNAT-return and profile rules; the mark selects only chain traffic.
 const CHAIN_RULE_PRIORITY: u32 = 90;
+const CHAIN_REJECT_PRIORITY: u32 = CHAIN_RULE_PRIORITY + 1;
 
 /// WireGuard's interface MTU when none is set.
 const DEFAULT_WG_MTU: u16 = 1420;
@@ -2092,13 +2091,9 @@ fn assign_chain_ids(cfgs: &mut Configs) -> Result<(), Error> {
 /// Idempotently rebuild VPN chain routing. Returns the interfaces whose
 /// `fwmark` changed; WireGuard applies it on bring-up.
 ///
-/// Each VPN's chain mark selects a table holding a default through its tunnel
-/// above an `unreachable` default, for IPv4 and IPv6. A VPN connecting via
-/// another sets its WireGuard `fwmark` to that VPN's chain mark, so its
-/// packets reach their server only through that tunnel, whatever the server's
-/// address, and are refused while it is down. Lookups of a chained VPN's
-/// server name carry the same mark. A chained VPN gets `nohostroute`: netifd's
-/// endpoint host route would send router traffic to that server over the WAN.
+/// Endpoint changes do not change the parent policy. Marked traffic uses only
+/// its parent table or fails, including while netifd replaces the lookup rules.
+/// Bound IPv6 DNS sockets use that table without a mark.
 pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
     use uciedit::openwrt::{NetworkRule, NetworkRule6};
 
@@ -2118,11 +2113,12 @@ pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>
             continue;
         };
         let iface = &client.interface;
+        let table = chain_table(id);
         let mark = format!("{:#010x}/{CHAIN_MARK_MASK:#010x}", chain_mark(id));
         cfgs["network"].append(
             &NetworkRule {
                 mark: Some(mark.clone()),
-                lookup: chain_table(id),
+                lookup: Some(table),
                 priority: Some(CHAIN_RULE_PRIORITY),
                 ..Default::default()
             },
@@ -2131,17 +2127,26 @@ pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>
         cfgs["network"].append(
             &NetworkRule6 {
                 mark: Some(mark),
-                lookup: chain_table(id),
+                lookup: Some(table),
                 priority: Some(CHAIN_RULE_PRIORITY),
                 ..Default::default()
             },
             Some(&format!("vcm6_{iface}")),
         )?;
+        cfgs["network"].append(
+            &NetworkRule6 {
+                out_iface: Some(iface.clone()),
+                lookup: Some(table),
+                priority: Some(CHAIN_RULE_PRIORITY),
+                ..Default::default()
+            },
+            Some(&format!("vcm6_out_{iface}")),
+        )?;
         let carries_ipv6 = crate::profiles::outbound_supports_ipv6(cfgs, iface);
         crate::profiles::append_fail_closed_defaults(
             cfgs,
             iface,
-            chain_table(id),
+            table,
             carries_ipv6,
             crate::profiles::FailClosedDefaults {
                 route: &format!("vct_{iface}"),
@@ -2151,6 +2156,32 @@ pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>
             },
         )?;
     }
+
+    // netifd must replace the terminal rules after the lookups they protect.
+    let mark = Some(format!("0x0/{CHAIN_MARK_MASK:#010x}"));
+    let action = Some("unreachable".to_string());
+    let priority = Some(CHAIN_REJECT_PRIORITY);
+    let invert = Some(true);
+    cfgs["network"].append(
+        &NetworkRule {
+            mark: mark.clone(),
+            invert,
+            action: action.clone(),
+            priority,
+            ..Default::default()
+        },
+        Some("vcm_block"),
+    )?;
+    cfgs["network"].append(
+        &NetworkRule6 {
+            mark,
+            invert,
+            action,
+            priority,
+            ..Default::default()
+        },
+        Some("vcm6_block"),
+    )?;
 
     let mut remarked = Vec::new();
     for client in &clients {
@@ -2428,12 +2459,9 @@ async fn update_server_address(interface: &str) -> Result<(), Error> {
         set_peer_endpoint_host(&mut cfgs, interface, Some(&addr), &arena);
         guard_chain_hop(&cfgs, interface)?;
         guard_mtus_fit(&cfgs, &below_min)?;
-        let remarked = rewrite_vpn_chain_routes(&mut cfgs)?;
         let mut restart = apply_vpn_mtus(&mut cfgs, &arena);
-        for iface in std::iter::once(interface.to_string()).chain(remarked) {
-            if !restart.contains(&iface) {
-                restart.insert(0, iface);
-            }
+        if !restart.iter().any(|iface| iface == interface) {
+            restart.insert(0, interface.to_string());
         }
         restart.retain(|iface| wg_interface(&cfgs, iface).is_some_and(|wg| !wg.disabled()));
         let label = client_by_interface(&cfgs, interface).map(|c| c.label);
@@ -2448,10 +2476,6 @@ async fn update_server_address(interface: &str) -> Result<(), Error> {
         }
         drop(arena);
 
-        let _ = crate::run_quiet_async(
-            tokio::process::Command::new("/etc/init.d/network").arg("reload"),
-        )
-        .await;
         for iface in &restart {
             restart_wireguard_interface(iface).await?;
         }
@@ -5581,7 +5605,7 @@ config wireguard_wg_inner 'inner_peer0'
                 .get::<NetworkRule>()
                 .unwrap();
             assert_eq!(rule.mark.as_deref(), Some(mark.as_str()));
-            assert_eq!(rule.lookup, table);
+            assert_eq!(rule.lookup, Some(table));
             assert_eq!(rule.priority, Some(CHAIN_RULE_PRIORITY));
             assert!(rule.src.is_none());
             let rule6 = section(&cfgs, &format!("vcm6_{iface}"))
@@ -5589,7 +5613,14 @@ config wireguard_wg_inner 'inner_peer0'
                 .get::<NetworkRule6>()
                 .unwrap();
             assert_eq!(rule6.mark.as_deref(), Some(mark.as_str()));
-            assert_eq!(rule6.lookup, table);
+            assert_eq!(rule6.lookup, Some(table));
+            let bound = section(&cfgs, &format!("vcm6_out_{iface}"))
+                .unwrap()
+                .get::<NetworkRule6>()
+                .unwrap();
+            assert_eq!(bound.out_iface.as_deref(), Some(iface));
+            assert_eq!(bound.lookup, rule6.lookup);
+            assert!(bound.mark.is_none());
 
             let route = section(&cfgs, &format!("vct_{iface}"))
                 .unwrap()
@@ -5625,6 +5656,46 @@ config wireguard_wg_inner 'inner_peer0'
             assert_eq!(block6.kind.as_deref(), Some("unreachable"));
             assert_eq!(block6.table, Some(table));
         }
+
+        let reject = section(&cfgs, "vcm_block")
+            .unwrap()
+            .get::<NetworkRule>()
+            .unwrap();
+        let reject6 = section(&cfgs, "vcm6_block")
+            .unwrap()
+            .get::<NetworkRule6>()
+            .unwrap();
+        for (mark, invert, action, priority, table) in [
+            (
+                reject.mark,
+                reject.invert,
+                reject.action,
+                reject.priority,
+                reject.lookup,
+            ),
+            (
+                reject6.mark,
+                reject6.invert,
+                reject6.action,
+                reject6.priority,
+                reject6.lookup,
+            ),
+        ] {
+            assert_eq!(mark.as_deref(), Some("0x0/0xff000000"));
+            assert_eq!(invert, Some(true));
+            assert_eq!(action.as_deref(), Some("unreachable"));
+            assert_eq!(priority, Some(91));
+            assert!(table.is_none());
+        }
+        let last_rules: Vec<_> = cfgs["network"]
+            .sections
+            .iter()
+            .rev()
+            .filter(|s| matches!(s.ty().as_ref(), "rule" | "rule6"))
+            .filter_map(|s| s.name().map(|name| name.into_owned()))
+            .take(2)
+            .collect();
+        assert_eq!(last_rules, ["vcm6_block", "vcm_block"]);
 
         assert_eq!(interface_option(&cfgs, "wg_a", "fwmark"), None);
         assert_eq!(interface_option(&cfgs, "wg_a", "nohostroute"), None);
