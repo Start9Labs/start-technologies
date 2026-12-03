@@ -2120,14 +2120,15 @@ mod tests {
         old.key = rotated.key.clone();
         old.psk = rotated.psk;
         assert!(serde_json::to_value(expected).unwrap() == serde_json::to_value(saved).unwrap());
-        let retrieved = show_config(ctx, config_params(endpoint, None)).await.unwrap();
+        let retrieved = show_config(ctx, config_params(endpoint, None))
+            .await
+            .unwrap();
         assert!(config == retrieved);
     }
 
     #[tokio::test]
     async fn rotation_with_an_unusable_endpoint_leaves_the_database_unchanged() {
-        let (_temp, ctx) =
-            TunnelContext::for_test(config_fixture(Some("192.168.1.2"), None)).await;
+        let (_temp, ctx) = TunnelContext::for_test(config_fixture(Some("192.168.1.2"), None)).await;
         let before = ctx.db.dump(&patch_db::json_ptr::ROOT).await;
         for endpoint in [None, Some("http://vpn.example.com")] {
             let error = ctx

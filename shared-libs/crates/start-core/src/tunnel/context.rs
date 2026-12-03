@@ -636,7 +636,9 @@ impl TunnelContext {
     ) -> Result<(), Error> {
         let _guard = self.wireguard_write_lock.lock().await;
         let (server, ()) = self.persist_wireguard(edit).await?;
-        self.dns_proxy.sync(&server, self.dns_injector.clone()).await
+        self.dns_proxy
+            .sync(&server, self.dns_injector.clone())
+            .await
     }
 
     async fn persist_wireguard<T: UnwindSafe + Send>(
