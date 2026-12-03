@@ -14,18 +14,17 @@ test('RPC WebSocket URLs use the native route and retain the selected authority'
   )
 })
 
-test('continuation URLs encode their GUID and preserve endpoint parameters', () => {
+test('RPC WebSocket URLs preserve endpoint parameters', () => {
   assert.equal(
     rpcWebSocketUrl(
       'https://other.test/rpc/v1?existing=kept',
       'http://os.test',
-      'guid/value?',
     ),
-    'wss://other.test/rpc/v2/guid%2Fvalue%3F?existing=kept',
+    'wss://other.test/rpc/v2?existing=kept',
   )
 })
 
-test('deployment prefixes are shared by RPC and exact-GUID admission', () => {
+test('RPC WebSocket URLs keep deployment prefixes', () => {
   assert.equal(
     rpcWebSocketUrl(
       'https://server.test/nested/rpc/v1/?existing=kept',
@@ -34,14 +33,14 @@ test('deployment prefixes are shared by RPC and exact-GUID admission', () => {
     'wss://server.test/nested/rpc/v2?existing=kept',
   )
   assert.equal(
-    rpcWebSocketUrl('/nested/rpc/v0', 'https://server.test', 'guid'),
-    'wss://server.test/nested/rpc/v2/guid',
+    rpcWebSocketUrl('/nested/rpc/v0', 'https://server.test'),
+    'wss://server.test/nested/rpc/v2',
   )
 })
 
 test('RPC WebSocket URLs preserve IPv6 authority and port', () => {
   assert.equal(
-    rpcWebSocketUrl('/rpc/v1', 'http://[2001:db8::1]:5959', 'guid'),
-    'ws://[2001:db8::1]:5959/rpc/v2/guid',
+    rpcWebSocketUrl('/rpc/v1', 'http://[2001:db8::1]:5959'),
+    'ws://[2001:db8::1]:5959/rpc/v2',
   )
 })

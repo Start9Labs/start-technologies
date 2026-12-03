@@ -270,7 +270,7 @@ export const ENGLISH: Record<string, number> = {
   'Upload .s9pk package file': 294,
   'Warning: package upload will be slow over Tor.': 295,
   'Select': 296,
-  'Version 1 s9pk detected. This package format is deprecated. You can sideload a V1 s9pk via start-cli if necessary.': 297,
+  'Version 1 s9pk detected. This package format is no longer supported. Obtain a current version of the package.': 297,
   'Invalid package file': 298,
   'View instructions': 300,
   'Contact': 303, //  as in, "contact us"
@@ -1114,4 +1114,10 @@ export const ENGLISH: Record<string, number> = {
   'Chipset': 1319,
   'Sensor': 1320, // as in, a temperature sensor
   'No temperature sensors found': 1321,
+  "The server could not read this connection's handshake": 1322,
+  "The server does not support this page's connection protocol; reload the page": 1323,
+  "The server did not accept this connection's signature for its address": 1324,
+  "This connection was signed for a different endpoint": 1325,
+  "The server refused a reused connection handshake; try again": 1326,
+  "This device's clock no longer matches the server's; try again": 1327,
 }
