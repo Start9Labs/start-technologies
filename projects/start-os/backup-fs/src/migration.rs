@@ -241,6 +241,13 @@ fn fetch(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((path, Fetched::Missing))
         }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::InvalidData
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            unreadable.objects.fetch_add(1, Ordering::Relaxed);
+            return Ok((path, Fetched::Unreadable(Vec::new())));
+        }
         Err(error) => return Err(error.into()),
     };
     let plaintext = match vault::open_legacy(&blob, key) {

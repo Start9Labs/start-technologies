@@ -202,7 +202,14 @@ fn conversion_never_reads_a_linked_legacy_object() {
         .join(crate::legacy::object_path(&key, crate::seglog::RecordKey::Block(4, 0)).unwrap());
     std::fs::remove_file(&object).unwrap();
     std::os::unix::fs::symlink(store.outside.join("secret"), &object).unwrap();
-    assert!(BackupFS::convert(options(&store.data)).is_err());
+    BackupFS::convert(options(&store.data)).unwrap();
+    let fs = BackupFS::new(options(&store.data)).unwrap();
+    let ctrl = fs.handler.lock().unwrap().ctrl().clone();
+    let mut contents = crate::contents::Contents::open(ctrl, crate::inode::Inode(4)).unwrap();
+    let mut bytes = vec![0; contents.inode.attrs.size as usize];
+    assert!(contents.read_exact_at(&mut bytes, 0).is_err());
+    drop(contents);
+    drop(fs);
     let secret = b"server secret material";
     for (path, bytes) in tree(&store.data) {
         assert!(
