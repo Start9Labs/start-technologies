@@ -209,6 +209,11 @@ rig_fixture() {
 		console:type)
 			local line tag
 			IFS= read -r line
+			if [[ $(tail -n 1 "$RIG_LOG") == *'Password: ' ]]; then
+				[ "$line" = "$(router_password)" ] || return 1
+				printf '\r\nroot@StartWRT:~# ' >>"$RIG_LOG"
+				return
+			fi
 			printf '%s\r\n' "$line" >>"$RIG_LOG"
 			case $line in
 			'') printf 'StartWRT login: ' >>"$RIG_LOG" ;;
@@ -228,8 +233,7 @@ rig_fixture() {
 rig_console_login_keeps_password_off_argv() {
 	rig_fixture
 	cmd_console login
-	! grep -qF "$(router_password)" "$TEST_DIR/rig-args"
-	grep -qF "$(router_password)" "$RIG_LOG"
+	! grep -qF "$(router_password)" "$TEST_DIR/rig-args" "$RIG_LOG"
 }
 
 rig_console_run_reports_status() {

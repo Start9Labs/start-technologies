@@ -68,7 +68,7 @@ die() {
 wrt() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" "$@"; }
 wrt22() { ssh -p 22 -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" "$@"; }
 os() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$OS_HOST" "$@"; }
-rig() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$WRT_RIG" "$RIG_CMD" "$@"; }
+rig() { wan_side "$RIG_CMD" "$@"; }
 # Runs a command on the router's WAN side: the rig of a virtual bench, else this machine.
 wan_side() {
 	if [ -n "$WRT_RIG" ]; then
@@ -105,8 +105,8 @@ cmd_preflight() {
 	[ "$need_os" = 1 ] || os_bad=note
 	PREFLIGHT_FAILED=0
 	echo "local"
-	local tools="ssh tmux stty awk node"
-	[ -z "$WRT_RIG" ] || tools="ssh awk node"
+	local tools="ssh tmux awk node"
+	[ -n "$WRT_RIG" ] || tools+=" stty"
 	for tool in $tools; do
 		command -v "$tool" >/dev/null && ok "$tool" || bad "$tool not installed"
 	done
@@ -171,19 +171,15 @@ EOF
 		fi
 	else
 		echo "console ($WRT_CONSOLE)"
-	fi
-	if [ -n "$WRT_RIG" ]; then
-		:
-	elif [ -r "$WRT_CONSOLE" ] && [ -w "$WRT_CONSOLE" ]; then
-		ok "device read/write"
-	elif [ -e "$WRT_CONSOLE" ]; then
-		bad "no read/write access to $WRT_CONSOLE (see the udev rule in AGENTS.md)"
-	else
-		bad "$WRT_CONSOLE missing (adapter unplugged, or udev rule not installed)"
-	fi
-	[ -n "$WRT_RIG" ] || {
+		if [ -r "$WRT_CONSOLE" ] && [ -w "$WRT_CONSOLE" ]; then
+			ok "device read/write"
+		elif [ -e "$WRT_CONSOLE" ]; then
+			bad "no read/write access to $WRT_CONSOLE (see the udev rule in AGENTS.md)"
+		else
+			bad "$WRT_CONSOLE missing (adapter unplugged, or udev rule not installed)"
+		fi
 		console_running && ok "reader running, log $CONSOLE_LOG" || note "reader stopped (bench.sh console start)"
-	}
+	fi
 
 	echo "router password ($BENCH_PASSWORD_FILE)"
 	if (router_password >/dev/null) 2>/dev/null; then

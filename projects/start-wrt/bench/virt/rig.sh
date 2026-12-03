@@ -3,8 +3,11 @@
 # Runs as root inside the rig: a container or host whose network namespace it owns.
 
 set -euo pipefail
+umask 077
 
 RIG_DIR=${RIG_DIR:-/var/lib/startwrt-rig}
+RIG_RUN=${RIG_RUN:-/run/startwrt-rig}
+HERE=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 RIG_SMP=${RIG_SMP:-4}
 RIG_MEM=${RIG_MEM:-4G}
 EMMC_SIZE=${EMMC_SIZE:-16G}
@@ -33,17 +36,22 @@ BR_WAN=wrt-wan
 EMMC=$RIG_DIR/emmc.img
 SD=$RIG_DIR/sd.img
 CONF=$RIG_DIR/rig.conf
-CONSOLE_SOCK=$RIG_DIR/console.sock
+CONSOLE_SOCK=$RIG_RUN/console.sock
 CONSOLE_LOG=$RIG_DIR/console.log
-QMP_SOCK=$RIG_DIR/qmp.sock
-EVENTS_SOCK=$RIG_DIR/events.sock
+QMP_SOCK=$RIG_RUN/qmp.sock
+EVENTS_SOCK=$RIG_RUN/events.sock
 EVENTS_LOG=$RIG_DIR/events.log
-SUPERVISOR_PID=$RIG_DIR/supervisor.pid
-QEMU_PID=$RIG_DIR/qemu.pid
+SUPERVISOR_PID=$RIG_RUN/supervisor.pid
+QEMU_PID=$RIG_RUN/qemu.pid
+DNSMASQ_PID=$RIG_RUN/dnsmasq.pid
+STOPPING=$RIG_RUN/stopping
+EVENTS_PID=''
 SNAPSHOT_DIR=$RIG_DIR/snapshots
 WAN_ADDR_FILE=$RIG_DIR/wan-addr
+MGMT_PORT_FILE=$RIG_DIR/mgmt-port
 RIG_KEY=$RIG_DIR/rig-key
-MGMT_SCRIPT=${MGMT_SCRIPT:-$(dirname "$(realpath "$0")")/../mgmt-install.sh}
+RIG_KNOWN_HOSTS=$RIG_DIR/router-known-hosts
+MGMT_SCRIPT=${MGMT_SCRIPT:-$HERE/../mgmt-install.sh}
 
 usage() {
 	cat <<'EOF'
@@ -60,7 +68,8 @@ Usage: rig.sh <command> [args]
                                     without options, the options of the last start
   enable                            start the stopped router with its last options, now and whenever the
                                     rig boots, as a systemd unit that stops it cleanly at shutdown
-  stop                              power the router off through SSH as the rig, else kill it
+  stop                              power off through the provisioned management SSH port, else try
+                                    port 22; kill QEMU if the router does not stop
   status                            whether the router runs, and its WAN address when known
   console log [lines]               print the tail of the console log (default 100)
   console size                      print the console log's size in bytes
@@ -72,14 +81,13 @@ Usage: rig.sh <command> [args]
   provision --password-file F [--authorized-keys F] [--remote-access MODE] [--mgmt-port P]
                                     on a router booted fresh from eMMC: log in at the console, set the
                                     admin password, add SSH keys and the rig's own, set Remote Access
-                                    (default behind-nat), and with --mgmt-port open the bench's
-                                    management SSH port to the rig (../mgmt-install.sh)
+                                    (default behind-nat), and use port 22 to install --mgmt-port
   snapshot save|restore|delete <label>, snapshot list
-                                    copy the stopped router's disks
+                                    copy the stopped router's disks and management endpoint
   wan-addr [--wait SECONDS]         print the router's WAN IPv4 address: the rig's DHCP lease in sim
                                     mode, the address provisioning recorded in uplink mode
 
-Environment: RIG_DIR, RIG_SMP, RIG_MEM, EMMC_SIZE, SD_SIZE, BOOT_PART_SIZE, SIM_WAN_V4, SIM_WAN_V6
+Environment: RIG_DIR, RIG_RUN, RIG_SMP, RIG_MEM, EMMC_SIZE, SD_SIZE, BOOT_PART_SIZE, SIM_WAN_V4, SIM_WAN_V6
 EOF
 }
 
@@ -90,20 +98,27 @@ die() {
 
 bytes() { numfmt --from=iec "$1"; }
 
+card_bytes() {
+	local size
+	size=$(bytes "$1")
+	((size >= 512 && (size & (size - 1)) == 0)) || die "card size $1 must be a power of two in bytes"
+	echo "$size"
+}
+
 running() { [ -f "$SUPERVISOR_PID" ] && kill -0 "$(cat "$SUPERVISOR_PID")" 2>/dev/null; }
 
 require_stopped() { ! running || die "router is running (rig.sh stop)"; }
 
 cmd_deps() {
 	local missing=0 t
-	for t in qemu-system-riscv64 dumpimage mcopy python3 socat ip bridge dnsmasq nft numfmt; do
+	for t in qemu-system-riscv64 qemu-img dumpimage mcopy node sfdisk jq socat ip bridge dnsmasq nft numfmt; do
 		if command -v "$t" >/dev/null; then echo "  ok    $t"; else
 			echo "  FAIL  $t"
 			missing=1
 		fi
 	done
 	local qemu_major
-	qemu_major=$(qemu-system-riscv64 --version 2>/dev/null | sed -n 's/^QEMU emulator version \([0-9]*\).*/\1/p')
+	qemu_major=$(qemu-system-riscv64 --version 2>/dev/null | sed -n 's/^QEMU emulator version \([0-9]*\).*/\1/p') || qemu_major=''
 	if [ "${qemu_major:-0}" -ge 11 ]; then echo "  ok    QEMU $qemu_major"; else
 		echo "  FAIL  QEMU ${qemu_major:-?}: 11 or later creates an eMMC device (Debian 13: trixie-backports)"
 		missing=1
@@ -112,41 +127,11 @@ cmd_deps() {
 		echo "  FAIL  /dev/net/tun"
 		missing=1
 	fi
-	[ "$missing" = 0 ] || die "missing dependencies (Debian: qemu-system-riscv from trixie-backports, u-boot-tools mtools python3 socat iproute2 dnsmasq-base nftables)"
+	[ "$missing" = 0 ] || die "missing dependencies (Debian: qemu-system-riscv from trixie-backports, qemu-utils u-boot-tools mtools nodejs fdisk jq socat iproute2 dnsmasq-base nftables)"
 }
 
-# GPT entries of a disk whose LBA 0 sits at byte offset $2: "name start_lba end_lba" per line.
-gpt_entries() {
-	python3 -I - "$1" "$2" <<'EOF'
-import struct, sys
-path, base = sys.argv[1], int(sys.argv[2])
-with open(path, 'rb') as f:
-    f.seek(base + 512)
-    hdr = f.read(92)
-    if hdr[:8] != b'EFI PART':
-        sys.exit('no GPT')
-    lba, count, size = struct.unpack('<QII', hdr[72:88])
-    f.seek(base + lba * 512)
-    for _ in range(count):
-        e = f.read(size)
-        if e[:16] == bytes(16):
-            continue
-        start, end = struct.unpack('<QQ', e[32:48])
-        name = e[56:128].decode('utf-16le').rstrip('\0')
-        print(name, start, end)
-EOF
-}
-
-partition_number() {
-	gpt_entries "$1" "$2" | awk -v n="$3" '$1 == n { print NR; f = 1 } END { exit !f }'
-}
-
-partition_offset() {
-	local start
-	start=$(gpt_entries "$1" "$2" | awk -v n="$3" '$1 == n { print $2; f = 1 } END { exit !f }') ||
-		die "no $3 partition on $1"
-	echo $(($2 + start * 512))
-}
+partition_number() { node "$HERE/gpt.mjs" "$1" "$2" "$3" number; }
+partition_offset() { node "$HERE/gpt.mjs" "$1" "$2" "$3" offset; }
 
 # Byte offset of the user area in the eMMC backing file: QEMU stores boot0 and boot1 first.
 emmc_user_offset() { echo $((2 * $(bytes "$BOOT_PART_SIZE"))); }
@@ -160,75 +145,50 @@ unpack_image() {
 	esac
 }
 
-cmd_install() {
-	local src=${1:?image required} tmp user_off
-	require_stopped
-	mkdir -p "$RIG_DIR"
-	tmp=$RIG_DIR/.install.img
-	unpack_image "$src" "$tmp"
-	user_off=$(emmc_user_offset)
-	rm -f "$EMMC"
-	truncate -s $((user_off + $(bytes "$EMMC_SIZE"))) "$EMMC"
-	dd if="$tmp" of="$EMMC" bs=1M oflag=seek_bytes seek="$user_off" conv=notrunc,sparse status=none
-	rm -f "$tmp"
-	grow_overlay
-	rm -f "$SD"
-	: >"$CONSOLE_LOG"
-	echo "installed $(basename "$src") on eMMC ($EMMC_SIZE); microSD ejected"
+prepare_image() {
+	local src=$1 dest=$2 capacity=$3
+	unpack_image "$src" "$dest"
+	[ "$(stat -c %s "$dest")" -le "$capacity" ] || die "image exceeds card capacity ($capacity bytes)"
+	truncate -s "$capacity" "$dest"
 }
 
-# Relocates the backup GPT to the end of the eMMC and extends rootfs_data to it, as flash.rs does.
-grow_overlay() {
-	python3 -I - "$EMMC" "$(emmc_user_offset)" <<'EOF'
-import struct, sys, zlib
-path, base = sys.argv[1], int(sys.argv[2])
-with open(path, 'r+b') as f:
-    f.seek(0, 2)
-    total_lba = (f.tell() - base) // 512
-    f.seek(base + 512)
-    hdr = bytearray(f.read(512))
-    hsize = struct.unpack('<I', hdr[12:16])[0]
-    entries_lba, count, esize = struct.unpack('<QII', hdr[72:88])
-    f.seek(base + entries_lba * 512)
-    entries = bytearray(f.read(count * esize))
-    last_usable = total_lba - 34
-    last = max(i for i in range(count) if entries[i*esize:i*esize+16] != bytes(16))
-    o = last * esize
-    entries[o+40:o+48] = struct.pack('<Q', last_usable)
-    ecrc = zlib.crc32(entries) & 0xffffffff
-    backup_entries_lba = total_lba - 33
-    def header(current, backup, elba):
-        h = bytearray(hdr[:hsize])
-        h[16:20] = bytes(4)
-        h[24:32] = struct.pack('<Q', current)
-        h[32:40] = struct.pack('<Q', backup)
-        h[48:56] = struct.pack('<Q', last_usable)
-        h[72:80] = struct.pack('<Q', elba)
-        h[88:92] = struct.pack('<I', ecrc)
-        h[16:20] = struct.pack('<I', zlib.crc32(h) & 0xffffffff)
-        return bytes(h) + bytes(512 - hsize)
-    f.seek(base + 512); f.write(header(1, total_lba - 1, entries_lba))
-    f.seek(base + entries_lba * 512); f.write(entries)
-    f.seek(base + backup_entries_lba * 512); f.write(entries)
-    f.seek(base + (total_lba - 1) * 512); f.write(header(total_lba - 1, 1, backup_entries_lba))
-    f.seek(base)
-    mbr = bytearray(f.read(512))
-    mbr[458:462] = struct.pack('<I', min(total_lba - 1, 0xffffffff))
-    f.seek(base); f.write(mbr)
-EOF
-}
+cmd_install() (
+	local src=${1:?image required} stage user_off capacity overlay disk
+	require_stopped
+	install -d -m 0700 "$RIG_DIR"
+	stage=$(mktemp -d "$RIG_DIR/.install.XXXXXX")
+	trap 'rm -f -- "$stage/user.img" "$stage/emmc.img"; rmdir -- "$stage"' EXIT
+	capacity=$(card_bytes "$EMMC_SIZE")
+	prepare_image "$src" "$stage/user.img" "$capacity"
+	overlay=$(partition_number "$stage/user.img" 0 rootfs_data)
+	sfdisk -q --no-reread --no-tell-kernel --wipe never --wipe-partitions never \
+		-N "$overlay" "$stage/user.img" <<<'size=+'
+	user_off=$(emmc_user_offset)
+	disk=$stage/emmc.img
+	truncate -s "$((user_off + capacity))" "$disk"
+	qemu-img convert -f raw -n --target-is-zero --target-image-opts "$stage/user.img" \
+		"driver=raw,offset=$user_off,file.driver=file,file.filename=${disk//,/,,}"
+	mv -fT -- "$disk" "$EMMC"
+	rm -f -- "$SD" "$MGMT_PORT_FILE" "$WAN_ADDR_FILE" "$RIG_KNOWN_HOSTS"
+	: >"$CONSOLE_LOG"
+	echo "installed $(basename "$src") on eMMC ($EMMC_SIZE); microSD ejected"
+)
+
+cmd_sd_insert() (
+	local src=${1:?image required} image capacity
+	require_stopped
+	install -d -m 0700 "$RIG_DIR"
+	image=$(mktemp "$RIG_DIR/.sd.XXXXXX")
+	trap 'rm -f -- "$image"' EXIT
+	capacity=$(card_bytes "$SD_SIZE")
+	prepare_image "$src" "$image" "$capacity"
+	mv -fT -- "$image" "$SD"
+	echo "microSD inserted: $(basename "$src") ($SD_SIZE)"
+)
 
 cmd_sd() {
 	case ${1:-} in
-	insert)
-		require_stopped
-		mkdir -p "$RIG_DIR"
-		unpack_image "${2:?image required}" "$SD"
-		# QEMU takes only power-of-two card sizes.
-		[ "$(stat -c %s "$SD")" -le "$(bytes "$SD_SIZE")" ] || die "image exceeds SD_SIZE $SD_SIZE"
-		truncate -s "$(bytes "$SD_SIZE")" "$SD"
-		echo "microSD inserted: $(basename "$2") ($SD_SIZE)"
-		;;
+	insert) cmd_sd_insert "${2:-}" ;;
 	eject)
 		require_stopped
 		rm -f "$SD"
@@ -250,11 +210,11 @@ load_kernel() {
 	emmc) disk=$EMMC base=$(emmc_user_offset) dev=mmcblk0 ;;
 	esac
 	[ -f "$disk" ] || die "no $media image (rig.sh install)"
-	bootfs=$(partition_offset "$disk" "$base" bootfs)
-	root_part=$(partition_number "$disk" "$base" rootfs) || die "no rootfs partition on $media"
-	rm -f "$RIG_DIR/Image.itb" "$RIG_DIR/Image"
-	mcopy -n -i "$disk@@$bootfs" ::Image.itb "$RIG_DIR/Image.itb"
-	dumpimage -T flat_dt -p 0 -o "$RIG_DIR/Image" "$RIG_DIR/Image.itb" >/dev/null
+	bootfs=$(partition_offset "$disk" "$base" bootfs) || return
+	root_part=$(partition_number "$disk" "$base" rootfs) || return
+	rm -f "$RIG_DIR/Image.itb" "$RIG_DIR/Image" || return
+	mcopy -n -i "$disk@@$bootfs" ::Image.itb "$RIG_DIR/Image.itb" || return
+	dumpimage -T flat_dt -p 0 -o "$RIG_DIR/Image" "$RIG_DIR/Image.itb" >/dev/null || return
 	echo "/dev/${dev}p$root_part"
 }
 
@@ -267,10 +227,34 @@ router_mac() {
 	mac_for "$id-$1"
 }
 
+reset_network() {
+	local br pid
+	for br in "$BR_LAN" "$BR_WAN"; do
+		if ip link show "$br" >/dev/null 2>&1; then ip link del "$br" type bridge; fi
+	done
+	if [ -f "$DNSMASQ_PID" ]; then
+		pid=$(<"$DNSMASQ_PID")
+		if [ "$(cat "/proc/$pid/comm" 2>/dev/null || true)" = dnsmasq ]; then
+			kill "$pid" 2>/dev/null || true
+			timeout 5 tail --pid="$pid" -f /dev/null || die "simulated WAN DHCP server did not stop"
+		fi
+		rm -f "$DNSMASQ_PID"
+	fi
+	if nft list table ip startwrt-rig >/dev/null 2>&1; then nft delete table ip startwrt-rig; fi
+}
+
 net_up() {
 	local wan=$1 lan_uplink=$2
-	ip link show "$BR_LAN" >/dev/null 2>&1 || ip link add "$BR_LAN" type bridge
-	ip link show "$BR_WAN" >/dev/null 2>&1 || ip link add "$BR_WAN" type bridge
+	case $wan in
+	sim) ;;
+	uplink:*) ip link show "${wan#uplink:}" >/dev/null ;;
+	*) die "unknown --wan $wan" ;;
+	esac
+	[ -z "$lan_uplink" ] || ip link show "$lan_uplink" >/dev/null
+	# A bridged uplink must not inherit the simulated DHCP server or router advertisements.
+	reset_network
+	ip link add "$BR_LAN" type bridge
+	ip link add "$BR_WAN" type bridge
 	# The router's VLAN tags cross the LAN bridge unchanged.
 	ip link set "$BR_LAN" type bridge vlan_filtering 0
 	for t in "$TAP_LAN:$BR_LAN" "$TAP_WAN:$BR_WAN"; do
@@ -280,15 +264,12 @@ net_up() {
 	if [ -n "$lan_uplink" ]; then
 		ip link set "$lan_uplink" master "$BR_LAN" up
 	fi
-	case $wan in
-	sim) sim_wan_up ;;
-	uplink:*)
-		ip link set "${wan#uplink:}" master "$BR_WAN" up
-		;;
-	*) die "unknown --wan $wan" ;;
-	esac
 	ip link set "$BR_LAN" up
 	ip link set "$BR_WAN" up
+	case $wan in
+	sim) sim_wan_up ;;
+	uplink:*) ip link set "${wan#uplink:}" master "$BR_WAN" up ;;
+	esac
 }
 
 sim_wan_up() {
@@ -297,8 +278,6 @@ sim_wan_up() {
 	sysctl -qw net.ipv4.ip_forward=1
 	sysctl -qw net.ipv6.conf.all.forwarding=1
 	nft -f - <<EOF
-table ip startwrt-rig
-delete table ip startwrt-rig
 table ip startwrt-rig {
 	chain postrouting {
 		type nat hook postrouting priority srcnat;
@@ -306,13 +285,10 @@ table ip startwrt-rig {
 	}
 }
 EOF
-	if [ -f "$RIG_DIR/dnsmasq.pid" ] && kill -0 "$(cat "$RIG_DIR/dnsmasq.pid")" 2>/dev/null; then
-		return
-	fi
 	dnsmasq --interface="$BR_WAN" --bind-interfaces --except-interface=lo \
 		--dhcp-range="$SIM_WAN_V4.100,$SIM_WAN_V4.199,12h" --dhcp-host="$(router_mac wan),$SIM_WAN_V4.2" \
 		--dhcp-range="${SIM_WAN_V6},ra-stateless,64" --enable-ra \
-		--dhcp-leasefile="$RIG_DIR/dnsmasq.leases" --pid-file="$RIG_DIR/dnsmasq.pid" \
+		--dhcp-leasefile="$RIG_DIR/dnsmasq.leases" --pid-file="$DNSMASQ_PID" \
 		--log-facility="$RIG_DIR/dnsmasq.log"
 }
 
@@ -353,37 +329,51 @@ qemu_args() {
 listen_events() {
 	rm -f "$EVENTS_SOCK" "$EVENTS_LOG"
 	echo '{"execute":"qmp_capabilities"}' >"$RIG_DIR/qmp-hello"
-	socat "UNIX-LISTEN:$EVENTS_SOCK,unlink-early" "SYSTEM:cat $RIG_DIR/qmp-hello; exec cat >$EVENTS_LOG" &
+	(
+		cd "$RIG_DIR"
+		exec socat -t2 "UNIX-LISTEN:$EVENTS_SOCK,unlink-early,accept-timeout=30" 'SYSTEM:cat qmp-hello; exec cat >events.log'
+	) &
+	EVENTS_PID=$!
 	local tries=50
 	until [ -S "$EVENTS_SOCK" ] || [ "$tries" = 0 ]; do
 		tries=$((tries - 1))
 		sleep 0.1
 	done
+	[ -S "$EVENTS_SOCK" ] || die "QMP event listener did not start"
 }
 
-# Reason of the guest's last shutdown request, e.g. guest-reset or guest-shutdown.
 shutdown_reason() {
-	grep -o '"event": *"SHUTDOWN".*' "$EVENTS_LOG" 2>/dev/null | grep -o '"reason": *"[a-z-]*"' | tail -1 | cut -d'"' -f4
+	jq -sr 'map(select(.event == "SHUTDOWN")) | last | .data.reason // empty' "$EVENTS_LOG"
+}
+
+supervisor_cleanup() {
+	if [ -n "$EVENTS_PID" ]; then kill "$EVENTS_PID" 2>/dev/null || true; fi
+	rm -f "$SUPERVISOR_PID" "$QEMU_PID"
 }
 
 # Boots until the router powers off or `stop`; a guest reboot reloads the kernel from the boot media.
 supervise() {
 	local root status reason
 	local -a args
-	trap 'rm -f "$SUPERVISOR_PID" "$QEMU_PID"' EXIT
-	while :; do
+	trap supervisor_cleanup EXIT
+	while [ ! -f "$STOPPING" ]; do
 		root=$(load_kernel)
 		printf '\n[rig] booting %s, root=%s\n' "$(boot_media)" "$root" >>"$CONSOLE_LOG"
 		mapfile -t args < <(qemu_args "$root")
 		listen_events
+		[ ! -f "$STOPPING" ] || return 0
 		qemu-system-riscv64 "${args[@]}" -pidfile "$QEMU_PID" &
 		wait $! && status=0 || status=$?
+		rm -f "$QEMU_PID"
 		[ "$status" = 0 ] || {
 			printf '\n[rig] qemu exited %s\n' "$status" >>"$CONSOLE_LOG"
 			return "$status"
 		}
-		[ -f "$RIG_DIR/stopping" ] && return 0
-		reason=$(shutdown_reason)
+		# The relay may still be writing the shutdown event after QEMU exits.
+		wait "$EVENTS_PID" || true
+		EVENTS_PID=''
+		[ -f "$STOPPING" ] && return 0
+		reason=$(shutdown_reason) || reason=''
 		[ "$reason" = guest-reset ] || {
 			printf '\n[rig] router powered off (%s)\n' "${reason:-unknown}" >>"$CONSOLE_LOG"
 			return 0
@@ -414,9 +404,10 @@ cmd_start() {
 	done
 	running && die "router already running"
 	[ -f "$EMMC" ] || die "no eMMC image (rig.sh install <sdcard.img>)"
-	printf 'WAN=%q\nLAN_UPLINK=%q\n' "$wan" "$lan_uplink" >"$CONF"
+	install -d -m 0700 "$RIG_DIR" "$RIG_RUN"
 	net_up "$wan" "$lan_uplink"
-	rm -f "$RIG_DIR/stopping"
+	printf 'WAN=%q\nLAN_UPLINK=%q\n' "$wan" "$lan_uplink" >"$CONF"
+	rm -f "$STOPPING"
 	setsid "$0" _supervise </dev/null >>"$RIG_DIR/supervisor.log" 2>&1 &
 	echo $! >"$SUPERVISOR_PID"
 	sleep 1
@@ -438,15 +429,17 @@ After=network-online.target
 [Service]
 Type=forking
 PIDFile=$SUPERVISOR_PID
-Environment=RIG_DIR=$RIG_DIR RIG_SMP=$RIG_SMP RIG_MEM=$RIG_MEM
+Environment="RIG_DIR=$RIG_DIR" "RIG_RUN=$RIG_RUN" "RIG_SMP=$RIG_SMP" "RIG_MEM=$RIG_MEM"
+Environment="BOOT_PART_SIZE=$BOOT_PART_SIZE" "SIM_WAN_V4=$SIM_WAN_V4" "SIM_WAN_V6=$SIM_WAN_V6"
 ExecStart=$(realpath "$0") start
 ExecStop=$(realpath "$0") stop
+TimeoutStopSec=180s
 
 [Install]
 WantedBy=multi-user.target
 EOF
 	systemctl daemon-reload
-	systemctl enable --now startwrt-rig.service 2>/dev/null
+	systemctl enable --now startwrt-rig.service
 	echo "router started, and starts with the rig: $(tr '\n' ' ' <"$CONF")"
 }
 
@@ -459,24 +452,27 @@ wait_stopped() {
 	! running
 }
 
-# Powers the router off from inside, so its overlay is flushed; kills QEMU only when that fails.
+# The provisioned management port is independent of Remote Access.
 cmd_stop() {
 	running || {
 		echo "router not running"
 		return
 	}
-	local wan how="powered off"
-	wan=$(wan_addr)
+	local wan port=22 how="powered off"
+	wan=$(wan_addr) || wan=''
+	if [ -r "$MGMT_PORT_FILE" ]; then port=$(<"$MGMT_PORT_FILE"); fi
 	if [ -n "$wan" ] && [ -f "$RIG_KEY" ]; then
-		router_ssh "$wan" poweroff >/dev/null 2>&1 || true
+		if ! router_ssh "$wan" "$port" poweroff >/dev/null 2>&1 && [ "$port" != 22 ]; then
+			router_ssh "$wan" 22 poweroff >/dev/null 2>&1 || true
+		fi
 	fi
 	if ! wait_stopped 120; then
 		how="killed: its unsynced writes are lost"
-		touch "$RIG_DIR/stopping"
+		touch "$STOPPING"
 		[ -f "$QEMU_PID" ] && kill "$(cat "$QEMU_PID")" 2>/dev/null || true
-		wait_stopped 10 || kill "$(cat "$SUPERVISOR_PID")" 2>/dev/null || true
+		wait_stopped 10 || die "supervisor did not stop"
 	fi
-	rm -f "$RIG_DIR/stopping" "$SUPERVISOR_PID" "$QEMU_PID"
+	rm -f "$STOPPING"
 	echo "router stopped ($how)"
 }
 
@@ -485,7 +481,9 @@ wan_addr() {
 	# shellcheck disable=SC1090
 	. "$CONF"
 	if [ "$WAN" = sim ]; then
-		awk -v m="$(router_mac wan)" '$2 == m { print $3 }' "$RIG_DIR/dnsmasq.leases" 2>/dev/null | tail -1
+		if [ -r "$RIG_DIR/dnsmasq.leases" ]; then
+			awk -v m="$(router_mac wan)" '$2 == m { print $3 }' "$RIG_DIR/dnsmasq.leases" | tail -1
+		fi
 	else
 		cat "$WAN_ADDR_FILE" 2>/dev/null || true
 	fi
@@ -505,10 +503,7 @@ cmd_wan_addr() {
 cmd_status() {
 	if running; then
 		local state
-		state=$(qmp '{"execute":"query-status"}' | python3 -Ic 'import json,sys
-for l in sys.stdin:
-    r = json.loads(l)
-    if "return" in r and "status" in r["return"]: print(r["return"]["status"])')
+		state=$(qmp '{"execute":"query-status"}' 2>/dev/null | jq -r '.return.status // empty') || state=''
 		echo "running: ${state:-unknown}, booted from $(boot_media)"
 		echo "WAN address: $(wan_addr)"
 	else
@@ -570,13 +565,13 @@ console_run() {
 	console_wait "$from" '# *$' "${2:-60}" >/dev/null || die "console: no prompt after: $1"
 }
 
-# SSH from the rig to the router's WAN address on port 22, as the rig's own key.
 router_ssh() {
-	local wan=$1
-	shift
-	ssh -i "$RIG_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no \
-		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=5 \
-		-o ServerAliveCountMax=2 -p 22 "root@$wan" "$@"
+	local wan=$1 port=$2
+	shift 2
+	ssh -i "$RIG_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+		-o "UserKnownHostsFile=$RIG_KNOWN_HOSTS" -o HostKeyAlias=startwrt-router \
+		-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=5 \
+		-o ServerAliveCountMax=2 -p "$port" "root@$wan" "$@"
 }
 
 # Turns a router booted from a fresh eMMC into a bench router: admin password, SSH key, Remote Access.
@@ -604,11 +599,17 @@ cmd_provision() {
 		esac
 	done
 	[ -r "$password_file" ] || die "provision needs --password-file"
-	[ -z "$mgmt_port" ] || [ -r "$MGMT_SCRIPT" ] || die "no management script at $MGMT_SCRIPT"
+	case $remote_access in
+	never | behind-nat | always) ;;
+	*) die "unknown Remote Access mode: $remote_access" ;;
+	esac
+	if [ -n "$mgmt_port" ]; then
+		[ "$remote_access" != never ] || die "management install needs Remote Access on port 22"
+		[ -r "$MGMT_SCRIPT" ] || die "no management script at $MGMT_SCRIPT"
+	fi
 	[ -f "$RIG_KEY" ] || ssh-keygen -q -t ed25519 -N '' -C startwrt-rig -f "$RIG_KEY"
 	running || die "router not running"
 	[ "$(boot_media)" = emmc ] || die "provision needs a router booted from eMMC"
-	from=$(console_size)
 	console_wait 0 'login: *$' "${BOOT_TIMEOUT:-900}" >/dev/null || die "no login prompt on the console"
 	from=$(console_size)
 	console_type root
@@ -641,35 +642,49 @@ cmd_provision() {
 	console_run sync
 	console_type exit
 	if [ -n "$mgmt_port" ]; then
-		router_ssh "$wan" "sh -s $mgmt_port && sync" <"$MGMT_SCRIPT" >/dev/null || die "management port install failed"
+		router_ssh "$wan" 22 "sh -s $mgmt_port && sync" <"$MGMT_SCRIPT" >/dev/null || die "management port install failed"
+		printf '%s\n' "$mgmt_port" >"$MGMT_PORT_FILE"
 		echo "management SSH on port $mgmt_port, admitted from this rig"
 	fi
 	echo "provisioned: admin password set, Remote Access $remote_access"
 }
 
 cmd_snapshot() {
-	local sub=${1:-list} label=${2:-}
+	local sub=${1:-list} label=${2:-} snapshot file
+	local -a files=("$EMMC" "$SD" "$MGMT_PORT_FILE" "$WAN_ADDR_FILE" "$RIG_KNOWN_HOSTS")
 	case $sub in
-	save | restore | delete) [ -n "$label" ] || die "snapshot $sub needs a label" ;;
+	save | restore | delete)
+		case $label in
+		'' | .* | *[!a-zA-Z0-9._-]*) die "invalid snapshot label: $label" ;;
+		esac
+		;;
 	esac
+	snapshot=$SNAPSHOT_DIR/$label
 	case $sub in
 	save)
 		require_stopped
-		[ -e "$SNAPSHOT_DIR/$label" ] && die "snapshot $label exists"
-		mkdir -p "$SNAPSHOT_DIR/$label"
-		cp --reflink=auto --sparse=always "$EMMC" "$SNAPSHOT_DIR/$label/"
-		[ ! -f "$SD" ] || cp --reflink=auto --sparse=always "$SD" "$SNAPSHOT_DIR/$label/"
+		[ -f "$EMMC" ] || die "no eMMC image"
+		[ -e "$snapshot" ] && die "snapshot $label exists"
+		mkdir -p "$snapshot"
+		for file in "${files[@]}"; do
+			[ ! -f "$file" ] || cp --reflink=auto --sparse=always "$file" "$snapshot/"
+		done
 		echo "saved $label"
 		;;
 	restore)
 		require_stopped
-		[ -d "$SNAPSHOT_DIR/$label" ] || die "no snapshot $label"
-		rm -f "$EMMC" "$SD"
-		cp --reflink=auto --sparse=always "$SNAPSHOT_DIR/$label"/*.img "$RIG_DIR/"
+		[ -f "$snapshot/${EMMC##*/}" ] || die "no eMMC image in snapshot $label"
+		for file in "${files[@]}"; do
+			if [ -f "$snapshot/${file##*/}" ]; then
+				cp --reflink=auto --sparse=always "$snapshot/${file##*/}" "$file"
+			else
+				rm -f -- "$file"
+			fi
+		done
 		: >"$CONSOLE_LOG"
 		echo "restored $label"
 		;;
-	delete) rm -rf "${SNAPSHOT_DIR:?}/$label" ;;
+	delete) rm -rf -- "$snapshot" ;;
 	list) ls -1t "$SNAPSHOT_DIR" 2>/dev/null || true ;;
 	*) die "unknown snapshot command: $sub" ;;
 	esac
@@ -700,4 +715,4 @@ main() {
 }
 
 # One line: a supervisor outlives edits to this file, and bash reads a script as it runs.
-main "$@"; exit
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; exit; fi

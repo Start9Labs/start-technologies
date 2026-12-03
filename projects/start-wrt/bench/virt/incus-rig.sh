@@ -4,7 +4,7 @@
 set -euo pipefail
 
 RIG_IMAGE=${RIG_IMAGE:-images:debian/13}
-RIG_PACKAGES="u-boot-tools mtools python3 socat iproute2 dnsmasq-base nftables openssh-server curl"
+RIG_PACKAGES="qemu-utils u-boot-tools mtools nodejs fdisk jq socat iproute2 dnsmasq-base nftables openssh-server curl"
 RIG_DIR=/var/lib/startwrt-rig
 MGMT_PORT=${MGMT_PORT:-2222}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -57,6 +57,10 @@ parse_common() {
 			PROJECT=$2
 			shift 2
 			;;
+		--)
+			REST+=("$@")
+			break
+			;;
 		*)
 			REST+=("$1")
 			shift
@@ -108,23 +112,25 @@ cmd_create() {
 		die "rig has no network"
 	in_rig "$name" sh -c "echo 'deb http://deb.debian.org/debian trixie-backports main' >/etc/apt/sources.list.d/backports.list"
 	in_rig "$name" sh -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends -t trixie-backports qemu-system-riscv >/dev/null && apt-get install -y -qq --no-install-recommends $RIG_PACKAGES >/dev/null"
-	in_rig "$name" mkdir -p "$RIG_DIR" /root/.ssh /usr/local/lib/startwrt-rig/virt
-	inc file push -q --uid 0 --gid 0 --mode 0755 "$HERE/rig.sh" "$(target "$name")/usr/local/lib/startwrt-rig/virt/rig.sh"
-	inc file push -q --uid 0 --gid 0 --mode 0755 "$HERE/../mgmt-install.sh" "$(target "$name")/usr/local/lib/startwrt-rig/mgmt-install.sh"
-	in_rig "$name" ln -sf /usr/local/lib/startwrt-rig/virt/rig.sh /usr/local/bin/startwrt-rig
+	local lib=/usr/local/lib/startwrt-rig upload="$RIG_DIR/incoming.img"
+	case $image in *.gz) upload+=.gz ;; esac
+	in_rig "$name" install -d -m 0700 "$RIG_DIR" /root/.ssh
+	in_rig "$name" mkdir -p "$lib/virt"
+	inc file push -q --uid 0 --gid 0 --mode 0755 "$HERE/rig.sh" "$(target "$name")$lib/virt/rig.sh"
+	inc file push -q --uid 0 --gid 0 --mode 0644 "$HERE/gpt.mjs" "$(target "$name")$lib/virt/gpt.mjs"
+	inc file push -q --uid 0 --gid 0 --mode 0755 "$HERE/../mgmt-install.sh" "$(target "$name")$lib/mgmt-install.sh"
+	in_rig "$name" ln -sf "$lib/virt/rig.sh" /usr/local/bin/startwrt-rig
 	inc file push -q --uid 0 --gid 0 --mode 0600 "$keys_file" "$(target "$name")/root/.ssh/authorized_keys"
-	inc file push -q --uid 0 --gid 0 --mode 0600 "$keys_file" "$(target "$name")$RIG_DIR/router-keys"
-	inc file push -q --uid 0 --gid 0 --mode 0600 "$password_file" "$(target "$name")$RIG_DIR/root-password"
-	inc file push -q --uid 0 --gid 0 "$image" "$(target "$name")$RIG_DIR/$(basename "$image")"
+	inc file push -q --uid 0 --gid 0 --mode 0600 "$image" "$(target "$name")$upload"
 	in_rig "$name" systemctl enable --now ssh >/dev/null 2>&1 || in_rig "$name" systemctl enable --now sshd >/dev/null
 
 	echo "==> installing the image and provisioning the router (minutes under emulation)"
-	in_rig "$name" startwrt-rig install "$RIG_DIR/$(basename "$image")"
-	in_rig "$name" rm -f "$RIG_DIR/$(basename "$image")"
+	in_rig "$name" startwrt-rig install "$upload"
+	in_rig "$name" rm -f "$upload"
 	local start_args=(--wan sim)
 	[ "$wan" = sim ] || start_args=(--wan uplink:wan0)
 	in_rig "$name" startwrt-rig start "${start_args[@]}"
-	in_rig "$name" startwrt-rig provision --password-file "$RIG_DIR/root-password" --authorized-keys "$RIG_DIR/router-keys" --mgmt-port "$MGMT_PORT"
+	in_rig "$name" startwrt-rig provision --password-file /dev/stdin --authorized-keys /root/.ssh/authorized_keys --mgmt-port "$MGMT_PORT" <"$password_file"
 	in_rig "$name" startwrt-rig stop
 	in_rig "$name" startwrt-rig snapshot save baseline
 	in_rig "$name" startwrt-rig enable
@@ -139,27 +145,18 @@ cmd_create() {
 Host wrt-rig
   HostName $rig_ip
   User root
-EOF
-	if [ "$wan" = uplink ]; then
-		cat <<EOF
-Host wrt-bench
-  HostName $wan_ip
-  Port $MGMT_PORT
-  User root
-EOF
-	else
-		cat <<EOF
+
 Host wrt-bench
   HostName $wan_ip
   Port $MGMT_PORT
   User root
   ProxyJump wrt-rig
-EOF
-	fi
-	cat <<EOF
+  HostKeyAlias startwrt-router-$name
 
-Then: export WRT_RIG=wrt-rig; bench.sh preflight
-Reset the router to the baseline: ssh wrt-rig 'startwrt-rig stop && startwrt-rig snapshot restore baseline && startwrt-rig start'
+Set IdentityFile on both aliases unless ssh-agent offers the key for --authorized-keys.
+Verify both host keys on the first SSH connection before running preflight in batch mode.
+Then: export WRT_RIG=wrt-rig MGMT_PORT=$MGMT_PORT; bench.sh preflight
+Reset the router to the baseline: ssh wrt-rig 'systemctl stop startwrt-rig && startwrt-rig snapshot restore baseline && systemctl start startwrt-rig'
 EOF
 }
 

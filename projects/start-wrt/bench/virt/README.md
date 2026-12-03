@@ -14,7 +14,8 @@ and the Goldfish RTC. Each binds only to a `virt` device; none probes on the boa
 - **The rig** — a Linux host or container that owns a network namespace and runs
   [`rig.sh`](rig.sh) as root, with QEMU 11 or later (Debian 13: `qemu-system-riscv` from
   trixie-backports). It runs QEMU under a supervisor and keeps the router's disks, console log,
-  and disk snapshots under `/var/lib/startwrt-rig`. Emulation needs no KVM.
+  and disk snapshots in the root-only `/var/lib/startwrt-rig`. Runtime sockets and PIDs live
+  in `/run/startwrt-rig`. Emulation needs no KVM.
 - **[`incus-rig.sh`](incus-rig.sh)** — creates a rig in an Incus container (`images:debian/13`),
   installs an image, provisions the router, saves a `baseline` disk snapshot, and starts the
   router as a systemd unit that powers it off cleanly when the container stops. A copy of the
@@ -40,21 +41,28 @@ in the factory-reset state, and provisions boot0 on the emulated eMMC as it does
 `rig.sh provision` logs in at the console, sets the admin password, adds SSH keys and the rig's
 own, sets Remote Access, and with `--mgmt-port` opens the bench's management port to the rig
 through [`../mgmt-install.sh`](../mgmt-install.sh), the script `bench.sh mgmt install` runs.
-`rig.sh sd insert` boots an image from microSD instead, in setup mode, with the eMMC as the
-wizard's flash target.
+Provisioning that port requires port 22 to be open from the rig. Incus passes the password over
+stdin; the rig does not keep a copy. The rig remembers the router's SSH host key across reboots
+and snapshots. `rig.sh sd insert` boots an image from microSD instead, in setup mode, with the
+eMMC as the wizard's flash target.
 
-`rig.sh stop` powers the router off over SSH as the rig, so its overlay is flushed, and kills
-QEMU only when that fails; a kill loses the overlay's unsynced writes.
+`rig.sh stop` powers the router off over its provisioned management SSH port, independently of
+Remote Access, and tries port 22 if the management port does not answer. It kills QEMU if SSH
+cannot shut it down; a kill loses the overlay's unsynced writes. Once the systemd unit is
+installed, stop and start the router through that unit to keep shutdown under its control.
 
 ### WAN
 
 - **`--wan sim`** (the default) runs the upstream in the rig: DHCPv4, stateless RA, and NAT out
   the rig's default route on `10.231.0.0/24` and `fd00:231::/64`. The router's WAN is always
   `10.231.0.2`, and the rig is the WAN-side client: reach the router through `ProxyJump` to it.
-- **`--wan uplink:IFACE`** bridges the router's WAN onto a rig interface. `incus-rig.sh --wan
-uplink` gives the container a second NIC on the Incus network for this, so hosts on that
-  network are the router's WAN side. `wan-addr` reports the address provisioning recorded; a
-  copy of the rig leases a new one.
+- **`--wan uplink:IFACE`** bridges the router's WAN onto a rig interface. With `--wan uplink`,
+  `incus-rig.sh` adds an Incus NIC for that bridge. Provisioning needs a private IPv4 path
+  from the rig's management interface to the router's WAN address on the selected network.
+  `wan-addr` reports the address provisioning recorded; a copy of the rig leases a new one.
+
+A rig start rebuilds its bridges and attaches only the uplinks selected for that start.
+The simulated DHCP server, router advertisements, and NAT stay off a bridged uplink.
 
 ## Out of reach
 
@@ -79,10 +87,11 @@ projects/start-wrt/bench/virt/incus-rig.sh create wrt-rig-1 --remote <remote> --
 ```
 
 The image must carry the QEMU drivers above. It prints the `wrt-rig` and `wrt-bench` SSH
-aliases, the router already on the management port. The rig's address must be routable from
-this machine; otherwise reach it with
+aliases, with the router's management port reached through the rig for either WAN mode.
+Set `IdentityFile` on both aliases if the private key is not offered by `ssh-agent`. The rig's
+address must be routable from this machine; otherwise reach it with
 `ProxyCommand incus exec -T [--project P] <remote>:<name> -- socat -d0 - TCP:127.0.0.1:22`.
-Then:
+Verify both host keys on the first SSH connection before preflight:
 
 ```sh
 export WRT_RIG=wrt-rig
@@ -91,5 +100,8 @@ projects/start-wrt/bench/bench.sh smoke
 ```
 
 Return the router to the provisioned state with
-`ssh wrt-rig 'startwrt-rig stop && startwrt-rig snapshot restore baseline && startwrt-rig start'`.
+`ssh wrt-rig 'systemctl stop startwrt-rig && startwrt-rig snapshot restore baseline && systemctl start startwrt-rig'`.
 `rig.sh --help` lists the rig's other commands.
+
+`bash projects/start-wrt/bench/virt/rig.test.sh` exercises rig control and disk handling
+with local fixtures. It needs Bash, Node.js, and `jq`.
