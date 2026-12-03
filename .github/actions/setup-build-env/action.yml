@@ -1,5 +1,10 @@
 name: 'Setup Build Environment'
 description: 'Sets up the CI build environment for building .s9pk packages'
+inputs:
+  start-cli-channel:
+    description: 'The start-cli channel to install'
+    required: false
+    default: release
 runs:
   using: 'composite'
   steps:
@@ -38,3 +43,5 @@ runs:
 
     - name: Install start-cli
       uses: Start9Labs/start-technologies/.github/actions/install-start-cli@master
+      with:
+        channel: ${{ inputs.start-cli-channel }}
