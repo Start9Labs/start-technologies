@@ -9,6 +9,7 @@ use rpc_toolkit::{from_fn_async, from_fn_async_local, HandlerExt, ParentHandler}
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
+use crate::lan_guard::RaGrant;
 use crate::prelude::*;
 use crate::utils::HandlerExtSerde;
 use crate::{CliContext, CtrlContext, ServerContext};
@@ -217,9 +218,8 @@ pub struct TunnelStatus {
 rpc_toolkit::reflect_ts!(TunnelStatus);
 
 /// The payload format this firmware writes and the newest it reads.
-/// Raise it only when an access point that ignored a new field would serve
-/// something the main router's settings forbid.
-pub const SYNC_FORMAT: u32 = 1;
+/// Raise it when older firmware cannot apply a payload with the same policy.
+pub const SYNC_FORMAT: u32 = 2;
 
 /// Serializes every read-modify-write of the registry across the daemon.
 pub(crate) static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -250,24 +250,11 @@ pub struct SyncSnapshot {
     /// off.
     #[serde(default)]
     pub blackout: bool,
-    /// Devices whose router advertisements the access point forwards, each on
-    /// the VLAN of the profile it was granted on.
+    /// Only profile-scoped grants reach the AP guard.
     #[serde(default)]
-    pub ra_allow: Vec<RaGrant>,
+    pub ra_grants: Vec<RaGrant>,
 }
 rpc_toolkit::reflect_ts!(SyncSnapshot);
-
-/// A device allowed to send router advertisements on one profile VLAN.
-#[derive(
-    Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct RaGrant {
-    pub vlan: u16,
-    /// Lower-case.
-    pub mac: String,
-}
-rpc_toolkit::reflect_ts!(RaGrant);
 
 impl SyncSnapshot {
     pub fn band(&self, band: &str) -> BandPolicy {
@@ -1040,7 +1027,7 @@ mod tests {
                 },
             )]),
             blackout: true,
-            ra_allow: vec![RaGrant {
+            ra_grants: vec![RaGrant {
                 vlan: 101,
                 mac: "02:00:00:00:00:01".into(),
             }],
@@ -1048,5 +1035,21 @@ mod tests {
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"vlanTag\":101"));
         assert_eq!(serde_json::from_str::<SyncSnapshot>(&json).unwrap(), snap);
+    }
+
+    #[test]
+    fn legacy_mac_only_grants_do_not_create_profile_grants() {
+        let payload = serde_json::json!({
+            "generation": 7,
+            "format": 1,
+            "ssid": "Home",
+            "profiles": [],
+            "passwords": [],
+            "ports": {},
+            "raAllow": ["02:00:00:00:00:01"],
+        });
+        let snapshot: SyncSnapshot = serde_json::from_value(payload).unwrap();
+        assert_eq!(snapshot.generation, 7);
+        assert!(snapshot.ra_grants.is_empty());
     }
 }

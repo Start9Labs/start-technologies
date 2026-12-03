@@ -569,7 +569,7 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
         return Ok(());
     }
     commit_payload(&STORE, snapshot, &uplink, || async {
-        crate::bridge_filters::set_ap_ra_allow(&snapshot.ra_allow).await?;
+        crate::bridge_filters::sync_ap(&uplink, &snapshot.ra_grants).await?;
         reload_all().await
     })
     .await?;
@@ -607,6 +607,12 @@ fn load_payload(store: &Store) -> Option<SyncSnapshot> {
     std::fs::read_to_string(store.payload)
         .ok()
         .and_then(|c| serde_json::from_str(&c).ok())
+}
+
+/// No committed payload grants no router-advertisement exemptions.
+pub(crate) async fn sync_committed_bridge_filters(uplink: &str) -> Result<bool, Error> {
+    let grants = load_payload(&STORE).map_or_else(Vec::new, |payload| payload.ra_grants);
+    crate::bridge_filters::sync_ap(uplink, &grants).await
 }
 
 /// Requires a full apply, including at the last recorded generation.
@@ -724,6 +730,9 @@ pub async fn set_serving(serve: bool) -> Result<(), Error> {
             ErrorKind::Uninitialized,
         ));
     };
+    if serve {
+        sync_committed_bridge_filters(&uplink).await?;
+    }
     commit_serving(&STORE, &uplink, serve, reload_all).await
 }
 
@@ -851,7 +860,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
                 },
             )]),
             blackout: false,
-            ra_allow: Vec::new(),
+            ra_grants: Vec::new(),
         }
     }
 

@@ -268,10 +268,8 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 # The main router's sync generation. Lost, it restarts at one and every access
 # point refuses the payload as older than what it applied.
 /etc/startwrt/sync.json
-# An access point's last payload, which it writes back when it resumes serving.
+# An access point's last applied payload, including its router-advertisement grants.
 /etc/startwrt/ap-payload.json
-# The router advertisements an access point's guard forwards, from that payload.
-/etc/startwrt/ap-ra-allow
 KEEPEOF
 
 echo "==> Staging complete."

@@ -8,9 +8,8 @@
 //! image includes it.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use crate::access_points::RaGrant;
+use crate::lan_guard::RaGrant;
 use crate::prelude::*;
 
 pub const GUARD_PATH: &str = "/usr/share/nftables.d/ruleset-pre/10-startwrt-lan-dhcp-guard.nft";
@@ -51,68 +50,32 @@ async fn write_if_changed(path: &str, content: &str) -> Result<bool, Error> {
     {
         return Ok(false);
     }
-    if let Some(dir) = Path::new(path).parent() {
-        tokio::fs::create_dir_all(dir).await.map_err(|e| {
-            Error::new(eyre!("mkdir {}: {e}", dir.display()), ErrorKind::Filesystem)
-        })?;
-    }
-    tokio::fs::write(path, content)
-        .await
-        .map_err(|e| Error::new(eyre!("write {path}: {e}"), ErrorKind::Filesystem))?;
+    startos::util::io::write_file_atomic(path, content).await?;
     Ok(true)
 }
 
-/// The main router's router-advertisement grants as the access point last
-/// applied them, one `<vlan> <mac>` per line. Kept across sysupgrade.
-pub const AP_RA_ALLOW_PATH: &str = "/etc/startwrt/ap-ra-allow";
-
-/// The list to keep at [`AP_RA_ALLOW_PATH`] and the guard's include.
-fn ap_ra_allow(grants: &[RaGrant]) -> Result<(String, String), Error> {
-    let mut set = BTreeSet::new();
-    for g in grants {
-        if !crate::published_ports::validate_mac(&g.mac) {
-            return Err(Error::new(
-                eyre!("not a MAC address: {:?}", g.mac),
-                ErrorKind::InvalidValue,
-            ));
-        }
-        set.insert((g.vlan, g.mac.to_ascii_lowercase()));
-    }
-    let list: String = set.iter().map(|(v, m)| format!("{v} {m}\n")).collect();
-    Ok((list, crate::lan_guard::ra_allow_ruleset(&set)))
-}
-
-fn load_ap_ra_allow() -> Vec<RaGrant> {
-    std::fs::read_to_string(AP_RA_ALLOW_PATH)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (vlan, mac) = l.split_once(' ')?;
-            Some(RaGrant {
-                vlan: vlan.parse().ok()?,
-                mac: mac.to_string(),
+fn ap_ra_allow(grants: &[RaGrant]) -> Result<String, Error> {
+    let grants = grants
+        .iter()
+        .map(|grant| {
+            RaGrant::new(grant.vlan, &grant.mac).ok_or_else(|| {
+                Error::new(
+                    eyre!("not a MAC address: {:?}", grant.mac),
+                    ErrorKind::InvalidValue,
+                )
             })
         })
-        .filter(|g| crate::published_ports::validate_mac(&g.mac))
-        .collect()
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(crate::lan_guard::ra_allow_ruleset(&grants))
 }
 
-/// An access point's guard and its allow list as last applied. Returns
-/// whether either changed, which calls for a firewall reload.
-pub async fn sync_ap(uplink: &str) -> Result<bool, Error> {
+/// A changed include requires a firewall reload.
+pub async fn sync_ap(uplink: &str, grants: &[RaGrant]) -> Result<bool, Error> {
     let guard = ap_guard(uplink)?;
-    let (_, include) = ap_ra_allow(&load_ap_ra_allow())?;
-    Ok(write_if_changed(GUARD_PATH, &guard).await?
-        | write_if_changed(crate::lan_guard::RA_ALLOW_PATH, &include).await?)
-}
-
-/// Admits router advertisements from exactly these devices on an access
-/// point. A bad MAC changes nothing. Returns whether the guard changed,
-/// which calls for a firewall reload.
-pub async fn set_ap_ra_allow(grants: &[RaGrant]) -> Result<bool, Error> {
-    let (list, include) = ap_ra_allow(grants)?;
-    write_if_changed(AP_RA_ALLOW_PATH, &list).await?;
-    write_if_changed(crate::lan_guard::RA_ALLOW_PATH, &include).await
+    let include = ap_ra_allow(grants)?;
+    let guard_changed = write_if_changed(GUARD_PATH, &guard).await?;
+    let grants_changed = write_if_changed(crate::lan_guard::RA_ALLOW_PATH, &include).await?;
+    Ok(guard_changed || grants_changed)
 }
 
 #[cfg(test)]
@@ -146,20 +109,18 @@ mod tests {
 
     #[test]
     fn ap_allow_list_admits_exactly_the_main_routers_grants() {
-        let (list, include) = ap_ra_allow(&[
+        let include = ap_ra_allow(&[
             grant(20, "AA:BB:CC:DD:EE:FF"),
             grant(1, "11:22:33:44:55:66"),
         ])
         .unwrap();
-        assert_eq!(list, "1 11:22:33:44:55:66\n20 aa:bb:cc:dd:ee:ff\n");
         assert!(include.contains(
             "add element bridge startwrt_lan_guard ra_allow { 11:22:33:44:55:66, aa:bb:cc:dd:ee:ff }\n"
         ));
         assert!(include.contains(
             "add element bridge startwrt_lan_guard ra_allow_vid { 1 . 11:22:33:44:55:66, 20 . aa:bb:cc:dd:ee:ff }\n"
         ));
-        let (list, include) = ap_ra_allow(&[]).unwrap();
-        assert_eq!(list, "");
+        let include = ap_ra_allow(&[]).unwrap();
         assert!(include.contains("add set bridge startwrt_lan_guard ra_allow_vid"));
         assert!(!include.contains("add element"));
         assert!(ap_ra_allow(&[grant(1, "aa:bb:cc:dd:ee:ff }; flush ruleset")]).is_err());

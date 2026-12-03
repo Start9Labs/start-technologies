@@ -213,7 +213,7 @@ async fn inner_main() -> Result<(), Error> {
         crate::update::check_pending_update_marker();
         // The guard variant lives under /usr/share, which an upgrade replaces.
         if let Some(uplink) = crate::access_points::load_role().uplink {
-            match crate::bridge_filters::sync_ap(&uplink).await {
+            match crate::ap::sync_committed_bridge_filters(&uplink).await {
                 Ok(true) => reload_firewall().await,
                 Ok(false) => {}
                 Err(e) => tracing::error!("Access point bridge filters not written: {e}"),

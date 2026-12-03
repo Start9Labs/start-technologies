@@ -25,8 +25,8 @@ What StartWRT defends against. The positions shared by every product, and the me
 - **Names devices claim for themselves.** A hostname the owner assigned takes priority over a name a device claims through DHCP or mDNS.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
 - **A device on the trunk during adoption.** A router becomes an access point only of a main router that proves it knows the router's sticker Wi-Fi password or adoption code, and a main router adopts only a router that proves the same in return. Neither secret crosses the cable, and each proof binds both management-tunnel keys.
-- **An access point that cannot confirm its settings.** An access point serves Wi-Fi and its access ports only while its main router is in contact and it has applied the main router's current settings. It stops serving within about 45 seconds of losing either, starts without serving after a restart, and serves nothing of a main router that removed it.
-- **A device behind an access point.** It gets the same profile separation, device permissions and router-advertisement guard as on the main router. Only the main router reaches an adopted access point, through its management tunnel.
+- **An access point that cannot confirm its settings.** An access point starts dark and resumes serving after sustained contact and application of the main router's current settings. It goes dark after about 45 seconds out of contact or behind the announced settings, or on detecting an unreadable format. It serves nothing of a main router that removed it.
+- **A device behind an access point.** It gets the same profile separation, device permissions and router-advertisement guard as on the main router. Only the main router can reach an adopted access point's management services, through its management tunnel.
 - **Network privacy the product promises.** While an outbound VPN's kill switch is on, traffic routed through the VPN does not leave on the WAN when the tunnel is down.
 
 ## Out of scope

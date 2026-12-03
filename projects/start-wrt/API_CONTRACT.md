@@ -2632,9 +2632,9 @@ example, `Wi-Fi 2.4GHz (garage)` or `Ethernet (garage)` instead of Ethernet on t
 port. The main router answers NTP and DNS on its end of every tunnel and forwards nothing for an access
 point: its firmware arrives through the tunnel `update`.
 
-**Fleet updates.** Every payload carries `format`, the main router's `SYNC_FORMAT`, raised only when
-an access point that ignored a new field would serve something the main router's settings forbid. An
-access point told of a newer format, by `status` or `apply`, writes `/etc/startwrt/needs-update`
+**Fleet updates.** Every payload carries `format`, the main router's `SYNC_FORMAT`. The format
+advances when older firmware cannot apply a payload with the same policy. An access point told of a
+newer format, by `status` or `apply`, writes `/etc/startwrt/needs-update`
 (outside the sysupgrade keep list, so new firmware starts without it), refuses the payload and goes
 dark with its tunnel up; the main router marks it `needsUpdate` and stops pushing to it. Older firmware
 that reads the format keeps serving. `access-point.update` queues access points (`AccessPoint.update`
@@ -2820,7 +2820,7 @@ struct SyncSnapshot {
     ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off; never a VLAN missing from profiles
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
-    raAllow: Vec<RaGrant>,                 // { vlan, mac }: devices whose router advertisements the AP's guard forwards, each only on its granted profile's VLAN, as the main router's does
+    raGrants: Vec<RaGrant>,                // { vlan, mac }: exemptions from router-advertisement filtering on the named VLAN
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
 // access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and
@@ -2832,6 +2832,9 @@ struct SyncSnapshot {
 // access port's device disabled; resuming writes the stored payload back. A port assigned no
 // profile stays disabled.
 ```
+
+Format 2 carries profile-scoped router-advertisement grants. The access point renders its guard
+from the applied payload after restart. Legacy MAC-only grants do not exempt any VLAN.
 
 ### `access-point.adoption.candidates`
 

@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::access_points::{
-    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, RaGrant, SyncSnapshot,
-    SYNC_FORMAT,
+    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
 };
 use crate::ap::ADMIN_VLAN;
+use crate::lan_guard::{self, RaGrant};
 use crate::prelude::*;
 use crate::profiles::ProfileId;
 use crate::wifi::Wifi;
@@ -58,7 +58,7 @@ pub struct Inputs {
     pub profiles: Vec<ProfileId>,
     /// The Wi-Fi blackout schedule is in a window.
     pub blackout: bool,
-    pub ra_allow: Vec<RaGrant>,
+    pub ra_grants: Vec<RaGrant>,
 }
 
 async fn gather() -> Result<Inputs, Error> {
@@ -71,17 +71,8 @@ async fn gather() -> Result<Inputs, Error> {
         wifi,
         profiles: crate::profiles::list_config(ctx, &cfgs)?,
         blackout,
-        ra_allow: ra_allow(&cfgs),
+        ra_grants: lan_guard::ra_allow_grants(&cfgs).into_iter().collect(),
     })
-}
-
-/// The devices an access point's guard forwards router advertisements from,
-/// on the VLANs the main router's guard forwards them on.
-pub fn ra_allow(cfgs: &uciedit::Configs<'_>) -> Vec<RaGrant> {
-    crate::lan_guard::ra_allow_grants(cfgs)
-        .into_iter()
-        .map(|(vlan, mac)| RaGrant { vlan, mac })
-        .collect()
 }
 
 /// Each band's settings across the main router's radios: on while any radio
@@ -151,7 +142,7 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
             .collect(),
         bands: band_policies(&inputs.wifi),
         blackout: inputs.blackout,
-        ra_allow: inputs.ra_allow.clone(),
+        ra_grants: inputs.ra_grants.clone(),
     }
 }
 
@@ -568,12 +559,12 @@ mod tests {
             },
             profiles: vec![admin, guest],
             blackout: false,
-            ra_allow: Vec::new(),
+            ra_grants: Vec::new(),
         }
     }
 
     #[tokio::test]
-    async fn access_points_admit_the_router_advertisements_the_main_router_admits() {
+    async fn access_points_receive_the_same_profile_scoped_ra_grants() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("dhcp"),
@@ -584,18 +575,24 @@ mod tests {
         std::fs::write(
             dir.path().join("startwrt"),
             "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n\n\
-             config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '20'\n",
+             config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
         )
         .unwrap();
         let arena = uciedit::Arena::new();
         let cfgs = uciedit::parse_all(dir.path(), &arena, &["dhcp", "startwrt"])
             .await
             .unwrap();
+        let inputs = Inputs {
+            ra_grants: lan_guard::ra_allow_grants(&cfgs).into_iter().collect(),
+            ..inputs()
+        };
+        let snapshot = build(&inputs, &ap(), 1);
+        assert!(snapshot.format > 1);
         assert_eq!(
-            ra_allow(&cfgs),
+            snapshot.ra_grants,
             vec![RaGrant {
-                vlan: 20,
-                mac: "aa:bb:cc:dd:ee:ff".into()
+                vlan: 101,
+                mac: "aa:bb:cc:dd:ee:ff".into(),
             }]
         );
     }

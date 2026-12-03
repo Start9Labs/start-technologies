@@ -490,7 +490,7 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     role.uplink = Some(uplink.clone());
     role.generation = 0;
     access_points::persist_role(&role).await?;
-    if let Err(e) = crate::bridge_filters::sync_ap(&uplink).await {
+    if let Err(e) = crate::ap::sync_committed_bridge_filters(&uplink).await {
         tracing::error!("adoption: bridge filters not written: {e}");
     }
     match crate::ap::reload_all().await {
