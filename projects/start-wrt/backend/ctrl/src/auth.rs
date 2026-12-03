@@ -357,8 +357,9 @@ fn signing_identities(
         .collect()
 }
 
-/// Excludes loopback, which start-core grants to loopback peers alone, and
-/// link-local IPv6, which a URL can only name with a zone.
+/// Excludes loopback, which start-core grants to loopback peers alone,
+/// link-local IPv6, which a URL can only name with a zone, and link-local
+/// IPv4, which the router holds only for internal listeners.
 fn interface_addresses() -> Vec<IpAddr> {
     let Ok(addrs) = nix::ifaddrs::getifaddrs() else {
         return Vec::new();
@@ -367,7 +368,9 @@ fn interface_addresses() -> Vec<IpAddr> {
         .filter_map(|ifaddr| {
             let addr = ifaddr.address?;
             if let Some(v4) = addr.as_sockaddr_in() {
-                Some(IpAddr::V4(v4.ip()))
+                Some(v4.ip())
+                    .filter(|ip| !ip.is_link_local())
+                    .map(IpAddr::V4)
             } else {
                 addr.as_sockaddr_in6()
                     .map(|v6| v6.ip())

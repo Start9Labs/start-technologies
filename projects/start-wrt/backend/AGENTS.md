@@ -14,9 +14,6 @@ crates are members of the **root** Cargo workspace (build with `cargo build -p s
 - **Footgun:** a bare `cargo test` from `backend/` selects the root workspace
   rather than only StartWRT. Scope with `-p` to avoid unrelated product builds and
   their prerequisites.
-- `dns_inject`'s listener tests need permission to set `SO_MARK`: Linux accepts
-  `CAP_NET_ADMIN` or, since 5.17, `CAP_NET_RAW`. Use `make start-wrt-test` if native
-  tests fail to set the mark with `EPERM`.
 - Coverage is mostly in `startwrt-core` (inline `#[tokio::test]`/`#[test]`), with the focused
   UCI parser suite in `uciedit/src/tests.rs`.
 

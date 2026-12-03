@@ -456,13 +456,12 @@ comparison can be made. Required-change 1 below is scoped accordingly.
 > **Superseded in review.** Once unsigned updates require TCP, the arrival
 > interface stops mattering for authorization: a spoofed source never
 > completes the handshake, and a UDP update must carry a TSIG. Device-bound
-> sockets also died silently whenever netifd recreated the bridge, so the
-> listeners now bind each gateway address with `IP_FREEBIND` and no device.
-> A listener relays queries to its own profile's dnsmasq, so
-> `13-startwrt-dns-update-divert.nft` admits profile and WireGuard arrivals at
-> the DNS listener sockets only through the divert. A socket-mark match scopes
-> the guard to those sockets, preserving WAN-address listeners on the same ports
-> for hairpin clients.
+> sockets also died silently whenever netifd recreated the bridge. One
+> listener now binds 169.254.53.53:9553, an address the daemon holds on `lo`
+> and outside every profile subnet, with `IP_FREEBIND`.
+> `13-startwrt-dns-update-divert.nft` `dnat`s to it and drops any outside
+> arrival there that the divert did not deliver. The listener relays a TCP
+> query to the dnsmasq of the source's profile.
 
 Phase 1 does **not** merely accept LAN source-address spoofing — it closes the
 cross-segment half of it. `serve_pcp` reads the receiving interface from
