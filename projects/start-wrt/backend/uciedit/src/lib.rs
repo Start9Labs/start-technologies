@@ -236,39 +236,51 @@ impl Error {
     }
 }
 
+/// Holds an exclusive `flock` on the file the path names, including after
+/// `dump_bytes` replaces that file.
 pub struct LockedConfig {
     path: PathBuf,
     locked: fd_lock_rs::FdLock<tokio::fs::File>,
 }
 
 impl LockedConfig {
-    pub async fn open(path: PathBuf) -> Result<Self, Error> {
-        use fd_lock_rs::{FdLock, LockType};
-        let file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .read(true)
-            .truncate(false)
-            .open(&path)
-            .await
-            .map_err(|cause| Error::Io {
-                cause,
-                src: Source::Path(path.clone()),
-            })?;
-        // flock is a fast syscall; run it on the blocking pool to avoid
-        // stalling the async runtime on contended files.
-        let locked =
-            tokio::task::spawn_blocking(move || FdLock::lock(file, LockType::Exclusive, true))
+    /// Creates the file when the path is missing.
+    pub async fn open(mut path: PathBuf) -> Result<Self, Error> {
+        loop {
+            let file = tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .read(true)
+                .truncate(false)
+                .open(&path)
                 .await
-                .map_err(|e| Error::Io {
-                    cause: std::io::Error::other(format!("flock task panicked: {e}")),
-                    src: Source::Path(path.clone()),
-                })?
-                .map_err(|cause| Error::FdLock {
+                .map_err(|cause| Error::Io {
                     cause,
                     src: Source::Path(path.clone()),
                 })?;
-        Ok(LockedConfig { path, locked })
+            let locked = LockedConfig {
+                locked: lock_exclusive(file, &path).await?,
+                path,
+            };
+            if locked.names_locked_file().await? {
+                return Ok(locked);
+            }
+            path = locked.path;
+        }
+    }
+
+    async fn names_locked_file(&self) -> Result<bool, Error> {
+        use std::os::unix::fs::MetadataExt;
+        let io_err = |cause| Error::Io {
+            cause,
+            src: Source::Path(self.path.clone()),
+        };
+        let held = self.locked.metadata().await.map_err(io_err)?;
+        match tokio::fs::metadata(&self.path).await {
+            Ok(named) => Ok(named.dev() == held.dev() && named.ino() == held.ino()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(cause) => Err(io_err(cause)),
+        }
     }
 
     pub async fn check_modified(&mut self, expected: DateTime<Utc>) -> Result<(), Error> {
@@ -322,34 +334,46 @@ impl LockedConfig {
     }
 
     pub async fn dump_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let io_err = |cause| Error::Io {
+            cause,
+            src: Source::Path(self.path.clone()),
+        };
         let tmp_path = self.path.with_extension("tmp");
-        let mut tmp_file = tokio::fs::File::create(&tmp_path)
+        let mut tmp_file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .read(true)
+            .truncate(true)
+            .open(&tmp_path)
             .await
-            .map_err(|cause| Error::Io {
-                cause,
-                src: Source::Path(self.path.clone()),
-            })?;
-        tmp_file.write_all(bytes).await.map_err(|cause| Error::Io {
-            cause,
-            src: Source::Path(self.path.clone()),
-        })?;
-        tmp_file.flush().await.map_err(|cause| Error::Io {
-            cause,
-            src: Source::Path(self.path.clone()),
-        })?;
-        tmp_file.sync_all().await.map_err(|cause| Error::Io {
-            cause,
-            src: Source::Path(self.path.clone()),
-        })?;
-        drop(tmp_file);
+            .map_err(io_err)?;
+        tmp_file.write_all(bytes).await.map_err(io_err)?;
+        tmp_file.flush().await.map_err(io_err)?;
+        tmp_file.sync_all().await.map_err(io_err)?;
+        let replacement = lock_exclusive(tmp_file, &self.path).await?;
         tokio::fs::rename(&tmp_path, &self.path)
             .await
-            .map_err(|cause| Error::Io {
-                cause,
-                src: Source::Path(self.path.clone()),
-            })?;
+            .map_err(io_err)?;
+        self.locked = replacement;
         Ok(())
     }
+}
+
+async fn lock_exclusive(
+    file: tokio::fs::File,
+    path: &Path,
+) -> Result<fd_lock_rs::FdLock<tokio::fs::File>, Error> {
+    use fd_lock_rs::{FdLock, LockType};
+    tokio::task::spawn_blocking(move || FdLock::lock(file, LockType::Exclusive, true))
+        .await
+        .map_err(|e| Error::Io {
+            cause: std::io::Error::other(format!("flock task panicked: {e}")),
+            src: Source::Path(path.to_path_buf()),
+        })?
+        .map_err(|cause| Error::FdLock {
+            cause,
+            src: Source::Path(path.to_path_buf()),
+        })
 }
 
 #[derive(Clone, Default)]

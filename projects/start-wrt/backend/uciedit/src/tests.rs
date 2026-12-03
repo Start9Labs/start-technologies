@@ -1224,3 +1224,160 @@ fn test_unknown_interface_proto_roundtrip() {
     config.sections[0].set(&iface).unwrap();
     assert!(config.dump_str().contains("option proto '6in4'"));
 }
+
+#[cfg(target_os = "linux")]
+mod locked_config {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir =
+                std::env::temp_dir().join(format!("uciedit-{name}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_old(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+
+    fn frozen(read: ConfigBytes, text: &str) -> FrozenConfigs {
+        FrozenConfigs {
+            entries: read
+                .entries
+                .into_iter()
+                .map(|(name, modified, _)| (name, modified, text.to_string()))
+                .collect(),
+        }
+    }
+
+    /// Whether this process has an `flock` request blocked on the inode.
+    fn flock_waiter_on(meta: &std::fs::Metadata) -> bool {
+        let dev = meta.dev();
+        let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+        let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+        let inode = format!("{major:02x}:{minor:02x}:{}", meta.ino());
+        let pid = std::process::id().to_string();
+        std::fs::read_to_string("/proc/locks")
+            .unwrap()
+            .lines()
+            .any(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                fields.get(1) == Some(&"->")
+                    && fields.get(2) == Some(&"FLOCK")
+                    && fields.get(5) == Some(&pid.as_str())
+                    && fields.get(6) == Some(&inode.as_str())
+            })
+    }
+
+    #[tokio::test]
+    async fn writer_waiting_on_a_replaced_file_conflicts() {
+        let dir = TempDir::new("contended-write");
+        let path = dir.0.join("cfg");
+        write_old(&path, "config base 'x'\n");
+        let read_a = read_all(&dir.0, &["cfg"]).await.unwrap();
+        let read_b = read_all(&dir.0, &["cfg"]).await.unwrap();
+        let expected_a = read_a.entries[0].1.unwrap();
+
+        let mut a = LockedConfig::open(path.clone()).await.unwrap();
+        let held = std::fs::metadata(&path).unwrap();
+        let b = tokio::spawn(write_all(dir.0.clone(), frozen(read_b, "config b 'b'\n")));
+
+        wait_for_flock_waiter(&held, &b).await;
+
+        a.check_modified(expected_a).await.unwrap();
+        a.dump_bytes(b"config a 'a'\n").await.unwrap();
+        drop(a);
+
+        let result = b.await.unwrap();
+        assert!(
+            matches!(result, Err(Error::Conflict { .. })),
+            "writer B should conflict, got {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "config a 'a'\n");
+    }
+
+    #[tokio::test]
+    async fn dump_keeps_the_lock_on_the_written_file() {
+        let dir = TempDir::new("dump-relock");
+        let path = dir.0.join("cfg");
+        write_old(&path, "config base 'x'\n");
+
+        let mut locked = LockedConfig::open(path.clone()).await.unwrap();
+        locked.dump_bytes(b"config a 'a'\n").await.unwrap();
+
+        let named = std::fs::metadata(&path).unwrap();
+        let held = locked.locked.metadata().await.unwrap();
+        assert_eq!((held.dev(), held.ino()), (named.dev(), named.ino()));
+        assert_eq!(
+            locked.get_modified().await.unwrap(),
+            DateTime::<Utc>::from(named.modified().unwrap())
+        );
+        let arena = Arena::new();
+        assert_eq!(
+            locked.parse(&arena).await.unwrap().dump_str(),
+            "config a 'a'\n"
+        );
+    }
+
+    async fn wait_for_flock_waiter(
+        held: &std::fs::Metadata,
+        waiter: &tokio::task::JoinHandle<impl Sized>,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !flock_waiter_on(held) {
+            assert!(
+                Instant::now() < deadline,
+                "the second writer never waited on the lock"
+            );
+            assert!(
+                !waiter.is_finished(),
+                "the second writer finished without waiting on the lock"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_waiting_on_a_deleted_file_locks_its_recreation() {
+        let dir = TempDir::new("deleted");
+        let path = dir.0.join("cfg");
+        write_old(&path, "config base 'x'\n");
+
+        let a = LockedConfig::open(path.clone()).await.unwrap();
+        let held = std::fs::metadata(&path).unwrap();
+        let b = tokio::spawn(LockedConfig::open(path.clone()));
+        wait_for_flock_waiter(&held, &b).await;
+
+        std::fs::remove_file(&path).unwrap();
+        drop(a);
+
+        let b = b.await.unwrap().unwrap();
+        assert!(b.names_locked_file().await.unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+}
