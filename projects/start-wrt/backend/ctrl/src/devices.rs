@@ -246,6 +246,13 @@ pub(crate) struct DhcpLease {
     pub(crate) instance: Option<String>,
 }
 
+impl DhcpLease {
+    /// The hostname the device sent. None for `*` or empty.
+    pub(crate) fn sent_hostname(&self) -> Option<&str> {
+        Some(self.hostname.as_str()).filter(|h| *h != "*" && !h.is_empty())
+    }
+}
+
 /// Placeholder name for a device no source could name at all — not even a
 /// vendor label. `device-<last 6 hex chars>` (kept identical to the frontend's
 /// prior name generator; suffix shared with `device_ident`'s labels).
@@ -1978,8 +1985,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 .is_some()
                 || lease_by_mac
                     .get(mac)
-                    .map(|l| l.hostname != "*" && !l.hostname.is_empty())
-                    .unwrap_or(false)
+                    .is_some_and(|l| l.sent_hostname().is_some())
                 // A fingerprint-only cache entry (e.g. a Chromebook) is not a
                 // name — such a device still deserves its mDNS attempts.
                 || name_cache
@@ -2127,13 +2133,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         // per daemon run: a cached (named) device is gated out by the cache
         // check, and a device that stays silent is retried on the bounded
         // MDNS_BACKOFF schedule, then left alone (MDNS_ATTEMPTS).
-        let dhcp_hostname = lease.and_then(|l| {
-            if l.hostname != "*" && !l.hostname.is_empty() {
-                Some(l.hostname.clone())
-            } else {
-                None
-            }
-        });
+        let dhcp_hostname = lease.and_then(|l| l.sent_hostname()).map(str::to_string);
         let mdns_hostname = mdns_by_mac.get(mac).cloned();
         let fingerprint = fp_by_mac
             .get(mac)
@@ -2151,6 +2151,10 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         // keep an existing entry alive against prune.
         name_observations.push(crate::device_names::Observation {
             mac: mac.clone(),
+            lease_ip: dhcp_hostname
+                .is_some()
+                .then(|| lease.and_then(|l| l.ip.parse().ok()))
+                .flatten(),
             hostname: dhcp_hostname.or(mdns_hostname),
             fingerprint: fp_by_mac.get(mac).cloned(),
         });

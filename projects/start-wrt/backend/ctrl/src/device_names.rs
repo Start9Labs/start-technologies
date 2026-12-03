@@ -17,7 +17,9 @@
 //! UI) are authoritative, live in `/etc/config/dhcp`, already survive
 //! sysupgrade, and must never be pruned — so they are deliberately not cached
 //! here. `devices::list` consults the cache only as a fallback below the live
-//! UCI, DHCP-lease, and mDNS sources; a fresh live name always wins.
+//! UCI, DHCP-lease, and mDNS sources; a fresh live name always wins. The DNS
+//! refresher (`dns_inject`) records lease hostnames here too, and reserves an
+//! offline device's remembered name to the profile of its remembered lease.
 //!
 //! Storage: a JSON file written atomically (temp + rename), NOT SQLite. The file
 //! is listed in `keep.d` so it survives sysupgrade and is captured by the
@@ -28,6 +30,7 @@
 //! authoritative; disk is rewritten only when the map actually changes.
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
@@ -59,11 +62,27 @@ pub struct CachedName {
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<crate::device_ident::Fingerprint>,
+    /// Address of the lease that carried `hostname`. None for an mDNS name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ip: Option<Ipv4Addr>,
     last_seen: i64,
 }
 rpc_toolkit::reflect_ts!(CachedName);
 
-/// What `devices::list` saw for one MAC during a single poll.
+#[cfg(test)]
+impl CachedName {
+    pub(crate) fn leased(hostname: &str, lease_ip: Ipv4Addr) -> Self {
+        Self {
+            hostname: Some(hostname.into()),
+            fingerprint: None,
+            lease_ip: Some(lease_ip),
+            last_seen: 0,
+        }
+    }
+}
+
+/// What `devices::list` or the DNS refresher saw for one MAC during a single
+/// poll.
 pub struct Observation {
     /// Canonical uppercase MAC (matches the in-memory convention in devices.rs).
     pub mac: String,
@@ -71,6 +90,8 @@ pub struct Observation {
     /// hostname, or a reverse-mDNS `.local` name when DHCP gave none (`None` if
     /// neither). UCI static-host names are intentionally excluded.
     pub hostname: Option<String>,
+    /// Address of the lease that carried `hostname`. None for an mDNS name.
+    pub lease_ip: Option<Ipv4Addr>,
     /// The DHCP fingerprint captured for this MAC in the live hook file
     /// (`None` when the device hasn't DHCPed since boot — the cached value
     /// is kept, not erased).
@@ -163,6 +184,10 @@ fn apply_observations(
                 if let Some(name) = &obs.hostname {
                     if entry.hostname.as_ref() != Some(name) {
                         entry.hostname = Some(name.clone());
+                        entry.lease_ip = obs.lease_ip;
+                        updated = true;
+                    } else if obs.lease_ip.is_some() && entry.lease_ip != obs.lease_ip {
+                        entry.lease_ip = obs.lease_ip;
                         updated = true;
                     }
                 }
@@ -189,6 +214,7 @@ fn apply_observations(
                         CachedName {
                             hostname: obs.hostname.clone(),
                             fingerprint: obs.fingerprint.clone(),
+                            lease_ip: obs.hostname.as_ref().and(obs.lease_ip),
                             last_seen: now,
                         },
                     );
@@ -257,6 +283,7 @@ mod tests {
         Observation {
             mac: mac.to_string(),
             hostname: hostname.map(String::from),
+            lease_ip: None,
             fingerprint: None,
         }
     }
@@ -272,8 +299,57 @@ mod tests {
         Observation {
             mac: mac.to_string(),
             hostname: hostname.map(String::from),
+            lease_ip: None,
             fingerprint: Some(fp(options, vc)),
         }
+    }
+
+    fn leased(mac: &str, hostname: &str, ip: [u8; 4]) -> Observation {
+        Observation {
+            mac: mac.to_string(),
+            hostname: Some(hostname.into()),
+            lease_ip: Some(ip.into()),
+            fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn lease_ip_follows_the_name_it_carried() {
+        let mac = "AA:BB:CC:00:00:10";
+        let mut m = HashMap::new();
+        assert!(apply_observations(
+            &mut m,
+            &[leased(mac, "nas", [192, 168, 1, 5])],
+            1000
+        ));
+        assert_eq!(m[mac].lease_ip, Some([192, 168, 1, 5].into()));
+
+        assert!(
+            !apply_observations(&mut m, &[obs(mac, Some("nas"))], 1001),
+            "an mDNS sighting of the same name keeps its lease"
+        );
+        assert_eq!(m[mac].lease_ip, Some([192, 168, 1, 5].into()));
+
+        assert!(apply_observations(
+            &mut m,
+            &[leased(mac, "nas", [192, 168, 101, 5])],
+            1002
+        ));
+        assert_eq!(
+            m[mac].lease_ip,
+            Some([192, 168, 101, 5].into()),
+            "moved profile"
+        );
+
+        assert!(apply_observations(
+            &mut m,
+            &[obs(mac, Some("nas-mdns"))],
+            1003
+        ));
+        assert_eq!(
+            m[mac].lease_ip, None,
+            "a name no lease carried has no lease address"
+        );
     }
 
     #[test]
@@ -409,6 +485,7 @@ mod tests {
             CachedName {
                 hostname: Some("stale".to_string()),
                 fingerprint: None,
+                lease_ip: None,
                 last_seen: 1000,
             },
         );
@@ -425,6 +502,7 @@ mod tests {
                 CachedName {
                     hostname: Some(format!("h{i}")),
                     fingerprint: None,
+                    lease_ip: None,
                     last_seen: 1000 + i,
                 },
             );
