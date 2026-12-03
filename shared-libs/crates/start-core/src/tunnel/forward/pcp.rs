@@ -194,7 +194,8 @@ impl GatewayBackend for TunnelContext {
         lifetime: Option<u32>,
         transport: TransportProtocol,
     ) -> Result<(), u16> {
-        crate::tunnel::forward::pinhole::add_pinhole(
+        let _guard = self.forward_write_lock.lock().await;
+        crate::tunnel::forward::pinhole::add_pinhole_locked(
             self,
             gua,
             external_port,
@@ -236,13 +237,6 @@ impl GatewayBackend for TunnelContext {
             transport.into(),
         )
         .await;
-        lease::forget(
-            self,
-            &LeaseKey::Pinhole(PinholeAddress::new(
-                SocketAddrV6::new(gua, external_port, 0, 0),
-                transport.into(),
-            )),
-        );
     }
 
     async fn list_forwards(&self, peer: Ipv4Addr) -> Vec<MappingEntry> {

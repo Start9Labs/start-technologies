@@ -191,6 +191,29 @@ pub async fn add_pinhole(
     transport: Transport,
 ) -> Result<(), Error> {
     let _guard = ctx.forward_write_lock.lock().await;
+    add_pinhole_locked(
+        ctx,
+        gua,
+        external_port,
+        internal_port,
+        count,
+        label,
+        auto,
+        transport,
+    )
+    .await
+}
+
+pub(super) async fn add_pinhole_locked(
+    ctx: &TunnelContext,
+    gua: Ipv6Addr,
+    external_port: u16,
+    internal_port: u16,
+    count: u16,
+    label: Option<String>,
+    auto: bool,
+    transport: Transport,
+) -> Result<(), Error> {
     let key = PinholeAddress::new(
         SocketAddrV6::new(gua, external_port, 0, 0),
         transport.clone(),
@@ -302,6 +325,16 @@ pub async fn remove_pinhole(
     transport: Transport,
 ) -> bool {
     let _guard = ctx.forward_write_lock.lock().await;
+    remove_pinhole_locked(ctx, gua, external_port, auto_only, transport).await
+}
+
+pub(super) async fn remove_pinhole_locked(
+    ctx: &TunnelContext,
+    gua: Ipv6Addr,
+    external_port: u16,
+    auto_only: bool,
+    transport: Transport,
+) -> bool {
     let removed = ctx
         .db
         .mutate(|db| {
