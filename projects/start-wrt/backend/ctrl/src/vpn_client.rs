@@ -984,6 +984,7 @@ pub async fn create(
             chain_id: None,
         };
         cfgs["startwrt"].append(&meta, Some(&interface_name))?;
+        assign_chain_ids(&mut cfgs, &crate::wg::live_fwmarks().await?)?;
 
         place_server_name(&mut cfgs, &interface_name, &arena)?;
         if let Some(addr) = resolve_server(&cfgs, &interface_name).await? {
@@ -2057,13 +2058,21 @@ fn is_chain_section(name: &str) -> bool {
     CHAIN_SECTION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// Give each VPN without a chain id the lowest one no VPN holds.
-fn assign_chain_ids(cfgs: &mut Configs) -> Result<(), Error> {
+/// Give each VPN without a chain id the lowest one that neither a VPN holds
+/// nor a mark in `live_marks` carries. A retargeted or deleted VPN's mark
+/// stays in a running tunnel's `fwmark` until that tunnel restarts.
+fn assign_chain_ids(cfgs: &mut Configs, live_marks: &[u32]) -> Result<(), Error> {
     let mut held: std::collections::BTreeSet<u8> = cfgs["startwrt"]
         .sections
         .iter()
         .filter_map(|s| s.get::<UciVpnClient>().ok())
         .filter_map(|c| c.chain_id)
+        .chain(
+            live_marks
+                .iter()
+                .map(|mark| ((mark & CHAIN_MARK_MASK) >> CHAIN_MARK_SHIFT) as u8)
+                .filter(|id| *id != 0),
+        )
         .collect();
     for section in &mut cfgs["startwrt"].sections {
         let Ok(mut client) = section.get::<UciVpnClient>() else {
@@ -2100,7 +2109,7 @@ pub(crate) fn rewrite_vpn_chain_routes(cfgs: &mut Configs) -> Result<Vec<String>
     cfgs["network"]
         .sections
         .retain(|s| !s.name().is_some_and(|n| is_chain_section(&n)));
-    assign_chain_ids(cfgs)?;
+    assign_chain_ids(cfgs, &[])?;
 
     let clients: Vec<UciVpnClient> = cfgs["startwrt"]
         .sections
@@ -5789,6 +5798,36 @@ config wireguard_wg_inner 'inner_peer0'
             .unwrap();
         rewrite_vpn_chain_routes(&mut cfgs).unwrap();
         assert_eq!(chain_id(&cfgs, "wg_d"), 2);
+    }
+
+    #[tokio::test]
+    async fn test_a_new_chain_id_skips_marks_live_tunnels_still_carry() {
+        let dir = tempfile::tempdir().unwrap();
+        three_hops(dir.path(), ["5.6.7.8", "5.6.7.9", "5.6.7.10"]).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        rewrite_vpn_chain_routes(&mut cfgs).unwrap();
+        cfgs["startwrt"].sections.retain(|s| {
+            s.get::<UciVpnClient>()
+                .map_or(true, |c| c.interface != "wg_b")
+        });
+        cfgs["startwrt"]
+            .append(
+                &UciVpnClient {
+                    interface: "wg_d".into(),
+                    label: "D".into(),
+                    target: "Internet".into(),
+                    mtu: None,
+                    server: None,
+                    chain_id: None,
+                },
+                Some("wg_d"),
+            )
+            .unwrap();
+        assign_chain_ids(&mut cfgs, &[chain_mark(2)]).unwrap();
+        assert_eq!(chain_id(&cfgs, "wg_d"), 4);
     }
 
     #[tokio::test]
