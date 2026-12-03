@@ -1605,8 +1605,20 @@ async fn ip_interface_changed(device_proxy: &DeviceProxy<'_>, observed: &str) ->
     futures::future::pending().await
 }
 
-#[instrument(skip_all)]
 async fn watcher(
+    watch_ip_info: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
+    watch_activation: Watch<BTreeMap<GatewayId, bool>>,
+    db: Option<TypedPatchDb<Database>>,
+) {
+    futures::future::join(
+        crate::net::isolation::sync_lan_addresses(watch_ip_info.clone_unseen()),
+        watch_devices(watch_ip_info, watch_activation, db),
+    )
+    .await;
+}
+
+#[instrument(skip_all)]
+async fn watch_devices(
     watch_ip_info: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
     watch_activation: Watch<BTreeMap<GatewayId, bool>>,
     db: Option<TypedPatchDb<Database>>,
