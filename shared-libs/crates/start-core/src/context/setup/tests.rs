@@ -119,9 +119,22 @@ async fn idle_setup_shutdown_keeps_export_and_closes_setup_admission() {
 }
 
 #[tokio::test]
-async fn setup_exit_requires_a_finished_setup() {
+async fn setup_exit_is_refused_only_while_setup_runs() {
     let (context, _server) = context();
     let mut exit = context.shutdown.subscribe();
+    crate::setup::exit(context.clone()).await.unwrap();
+    assert!(exit.recv().await.unwrap().is_none());
+
+    let (finish, pending) = oneshot::channel();
+    context
+        .run_setup(|| async move {
+            pending.await.unwrap();
+            Err(Error::new(
+                eyre!("setup fixture failure"),
+                ErrorKind::Filesystem,
+            ))
+        })
+        .unwrap();
     assert_eq!(
         crate::setup::exit(context.clone()).await.unwrap_err().kind,
         ErrorKind::InvalidRequest
@@ -130,14 +143,7 @@ async fn setup_exit_requires_a_finished_setup() {
         exit.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
-    context
-        .run_setup(|| async {
-            Err(Error::new(
-                eyre!("setup fixture failure"),
-                ErrorKind::Filesystem,
-            ))
-        })
-        .unwrap();
+    finish.send(()).unwrap();
     assert_eq!(
         observe(&context).await.unwrap_err().kind,
         ErrorKind::Filesystem
