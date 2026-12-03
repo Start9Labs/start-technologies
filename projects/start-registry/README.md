@@ -29,7 +29,7 @@ Run `start-registry info set-trust-signers` without IDs to clear the selection. 
 ## Private packages
 
 A private s9pk is hosted encrypted. The registry stores its AES-256-CTR keystream and shows the
-s9pk, keystream included, only to admins, the package's authorized publishers, and the reader keys
+s9pk, keystream included, only to admins, signers authorized for its version, and the reader keys
 it lists. Versions and packages with no s9pk a requester can see are hidden from them. Admins keep
 a labeled directory of reader keys, typically StartOS server keys:
 

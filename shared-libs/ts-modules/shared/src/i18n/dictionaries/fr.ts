@@ -271,7 +271,7 @@ export default {
   294: 'Téléverser un fichier .s9pk',
   295: 'Attention : le téléversement du paquet sera lent via Tor.',
   296: 'Sélectionner',
-  297: 'Version 1 de s9pk détectée. Ce format de paquet est obsolète. Vous pouvez installer manuellement un s9pk V1 via start-cli si nécessaire.',
+  297: 'Version 1 de s9pk détectée. Ce format de paquet n’est plus pris en charge. Procurez-vous une version actuelle du paquet.',
   298: 'Fichier paquet invalide',
   300: 'Voir les instructions',
   303: 'Contact',

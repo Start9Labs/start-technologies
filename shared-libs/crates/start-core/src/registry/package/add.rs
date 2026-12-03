@@ -18,8 +18,7 @@ use crate::registry::asset::BufferedHttpSource;
 use crate::registry::context::RegistryContext;
 use crate::registry::package::get::GetPackageResponse;
 use crate::registry::package::icon::icons_dir;
-use crate::registry::package::index::PackageVersionInfo;
-use crate::rpc_continuations::Guid;
+use crate::registry::package::index::{PackageVersionInfo, Requester, Tier};
 use crate::s9pk::S9pk;
 use crate::s9pk::merkle_archive::source::Section;
 use crate::s9pk::merkle_archive::source::encrypted::{KeyStreamInfo, KeyStreamSource};
@@ -74,7 +73,7 @@ pub async fn add_package(
         t!("registry.package.add.readers-require-private")
     );
     let peek = ctx.db.peek().await;
-    let uploader_guid = peek.as_index().as_signers().get_signer(&uploader)?;
+    peek.as_index().as_signers().get_signer(&uploader)?;
     peek.as_index().as_readers().resolve_keys(&readers)?;
 
     let Some(([url], rest)) = urls.split_at_checked(1) else {
@@ -102,7 +101,8 @@ pub async fn add_package(
                 asset.private = private.clone();
                 asset.readers = reader_ids.clone();
             }
-            if can_publish(db, &uploader_guid, &manifest.id, &manifest.version)? {
+            if signer_tier(db, &uploader, &manifest.id, Some(&manifest.version))? >= Tier::Publisher
+            {
                 let package = db
                     .as_index_mut()
                     .as_package_mut()
@@ -164,23 +164,16 @@ fn merge_submitted_signatures(
     Ok(())
 }
 
-pub fn can_publish(
+/// The signer's tier over a version of the package, or over the whole package without one.
+fn signer_tier(
     db: &Model<RegistryDatabase>,
-    signer: &Guid,
+    signer: &AnyVerifyingKey,
     id: &PackageId,
-    version: &VersionString,
-) -> Result<bool, Error> {
-    Ok(db.as_admins().de()?.contains(signer)
-        || db
-            .as_index()
-            .as_package()
-            .as_packages()
-            .as_idx(id)
-            .or_not_found(id)?
-            .as_authorized()
-            .de()?
-            .get(signer)
-            .map_or(false, |v| version.satisfies(v)))
+    version: Option<&VersionString>,
+) -> Result<Tier, Error> {
+    db.as_index()
+        .as_package()
+        .tier(Requester::resolve(db, Some(signer))?.as_ref(), id, version)
 }
 
 #[derive(Debug, Deserialize, Serialize, Parser)]
@@ -372,35 +365,21 @@ pub async fn remove_package(
         signer,
     }: RemovePackageParams,
 ) -> Result<bool, Error> {
-    let peek = ctx.db.peek().await;
     let signer = signer.ok_or_else(|| {
         Error::new(
             eyre!("{}", t!("registry.package.missing-signer")),
             ErrorKind::InvalidRequest,
         )
     })?;
-    let signer_guid = peek.as_index().as_signers().get_signer(&signer)?;
 
     let rev = ctx
         .db
         .mutate(|db| {
-            let is_admin = db.as_admins().de()?.contains(&signer_guid);
-            let is_authorized = is_admin
-                || db
-                    .as_index()
-                    .as_package()
-                    .as_packages()
-                    .as_idx(&id)
-                    .or_not_found(&id)?
-                    .as_authorized()
-                    .de()?
-                    .get(&signer_guid)
-                    .map_or(false, |v| {
-                        version
-                            .as_ref()
-                            .map_or(true, |version| version.satisfies(v))
-                    });
-            if is_authorized {
+            let required = match version {
+                Some(_) => Tier::Publisher,
+                None => Tier::Admin,
+            };
+            if signer_tier(db, &signer, &id, version.as_ref())? >= required {
                 if let Some(version) = &version {
                     if let Some(package) = db
                         .as_index_mut()
@@ -490,7 +469,7 @@ pub async fn add_mirror(
     let signature =
         crate::sign::compat::verify_commitment(&uploader, &commitment, SIG_CONTEXT, &signature)?;
     let peek = ctx.db.peek().await;
-    let uploader_guid = peek.as_index().as_signers().get_signer(&uploader)?;
+    peek.as_index().as_signers().get_signer(&uploader)?;
     let private = peek
         .as_index()
         .as_package()
@@ -509,7 +488,8 @@ pub async fn add_mirror(
     ctx.db
         .mutate(|db| {
             info.retain_registered_signatures(&db.as_index().as_signers().de()?);
-            if can_publish(db, &uploader_guid, &manifest.id, &manifest.version)? {
+            if signer_tier(db, &uploader, &manifest.id, Some(&manifest.version))? >= Tier::Publisher
+            {
                 let package = db
                     .as_index_mut()
                     .as_package_mut()
@@ -673,29 +653,16 @@ pub async fn remove_mirror(
         signer,
     }: RemoveMirrorParams,
 ) -> Result<(), Error> {
-    let peek = ctx.db.peek().await;
     let signer = signer.ok_or_else(|| {
         Error::new(
             eyre!("{}", t!("registry.package.missing-signer")),
             ErrorKind::InvalidRequest,
         )
     })?;
-    let signer_guid = peek.as_index().as_signers().get_signer(&signer)?;
 
     ctx.db
         .mutate(|db| {
-            if db.as_admins().de()?.contains(&signer_guid)
-                || db
-                    .as_index()
-                    .as_package()
-                    .as_packages()
-                    .as_idx(&id)
-                    .or_not_found(&id)?
-                    .as_authorized()
-                    .de()?
-                    .get(&signer_guid)
-                    .map_or(false, |v| version.satisfies(v))
-            {
+            if signer_tier(db, &signer, &id, Some(&version))? >= Tier::Publisher {
                 if let Some(package) = db
                     .as_index_mut()
                     .as_package_mut()

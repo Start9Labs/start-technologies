@@ -1343,9 +1343,6 @@ export const QueryDnsRes: z.ZodObject<{
   description:
     "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.",
 })
-export const ReaderParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ReaderParams',
-})
 
 /**
  * A migration or backup recovery source with a caller-selected backup password representation.
@@ -1519,6 +1516,9 @@ export const RequestCommitment: z.ZodIntersection<
   .meta({
     id: 'RequestCommitment',
   })
+export const RequesterParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'RequesterParams',
+})
 export const RestartReason: z.ZodEnum<{
   mdns: 'mdns'
   language: 'language'
@@ -3028,9 +3028,9 @@ export const EffectsRunActionParams: z.ZodObject<{
 })
 export const ExportPackageVersionParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId; version: typeof Version }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId, version: Version }), ReaderParams)
+  .intersection(object({ id: PackageId, version: Version }), RequesterParams)
   .meta({
     id: 'ExportPackageVersionParams',
   })
@@ -3160,7 +3160,7 @@ export const GetPackageParams: z.ZodIntersection<
     otherVersions: z.ZodDefault<z.ZodNullable<typeof PackageDetailLevel>>
     allRevisions: z.ZodDefault<z.ZodBoolean>
   }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
@@ -3173,7 +3173,7 @@ export const GetPackageParams: z.ZodIntersection<
       otherVersions: PackageDetailLevel.nullable().default(() => null),
       allRevisions: z.boolean().default(() => false),
     }),
-    ReaderParams,
+    RequesterParams,
   )
   .meta({
     id: 'GetPackageParams',
@@ -3503,9 +3503,9 @@ export const LegacyAlpnInfo: z.ZodUnion<
   })
 export const ListPackageSignersParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId }), ReaderParams)
+  .intersection(object({ id: PackageId }), RequesterParams)
   .meta({
     id: 'ListPackageSignersParams',
   })
@@ -7255,7 +7255,7 @@ export const PackageInfo: z.ZodObject<{
 export const PackageVersionExport: z.ZodObject<{
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: typeof PackageVersionInfo
   /**
@@ -7268,11 +7268,11 @@ export const PackageVersionExport: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: PackageVersionInfo.meta({
     description:
-      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe package's publishers.",
+      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe version's publishers.",
   }),
   /**
    * The reader directory entries the s9pks list. Null for requesters who cannot see reader

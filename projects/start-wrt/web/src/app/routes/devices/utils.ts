@@ -1,4 +1,5 @@
 import { NonNullableFormBuilder, Validators } from '@angular/forms'
+import { TuiComparator } from '@taiga-ui/addon-table'
 import { FormRawValue } from 'src/app/services/form.service'
 import { CustomValidators } from 'src/app/utils/validators'
 
@@ -20,6 +21,27 @@ export interface DeviceTableItem {
   dataUsage?: number // GB
   speed?: { up: number | null; down: number | null }
 }
+
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+})
+
+const byText =
+  (
+    value: (device: DeviceTableItem) => string | null | undefined,
+  ): TuiComparator<DeviceTableItem> =>
+  (a, b) =>
+    collator.compare(value(a) ?? '', value(b) ?? '')
+
+export const DEVICE_SORTERS = {
+  name: byText(d => d.name),
+  connection: byText(d => d.connection),
+  securityProfile: byText(d => d.securityProfile),
+  mac: byText(d => d.mac),
+  ip: byText(d => d.ipv4 ?? d.ipv6),
+  data: (a, b) => (a.dataUsage ?? 0) - (b.dataUsage ?? 0),
+} satisfies Record<string, TuiComparator<DeviceTableItem>>
 
 export interface DeviceReservation {
   ipv4: string
