@@ -18,7 +18,7 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
     <header>
       {{ 'Backup Progress' | i18n }}
       @if (overallLeaf === true) {
-        <span>{{ 'complete' | i18n }}</span>
+        <span>{{ 'Complete' | i18n }}</span>
       } @else {
         <span>{{ overallPct }}%</span>
       }
@@ -42,13 +42,13 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
             </span>
             @if (leaf === true) {
               <tui-icon icon="@tui.check" class="g-positive" />
-              {{ 'complete' | i18n }}
+              {{ 'Complete' | i18n }}
             } @else if (leaf === null) {
               <tui-icon icon="@tui.clock" />
-              {{ 'waiting' | i18n }}
+              {{ 'Waiting' | i18n }}
             } @else if (leaf === false) {
               <tui-loader size="s" />
-              {{ 'backing up' | i18n }}
+              {{ 'Backing Up' | i18n }}
             } @else {
               <tui-loader size="s" />
               {{ percent }}%
@@ -61,7 +61,6 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
   styles: `
     :host {
       max-width: 36rem;
-      text-transform: capitalize;
     }
 
     header {
