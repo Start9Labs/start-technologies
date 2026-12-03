@@ -117,9 +117,9 @@ This guide applies to Android 13+, GrapheneOS, CalyxOS, and LineageOS.
 
 1. Open Chrome and enter `chrome://certificate-manager` in the address bar. (Equivalently: `Settings > Privacy and security > Security > Manage certificates`.)
 
-1. Under "Local certificates", select "Custom", then expand "Installed by you".
+1. Open "Local certificates", then click "Installed by you" in the "Custom" section.
 
-1. Click "Import" and select your `your-server-name.crt` certificate from your Downloads folder.
+1. Next to "Trusted Certificates", click "Import" and select `your-server-name.crt` from your Downloads folder.
 
 1. Verify that your server's `<your-server-name> Local Root CA` certificate now appears in the list and is trusted for identifying websites.
 
@@ -162,16 +162,14 @@ This should work for most Debian-based systems, such as Debian, Ubuntu, Mint, Po
 
     If successful, you will see the output `1 added`.
 
-1.  If you use a Chromium browser, such as Chrome or Brave, import your Root CA into the browser as well. On Debian-based systems, Chromium browsers use their own certificate store.
+1.  If Chrome or Brave still shows a certificate warning, import your Root CA into the browser:
     1. Enter `chrome://certificate-manager` in the address bar, or `brave://certificate-manager` in Brave.
 
-    1. Under "Local certificates", select "Custom", then expand "Installed by you".
+    1. Open "Local certificates", then click "Installed by you" in the "Custom" section.
 
-    1. Click "Import" and select your `your-server-name.crt` certificate from your Downloads folder.
+    1. Next to "Trusted Certificates", click "Import" and select `your-server-name.crt` from your Downloads folder.
 
     1. Verify that your server's `<your-server-name> Local Root CA` certificate now appears under "Trusted Certificates".
-
-    Repeat this in every Chromium browser and browser profile you use.
 
 {{#endtab }}
 {{#tab name="Arch / Garuda" }}
