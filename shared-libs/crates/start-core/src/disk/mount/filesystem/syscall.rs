@@ -225,7 +225,11 @@ pub(crate) fn create_beneath(
     }
 }
 
-fn open_beneath_with(root: BorrowedFd, relative: &Path, kind: libc::c_int) -> Result<OwnedFd, Error> {
+fn open_beneath_with(
+    root: BorrowedFd,
+    relative: &Path,
+    kind: libc::c_int,
+) -> Result<OwnedFd, Error> {
     let path = cstr_path(if relative.as_os_str().is_empty() {
         Path::new(".")
     } else {

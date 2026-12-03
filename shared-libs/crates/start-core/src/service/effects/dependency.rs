@@ -82,7 +82,10 @@ fn is_directory(fd: &std::os::fd::OwnedFd) -> Result<bool, Error> {
 #[cfg(target_os = "linux")]
 fn invalid_mount_location() -> Error {
     Error::new(
-        eyre!("{}", t!("service.effects.dependency.invalid-mount-location")),
+        eyre!(
+            "{}",
+            t!("service.effects.dependency.invalid-mount-location")
+        ),
         ErrorKind::InvalidRequest,
     )
 }
@@ -131,9 +134,11 @@ fn bind_beneath(
     let volume = open_beneath(volume, Path::new(""))?;
     let rootfs = open_beneath(rootfs, Path::new(""))?;
     let source = match open_beneath_entry(volume.as_fd(), &subpath) {
-        Err(e) if missing(&e) && !readonly => {
-            create_beneath(volume.as_fd(), &subpath, !matches!(filetype, FileType::File))?
-        }
+        Err(e) if missing(&e) && !readonly => create_beneath(
+            volume.as_fd(),
+            &subpath,
+            !matches!(filetype, FileType::File),
+        )?,
         source => source?,
     };
     let directory = match filetype {
@@ -149,10 +154,8 @@ fn bind_beneath(
             if is_directory(&uncovered)? == directory {
                 uncovered
             } else {
-                let parent = open_beneath_dir(
-                    rootfs.as_fd(),
-                    location.parent().unwrap_or(Path::new("")),
-                )?;
+                let parent =
+                    open_beneath_dir(rootfs.as_fd(), location.parent().unwrap_or(Path::new("")))?;
                 unlinkat(
                     &parent,
                     name,
@@ -826,7 +829,9 @@ mod test {
         require_descendant(root.as_fd(), child.as_fd()).unwrap();
         let same = open_beneath_entry(root.as_fd(), Path::new("root-name")).unwrap();
         assert_eq!(
-            require_descendant(root.as_fd(), same.as_fd()).unwrap_err().kind,
+            require_descendant(root.as_fd(), same.as_fd())
+                .unwrap_err()
+                .kind,
             ErrorKind::InvalidRequest
         );
     }

@@ -62,7 +62,10 @@ pub async fn destroy_subcontainer_fs(
             tokio::task::spawn_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
-                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), subcontainer.attached.path())?;
+                sync::kill_init(
+                    std::os::fd::AsFd::as_fd(&owner),
+                    subcontainer.attached.path(),
+                )?;
                 Ok::<_, Error>(subcontainer)
             })
             .await
