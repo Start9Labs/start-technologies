@@ -131,7 +131,9 @@ fn password(db: &DatabaseModel, id: &SmtpServerId) -> Result<Option<String>, Err
         .as_idx(id)
         .map(|credentials| credentials.de())
         .transpose()?;
-    Ok(normalize_password(credentials.and_then(|creds| creds.password)))
+    Ok(normalize_password(
+        credentials.and_then(|creds| creds.password),
+    ))
 }
 
 fn set_password(
@@ -167,7 +169,14 @@ fn value_of(
 fn assignment_for<'a>(
     db: &'a DatabaseModel,
     package: &PackageId,
-) -> Result<Option<(SmtpServerId, &'a Model<SmtpServer>, &'a Model<SmtpAssignment>)>, Error> {
+) -> Result<
+    Option<(
+        SmtpServerId,
+        &'a Model<SmtpServer>,
+        &'a Model<SmtpAssignment>,
+    )>,
+    Error,
+> {
     Ok(db
         .as_public()
         .as_smtp_servers()
@@ -189,12 +198,16 @@ fn resolve(db: &DatabaseModel, package: &PackageId) -> Result<Option<SmtpValue>,
 }
 
 fn legacy_server(db: &DatabaseModel) -> Result<Option<(SmtpServerId, &Model<SmtpServer>)>, Error> {
-    Ok(db.as_private().as_legacy_smtp_server().de()?.and_then(|id| {
-        db.as_public()
-            .as_smtp_servers()
-            .as_idx(&id)
-            .map(|server| (id, server))
-    }))
+    Ok(db
+        .as_private()
+        .as_legacy_smtp_server()
+        .de()?
+        .and_then(|id| {
+            db.as_public()
+                .as_smtp_servers()
+                .as_idx(&id)
+                .map(|server| (id, server))
+        }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,7 +219,11 @@ pub(crate) enum SmtpRead {
 impl SmtpRead {
     /// The legacy reader respects per-service assignment for services that opt in.
     pub(crate) fn compat(capable: bool) -> Self {
-        if capable { Self::Assigned } else { Self::Legacy }
+        if capable {
+            Self::Assigned
+        } else {
+            Self::Legacy
+        }
     }
 
     pub(crate) fn read(
@@ -291,7 +308,10 @@ pub(crate) fn open_import_window(db: &mut DatabaseModel, package: &PackageId) ->
         })
 }
 
-pub(crate) fn close_import_window(db: &mut DatabaseModel, package: &PackageId) -> Result<bool, Error> {
+pub(crate) fn close_import_window(
+    db: &mut DatabaseModel,
+    package: &PackageId,
+) -> Result<bool, Error> {
     db.as_private_mut()
         .as_smtp_import_pending_mut()
         .mutate(|pending| Ok(pending.remove(package)))
@@ -386,7 +406,9 @@ fn import_server(
     let name = name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| t!("smtp.imported-name", host = &value.host, package = title).into_owned());
+        .unwrap_or_else(|| {
+            t!("smtp.imported-name", host = &value.host, package = title).into_owned()
+        });
     insert_server(
         db,
         SmtpServer {
@@ -857,7 +879,10 @@ mod tests {
             provider: None,
             name: None,
         };
-        assert_eq!(import_in(&mut db, &package, "Mail", source, None).unwrap(), None);
+        assert_eq!(
+            import_in(&mut db, &package, "Mail", source, None).unwrap(),
+            None
+        );
         assert!(db.as_public().as_smtp_servers().keys().unwrap().is_empty());
     }
 

@@ -1210,7 +1210,9 @@ pub enum SmtpSecurity {
 rpc_toolkit::reflect_ts!(SmtpSecurity);
 rpc_toolkit::ts_export!(SmtpSecurity, namespaces = [""]);
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Parser, VisitFields)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Parser, VisitFields,
+)]
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpValue {

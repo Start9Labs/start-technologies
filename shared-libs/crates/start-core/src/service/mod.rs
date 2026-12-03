@@ -634,8 +634,9 @@ impl Service {
                                 .or_not_found(id)?
                                 .as_state_info_mut()
                                 .map_mutate(|state| {
-                                    if let PackageState::Updating(UpdatingState { manifest, .. }) =
-                                        state
+                                    if let PackageState::Updating(UpdatingState {
+                                        manifest, ..
+                                    }) = state
                                     {
                                         Ok(PackageState::Installed(InstalledState { manifest }))
                                     } else {
