@@ -46,6 +46,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
+    Migration::BindDevicePermissionsToProfiles,
     Migration::UseGenericNtpPool,
 ];
 
@@ -89,6 +90,8 @@ enum Migration {
     SplitAutomaticForwardTransports,
     /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
     RankWanBehindProfiles,
+    /// Earlier releases granted a device's permissions on every profile.
+    BindDevicePermissionsToProfiles,
     /// Earlier images queried the OpenWrt zone of the NTP pool.
     UseGenericNtpPool,
 }
@@ -118,6 +121,9 @@ impl Migration {
                     .map(|_| ())
             }
             Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::BindDevicePermissionsToProfiles => {
+                bind_device_permissions_to_profiles(root).await
+            }
             Migration::UseGenericNtpPool => use_generic_ntp_pool(root).await,
         }
     }
@@ -160,6 +166,9 @@ impl Migration {
             Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
             Migration::RankWanBehindProfiles => {
                 "keep devices able to reach the router when a profile shares the upstream network"
+            }
+            Migration::BindDevicePermissionsToProfiles => {
+                "limit each device's permissions to the Security Profile they were granted on"
             }
             Migration::UseGenericNtpPool => "query time servers that don't identify the router as OpenWrt",
         }
@@ -614,6 +623,20 @@ async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
         break;
     }
     if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(
+        uci_root(root),
+        &arena,
+        &["dhcp", "firewall", "network", "startwrt"],
+    )
+    .await?;
+    if crate::permissions::bind_unbound(&mut cfgs)? {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1178,6 +1201,43 @@ config timeserver 'ntp'
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
         }
+    }
+
+    #[tokio::test]
+    async fn device_permissions_bind_to_a_profile() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n\n\
+             config interface 'guest'\n\toption device 'br-lan.101'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.101.1'\n\toption netmask '255.255.255.0'\n",
+        );
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        write(
+            &dir,
+            "etc/config/dhcp",
+            "config host 'phone'\n\toption mac 'AA:BB:CC:DD:EE:01'\n\toption ip '192.168.101.20'\n\
+             \toption _allow_pcp '1'\n\toption _allow_ra '1'\n\n\
+             config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '1'\n",
+        );
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        let once = read(&dir, "etc/config/dhcp");
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), once);
+        for bound in [
+            "option _allow_pcp 'guest'",
+            "option _allow_ra 'guest'",
+            "option _allow_dns_inject 'lan'",
+        ] {
+            assert!(once.contains(bound), "{once}");
+        }
+        assert!(!once.contains("'1'"), "{once}");
     }
 
     #[tokio::test]
