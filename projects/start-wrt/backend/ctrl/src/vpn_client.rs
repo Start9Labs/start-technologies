@@ -5746,7 +5746,12 @@ config wireguard_wg_inner 'inner_peer0'
             .collect();
         assert_eq!(
             last_rules,
-            ["vcm6_block_backup", "vcm_block_backup", "vcm6_block", "vcm_block"]
+            [
+                "vcm6_block_backup",
+                "vcm_block_backup",
+                "vcm6_block",
+                "vcm_block"
+            ]
         );
 
         assert_eq!(interface_option(&cfgs, "wg_a", "fwmark"), None);
