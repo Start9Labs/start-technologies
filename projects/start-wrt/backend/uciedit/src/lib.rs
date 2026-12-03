@@ -236,7 +236,8 @@ impl Error {
     }
 }
 
-/// Serializes `uciedit` writers with an exclusive `flock` on the config inode.
+/// Holds an exclusive `flock` on the file the path names, including after
+/// `dump_bytes` replaces that file.
 pub struct LockedConfig {
     path: PathBuf,
     locked: fd_lock_rs::FdLock<tokio::fs::File>,

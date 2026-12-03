@@ -1310,10 +1310,13 @@ mod locked_config {
         let original = std::fs::metadata(&path).unwrap();
 
         let mut locked = LockedConfig::open(path.clone()).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(30), locked.dump_bytes(b"config a 'a'\n"))
-            .await
-            .expect("dump must not wait on its own config lock")
-            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            locked.dump_bytes(b"config a 'a'\n"),
+        )
+        .await
+        .expect("dump must not wait on its own config lock")
+        .unwrap();
 
         let named = std::fs::metadata(&path).unwrap();
         let held = locked.locked.metadata().await.unwrap();
