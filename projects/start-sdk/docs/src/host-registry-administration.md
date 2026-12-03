@@ -111,7 +111,7 @@ Remove an entire package (all versions):
 start-cli registry package remove <PACKAGE_ID>
 ```
 
-Removing a version requires a scope that covers it. Removing an entire package requires admin rights, and refuses to run if the package has versions unless you pass `--force`. Removing a whole package also requires [withdrawal authority](#vulnerabilities) for every vulnerability it contains.
+Removing a version requires a scope that covers it. Removing an entire package requires admin rights, and refuses to run if the package has versions unless you pass `--force`.
 
 ### Vulnerabilities
 
