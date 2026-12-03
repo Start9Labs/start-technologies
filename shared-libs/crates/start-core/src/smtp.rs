@@ -274,6 +274,60 @@ fn reject_duplicate(
     }
 }
 
+/// Whether two server labels count as the same, ignoring case and surrounding whitespace.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The label itself, or the first `label (n)` that is not taken.
+pub(crate) fn first_free_name(name: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&name) {
+        return name;
+    }
+    (2..)
+        .map(|n| format!("{name} ({n})"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or(name)
+}
+
+fn name_taken(
+    db: &DatabaseModel,
+    name: &str,
+    except: Option<&SmtpServerId>,
+) -> Result<bool, Error> {
+    for (id, server) in db.as_public().as_smtp_servers().as_entries()? {
+        if except != Some(&id) && same_name(&server.as_name().de()?, name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Server labels are unique, ignoring case and surrounding whitespace.
+fn reject_taken_name(
+    db: &DatabaseModel,
+    name: &str,
+    except: Option<&SmtpServerId>,
+) -> Result<(), Error> {
+    if name_taken(db, name, except)? {
+        return Err(Error::new(
+            eyre!("{}", t!("smtp.name-taken", name = name)),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+fn unique_name(db: &DatabaseModel, name: String) -> Result<String, Error> {
+    let mut names = Vec::new();
+    for server in db.as_public().as_smtp_servers().as_entries()? {
+        names.push(server.1.as_name().de()?);
+    }
+    Ok(first_free_name(name, |candidate| {
+        names.iter().any(|name| same_name(name, candidate))
+    }))
+}
+
 fn assignment_for<'a>(
     db: &'a DatabaseModel,
     package: &PackageId,
@@ -533,7 +587,11 @@ fn import_server(
     let name = name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| t!("smtp.imported-name").into_owned());
+        .unwrap_or_else(|| {
+            let time = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            t!("smtp.imported-name", time = time).into_owned()
+        });
+    let name = unique_name(db, name)?;
     insert_server(
         db,
         SmtpServer {
@@ -664,6 +722,7 @@ pub async fn add(
                 &account_key(&host, port, security, &username, password.clone()),
                 None,
             )?;
+            reject_taken_name(db, &name, None)?;
             insert_server(
                 db,
                 SmtpServer {
@@ -773,6 +832,7 @@ pub async fn rename(
     }
     ctx.db
         .mutate(|db| {
+            reject_taken_name(db, &name, Some(&id))?;
             db.as_public_mut()
                 .as_smtp_servers_mut()
                 .as_idx_mut(&id)
@@ -1084,6 +1144,40 @@ mod tests {
             resolve(&db, &second).unwrap().unwrap().from,
             "Git <sender@example.com>"
         );
+    }
+
+    #[test]
+    fn imported_servers_get_distinct_labels() {
+        let mut db = db();
+        let first = import_server(&mut db, server("one.example.com"), None).unwrap();
+        let second = import_server(&mut db, server("two.example.com"), None).unwrap();
+        let named =
+            import_server(&mut db, server("three.example.com"), Some("Mail".into())).unwrap();
+        let again =
+            import_server(&mut db, server("four.example.com"), Some(" mail ".into())).unwrap();
+        let name = |id: &SmtpServerId| {
+            db.as_public()
+                .as_smtp_servers()
+                .as_idx(id)
+                .unwrap()
+                .as_name()
+                .de()
+                .unwrap()
+        };
+        assert!(name(&first).starts_with("Imported "));
+        assert!(name(&second).starts_with("Imported "));
+        assert_ne!(name(&first), name(&second));
+        assert_eq!(name(&named), "Mail");
+        assert_eq!(name(&again), "mail (2)");
+    }
+
+    #[test]
+    fn a_label_in_use_is_refused_ignoring_case() {
+        let mut db = db();
+        let id = import_server(&mut db, server("smtp.example.com"), Some("Work".into())).unwrap();
+        assert!(reject_taken_name(&db, " work ", None).is_err());
+        assert!(reject_taken_name(&db, "Work", Some(&id)).is_ok());
+        assert!(reject_taken_name(&db, "Home", None).is_ok());
     }
 
     #[test]

@@ -109,12 +109,22 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .or_not_found("smtpServers")?;
-    let server = servers.entry(id.clone()).or_insert_with(|| {
-        json!({
-            "name": host,
-            "assignments": {},
-        })
-    });
+    if !servers.contains_key(&id) {
+        let names: Vec<String> = servers
+            .values()
+            .filter_map(|server| server["name"].as_str().map(str::to_owned))
+            .collect();
+        let name = crate::smtp::first_free_name(
+            host.as_str().unwrap_or_default().to_owned(),
+            |candidate| {
+                names
+                    .iter()
+                    .any(|name| crate::smtp::same_name(name, candidate))
+            },
+        );
+        servers.insert(id.clone(), json!({ "name": name, "assignments": {} }));
+    }
+    let server = servers.get_mut(&id).or_not_found("smtpServers")?;
     let server = server.as_object_mut().or_not_found("smtpServers")?;
     for (key, value) in connection.as_object().into_iter().flatten() {
         server.insert(key.clone(), value.clone());
@@ -587,6 +597,32 @@ mod tests {
         let migrated = db.clone();
         move_system_smtp_to_table(&mut db).unwrap();
         assert_eq!(db, migrated);
+    }
+
+    #[test]
+    fn the_migrated_server_takes_a_free_label() {
+        let mut db = json!({
+            "public": {
+                "serverInfo": { "smtp": {
+                    "host": "smtp.example.com",
+                    "port": 587,
+                    "from": "server@example.com",
+                    "username": "server",
+                    "password": null,
+                } },
+                "smtpServers": { "EXISTING": { "name": "SMTP.example.com", "assignments": {} } },
+            },
+            "private": {},
+        });
+        move_system_smtp_to_table(&mut db).unwrap();
+        let id = db["private"]["legacySmtpServer"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            db["public"]["smtpServers"][&*id]["name"],
+            json!("smtp.example.com (2)")
+        );
     }
 
     #[test]

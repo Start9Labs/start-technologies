@@ -143,22 +143,12 @@ export default class ServiceEmail {
   )
 
   private serverOptions(servers: DataModel['smtpServers']) {
-    const entries = Object.entries(servers)
-    const newServer = this.i18n.transform('New SMTP server')
-    const counts = new Map([[newServer, 1]])
-    for (const [, { name }] of entries) {
-      counts.set(name, (counts.get(name) ?? 0) + 1)
+    return {
+      ...Object.fromEntries(
+        Object.entries(servers).map(([id, { name }]) => [id, name]),
+      ),
+      [NEW_SERVER_LINK]: this.i18n.transform('New SMTP server'),
     }
-    const options: Record<string, string> = Object.fromEntries(
-      entries.map(([id, { name, host, username }], index) => [
-        id,
-        (counts.get(name) ?? 0) > 1
-          ? `${name} — ${username}, ${host} (#${index + 1})`
-          : name,
-      ]),
-    )
-    options[NEW_SERVER_LINK] = newServer
-    return options
   }
 
   private spec(values: Record<string, string>, title: string) {

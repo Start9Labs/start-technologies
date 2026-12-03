@@ -223,7 +223,7 @@ export const mockPatchData: DataModel = {
       },
     },
     MOCKSMTPLEGACY34567ABCDEFGHIJKLM: {
-      name: '(Imported)',
+      name: 'Imported 2026-11-28 09:14',
       host: 'mail.example.com',
       port: 587,
       security: 'starttls',

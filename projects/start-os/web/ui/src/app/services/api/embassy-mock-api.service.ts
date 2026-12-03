@@ -915,6 +915,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         name: name.trim() || server.host,
         assignments: {},
       }
+      this.mockRejectTakenSmtpName(value.name)
       await this.mockRevision<unknown>([
         { op: PatchOp.ADD, path: `/smtpServers/${id}`, value },
       ])
@@ -936,6 +937,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       return null
     },
     'smtp.rename': async ({ id, name }) => {
+      this.mockRejectTakenSmtpName(name, id)
       await this.mockRevision([
         { op: PatchOp.REPLACE, path: `/smtpServers/${id}/name`, value: name },
       ])
@@ -2300,6 +2302,16 @@ export class MockApiService extends ApiService implements StartupApiService {
 
   private proxyId = 0
   // wifi
+
+  private mockRejectTakenSmtpName(name: string, except?: string) {
+    const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')
+    const same = (a: string) =>
+      a.trim().toLowerCase() === name.trim().toLowerCase()
+    if (
+      Object.entries(servers).some(([id, s]) => id !== except && same(s.name))
+    )
+      throw new Error(`An SMTP server named ${name.trim()} already exists`)
+  }
 
   private mockUnassign(packageId: string) {
     const servers: Record<string, T.SmtpServer> = this.mockData('/smtpServers')

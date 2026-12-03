@@ -5133,11 +5133,11 @@ smtp.import-unparseable-from:
   pl_PL: "Nie importuję ustawień SMTP z nieprawidłowym adresem nadawcy"
 
 smtp.imported-name:
-  en_US: "(Imported)"
-  de_DE: "(Importiert)"
-  es_ES: "(Importado)"
-  fr_FR: "(Importé)"
-  pl_PL: "(Zaimportowany)"
+  en_US: "Imported %{time}"
+  de_DE: "Importiert %{time}"
+  es_ES: "Importado %{time}"
+  fr_FR: "Importé %{time}"
+  pl_PL: "Zaimportowany %{time}"
 
 smtp.in-use:
   en_US: "SMTP server is used by %{packages}; remove it with --force to stop their email"
@@ -5145,6 +5145,13 @@ smtp.in-use:
   es_ES: "El servidor SMTP lo usan %{packages}; elimínelo con --force para detener su correo"
   fr_FR: "Le serveur SMTP est utilisé par %{packages} ; supprimez-le avec --force pour arrêter leurs e-mails"
   pl_PL: "Serwer SMTP jest używany przez %{packages}; usuń go z --force, aby zatrzymać ich pocztę"
+
+smtp.name-taken:
+  en_US: "An SMTP server named %{name} already exists"
+  de_DE: "Ein SMTP-Server namens %{name} existiert bereits"
+  es_ES: "Ya existe un servidor SMTP llamado %{name}"
+  fr_FR: "Un serveur SMTP nommé %{name} existe déjà"
+  pl_PL: "Serwer SMTP o nazwie %{name} już istnieje"
 
 smtp.name-required:
   en_US: "SMTP server name is required"

@@ -21,7 +21,7 @@ You need credentials from a provider that will send mail for you. [SMTP Credenti
 
 1. From the server's menu, choose **Send test email**, enter an address the server is allowed to send from and your own address, and send yourself a test. Remember to check your spam folder. If the email goes to spam, mark it as not spam.
 
-You can add as many servers as you like, one per account: StartOS refuses a second server with the same host, port, security, username and password. The **Used by** column shows services assigned to each server. Removing the server migrated from the old system-wide setting also turns off mail for services still using that setting.
+You can add as many servers as you like, one per account: StartOS refuses a second server with the same host, port, security, username and password. Each server also needs its own label. The **Used by** column shows services assigned to each server. Removing the server migrated from the old system-wide setting also turns off mail for services still using that setting.
 
 ## Assigning a Server to a Service
 
@@ -35,4 +35,4 @@ You can add as many servers as you like, one per account: StartOS refuses a seco
 
 The server you choose replaces any email settings made inside the service itself.
 
-When a service is updated to a version that supports this page, the SMTP settings it already had are added to the list of servers and assigned to it automatically, so it keeps sending mail. Services that used the same account share one server, each keeping its own from address. Once moved, these settings live in StartOS and are not part of a [backup](backups.md#what-a-backup-does-not-include).
+When a service is updated to a version that supports this page, the SMTP settings it already had are added to the list of servers and assigned to it automatically, so it keeps sending mail. A server added this way is labeled with the time it was imported, such as `Imported 2026-12-03 14:05`; rename it to whatever you like. Services that used the same account share one server, each keeping its own from address. Once moved, these settings live in StartOS and are not part of a [backup](backups.md#what-a-backup-does-not-include).
