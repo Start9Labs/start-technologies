@@ -95,7 +95,11 @@ async fn fstab_source(partition: &Path) -> Result<String, Error> {
     Ok(format!("PARTUUID={partuuid}"))
 }
 
-type WriteLayout = Box<dyn FnOnce() -> Result<OsPartitionInfo, Error> + Send>;
+struct PreparedLayout {
+    /// Device paths after the prepared table is active.
+    partitions: OsPartitionInfo,
+    commit: Box<dyn FnOnce() -> Result<(), Error> + Send>,
+}
 
 async fn partition(
     disk_path: &Path,
@@ -116,12 +120,19 @@ async fn partition(
     }
     quiesce::quiesce_disk(disk_path).await?;
     // A rejected layout leaves every pool label intact.
-    let write_layout = match (protect, partition_table) {
+    let layout = match (protect, partition_table) {
         (Some(part), Some(PartitionTable::Mbr)) => mbr::prepare_layout(disk_path, part).await?,
         _ => gpt::prepare_layout(disk_path, capacity, protect, use_efi).await?,
     };
-    // Udev may replace the old partition nodes once the table changes.
     if let Some(preserved) = preserved {
+        let keep_mapping = protect
+            .zip(layout.partitions.data.as_deref())
+            .and_then(|(old, new)| same_device(old, new).then_some(old));
+        if let Some(old) = protect.filter(|_| keep_mapping.is_none()) {
+            // A busy old mapping prevents renumbering; fail before the wipe.
+            quiesce::forget_partition(old).await?;
+        }
+        // Udev may replace the old partition nodes once the table changes.
         for device in preserved.discarded_pool_devices() {
             Command::new("wipefs")
                 .args(["--all", "--types", "LVM2_member"])
@@ -129,10 +140,11 @@ async fn partition(
                 .invoke(ErrorKind::DiskManagement)
                 .await?;
         }
+        quiesce::forget_partitions(disk_path, keep_mapping).await?;
     }
-    let part_info = tokio::task::spawn_blocking(write_layout).await.unwrap()?;
+    tokio::task::spawn_blocking(layout.commit).await.unwrap()?;
     quiesce::update_partition_table(disk_path).await?;
-    Ok(part_info)
+    Ok(layout.partitions)
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -279,7 +291,18 @@ fn plan_data_drive(
     let target = data_drive.stable_path.as_path();
     let disk = disks.iter().find(|d| d.stable_path == target);
     let pool = if let Some(disk) = disk {
-        pool_devices(disk).next()
+        let mut pools = pool_devices(disk);
+        let first = pools.next();
+        if os_drive == Some(target) && pools.next().is_some() {
+            return Err(Error::new(
+                eyre!(
+                    "{}",
+                    t!("os-install.choose-pool-partition", disk = target.display())
+                ),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        first
     } else {
         // A pre-installed data partition, or one pool chosen from a drive holding several.
         if let Some((parent, guid)) = disks.iter().find_map(|disk| {
@@ -1354,8 +1377,11 @@ mod tests {
             partition("/dev/sda6", Some("unrelated-vg")),
         ]);
         let disks = [os_disk, disk("/dev/sdb", Some("STARTOS_CCCC"), vec![])];
+        assert!(
+            plan_data_drive(&disks, Some(Path::new("/dev/sda")), &preserve("/dev/sda")).is_err()
+        );
         for (selection, kept, discarded) in [
-            ("/dev/sda", Some("/dev/sda4"), vec!["/dev/sda5"]),
+            ("/dev/sda4", Some("/dev/sda4"), vec!["/dev/sda5"]),
             ("/dev/sda5", Some("/dev/sda5"), vec!["/dev/sda4"]),
             ("/dev/sdb", None, vec!["/dev/sda4", "/dev/sda5"]),
         ] {

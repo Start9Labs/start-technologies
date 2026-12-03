@@ -1,4 +1,4 @@
-import { Component } from '@angular/core'
+import { Component, computed, linkedSignal, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { i18nKey, i18nPipe } from '@start9labs/shared'
 import {
@@ -16,11 +16,10 @@ import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 export interface StartOsPool {
   stablePath: string
   label: string
+  needsConversion: boolean
 }
 
-export interface PreserveOverwriteData {
-  isExt4: boolean
-  // Why the data cannot be preserved, or null when it can
+interface PreserveOverwriteData {
   blockedReason: i18nKey | null
   pools: readonly StartOsPool[]
 }
@@ -65,7 +64,7 @@ export type PreserveOverwriteResult = string | false
       <tui-radio-list
         [items]="context.data.pools"
         [itemContent]="poolContent"
-        [(ngModel)]="pool"
+        [(ngModel)]="selectedPool"
       />
       <ng-template #poolContent let-pool>{{ pool.label }}</ng-template>
     }
@@ -79,10 +78,10 @@ export type PreserveOverwriteResult = string | false
         {{ 'to discard' | i18n }}
       </li>
     </ul>
-    @if (context.data.isExt4) {
+    @if (needsConversion()) {
       <p tuiNotification appearance="warning" size="m">
         {{
-          'This drive uses ext4 and will be automatically converted to btrfs. A backup is strongly recommended before proceeding.'
+          'The selected data uses ext4 and will be converted to btrfs. A backup is strongly recommended before proceeding.'
             | i18n
         }}
       </p>
@@ -91,6 +90,7 @@ export type PreserveOverwriteResult = string | false
         <span tuiTitle>{{ 'I have a backup of my data' | i18n }}</span>
       </label>
     }
+    @let pool = selectedPool();
     <footer>
       <button
         tuiButton
@@ -106,7 +106,7 @@ export type PreserveOverwriteResult = string | false
         [disabled]="
           !!context.data.blockedReason ||
           !pool ||
-          (context.data.isExt4 && !backupAck)
+          (needsConversion() && !backupAck())
         "
         (click)="pool && context.completeWith(pool.stablePath)"
       >
@@ -120,9 +120,16 @@ export class PreserveOverwriteDialog {
     injectContext<
       TuiDialogContext<PreserveOverwriteResult, PreserveOverwriteData>
     >()
-  protected backupAck = false
-  protected pool: StartOsPool | null =
-    this.context.data.pools.length === 1 ? this.context.data.pools[0]! : null
+  protected readonly selectedPool = signal<StartOsPool | null>(
+    this.context.data.pools.length === 1 ? this.context.data.pools[0]! : null,
+  )
+  protected readonly needsConversion = computed(
+    () => this.selectedPool()?.needsConversion ?? false,
+  )
+  protected readonly backupAck = linkedSignal({
+    source: this.selectedPool,
+    computation: (): boolean => false,
+  })
 }
 
 export const PRESERVE_OVERWRITE = new PolymorpheusComponent(

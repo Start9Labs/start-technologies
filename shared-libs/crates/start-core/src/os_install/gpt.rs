@@ -5,7 +5,7 @@ use gpt::disk::LogicalBlockSize;
 
 use crate::disk::OsPartitionInfo;
 use crate::disk::format::supported_block_size;
-use crate::os_install::{WriteLayout, partition_for, same_device};
+use crate::os_install::{PreparedLayout, partition_for, same_device};
 use crate::prelude::*;
 
 const ROOT_TARGET_BYTES: u64 = 14 * 1024 * 1024 * 1024;
@@ -69,7 +69,7 @@ fn prepare_gpt_layout(
     disk_path: &Path,
     protected_partition_info: Option<(u64, u64, PathBuf)>,
     use_efi: bool,
-) -> Result<WriteLayout, Error> {
+) -> Result<PreparedLayout, Error> {
     let mut gpt = empty_gpt(device, block_size)?;
 
     let firmware_partition = partition_for(disk_path, 1);
@@ -155,8 +155,7 @@ fn prepare_gpt_layout(
         Some(PARTITION_ALIGNMENT_LBA),
     )?;
 
-    let data_part = if let Some((first_lba, last_lba, path)) = protected_partition_info {
-        // Re-create the data partition entry at the same location
+    let data_part = if let Some((first_lba, last_lba, _)) = protected_partition_info {
         let length_lba = last_lba - first_lba + 1;
         let next_id = gpt.partitions().keys().max().map(|k| k + 1).unwrap_or(1);
         gpt.add_partition_at(
@@ -167,7 +166,7 @@ fn prepare_gpt_layout(
             gpt::partition_types::LINUX_LVM,
             0,
         )?;
-        Some(path)
+        Some(partition_for(disk_path, next_id))
     } else {
         gpt.add_partition(
             "data",
@@ -181,18 +180,20 @@ fn prepare_gpt_layout(
             .map(|(num, _)| partition_for(disk_path, *num))
     };
 
-    let part_info = OsPartitionInfo {
-        bios,
-        boot: partition_for(disk_path, 2),
-        root: partition_for(disk_path, 3),
-        extra_boot,
-        data: data_part,
-    };
-    Ok(Box::new(move || {
-        write_protective_mbr(&mut gpt, capacity)?;
-        gpt.write()?;
-        Ok(part_info)
-    }))
+    Ok(PreparedLayout {
+        partitions: OsPartitionInfo {
+            bios,
+            boot: partition_for(disk_path, 2),
+            root: partition_for(disk_path, 3),
+            extra_boot,
+            data: data_part,
+        },
+        commit: Box::new(move || {
+            write_protective_mbr(&mut gpt, capacity)?;
+            gpt.write()?;
+            Ok(())
+        }),
+    })
 }
 
 fn existing_partition_lbas(
@@ -216,7 +217,7 @@ pub(super) async fn prepare_layout(
     capacity: u64,
     protect: Option<&Path>,
     use_efi: bool,
-) -> Result<WriteLayout, Error> {
+) -> Result<PreparedLayout, Error> {
     let block_size = supported_block_size(disk_path).await?;
     let disk_path = disk_path.to_owned();
     let protect = protect.map(Path::to_owned);
@@ -376,7 +377,7 @@ mod tests {
                 Some(protected),
                 true,
             )
-            .and_then(|write| write());
+            .and_then(|layout| (layout.commit)());
             assert!(
                 result.is_ok(),
                 "GPT layout for {} GiB failed: {:?}",
@@ -485,7 +486,7 @@ mod tests {
             None,
             true,
         )
-        .and_then(|write| write())
+        .and_then(|layout| (layout.commit)())
         .unwrap();
         let parts = read_back();
         let sizes: Vec<u64> = parts
@@ -509,7 +510,7 @@ mod tests {
             Some((data_first, data_last, PathBuf::from("/dev/sda4"))),
             true,
         )
-        .and_then(|write| write())
+        .and_then(|layout| (layout.commit)())
         .unwrap();
         let parts = read_back();
         assert_eq!(parts.len(), 4);
@@ -519,6 +520,53 @@ mod tests {
         );
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn later_pool_uses_the_new_partition_path_without_moving_its_extent() {
+        let disk = tempfile::tempfile().unwrap();
+        let capacity = 64 * 1024 * 1024 * 1024;
+        let block_size = LogicalBlockSize::Lb512;
+        disk.set_len(capacity).unwrap();
+        let open = || -> Device { Box::new(disk.try_clone().unwrap()) };
+        let mut old = fresh_gpt(open(), capacity, block_size).unwrap();
+        for (slot, start) in [
+            (1, 2048),
+            (2, 4096),
+            (3, 6144),
+            (4, 40 * 1024 * 1024),
+            (5, 80 * 1024 * 1024),
+        ] {
+            old.add_partition_at("old", slot, start, 2048, gpt::partition_types::LINUX_LVM, 0)
+                .unwrap();
+        }
+        old.write().unwrap();
+        let kept = existing_partition_lbas(open(), block_size, |slot| slot == 5)
+            .unwrap()
+            .unwrap();
+
+        let layout = prepare_gpt_layout(
+            open(),
+            capacity,
+            block_size,
+            Path::new("/dev/sda"),
+            Some((kept.0, kept.1, PathBuf::from("/dev/sda5"))),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            layout.partitions.data.as_deref(),
+            Some(Path::new("/dev/sda4"))
+        );
+        (layout.commit)().unwrap();
+        assert_eq!(
+            existing_partition_lbas(open(), block_size, |slot| slot == 4).unwrap(),
+            Some(kept)
+        );
+        assert_eq!(
+            existing_partition_lbas(open(), block_size, |slot| slot == 5).unwrap(),
+            None
+        );
     }
 
     #[test]

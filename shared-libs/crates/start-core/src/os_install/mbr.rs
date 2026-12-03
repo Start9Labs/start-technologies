@@ -4,7 +4,7 @@ use color_eyre::eyre::eyre;
 use mbrman::{CHS, MBR, MBRPartitionEntry};
 
 use crate::disk::OsPartitionInfo;
-use crate::os_install::{WriteLayout, partition_for, same_device};
+use crate::os_install::{PreparedLayout, partition_for, same_device};
 use crate::prelude::*;
 
 /// Boot end (exclusive). 2 GiB at 512-byte sectors.
@@ -14,10 +14,13 @@ const ROOT_TARGET_END_SECTOR: u32 = 33556480;
 /// Floor for elastic-root shrink. 12 GiB of root after boot.
 const ROOT_MIN_END_SECTOR: u32 = BOOT_END_SECTOR + 12 * 1024 * 1024 * 2;
 
-pub(super) async fn prepare_layout(disk_path: &Path, protect: &Path) -> Result<WriteLayout, Error> {
+pub(super) async fn prepare_layout(
+    disk_path: &Path,
+    protect: &Path,
+) -> Result<PreparedLayout, Error> {
     let disk_path = disk_path.to_owned();
     let protect = protect.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<WriteLayout, Error> {
+    tokio::task::spawn_blocking(move || {
         let mut file = std::fs::File::options()
             .read(true)
             .write(true)
@@ -78,17 +81,19 @@ pub(super) async fn prepare_layout(disk_path: &Path, protect: &Path) -> Result<W
             sectors: kept.sectors,
         };
 
-        let part_info = OsPartitionInfo {
-            bios: None,
-            boot: partition_for(&disk_path, 1),
-            root: partition_for(&disk_path, 2),
-            extra_boot: Default::default(),
-            data: Some(protect),
-        };
-        Ok(Box::new(move || {
-            mbr.write_into(&mut file)?;
-            Ok(part_info)
-        }))
+        Ok(PreparedLayout {
+            partitions: OsPartitionInfo {
+                bios: None,
+                boot: partition_for(&disk_path, 1),
+                root: partition_for(&disk_path, 2),
+                extra_boot: Default::default(),
+                data: Some(partition_for(&disk_path, 3)),
+            },
+            commit: Box::new(move || {
+                mbr.write_into(&mut file)?;
+                Ok(())
+            }),
+        })
     })
     .await
     .unwrap()
