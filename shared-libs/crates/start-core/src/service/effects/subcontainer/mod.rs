@@ -50,22 +50,23 @@ pub async fn destroy_subcontainer_fs(
         .remove(&guid);
     if let Some(overlay) = overlay {
         #[cfg(target_os = "linux")]
-        if tokio::fs::metadata(overlay.overlay.path().join("proc/1"))
-            .await
-            .is_ok()
         {
-            let procfs = context
+            let container_init = context
                 .seed
                 .persistent_container
                 .lxc_container
                 .get()
                 .or_not_found("lxc container")?
-                .rootfs_dir()
-                .join("proc");
+                .pid()
+                .await?;
             let overlay_path = overlay.overlay.path().to_owned();
-            tokio::task::spawn_blocking(move || sync::kill_init(&procfs, &overlay_path))
-                .await
-                .with_kind(ErrorKind::Unknown)??;
+            tokio::task::spawn_blocking(move || {
+                let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
+                    .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
+                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &overlay_path)
+            })
+            .await
+            .with_kind(ErrorKind::Unknown)??;
         }
         context
             .seed

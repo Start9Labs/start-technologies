@@ -10,8 +10,6 @@ use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::yajrc::RpcError;
-use rpc_toolkit::{RpcRequest, RpcResponse};
 use serde::{Deserialize, Serialize};
 use slot::ContainerSlot;
 use tokio::fs::ReadDir;
@@ -29,7 +27,6 @@ use crate::disk::mount::filesystem::{MountType, ReadOnly, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
-use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::service::ServiceStats;
 use crate::util::io::{open_file, write_file_owned_atomic};
 use crate::util::rpc_client::UnixRpcClient;
@@ -772,65 +769,6 @@ impl LxcConfig {
         .filter_map(|(granted, paths)| granted.then_some(paths))
         .collect()
     }
-}
-
-pub async fn connect(ctx: &RpcContext, container: &LxcContainer) -> Result<Guid, Error> {
-    use axum::extract::ws::Message;
-
-    let rpc = container.connect_rpc(Some(Duration::from_secs(30))).await?;
-    let guid = Guid::new();
-    ctx.rpc_continuations
-        .add(
-            guid.clone(),
-            RpcContinuation::ws(
-                WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
-                |mut ws| async move {
-                    if let Err(e) = async {
-                        loop {
-                            match ws.recv().await {
-                                None => break,
-                                Some(Ok(Message::Text(txt))) => {
-                                    let mut id = None;
-                                    let result = async {
-                                        let req: RpcRequest =
-                                            serde_json::from_str(&txt).map_err(|e| RpcError {
-                                                data: Some(serde_json::Value::String(
-                                                    e.to_string(),
-                                                )),
-                                                ..rpc_toolkit::yajrc::PARSE_ERROR
-                                            })?;
-                                        id = req.id;
-                                        rpc.request(req.method, req.params).await
-                                    }
-                                    .await;
-                                    ws.send(Message::Text(
-                                        serde_json::to_string(&RpcResponse::new(id, result))
-                                            .with_kind(ErrorKind::Serialization)?
-                                            .into(),
-                                    ))
-                                    .await
-                                    .with_kind(ErrorKind::Network)?;
-                                }
-                                Some(Ok(_)) => (),
-                                Some(Err(e)) => {
-                                    return Err(Error::new(e, ErrorKind::Network));
-                                }
-                            }
-                        }
-                        Ok::<_, Error>(())
-                    }
-                    .await
-                    {
-                        tracing::error!("{e}");
-                        tracing::debug!("{e:?}");
-                    }
-                },
-                Duration::from_secs(30),
-            ),
-        )
-        .await;
-    Ok(guid)
 }
 
 pub async fn stats(ctx: RpcContext) -> Result<BTreeMap<PackageId, Option<ServiceStats>>, Error> {

@@ -610,4 +610,10 @@ export const ENGLISH: Record<string, number> = {
   "{port} sends each security profile to the switch tagged with its VLAN ID. Set up the switch's VLANs with these IDs.": 653,
   '{profile} overlaps the upstream network {network}': 654,
   'The router may lose upstream or Internet access. A more-specific WAN network can also block devices from this dashboard. Change its subnet to one outside that network.': 655,
+  "The server could not read this connection's handshake": 656,
+  "The server does not support this page's connection protocol; reload the page": 657,
+  "The server did not accept this connection's signature for its address": 658,
+  "This connection was signed for a different endpoint": 659,
+  "The server refused a reused connection handshake; try again": 660,
+  "This device's clock no longer matches the server's; try again": 661,
 }

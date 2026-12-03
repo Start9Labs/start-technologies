@@ -131,20 +131,13 @@ async fn startup_rpc_and_guid_keep_logical_authority_after_dial_pinning() {
                 .as_str(),
             Some("initializing")
         );
-        let subscription: crate::init::InitProgressRes = imbl_value::from_value(
-            ctx.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-                .await
-                .unwrap(),
-        )
+        let mut progress = <InitContext as super::CliWebSocketContext>::stream_cli::<
+            crate::progress::FullProgress,
+            (),
+        >(&ctx, "init.subscribe", imbl_value::json!({}))
+        .await
         .unwrap();
-        let mut socket = ctx
-            .ws_continuation::<InitContext>(subscription.guid.unwrap())
-            .await
-            .unwrap();
-        let snapshot: crate::progress::FullProgress =
-            crate::util::net::tungstenite::next_json(&mut socket)
-                .await
-                .unwrap();
+        let snapshot = progress.items.next().await.unwrap().unwrap();
         assert!(!snapshot.overall.is_complete());
         assert!(ctx.id_key.get().is_none());
         assert!(!temp.path().join("unused-key").exists());

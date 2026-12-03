@@ -3,7 +3,6 @@ import { DOCUMENT, Injector } from '@angular/core'
 import { WA_WINDOW } from '@ng-web-apis/common'
 import { TuiNotificationService } from '@taiga-ui/core'
 import { auth } from '@start9labs/start-core'
-import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
 import {
   AuthKeyService,
   AUTH_KEY_STORAGE_KEY,
@@ -67,8 +66,6 @@ identities.observe = async peer => {
   peers.push(peer.peer)
   await observe(peer)
 }
-let continuation: WebSocket | undefined
-let nextRevision: Promise<unknown> | undefined
 const body = (method: string, params: object = {}) =>
   JSON.stringify({ method, params })
 async function call(method: string, params: object = {}) {
@@ -108,38 +105,6 @@ const probe = {
     }
     return ids
   },
-  async subscribe() {
-    const response = await call('db.subscribe', { pointer: '/index' })
-    const { result } = response as {
-      result: {
-        dump: { value: { package: { packages: object } } }
-        guid: string
-      }
-    }
-    if (!('secret' in result.dump.value.package.packages))
-      throw Error('Reader enrollment was not live')
-    continuation = rpc.openSocket(result.guid)
-    continuation.addEventListener('open', identities.openObserver.next, {
-      once: true,
-    })
-    await new Promise((resolve, reject) => {
-      continuation!.onopen = resolve
-      continuation!.onerror = reject
-    })
-    nextRevision = new Promise((resolve, reject) => {
-      continuation!.onmessage = event => resolve(JSON.parse(event.data))
-      continuation!.onerror = reject
-    })
-    return result.guid
-  },
-  async revision() {
-    const revision = (await nextRevision) as { patch: { value?: string }[] }
-    const name = revision.patch.find(
-      item => typeof item.value === 'string',
-    )!.value!
-    continuation!.close()
-    return { length: name.length, bom: name.charCodeAt(0) }
-  },
   async numeric() {
     const lease = (await keys.lease())!
     const Constructor = sessionWebSocketConstructor(
@@ -148,7 +113,6 @@ const probe = {
         signal: lease.signal,
       }),
       location.hostname,
-      SESSION_PROFILE.identity.rpcTarget,
     )
     const socket = new Constructor(`ws://${location.host}/rpc/v2`)
     await new Promise((resolve, reject) => {
