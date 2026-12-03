@@ -52,6 +52,7 @@ my-service-startos/
 ├── package-lock.json
 ├── .prettierrc             # One line pointing at the SDK's Prettier config
 ├── README.md               # Service documentation (see Writing READMEs)
+├── SECURITY.md             # How to report a vulnerability in this package
 ├── tsconfig.json
 ├── UPDATING.md             # Per-package upstream-version tracking
 └── upstream-project/       # Git submodule (optional)
@@ -106,6 +107,16 @@ Manual tag push ──> Build ──> Release ──> Publish (bypasses version 
 ```
 
 Tags created by GitHub Actions (via `GITHUB_TOKEN`) do not trigger other workflows. The tag pushed by **tagAndRelease** will _not_ trigger the standalone **release.yml** — instead, tagAndRelease calls release directly as a reusable workflow. The standalone **release.yml** only runs when a tag is pushed manually.
+
+**To trigger a release by hand** when a push to the release branch never started tagAndRelease, use the package version at the intended commit. First [confirm that the reference registry does not already serve that version](./versions.md#a-version-is-released-once-the-reference-registry-serves-it). A manual release can replace existing release assets without that check.
+
+[Name the tag for that version](./versions.md#git-tag-conventions) and check that the tagged commit's `release.yml` accepts it under `on.push.tags`. The template's `v*.*` filter requires a dot, so a tag such as `v9982_0` needs a matching filter on the release branch before tagging. For version `26.0.0:0`, set `RELEASE_COMMIT` to the intended commit's SHA and push only that tag:
+
+```bash
+git tag v26.0.0_0 "$RELEASE_COMMIT" && git push origin refs/tags/v26.0.0_0
+```
+
+Pushing an unchanged tag starts no run. If a Release run for that tag and commit failed, rerun it instead.
 
 **build.yml** -- builds the `.s9pk` on PR to verify it compiles:
 
@@ -193,11 +204,12 @@ jobs:
       DEV_KEY: ${{ secrets.DEV_KEY }}
       S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
       S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     permissions:
       contents: write
 ```
 
-The reusable workflows read `REFERENCE_REGISTRY`, `RELEASE_REGISTRY`, `S3_S9PKS_BASE_URL` and `REGISTRY_PROXY` from the calling repository's variables, including organization variables. Set them there; pass an input of the same name under `with:` only to override one for a single repo's workflow. Secrets are not read this way and must still be passed.
+The reusable workflows read `REFERENCE_REGISTRY`, `RELEASE_REGISTRY`, `S3_S9PKS_BASE_URL`, `REGISTRY_PROXY` and `PACKAGE_READER_KEYS` from the calling repository's variables, including organization variables. Set them there; pass an input of the same name under `with:` only to override one for a single repo's workflow. Secrets are not read this way and must still be passed.
 
 **release.yml** -- publishes on manual tag push, for re-releases or testing. This workflow only triggers on manually pushed tags — tags created by tagAndRelease (via `GITHUB_TOKEN`) do not trigger it:
 
@@ -216,9 +228,12 @@ jobs:
       DEV_KEY: ${{ secrets.DEV_KEY }}
       S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
       S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     permissions:
       contents: write
 ```
+
+A package built from a private repository is published as private: its s9pks are encrypted, and only registry admins, its publishers, and the reader keys listed in `PACKAGE_READER_KEYS` (one per line, DER Base64 or PEM, each registered with `start-cli registry admin reader add`) can see and install it. On GitHub this requires `S3_S9PKS_BASE_URL`; on Forgejo, without S3, the encrypted s9pks stream into the owner's generic package registry, which requires a `PACKAGES_TOKEN` secret able to write the owner's packages (a personal access token with package write scope for a user with write access to the organization). The private repository's own release keeps plaintext assets, which the registry never indexes. `PACKAGE_READER_KEYS` on a public repository is an error. Tag-and-release requires `DEV_KEY` to have read access on `REFERENCE_REGISTRY`.
 
 To publish to registries served over Tor, run a Tor SOCKS proxy the runners can reach and set `REGISTRY_PROXY` to its URL, such as `socks5h://tor-proxy.example:9050`. The `socks5h` scheme resolves names through the proxy, which `.onion` addresses require. Both workflows then route every `start-cli` registry request through it. The workflows do not start a proxy themselves.
 
@@ -278,9 +293,10 @@ second workflow, so tag-and-release calls the release workflow directly.
 Forgejo artifacts group the `.s9pk` files by build target rather than creating an
 artifact for each file. Release assets remain individual `.s9pk` downloads, and
 re-running a release updates its notes and replaces same-named assets in place.
-The shared release workflow retains its 2 GiB per-asset ceiling; configure S3 for
-larger files and ensure the Forgejo instance's upload limit permits the remaining
-assets.
+Release assets keep a 2 GiB per-file ceiling. Without S3, a larger public `.s9pk`
+goes to the owner's generic package registry, which requires the `PACKAGES_TOKEN`
+secret; the release notes link it under **Downloads** and the registry indexes it
+from there. Ensure the Forgejo instance's upload limit permits the remaining assets.
 
 ### AGENTS.md and CLAUDE.md
 
@@ -309,6 +325,16 @@ Claude Code auto-loads `CLAUDE.md` when it opens the repo, and the `@AGENTS.md` 
 ### Dockerfile (optional)
 
 It is recommended to pull an existing Docker image as shown in the [Quick Start](./quick-start.md). If necessary, you can define a custom image using a Dockerfile in the project root.
+
+**Pin everything the `Dockerfile` fetches to its content, not its name.** A tag, a branch or a release URL builds whatever the server returns that day. Check a download against a pinned hash (`ARG APP_SHA256` and `sha256sum -c`), and check a clone out at a pinned full commit, failing unless the tag resolves to it — verifying the tag's signature too where upstream signs:
+
+```dockerfile
+RUN git clone --depth 1 --branch "${APP_TAG}" https://github.com/org/app /src \
+ && git -C /src checkout -q "${APP_COMMIT}" \
+ && test "$(git -C /src rev-parse HEAD)" = "${APP_COMMIT}"
+```
+
+The hash or commit moves with the version in the same bump; say so in `UPDATING.md`.
 
 ### icon.svg
 
@@ -350,6 +376,12 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 **Every package has one.** When the upstream is frozen, or the package builds only its own code, it says so and still covers every image it pins.
 
 **It holds the recipe and nothing else.** A fact the bump depends on stays: a carried patch that must keep applying, a cadence rule that decides whether to bump at all, a constraint between two pins. Everything else goes: this guide's rules, which it never restates; how to test a bump, which belongs to the reviewer and to the PR that needed it; how the package works, which is `README.md`; why it was built that way, which is the commit history; and repo mechanics a bump doesn't touch, which are `AGENTS.md`.
+
+### SECURITY.md
+
+How to report a vulnerability in this package privately: an email address you read, and an OpenPGP key if you have one. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+
+It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
 ## assets/
 

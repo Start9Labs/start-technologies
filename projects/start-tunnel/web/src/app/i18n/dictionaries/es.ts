@@ -132,6 +132,18 @@ const es: Record<number, string> = {
   127: 'Endpoint de WireGuard',
   128: 'Se usa por defecto el host de esta página. Usa una dirección IP o un nombre DNS accesible desde el dispositivo; el puerto de WireGuard no cambia.',
   129: 'Generar configuración',
+  130: 'Iniciar sesión desde la línea de comandos',
+  131: 'Registrar este navegador',
+  132: 'Inicie sesión sin contraseña ejecutando este comando en una terminal del servidor y luego seleccione Continuar.',
+  133: 'Este navegador aún no está registrado',
+  134: 'Cancelar',
+  135: 'Continuar',
+  136: "El servidor no pudo leer la negociación de esta conexión",
+  137: "El servidor no admite el protocolo de conexión de esta página; vuelva a cargar la página",
+  138: "El servidor no aceptó la firma de esta conexión para su dirección",
+  139: "Esta conexión se firmó para otro punto de conexión",
+  140: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
+  141: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
 }
 
 export default es

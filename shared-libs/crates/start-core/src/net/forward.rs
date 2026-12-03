@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::GatewayId;
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::public::NetworkInterfaceInfo;
+use crate::mcp::{EFFECT, Effect};
 use crate::net::port_map::{PortMapController, candidate_gateways};
 use crate::net::transport::{Transport, TransportProtocol};
 use crate::prelude::*;
@@ -26,6 +27,8 @@ use crate::util::serde::{HandlerExtSerde, display_serializable};
 use crate::util::sync::Watch;
 
 pub const START9_BRIDGE_IFACE: &str = "lxcbr0";
+/// The name containers reach the server by on the bridge.
+pub const START9_BRIDGE_HOSTNAME: &str = "startos.internal";
 /// The host's `ip_local_port_range` ends below this; see `projects/start-os/debian/postinst`.
 const DYNAMIC_PORT_START: u16 = 49152;
 // Reserved by/for host daemons (mDNS 5353, LLMNR 5355, postgres 5432, X11
@@ -170,6 +173,7 @@ pub fn forward_api<C: Context>() -> ParentHandler<C> {
         from_fn_async(
             |ctx: RpcContext| async move { ctx.net_controller.forward.dump_table().await },
         )
+        .with_metadata(EFFECT, Effect::Read.into())
         .with_display_serializable()
         .with_custom_display_fn(|HandlerArgs { params, .. }, res| {
             use prettytable::*;
@@ -361,19 +365,20 @@ pub struct PortForwardController {
 /// separate tables on the shared nf_tables datapath.
 pub const NFT_TABLE: &str = "startos";
 
-/// Ensure `table ip startos` and its base chains exist. Idempotent (nft's `add
-/// table`/`add chain` are no-ops if present). The forward chain defaults to
-/// `drop` (replacing `iptables -P FORWARD DROP`); callers add ACCEPT rules.
-pub async fn nft_ensure_base() -> Result<(), Error> {
+/// Transactions may exceed exec's per-argument limit.
+pub(crate) async fn nft_apply_script(script: &str) -> Result<(), Error> {
     Command::new("nft")
-        .arg(include_str!("startos-base.nft"))
-        .invoke(ErrorKind::Network)
-        .await?;
-    Command::new("nft")
-        .arg(include_str!("startos-base-v6.nft"))
+        .args(["-f", "-"])
+        .input(Some(&mut std::io::Cursor::new(script.as_bytes())))
         .invoke(ErrorKind::Network)
         .await?;
     Ok(())
+}
+
+/// Ensures the IPv4 and IPv6 base chains exist; forward chains default to drop.
+pub async fn nft_ensure_base() -> Result<(), Error> {
+    nft_apply_script(include_str!("startos-base.nft")).await?;
+    nft_apply_script(include_str!("startos-base-v6.nft")).await
 }
 
 /// `nft -a list chain <family> startos <chain>` output, empty on error.
@@ -412,10 +417,14 @@ async fn nft_rules_with_comment(family: &str, chain: &str, comment: &str) -> Vec
         .collect()
 }
 
-/// Comment tags in `chain` of `table ip startos` beginning with `prefix`. Used
-/// to prune orphaned per-device/per-subnet rules whose owner no longer exists.
-pub(crate) async fn nft_comments_with_prefix(chain: &str, prefix: &str) -> Vec<String> {
-    nft_list_chain("ip", chain)
+/// Comment tags in `chain` of `table <family> startos` beginning with `prefix`.
+/// Used to prune orphaned per-device/per-subnet rules whose owner no longer exists.
+pub(crate) async fn nft_comments_with_prefix(
+    family: &str,
+    chain: &str,
+    prefix: &str,
+) -> Vec<String> {
+    nft_list_chain(family, chain)
         .await
         .lines()
         .filter_map(|line| {
@@ -472,11 +481,7 @@ async fn remove_stale_forward_rules() -> Result<(), Error> {
     if script.is_empty() {
         return Ok(());
     }
-    Command::new("nft")
-        .arg(&script)
-        .invoke(ErrorKind::Network)
-        .await?;
-    Ok(())
+    nft_apply_script(&script).await
 }
 
 /// Idempotently install (or, with `undo`, remove) the rule tagged `comment` in
@@ -559,11 +564,7 @@ async fn nft_rule_family(
             return Ok(());
         }
 
-        match Command::new("nft")
-            .arg(&script)
-            .invoke(ErrorKind::Network)
-            .await
-        {
+        match nft_apply_script(&script).await {
             Ok(_) => return Ok(()),
             // Stale handle: a concurrent reconcile won the race; re-read and
             // retry. Any other error is real and surfaces immediately.
@@ -666,6 +667,15 @@ impl PortForwardController {
         Self {
             req: req_send,
             _thread: thread,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failing_for_test() -> Self {
+        let (req, _) = mpsc::unbounded_channel();
+        Self {
+            req,
+            _thread: NonDetachingJoinHandle::from(tokio::spawn(async {})),
         }
     }
 
