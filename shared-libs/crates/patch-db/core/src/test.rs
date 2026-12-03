@@ -319,15 +319,15 @@ fn open_fds_for<P: AsRef<std::path::Path>>(_path: P) -> Vec<std::path::PathBuf> 
 }
 
 #[tokio::test]
-async fn close_storage_releases_fd_and_lock_while_clones_exist_and_rejects_writes() {
+async fn close_storage_at_releases_fd_and_lock_while_clones_exist_and_rejects_writes() {
     let path = unique_db_path("close-storage");
     cleanup_db(&path).await;
     let db = PatchDb::open(&path).await.unwrap();
     db.put(&ROOT, &json!({"state": "saved"})).await.unwrap();
     let lingering = db.clone();
 
-    db.close_storage().await.unwrap();
-    db.close_storage().await.unwrap();
+    PatchDb::close_storage_at(&path).await.unwrap();
+    PatchDb::close_storage_at(&path).await.unwrap();
 
     let open_fds = open_fds_for(&path);
     assert!(
@@ -366,7 +366,6 @@ async fn cancelled_close_storage_still_releases_fd_and_lock() {
         drop(write_guard);
     }
 
-    PatchDb::wait_until_closed(&path).await;
     lingering.close_storage().await.unwrap();
     assert!(lingering
         .put(&ROOT, &json!({"state": "after-cancel"}))
@@ -408,7 +407,6 @@ async fn close_storage_after_aborted_write_does_not_panic() {
         let _ = writer.await;
 
         db.close_storage().await.unwrap();
-        PatchDb::wait_until_closed(&path).await;
 
         let open_fds = open_fds_for(&path);
         assert!(
@@ -426,22 +424,11 @@ async fn close_storage_after_aborted_write_does_not_panic() {
 }
 
 #[tokio::test]
-async fn close_storage_on_in_memory_keeps_memory_storage_and_weak_handle_does_not_hold_file() {
+async fn close_storage_on_in_memory_keeps_memory_storage() {
     let mem = PatchDb::in_memory();
     mem.close_storage().await.unwrap();
     mem.put(&ROOT, &json!({"ok": true})).await.unwrap();
     assert_eq!(mem.get_value(&ROOT).await, json!({"ok": true}));
-
-    let path = unique_db_path("weak-handle");
-    cleanup_db(&path).await;
-    let db = PatchDb::open(&path).await.unwrap();
-    let weak = db.downgrade();
-    assert!(weak.upgrade().is_some());
-    drop(db);
-    assert!(weak.upgrade().is_none());
-    let reopened = PatchDb::open(&path).await.unwrap();
-    reopened.close().await;
-    cleanup_db(&path).await;
 }
 
 fn run_future<S: Into<String>, Fut: Future<Output = ()>>(name: S, fut: Fut) {

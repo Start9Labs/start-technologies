@@ -28,8 +28,13 @@ use crate::{DbWatch, Error, HasModel, JsonSubscriber, Subscriber};
 
 const STORE_FILE_MODE: u32 = 0o600;
 
+struct OpenStore {
+    lock: Arc<Mutex<()>>,
+    store: Weak<RwLock<Store>>,
+}
+
 lazy_static! {
-    static ref OPEN_STORES: std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> =
+    static ref OPEN_STORES: std::sync::Mutex<HashMap<PathBuf, OpenStore>> =
         std::sync::Mutex::new(HashMap::new());
 }
 
@@ -70,7 +75,7 @@ pub struct Store {
     broadcast: Broadcast,
 }
 impl Store {
-    pub(crate) async fn open<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
+    pub(crate) async fn open<P: AsRef<Path>>(path: P) -> Result<Arc<RwLock<Self>>, Error> {
         let open_store = {
             if !path.as_ref().exists() {
                 tokio::fs::OpenOptions::new()
@@ -84,14 +89,21 @@ impl Store {
             let path = tokio::fs::canonicalize(path).await?;
             let mut lock = OPEN_STORES.lock().unwrap();
             let guard = if let Some(open) = lock.get(&path) {
-                open.clone().try_lock_owned()?
+                open.lock.clone().try_lock_owned()?
             } else {
                 let tex = Arc::new(Mutex::new(()));
-                lock.insert(path.clone(), tex.clone());
+                lock.insert(
+                    path.clone(),
+                    OpenStore {
+                        lock: tex.clone(),
+                        store: Weak::new(),
+                    },
+                );
                 tex.try_lock_owned()?
             };
             OpenStoreGuard { path, _lock: guard }
         };
+        let path = open_store.path.clone();
         let mut res = tokio::task::spawn_blocking(move || {
             use std::io::Seek;
             let bak = open_store.path.with_extension("bak");
@@ -147,6 +159,10 @@ impl Store {
         .await??;
         let mut _committed = false;
         res.compress(&mut _committed).await?;
+        let res = Arc::new(RwLock::new(res));
+        if let Some(open) = OPEN_STORES.lock().unwrap().get_mut(&path) {
+            open.store = Arc::downgrade(&res);
+        }
         Ok(res)
     }
     pub(crate) async fn close_storage(&mut self) -> Result<(), Error> {
@@ -459,14 +475,6 @@ impl<T, E> From<Result<(T, Option<Arc<Revision>>), E>> for MutateResult<T, E> {
 }
 
 #[derive(Clone)]
-pub struct WeakPatchDb(Weak<RwLock<Store>>);
-impl WeakPatchDb {
-    pub fn upgrade(&self) -> Option<PatchDb> {
-        self.0.upgrade().map(|store| PatchDb { store })
-    }
-}
-
-#[derive(Clone)]
 pub struct PatchDb {
     pub(crate) store: Arc<RwLock<Store>>,
 }
@@ -488,26 +496,31 @@ impl PatchDb {
 
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         Ok(PatchDb {
-            store: Arc::new(RwLock::new(Store::open(path).await?)),
+            store: Store::open(path).await?,
         })
-    }
-    /// Waits until no store holds the path's process lock.
-    pub async fn wait_until_closed<P: AsRef<Path>>(path: P) {
-        let Ok(path) = tokio::fs::canonicalize(path).await else {
-            return;
-        };
-        let lock = OPEN_STORES.lock().unwrap().get(&path).cloned();
-        if let Some(lock) = lock {
-            let _ = lock.lock_owned().await;
-        }
     }
     pub async fn close(self) {
         if let Ok(store) = Arc::try_unwrap(self.store) {
             let _ = store.into_inner().close().await;
         }
     }
-    /// Closes a file-backed store's backing file while other handles exist, making later writes fail.
-    pub async fn close_storage(&self) -> Result<(), Error> {
+    /// Closes the file in whichever store has it open. Later writes through that store fail.
+    pub async fn close_storage_at<P: AsRef<Path>>(path: P) -> Result<(), Error> {
+        let Ok(path) = tokio::fs::canonicalize(path).await else {
+            return Ok(());
+        };
+        let store = OPEN_STORES
+            .lock()
+            .unwrap()
+            .get(&path)
+            .and_then(|open| open.store.upgrade());
+        match store {
+            Some(store) => PatchDb { store }.close_storage().await,
+            None => Ok(()),
+        }
+    }
+    /// Closes the backing file while other handles exist. Later writes fail.
+    pub(crate) async fn close_storage(&self) -> Result<(), Error> {
         let store = self.store.clone();
         tokio::spawn(async move { store.write().await.close_storage().await })
             .await
@@ -516,9 +529,6 @@ impl PatchDb {
     #[cfg(test)]
     pub(crate) fn store_lock(&self) -> &RwLock<Store> {
         &self.store
-    }
-    pub fn downgrade(&self) -> WeakPatchDb {
-        WeakPatchDb(Arc::downgrade(&self.store))
     }
     pub async fn dump<S: AsRef<str>, V: SegList>(&self, ptr: &JsonPointer<S, V>) -> Dump {
         self.store.read().await.dump(ptr)
