@@ -106,12 +106,16 @@ pub fn open_tree_attr_idmap(
     open_tree_attr_idmap_at(AT_FDCWD, &cstr_path(path)?, clone_flags(recursive), userns)
 }
 
-/// Clones a pinned directory without its child mounts, idmapped through the user namespace.
-pub fn open_tree_attr_idmap_fd(source: BorrowedFd, userns: BorrowedFd) -> Result<OwnedFd, Error> {
+/// Clones a pinned entry, optionally with its child mounts, idmapped through the user namespace.
+pub fn open_tree_attr_idmap_fd(
+    source: BorrowedFd,
+    userns: BorrowedFd,
+    recursive: bool,
+) -> Result<OwnedFd, Error> {
     open_tree_attr_idmap_at(
         source.as_raw_fd(),
         &cstr_str("")?,
-        clone_flags(false) | AT_EMPTY_PATH as libc::c_uint,
+        clone_flags(recursive) | AT_EMPTY_PATH as libc::c_uint,
         userns,
     )
 }
@@ -157,6 +161,53 @@ pub fn open_tree_clone_fd(source: BorrowedFd, recursive: bool) -> Result<OwnedFd
 
 /// Pins a directory below the root, rejecting path and symlink escapes.
 pub fn open_beneath(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(base, relative, libc::O_DIRECTORY)
+}
+
+/// Pins a file or directory below the root, rejecting path and symlink escapes.
+pub fn open_beneath_entry(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(base, relative, 0)
+}
+
+/// Creates missing components of a relative path below the root without escaping it.
+pub fn create_beneath(root: &Path, relative: &Path, directory: bool) -> Result<(), Error> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::{Mode, mkdirat};
+    let mut parent = std::path::PathBuf::new();
+    let components: Vec<_> = relative.iter().collect();
+    for (index, name) in components.iter().enumerate() {
+        let parent_fd = open_beneath(root, &parent)?;
+        let result = if directory || index + 1 < components.len() {
+            mkdirat(&parent_fd, *name, Mode::from_bits_truncate(0o755))
+        } else {
+            openat(
+                &parent_fd,
+                *name,
+                OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_WRONLY
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                Mode::from_bits_truncate(0o644),
+            )
+            .map(drop)
+        };
+        match result {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(Error::new(error, ErrorKind::Filesystem)),
+        }
+        parent.push(name);
+    }
+    if directory {
+        open_beneath(root, relative)?;
+    } else {
+        open_beneath_entry(root, relative)?;
+    }
+    Ok(())
+}
+
+fn open_beneath_with(base: &Path, relative: &Path, kind: libc::c_int) -> Result<OwnedFd, Error> {
     let base = cstr_path(base)?;
     let root = fd_from_raw(
         unsafe {
@@ -179,7 +230,7 @@ pub fn open_beneath(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
         resolve: u64,
     }
     let how = OpenHow {
-        flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64,
+        flags: (libc::O_PATH | kind | libc::O_CLOEXEC) as u64,
         mode: 0,
         resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS,
     };

@@ -16,22 +16,23 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::{MountType, ReadOnly, ReadWrite};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
+use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
 use crate::service::ServiceStats;
-use crate::util::io::{open_file, write_file_owned_atomic};
+use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
 
 mod filesystem;
 
-pub(crate) use filesystem::{BASE_IDMAP, service_filesystem, unshifted_filesystem};
+pub(crate) use filesystem::{BASE_IDMAP, service_filesystem, service_idmap, unshifted_filesystem};
 
 fn config_text(guid: &str, lang: &str) -> String {
     format!(
@@ -235,7 +236,7 @@ pub struct LxcContainer {
     rootfs: OverlayGuard<TmpMountGuard>,
     pub guid: Arc<ContainerId>,
     rpc_bind: TmpMountGuard,
-    log_mount: Option<MountGuard>,
+    log_mount: Option<ConfinedMount>,
     config: LxcConfig,
     exited: bool,
 }
@@ -312,9 +313,14 @@ impl LxcContainer {
             .invoke(ErrorKind::Filesystem)
             .await?;
         let log_mount = if let Some(path) = log_mount {
-            let log_mount_point = rootfs_dir.join("var/log/journal").join(machine_id);
-            let log_mount =
-                MountGuard::mount(&Bind::new(path), &log_mount_point, MountType::ReadWrite).await?;
+            let log_mount = ConfinedMount::mount(
+                &Bind::new(path),
+                &confined_fs::Dir::open(&rootfs_dir)?,
+                &Path::new("var/log/journal").join(&machine_id),
+                MountType::ReadWrite,
+            )
+            .await?;
+            let log_mount_point = log_mount.path().to_owned();
             Command::new("chown")
                 // systemd-journal's container GID is 999.
                 .arg(format!("{}:{}", BASE_IDMAP.to_id, BASE_IDMAP.to_id + 999))
@@ -691,9 +697,16 @@ impl Drop for LxcContainer {
             if let Some(manager) = self.manager.upgrade() {
                 tokio::spawn(async move {
                     if let Err(e) = async {
-                        let err_path = rootfs.path().join("var/log/containerRuntime.err");
-                        if tokio::fs::metadata(&err_path).await.is_ok() {
-                            let mut lines = BufReader::new(open_file(&err_path).await?).lines();
+                        let root = confined_fs::Dir::open(rootfs.path())?;
+                        let log = crate::util::io::blocking_fs(move || {
+                            match root.open_file("var/log/containerRuntime.err") {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                                file => file.map(Some),
+                            }
+                        })
+                        .await?;
+                        if let Some(log) = log {
+                            let mut lines = BufReader::new(tokio::fs::File::from_std(log)).lines();
                             while let Some(line) = lines.next_line().await? {
                                 let container = &**guid;
                                 tracing::error!(container, "{}", line);

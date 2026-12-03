@@ -19,7 +19,6 @@ use rpc_toolkit::HandlerArgs;
 use serde::{Deserialize, Serialize};
 use service_actor::ServiceActor;
 use termion::raw::IntoRawMode;
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use url::Url;
 
@@ -1160,12 +1159,10 @@ pub async fn attach(
     Ok(guid)
 }
 
-async fn get_passwd_command(etc_passwd_path: PathBuf, user: &str) -> RootCommand {
+/// The user's shell from the passwd file beneath the root, or `/bin/sh`.
+async fn get_passwd_command(root: confined_fs::Dir, passwd: PathBuf, user: &str) -> RootCommand {
     async {
-        let mut file = tokio::fs::File::open(etc_passwd_path).await?;
-
-        let mut contents = vec![];
-        file.read_to_end(&mut contents).await?;
+        let contents = crate::util::io::blocking_fs(move || root.read(passwd)).await?;
 
         let contents = String::from_utf8_lossy(&contents);
 

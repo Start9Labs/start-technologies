@@ -25,9 +25,15 @@ const FWD_SIGNALS: &[c_int] = &[
     SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGUSR2, SIGVTALRM,
 ];
 
-pub fn kill_init(procfs: &Path, chroot: &Path) -> Result<(), Error> {
-    if chroot.join("proc/1").exists() {
-        let ns_id = procfs::process::Process::new_with_root(chroot.join("proc/1"))
+/// Kills the subcontainer's init. Only the two paths are trusted, not entries beneath them.
+pub fn kill_init(rootfs: &Path, chroot: &Path) -> Result<(), Error> {
+    let chroot = confined_fs::Dir::open(chroot)?;
+    let Ok(init) = chroot.open_dir("proc/1") else {
+        return Ok(());
+    };
+    let procfs = confined_fs::Dir::open(rootfs)?.open_dir("proc")?;
+    {
+        let ns_id = procfs::process::Process::new_with_root(init.pinned_path())
             .with_ctx(|_| (ErrorKind::Filesystem, "open subcontainer procfs"))?
             .namespaces()
             .with_ctx(|_| (ErrorKind::Filesystem, "read subcontainer pid 1 ns"))?
@@ -35,7 +41,7 @@ pub fn kill_init(procfs: &Path, chroot: &Path) -> Result<(), Error> {
             .get(OsStr::new("pid"))
             .or_not_found("pid namespace")?
             .identifier;
-        for proc in procfs::process::all_processes_with_root(procfs)
+        for proc in procfs::process::all_processes_with_root(procfs.pinned_path())
             .with_ctx(|_| (ErrorKind::Filesystem, "open procfs"))?
         {
             let proc = proc.with_ctx(|_| (ErrorKind::Filesystem, "read single process details"))?;
@@ -73,8 +79,11 @@ pub fn kill_init(procfs: &Path, chroot: &Path) -> Result<(), Error> {
                 }
             }
         }
-        nix::mount::umount(&chroot.join("proc"))
-            .with_ctx(|_| (ErrorKind::Filesystem, "unmounting subcontainer procfs"))?;
+        nix::mount::umount2(
+            &chroot.pinned_path().join("proc"),
+            nix::mount::MntFlags::UMOUNT_NOFOLLOW,
+        )
+        .with_ctx(|_| (ErrorKind::Filesystem, "unmounting subcontainer procfs"))?;
     }
     Ok(())
 }
