@@ -2056,7 +2056,11 @@ struct RetiredChainId {
 }
 
 // Retire in the same UCI file that releases the active ID.
-fn retire_vpn_client(cfgs: &mut Configs, client: &UciVpnClient, boot_id: &str) -> Result<(), Error> {
+fn retire_vpn_client(
+    cfgs: &mut Configs,
+    client: &UciVpnClient,
+    boot_id: &str,
+) -> Result<(), Error> {
     let config = &mut cfgs["startwrt"];
     if let Some(id) = client.chain_id {
         config.append(
