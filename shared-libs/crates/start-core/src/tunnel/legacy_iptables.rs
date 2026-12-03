@@ -37,9 +37,10 @@ pub(super) async fn warn_if_blocking() {
         tracing::warn!(
             "Found a FORWARD DROP policy alongside the StartTunnel 0.4.0 pre-release \
              WireGuard rule in {}. This policy may block port forwards added since the \
-             upgrade when the ruleset is active. Inspect the host's intended forwarding \
-             policy before removing obsolete StartTunnel rules from the affected backends \
-             and any ruleset restored at boot.",
+             upgrade when the ruleset is active. If DROP is left over from the pre-release, \
+             set the FORWARD policy to ACCEPT in the affected backends and any ruleset \
+             restored at boot. If DROP is intentional, allow the intended forwards in that \
+             ruleset instead. StartTunnel's nftables forwarding policy still applies.",
             sources.join(", ")
         );
     }
