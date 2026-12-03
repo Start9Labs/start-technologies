@@ -1,5 +1,4 @@
 use std::ops::Deref;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -43,29 +42,6 @@ fn quiesce_slot<'a>(q: &'a AtomicUsize, db: &Mutex<Option<Connection>>) -> Quies
 }
 pub(crate) fn quiesce() -> QuiesceGuard<'static> {
     quiesce_slot(&QUIESCED, &DB)
-}
-
-pub struct ActivitySnapshot(Option<Vec<u8>>);
-pub async fn snapshot(root: &Path) -> Result<ActivitySnapshot, Error> {
-    match tokio::fs::read(root.join(ACTIVITY_DB.trim_start_matches('/'))).await {
-        Ok(bytes) => Ok(ActivitySnapshot(Some(bytes))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ActivitySnapshot(None)),
-        Err(e) => Err(e.into()),
-    }
-}
-impl ActivitySnapshot {
-    pub async fn restore(self, root: &Path) -> Result<(), Error> {
-        let rel = ACTIVITY_DB.trim_start_matches('/');
-        for base in [rel, crate::migrate::LEGACY_ACTIVITY_DB] {
-            for suffix in ["", "-journal", "-wal", "-shm"] {
-                startos::util::io::delete_file(root.join(format!("{base}{suffix}"))).await?;
-            }
-        }
-        if let Some(bytes) = self.0 {
-            startos::util::io::write_file_atomic(root.join(rel), &bytes).await?;
-        }
-        Ok(())
-    }
 }
 
 struct Db(MutexGuard<'static, Option<Connection>>);
@@ -451,105 +427,5 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM activity", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
-    }
-
-    #[tokio::test]
-    async fn snapshot_restore_preserves_routers_db_even_through_symlink_or_overwrite() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let rel = ACTIVITY_DB.trim_start_matches('/');
-        let db_path = root.join(rel);
-        log_to(
-            db_path.to_str().unwrap(),
-            "system",
-            "boot",
-            true,
-            "Router own log",
-            None,
-        );
-
-        let before = snapshot(root).await.unwrap();
-
-        let stale_dir = tempfile::tempdir().unwrap();
-        let stale_db = stale_dir.path().join("activity.db");
-        log_to(
-            stale_db.to_str().unwrap(),
-            "system",
-            "boot",
-            true,
-            "Stale backup log",
-            None,
-        );
-        let stale_bytes = std::fs::read(&stale_db).unwrap();
-
-        std::os::unix::fs::symlink("startwrt", root.join("var/lib/x")).unwrap();
-        std::fs::write(root.join("var/lib/x/activity.db"), &stale_bytes).unwrap();
-        std::fs::create_dir_all(root.join("etc/startwrt")).unwrap();
-        for base in [rel, crate::migrate::LEGACY_ACTIVITY_DB] {
-            for suffix in ["-journal", "-wal", "-shm"] {
-                std::fs::write(root.join(format!("{base}{suffix}")), b"sidecar").unwrap();
-            }
-        }
-        std::fs::write(root.join(crate::migrate::LEGACY_ACTIVITY_DB), &stale_bytes).unwrap();
-
-        before.restore(root).await.unwrap();
-
-        let read_summaries = |p: &Path| -> Vec<String> {
-            let conn = Connection::open(p).unwrap();
-            let mut stmt = conn.prepare("SELECT summary FROM activity").unwrap();
-            stmt.query_map([], |row| row.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap()
-        };
-        assert_eq!(read_summaries(&db_path), vec!["Router own log"]);
-        for base in [rel, crate::migrate::LEGACY_ACTIVITY_DB] {
-            for suffix in ["-journal", "-wal", "-shm"] {
-                assert!(!root.join(format!("{base}{suffix}")).exists());
-            }
-        }
-        assert!(!root.join(crate::migrate::LEGACY_ACTIVITY_DB).exists());
-
-        let before = snapshot(root).await.unwrap();
-        let victim = root.join("etc/victim");
-        std::fs::write(&victim, b"untouched").unwrap();
-        std::fs::remove_file(&db_path).unwrap();
-        std::os::unix::fs::symlink(&victim, &db_path).unwrap();
-
-        before.restore(root).await.unwrap();
-
-        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
-        assert!(!std::fs::symlink_metadata(&db_path)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(read_summaries(&db_path), vec!["Router own log"]);
-
-        let fresh = tempfile::tempdir().unwrap();
-        let fresh_root = fresh.path();
-        let before = snapshot(fresh_root).await.unwrap();
-        std::fs::create_dir_all(fresh_root.join("var/lib/startwrt")).unwrap();
-        std::fs::create_dir_all(fresh_root.join("etc/startwrt")).unwrap();
-        std::fs::write(fresh_root.join(rel), &stale_bytes).unwrap();
-        std::fs::write(fresh_root.join(format!("{rel}-wal")), b"wal").unwrap();
-        std::fs::write(
-            fresh_root.join(crate::migrate::LEGACY_ACTIVITY_DB),
-            &stale_bytes,
-        )
-        .unwrap();
-        std::fs::write(
-            fresh_root.join(format!("{}-journal", crate::migrate::LEGACY_ACTIVITY_DB)),
-            b"journal",
-        )
-        .unwrap();
-
-        before.restore(fresh_root).await.unwrap();
-
-        assert!(!fresh_root.join(rel).exists());
-        assert!(!fresh_root.join(format!("{rel}-wal")).exists());
-        assert!(!fresh_root.join(crate::migrate::LEGACY_ACTIVITY_DB).exists());
-        assert!(!fresh_root
-            .join(format!("{}-journal", crate::migrate::LEGACY_ACTIVITY_DB))
-            .exists());
     }
 }
