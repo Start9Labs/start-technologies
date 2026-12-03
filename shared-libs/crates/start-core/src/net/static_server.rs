@@ -745,6 +745,7 @@ pub fn root_ca_mobileconfig(cert: &X509, product: &str, host: &str) -> Result<St
     let fingerprint = hex::encode(&*cert.digest(MessageDigest::sha256())?);
     let cert_uuid = format_uuid_from_hex(&fingerprint[..32]);
     let profile_uuid = format_uuid_from_hex(&fingerprint[32..64]);
+    // Apple's plist parser drops an unpadded final base64 quantum.
     let der_b64 = base64::engine::general_purpose::STANDARD.encode(&der);
 
     Ok(format!(
