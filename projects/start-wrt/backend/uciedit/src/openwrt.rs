@@ -639,17 +639,19 @@ pub struct DhcpHost {
     pub hostid: Option<String>,
     #[uci(default)]
     pub dns: Option<String>,
-    /// "1" when this device may create its own port forwards via PCP/UPnP
-    /// (startwrt metadata; dnsmasq ignores unknown options). Absent = denied.
+    /// The interface of the Security Profile this device may create its own
+    /// port forwards on via PCP/UPnP (startwrt metadata; dnsmasq ignores
+    /// unknown options). Absent = denied.
     #[uci(default)]
     pub _allow_pcp: Option<String>,
-    /// "1" when this device may publish DNS records into the router's
-    /// resolver (startwrt metadata; dnsmasq ignores unknown options). Absent =
+    /// The interface of the Security Profile this device may publish DNS
+    /// records into the router's resolver from (startwrt metadata). Absent =
     /// denied.
     #[uci(default)]
     pub _allow_dns_inject: Option<String>,
-    /// "1" when the LAN guard forwards this device's IPv6 router
-    /// advertisements between bridge ports. Absent = dropped.
+    /// The interface of the Security Profile on which the LAN guard forwards
+    /// this device's IPv6 router advertisements between bridge ports. Absent =
+    /// dropped.
     #[uci(default)]
     pub _allow_ra: Option<String>,
 }

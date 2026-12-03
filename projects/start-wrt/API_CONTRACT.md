@@ -957,9 +957,10 @@ struct Device {
     /// The router's address on the device's profile, with its prefix length
     /// (`192.168.2.1/24`). `None` for a VPN peer or an unplaced device.
     profile_network: Option<String>,
-    /// Whether this device may auto-create port forwards via PCP/UPnP
-    /// (default off; toggled via `devices.set-auto-forward`). Always false for
-    /// VPN peers (no MAC to authorize).
+    /// Whether this device may auto-create port forwards via PCP/UPnP on the
+    /// profile it is on (default off; toggled via `devices.set-auto-forward`).
+    /// False on a profile whose WAN Access is None, and always for VPN peers
+    /// (no MAC to authorize).
     allow_auto_port_forward: bool,
     /// External ports or ranges (`443`, `5000-5009`) the router refused to
     /// open for this device for lack of that permission in the last half hour.
@@ -967,15 +968,15 @@ struct Device {
     /// segment. Empty while the permission is on, and for VPN peers.
     auto_port_forward_requests: Vec<String>,
     /// Whether this device may publish DNS records into the router's resolver
-    /// (`devices.set-dns-injection`; `vpn-server.peer-set-dns-injection` for a
-    /// VPN peer).
+    /// from the profile it is on (`devices.set-dns-injection`;
+    /// `vpn-server.peer-set-dns-injection` for a VPN peer).
     allow_dns_injection: bool,
     /// Whether the router refused this device's DNS records for lack of that
     /// permission in the last half hour.
     dns_injection_requested: bool,
     /// Whether the router forwards this device's IPv6 router advertisements
-    /// to the rest of the LAN (`devices.set-router-advertisements`). Always
-    /// false for VPN peers.
+    /// to the rest of the profile it is on
+    /// (`devices.set-router-advertisements`). Always false for VPN peers.
     allow_router_advertisements: bool,
     security_profile: Option<String>,
     /// Live throughput (MB/s, 1 decimal), computed from conntrack byte deltas
@@ -1067,13 +1068,19 @@ struct SetAutoForwardRequest {
     allow: bool,
 }
 // Response: null
-// Backend: stores the flag on the device's DHCP host section (`_allow_pcp`),
-// creating one if needed, and invalidates the port-control authorization cache
-// so the change applies immediately; allowing also clears the device's
-// `auto_port_forward_requests`. Default is off: a device with no flag can
-// never create forwards via PCP/UPnP. Setting `allow: false` also closes the
-// forwards the device already holds, rather than leaving them open until their
-// leases lapse (up to a week).
+// Backend: stores the interface of the profile the device is on as `_allow_pcp`
+// on its DHCP host section, creating one if needed, and invalidates the
+// port-control authorization cache so the change applies immediately; allowing
+// also clears the device's `auto_port_forward_requests`. The profile the device
+// is on is the one whose VLAN the bridge forwarding table holds its MAC on once
+// each of its neighbor, unexpired lease and reserved addresses on the other
+// profiles has been solicited, else the one holding all its reservations;
+// allowing fails for a device on no profile, on several, or on a profile whose
+// WAN Access is None. Default is off: a device can create forwards via PCP/UPnP
+// only from the profile its grant names, from an address in that profile's
+// subnet, and never from a profile whose WAN Access is None.
+// A change also closes the forwards the device already holds, rather than
+// leaving them open until their leases lapse (up to a week).
 ```
 
 ### `devices.set-dns-injection`
@@ -1085,8 +1092,11 @@ struct SetDnsInjectionReq {
     allow: bool,
 }
 // Response: null
-// Backend: stores `_allow_dns_inject` on the device's DHCP host section,
-// creating one if needed, and applies the change immediately. `allow: false`
+// Backend: stores the interface of the profile the device is on as
+// `_allow_dns_inject` on its DHCP host section, creating one if needed
+// (allowing fails as for `devices.set-auto-forward`, WAN Access aside), and
+// applies the change immediately.
+// The device publishes only from addresses on that profile. `allow: false`
 // also drops the records the device has published.
 ```
 
@@ -1099,14 +1109,17 @@ struct SetRouterAdvertisementsReq {
     allow: bool,
 }
 // Response: null
-// Backend: stores `_allow_ra` on the device's DHCP host section, creating one
-// if needed, renders the allowed MACs into the LAN guard's `ra_allow` set
-// (/usr/share/nftables.d/ruleset-pre/11-startwrt-lan-ra-allow.nft), and
-// reloads the firewall on every call, including one that changes nothing, so
-// repeating a request whose reload failed applies it. A failed reload is an
-// error even though the setting is saved. Default is off: the guard drops
-// router advertisements switched between bridge ports from any other source
-// MAC.
+// Backend: stores the interface of the profile the device is on as `_allow_ra`
+// on its DHCP host section, creating one if needed (allowing fails as for
+// `devices.set-auto-forward`, WAN Access aside), renders the allowed MACs into
+// the LAN guard's `ra_allow` set and each with its profile's VLAN into
+// `ra_allow_pvid` and `ra_allow_vid`
+// (/usr/share/nftables.d/ruleset-pre/11-startwrt-lan-ra-allow.nft), and reloads
+// the firewall on every call, including one that changes nothing, so repeating
+// a request whose reload failed applies it. A failed reload is an error even
+// though the setting is saved. Default is off: the guard drops router
+// advertisements switched between bridge ports from any other source MAC, and
+// an allowed MAC's arriving on another VLAN.
 ```
 
 ### `devices.forget`
@@ -1119,7 +1132,7 @@ struct DeviceMacReq {
 // Response: null
 // Backend: removes the DHCP host for the MAC and its remembered name, closes
 // any automatic (PCP/UPnP) forwards the device holds — forgetting it drops the
-// `_allow_pcp` flag with the host section, so those forwards would otherwise
+// `_allow_pcp` grant with the host section, so those forwards would otherwise
 // outlive the authorization that created them — removes it from the LAN
 // guard's router-advertisement allow list, flushes
 // matching neighbor/ARP entries (`ip neigh del`), and rewrites every dnsmasq
@@ -1219,6 +1232,8 @@ struct PublishedPort {
     device_name: Option<String>,
     /// The address the IPv4 forward targets, else the device's.
     device_ipv4: Option<String>,
+    /// The address the IPv6 rule's election picks on the port's profile; with
+    /// no prefix assigned, the device's.
     device_ipv6: Option<String>,
 }
 // Response: Vec<PublishedPort>
@@ -1314,6 +1329,9 @@ Validation (errors with `MissingDeviceAddress`, rejecting the whole request):
   ULA or link-local address — unless the port already has an IPv6 rule for the
   same `id` and `device_mac`. A new IPv6 port, one newly switched to IPv6, or
   one moved to another device needs the device online with a GUA.
+- An enabled `ipv6` port with no address for its rule (below) and no IPv6 rule
+  for the same `id` and `device_mac`, e.g. a device holding only a GUA of a
+  prefix the router no longer assigns.
 
 An `ipv4` port keeps the profile of the address it forwards to: a stored port
 for the same `id` and `device_mac` targets the device's reservation in that
@@ -1322,20 +1340,22 @@ is on. A new port, one newly switched to IPv4, or one moved to another device
 targets the device's reservation on the profile it is on, else its live
 address. The forward's zone follows its target.
 
-An `ipv6` port's rule pins the tracker-elected stable GUA the device holds
-within a currently-assigned prefix; with none (e.g. saved mid-prefix-rotation),
-the resolved address is used as-is and the tracker's reconcile retargets the
-rule within seconds of the device acquiring an in-prefix address. With neither
-(the device has no GUA), the rule keeps the `dest_ip` its existing rule for the
-same `id` and `device_mac` held, as an fw4 rule keeps its address while the
-host is away, and keeps that rule's `dest` zone when the device's zone cannot
-be resolved either; this holds for disabled ports and in configs-only mode too. A
-disabled port, or any port in configs-only mode (neither is validated), with no
-such rule and no address writes no IPv6 rule and reads back with `ipv6: false`.
-There is no DHCP `hostid` pinning (devices choose their own IPv6 addresses; odhcpd also
-misparses colon-separated hostids) — `reconcile` keeps the rule current
-instead. Legacy hostids written by older releases are left in place and still
-serve as a last-resort reconcile fallback.
+An `ipv6` port's rule pins the tracker-elected stable GUA the device holds on
+the bridge of the rule's zone, within a prefix currently assigned to that
+bridge; with none (e.g. saved mid-prefix-rotation), a usable address a neighbor
+entry on that bridge holds within one of its prefixes, and the tracker's
+reconcile retargets the rule within seconds of the device acquiring an in-prefix
+address. A router with no assigned prefix uses the resolved address as-is. With
+neither (the device has no GUA), the rule keeps the `dest_ip` its existing rule
+for the same `id` and `device_mac` held, as an fw4 rule keeps its address while
+the host is away, and keeps that rule's `dest` zone when the device's zone
+cannot be resolved either; this holds for disabled ports and in configs-only
+mode too. A disabled port, or any port in configs-only mode (neither is
+validated), with no such rule and no address writes no IPv6 rule and reads back
+with `ipv6: false`. There is no DHCP `hostid` pinning (devices choose their own
+IPv6 addresses; odhcpd also misparses colon-separated hostids) — `reconcile`
+keeps the rule current instead. Legacy hostids written by older releases are
+left in place and still serve as a last-resort reconcile fallback.
 
 ### `published-ports.auto-list`
 
@@ -1425,13 +1445,14 @@ forwards the call to the daemon (`with_call_remote`), where the `ipv6_tracker`'s
 live history lives — and by the `ipv6_tracker`'s own debounce whenever a
 rule-relevant device's live address set or election changes. Recomputes the
 `dest_ip` of every `pp_*_v6` forward: the tracker-elected stable GUA the device
-currently holds within any currently-assigned LAN-side prefix (admin LAN or
-profile bridge /64s), otherwise `bridge_prefix ++ suffix` recombined with the
-/64 of the device's own bridge — the suffix from tracker history when the
-elected address is EUI-64, else a legacy stored `hostid` (suppressed when
-history proves the device does not use EUI-64). A forward with neither source
-is left untouched. Reloads the firewall only if something changed. No-ops when
-the router currently has no global prefix (a flap to "none" never wipes rules).
+(the rule's MAC on the bridge of its zone) currently holds within a prefix
+assigned to that bridge, otherwise `bridge_prefix ++ suffix` recombined with
+that bridge's first assigned /64 — the suffix from that bridge's tracker history
+when the elected address is EUI-64, else a legacy stored `hostid` (suppressed
+when history proves the device does not use EUI-64). A forward with neither
+source is left untouched. Reloads the firewall only if something changed. No-ops
+when the router currently has no global prefix (a flap to "none" never wipes
+rules).
 
 ### `published-ports.sync-hairpin`
 
@@ -2799,7 +2820,7 @@ struct SyncSnapshot {
     ports: BTreeMap<String, Option<u16>>,  // access port -> profile VLAN untagged, or null for off; never a VLAN missing from profiles
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
-    raAllow: Vec<String>,                  // MACs whose router advertisements the AP's guard forwards, as the main router's does
+    raAllow: Vec<RaGrant>,                 // { vlan, mac }: devices whose router advertisements the AP's guard forwards, each only on its granted profile's VLAN, as the main router's does
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
 // access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and

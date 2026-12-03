@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::access_points::{
-    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
+    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, RaGrant, SyncSnapshot,
+    SYNC_FORMAT,
 };
 use crate::ap::ADMIN_VLAN;
 use crate::prelude::*;
@@ -57,7 +58,7 @@ pub struct Inputs {
     pub profiles: Vec<ProfileId>,
     /// The Wi-Fi blackout schedule is in a window.
     pub blackout: bool,
-    pub ra_allow: Vec<String>,
+    pub ra_allow: Vec<RaGrant>,
 }
 
 async fn gather() -> Result<Inputs, Error> {
@@ -70,14 +71,17 @@ async fn gather() -> Result<Inputs, Error> {
         wifi,
         profiles: crate::profiles::list_config(ctx, &cfgs)?,
         blackout,
-        ra_allow: ra_allow(&cfgs["dhcp"]),
+        ra_allow: ra_allow(&cfgs),
     })
 }
 
-/// The devices an access point's guard forwards router advertisements from:
-/// those the main router's guard forwards them from.
-pub fn ra_allow(dhcp: &uciedit::Config<'_>) -> Vec<String> {
-    crate::lan_guard::ra_allow_macs(dhcp).into_iter().collect()
+/// The devices an access point's guard forwards router advertisements from,
+/// on the VLANs the main router's guard forwards them on.
+pub fn ra_allow(cfgs: &uciedit::Configs<'_>) -> Vec<RaGrant> {
+    crate::lan_guard::ra_allow_grants(cfgs)
+        .into_iter()
+        .map(|(vlan, mac)| RaGrant { vlan, mac })
+        .collect()
 }
 
 /// Each band's settings across the main router's radios: on while any radio
@@ -568,16 +572,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn access_points_admit_the_router_advertisements_the_main_router_admits() {
-        let arena = uciedit::Arena::new();
-        let dhcp = uciedit::Config::parse_str(
-            &arena,
-            "config host 'a'\n\toption mac 'AA:BB:CC:DD:EE:FF'\n\toption _allow_ra '1'\n\n\
+    #[tokio::test]
+    async fn access_points_admit_the_router_advertisements_the_main_router_admits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("dhcp"),
+            "config host 'a'\n\toption mac 'AA:BB:CC:DD:EE:FF'\n\toption _allow_ra 'guest'\n\n\
              config host 'b'\n\toption mac '11:22:33:44:55:66'\n",
         )
         .unwrap();
-        assert_eq!(ra_allow(&dhcp), vec!["aa:bb:cc:dd:ee:ff".to_string()]);
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n\n\
+             config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '20'\n",
+        )
+        .unwrap();
+        let arena = uciedit::Arena::new();
+        let cfgs = uciedit::parse_all(dir.path(), &arena, &["dhcp", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(
+            ra_allow(&cfgs),
+            vec![RaGrant {
+                vlan: 20,
+                mac: "aa:bb:cc:dd:ee:ff".into()
+            }]
+        );
     }
 
     fn ap() -> AccessPoint {

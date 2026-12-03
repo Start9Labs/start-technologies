@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
@@ -314,6 +314,27 @@ impl UciProfile {
             vlan_tag: self.vlan_tag,
         }
     }
+
+    pub(crate) fn wan_access(&self) -> WanAccess {
+        match self.wan_access.as_deref() {
+            Some("whitelist") => WanAccess::Whitelist(self.wan_access_list.clone()),
+            Some("blacklist") => WanAccess::Blacklist(self.wan_access_list.clone()),
+            Some("none") => WanAccess::None,
+            _ => WanAccess::All,
+        }
+    }
+}
+
+/// Interfaces of the profiles whose WAN Access is None. Unreadable profile
+/// sections are skipped.
+pub(crate) fn without_wan_access(startwrt: &uciedit::Config<'_>) -> HashSet<String> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get_typed::<UciProfile>().ok().flatten())
+        .filter(|profile| matches!(profile.wan_access(), WanAccess::None))
+        .map(|profile| profile.interface)
+        .collect()
 }
 
 fn grants_access_to_new_profiles<Id: Ord>(profile: &Profile<Id>) -> bool {
@@ -869,22 +890,9 @@ pub(crate) fn get_config(
             ErrorKind::CorruptedProfile,
         ));
     }
-    wip_profile.wan_access = match uciprofile.as_ref().and_then(|p| p.wan_access.as_deref()) {
-        Some("whitelist") => WanAccess::Whitelist(
-            uciprofile
-                .as_ref()
-                .map(|p| p.wan_access_list.clone())
-                .unwrap_or_default(),
-        ),
-        Some("blacklist") => WanAccess::Blacklist(
-            uciprofile
-                .as_ref()
-                .map(|p| p.wan_access_list.clone())
-                .unwrap_or_default(),
-        ),
-        Some("none") => WanAccess::None,
-        _ => WanAccess::All,
-    };
+    wip_profile.wan_access = uciprofile
+        .as_ref()
+        .map_or(WanAccess::All, UciProfile::wan_access);
     (wip_profile.lan_access, wip_profile.access_to_new_profiles) =
         read_lan_access(cfgs, &lookup, id, uciprofile.as_ref())?;
     wip_profile.dns_source = profile_dns(cfgs, &wip_profile).source().into();
@@ -972,6 +980,12 @@ pub async fn delete<C: CtrlContext>(
                     )
                     .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
+                    if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
+                        tracing::error!(
+                            "lan-guard: router-advertisement allow list not updated: {e}"
+                        );
+                    }
+                    crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
                 // Regenerate schedule crontab to remove deleted profile's entries
@@ -1057,6 +1071,7 @@ fn delete_config(
         ipv4: ip.to_string(),
     })
     .collect();
+    crate::permissions::revoke_on(&mut cfgs["dhcp"], &id.interface)?;
 
     // Remove profile and its VPN server metadata from startwrt config
     let wg_interface_name = format!("wg_{}", id.interface);
@@ -4817,7 +4832,7 @@ config host 'host_aabbccddee01'
 \toption mac 'AA:BB:CC:DD:EE:01'
 \toption ip '192.168.101.20'
 \toption name 'phone'
-\toption _allow_pcp '1'
+\toption _allow_pcp 'lan'
 
 config host 'host_aabbccddee01_2'
 \toption mac 'AA:BB:CC:DD:EE:01'
@@ -4828,7 +4843,7 @@ config host 'host_aabbccddee02'
 \toption mac 'AA:BB:CC:DD:EE:02'
 \toption ip '192.168.101.30'
 \toption name 'tablet'
-\toption _allow_dns_inject '1'
+\toption _allow_dns_inject 'guest'
 ",
         );
         std::fs::write(dir.join("dhcp"), dhcp).unwrap();
@@ -4897,7 +4912,7 @@ config host 'host_aabbccddee02'
         assert_eq!(phone.len(), 1);
         assert_eq!(phone[0].ip.as_deref(), Some("192.168.1.20"));
         assert_eq!(phone[0].name.as_deref(), Some("phone"));
-        assert_eq!(phone[0]._allow_pcp.as_deref(), Some("1"));
+        assert_eq!(phone[0]._allow_pcp.as_deref(), Some("lan"));
         let tablet: Vec<&uciedit::openwrt::DhcpHost> = hosts
             .iter()
             .filter(|h| h.mac == "AA:BB:CC:DD:EE:02")
@@ -4905,7 +4920,10 @@ config host 'host_aabbccddee02'
         assert_eq!(tablet.len(), 1);
         assert_eq!(tablet[0].ip, None);
         assert_eq!(tablet[0].name.as_deref(), Some("tablet"));
-        assert_eq!(tablet[0]._allow_dns_inject.as_deref(), Some("1"));
+        assert_eq!(
+            tablet[0]._allow_dns_inject, None,
+            "a grant naming the deleted profile goes with it"
+        );
 
         let names: Vec<String> = cfgs["firewall"]
             .sections

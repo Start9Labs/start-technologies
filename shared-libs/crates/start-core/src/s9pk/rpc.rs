@@ -212,12 +212,7 @@ async fn add_image(
     AddImageParams { id, config }: AddImageParams,
     S9pkPath { s9pk: s9pk_path }: S9pkPath,
 ) -> Result<(), Error> {
-    let mut s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let mut s9pk = super::load(MultiCursorFile::from(open_file(&s9pk_path).await?)).await?;
     s9pk.as_manifest_mut().images.insert(id, config);
     let tmp_dir = Arc::new(TmpDir::new().await?);
     s9pk.load_images(tmp_dir.clone()).await?;
@@ -249,12 +244,7 @@ async fn edit_manifest(
     EditManifestParams { expression }: EditManifestParams,
     S9pkPath { s9pk: s9pk_path }: S9pkPath,
 ) -> Result<Manifest, Error> {
-    let mut s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let mut s9pk = super::load(MultiCursorFile::from(open_file(&s9pk_path).await?)).await?;
     let old = serde_json::to_value(s9pk.as_manifest()).with_kind(ErrorKind::Serialization)?;
     *s9pk.as_manifest_mut() = serde_json::from_value(apply_expr(old.into(), &expression)?.into())
         .with_kind(ErrorKind::Serialization)?;
@@ -271,16 +261,11 @@ async fn edit_manifest(
 }
 
 async fn file_tree(
-    ctx: CliContext,
+    _: CliContext,
     _: Empty,
     S9pkPath { s9pk: s9pk_path }: S9pkPath,
 ) -> Result<Vec<PathBuf>, Error> {
-    let s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let s9pk = super::load(MultiCursorFile::from(open_file(&s9pk_path).await?)).await?;
     Ok(s9pk.as_archive().contents().file_paths(""))
 }
 
@@ -295,18 +280,13 @@ struct CatParams {
 
 rpc_toolkit::reflect_ts!(CatParams);
 async fn cat(
-    ctx: CliContext,
+    _: CliContext,
     CatParams { file_path }: CatParams,
     S9pkPath { s9pk: s9pk_path }: S9pkPath,
 ) -> Result<(), Error> {
     use crate::s9pk::merkle_archive::source::FileSource;
 
-    let s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let s9pk = super::load(MultiCursorFile::from(open_file(&s9pk_path).await?)).await?;
     tokio::io::copy(
         &mut s9pk
             .as_archive()
@@ -324,16 +304,11 @@ async fn cat(
 }
 
 async fn inspect_manifest(
-    ctx: CliContext,
+    _: CliContext,
     _: Empty,
     S9pkPath { s9pk: s9pk_path }: S9pkPath,
 ) -> Result<Manifest, Error> {
-    let s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let s9pk = super::load(MultiCursorFile::from(open_file(&s9pk_path).await?)).await?;
     Ok(s9pk.as_manifest().clone())
 }
 
@@ -347,12 +322,12 @@ async fn inspect_commitment(
 }
 
 async fn convert(ctx: CliContext, S9pkPath { s9pk: s9pk_path }: S9pkPath) -> Result<(), Error> {
-    let mut s9pk = super::load(
-        MultiCursorFile::from(open_file(&s9pk_path).await?),
-        || ctx.build_key(),
-        None,
-    )
-    .await?;
+    let source = MultiCursorFile::from(open_file(&s9pk_path).await?);
+    let mut s9pk = if super::is_v1(&source).await? {
+        super::convert_v1(source, ctx.build_key()?).await?
+    } else {
+        super::load(source).await?
+    };
     let tmp_path = s9pk_path.with_extension("s9pk.tmp");
     s9pk.serialize(&mut create_file(&tmp_path).await?, true)
         .await?;

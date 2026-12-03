@@ -250,12 +250,24 @@ pub struct SyncSnapshot {
     /// off.
     #[serde(default)]
     pub blackout: bool,
-    /// Devices whose router advertisements the access point forwards;
-    /// lower-case MACs.
+    /// Devices whose router advertisements the access point forwards, each on
+    /// the VLAN of the profile it was granted on.
     #[serde(default)]
-    pub ra_allow: Vec<String>,
+    pub ra_allow: Vec<RaGrant>,
 }
 rpc_toolkit::reflect_ts!(SyncSnapshot);
+
+/// A device allowed to send router advertisements on one profile VLAN.
+#[derive(
+    Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct RaGrant {
+    pub vlan: u16,
+    /// Lower-case.
+    pub mac: String,
+}
+rpc_toolkit::reflect_ts!(RaGrant);
 
 impl SyncSnapshot {
     pub fn band(&self, band: &str) -> BandPolicy {
@@ -1028,7 +1040,10 @@ mod tests {
                 },
             )]),
             blackout: true,
-            ra_allow: vec!["02:00:00:00:00:01".into()],
+            ra_allow: vec![RaGrant {
+                vlan: 101,
+                mac: "02:00:00:00:00:01".into(),
+            }],
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"vlanTag\":101"));
