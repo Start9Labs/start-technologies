@@ -50,18 +50,22 @@ pub async fn destroy_subcontainer_fs(
     if let Some(subcontainer) = subcontainer {
         #[cfg(target_os = "linux")]
         {
-            let rootfs = context
+            let container_init = context
                 .seed
                 .persistent_container
                 .lxc_container
                 .get()
                 .or_not_found("lxc container")?
-                .rootfs_dir()
-                .to_owned();
+                .pid()
+                .await?;
             let chroot = subcontainer.attached.path().to_owned();
-            tokio::task::spawn_blocking(move || sync::kill_init(&rootfs, &chroot))
-                .await
-                .with_kind(ErrorKind::Unknown)??;
+            tokio::task::spawn_blocking(move || {
+                let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
+                    .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
+                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &chroot)
+            })
+            .await
+            .with_kind(ErrorKind::Unknown)??;
         }
         context
             .seed

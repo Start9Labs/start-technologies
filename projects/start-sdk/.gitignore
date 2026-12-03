@@ -3,3 +3,4 @@ dist/
 node_modules/
 lib/coverage
 lib/test/output.ts
+start-sdk.tgz
