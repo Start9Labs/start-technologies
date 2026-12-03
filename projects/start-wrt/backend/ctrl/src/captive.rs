@@ -61,27 +61,84 @@ delete table inet startwrt_captive
 ";
 
 /// Includes the configured LAN instance while its process is restarting.
-fn find_dnsmasq_conf_dir() -> Result<(String, String), Error> {
-    lan_instance(crate::devices::generated_dnsmasq_instance_option(
-        "conf-dir",
-    ))
-    .ok_or_else(|| {
-        Error::new(
-            eyre!("no dnsmasq conf-dir found in /var/etc/dnsmasq.conf.*"),
-            ErrorKind::NotFound,
-        )
-    })
+async fn find_dnsmasq_conf_dir() -> Result<(String, String), Error> {
+    let bytes = uciedit::read_all(Path::new("/etc/config"), &["dhcp"]).await?;
+    let arena = uciedit::Arena::new();
+    let cfgs = bytes.parse(&arena)?;
+    lan_serving_instance(&cfgs["dhcp"])
+        .and_then(|instance| {
+            crate::devices::generated_dnsmasq_instance_option("conf-dir")
+                .into_iter()
+                .find(|(name, _)| instance.names(name))
+        })
+        .ok_or_else(|| {
+            Error::new(
+                eyre!("no running dnsmasq instance serves the LAN"),
+                ErrorKind::NotFound,
+            )
+        })
 }
 
-/// The LAN profile's instance, else OpenWrt's unnamed one, which serves the
-/// LAN while no profile instance exists.
-fn lan_instance(mut instances: Vec<(String, String)>) -> Option<(String, String)> {
-    instances.sort_by_key(|(name, _)| match name.as_str() {
-        "dns_lan" => 0,
-        name if name.starts_with("cfg") => 1,
-        _ => 2,
-    });
-    instances.into_iter().next()
+/// A `dnsmasq` section as the init script names its instance.
+#[derive(Debug, PartialEq)]
+enum Instance {
+    Named(String),
+    /// libuci names an unnamed section `cfg`, its 1-based position in hex, and a hash.
+    Unnamed(usize),
+}
+
+impl Instance {
+    fn names(&self, generated: &str) -> bool {
+        match self {
+            Instance::Named(name) => name == generated,
+            Instance::Unnamed(position) => {
+                generated
+                    .strip_prefix("cfg")
+                    .filter(|rest| rest.len() > 4)
+                    .and_then(|rest| usize::from_str_radix(&rest[..rest.len() - 4], 16).ok())
+                    == Some(*position)
+            }
+        }
+    }
+}
+
+/// The instance serving the LAN's DHCP pool and DNS. One that lists the LAN
+/// outranks one that serves every interface.
+fn lan_serving_instance(dhcp: &uciedit::Config<'_>) -> Option<Instance> {
+    let lan = crate::lan::LAN_INTERFACE;
+    let bound = dhcp
+        .sections
+        .iter()
+        .find(|s| s.ty() == "dhcp" && s.option("interface").as_deref() == Some(lan))
+        .and_then(|pool| pool.option("instance").map(|i| i.into_owned()));
+    dhcp.sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.ty() == "dnsmasq"
+                && !s
+                    .option("disabled")
+                    .is_some_and(|v| matches!(v.as_ref(), "1" | "on" | "true" | "yes" | "enabled"))
+        })
+        .filter_map(|(index, s)| {
+            let instance = match s.name() {
+                Some(name) => Instance::Named(name.into_owned()),
+                None => Instance::Unnamed(index + 1),
+            };
+            if bound.as_deref().is_some_and(|bound| !instance.names(bound)) {
+                return None;
+            }
+            if s.words("notinterface").iter().any(|i| i == lan) {
+                return None;
+            }
+            let listed = s.words("interface");
+            match listed.is_empty() {
+                true => Some((1, instance)),
+                false => listed.iter().any(|i| i == lan).then_some((0, instance)),
+            }
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, instance)| instance)
 }
 
 fn active_instances(instances: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -118,7 +175,7 @@ pub async fn disable_captive_portal() -> Result<(), Error> {
 }
 
 async fn enable_dns_hijack() -> Result<(), Error> {
-    let (instance, dir) = find_dnsmasq_conf_dir()?;
+    let (instance, dir) = find_dnsmasq_conf_dir().await?;
     let conf = Path::new(&dir).join(CAPTIVE_CONF_NAME);
 
     if !Path::new(&dir).exists() {
@@ -170,7 +227,24 @@ pub async fn enable_guest_portal() -> Result<(), Error> {
     let Some(lan) = crate::profiles::configured_lan_ip(Path::new("/etc/config")).await else {
         return disable_guest_portal().await;
     };
-    let (instance, dir) = find_dnsmasq_conf_dir()?;
+    let (instance, dir) = find_dnsmasq_conf_dir().await?;
+    // An announcement left on an instance that no longer serves the LAN.
+    let stale = instances_with(
+        GUEST_CONF_NAME,
+        crate::devices::generated_dnsmasq_instance_option("conf-dir"),
+    )
+    .into_iter()
+    .filter(|(name, other)| *name != instance && *other != dir);
+    for (name, other) in stale {
+        let conf = Path::new(&other).join(GUEST_CONF_NAME);
+        fs::remove_file(&conf).map_err(|e| {
+            Error::new(
+                eyre!("failed to remove {}: {e}", conf.display()),
+                ErrorKind::Filesystem,
+            )
+        })?;
+        restart_dnsmasq(&name).await?;
+    }
     let conf = Path::new(&dir).join(GUEST_CONF_NAME);
     let content = guest_content(lan);
     if fs::read_to_string(&conf).ok().as_deref() == Some(content.as_str()) {
@@ -394,7 +468,6 @@ mod tests {
             captive_content("192.168.0.1".parse().unwrap()),
         )
         .unwrap();
-        assert_eq!(lan_instance(instances.clone()).unwrap().0, "dns_lan");
         assert_eq!(active_instances(instances.clone())[0].0, "cfg01411c");
 
         fs::write(
@@ -418,22 +491,69 @@ mod tests {
         req
     }
 
+    fn serving(dhcp: &str) -> Option<Instance> {
+        let arena = uciedit::Arena::new();
+        lan_serving_instance(&uciedit::Config::parse_str(&arena, dhcp).unwrap())
+    }
+
     #[test]
-    fn the_hijack_targets_the_lan_instance_whatever_the_listing_order() {
-        let inst = |name: &str| (name.to_string(), format!("/tmp/dnsmasq.{name}.d"));
+    fn stock_openwrt_serves_the_lan_from_its_unnamed_instance() {
+        let instance = serving(
+            "config dnsmasq\n\toption domain 'lan'\n\n\
+             config dhcp 'lan'\n\toption interface 'lan'\n\n\
+             config dhcp 'wan'\n\toption interface 'wan'\n\toption ignore '1'\n",
+        )
+        .unwrap();
+        assert_eq!(instance, Instance::Unnamed(1));
+        assert!(instance.names("cfg01411c"));
+        assert!(!instance.names("cfg02411c"));
+        assert!(Instance::Unnamed(0x100).names("cfg100abcd"));
+    }
+
+    #[test]
+    fn the_admin_profile_instance_serves_the_lan_once_it_exists() {
         assert_eq!(
-            lan_instance(vec![inst("dns_guest"), inst("cfg01411c"), inst("dns_lan")]),
-            Some(inst("dns_lan"))
+            serving(
+                "config dnsmasq\n\tlist notinterface 'lan'\n\tlist notinterface 'guest'\n\n\
+                 config dnsmasq 'dns_guest'\n\tlist interface 'guest'\n\n\
+                 config dnsmasq 'dns_lan'\n\tlist interface 'lan'\n\n\
+                 config dhcp 'lan'\n\toption interface 'lan'\n"
+            ),
+            Some(Instance::Named("dns_lan".into()))
         );
+    }
+
+    #[test]
+    fn an_unnamed_instance_for_another_network_is_not_the_lan_instance() {
+        for dhcp in [
+            "config dnsmasq\n\tlist interface 'iot'\n\n\
+             config dnsmasq 'main'\n\tlist interface 'lan'\n\n\
+             config dhcp 'lan'\n\toption interface 'lan'\n",
+            "config dnsmasq\n\toption domain 'lan'\n\n\
+             config dnsmasq 'main'\n\tlist interface 'lan'\n\n\
+             config dhcp 'lan'\n\toption interface 'lan'\n",
+            "config dnsmasq\n\toption domain 'lan'\n\n\
+             config dnsmasq 'main'\n\n\
+             config dhcp 'lan'\n\toption interface 'lan'\n\toption instance 'main'\n",
+        ] {
+            assert_eq!(
+                serving(dhcp),
+                Some(Instance::Named("main".into())),
+                "{dhcp}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_instance_serving_the_lan_is_none() {
         assert_eq!(
-            lan_instance(vec![inst("dns_guest"), inst("cfg01411c")]),
-            Some(inst("cfg01411c"))
+            serving(
+                "config dnsmasq\n\tlist notinterface 'lan'\n\n\
+                 config dnsmasq 'off'\n\toption disabled '1'\n\n\
+                 config dhcp 'lan'\n\toption interface 'lan'\n"
+            ),
+            None
         );
-        assert_eq!(
-            lan_instance(vec![inst("cfg01411c")]),
-            Some(inst("cfg01411c"))
-        );
-        assert_eq!(lan_instance(Vec::new()), None);
     }
 
     #[test]
