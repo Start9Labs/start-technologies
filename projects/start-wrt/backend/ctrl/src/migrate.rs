@@ -635,6 +635,9 @@ async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
 }
 
 async fn add_trunk_backhaul(root: &Path) -> Result<(), Error> {
+    // A saved backhaul count can cover unrun prerequisites.
+    bind_device_permissions_to_profiles(root).await?;
+    configure_dns_listener_address(root).await?;
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "firewall"]).await?;
     if crate::backhaul::add_to_trunks(&mut cfgs)? {
@@ -1072,6 +1075,45 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
 
         migration.apply(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
+    async fn previous_backhaul_counts_preserve_dns_and_device_permissions() {
+        for (count, grant, bound) in [("19\n", "1", "lan"), ("20\n", "guest", "guest")] {
+            let dir = router(Some(count), true);
+            write(
+                &dir,
+                "etc/config/network",
+                "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n",
+            );
+            write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+            write(
+                &dir,
+                "etc/config/dhcp",
+                &format!(
+                    "config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '{grant}'\n"
+                ),
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert!(read(&dir, "etc/config/dhcp")
+                .contains(&format!("option _allow_dns_inject '{bound}'")));
+
+            let arena = Arena::new();
+            let network = read(&dir, "etc/config/network");
+            let cfg = uciedit::Config::parse_str(&arena, &network).unwrap();
+            let listener = cfg
+                .sections
+                .iter()
+                .find(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE))
+                .unwrap()
+                .get::<NetworkInterface>()
+                .unwrap();
+            assert_eq!(listener.device, "@loopback");
+            let addr = listener.ipaddr.unwrap();
+            assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+            assert_eq!(addr.prefix, Some(32));
+        }
     }
 
     #[tokio::test]
