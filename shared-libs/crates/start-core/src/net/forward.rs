@@ -357,9 +357,7 @@ pub struct PortForwardController {
     _thread: NonDetachingJoinHandle<()>,
 }
 
-/// Native nftables table owning all of StartOS's packet-filter / NAT rules.
-/// Coexists with lxc-net / wg-quick, which keep their own iptables-nft rules in
-/// separate tables on the shared nf_tables datapath.
+/// Shared IPv4 and IPv6 nftables tables for forwarding and policy routing.
 pub const NFT_TABLE: &str = "startos";
 
 pub async fn enable_forwarding() -> Result<(), Error> {
