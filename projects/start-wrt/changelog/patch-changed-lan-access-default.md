@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- A new Security Profile's LAN Access starts at Same profile instead of All, so it reaches no other profile until you allow it. The options are listed from least to most restrictive: All, Whitelist, Same profile.
+- Additional Security Profiles start with LAN Access set to Same profile instead of All. Direct LAN access to other profiles is opt-in. The options are listed from least to most restrictive: All, Whitelist, Same profile.
