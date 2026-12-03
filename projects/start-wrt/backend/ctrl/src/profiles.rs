@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
@@ -1274,9 +1274,10 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+    let _ = crate::run_quiet_async(
+        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+    )
+    .await;
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
             .await;
@@ -1324,9 +1325,10 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+    let _ = crate::run_quiet_async(
+        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+    )
+    .await;
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
             .await;
@@ -1608,6 +1610,21 @@ pub(crate) fn get_lan_ip(cfgs: &uciedit::Configs) -> Option<Ipv4Addr> {
     None
 }
 
+/// The LAN's address, else the factory default.
+pub(crate) async fn read_lan_ip(uci_root: &Path) -> Ipv4Addr {
+    configured_lan_ip(uci_root)
+        .await
+        .unwrap_or(Ipv4Addr::new(192, 168, 0, 1))
+}
+
+/// `None` when the LAN is addressed by DHCP or absent.
+pub(crate) async fn configured_lan_ip(uci_root: &Path) -> Option<Ipv4Addr> {
+    let bytes = uciedit::read_all(uci_root, &["network"]).await.ok()?;
+    let arena = uciedit::Arena::new();
+    let cfgs = bytes.parse(&arena).ok()?;
+    get_lan_ip(&cfgs)
+}
+
 fn set_config<C: CtrlContext>(
     ctx: C,
     cfgs: &mut Configs,
@@ -1685,6 +1702,9 @@ fn set_config<C: CtrlContext>(
         &profile.lan_access,
         profile.access_to_new_profiles,
     )?;
+    if profile.owns_lan {
+        crate::lan::move_router_lan_record(cfgs, profile.gateway_ip);
+    }
     let found_bridge = find_lan_bridge(cfgs)?.map(|dev| dev.name);
     let mut all_interfaces = BTreeSet::<String>::new();
     let mut found_interface = false;
@@ -9066,6 +9086,36 @@ config forwarding
     #[uci(ty = "rule")]
     struct RuleLog {
         log: Option<String>,
+    }
+
+    #[tokio::test]
+    async fn readdressing_the_admin_profile_moves_the_router_lan_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        append(
+            dir.path(),
+            "dhcp",
+            "\nconfig domain 'startwrt_router_lan'\n\toption name 'router.lan'\n\toption ip '192.168.1.1'\n",
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        let moved = Profile {
+            gateway_ip: Ipv4Addr::new(192, 168, 7, 1),
+            ..admin_profile(WanAccess::None)
+        };
+        set_config(ctx.clone(), &mut cfgs, &moved).unwrap();
+
+        let dhcp = cfgs["dhcp"].dump_str();
+        assert!(dhcp.contains("option ip '192.168.7.1'"), "{dhcp}");
+        assert!(!dhcp.contains("option ip '192.168.1.1'"), "{dhcp}");
     }
 
     #[tokio::test]

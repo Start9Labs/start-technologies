@@ -2508,7 +2508,7 @@ pub async fn heal_dhcp_host_names(uci_root: impl AsRef<std::path::Path>) -> Resu
 
 /// The config half of [`heal_dhcp_host_names`]. Returns what it cleared, as
 /// `'name' (MAC)` per reservation.
-fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
+pub(crate) fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
     let mut cleared = Vec::new();
     for section in &mut cfgs["dhcp"].sections {
         let Ok(mut host) = section.get::<DhcpHost>() else {

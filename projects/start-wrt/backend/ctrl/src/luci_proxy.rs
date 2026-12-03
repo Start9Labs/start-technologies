@@ -13,13 +13,13 @@ pub struct ProxyClient(pub reqwest::Client);
 /// Follows redirects internally (up to 5 hops), collecting Set-Cookie headers
 /// and forwarding them on subsequent requests. This avoids browser cookie issues
 /// where SameSite=strict cookies set during a 302 response aren't sent on the
-/// redirected GET. Plain HTTP is redirected to HTTPS.
+/// redirected GET. Plain HTTP is redirected to HTTPS once the router is adopted.
 pub async fn handler(
     Extension(ProxyClient(client)): Extension<ProxyClient>,
     OriginalUri(original_uri): OriginalUri,
     req: Request,
 ) -> Response<Body> {
-    if req.extensions().get::<WebserverListener>() == Some(&WebserverListener::Http) {
+    if redirects_to_https(crate::adopt::is_guest(), &req) {
         return crate::http_redirect::redirect(&req);
     }
     let method = req.method().clone();
@@ -237,6 +237,10 @@ fn reqwest_headers(headers: &HeaderMap) -> reqwest::header::HeaderMap {
     out
 }
 
+fn redirects_to_https(guest: bool, req: &Request) -> bool {
+    !guest && req.extensions().get::<WebserverListener>() == Some(&WebserverListener::Http)
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::header::{HOST, LOCATION};
@@ -264,5 +268,16 @@ mod tests {
             res.headers()[LOCATION],
             "https://router.lan/cgi-bin/luci/?x=1"
         );
+    }
+
+    #[test]
+    fn guest_mode_keeps_luci_on_plain_http() {
+        let mut http = Request::new(Body::empty());
+        http.extensions_mut().insert(WebserverListener::Http);
+        let mut https = Request::new(Body::empty());
+        https.extensions_mut().insert(WebserverListener::Https);
+        assert!(!redirects_to_https(true, &http));
+        assert!(redirects_to_https(false, &http));
+        assert!(!redirects_to_https(false, &https));
     }
 }

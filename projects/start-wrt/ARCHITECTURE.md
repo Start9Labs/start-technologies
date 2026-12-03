@@ -17,6 +17,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 /
 ├── backend/             # Rust crates (members of the root Cargo workspace)
 │   ├── ctrl/            # RPC server + CLI binary ("startwrt")
+│   ├── files/           # Static files the image stages whole and the apk installs in part (init scripts, keep.d)
 │   ├── uciedit/         # UCI config parser/writer library
 │   ├── uciedit_macros/  # #[derive(TypedSection)] proc macro
 │   ├── firstboot_config/# Factory-default UCI configs (staged into the image)
@@ -37,7 +38,9 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 ├── openwrt/             # OpenWrt build workspace (gitignored, no git repo; rebuilt by build/openwrt-setup.sh)
 ├── openwrt-patches/     # Start9 patches to upstream OpenWrt files (patch -p1 at setup)
 ├── openwrt-overlay/     # Start9 additions to the OpenWrt tree (spacemit target, boot pkgs; rsynced at setup)
-├── build/               # Build scripts, OpenWrt diffconfig + version pin
+├── package/startwrt/    # OpenWrt package Makefile for the apk on stock OpenWrt
+├── sdk/                 # OpenWrt SDK workspace for the apk build (gitignored; rebuilt by build/build-apk.sh)
+├── build/               # Build scripts, OpenWrt diffconfig, OpenWrt + SDK version pins
 ├── bench/               # Live-bench driver for a physical test router (see AGENTS.md "Live bench")
 ├── docs/                # User-facing docs book (src/, book.toml) + cross-cutting specs/proposals
 └── API_CONTRACT.md      # Complete RPC endpoint contract with Rust types
@@ -144,6 +147,8 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 | `make start-wrt-image`                          | Full build: stage → OpenWrt image → `results/`                                     |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
 | `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
+| `make start-wrt-apk`                            | aarch64 binary → one apk per aarch64 package architecture (`build/build-apk.sh`)   |
+| `make start-wrt-apk-update STARTWRT_REMOTE=…`   | Sideload the router's apk onto stock OpenWrt (`apk add --allow-untrusted`)         |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 
 ### Deployment

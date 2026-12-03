@@ -1,0 +1,1155 @@
+//! What adopt requires of `/etc/config`; each mutation names one option or section.
+
+use std::net::Ipv4Addr;
+
+use uciedit::openwrt::{
+    DhcpHost, FirewallForwarding, FirewallTarget, FirewallZone, InterfaceProto, NetworkGlobals,
+    NetworkInterface,
+};
+use uciedit::{Arena, Configs, Section};
+
+use super::{AdoptReport, LAN_NETMASK};
+use crate::prelude::*;
+
+/// Configs the assertions read; indexing an unread name panics.
+pub const ASSERTED: &[&str] = &[
+    "network", "dhcp", "firewall", "uhttpd", "luci", "nlbwmon", "upnpd", "wireless",
+];
+
+/// Where LuCI moves so the daemon can own :80. Hardcoded in `luci_proxy`.
+const LUCI_PORT: u16 = 8080;
+/// RFC1918 blocks nlbwmon must count as local rather than as WAN usage.
+const PRIVATE_BLOCKS: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+/// The image's default LAN address.
+const DEFAULT_LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
+/// The bridge name `ethernet::find_lan_bridge` prefers.
+const LAN_BRIDGE: &str = "br-lan";
+
+/// Collects conflicts on the report; `Err` means a config would not parse.
+pub fn assert_all<'a>(
+    cfgs: &mut Configs<'a>,
+    arena: &'a Arena,
+    first_adopt: bool,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    if assert_network(cfgs, arena, first_adopt, resolve, report)? {
+        assert_dhcp(cfgs, arena, first_adopt, resolve, report)?;
+        assert_firewall(cfgs, resolve, report)?;
+    }
+    let ubus_prefix = assert_uhttpd(cfgs, report);
+    assert_luci(cfgs, ubus_prefix.as_deref(), report);
+    assert_nlbwmon(cfgs, report);
+    assert_upnpd(cfgs, resolve, report);
+    assert_wireless(cfgs, report);
+    if first_adopt {
+        assert_user_settings(cfgs, resolve, report)?;
+    }
+    Ok(())
+}
+
+/// Keeps the user's LAN address. Returns whether a usable `lan` exists.
+fn assert_network<'a>(
+    cfgs: &mut Configs<'a>,
+    arena: &'a Arena,
+    first_adopt: bool,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<bool, Error> {
+    let (names, mut lan_idx, bridges, devices) = {
+        let cfg = &cfgs["network"];
+        let mut names = Vec::new();
+        let mut lan_idx = None;
+        let mut bridges = Vec::new();
+        let mut devices = Vec::new();
+        for (i, s) in cfg.sections.iter().enumerate() {
+            match s.ty().as_ref() {
+                "interface" => {
+                    let name = s.name().map(|n| n.into_owned());
+                    if name.as_deref() == Some("lan") {
+                        lan_idx = Some(i);
+                    }
+                    names.extend(name);
+                }
+                "device" => {
+                    let name = s.option("name").map(|n| n.into_owned());
+                    if s.option("type").as_deref() == Some("bridge") {
+                        bridges.extend(name.clone());
+                    }
+                    devices.extend(name);
+                }
+                _ => (),
+            }
+        }
+        (names, lan_idx, bridges, devices)
+    };
+
+    if lan_idx.is_none() {
+        let candidate = lan_candidate(cfgs, &bridges);
+        report.conflict(
+            "network",
+            format!(
+                "no interface named 'lan' (found: {})",
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            ),
+            "an interface named 'lan' — StartWRT manages the LAN through a \
+             section with that literal name",
+            candidate.as_deref().map(|c| {
+                format!(
+                    "rename '{c}' to 'lan' and update the firewall, DHCP and Wi-Fi \
+                     references to it"
+                )
+            }),
+        );
+        match candidate {
+            Some(from) if resolve => {
+                report.note("network", format!("renamed interface '{from}' to 'lan'"));
+                for file in rename_interface(cfgs, &from, "lan") {
+                    report.note(file, format!("'{from}' → 'lan'"));
+                }
+                report.reload.network = true;
+                report.reload.firewall = true;
+                report.reload.dnsmasq = true;
+                lan_idx = cfgs["network"]
+                    .sections
+                    .iter()
+                    .position(|s| s.ty() == "interface" && s.name().as_deref() == Some("lan"));
+            }
+            _ => return Ok(false),
+        }
+    }
+    let idx = lan_idx.expect("lan interface located above");
+
+    let cfg = &mut cfgs["network"];
+    let mut lan: NetworkInterface = cfg.sections[idx].get()?;
+    report.current_lan = lan.ipv4();
+
+    // In the order a user would fix them.
+    let readdress = format!(
+        "set the LAN to a static {DEFAULT_LAN}/24 (StartWRT's default) — devices will \
+         have to reconnect, and the router moves to http://{DEFAULT_LAN}/"
+    );
+    let mut readdressed = false;
+    if lan.proto != InterfaceProto::STATIC {
+        report.conflict(
+            "network",
+            format!("the 'lan' interface is proto '{}'", lan.proto),
+            "a static LAN address — StartWRT runs DHCP, DNS and the firewall for \
+             the LAN, so a dumb-AP deployment is not supported",
+            Some(readdress.clone()),
+        );
+        readdressed = true;
+    } else if lan.ipaddr.is_none() {
+        report.conflict(
+            "network",
+            "the 'lan' interface has no ipaddr".into(),
+            "a static RFC1918 /24 address on the LAN",
+            Some(readdress.clone()),
+        );
+        readdressed = true;
+    } else if let Some(addr) = lan.ipv4().filter(|a| !a.is_private()) {
+        report.conflict(
+            "network",
+            format!("LAN address {addr} is outside the private ranges"),
+            "a LAN address inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16",
+            Some(readdress.clone()),
+        );
+        readdressed = true;
+    } else if lan.ipv4_netmask() != Some(LAN_NETMASK) {
+        report.conflict(
+            "network",
+            format!(
+                "LAN netmask is {}",
+                lan.ipv4_netmask()
+                    .map(|m| m.to_string())
+                    .unwrap_or_else(|| "unset".into())
+            ),
+            "a /24 LAN (netmask 255.255.255.0) — network profiles are derived \
+             as /24s inside the LAN's /16",
+            Some("change the LAN netmask to 255.255.255.0, keeping the address".into()),
+        );
+        if !resolve {
+            return Ok(false);
+        }
+        lan.ipaddr = lan.ipv4().map(Into::into);
+        lan.netmask = Some(LAN_NETMASK);
+        cfg.sections[idx].set(&lan)?;
+        report.note("network", "lan: netmask 255.255.255.0");
+        report.reload.network = true;
+    }
+    if readdressed {
+        if !resolve {
+            return Ok(false);
+        }
+        lan.proto = InterfaceProto::STATIC;
+        lan.ipaddr = Some(DEFAULT_LAN.into());
+        lan.netmask = Some(LAN_NETMASK);
+        lan.gateway = None;
+        cfg.sections[idx].set(&lan)?;
+        report.note("network", format!("lan: static {DEFAULT_LAN}/24"));
+        report.reload.network = true;
+    }
+    let addr = lan.ipv4().expect("lan address asserted above");
+    report.lan = Some(addr);
+
+    // `ethernet::find_lan_bridge` falls back to any bridge, misplacing profile VLANs.
+    if !lan.device.is_empty() && !on_bridge(&lan.device, &bridges) {
+        let name_free = !devices.iter().any(|d| d == LAN_BRIDGE);
+        report.conflict(
+            "network",
+            format!("the 'lan' interface sits directly on '{}'", lan.device),
+            "the LAN on a bridge device — network profiles are VLANs on the LAN \
+             bridge",
+            name_free.then(|| {
+                format!(
+                    "create a bridge '{LAN_BRIDGE}' over '{}' and attach 'lan' to it",
+                    lan.device
+                )
+            }),
+        );
+        if !resolve || !name_free {
+            return Ok(false);
+        }
+        let port = std::mem::replace(&mut lan.device, LAN_BRIDGE.into());
+        let mut bridge = Section::new(arena, arena.alloc("device".to_string()), None);
+        bridge.set_option("name", LAN_BRIDGE);
+        bridge.set_option("type", "bridge");
+        bridge.push_list("ports", &port);
+        cfg.sections.insert(idx, bridge);
+        let idx = idx + 1;
+        cfg.sections[idx].set(&lan)?;
+        report.note("network", format!("lan: bridged '{port}' as {LAN_BRIDGE}"));
+        report.reload.network = true;
+        return finish_network(cfgs, arena, idx, lan, &names, first_adopt, report).map(|()| true);
+    }
+    if bridges.is_empty() {
+        report.warn("no bridge device on this router — LAN profiles need one".into());
+    }
+    finish_network(cfgs, arena, idx, lan, &names, first_adopt, report).map(|()| true)
+}
+
+fn finish_network<'a>(
+    cfgs: &mut Configs<'a>,
+    arena: &'a Arena,
+    idx: usize,
+    mut lan: NetworkInterface,
+    names: &[String],
+    first_adopt: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let cfg = &mut cfgs["network"];
+    // `lan::ipv6_set` clears it to turn IPv6 off.
+    if first_adopt && lan.ip6assign.is_none() {
+        lan.ip6assign = Some(super::LAN_IP6ASSIGN.into());
+        cfg.sections[idx].set(&lan)?;
+        report.note("network", "lan: ip6assign 60");
+        report.reload.network = true;
+    }
+
+    assert_ula(cfg, arena, report)?;
+
+    for iface in ["wan", "wan6"] {
+        if !names.iter().any(|n| n == iface) {
+            report.warn(format!(
+                "no '{iface}' interface — the WAN page will have nothing to show"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A bridge, or the VLAN device `profiles::attach_lan_to_vlan1` moves the LAN onto.
+fn on_bridge(device: &str, bridges: &[String]) -> bool {
+    bridges.iter().any(|bridge| {
+        device == bridge
+            || device
+                .strip_prefix(bridge.as_str())
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|vid| vid.parse::<u16>().is_ok())
+    })
+}
+
+/// The interface meant as the LAN; `None` when ambiguous.
+fn lan_candidate(cfgs: &Configs<'_>, bridges: &[String]) -> Option<String> {
+    let statics: Vec<(String, String)> = cfgs["network"]
+        .sections
+        .iter()
+        .filter(|s| s.ty() == "interface" && s.name().as_deref() != Some("loopback"))
+        .filter(|s| s.option("proto").as_deref() == Some("static"))
+        .filter_map(|s| {
+            Some((
+                s.name()?.into_owned(),
+                s.option("device")
+                    .map(|d| d.into_owned())
+                    .unwrap_or_default(),
+            ))
+        })
+        .collect();
+    let bridged: Vec<&String> = statics
+        .iter()
+        .filter(|(_, dev)| on_bridge(dev, bridges))
+        .map(|(name, _)| name)
+        .collect();
+    match (bridged.as_slice(), statics.as_slice()) {
+        ([one], _) => Some((*one).clone()),
+        ([], [(one, _)]) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Returns the files besides `network` that changed.
+fn rename_interface(cfgs: &mut Configs<'_>, from: &str, to: &str) -> Vec<&'static str> {
+    for s in &mut cfgs["network"].sections {
+        if s.ty() == "interface" && s.name().as_deref() == Some(from) {
+            s.set_name(to);
+        }
+    }
+    let mut touched = Vec::new();
+    let mut changed = false;
+    for s in &mut cfgs["firewall"].sections {
+        if s.ty() == "zone" {
+            changed |= rename_word(s, "network", from, to);
+        }
+    }
+    if changed {
+        touched.push("firewall");
+    }
+    changed = false;
+    for s in &mut cfgs["dhcp"].sections {
+        if s.ty() == "dhcp" && s.option("interface").as_deref() == Some(from) {
+            changed |= s.set_option("interface", to);
+        }
+    }
+    if changed {
+        touched.push("dhcp");
+    }
+    changed = false;
+    if let Some(cfg) = cfgs.get_mut("wireless") {
+        for s in &mut cfg.sections {
+            if s.ty() != "wifi-iface" {
+                continue;
+            }
+            changed |= rename_word(s, "network", from, to);
+        }
+    }
+    if changed {
+        touched.push("wireless");
+    }
+    touched
+}
+
+/// Keeps the value's spelling, `option` or `list`.
+fn rename_word(section: &mut Section<'_>, name: &str, from: &str, to: &str) -> bool {
+    let mut changed = section.map_list(name, |item| {
+        Some(if item == from { to.into() } else { item.into() })
+    });
+    if let Some(value) = section.option(name).map(|v| v.into_owned()) {
+        if value.split_whitespace().any(|word| word == from) {
+            let renamed: Vec<&str> = value
+                .split_whitespace()
+                .map(|word| if word == from { to } else { word })
+                .collect();
+            changed |= section.set_option(name, renamed.join(" "));
+        }
+    }
+    changed
+}
+
+fn rename_zone(cfg: &mut uciedit::Config<'_>, from: &str, to: &str) {
+    for s in &mut cfg.sections {
+        match s.ty().as_ref() {
+            "zone" => {
+                if s.option("name").as_deref() == Some(from) {
+                    s.set_option("name", to);
+                }
+            }
+            "rule" | "redirect" | "forwarding" | "nat" => {
+                for option in ["src", "dest"] {
+                    if s.option(option).as_deref() == Some(from) {
+                        s.set_option(option, to);
+                    }
+                }
+                rename_word(s, "reflection_zone", from, to);
+            }
+            _ => (),
+        }
+    }
+}
+
+/// An `auto` on a running router never resolves; `vpn_server` needs a real ULA.
+fn assert_ula<'a>(
+    cfg: &mut uciedit::Config<'a>,
+    arena: &'a Arena,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let idx = cfg.sections.iter().position(|s| s.ty() == "globals");
+    let current = idx.and_then(|i| cfg.sections[i].get_typed::<NetworkGlobals>().ok().flatten());
+    let ok = current
+        .as_ref()
+        .and_then(|g| g.ula_prefix.as_deref())
+        .is_some_and(|p| {
+            p.split('/')
+                .next()
+                .and_then(|a| a.parse::<std::net::Ipv6Addr>().ok())
+                .is_some_and(|a| a.octets()[0] & 0xfe == 0xfc)
+        });
+    if ok {
+        return Ok(());
+    }
+
+    let mut bytes = [0u8; 5];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut bytes);
+    let prefix = format!(
+        "fd{:02x}:{:02x}{:02x}:{:02x}{:02x}::/48",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]
+    );
+    let globals = NetworkGlobals {
+        ula_prefix: Some(prefix.clone()),
+    };
+    match idx {
+        Some(i) => cfg.sections[i].set(&globals)?,
+        None => {
+            let mut section = Section::new(arena, arena.alloc("globals".to_string()), None);
+            section.set(&globals)?;
+            section.set_name("globals");
+            cfg.sections.push(section);
+        }
+    }
+    report.note("network", format!("globals: ula_prefix {prefix}"));
+    report.reload.network = true;
+    Ok(())
+}
+
+const POOL_NEEDS: &str = "dnsmasq serving DHCP on the LAN — device discovery, reservations \
+                          and profiles all depend on it";
+/// OpenWrt's default LAN pool.
+const STOCK_POOL: [(&str, &str); 3] = [("start", "100"), ("limit", "150"), ("leasetime", "12h")];
+const IPV6_SEED: [(&str, &str); 3] = [
+    ("ra", "server"),
+    ("dhcpv6", "server"),
+    ("ra_management", "1"),
+];
+
+/// `profiles` edits the first dnsmasq instance; IPv6 posture is read from `dhcp.lan`.
+fn assert_dhcp<'a>(
+    cfgs: &mut Configs<'a>,
+    arena: &'a Arena,
+    first_adopt: bool,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let cfg = &mut cfgs["dhcp"];
+
+    let mains: Vec<usize> = cfg
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.ty() == "dnsmasq" && !s.name().is_some_and(|n| n.starts_with("dns_")))
+        .map(|(i, _)| i)
+        .collect();
+    let main = match mains.as_slice() {
+        [one] => *one,
+        [] => {
+            report.conflict(
+                "dhcp",
+                "no dnsmasq instance".into(),
+                "one main dnsmasq instance — StartWRT manages DNS and DHCP through \
+                 the router's dnsmasq",
+                Some("create a dnsmasq instance with OpenWrt's defaults".into()),
+            );
+            if !resolve {
+                return Ok(());
+            }
+            let mut section = Section::new(arena, arena.alloc("dnsmasq".to_string()), None);
+            for (option, value) in [
+                ("domainneeded", "1"),
+                ("localise_queries", "1"),
+                ("rebind_protection", "1"),
+                ("rebind_localhost", "1"),
+                ("local", "/lan/"),
+                ("domain", "lan"),
+                ("expandhosts", "1"),
+                ("cachesize", "1000"),
+                ("authoritative", "1"),
+                ("readethers", "1"),
+                ("leasefile", "/tmp/dhcp.leases"),
+                ("localservice", "1"),
+                ("ednspacket_max", "1232"),
+            ] {
+                section.set_option(option, value);
+            }
+            cfg.sections.insert(0, section);
+            report.note("dhcp", "created a dnsmasq instance");
+            report.reload.dnsmasq = true;
+            0
+        }
+        [first, rest @ ..] => {
+            let label = |i: &usize| {
+                cfg.sections[*i]
+                    .name()
+                    .map(|n| n.into_owned())
+                    .unwrap_or_else(|| "(anonymous)".into())
+            };
+            let others: Vec<String> = rest.iter().map(label).collect();
+            report.conflict(
+                "dhcp",
+                format!("{} dnsmasq instances", mains.len()),
+                "exactly one main dnsmasq instance — StartWRT cannot tell which one \
+                 serves the LAN (per-profile instances are named dns_*)",
+                Some(format!(
+                    "keep '{}' and remove {}",
+                    label(first),
+                    others.join(", ")
+                )),
+            );
+            if !resolve {
+                return Ok(());
+            }
+            for i in rest.iter().rev() {
+                cfg.sections.remove(*i);
+            }
+            report.note(
+                "dhcp",
+                format!("removed dnsmasq instance(s) {}", others.join(", ")),
+            );
+            report.reload.dnsmasq = true;
+            *first
+        }
+    };
+
+    let main_section = &mut cfg.sections[main];
+    // Device discovery reads only /tmp/dhcp.leases*.
+    if main_section
+        .option("leasefile")
+        .is_some_and(|f| !f.starts_with("/tmp/dhcp.leases"))
+    {
+        main_section.set_option("leasefile", "/tmp/dhcp.leases");
+        report.note("dhcp", "dnsmasq: leasefile /tmp/dhcp.leases");
+        report.reload.dnsmasq = true;
+    }
+    // StartWRT's DNS features all run through dnsmasq on :53.
+    if main_section.option("port").as_deref() == Some("0") {
+        report.conflict(
+            "dhcp",
+            "dnsmasq DNS is disabled (port 0)".into(),
+            "dnsmasq answering DNS on the LAN",
+            Some("re-enable dnsmasq's DNS listener (remove `port 0`)".into()),
+        );
+        if resolve {
+            main_section.remove_option("port");
+            report.note("dhcp", "dnsmasq: DNS listener re-enabled");
+            report.reload.dnsmasq = true;
+        }
+    }
+
+    let idx =
+        match cfg
+            .sections
+            .iter()
+            .position(|s| s.ty() == "dhcp" && s.name().as_deref() == Some("lan"))
+        {
+            Some(i) => i,
+            None => {
+                // Adopts the LAN's existing pool rather than adding a second one.
+                match cfg.sections.iter().position(|s| {
+                    s.ty() == "dhcp" && s.option("interface").as_deref() == Some("lan")
+                }) {
+                    Some(i) => {
+                        cfg.sections[i].set_name("lan");
+                        report.note("dhcp", "renamed the LAN pool section to 'lan'");
+                        report.reload.dnsmasq = true;
+                        i
+                    }
+                    None => {
+                        report.conflict(
+                            "dhcp",
+                            "the LAN has no DHCP pool".into(),
+                            POOL_NEEDS,
+                            Some(
+                                "create a LAN pool serving addresses .100 to .249 with \
+                                 12-hour leases"
+                                    .into(),
+                            ),
+                        );
+                        if !resolve {
+                            return Ok(());
+                        }
+                        let mut section =
+                            Section::new(arena, arena.alloc("dhcp".to_string()), Some("lan"));
+                        section.set_option("interface", "lan");
+                        cfg.sections.push(section);
+                        report.note("dhcp", "created the 'lan' pool section");
+                        report.reload.dnsmasq = true;
+                        cfg.sections.len() - 1
+                    }
+                }
+            }
+        };
+
+    let section = &mut cfg.sections[idx];
+    // `uciedit::openwrt::Dhcp` cannot read a pool without all three.
+    for (option, value) in STOCK_POOL {
+        if section.option(option).is_none() {
+            section.set_option(option, value);
+            report.note("dhcp", format!("lan: {option} {value}"));
+            report.reload.dnsmasq = true;
+        }
+    }
+    // `ignore 1` means another DHCP server owns the LAN.
+    if section.option("ignore").as_deref() == Some("1") {
+        report.conflict(
+            "dhcp",
+            "the LAN DHCP pool is disabled (ignore 1)".into(),
+            POOL_NEEDS,
+            Some("enable the LAN pool (remove `ignore 1`)".into()),
+        );
+        if resolve {
+            section.remove_option("ignore");
+            report.note("dhcp", "lan: DHCP pool enabled");
+            report.reload.dnsmasq = true;
+        }
+    }
+
+    // Seeded once; the user may turn it off through `lan::ipv6_set`.
+    if first_adopt {
+        let replaced: Vec<String> = IPV6_SEED
+            .iter()
+            .filter_map(|(option, value)| {
+                let found = section.option(option)?;
+                (found != *value).then(|| format!("{option} '{found}'"))
+            })
+            .collect();
+        if !replaced.is_empty() {
+            report.conflict(
+                "dhcp",
+                format!(
+                    "the LAN's IPv6 announcements are set to {}",
+                    replaced.join(", ")
+                ),
+                "the router announcing IPv6 and serving DHCPv6 on the LAN itself, \
+                 which StartWRT's IPv6 setting starts from",
+                Some("set the LAN to `ra server`, `dhcpv6 server`, `ra_management 1`".into()),
+            );
+            if !resolve {
+                return Ok(());
+            }
+        }
+        let mut set = Vec::new();
+        for (option, value) in IPV6_SEED {
+            if section.set_option(option, value) {
+                set.push(format!("{option} {value}"));
+            }
+        }
+        if !set.is_empty() {
+            report.note(
+                "dhcp",
+                format!(
+                    "lan: the router serves IPv6 announcements and DHCPv6 ({})",
+                    set.join(", ")
+                ),
+            );
+            report.reload.odhcpd = true;
+        }
+    }
+    Ok(())
+}
+
+/// `profiles::rewrite_firewall` needs a zone named `wan` and finds profile zones by network.
+fn assert_firewall(
+    cfgs: &mut Configs<'_>,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let cfg = &mut cfgs["firewall"];
+
+    let mut has_wan_zone = false;
+    let mut other_wan_zone: Option<String> = None;
+    let mut lan_zone: Option<String> = None;
+    for s in &cfg.sections {
+        if s.ty() != "zone" {
+            continue;
+        }
+        let name = s.option("name").map(|n| n.into_owned());
+        let networks = s.words("network");
+        if name.as_deref() == Some("wan") {
+            has_wan_zone = true;
+        } else if other_wan_zone.is_none() && networks.iter().any(|n| n == "wan" || n == "wan6") {
+            other_wan_zone = name.clone();
+        }
+        if lan_zone.is_none() && networks.iter().any(|n| n == "lan") {
+            lan_zone = name;
+        }
+    }
+
+    if let (false, Some(from)) = (has_wan_zone, other_wan_zone) {
+        report.conflict(
+            "firewall",
+            format!("the WAN's firewall zone is named '{from}'"),
+            "a firewall zone named 'wan' — StartWRT's rules name it",
+            Some(format!(
+                "rename zone '{from}' to 'wan' and update the rules, forwardings and \
+                 redirects that name it"
+            )),
+        );
+        if !resolve {
+            return Ok(());
+        }
+        rename_zone(cfg, &from, "wan");
+        report.note("firewall", format!("renamed zone '{from}' to 'wan'"));
+        has_wan_zone = true;
+    }
+
+    let mut created = None;
+    if !has_wan_zone {
+        cfg.append(
+            &FirewallZone {
+                name: "wan".into(),
+                input: FirewallTarget::REJECT,
+                output: FirewallTarget::ACCEPT,
+                forward: FirewallTarget::REJECT,
+                network: vec!["wan".into(), "wan6".into()],
+                masq: Some(true),
+                masq6: None,
+                mtu_fix: Some(true),
+            },
+            None,
+        )?;
+        report.note("firewall", "created the 'wan' zone");
+        created = Some("wan");
+    }
+    if lan_zone.is_none() {
+        cfg.append(
+            &FirewallZone {
+                name: "lan".into(),
+                input: FirewallTarget::ACCEPT,
+                output: FirewallTarget::ACCEPT,
+                forward: FirewallTarget::ACCEPT,
+                network: vec!["lan".into()],
+                masq: None,
+                masq6: None,
+                mtu_fix: None,
+            },
+            None,
+        )?;
+        report.note("firewall", "created the 'lan' zone");
+        created = Some("lan");
+        lan_zone = Some("lan".into());
+    }
+
+    // When both zones existed, the LAN's internet access is the operator's policy.
+    if let (Some(_), Some(lan)) = (created, lan_zone) {
+        let exists = cfg.sections.iter().any(|s| {
+            s.ty() == "forwarding"
+                && s.option("src").as_deref() == Some(lan.as_str())
+                && s.option("dest").as_deref() == Some("wan")
+        });
+        if !exists {
+            cfg.append(
+                &FirewallForwarding {
+                    src: lan.clone(),
+                    dest: "wan".into(),
+                },
+                None,
+            )?;
+            report.note("firewall", format!("created forwarding {lan} → wan"));
+        }
+    }
+    if report.touched("firewall") {
+        report.reload.firewall = true;
+    }
+    Ok(())
+}
+
+/// Moves every :80 listener to loopback :8080, where `luci_proxy` reaches
+/// LuCI. Returns the ubus prefix LuCI must be told about. The package's
+/// prerm restores each option this touches.
+pub(super) fn assert_uhttpd(cfgs: &mut Configs<'_>, report: &mut AdoptReport) -> Option<String> {
+    let cfg = cfgs.get_mut("uhttpd")?;
+    let section = cfg.sections.iter_mut().find(|s| s.ty() == "uhttpd")?;
+
+    let mut changed = false;
+    // uhttpd's init honours either spelling.
+    for listeners in ["listen_http", "listen_https"] {
+        changed |= section.option_to_list(listeners);
+    }
+    let mut seen = std::collections::HashSet::new();
+    changed |= section.map_list("listen_http", |item| {
+        let listen = match item.rsplit_once(':') {
+            Some((host, "80")) if host.starts_with('[') => format!("[::1]:{LUCI_PORT}"),
+            Some((_, "80")) => format!("127.0.0.1:{LUCI_PORT}"),
+            None if item == "80" => format!("127.0.0.1:{LUCI_PORT}"),
+            _ => item.to_string(),
+        };
+        // uhttpd fails to start on a duplicate listener.
+        seen.insert(listen.clone()).then_some(listen)
+    });
+    // TLS is the daemon's (ssl.rs); uhttpd holding :443 would collide.
+    let had_https = !section.list("listen_https").is_empty();
+    changed |= section.map_list("listen_https", |_| None);
+    changed |= section.remove_option("cert");
+    changed |= section.remove_option("key");
+
+    let ubus_prefix = match section.option("ubus_prefix") {
+        Some(p) => p.into_owned(),
+        None => {
+            section.set_option("ubus_prefix", "/ubus");
+            changed = true;
+            "/ubus".to_string()
+        }
+    };
+
+    if changed {
+        report.note(
+            "uhttpd",
+            if had_https {
+                format!("LuCI moved to port {LUCI_PORT}; its HTTPS listener removed (StartWRT serves TLS)")
+            } else {
+                format!("LuCI moved to port {LUCI_PORT}")
+            },
+        );
+        report.reload.uhttpd = true;
+    }
+    Some(ubus_prefix)
+}
+
+/// Only `ubuspath` changes, which the package's prerm restores; absent config
+/// means LuCI isn't installed.
+pub(super) fn assert_luci(
+    cfgs: &mut Configs<'_>,
+    ubus_prefix: Option<&str>,
+    report: &mut AdoptReport,
+) {
+    let Some(prefix) = ubus_prefix else { return };
+    let Some(cfg) = cfgs.get_mut("luci") else {
+        return;
+    };
+    let Some(section) = cfg
+        .sections
+        .iter_mut()
+        .find(|s| s.ty() == "core" && s.name().as_deref() == Some("main"))
+    else {
+        return;
+    };
+    let want = if prefix.ends_with('/') {
+        prefix.to_string()
+    } else {
+        format!("{prefix}/")
+    };
+    if section.set_option("ubuspath", &want) {
+        report.note("luci", format!("ubuspath {want}"));
+    }
+}
+
+/// Bandwidth history reads one nlbwmon archive per day from a persistent directory.
+fn assert_nlbwmon(cfgs: &mut Configs<'_>, report: &mut AdoptReport) {
+    let Some(cfg) = cfgs.get_mut("nlbwmon") else {
+        return;
+    };
+    let Some(section) = cfg.sections.iter_mut().find(|s| s.ty() == "nlbwmon") else {
+        return;
+    };
+    let moved = section.option("database_directory").is_some_and(|d| {
+        d != super::NLBWMON_DATA_DIR
+            && std::fs::read_dir(&*d).is_ok_and(|mut entries| entries.next().is_some())
+    });
+    let mut changed = false;
+    for (option, value) in [
+        ("database_directory", super::NLBWMON_DATA_DIR),
+        ("database_interval", "2017-01-01/1"),
+        ("database_generations", "100"),
+    ] {
+        changed |= section.set_option(option, value);
+    }
+    // Additive: a user's extra local networks are theirs to keep.
+    for block in PRIVATE_BLOCKS {
+        changed |= section.push_list("local_network", block);
+    }
+    if changed {
+        report.note("nlbwmon", "daily archives in a persistent directory");
+    }
+    if moved {
+        report.warn(
+            "nlbwmon's database directory changes — existing bandwidth history stays \
+             where it was and is not shown"
+                .into(),
+        );
+    }
+}
+
+/// StartWRT's port control serves UPnP and PCP on miniupnpd's ports.
+fn assert_upnpd(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
+    let Some(cfg) = cfgs.get_mut("upnpd") else {
+        return;
+    };
+    let Some(section) = cfg.sections.iter_mut().find(|s| s.ty() == "upnpd") else {
+        return;
+    };
+    if section.option("enabled").as_deref() != Some("1") {
+        return;
+    }
+    report.conflict(
+        "upnpd",
+        "miniupnpd is enabled".into(),
+        "StartWRT's own UPnP and PCP service, which uses the same ports",
+        Some(
+            "disable miniupnpd — devices that open their own port forwards then need \
+             Allow automatic port forwarding turned on in StartWRT"
+                .into(),
+        ),
+    );
+    if resolve {
+        section.set_option("enabled", 0);
+        report.note("upnpd", "miniupnpd disabled");
+        report.reload.miniupnpd = true;
+    }
+}
+
+/// The Wi-Fi page rejects unnamed wireless sections; nothing here is written.
+fn assert_wireless(cfgs: &Configs<'_>, report: &mut AdoptReport) {
+    let Some(cfg) = cfgs.get("wireless") else {
+        return;
+    };
+    let anonymous = cfg
+        .sections
+        .iter()
+        .filter(|s| matches!(s.ty().as_ref(), "wifi-device" | "wifi-iface") && s.name().is_none())
+        .count();
+    if anonymous > 0 {
+        report.warn(format!(
+            "{anonymous} unnamed wireless section(s) — the Wi-Fi page cannot load them; \
+             name each one (`uci rename wireless.@wifi-iface[0]=wifinet0`)"
+        ));
+    }
+}
+
+/// The admin ports Remote Access governs, with their names.
+const WAN_ADMIN_PORTS: &[(u16, &str)] = &[(22, "SSH"), (80, "HTTP"), (443, "HTTPS")];
+
+/// Asked once, at opt-in; a repair never re-asks.
+fn assert_user_settings(
+    cfgs: &mut Configs<'_>,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    assert_reservation_names(cfgs, resolve, report)?;
+    assert_dhcp_scripts(cfgs, resolve, report);
+    assert_wan_access(cfgs, resolve, report);
+    assert_forward_rules(cfgs, report);
+    Ok(())
+}
+
+/// StartWRT clears any other name at every boot.
+fn assert_reservation_names(
+    cfgs: &mut Configs<'_>,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let invalid: Vec<(String, String)> = cfgs["dhcp"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get_typed::<DhcpHost>().ok().flatten())
+        .filter_map(|host| {
+            let name = host.name.filter(|name| !name.is_empty())?;
+            crate::devices::validate_device_name(&name)
+                .is_err()
+                .then(|| (host.mac.to_uppercase(), name))
+        })
+        .collect();
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    for (mac, name) in &invalid {
+        report.conflict(
+            "dhcp",
+            format!("the reservation for {mac} is named '{name}'"),
+            "reservation names StartWRT can use as device names: letters, digits and hyphens",
+            Some(
+                "clear the name — the device keeps its reserved address but no longer \
+                 resolves by that name"
+                    .into(),
+            ),
+        );
+    }
+    if resolve {
+        for cleared in crate::devices::clear_unservable_host_names(cfgs)? {
+            report.note("dhcp", format!("cleared the reservation name {cleared}"));
+        }
+        report.reload.dnsmasq = true;
+    }
+    Ok(())
+}
+
+fn assert_dhcp_scripts(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
+    for section in &mut cfgs["dhcp"].sections {
+        if section.ty() != "dnsmasq" {
+            continue;
+        }
+        let Some(script) = section.option("dhcpscript").map(|s| s.into_owned()) else {
+            continue;
+        };
+        if script == crate::device_ident::FINGERPRINT_SCRIPT_PATH {
+            continue;
+        }
+        report.conflict(
+            "dhcp",
+            format!("dnsmasq runs '{script}' on DHCP events"),
+            "dnsmasq's one DHCP event script, which StartWRT uses to identify devices",
+            Some(format!(
+                "remove '{script}' — StartWRT installs its own script there"
+            )),
+        );
+        if resolve {
+            section.remove_option("dhcpscript");
+            report.note("dhcp", format!("removed the DHCP event script '{script}'"));
+            report.reload.dnsmasq = true;
+        }
+    }
+}
+
+/// Every Remote Access mode closes WAN SSH sessions it does not admit.
+fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
+    const NEEDS: &str = "WAN access to the router through StartWRT's Remote Access setting, \
+                         which starts at Never";
+    let cfg = &mut cfgs["firewall"];
+    let mut removed = Vec::new();
+    for (index, section) in cfg.sections.iter().enumerate() {
+        if section.ty() != "rule"
+            || section.option("enabled").as_deref() == Some("0")
+            || section.option("dest").is_some()
+            || !matches!(section.option("src").as_deref(), Some("wan" | "*"))
+            || !section
+                .option("target")
+                .is_some_and(|t| t.eq_ignore_ascii_case("ACCEPT"))
+            || section
+                .option("name")
+                .is_some_and(|n| n.starts_with(crate::system::REMOTE_RULE_PREFIX))
+        {
+            continue;
+        }
+        let admitted = admin_ports(section);
+        if admitted.is_empty() {
+            continue;
+        }
+        let label = rule_label(section);
+        report.conflict(
+            "firewall",
+            format!("{label} admits {} from the WAN", admitted.join(", ")),
+            NEEDS,
+            Some(format!(
+                "remove {label} — set Remote Access in StartWRT to reach the router from the WAN"
+            )),
+        );
+        removed.push((index, label));
+    }
+    let mut open_zone = None;
+    for (index, section) in cfg.sections.iter().enumerate() {
+        if section.ty() == "zone"
+            && section.option("name").as_deref() == Some("wan")
+            && section
+                .option("input")
+                .is_some_and(|input| input.eq_ignore_ascii_case("ACCEPT"))
+        {
+            report.conflict(
+                "firewall",
+                "the 'wan' zone accepts every connection to the router".into(),
+                NEEDS,
+                Some("set the 'wan' zone's input to REJECT, OpenWrt's default".into()),
+            );
+            open_zone = Some(index);
+        }
+    }
+    if !resolve {
+        return;
+    }
+    if let Some(index) = open_zone {
+        cfg.sections[index].set_option("input", "REJECT");
+        report.note("firewall", "wan zone: input REJECT");
+        report.reload.firewall = true;
+    }
+    for (index, label) in removed.into_iter().rev() {
+        cfg.sections.remove(index);
+        report.note("firewall", format!("removed {label}"));
+        report.reload.firewall = true;
+    }
+}
+
+/// StartWRT accepts port-forwarded connections ahead of every forward rule.
+fn assert_forward_rules(cfgs: &Configs<'_>, report: &mut AdoptReport) {
+    for section in &cfgs["firewall"].sections {
+        if section.ty() != "rule"
+            || section.option("enabled").as_deref() == Some("0")
+            || section.option("dest").is_none()
+            || !matches!(section.option("src").as_deref(), Some("wan" | "*"))
+            || !section
+                .option("target")
+                .is_some_and(|t| t.eq_ignore_ascii_case("REJECT") || t.eq_ignore_ascii_case("DROP"))
+        {
+            continue;
+        }
+        let label = rule_label(section);
+        report.conflict(
+            "firewall",
+            format!("{label} blocks forwarded traffic from the WAN"),
+            "StartWRT accepts every connection that arrives through a port forward before \
+             the firewall's forward rules",
+            Some(format!(
+                "keep {label} — it no longer applies to connections that arrive through a \
+                 port forward"
+            )),
+        );
+    }
+}
+
+fn rule_label(section: &Section<'_>) -> String {
+    match section.option("name").or_else(|| section.name()) {
+        Some(name) => format!("rule '{name}'"),
+        None => "an unnamed rule".into(),
+    }
+}
+
+/// The admin ports a rule admits over TCP. An unset port list admits all of them.
+fn admin_ports(section: &Section<'_>) -> Vec<String> {
+    let words = |option: &str| -> Vec<String> {
+        section
+            .option(option)
+            .map(|v| v.split([' ', ',']).map(str::to_string).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .chain(section.list(option).into_iter().map(|v| v.into_owned()))
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let proto = words("proto");
+    let tcp = proto.is_empty()
+        || proto.iter().any(|p| {
+            matches!(
+                p.to_ascii_lowercase().as_str(),
+                "tcp" | "tcpudp" | "all" | "any" | "*" | "6"
+            )
+        });
+    if !tcp {
+        return Vec::new();
+    }
+    let ports = words("dest_port");
+    let covers = |port: u16| {
+        ports.is_empty()
+            || ports.iter().any(|word| {
+                let (low, high) = word
+                    .split_once(['-', ':'])
+                    .unwrap_or((word.as_str(), word.as_str()));
+                matches!(
+                    (low.parse::<u16>(), high.parse::<u16>()),
+                    (Ok(low), Ok(high)) if (low..=high).contains(&port)
+                )
+            })
+    };
+    WAN_ADMIN_PORTS
+        .iter()
+        .filter(|(port, _)| covers(*port))
+        .map(|(port, name)| format!("{name} ({port})"))
+        .collect()
+}

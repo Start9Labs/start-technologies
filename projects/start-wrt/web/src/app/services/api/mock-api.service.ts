@@ -44,6 +44,9 @@ import {
   ProfileUpdateInput,
   CheckInitializedRes,
   SetInitialPasswordReq,
+  AdoptApplyReq,
+  AdoptApplyRes,
+  AdoptStatusRes,
   SetupStatusRes,
   SetupFlashReq,
   SetupFlashStream,
@@ -286,6 +289,9 @@ export class MockApiService extends ApiService {
     )
   }
 
+  /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
+  private readonly adoptScenario = localStorage.getItem('mock:adopt')
+
   private mockSystemInfo: SystemInfoRes = {
     version: '1.4.0',
     // Echo the bundle's own stamp so mock mode never trips stale-UI detection.
@@ -295,6 +301,7 @@ export class MockApiService extends ApiService {
     theme: 'system',
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    imageInstall: !this.adoptScenario,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
@@ -1204,9 +1211,130 @@ export class MockApiService extends ApiService {
     return null
   }
 
-  async setupStatus(): Promise<SetupStatusRes> {
+  async setupStatus(_timeout?: number): Promise<SetupStatusRes> {
     await pauseFor(250)
-    return { setupMode: false, disk: { emmcFound: true, hasFirmware: true } }
+    return {
+      setupMode: false,
+      disk: { emmcFound: true, hasFirmware: true },
+      guest: this.guest,
+    }
+  }
+
+  private guest = !!this.adoptScenario
+
+  async adoptStatus(): Promise<AdoptStatusRes> {
+    await pauseFor(400)
+    if (!this.adoptScenario) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details:
+            "this router runs the StartWRT firmware image, which is already StartWRT's",
+        },
+      } as RPCErrorDetails)
+    }
+    const lan =
+      this.adoptScenario === 'readdress' ? '192.168.0.1' : '192.168.1.1'
+    const readdress = this.guest && this.adoptScenario === 'readdress'
+    const status = {
+      mode: 'apk',
+      adopted: !this.guest,
+      guest: this.guest,
+      currentLan: readdress ? '100.64.0.1' : lan,
+      lan,
+      warnings: [
+        "no 'wan6' interface — the WAN page will have nothing to show",
+      ],
+      blocked: false,
+    }
+    if (!this.guest) return { ...status, changes: [], conflicts: [] }
+    return {
+      ...status,
+      changes: [
+        ...(readdress
+          ? [{ file: 'network', what: 'lan: static 192.168.0.1/24' }]
+          : []),
+        { file: 'dhcp', what: 'lan: DHCP pool enabled' },
+        {
+          file: 'dhcp',
+          what: 'lan: the router serves IPv6 announcements and DHCPv6 (ra_management 1)',
+        },
+        { file: 'nlbwmon', what: 'daily archives in a persistent directory' },
+        { file: 'upnpd', what: 'miniupnpd disabled' },
+        {
+          file: 'firewall',
+          what: 'blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a device can be allowed to advertise on its page',
+        },
+        { file: 'dhcp', what: 'router.lan resolves to the router' },
+        {
+          file: 'firewall',
+          what: "Remote Access starts at Never, which closes SSH sessions to the router's WAN address",
+        },
+        {
+          file: 'luci',
+          what: 'LuCI is served over HTTPS only; http:// addresses redirect to https://',
+        },
+      ],
+      conflicts: [
+        ...(readdress
+          ? [
+              {
+                file: 'network',
+                found: 'LAN address 100.64.0.1 is outside the private ranges',
+                requirement:
+                  'a LAN address inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16',
+                remedy:
+                  "set the LAN to a static 192.168.0.1/24 (StartWRT's default) — devices will have to reconnect, and the router moves to http://192.168.0.1/",
+              },
+            ]
+          : []),
+        {
+          file: 'dhcp',
+          found: 'the LAN DHCP pool is disabled (ignore 1)',
+          requirement:
+            'dnsmasq serving DHCP on the LAN — device discovery, reservations and profiles all depend on it',
+          remedy: 'enable the LAN pool (remove `ignore 1`)',
+        },
+        {
+          file: 'upnpd',
+          found: 'miniupnpd is enabled',
+          requirement:
+            "StartWRT's own UPnP and PCP service, which uses the same ports",
+          remedy:
+            'disable miniupnpd — devices that open their own port forwards then need Allow automatic port forwarding turned on in StartWRT',
+        },
+      ],
+    }
+  }
+
+  async adoptApply(
+    params: AdoptApplyReq,
+    _timeout?: number,
+  ): Promise<AdoptApplyRes> {
+    const { currentLan, lan, changes, warnings, conflicts } =
+      await this.adoptStatus()
+    if (conflicts.length && !params.resolveConflicts) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details: [
+            "this router's configuration conflicts with what StartWRT needs:",
+            ...conflicts.map(
+              c =>
+                `  ${c.file}: ${c.found} — needs ${c.requirement} (confirming would ${c.remedy})`,
+            ),
+          ].join('\n'),
+        },
+      } as RPCErrorDetails)
+    }
+    await pauseFor(1500)
+    this.guest = false
+    if (lan !== currentLan) {
+      throw Object.assign(new Error('Network timeout'), { code: 0 })
+    }
+    return { lan, changes, warnings }
   }
 
   async setupFlash(

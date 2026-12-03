@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+
+# After uci-defaults, before network.
+START=15
+
+start() {
+    /usr/bin/startwrt-cli migrate 2>&1 | logger -t startwrt-migrate
+    /sbin/reload_config
+}

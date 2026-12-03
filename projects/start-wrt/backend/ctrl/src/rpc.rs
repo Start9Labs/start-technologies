@@ -1,12 +1,16 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::routing::post;
 use axum::Router;
-use rpc_toolkit::{Context, Middleware, RpcResponse, Server};
+use rpc_toolkit::yajrc::RpcMethod;
+use rpc_toolkit::{Context, Middleware, RpcRequest, RpcResponse, Server};
 use serde::{Deserialize, Serialize};
 use startos::middleware::auth::session::RpcSessionUpgrader;
 use startos::middleware::auth::Auth;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::prelude::*;
 use crate::ServerContext;
 
 /// Firmware build stamp shared by RPC metadata, headers and system.info.
@@ -38,12 +42,43 @@ impl<C: Context> Middleware<C> for FirmwareVersion {
     }
 }
 
+fn guest_refuses(guest: bool, method: &str) -> bool {
+    guest && !crate::adopt::guest_allows(method)
+}
+
+#[derive(Clone)]
+struct GuestMode(&'static AtomicBool);
+
+impl<C: Context> Middleware<C> for GuestMode {
+    type Metadata = rpc_toolkit::Empty;
+
+    async fn process_rpc_request(
+        &mut self,
+        _: &C,
+        _: Self::Metadata,
+        request: &mut RpcRequest,
+    ) -> Result<(), RpcResponse> {
+        if guest_refuses(self.0.load(Ordering::Relaxed), request.method.as_str()) {
+            return Err(RpcResponse::from_result(Err(Error::new(
+                eyre!("StartWRT is not managing this router yet"),
+                ErrorKind::InvalidRequest,
+            ))));
+        }
+        Ok(())
+    }
+}
+
 /// HTTP compatibility and optional encrypted RPC admission share one dispatch stack.
 pub fn router(ctx: ServerContext) -> Router {
+    router_gated(ctx, crate::adopt::guest_flag())
+}
+
+fn router_gated(ctx: ServerContext, guest: &'static AtomicBool) -> Router {
     let server = Server::new(
         move || std::future::ready(Ok(ctx.clone())),
         crate::main_api(),
     )
+    .middleware(GuestMode(guest))
     .middleware(Auth::new().with_local_auth().with_signature_auth())
     .middleware(FirmwareVersion);
     Router::new()

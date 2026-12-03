@@ -1,0 +1,133 @@
+#!/bin/sh
+installed=/tmp/startwrt.installed
+# Each held service's state before the transaction: absent, stopped or running.
+# The package's removal discards it.
+before=/tmp/startwrt.held-before
+adopted=
+[ "$(uci -q get startwrt.install.adopted)" = 1 ] && adopted=1
+held() {
+	hold avahi-daemon avahi-dbus-daemon libavahi-client
+	hold dbus dbus libdbus
+	hold nlbwmon nlbwmon && forget_counts
+}
+if [ "$1" = pre-commit ]; then
+	# A marker that outlived its own transaction describes no install in this one.
+	rm -f $installed $before
+	[ -n "$adopted" ] && exit 0
+	hold() {
+		state=absent
+		if [ -x /etc/init.d/"$1" ]; then
+			state=stopped
+			/etc/init.d/"$1" running 2>/dev/null && state=running
+		fi
+		echo "$1 $state" >>$before
+		return 1
+	}
+	held
+	exit 0
+fi
+# apk's database and world list the finished transaction.
+[ "$1" = post-commit ] || exit 0
+# An upgrade that failed after its pre-upgrade script leaves the daemon stopped.
+upgrading=/tmp/startwrt.upgrading
+if [ -e $upgrading ]; then
+	rm -f $upgrading
+	/etc/init.d/startwrt enabled && /etc/init.d/startwrt start
+fi
+fresh= first=
+if [ -e $installed ]; then
+	fresh=1
+	first=$(cat $installed)
+	rm -f $installed
+fi
+[ -z "$fresh" ] && [ -n "$adopted" ] && exit 0
+. /usr/share/startwrt/packages.sh
+
+# A config that arrived with one of StartWRT's dependencies did not exist before it.
+snapshot=/etc/startwrt/stock-config
+if [ -n "$first" ] && [ -f $snapshot/.manifest ]; then
+	for entry in $dependency_configs; do
+		config=${entry%%:*}
+		only_startwrt "${entry#*:}" || continue
+		# apk kept the router's own file and wrote the package's beside it.
+		[ -e "/etc/config/$config.apk-new" ] && continue
+		sed -i "/^$config /d" $snapshot/.manifest
+		echo "$config absent" >>$snapshot/.manifest
+		rm -f "$snapshot/$config"
+	done
+fi
+
+[ -n "$adopted" ] && { rm -f $before; exit 0; }
+# The services the hook disabled, which adoption starts.
+recorded() {
+	case " $(uci -q get startwrt.install.held) " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+record() {
+	recorded "$1" && return 0
+	uci -q set startwrt.install.held="$(echo $(uci -q get startwrt.install.held) "$1")"
+	uci -q commit startwrt
+}
+unrecord() {
+	recorded "$1" || return 0
+	rest=
+	for kept in $(uci -q get startwrt.install.held); do
+		[ "$kept" = "$1" ] || rest="$rest $kept"
+	done
+	if [ -n "$rest" ]; then
+		uci -q set startwrt.install.held="$(echo $rest)"
+	else
+		uci -q delete startwrt.install.held
+	fi
+	uci -q commit startwrt
+}
+# A service only StartWRT's dependencies need waits for adoption, which starts it.
+# One another package or the user enabled runs as on stock OpenWrt, and one the
+# user started stays running.
+hold() {
+	service=$1 init=/etc/init.d/$1
+	shift
+	[ -x "$init" ] || { unrecord "$service"; return 1; }
+	for package in "$@"; do
+		only_startwrt "$package" && continue
+		if recorded "$service"; then
+			unrecord "$service"
+			# Reversed, the order services stop in is the order they start in.
+			released="$service $released"
+		fi
+		return 1
+	done
+	was=$(sed -n "s/^$service //p" $before 2>/dev/null)
+	# The transaction that installed StartWRT ran no pre-commit of this hook.
+	if [ "$was" = absent ] || { [ -z "$was" ] && [ -n "$fresh" ] && ! recorded "$service"; }; then
+		"$init" disable 2>/dev/null
+		record "$service"
+	elif ! recorded "$service"; then
+		return 1
+	elif "$init" enabled 2>/dev/null; then
+		unrecord "$service"
+		return 1
+	fi
+	[ "$was" = running ] && return 1
+	# An upgrade of the service's package starts it.
+	"$init" stop 2>/dev/null
+	return 0
+}
+# The package started nlbwmon, which counted only this transaction.
+forget_counts() {
+	for _ in 1 2 3 4 5; do
+		pidof nlbwmon >/dev/null || break
+		sleep 1
+	done
+	# The package's default, on tmpfs.
+	[ "$(uci -q get nlbwmon.@nlbwmon[0].database_directory)" = /var/lib/nlbwmon ] &&
+		rm -rf /var/lib/nlbwmon
+}
+released=
+held
+for service in $released; do
+	/etc/init.d/"$service" enable 2>/dev/null
+	/etc/init.d/"$service" start 2>/dev/null
+done
+rm -f $before
+exit 0

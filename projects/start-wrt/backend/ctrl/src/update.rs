@@ -98,6 +98,13 @@ pub async fn update_system(
             progress: None,
         })
     };
+    if !crate::adopt::is_image_install() {
+        return Err(Error::other(
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
+        ));
+    }
+
     let platform = DeviceInfo::load()?.os.platform;
     let registry = registry.unwrap_or_else(|| {
         crate::system::read_registry_url()
@@ -289,7 +296,7 @@ fn progress_until_done(
     )
 }
 
-// Must match `keep.d/startwrt` in `build/stage-files.sh`.
+// Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
 fn write_pending_marker(target_ver: &str) {
