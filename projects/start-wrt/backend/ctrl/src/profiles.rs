@@ -3512,8 +3512,7 @@ pub struct EditArgs {
 }
 rpc_toolkit::reflect_ts!(EditArgs);
 
-/// A new profile reaches no other profile until the user allows it. The
-/// profile that owns the LAN keeps All and access to new profiles.
+/// Defaults direct LAN access to Same profile except for the LAN owner.
 fn new_profile_template(id: ProfileIdOpt, owns_lan: bool) -> Profile<ProfileIdOpt> {
     Profile {
         id,
@@ -4479,18 +4478,17 @@ config wifi-vlan
     }
 
     #[test]
-    fn new_profile_template_reaches_only_its_own_profile() {
+    fn non_lan_owner_template_defaults_to_same_profile() {
         let template = new_profile_template(guest_query(), false);
         assert!(matches!(template.lan_access, LanAccess::SameProfile));
-        assert!(!grants_access_to_new_profiles(&template));
+        assert!(!template.access_to_new_profiles);
         assert!(!template.owns_lan);
     }
 
     #[test]
-    fn lan_owning_profile_template_reaches_every_profile() {
+    fn lan_owner_template_defaults_to_all() {
         let template = new_profile_template(guest_query(), true);
         assert!(matches!(template.lan_access, LanAccess::All));
-        assert!(grants_access_to_new_profiles(&template));
         assert!(template.access_to_new_profiles);
         assert!(template.owns_lan);
     }
