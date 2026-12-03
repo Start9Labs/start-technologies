@@ -162,13 +162,16 @@ EOF
 
 	if [ -n "$WRT_RIG" ]; then
 		echo "console (rig $WRT_RIG)"
-		local status
-		if status=$(rig status 2>&1); then
+		local status err
+		err=$(mktemp)
+		# An SSH ProxyCommand may warn on stderr; only stdout is the rig's status.
+		if status=$(rig status 2>"$err"); then
 			status=${status//$'\n'/, }
 			grep -q '^running' <<<"$status" && ok "$status" || bad "router $status (startwrt-rig start)"
 		else
-			bad "rig unreachable: $status"
+			bad "rig unreachable: $(tail -n 1 "$err")"
 		fi
+		rm -f "$err"
 	else
 		echo "console ($WRT_CONSOLE)"
 		if [ -r "$WRT_CONSOLE" ] && [ -w "$WRT_CONSOLE" ]; then
