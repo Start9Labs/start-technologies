@@ -1,4 +1,5 @@
 #!/bin/sh /etc/rc.common
+# Replaces the smartdns package's init script, which generates its own config from UCI.
 START=19
 STOP=82
 USE_PROCD=1
@@ -8,7 +9,7 @@ CONF=/etc/smartdns/smartdns.conf
 start_service() {
     [ -f "$CONF" ] || return 0
     procd_open_instance
-    # Wait in the instance: netifd starts later in the boot sequence.
+    # Blocking start_service on loopback stalls boot before netifd starts.
     procd_set_param command /bin/sh -c '
         remaining=10
         until ip -4 addr show dev lo up | grep -q "inet 127\.0\.0\.1/"; do

@@ -134,7 +134,7 @@ make backup-fs-test          # backup-fs library tests except the /dev/fuse suit
 make container-runtime-test  # container runtime
 make start-os-scripts-test   # StartOS shell scripts (projects/start-os/build/tests)
 make bash-completion-test    # completion staging and lazy loading (requires bash-completion)
-make start-wrt-test          # StartWRT Rust crates
+make start-wrt-test          # StartWRT Rust crates and SmartDNS init script
 make release-notes-test      # changelog fragments, versions, release notes, signed commits, apt publish
 make package-ci-test         # shared GitHub/Forgejo service-package CI and generated-artifact orchestration (root npm dependencies)
 make -k generated-artifacts-check # regenerate and check man pages, TS bindings, and MCP catalog
