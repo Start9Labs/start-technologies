@@ -461,7 +461,11 @@ pub(super) async fn prepare_external_source(
 }
 
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    crate::disk::mount::filesystem::syscall::create_beneath(root, &confined_relative(path)?, true)
+    use std::os::fd::AsFd;
+
+    let relative = confined_relative(path)?;
+    let root = open_beneath(root, Path::new(""))?;
+    crate::disk::mount::filesystem::syscall::create_beneath(root.as_fd(), &relative, true).map(drop)
 }
 
 #[cfg(test)]

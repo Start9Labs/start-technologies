@@ -10,7 +10,7 @@ use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
 use serde::{Deserialize, Serialize};
 use tokio::fs::ReadDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -50,6 +50,7 @@ const RPC_DIR: &str = "media/startos/rpc"; // must not be absolute path
 pub const CONTAINER_RPC_SERVER_SOCKET: &str = "service.sock"; // must not be absolute path
 pub const HOST_RPC_SERVER_SOCKET: &str = "host.sock"; // must not be absolute path
 const CONTAINER_DHCP_TIMEOUT: Duration = Duration::from_secs(30);
+const CRASH_LOG_CAP: u64 = 64 * crate::CAP_1_KiB as u64;
 const HARDWARE_ACCELERATION_PATHS: &[&str] = &["/dev/dri", "/dev/nvidia*", "/dev/kfd"];
 const USERSPACE_FILESYSTEM_PATHS: &[&str] = &["/dev/fuse"];
 const VIRTUAL_NETWORKING_PATHS: &[&str] = &["/dev/net/tun"];
@@ -706,7 +707,8 @@ impl Drop for LxcContainer {
                         })
                         .await?;
                         if let Some(log) = log {
-                            let mut lines = BufReader::new(tokio::fs::File::from_std(log)).lines();
+                            let log = tokio::fs::File::from_std(log).take(CRASH_LOG_CAP);
+                            let mut lines = BufReader::new(log).lines();
                             while let Some(line) = lines.next_line().await? {
                                 let container = &**guid;
                                 tracing::error!(container, "{}", line);

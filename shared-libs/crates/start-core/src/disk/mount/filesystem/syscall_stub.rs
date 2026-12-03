@@ -48,11 +48,11 @@ pub fn open_beneath(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
-pub fn open_beneath_entry(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
-    unsupported()
-}
-
-pub fn create_beneath(_root: &Path, _relative: &Path, _directory: bool) -> Result<(), Error> {
+pub(crate) fn create_beneath(
+    _root: BorrowedFd,
+    _relative: &Path,
+    _directory: bool,
+) -> Result<OwnedFd, Error> {
     unsupported()
 }
 

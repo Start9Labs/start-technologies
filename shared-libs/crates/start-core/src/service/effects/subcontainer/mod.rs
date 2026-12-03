@@ -4,6 +4,7 @@ use imbl_value::InternedString;
 
 use crate::ImageId;
 use crate::disk::mount::confined::ConfinedMount;
+use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::guard::{GenericMountGuard, TMP_MOUNTPOINT};
 use crate::rpc_continuations::Guid;
@@ -49,7 +50,7 @@ pub async fn destroy_subcontainer_fs(
         .remove(&guid);
     if let Some(subcontainer) = subcontainer {
         #[cfg(target_os = "linux")]
-        {
+        let subcontainer = {
             let container_init = context
                 .seed
                 .persistent_container
@@ -58,15 +59,15 @@ pub async fn destroy_subcontainer_fs(
                 .or_not_found("lxc container")?
                 .pid()
                 .await?;
-            let chroot = subcontainer.attached.path().to_owned();
             tokio::task::spawn_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
-                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &chroot)
+                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), subcontainer.attached.path())?;
+                Ok::<_, Error>(subcontainer)
             })
             .await
-            .with_kind(ErrorKind::Unknown)??;
-        }
+            .with_kind(ErrorKind::Unknown)??
+        };
         context
             .seed
             .persistent_container
@@ -151,9 +152,14 @@ pub async fn create_subcontainer_fs(
             .get(&image_id)
             .map_or(false, |i| i.nvidia_container)
         {
-            let is_debian = tokio::fs::metadata(image.path().join("etc/debian_version"))
-                .await
-                .is_ok();
+            let probe = image.clone();
+            let is_debian = blocking_fs(move || {
+                let image = confined_fs::Dir::open(probe.path())?;
+                Ok(image
+                    .metadata("etc/debian_version")
+                    .is_ok_and(|meta| meta.kind == confined_fs::Kind::File))
+            })
+            .await?;
             if is_debian && tokio::fs::metadata(NVIDIA_OVERLAY_DEBIAN).await.is_ok() {
                 &[NVIDIA_OVERLAY_DEBIAN]
             } else if tokio::fs::metadata(NVIDIA_OVERLAY_GENERIC).await.is_ok() {
@@ -181,7 +187,7 @@ pub async fn create_subcontainer_fs(
             let owner = (crate::lxc::BASE_IDMAP.to_id, crate::lxc::BASE_IDMAP.to_id);
             blocking_fs(move || write_identity(&root, owner, &hostname, &hosts)).await?;
         }
-        let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel).await?;
+        let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel, ReadWrite).await?;
         let subcontainer_wrapper = Subcontainer {
             overlay,
             attached,

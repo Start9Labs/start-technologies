@@ -136,6 +136,17 @@ fn creates_renames_and_lists() {
 }
 
 #[test]
+fn limited_read_returns_no_partial_contents() {
+    let f = fixture();
+    let dir = Dir::open(&f.root).unwrap();
+    assert_eq!(dir.read_limited("inner/file", 6).unwrap(), b"stored");
+    assert_eq!(
+        dir.read_limited("inner/file", 5).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
 fn replace_file_replaces_a_link_without_writing_through_it() {
     let f = fixture();
     symlink(f.outside.join("secret"), f.root.join("inner/linked")).unwrap();

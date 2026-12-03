@@ -91,10 +91,9 @@ impl ServiceState {
 pub struct Subcontainer {
     pub(super) name: InternedString,
     pub(super) image_id: ImageId,
-    /// Host-side mount at a host-owned path.
-    pub(super) overlay: OverlayGuard<Arc<ConfinedMount>>,
-    /// The same filesystem beneath the container rootfs.
+    /// Detaches before the backing overlay is released.
     pub(super) attached: ConfinedMount,
+    pub(super) overlay: OverlayGuard<Arc<ConfinedMount>>,
     /// The attached mountpoint relative to the container rootfs.
     pub(super) rel: std::path::PathBuf,
 }

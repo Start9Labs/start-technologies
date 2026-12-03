@@ -79,8 +79,33 @@ fn is_directory(fd: &std::os::fd::OwnedFd) -> Result<bool, Error> {
     Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
 }
 
-/// Bind-mounts an entry beneath the volume onto a location beneath the rootfs.
-/// Each path resolves once, beneath its base, and the mount moves between descriptors.
+#[cfg(target_os = "linux")]
+fn invalid_mount_location() -> Error {
+    Error::new(
+        eyre!("{}", t!("service.effects.dependency.invalid-mount-location")),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+/// A mount target must resolve strictly below the container root.
+#[cfg(target_os = "linux")]
+fn require_descendant(
+    root: std::os::fd::BorrowedFd,
+    target: std::os::fd::BorrowedFd,
+) -> Result<(), Error> {
+    use crate::disk::mount::filesystem::syscall::same_mount;
+
+    let root_stat = nix::sys::stat::fstat(root).with_kind(ErrorKind::Filesystem)?;
+    let target_stat = nix::sys::stat::fstat(target).with_kind(ErrorKind::Filesystem)?;
+    if (root_stat.st_dev, root_stat.st_ino) == (target_stat.st_dev, target_stat.st_ino)
+        && same_mount(root, target)?
+    {
+        return Err(invalid_mount_location());
+    }
+    Ok(())
+}
+
+/// Binds a pinned volume entry onto a pinned location below the container root.
 #[cfg(target_os = "linux")]
 fn bind_beneath(
     volume: &Path,
@@ -96,22 +121,18 @@ fn bind_beneath(
     use nix::unistd::{UnlinkatFlags, unlinkat};
 
     use crate::disk::mount::filesystem::syscall::{
-        DetachedMount, create_beneath, open_beneath, open_beneath_entry, open_tree_attr_idmap_fd,
-        unmount_fd,
+        DetachedMount, create_beneath, open_beneath, open_beneath_dir, open_beneath_entry,
+        open_tree_attr_idmap_fd, unmount_fd,
     };
 
     let subpath = relative_components(subpath);
     let location = relative_components(location);
-    let name = location.file_name().ok_or_else(|| {
-        Error::new(
-            eyre!("mount location must name an entry below the container root"),
-            ErrorKind::InvalidRequest,
-        )
-    })?;
-    let source = match open_beneath_entry(volume, &subpath) {
+    let name = location.file_name().ok_or_else(invalid_mount_location)?;
+    let volume = open_beneath(volume, Path::new(""))?;
+    let rootfs = open_beneath(rootfs, Path::new(""))?;
+    let source = match open_beneath_entry(volume.as_fd(), &subpath) {
         Err(e) if missing(&e) && !readonly => {
-            create_beneath(volume, &subpath, !matches!(filetype, FileType::File))?;
-            open_beneath_entry(volume, &subpath)?
+            create_beneath(volume.as_fd(), &subpath, !matches!(filetype, FileType::File))?
         }
         source => source?,
     };
@@ -120,12 +141,18 @@ fn bind_beneath(
         FileType::Directory => true,
         FileType::Infer => is_directory(&source)?,
     };
-    match open_beneath_entry(rootfs, &location) {
+    let target = match open_beneath_entry(rootfs.as_fd(), &location) {
         Ok(existing) => {
+            require_descendant(rootfs.as_fd(), existing.as_fd())?;
             unmount_fd(existing.as_fd())?;
-            let existing = open_beneath_entry(rootfs, &location)?;
-            if is_directory(&existing)? != directory {
-                let parent = open_beneath(rootfs, location.parent().unwrap_or(Path::new("")))?;
+            let uncovered = open_beneath_entry(rootfs.as_fd(), &location)?;
+            if is_directory(&uncovered)? == directory {
+                uncovered
+            } else {
+                let parent = open_beneath_dir(
+                    rootfs.as_fd(),
+                    location.parent().unwrap_or(Path::new("")),
+                )?;
                 unlinkat(
                     &parent,
                     name,
@@ -136,17 +163,15 @@ fn bind_beneath(
                     },
                 )
                 .with_kind(ErrorKind::Filesystem)?;
+                create_beneath(rootfs.as_fd(), &location, directory)?
             }
         }
-        Err(e) if missing(&e) => {}
+        Err(e) if missing(&e) => create_beneath(rootfs.as_fd(), &location, directory)?,
         Err(e) => return Err(e),
-    }
-    create_beneath(rootfs, &location, directory)?;
-    let target = open_beneath_entry(rootfs, &location)?;
+    };
+    require_descendant(rootfs.as_fd(), target.as_fd())?;
     let detached = DetachedMount::from_fd(open_tree_attr_idmap_fd(source.as_fd(), userns, true)?);
-    if readonly {
-        detached.set_readonly(true)?;
-    }
+    detached.configure_bind(readonly)?;
     detached.attach_to_fd(target.as_fd())?;
     Ok(())
 }
@@ -783,6 +808,27 @@ mod test {
         }
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         assert!(!rootfs.join("mnt").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_locations_must_resolve_strictly_below_the_root() {
+        use std::os::fd::AsFd;
+
+        use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("child")).unwrap();
+        std::os::unix::fs::symlink("child", tmp.path().join("child-name")).unwrap();
+        std::os::unix::fs::symlink(".", tmp.path().join("root-name")).unwrap();
+        let root = open_beneath(tmp.path(), Path::new("")).unwrap();
+        let child = open_beneath_entry(root.as_fd(), Path::new("child-name")).unwrap();
+        require_descendant(root.as_fd(), child.as_fd()).unwrap();
+        let same = open_beneath_entry(root.as_fd(), Path::new("root-name")).unwrap();
+        assert_eq!(
+            require_descendant(root.as_fd(), same.as_fd()).unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        );
     }
 
     fn idmap(from_id: u32, to_id: u32, range: u32) -> IdMap {

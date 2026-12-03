@@ -161,29 +161,48 @@ pub fn open_tree_clone_fd(source: BorrowedFd, recursive: bool) -> Result<OwnedFd
 
 /// Pins a directory below the root, rejecting path and symlink escapes.
 pub fn open_beneath(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
-    open_beneath_with(base, relative, libc::O_DIRECTORY)
+    let base = cstr_path(base)?;
+    let root = fd_from_raw(
+        unsafe {
+            libc::open(
+                base.as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        } as i64,
+        "open root",
+    )?;
+    open_beneath_dir(root.as_fd(), relative)
 }
 
-/// Pins a file or directory below the root, rejecting path and symlink escapes.
-pub fn open_beneath_entry(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
-    open_beneath_with(base, relative, 0)
+/// Pins a directory relative to an already-open root.
+pub(crate) fn open_beneath_dir(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(root, relative, libc::O_DIRECTORY)
 }
 
-/// Creates missing components of a relative path below the root without escaping it.
-pub fn create_beneath(root: &Path, relative: &Path, directory: bool) -> Result<(), Error> {
+/// Pins an entry relative to an already-open root.
+pub(crate) fn open_beneath_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(root, relative, 0)
+}
+
+/// Creates missing components and pins the entry beneath an already-open root.
+pub(crate) fn create_beneath(
+    root: BorrowedFd,
+    relative: &Path,
+    directory: bool,
+) -> Result<OwnedFd, Error> {
     use nix::errno::Errno;
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::{Mode, mkdirat};
     let mut parent = std::path::PathBuf::new();
-    let components: Vec<_> = relative.iter().collect();
-    for (index, name) in components.iter().enumerate() {
-        let parent_fd = open_beneath(root, &parent)?;
-        let result = if directory || index + 1 < components.len() {
-            mkdirat(&parent_fd, *name, Mode::from_bits_truncate(0o755))
+    let mut components = relative.iter().peekable();
+    while let Some(name) = components.next() {
+        let parent_fd = open_beneath_dir(root, &parent)?;
+        let result = if directory || components.peek().is_some() {
+            mkdirat(&parent_fd, name, Mode::from_bits_truncate(0o755))
         } else {
             openat(
                 &parent_fd,
-                *name,
+                name,
                 OFlag::O_CREAT
                     | OFlag::O_EXCL
                     | OFlag::O_WRONLY
@@ -200,24 +219,13 @@ pub fn create_beneath(root: &Path, relative: &Path, directory: bool) -> Result<(
         parent.push(name);
     }
     if directory {
-        open_beneath(root, relative)?;
+        open_beneath_dir(root, relative)
     } else {
-        open_beneath_entry(root, relative)?;
+        open_beneath_entry(root, relative)
     }
-    Ok(())
 }
 
-fn open_beneath_with(base: &Path, relative: &Path, kind: libc::c_int) -> Result<OwnedFd, Error> {
-    let base = cstr_path(base)?;
-    let root = fd_from_raw(
-        unsafe {
-            libc::open(
-                base.as_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        } as i64,
-        "open root",
-    )?;
+fn open_beneath_with(root: BorrowedFd, relative: &Path, kind: libc::c_int) -> Result<OwnedFd, Error> {
     let path = cstr_path(if relative.as_os_str().is_empty() {
         Path::new(".")
     } else {

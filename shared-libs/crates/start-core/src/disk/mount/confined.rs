@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use confined_fs::Dir;
 
-use super::filesystem::syscall::{DetachedMount, open_tree_clone, unmount_fd};
+use super::filesystem::syscall::{DetachedMount, open_beneath, open_tree_clone_fd, unmount_fd};
 use super::filesystem::{FileSystem, MountType};
 use super::guard::{GenericMountGuard, TmpMountGuard};
 use crate::prelude::*;
@@ -24,9 +24,14 @@ pub struct ConfinedMount {
 }
 
 impl ConfinedMount {
-    /// Attaches a clone of the mount at a trusted path, creating the mountpoint.
-    pub async fn attach(source: &Path, root: &Dir, rel: &Path) -> Result<Self, Error> {
-        let source = source.to_owned();
+    /// Attaches a clone with independent propagation and the requested access restriction.
+    pub async fn attach(
+        source: &Path,
+        root: &Dir,
+        rel: &Path,
+        mount_type: MountType,
+    ) -> Result<Self, Error> {
+        let source = open_beneath(source, Path::new(""))?;
         let root = root.try_clone()?;
         let rel = rel.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -37,8 +42,12 @@ impl ConfinedMount {
                 result => result?,
             }
             let target = parent.open_dir(&name)?;
-            let mount = DetachedMount::from_fd(open_tree_clone(&source, true)?)
-                .attach_to_fd(target.as_fd())?;
+            let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true)?);
+            detached.set_private()?;
+            if mount_type == MountType::ReadOnly {
+                detached.set_readonly(true)?;
+            }
+            let mount = detached.attach_to_fd(target.as_fd())?;
             let path = PathBuf::from(format!(
                 "/proc/{}/fd/{}",
                 std::process::id(),
@@ -63,7 +72,7 @@ impl ConfinedMount {
         mount_type: MountType,
     ) -> Result<Self, Error> {
         let staging = TmpMountGuard::mount(filesystem, mount_type).await?;
-        let attached = Self::attach(staging.path(), root, rel).await;
+        let attached = Self::attach(staging.path(), root, rel, mount_type).await;
         staging.unmount().await?;
         attached
     }
@@ -132,9 +141,14 @@ mod tests {
         std::fs::write(source.join("marker"), b"mounted").unwrap();
         let root = Dir::open(&rootfs).unwrap();
 
-        let mount = ConfinedMount::attach(&source, &root, Path::new("media/startos/volume"))
-            .await
-            .unwrap();
+        let mount = ConfinedMount::attach(
+            &source,
+            &root,
+            Path::new("media/startos/volume"),
+            MountType::ReadWrite,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             std::fs::read(mount.path().join("marker")).unwrap(),
             b"mounted"
@@ -150,10 +164,41 @@ mod tests {
         assert_eq!(std::fs::read(source.join("marker")).unwrap(), b"mounted");
 
         assert!(
-            ConfinedMount::attach(&source, &root, Path::new("media/startos/volume"))
-                .await
-                .is_err()
+            ConfinedMount::attach(
+                &source,
+                &root,
+                Path::new("media/startos/volume"),
+                MountType::ReadWrite,
+            )
+            .await
+            .is_err()
         );
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires root + mount privileges"]
+    async fn readonly_attachment_keeps_a_writable_source_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let rootfs = tmp.path().join("rootfs");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&rootfs).unwrap();
+        let root = Dir::open(&rootfs).unwrap();
+        let mount = ConfinedMount::attach(&source, &root, Path::new("data"), MountType::ReadOnly)
+            .await
+            .unwrap();
+        std::fs::write(source.join("marker"), b"source is writable").unwrap();
+        assert_eq!(
+            std::fs::write(mount.path().join("marker"), b"write through attachment")
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+        mount.unmount(true).await.unwrap();
+        assert_eq!(
+            std::fs::read(source.join("marker")).unwrap(),
+            b"source is writable"
+        );
     }
 }

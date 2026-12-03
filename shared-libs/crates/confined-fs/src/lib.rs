@@ -138,6 +138,23 @@ impl Dir {
         Ok(bytes)
     }
 
+    /// Returns the complete file, or an error if it exceeds the byte limit.
+    pub fn read_limited(&self, rel: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+
+        let mut bytes = Vec::new();
+        self.open_file(rel)?
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file exceeds {limit} bytes"),
+            ));
+        }
+        Ok(bytes)
+    }
+
     /// Replaces the destination without following links.
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let (from_parent, from_name) = self.parent(from.as_ref())?;
@@ -211,13 +228,14 @@ impl Dir {
     ) -> io::Result<()> {
         let (parent, name) = self.parent(rel.as_ref())?;
         let temporary = temporary_name(name);
+        let mut file = parent.create_new(&temporary, 0)?;
         let result = (|| {
-            let mut file = parent.create_new(&temporary, 0)?;
             if let Some((uid, gid)) = owner {
                 std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
             }
             io::Write::write_all(&mut file, contents)?;
             file.sync_all()?;
+            drop(file);
             parent.rename(&temporary, name)?;
             parent.sync()
         })();
