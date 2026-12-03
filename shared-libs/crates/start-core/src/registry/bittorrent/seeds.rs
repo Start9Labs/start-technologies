@@ -435,19 +435,18 @@ mod tests {
                 & 0o777,
             0o700
         );
-        let mut listen = Some("127.0.0.1:0".parse()?);
+        let listen_addr = "127.0.0.1:0".parse()?;
         for _ in 0..2 {
             let service = SeedService::start(
                 catalog.clone(),
-                listen.map(|listen_addr| ListenerOptions {
+                Some(ListenerOptions {
                     listen_addr,
                     ..Default::default()
                 }),
                 CancellationToken::new(),
             )
             .await?;
-            listen = service.session.0.listen_addr();
-            assert!(listen.is_some());
+            assert!(service.session.0.listen_addr().is_some());
             service.refresh().await?;
             assert!(
                 service
@@ -472,13 +471,14 @@ mod tests {
         }
         let service = SeedService::start(
             catalog,
-            listen.map(|listen_addr| ListenerOptions {
+            Some(ListenerOptions {
                 listen_addr,
                 ..Default::default()
             }),
             CancellationToken::new(),
         )
         .await?;
+        let listen = service.session.0.listen_addr().unwrap();
         service.refresh().await?;
         let before = service.session.0.get(meta.info_hash.into()).unwrap();
         service.catalog.register(&path, &metadata).await?;
@@ -502,7 +502,7 @@ mod tests {
             .add_torrent(
                 AddTorrent::from_bytes(metadata.torrent.0.clone()),
                 Some(AddTorrentOptions {
-                    initial_peers: Some(vec![listen.unwrap()]),
+                    initial_peers: Some(vec![listen]),
                     disable_trackers: true,
                     ..Default::default()
                 }),
