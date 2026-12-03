@@ -24,6 +24,16 @@ const PACKAGES = [
   `startwrt-1.6.0-${BUILD}_aarch64_cortex-a53.apk`,
   `startwrt-1.6.0-${BUILD}_aarch64_generic.apk`,
 ]
+const PACKAGE_LIST = PACKAGES.join('\n')
+
+function releaseAssets(names) {
+  return names.map(asset => ({
+    state: 'uploaded',
+    ...(typeof asset === 'string' ? { name: asset } : asset),
+  }))
+}
+
+const json = value => `printf '%s\\n' '${JSON.stringify(value)}'`
 
 // Runs git in a fixture repository, unsigned, failing the test on error.
 const fixtureGit =
@@ -75,20 +85,28 @@ ${body}
   return { ...result, dir, files: () => readdirSync(dir).sort() }
 }
 
-// A run whose download saves the named packages, and whose commit is RUN_SHA.
-const run = names => `
+const run = (names, sha = RUN_SHA) => `
 BIN="$(mktemp -d)"
+trap 'rm -rf "$BIN"' EXIT
 cat > "$BIN/gha-artifact-download.sh" <<'SH'
 #!/bin/bash
+set -e
 echo "run-download $2 $3" >&2
-for name in ${names.join(' ')}; do touch "$4/$name"; done
+found=0
+for name in ${names.join(' ')}; do
+    [[ $name == $3 ]] || continue
+    touch "$4/$name"
+    found=1
+done
+if [ "$found" = 0 ]; then exit 3; fi
 SH
 cat > "$BIN/gha-run-commit.sh" <<'SH'
 #!/bin/bash
-echo ${RUN_SHA}
+echo ${sha}
 SH
 chmod +x "$BIN"/*.sh
 SCRIPT_DIR="$BIN"
+RUN_ID=42
 `
 
 test('the release files are the images, then the packages', t => {
@@ -168,9 +186,8 @@ for (const [name, builds, runSha, message] of [
       [],
       `
 gh() { return 1; }
-resolve_gha_run() { RUN_ID=42; RUN_SHA=${runSha}; }
-SCRIPT_DIR="$PWD/nowhere"
-pull_wrt_packages "${builds}" ${RUN_SHA} ${ARCHES}`,
+${run([], runSha)}
+pull_wrt_packages "${builds}" ${RUN_SHA} '${PACKAGE_LIST}'`,
     )
     assert.notEqual(status, 0)
     assert.match(stderr, new RegExp(message))
@@ -184,7 +201,7 @@ test('a version without packages pulls none and clears stale ones', t => {
     `
 gh() { echo "gh $*" >&2; exit 9; }
 resolve_gha_run() { echo resolved >&2; exit 9; }
-pull_wrt_packages ${BUILD} ${RUN_SHA}`,
+pull_wrt_packages ${BUILD} ${RUN_SHA} ''`,
   )
   assert.equal(status, 0, stderr)
   assert.deepEqual(files(), [])
@@ -196,13 +213,15 @@ test('the packages come from the run that built the registered images', t => {
     ['startwrt-1.6.0-0000000_aarch64_generic.apk'],
     `
 gh() { return 1; }
-resolve_gha_run() { RUN_ID=42; RUN_SHA=${RUN_SHA}; }
 ${run(PACKAGES)}
-pull_wrt_packages ${BUILD} ${RUN_SHA} ${ARCHES}`,
+pull_wrt_packages ${BUILD} ${RUN_SHA} '${PACKAGE_LIST}'`,
   )
   assert.equal(status, 0, stderr)
   assert.match(stderr, /run-download 42 startwrt-1\.6\.0-abc1234_\*\.apk/)
-  assert.deepEqual(files(), PACKAGES)
+  assert.deepEqual(
+    files().filter(file => file.endsWith('.apk')),
+    PACKAGES,
+  )
 })
 
 test('a run missing an architecture is refused', t => {
@@ -211,9 +230,8 @@ test('a run missing an architecture is refused', t => {
     [],
     `
 gh() { return 1; }
-resolve_gha_run() { RUN_ID=42; RUN_SHA=${RUN_SHA}; }
 ${run(PACKAGES.slice(0, 1))}
-pull_wrt_packages ${BUILD} ${RUN_SHA} ${ARCHES}`,
+pull_wrt_packages ${BUILD} ${RUN_SHA} '${PACKAGE_LIST}'`,
   )
   assert.notEqual(status, 0)
   assert.match(stderr, /missing startwrt-1\.6\.0-abc1234_aarch64_generic\.apk/)
@@ -226,13 +244,13 @@ test('a release that carries every package is their source, without a run', t =>
     `
 gh() {
     case "$1 $2" in
-        "release view") printf '%s\\n' CHANGELOG.md ${PACKAGES.join(' ')} ;;
+        "release view") ${json({ assets: releaseAssets(['CHANGELOG.md', ...PACKAGES]) })} ;;
         "release download") echo "release-download $*" >&2; touch "\${@: -2:1}" ;;
         *) exit 9 ;;
     esac
 }
 resolve_gha_run() { echo resolved >&2; exit 9; }
-pull_wrt_packages ${BUILD} ${RUN_SHA} ${ARCHES}`,
+pull_wrt_packages ${BUILD} ${RUN_SHA} '${PACKAGE_LIST}'`,
   )
   assert.equal(status, 0, stderr)
   for (const name of PACKAGES) {
@@ -258,11 +276,11 @@ test('a release carrying the packages of another commit is refused', t => {
     `
 gh() {
     case "$1 $2" in
-        "release view") printf '%s\\n' ${PACKAGES.join(' ')} ;;
+        "release view") ${json({ assets: releaseAssets(PACKAGES) })} ;;
         *) echo "gh $*" >&2; exit 9 ;;
     esac
 }
-pull_wrt_packages ${BUILD} ${OTHER_SHA} ${ARCHES}`,
+pull_wrt_packages ${BUILD} ${OTHER_SHA} '${PACKAGE_LIST}'`,
   )
   assert.notEqual(status, 0)
   assert.match(
@@ -272,24 +290,30 @@ pull_wrt_packages ${BUILD} ${OTHER_SHA} ${ARCHES}`,
   assert.doesNotMatch(stderr, /^gh /m)
 })
 
-test('a release carrying only some packages leaves them to the run', t => {
+test('an unfinished package upload leaves the set to the run', t => {
+  const assets = releaseAssets([
+    PACKAGES[0],
+    { name: PACKAGES[1], state: 'starter' },
+  ])
   const { status, stderr, files } = release(
     t,
     [],
     `
 gh() {
     case "$1 $2" in
-        "release view") printf '%s\\n' ${PACKAGES[0]} ;;
+        "release view") ${json({ assets })} ;;
         *) echo "gh $*" >&2; exit 9 ;;
     esac
 }
-resolve_gha_run() { RUN_ID=42; RUN_SHA=${RUN_SHA}; }
 ${run(PACKAGES)}
-pull_wrt_packages ${BUILD} ${RUN_SHA} ${ARCHES}`,
+pull_wrt_packages ${BUILD} ${RUN_SHA} '${PACKAGE_LIST}'`,
   )
   assert.equal(status, 0, stderr)
   assert.match(stderr, /run-download 42/)
-  assert.deepEqual(files(), PACKAGES)
+  assert.deepEqual(
+    files().filter(file => file.endsWith('.apk')),
+    PACKAGES,
+  )
 })
 
 test('pull with CLEAN=1 keeps the images it downloads', t => {
@@ -308,7 +332,6 @@ asset_url() {
 matches_commitment() { return 1; }
 start-cli() { echo image > "\${@: -1}/download"; }
 gh() { return 1; }
-tag_commit_sha() { echo ${RUN_SHA}; }
 release_commit_sha() { echo ${RUN_SHA}; }
 wrt_package_arches() { echo ${ARCHES}; }
 ${run(PACKAGES)}
@@ -485,17 +508,24 @@ release_commit_sha`,
   assert.equal(resolve('FORCE=1'), head)
 })
 
-test('pull expects the packages of the tagged tree, not HEAD', t => {
-  const { repo, git, shas } = history(t, BUILDS_PACKAGES, 'STARTWRT_DIR := x\n')
-  const [tagged] = shas
-  git('tag', 'start-wrt/v1.6.0', tagged)
-  const build = tagged.slice(0, 7)
-  const images = IMAGES.map(name => name.replace(BUILD, build))
-  const packages = PACKAGES.map(name => name.replace(BUILD, build))
-  const { status, stderr, files } = release(
-    t,
-    [],
-    `REPO_ROOT=${repo}
+for (const source of ['GitHub release', 'CI run']) {
+  test(`pull uses the tagged commit when downloading packages from the ${source}`, t => {
+    const { repo, git, shas } = history(
+      t,
+      BUILDS_PACKAGES,
+      'STARTWRT_DIR := x\n',
+    )
+    const [tagged] = shas
+    git('tag', 'start-wrt/v1.6.0', tagged)
+    const build = tagged.slice(0, 7)
+    const images = IMAGES.map(name => name.replace(BUILD, build))
+    const packages = PACKAGES.map(name => name.replace(BUILD, build))
+    const fromRun = source === 'CI run'
+    const assets = releaseAssets(fromRun ? [] : packages)
+    const { status, stderr, files, dir } = release(
+      t,
+      [],
+      `REPO_ROOT=${repo}
 load_registry_index() { :; }
 asset_url() {
     case "$2" in
@@ -506,19 +536,23 @@ asset_url() {
 matches_commitment() { return 0; }
 gh() {
     case "$1 $2" in
-        "release view") printf '%s\\n' ${packages.join(' ')} ;;
+        "release view") ${json({ assets })} ;;
         "release download") touch "\${@: -2:1}" ;;
         *) exit 9 ;;
     esac
 }
+${run(fromRun ? packages : [], tagged)}
 cmd_pull`,
-  )
-  assert.equal(status, 0, stderr)
-  assert.deepEqual(
-    files().filter(file => file.endsWith('.apk')),
-    packages,
-  )
-})
+    )
+    assert.equal(status, 0, stderr)
+    assert.equal(stderr.includes('run-download'), fromRun)
+    assert.deepEqual(
+      files().filter(file => file.endsWith('.apk')),
+      packages,
+    )
+    assert.equal(readFileSync(join(dir, '.gha-commit'), 'utf8').trim(), tagged)
+  })
+}
 
 test('a tree that builds packages without a parseable list fails closed', t => {
   const { repo, shas } = history(
@@ -568,20 +602,32 @@ test("this checkout's build.mk yields its package architectures", t => {
   assert.notEqual(stdout.trim(), '')
 })
 
-// pull-gha from run 42 of RUN_SHA, whose tree lists the given architectures.
 const pullGha = (arches, names) => `
 ${run([...IMAGES, ...names])}
-resolve_gha_run() { RUN_ID=42; RUN_SHA=${RUN_SHA}; }
+tag_commit_sha() { echo ${RUN_SHA}; }
 wrt_package_arches() { echo ${arches}; }
 cmd_pull_gha`
 
 test('pull-gha takes the packages its run built', t => {
   const { status, stderr, files } = release(t, [], pullGha(ARCHES, PACKAGES))
   assert.equal(status, 0, stderr)
-  assert.match(stderr, /run-download 42 startwrt-1\.6\.0-abc1234_\*\.apk/)
+  assert.match(stderr, /run-download 42 startwrt-\*\.apk/)
   assert.deepEqual(
     files().filter(file => file.endsWith('.apk')),
     PACKAGES,
+  )
+})
+
+test('pull-gha accepts image-only runs of a tree with package targets', t => {
+  const { status, stderr, files } = release(t, [], pullGha(ARCHES, []))
+  assert.equal(status, 0, stderr)
+  assert.deepEqual(
+    files().filter(file => file.endsWith('.img.gz')),
+    IMAGES,
+  )
+  assert.deepEqual(
+    files().filter(file => file.endsWith('.apk')),
+    [],
   )
 })
 
@@ -601,8 +647,53 @@ test('pull-gha of a tree without packages downloads none', t => {
   assert.doesNotMatch(stderr, /\.apk/)
 })
 
-test('the GitHub release drops packages of another build before uploading', t => {
+for (const [label, apks, ready] of [
+  ['every upload is complete', PACKAGES, true],
+  ['a package is missing', PACKAGES.slice(0, 1), false],
+  [
+    'an upload is unfinished',
+    [PACKAGES[0], { name: PACKAGES[1], state: 'starter' }],
+    false,
+  ],
+]) {
+  test(`release progress with notes and changelog: ${label}`, t => {
+    const draft = {
+      isDraft: true,
+      body: '<summary>Full changelog</summary>',
+      assets: releaseAssets([
+        'CHANGELOG.md',
+        'release-notes.json',
+        'signatures.tar.gz',
+        ...apks,
+      ]),
+    }
+    const { status, stdout, stderr } = release(
+      t,
+      [],
+      `
+git() { :; }
+tag_commit_sha() { echo ${RUN_SHA}; }
+wrt_package_arches() { echo ${ARCHES}; }
+missing_registry_assets() { echo img; }
+gh() { ${json(draft)}; }
+detect_progress
+printf 'draft=%s sign=%s\\n' "\${DONE[create-gh-release]:-}" "\${DONE[sign]:-}"`,
+    )
+    assert.equal(status, 0, stderr)
+    assert.equal(stdout, ready ? 'draft=1 sign=1\n' : 'draft= sign=\n')
+  })
+}
+
+test('repairing a draft preserves identical packages and drops stale assets before replacing packages', t => {
   const stale = 'startwrt-1.6.0-0000000_aarch64_generic.apk'
+  const digest = 'c'.repeat(64)
+  const assets = releaseAssets([
+    'CHANGELOG.md',
+    'signatures.tar.gz',
+    stale,
+    { name: PACKAGES[0], digest: `sha256:${digest}` },
+    { name: PACKAGES[1], state: 'starter' },
+  ])
   const { status, stderr } = release(
     t,
     [...IMAGES, ...PACKAGES],
@@ -615,10 +706,11 @@ seed_notes() { :; }
 edit_notes_bundle() { :; }
 release_body() { :; }
 node() { :; }
+sha256_of() { echo ${digest}; }
 gh() {
     case "$*" in
         *"--json isDraft"*) return 0 ;;
-        *"--json assets"*) printf '%s\\n' CHANGELOG.md ${stale} ${PACKAGES.join(' ')} ;;
+        *"--json assets"*) ${json({ assets })} ;;
         "release delete-asset"*) echo "deleted \${@: -2:1}" >&2 ;;
         "release upload"*) echo "uploaded $*" >&2 ;;
         "release edit"*) ;;
@@ -628,9 +720,14 @@ gh() {
 cmd_create_gh_release`,
   )
   assert.equal(status, 0, stderr)
-  const deleted = stderr.match(/^deleted .*$/gm) ?? []
-  assert.deepEqual(deleted, [`deleted ${stale}`])
-  const upload = stderr.indexOf(PACKAGES.join(' '))
-  assert.ok(upload > 0, stderr)
-  assert.ok(stderr.indexOf(`deleted ${stale}`) < upload, stderr)
+  const actions = stderr
+    .split('\n')
+    .filter(line => /^(deleted|uploaded) /.test(line))
+  assert.deepEqual(actions.slice(0, 2), [
+    'deleted signatures.tar.gz',
+    `deleted ${stale}`,
+  ])
+  assert.ok(actions[2].includes(PACKAGES[1]), stderr)
+  assert.ok(!actions[2].includes(PACKAGES[0]), stderr)
+  assert.ok(actions[3].includes('release-notes.json'), stderr)
 })
