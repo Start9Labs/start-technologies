@@ -18,8 +18,8 @@
 //! recreated. Records, ownership and the directory live in memory;
 //! clients re-assert within 180 s of a restart.
 //!
-//! DHCPv6 names come from live, bound leases. The lease hosts files are wake-up
-//! signals, not evidence that an address is still leased.
+//! DHCPv6 names come from odhcpd's bound leases. Its hosts files outlive
+//! expired leases and only wake the refresher.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
@@ -161,6 +161,7 @@ struct Injector {
 struct ProfileNet {
     /// UCI interface name, e.g. "lan" / "guest".
     interface: String,
+    /// The interface's Linux device.
     device: String,
     gateway: Ipv4Addr,
     /// Firewall zone, for the `lan_access` visibility relation.
@@ -244,14 +245,9 @@ impl HostNames {
             let iface = &profile.interface;
             let link = profile.device.as_str();
             for lease in &device.leases {
-                if lease.valid == 0
-                    || !lease.flags.iter().any(|f| f == "bound")
-                    || !servable_name(&lease.hostname)
-                    || lease.hostname.ends_with(['-', '_'])
-                {
+                let Some(name) = lease.served_name() else {
                     continue;
-                }
-                let name = lease.hostname.to_ascii_lowercase();
+                };
                 let claim = claims.get(&name);
                 let needs_assignment =
                     !snapshot.unfiltered.contains(iface) && is_bogus_hostname(&name, bogus);
@@ -795,7 +791,7 @@ fn add_hosts_file(claims: &mut Claims, content: &str) {
         };
         for name in fields.map(str::to_ascii_lowercase) {
             let canonical = name.strip_suffix('.').unwrap_or(&name);
-            let label = canonical.strip_suffix(&lan_suffix).unwrap_or(&name);
+            let label = canonical.strip_suffix(&lan_suffix).unwrap_or(canonical);
             if label.is_empty() || label.contains('.') {
                 continue;
             }
@@ -830,6 +826,13 @@ struct Dhcpv6Lease {
 }
 
 impl Dhcpv6Lease {
+    /// The lowercase name odhcpd's hosts file gives a bound lease.
+    fn served_name(&self) -> Option<String> {
+        let bound = self.valid != 0 && self.flags.iter().any(|f| f == "bound");
+        (bound && servable_name(&self.hostname) && !self.hostname.ends_with(['-', '_']))
+            .then(|| self.hostname.to_ascii_lowercase())
+    }
+
     fn ethernet_mac(&self) -> Option<String> {
         let mac = self
             .duid
@@ -2874,11 +2877,19 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         withdrawn["ipv6-addr"][0]["valid-lifetime"] = serde_json::json!(0);
         let mut offered = dhcpv6_lease("00030001020000000013", "tv", "fd00:1::13");
         offered["flags"] = serde_json::json!([]);
+        let refused = dhcpv6_lease("00030001020000000014", "radio-", "fd00:1::14");
         let active = active_dhcpv6(&[
-            ("br-lan.1", vec![desktop, expired, withdrawn, offered]),
+            (
+                "br-lan.1",
+                vec![desktop, expired, withdrawn, offered, refused],
+            ),
             (
                 "wan",
-                vec![dhcpv6_lease("00030001020000000020", "monitor", "fd00:2::20")],
+                vec![dhcpv6_lease(
+                    "00030001020000000020",
+                    "monitor",
+                    "fd00:2::20",
+                )],
             ),
         ]);
         let hosts = read_fixture_names(&snapshot, &[], "", &[], &active).await;
@@ -2927,7 +2938,11 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             ),
             (
                 "br-lan.102",
-                vec![dhcpv6_lease("00030001ab0000000008", "localhost", "fd00:66::8")],
+                vec![dhcpv6_lease(
+                    "00030001ab0000000008",
+                    "localhost",
+                    "fd00:66::8",
+                )],
             ),
         ]);
         let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active).await;
@@ -3109,6 +3124,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
                 ("router".into(), claim(&["192.168.0.1"], &["fd00::1"])),
                 ("nas".into(), claim(&["192.168.0.50"], &[])),
                 ("nas-alias".into(), claim(&["192.168.0.50"], &[])),
+                ("bare".into(), claim(&["10.0.0.1"], &[])),
             ]),
             "odhcpd's file and dnsmasq.init's unrenamed one are not the router's"
         );
@@ -3171,7 +3187,10 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             &leases,
             "fd00:1::99 printer\n",
             &[
-                ("dhcp.cfg01411c", "192.168.1.1 router\n192.168.1.50 nas.lan.\n"),
+                (
+                    "dhcp.cfg01411c",
+                    "192.168.1.1 router\n192.168.1.50 nas.lan.\n",
+                ),
                 ("dhcp.dns_guest", "192.168.101.1 router\n"),
             ],
             &active,
@@ -3206,8 +3225,18 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         let mut claims = Claims::new();
         add_hosts_file(&mut claims, "192.168.1.50 nas\n");
         let mut hosts = HostNames::default();
-        hosts.add_dhcpv6(&snapshot, &active, &BTreeMap::new(), &neighbors, &[], &claims);
-        assert_eq!(render_hosts(&snapshot, &reach, &hosts)[0], "fd00:1::50 nas.lan\n");
+        hosts.add_dhcpv6(
+            &snapshot,
+            &active,
+            &BTreeMap::new(),
+            &neighbors,
+            &[],
+            &claims,
+        );
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[0],
+            "fd00:1::50 nas.lan\n"
+        );
     }
 
     #[tokio::test]

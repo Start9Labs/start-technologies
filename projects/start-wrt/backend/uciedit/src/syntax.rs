@@ -833,7 +833,7 @@ impl<'a> Token<'a> {
     }
 }
 
-/// The value OpenWrt's `config_get_bool` accepts before applying its default.
+/// The value OpenWrt's `config_get_bool` reads. None where it falls back to its default.
 pub fn uci_bool(value: &str) -> Option<bool> {
     match value {
         "0" | "no" | "off" | "false" | "disabled" => Some(false),
