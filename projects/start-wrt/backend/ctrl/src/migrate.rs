@@ -1009,7 +1009,11 @@ config forwarding
         let migration = Migration::ConfigureDnsListenerAddress;
         let dir = router(Some(&pending(migration)), true);
         let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
-        write(&dir, "etc/config/network", &format!("{loopback}\n{PPPOE_WAN}"));
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
 
