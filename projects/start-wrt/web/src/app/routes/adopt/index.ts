@@ -1,12 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common'
-import {
-  Component,
-  computed,
-  DestroyRef,
-  DOCUMENT,
-  inject,
-  signal,
-} from '@angular/core'
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { Router } from '@angular/router'
 import { getErrorMessage, pauseFor } from '@start9labs/shared'
@@ -256,7 +249,6 @@ export default class Adopt {
   private readonly auth = inject(AuthService)
   private readonly connection = inject(ConnectionService)
   private readonly destroyRef = inject(DestroyRef)
-  private readonly document = inject(DOCUMENT)
   private readonly i18n = inject(i18nPipe)
   private readonly router = inject(Router)
 
@@ -360,13 +352,6 @@ export default class Adopt {
   /** Empty once the router reports the apply finished. */
   private async unfinished(deadline: number): Promise<string> {
     const readdressed = this.readdressed()
-    // The opt-in screen is served under a name, which follows the router.
-    if (readdressed) {
-      this.connection.reconnectAt(
-        this.document.location.origin,
-        this.i18n.transform('Reconnecting to the new address…'),
-      )
-    }
     while (!this.destroyRef.destroyed) {
       let answered = false
       try {
@@ -374,8 +359,16 @@ export default class Adopt {
         if (!guest) return ''
         answered = true
       } catch (e: unknown) {
-        if (isNetworkError(e) && !readdressed) {
-          this.connection.reportUnreachable()
+        if (isNetworkError(e)) {
+          this.connection.reportUnreachable(
+            readdressed
+              ? {
+                  message: this.i18n.transform(
+                    'Reconnecting to the new address…',
+                  ),
+                }
+              : {},
+          )
         }
       }
       // A client waiting for its new lease outlasts the deadline.

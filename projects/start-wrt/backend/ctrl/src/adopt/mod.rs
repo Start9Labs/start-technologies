@@ -53,8 +53,6 @@ const HELD_OPTION: &str = "held";
 /// The apk's name for our smartdns init; the stock name is smartdns's own.
 pub const OWNED_SMARTDNS_INIT: &str = "/etc/init.d/startwrt-smartdns";
 
-/// Profile subnets are /24s carved from the LAN's /16.
-pub const LAN_NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 const LAN_IP6ASSIGN: &str = "60";
 /// Survives reboot and sysupgrade; nlbwmon's default is on tmpfs.
 const NLBWMON_DATA_DIR: &str = "/etc/nlbwmon/data";
@@ -205,17 +203,19 @@ async fn pending_scope(marker: &Path) -> Option<Scope> {
 
 /// Marks writes whose reloads have not run; returns the reloads an earlier
 /// interrupted apply owes within this scope.
-async fn begin_writes(marker: &Path, scope: Scope) -> ReloadSet {
+async fn begin_writes(marker: &Path, scope: Scope) -> Result<ReloadSet, Error> {
     let pending = pending_scope(marker).await;
     let widest = match pending {
         Some(Scope::Full) => Scope::Full,
         _ => scope,
     };
-    let _ = tokio::fs::write(marker, widest.marker()).await;
-    match pending {
+    tokio::fs::write(marker, widest.marker())
+        .await
+        .with_kind(ErrorKind::Filesystem)?;
+    Ok(match pending {
         Some(_) => ReloadSet::all(scope),
         None => ReloadSet::default(),
-    }
+    })
 }
 
 /// A guest apply leaves a full apply's reloads owed.
@@ -520,12 +520,22 @@ async fn save_stock_configs(uci_root: &Path, state_dir: &Path) -> Result<(), Err
     Ok(())
 }
 
-/// Touches no services. A dry run or an unresolved conflict writes nothing.
-/// A full adopt stays unrecorded until [`record_adopted`].
-pub async fn adopt_configs(
+#[cfg(test)]
+async fn adopt_configs(
     uci_root: &Path,
     state_dir: &Path,
     opts: Options,
+) -> Result<AdoptReport, Error> {
+    configure(uci_root, state_dir, opts, None, &[]).await
+}
+
+/// Refusing a preflight leaves the service reload marker untouched.
+async fn configure(
+    uci_root: &Path,
+    state_dir: &Path,
+    opts: Options,
+    mut reload_marker: Option<&Path>,
+    external_conflicts: &[Conflict],
 ) -> Result<AdoptReport, Error> {
     let install = read_install(uci_root).await?;
     let mut report = AdoptReport {
@@ -550,6 +560,7 @@ pub async fn adopt_configs(
         .exists();
 
     let mut retries = 4;
+    let mut owed = ReloadSet::default();
     loop {
         let bytes = uciedit::read_all(uci_root, assert::ASSERTED).await?;
         let frozen = {
@@ -563,10 +574,7 @@ pub async fn adopt_configs(
                     opts.resolve,
                     &mut report,
                 )?,
-                Scope::Guest => {
-                    let prefix = assert::assert_uhttpd(&mut cfgs, &mut report);
-                    assert::assert_luci(&mut cfgs, prefix.as_deref(), &mut report);
-                }
+                Scope::Guest => assert::assert_luci_proxy(&mut cfgs, &mut report),
             }
             for name in assert::ASSERTED {
                 if !report.touched(name) {
@@ -598,6 +606,7 @@ pub async fn adopt_configs(
                 ),
             );
         }
+        report.conflicts.extend_from_slice(external_conflicts);
         if opts.dry_run {
             return Ok(report);
         }
@@ -615,6 +624,9 @@ pub async fn adopt_configs(
             tokio::fs::copy(&smartdns_conf, &saved).await.map_err(|e| {
                 Error::new(eyre!("adopt: saving {saved:?}: {e}"), ErrorKind::Filesystem)
             })?;
+        }
+        if let Some(marker) = reload_marker.take() {
+            owed = begin_writes(marker, opts.scope).await?;
         }
         // A partial write must not be mistaken for stock.
         if opts.scope == Scope::Full {
@@ -640,7 +652,7 @@ pub async fn adopt_configs(
     if opts.scope == Scope::Guest {
         write_install(uci_root, false, MODE_APK).await?;
     }
-
+    report.reload = report.reload.union(owed);
     Ok(report)
 }
 
@@ -751,7 +763,7 @@ pub async fn follow_guest_portal() -> Result<bool, Error> {
     Ok(true)
 }
 
-/// [`adopt_configs`] on the live system, plus the service reloads.
+/// Reports success after required service reloads succeed.
 pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     if is_image_install() {
         return Err(Error::new(
@@ -765,29 +777,38 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     };
     let uci_root = Path::new("/etc/config");
     let marker = Path::new(RELOAD_PENDING_PATH);
-    // A retry finds the interrupted apply's edits already written.
-    let owed = match opts.dry_run {
-        true => ReloadSet::default(),
-        false => begin_writes(marker, opts.scope).await,
+    let mut include_report = AdoptReport::default();
+    let pending_includes = if opts.scope == Scope::Full {
+        Some(includes::plan(
+            Path::new(includes::STAGED),
+            Path::new(includes::LIVE),
+            &mut include_report,
+        )?)
+    } else {
+        None
     };
-    let mut report = adopt_configs(uci_root, Path::new(STATE_DIR), opts).await?;
-    report.reload = report.reload.union(owed);
-    if opts.scope == Scope::Guest {
-        reload_services(&report).await;
-        end_writes(marker, Scope::Guest).await;
+    let mut report = configure(
+        uci_root,
+        Path::new(STATE_DIR),
+        opts,
+        Some(marker),
+        &include_report.conflicts,
+    )
+    .await?;
+    let Some(pending_includes) = pending_includes else {
+        if !opts.dry_run {
+            reload_services(&report).await?;
+            end_writes(marker, Scope::Guest).await;
+        }
         return Ok(report);
-    }
-    let includes = includes::sync(
-        Path::new(includes::STAGED),
-        Path::new(includes::LIVE),
-        !opts.dry_run,
-        &mut report,
-    );
+    };
+    report.changes.extend(include_report.changes);
+    report.reload = report.reload.union(include_report.reload);
     effects::note(Path::new("/etc"), &mut report);
     if opts.dry_run {
-        includes?;
         return Ok(report);
     }
+    pending_includes.apply()?;
 
     // Best-effort: the stock service may be absent.
     if Path::new(OWNED_SMARTDNS_INIT).exists() {
@@ -812,19 +833,17 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
         report.reload.dnsmasq = true;
         report.reload.odhcpd = true;
     }
-    reload_services(&report).await;
-    end_writes(marker, Scope::Full).await;
+    reload_services(&report).await?;
+    migrated?;
     if report.first_adopt {
         effects::start_services().await;
     } else {
         effects::refresh_avahi(Path::new("/etc")).await;
     }
-    // A failure leaves the opt-in unrecorded; the retry is a first adopt again.
-    includes?;
-    migrated?;
     if report.first_adopt {
         record_adopted(uci_root).await?;
     }
+    end_writes(marker, Scope::Full).await;
     // Withdraws option 114 from devices joining an adopted router.
     if let Err(e) = crate::captive::disable_guest_portal().await {
         tracing::warn!("adopt: guest portal teardown: {e}");
@@ -832,7 +851,7 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     Ok(report)
 }
 
-async fn reload_services(report: &AdoptReport) {
+async fn reload_services(report: &AdoptReport) -> Result<(), Error> {
     for (service, arg, wanted) in [
         ("network", "reload", report.reload.network),
         ("firewall", "reload", report.reload.firewall),
@@ -842,16 +861,40 @@ async fn reload_services(report: &AdoptReport) {
         ("uhttpd", "restart", report.reload.uhttpd),
         ("miniupnpd", "stop", report.reload.miniupnpd),
     ] {
-        if wanted {
-            let _ = crate::run_quiet_async(
-                tokio::process::Command::new(format!("/etc/init.d/{service}")).arg(arg),
-            )
-            .await;
+        if !wanted {
+            continue;
         }
+        let init = format!("/etc/init.d/{service}");
+        let init = Path::new(&init);
+        if matches!(service, "uhttpd" | "miniupnpd") && !init.is_file() {
+            continue;
+        }
+        if service == "miniupnpd" && !init_script_status(init, "running").await?.success() {
+            continue;
+        }
+        run_init_script(init, arg).await?;
     }
     if report.reload.uhttpd {
-        wait_for_port_80().await;
+        wait_for_port_80().await?;
     }
+    Ok(())
+}
+
+async fn init_script_status(init: &Path, arg: &str) -> Result<std::process::ExitStatus, Error> {
+    crate::run_quiet_async(tokio::process::Command::new(init).arg(arg))
+        .await
+        .with_ctx(|_| (ErrorKind::Network, format!("{} {arg}", init.display())))
+}
+
+async fn run_init_script(init: &Path, arg: &str) -> Result<(), Error> {
+    let status = init_script_status(init, arg).await?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("{} {arg} failed: {status}", init.display()),
+            ErrorKind::Network,
+        ));
+    }
+    Ok(())
 }
 
 fn print_report(report: &AdoptReport, opts: Options) {
@@ -949,18 +992,15 @@ pub async fn run_adopt(dry_run: bool, resolve: bool) -> Result<(), Error> {
     let report = apply(opts).await?;
     print_report(&report, opts);
 
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/startwrt").arg("enable"))
-            .await;
+    let init = Path::new("/etc/init.d/startwrt");
+    run_init_script(init, "enable").await?;
     // The package's install scripts already started the daemon a repair finds running.
-    let restart = match report.first_adopt || report.reload.uhttpd {
-        true => "restart",
-        false => "start",
+    let action = if report.first_adopt || report.reload.uhttpd {
+        "restart"
+    } else {
+        "start"
     };
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/startwrt").arg(restart))
-            .await;
-    Ok(())
+    run_init_script(init, action).await
 }
 
 /// The daemon restarts in guest mode.
@@ -984,13 +1024,9 @@ pub async fn run_prepare() -> Result<(), Error> {
          to review and confirm, or run `startwrt-cli adopt --dry-run`. LuCI is still at \
          {luci}."
     );
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/startwrt").arg("enable"))
-            .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/startwrt").arg("restart"))
-            .await;
-    Ok(())
+    let init = Path::new("/etc/init.d/startwrt");
+    run_init_script(init, "enable").await?;
+    run_init_script(init, "restart").await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
@@ -1079,20 +1115,19 @@ pub fn adopt<C: CtrlContext + Clone>() -> ParentHandler<C> {
 }
 
 /// uhttpd releases :80 a moment after its restart.
-async fn wait_for_port_80() {
+async fn wait_for_port_80() -> Result<(), Error> {
     use std::net::{Ipv6Addr, SocketAddr};
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 80));
     for _ in 0..10 {
         if daemon_can_bind(addr) {
-            return;
+            return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    eprintln!(
-        "StartWRT: port 80 is still held by another service (usually uhttpd). \
-         StartWRT's web UI cannot start until it is free — check \
-         `uci show uhttpd` and restart uhttpd."
-    );
+    Err(Error::new(
+        eyre!("port 80 is still held by another service — check the uhttpd listeners"),
+        ErrorKind::Network,
+    ))
 }
 
 /// Binds as the daemon's HTTP listener does, so a running daemon's own socket
@@ -1164,12 +1199,11 @@ mod tests {
     async fn a_guest_apply_leaves_an_interrupted_full_apply_owed() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("reload");
-        assert!(!reloads_all(begin_writes(&marker, Scope::Full).await));
-        // Interrupted: no end_writes.
-        let guest = begin_writes(&marker, Scope::Guest).await;
+        assert!(!reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
+        let guest = begin_writes(&marker, Scope::Guest).await.unwrap();
         assert!(guest.uhttpd && !guest.network && !guest.miniupnpd);
         end_writes(&marker, Scope::Guest).await;
-        assert!(reloads_all(begin_writes(&marker, Scope::Full).await));
+        assert!(reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
         end_writes(&marker, Scope::Full).await;
         assert!(!marker.exists());
     }
@@ -1178,17 +1212,17 @@ mod tests {
     async fn a_full_apply_after_an_interrupted_guest_apply_reloads_everything() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("reload");
-        begin_writes(&marker, Scope::Guest).await;
-        assert!(reloads_all(begin_writes(&marker, Scope::Full).await));
+        begin_writes(&marker, Scope::Guest).await.unwrap();
+        assert!(reloads_all(begin_writes(&marker, Scope::Full).await.unwrap()));
         end_writes(&marker, Scope::Full).await;
-        let clean = begin_writes(&marker, Scope::Guest).await;
+        let clean = begin_writes(&marker, Scope::Guest).await.unwrap();
         assert!(!clean.uhttpd);
         end_writes(&marker, Scope::Guest).await;
         assert!(!marker.exists());
 
         // An older binary's empty marker.
         std::fs::write(&marker, b"").unwrap();
-        begin_writes(&marker, Scope::Guest).await;
+        begin_writes(&marker, Scope::Guest).await.unwrap();
         end_writes(&marker, Scope::Guest).await;
         assert!(marker.exists());
     }
@@ -1201,6 +1235,14 @@ mod tests {
         assert!(daemon_can_bind(daemon.local_addr().unwrap()));
         let uhttpd = std::net::TcpListener::bind(any).unwrap();
         assert!(!daemon_can_bind(uhttpd.local_addr().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_init_action_returns_an_error() {
+        let error = run_init_script(Path::new("/bin/false"), "reload")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("/bin/false reload failed"));
     }
 
     #[test]
@@ -1398,6 +1440,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_admin_profile_owns_the_stock_wan_forwarding() {
+        let (_tmp, uci_root, state) = setup();
+        adopt(&uci_root, &state).await;
+
+        let text = read(&uci_root, "firewall");
+        let arena = Arena::new();
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        let mut names = Vec::new();
+        firewall
+            .try_each(|name, forwarding: uciedit::openwrt::FirewallForwarding| {
+                if forwarding.src == "lan" && forwarding.dest == "wan" {
+                    names.push(name.map(str::to_owned));
+                }
+                Ok::<_, Error>(())
+            })
+            .unwrap();
+        assert_eq!(names, [Some("profile_lan_wan".to_string())]);
+    }
+
+    #[tokio::test]
     async fn keeps_the_users_lan_address() {
         let (_tmp, uci_root, state) = setup();
         let report = adopt(&uci_root, &state).await;
@@ -1428,6 +1490,36 @@ mod tests {
         assert!(!uhttpd.contains("rfc1918_filter '0'"), "{uhttpd}");
         assert!(uhttpd.contains("option home"), "{uhttpd}");
         assert!(report.reload.uhttpd);
+    }
+
+    #[tokio::test]
+    async fn guest_preparation_leaves_luci_reachable_without_an_ipv4_http_listener() {
+        for listeners in [
+            "list listen_https '0.0.0.0:443'",
+            "list listen_http '[::]:80'",
+        ] {
+            let (_tmp, uci_root, state) = setup();
+            std::fs::write(
+                uci_root.join("uhttpd"),
+                format!("config uhttpd 'main'\n\t{listeners}\n\toption ubus_prefix '/custom'\n"),
+            )
+            .unwrap();
+            adopt_configs(
+                &uci_root,
+                &state,
+                Options {
+                    scope: Scope::Guest,
+                    ..APPLY
+                },
+            )
+            .await
+            .unwrap();
+
+            let uhttpd = read(&uci_root, "uhttpd");
+            assert!(uhttpd.contains("list listen_http '127.0.0.1:8080'"), "{uhttpd}");
+            assert!(uhttpd.contains("option ubus_prefix '/ubus'"), "{uhttpd}");
+            assert!(read(&uci_root, "luci").contains("/ubus/"));
+        }
     }
 
     #[tokio::test]
@@ -1567,6 +1659,37 @@ mod tests {
         // A LAN with no forwarding to wan has no way out.
         assert!(firewall.contains("config forwarding"), "{firewall}");
         assert!(report.reload.firewall);
+    }
+
+    #[tokio::test]
+    async fn adoption_refuses_disabled_firewall_includes_without_scheduling_reloads() {
+        let (tmp, uci_root, state) = setup();
+        let marker = tmp.path().join("pending-reload");
+        write_cfg(&uci_root, "firewall", |firewall| {
+            firewall.replacen(
+                "config defaults\n",
+                "config defaults\n\toption auto_includes 'off'\n",
+                1,
+            )
+        });
+        let error = configure(&uci_root, &state, RESOLVE, Some(&marker), &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("fw4 automatic includes are disabled"));
+        assert!(!marker.exists());
+        assert!(!state.exists());
+    }
+
+    #[tokio::test]
+    async fn an_instance_bound_lan_pool_requires_consent() {
+        let (_tmp, uci_root, state) = setup();
+        write_cfg(&uci_root, "dhcp", |dhcp| {
+            dhcp.replace("config dhcp lan\n", "config dhcp lan\n\toption instance 'main'\n")
+        });
+        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+        assert!(read(&uci_root, "dhcp").contains("option instance 'main'"));
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert!(!read(&uci_root, "dhcp").contains("option instance"));
     }
 
     #[tokio::test]
@@ -2065,6 +2188,12 @@ mod tests {
         write_net(&uci_root, |net| {
             net.replace("config interface 'lan'", "config interface 'home'")
         });
+        append_cfg(
+            &uci_root,
+            "network",
+            "config route 'ipv4'\n\toption interface 'home'\n\toption target '10.11.0.0/16'\n\n\
+             config route6 'ipv6'\n\toption interface 'home'\n\toption target 'fd00:abcd::/64'\n",
+        );
         for (file, from, to) in [
             ("firewall", "'lan'", "'home'"),
             ("dhcp", "option interface\tlan", "option interface\thome"),
@@ -2089,7 +2218,10 @@ mod tests {
 
         let report = adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
         assert_eq!(report.lan, Some(Ipv4Addr::new(192, 168, 1, 1)));
-        assert!(has_section(&read(&uci_root, "network"), "interface", "lan"));
+        let network = read(&uci_root, "network");
+        assert!(has_section(&network, "interface", "lan"));
+        assert_eq!(network.matches("option interface 'lan'").count(), 2);
+        assert!(!network.contains("'home'"));
         assert!(read(&uci_root, "firewall").contains("'lan'"));
         assert!(!read(&uci_root, "dhcp").contains("home"));
         assert!(read(&uci_root, "wireless").contains("option network 'lan'"));
@@ -2117,6 +2249,11 @@ mod tests {
         let net = read(&uci_root, "network");
         assert!(net.contains("option device 'br-lan'"), "{net}");
         assert!(net.contains("list ports 'eth0'"), "{net}");
+    }
+
+    #[tokio::test]
+    async fn an_alternate_lan_bridge_blocks_adoption() {
+        assert_refuses(|net| net.replace("br-lan", "br-home"), "IPv6 VPN return marking").await;
     }
 
     #[tokio::test]

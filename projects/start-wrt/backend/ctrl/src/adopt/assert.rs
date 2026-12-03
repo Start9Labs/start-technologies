@@ -8,7 +8,9 @@ use uciedit::openwrt::{
 };
 use uciedit::{Arena, Configs, Section};
 
-use super::{AdoptReport, LAN_NETMASK};
+use super::AdoptReport;
+use crate::ethernet::DEFAULT_LAN_BRIDGE as LAN_BRIDGE;
+use crate::lan::{LAN_INTERFACE, LAN_NETMASK};
 use crate::prelude::*;
 
 /// Configs the assertions read; indexing an unread name panics.
@@ -16,14 +18,10 @@ pub const ASSERTED: &[&str] = &[
     "network", "dhcp", "firewall", "uhttpd", "luci", "nlbwmon", "upnpd", "wireless",
 ];
 
-/// Where LuCI moves so the daemon can own :80. Hardcoded in `luci_proxy`.
-const LUCI_PORT: u16 = 8080;
 /// RFC1918 blocks nlbwmon must count as local rather than as WAN usage.
 const PRIVATE_BLOCKS: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 /// The image's default LAN address.
 const DEFAULT_LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
-/// The bridge name `ethernet::find_lan_bridge` prefers.
-const LAN_BRIDGE: &str = "br-lan";
 
 /// Collects conflicts on the report; `Err` means a config would not parse.
 pub fn assert_all<'a>(
@@ -35,10 +33,9 @@ pub fn assert_all<'a>(
 ) -> Result<(), Error> {
     if assert_network(cfgs, arena, first_adopt, resolve, report)? {
         assert_dhcp(cfgs, arena, first_adopt, resolve, report)?;
-        assert_firewall(cfgs, resolve, report)?;
+        assert_firewall(cfgs, first_adopt, resolve, report)?;
     }
-    let ubus_prefix = assert_uhttpd(cfgs, report);
-    assert_luci(cfgs, ubus_prefix.as_deref(), report);
+    assert_luci_proxy(cfgs, report);
     assert_nlbwmon(cfgs, report);
     assert_upnpd(cfgs, resolve, report);
     assert_wireless(cfgs, report);
@@ -100,8 +97,8 @@ fn assert_network<'a>(
              section with that literal name",
             candidate.as_deref().map(|c| {
                 format!(
-                    "rename '{c}' to 'lan' and update the firewall, DHCP and Wi-Fi \
-                     references to it"
+                    "rename '{c}' to 'lan' and update its static routes and firewall, DHCP and \
+                     Wi-Fi references"
                 )
             }),
         );
@@ -196,22 +193,20 @@ fn assert_network<'a>(
     let addr = lan.ipv4().expect("lan address asserted above");
     report.lan = Some(addr);
 
-    // `ethernet::find_lan_bridge` falls back to any bridge, misplacing profile VLANs.
-    if !lan.device.is_empty() && !on_bridge(&lan.device, &bridges) {
-        let name_free = !devices.iter().any(|d| d == LAN_BRIDGE);
+    if !on_bridge(&lan.device, &bridges) {
+        let can_bridge = !lan.device.is_empty() && !devices.iter().any(|d| d == LAN_BRIDGE);
         report.conflict(
             "network",
             format!("the 'lan' interface sits directly on '{}'", lan.device),
-            "the LAN on a bridge device — network profiles are VLANs on the LAN \
-             bridge",
-            name_free.then(|| {
+            "the LAN on br-lan — network profiles are VLANs on that bridge",
+            can_bridge.then(|| {
                 format!(
                     "create a bridge '{LAN_BRIDGE}' over '{}' and attach 'lan' to it",
                     lan.device
                 )
             }),
         );
-        if !resolve || !name_free {
+        if !resolve || !can_bridge {
             return Ok(false);
         }
         let port = std::mem::replace(&mut lan.device, LAN_BRIDGE.into());
@@ -226,8 +221,14 @@ fn assert_network<'a>(
         report.reload.network = true;
         return finish_network(cfgs, arena, idx, lan, &names, first_adopt, report).map(|()| true);
     }
-    if bridges.is_empty() {
-        report.warn("no bridge device on this router — LAN profiles need one".into());
+    if !is_bridge_device(&lan.device, LAN_BRIDGE) {
+        report.conflict(
+            "network",
+            format!("the 'lan' interface is on '{}'", lan.device),
+            "the LAN on br-lan or a VLAN of it — IPv6 VPN return marking exempts br-lan",
+            None,
+        );
+        return Ok(false);
     }
     finish_network(cfgs, arena, idx, lan, &names, first_adopt, report).map(|()| true)
 }
@@ -262,15 +263,16 @@ fn finish_network<'a>(
     Ok(())
 }
 
-/// A bridge, or the VLAN device `profiles::attach_lan_to_vlan1` moves the LAN onto.
 fn on_bridge(device: &str, bridges: &[String]) -> bool {
-    bridges.iter().any(|bridge| {
-        device == bridge
-            || device
-                .strip_prefix(bridge.as_str())
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|vid| vid.parse::<u16>().is_ok())
-    })
+    bridges.iter().any(|bridge| is_bridge_device(device, bridge))
+}
+
+fn is_bridge_device(device: &str, bridge: &str) -> bool {
+    device == bridge
+        || device
+            .strip_prefix(bridge)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|vid| vid.parse::<u16>().is_ok())
 }
 
 /// The interface meant as the LAN; `None` when ambiguous.
@@ -306,6 +308,9 @@ fn rename_interface(cfgs: &mut Configs<'_>, from: &str, to: &str) -> Vec<&'stati
     for s in &mut cfgs["network"].sections {
         if s.ty() == "interface" && s.name().as_deref() == Some(from) {
             s.set_name(to);
+        }
+        if matches!(s.ty().as_ref(), "route" | "route6") {
+            rename_word(s, "interface", from, to);
         }
     }
     let mut touched = Vec::new();
@@ -614,6 +619,24 @@ fn assert_dhcp<'a>(
         }
     }
 
+    let admin_dnsmasq = crate::profiles::dnsmasq_section_name(LAN_INTERFACE);
+    if let Some(instance) = section
+        .option("instance")
+        .filter(|instance| !instance.is_empty() && instance.as_ref() != admin_dnsmasq.as_str())
+    {
+        report.conflict(
+            "dhcp",
+            format!("the LAN pool is bound to dnsmasq instance '{instance}'"),
+            "the LAN pool available to StartWRT's Admin dnsmasq instance",
+            Some("remove the pool's explicit dnsmasq instance binding".into()),
+        );
+        if resolve {
+            section.remove_option("instance");
+            report.note("dhcp", "removed the LAN pool's explicit instance binding");
+            report.reload.dnsmasq = true;
+        }
+    }
+
     // Seeded once; the user may turn it off through `lan::ipv6_set`.
     if first_adopt {
         let replaced: Vec<String> = IPV6_SEED
@@ -661,10 +684,22 @@ fn assert_dhcp<'a>(
 /// `profiles::rewrite_firewall` needs a zone named `wan` and finds profile zones by network.
 fn assert_firewall(
     cfgs: &mut Configs<'_>,
+    first_adopt: bool,
     resolve: bool,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
     let cfg = &mut cfgs["firewall"];
+    if firewall_defaults(cfg)
+        .and_then(|defaults| defaults.option("auto_includes"))
+        .is_some_and(|value| fw4_disabled(&value))
+    {
+        report.conflict(
+            "firewall",
+            "fw4 automatic includes are disabled".into(),
+            "automatic firewall includes — fw4 must load StartWRT's rules",
+            None,
+        );
+    }
 
     let mut has_wan_zone = false;
     let mut other_wan_zone: Option<String> = None;
@@ -740,20 +775,35 @@ fn assert_firewall(
         lan_zone = Some("lan".into());
     }
 
-    // When both zones existed, the LAN's internet access is the operator's policy.
-    if let (Some(_), Some(lan)) = (created, lan_zone) {
-        let exists = cfg.sections.iter().any(|s| {
+    if let Some(lan) = lan_zone {
+        let name = crate::profiles::wan_forwarding_name(LAN_INTERFACE);
+        let forwards = |s: &Section<'_>| {
             s.ty() == "forwarding"
                 && s.option("src").as_deref() == Some(lan.as_str())
                 && s.option("dest").as_deref() == Some("wan")
-        });
-        if !exists {
+        };
+        let mut existing = cfg.sections.iter_mut().filter(|s| forwards(s));
+        if let Some(forward) = existing.next() {
+            if first_adopt
+                && existing.next().is_none()
+                && forward.name().is_none()
+                && ["enabled", "family", "name"]
+                    .iter()
+                    .all(|option| forward.option(option).is_none())
+            {
+                forward.set_name(&name);
+                report.note(
+                    "firewall",
+                    format!("the Admin profile manages {lan} → wan forwarding"),
+                );
+            }
+        } else if created.is_some() {
             cfg.append(
                 &FirewallForwarding {
                     src: lan.clone(),
                     dest: "wan".into(),
                 },
-                None,
+                Some(&name),
             )?;
             report.note("firewall", format!("created forwarding {lan} → wan"));
         }
@@ -764,66 +814,69 @@ fn assert_firewall(
     Ok(())
 }
 
-/// Moves every :80 listener to loopback :8080, where `luci_proxy` reaches
-/// LuCI. Returns the ubus prefix LuCI must be told about. The package's
-/// prerm restores each option this touches.
-pub(super) fn assert_uhttpd(cfgs: &mut Configs<'_>, report: &mut AdoptReport) -> Option<String> {
-    let cfg = cfgs.get_mut("uhttpd")?;
-    let section = cfg.sections.iter_mut().find(|s| s.ty() == "uhttpd")?;
+/// Gives the LuCI proxy a reachable upstream in both install modes.
+/// The package's prerm restores each option this touches.
+pub(super) fn assert_luci_proxy(cfgs: &mut Configs<'_>, report: &mut AdoptReport) {
+    let Some(section) = cfgs
+        .get_mut("uhttpd")
+        .and_then(|cfg| cfg.sections.iter_mut().find(|s| s.ty() == "uhttpd"))
+    else {
+        return;
+    };
+    use crate::luci_proxy::{UBUS_PREFIX, UPSTREAM_LISTENER};
 
     let mut changed = false;
     // uhttpd's init honours either spelling.
     for listeners in ["listen_http", "listen_https"] {
         changed |= section.option_to_list(listeners);
     }
+    let upstream_port = UPSTREAM_LISTENER.port();
+    let loopback = UPSTREAM_LISTENER.to_string();
+    let wildcard4 = format!("0.0.0.0:{upstream_port}");
+    let wildcard6 = format!("[::]:{upstream_port}");
+    let bare_port = upstream_port.to_string();
+    let listeners = section.list("listen_http");
+    let has_listener = |wanted: &str| listeners.iter().any(|item| item.as_ref() == wanted);
+    let wildcard_v4 = has_listener(&wildcard4) || has_listener(&bare_port);
+    let wildcard_v6 = has_listener(&wildcard6) || has_listener(&bare_port);
     let mut seen = std::collections::HashSet::new();
     changed |= section.map_list("listen_http", |item| {
-        let listen = match item.rsplit_once(':') {
-            Some((host, "80")) if host.starts_with('[') => format!("[::1]:{LUCI_PORT}"),
-            Some((_, "80")) => format!("127.0.0.1:{LUCI_PORT}"),
-            None if item == "80" => format!("127.0.0.1:{LUCI_PORT}"),
+        let (host, port) = item.rsplit_once(':').unwrap_or(("", item));
+        let listen = match (host.starts_with('['), port) {
+            (true, "80") if !wildcard_v6 => format!("[::1]:{upstream_port}"),
+            (false, "80") if !wildcard_v4 => loopback.clone(),
+            (_, "80") => return None,
             _ => item.to_string(),
         };
         // uhttpd fails to start on a duplicate listener.
         seen.insert(listen.clone()).then_some(listen)
     });
+    if !wildcard_v4 && !seen.contains(&loopback) {
+        changed |= section.push_list("listen_http", &loopback);
+    }
     // TLS is the daemon's (ssl.rs); uhttpd holding :443 would collide.
     let had_https = !section.list("listen_https").is_empty();
     changed |= section.map_list("listen_https", |_| None);
     changed |= section.remove_option("cert");
     changed |= section.remove_option("key");
 
-    let ubus_prefix = match section.option("ubus_prefix") {
-        Some(p) => p.into_owned(),
-        None => {
-            section.set_option("ubus_prefix", "/ubus");
-            changed = true;
-            "/ubus".to_string()
-        }
-    };
+    if section.set_option("ubus_prefix", UBUS_PREFIX) {
+        report.note("uhttpd", format!("ubus_prefix {UBUS_PREFIX}"));
+        changed = true;
+    }
 
     if changed {
         report.note(
             "uhttpd",
             if had_https {
-                format!("LuCI moved to port {LUCI_PORT}; its HTTPS listener removed (StartWRT serves TLS)")
+                format!("LuCI moved to port {upstream_port}; its HTTPS listener removed (StartWRT serves TLS)")
             } else {
-                format!("LuCI moved to port {LUCI_PORT}")
+                format!("LuCI is proxied through port {upstream_port}")
             },
         );
         report.reload.uhttpd = true;
     }
-    Some(ubus_prefix)
-}
 
-/// Only `ubuspath` changes, which the package's prerm restores; absent config
-/// means LuCI isn't installed.
-pub(super) fn assert_luci(
-    cfgs: &mut Configs<'_>,
-    ubus_prefix: Option<&str>,
-    report: &mut AdoptReport,
-) {
-    let Some(prefix) = ubus_prefix else { return };
     let Some(cfg) = cfgs.get_mut("luci") else {
         return;
     };
@@ -834,13 +887,9 @@ pub(super) fn assert_luci(
     else {
         return;
     };
-    let want = if prefix.ends_with('/') {
-        prefix.to_string()
-    } else {
-        format!("{prefix}/")
-    };
-    if section.set_option("ubuspath", &want) {
-        report.note("luci", format!("ubuspath {want}"));
+    let path = format!("{UBUS_PREFIX}/");
+    if section.set_option("ubuspath", &path) {
+        report.note("luci", format!("ubuspath {path}"));
     }
 }
 
@@ -1010,15 +1059,24 @@ fn assert_dhcp_scripts(cfgs: &mut Configs<'_>, resolve: bool, report: &mut Adopt
     }
 }
 
+fn firewall_defaults<'a, 'uci>(cfg: &'a uciedit::Config<'uci>) -> Option<&'a Section<'uci>> {
+    cfg.sections.iter().find(|s| s.ty() == "defaults")
+}
+
+fn fw4_disabled(value: &str) -> bool {
+    matches!(value, "0" | "off" | "false" | "no")
+}
+
 /// Every Remote Access mode closes WAN SSH sessions it does not admit.
 fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
     const NEEDS: &str = "WAN access to the router through StartWRT's Remote Access setting, \
                          which starts at Never";
     let cfg = &mut cfgs["firewall"];
+    let default_input = firewall_defaults(cfg).and_then(|s| s.option("input"));
     let mut removed = Vec::new();
     for (index, section) in cfg.sections.iter().enumerate() {
         if section.ty() != "rule"
-            || section.option("enabled").as_deref() == Some("0")
+            || section.option("enabled").is_some_and(|v| fw4_disabled(&v))
             || section.option("dest").is_some()
             || !matches!(section.option("src").as_deref(), Some("wan" | "*"))
             || !section
@@ -1051,6 +1109,8 @@ fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptRe
             && section.option("name").as_deref() == Some("wan")
             && section
                 .option("input")
+                .as_deref()
+                .or(default_input.as_deref())
                 .is_some_and(|input| input.eq_ignore_ascii_case("ACCEPT"))
         {
             report.conflict(
@@ -1081,9 +1141,9 @@ fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptRe
 fn assert_forward_rules(cfgs: &Configs<'_>, report: &mut AdoptReport) {
     for section in &cfgs["firewall"].sections {
         if section.ty() != "rule"
-            || section.option("enabled").as_deref() == Some("0")
+            || section.option("enabled").is_some_and(|v| fw4_disabled(&v))
             || section.option("dest").is_none()
-            || !matches!(section.option("src").as_deref(), Some("wan" | "*"))
+            || section.option("src").is_none()
             || !section
                 .option("target")
                 .is_some_and(|t| t.eq_ignore_ascii_case("REJECT") || t.eq_ignore_ascii_case("DROP"))
@@ -1093,7 +1153,7 @@ fn assert_forward_rules(cfgs: &Configs<'_>, report: &mut AdoptReport) {
         let label = rule_label(section);
         report.conflict(
             "firewall",
-            format!("{label} blocks forwarded traffic from the WAN"),
+            format!("{label} blocks forwarded traffic"),
             "StartWRT accepts every connection that arrives through a port forward before \
              the firewall's forward rules",
             Some(format!(
@@ -1135,17 +1195,15 @@ fn admin_ports(section: &Section<'_>) -> Vec<String> {
         return Vec::new();
     }
     let ports = words("dest_port");
+    let (excluded, included): (Vec<_>, Vec<_>) =
+        ports.iter().partition(|word| word.starts_with('!'));
     let covers = |port: u16| {
-        ports.is_empty()
-            || ports.iter().any(|word| {
-                let (low, high) = word
-                    .split_once(['-', ':'])
-                    .unwrap_or((word.as_str(), word.as_str()));
-                matches!(
-                    (low.parse::<u16>(), high.parse::<u16>()),
-                    (Ok(low), Ok(high)) if (low..=high).contains(&port)
-                )
-            })
+        let contains = |word: &str| {
+            crate::port_control::parse_port_range(word)
+                .is_some_and(|(low, high)| (low..=high).contains(&port))
+        };
+        (included.is_empty() || included.iter().any(|word| contains(word)))
+            && !excluded.iter().any(|word| contains(word[1..].trim()))
     };
     WAN_ADMIN_PORTS
         .iter()

@@ -483,7 +483,8 @@ fn host_names(snapshot: &NetSnapshot, leases: &[crate::devices::DhcpLease]) -> H
         let Some(p) = profile_for(&snapshot.profiles, *ip) else {
             continue;
         };
-        if lease.instance.as_deref() == Some(format!("dns_{}", p.interface).as_str())
+        if lease.instance.as_deref()
+            == Some(crate::profiles::dnsmasq_section_name(&p.interface).as_str())
             && valid(&lease.hostname)
         {
             hosts
@@ -1099,7 +1100,7 @@ async fn render_all(
         tokio::fs::write(&path, &content)
             .await
             .with_kind(ErrorKind::Filesystem)?;
-        signal_dnsmasq_instance(&format!("dns_{}", p.interface)).await;
+        signal_dnsmasq_instance(&crate::profiles::dnsmasq_section_name(&p.interface)).await;
         last.insert(p.interface.clone(), content);
     }
     // Profiles that vanished take their files with them.

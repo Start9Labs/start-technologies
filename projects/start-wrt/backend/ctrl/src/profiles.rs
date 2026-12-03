@@ -624,6 +624,11 @@ fn owned_name(interface: &str, role: &str) -> String {
     format!("{}{role}", owned_prefix(interface))
 }
 
+/// Stock forwarding must use this name once the profile owns WAN access.
+pub(crate) fn wan_forwarding_name(interface: &str) -> String {
+    owned_name(interface, "wan")
+}
+
 fn zone_of<'z>(
     all_zones: &'z BTreeMap<String, String>,
     interface: &str,
@@ -701,8 +706,12 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     Ok(())
 }
 
+pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
+    format!("dns_{interface}")
+}
+
 pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> Result<(), Error> {
-    let section_name = format!("dns_{}", profile.id.interface);
+    let section_name = dnsmasq_section_name(&profile.id.interface);
 
     // Remove any existing per-profile dnsmasq section
     cfgs["dhcp"]
@@ -1135,7 +1144,7 @@ fn delete_config(
     });
 
     // Remove per-profile dnsmasq section
-    let dns_section_name = format!("dns_{}", id.interface);
+    let dns_section_name = dnsmasq_section_name(&id.interface);
     cfgs["dhcp"]
         .sections
         .retain(|s| s.name().as_deref() != Some(dns_section_name.as_str()));
@@ -2295,7 +2304,7 @@ fn rewrite_firewall(
     // delegation) or VPN egress (masq6 on the vpn_<X> zone).
     if !matches!(profile.wan_access, WanAccess::None) {
         forwardings.push((
-            owned_name(interface, "wan"),
+            wan_forwarding_name(interface),
             FirewallForwarding {
                 src: this_zone_name.clone(),
                 dest: outbound_zone.clone(),
@@ -3381,7 +3390,7 @@ pub(crate) fn name_profile_firewall_sections(cfgs: &mut Configs) -> Result<bool,
                 continue;
             };
             if fwd.dest == *egress {
-                owned_name(interface, "wan")
+                wan_forwarding_name(interface)
             } else if fwd.dest != fwd.src
                 && (fwd.dest == DEFAULT_WAN_ZONE
                     || fwd.dest.starts_with("vpn_")
