@@ -3,10 +3,10 @@ use core::fmt::Display;
 use core::result;
 use std::marker::PhantomData;
 
-use crate::object::{ValueStr, ValueVector};
 use serde::ser::{Impossible, Serialize};
 use serde_json::{Error, Number, Result};
 
+use crate::object::{ValueStr, ValueVector};
 use crate::{GenericValue, InternedString, ObjectKind, ObjectMap};
 
 impl<K: ObjectKind> Serialize for GenericValue<K> {

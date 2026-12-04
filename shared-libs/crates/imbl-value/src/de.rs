@@ -2,7 +2,6 @@ use core::fmt;
 use core::str::FromStr;
 use std::marker::PhantomData;
 
-use crate::object::{ValueStr, ValueVector};
 use serde::de::value::StrDeserializer;
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, Expected, IntoDeserializer, MapAccess,
@@ -11,6 +10,7 @@ use serde::de::{
 use serde::forward_to_deserialize_any;
 use serde_json::{Error, Number};
 
+use crate::object::{ValueStr, ValueVector};
 use crate::{GenericValue, InternedString, ObjectKind, ObjectMap};
 
 impl<'de, K: ObjectKind> Deserialize<'de> for GenericValue<K> {

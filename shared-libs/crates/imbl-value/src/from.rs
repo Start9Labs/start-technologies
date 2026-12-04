@@ -3,10 +3,9 @@ use std::sync::Arc;
 
 use imbl::shared_ptr::SharedPointerKind;
 use imbl::GenericVector;
-
-use crate::object::ValueStr;
 use yasi::InternedString;
 
+use crate::object::ValueStr;
 use crate::{GenericValue, InOMap, ObjectKind, ObjectMap, OrdValue, Value};
 
 impl<K: ObjectKind> From<serde_json::Value> for GenericValue<K> {
