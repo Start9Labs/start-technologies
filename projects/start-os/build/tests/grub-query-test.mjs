@@ -56,6 +56,17 @@ submenu 'Advanced' --id advanced {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return { root, output, first, second, entries, config, run, read }
 }
+test('native hostfs errors return negative counts without changing destination bytes', t => {
+  const f = fixture(t)
+  const result = spawnSync(
+    '/output/grub-hostfs-read-test',
+    [f.first, f.output],
+    { encoding: 'utf8', timeout: 10000 },
+  )
+  assert.equal(result.error, undefined)
+  assert.equal(result.signal, null, result.stderr)
+  assert.equal(result.status, 0, result.stderr)
+})
 function configurations(f) {
   return f
     .read('configuration-paths')

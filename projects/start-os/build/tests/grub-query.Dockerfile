@@ -11,6 +11,8 @@ RUN echo "$GRUB_SOURCE_SHA256  /grub-query-source.tar.gz" | sha256sum -c - \
 COPY projects/start-os/build/image-recipe/grub-query /grub-query
 RUN mkdir /output /disk-output && chown 65534:65534 /disk-output && chmod 0700 /disk-output \
     && cd /grub-source && /grub-query/build /output
+COPY projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk /
+RUN make -C /grub-source/startos-query-build/grub-core -f Makefile -f /grub-hostfs-read-test.mk grub-hostfs-read-test
 COPY projects/start-os/build/tests/grub-query-test.mjs /grub-query-test.mjs
 
 FROM scratch AS export

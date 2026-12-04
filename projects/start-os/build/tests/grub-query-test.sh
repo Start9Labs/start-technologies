@@ -11,7 +11,7 @@ build=(docker build --build-arg "GRUB_SOURCE_SHA256=$source_hash" -f projects/st
 output=${GRUB_QUERY_OUTPUT:-target/grub-query}
 "${build[@]}" --target export --output "type=local,dest=$output"
 mounts=()
-for name in startos-grub-query startos-source.tar.gz COPYING; do
+for name in startos-grub-query grub-hostfs-read-test startos-source.tar.gz COPYING; do
     mounts+=(--mount "type=bind,source=$(realpath "$output/$name"),target=/output/$name,readonly")
 done
 docker run --rm --network none --read-only --cap-drop ALL --user 65534:65534 \

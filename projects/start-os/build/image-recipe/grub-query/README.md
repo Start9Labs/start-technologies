@@ -77,8 +77,9 @@ configuration bytes, not original compressed representations or a complete
 filesystem/provider inventory. They confer no EFI or signing authority.
 Source stability through opening/filtering/capture and the process memory/output
 budget remain the caller's obligations. Allocation or input-read failure cannot
-commit a successful result. Source descriptors remain owned by native buffer
-teardown; result data survives their retirement.
+commit a successful result. Failed environment reads return a negative byte
+count without modifying the destination. Source descriptors remain owned by
+native buffer teardown; result data survives their retirement.
 
 ## Build and verification
 
@@ -107,3 +108,8 @@ those actual exported files in an unprivileged, read-only, network-isolated
 container with private tmpfs. ARM execution on an x86 host uses the repository's
 configured binfmt emulation. Test kernels and initrds are metadata-only files;
 no kernel, firmware or block device is booted or modified.
+
+The fixture also exports `grub-hostfs-read-test`. It compiles the actual hostfs,
+query-snapshot and error owners against the same configured native kernel flags
+and utility libraries. It directly exercises valid, empty and out-of-range reads
+without replacing those owners or adding test hooks to the query executable.

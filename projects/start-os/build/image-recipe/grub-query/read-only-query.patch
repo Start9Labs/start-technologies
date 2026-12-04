@@ -162,7 +162,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
  
    return GRUB_ERR_NONE;
  }
-@@ -137,6 +161,21 @@
+@@ -137,6 +161,24 @@
    struct grub_hostfs_data *data;
  
    data = file->data;
@@ -175,7 +175,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +      if (bytes)
 +        {
 +          if (file->offset > size || len > size - file->offset)
-+            return grub_error (GRUB_ERR_OUT_OF_RANGE, "query environment read exceeds its block");
++            {
++              grub_error (GRUB_ERR_OUT_OF_RANGE, "query environment read exceeds its block");
++              return -1;
++            }
 +          grub_memcpy (buf, bytes + file->offset, len);
 +          return len;
 +        }
