@@ -125,6 +125,9 @@ pub struct WgSubnetConfig {
     /// tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
     #[serde(default)]
     pub ipv6: Option<Ipv6Net>,
+    /// The DNS records this subnet's devices resolve.
+    #[serde(default)]
+    pub dns_records: crate::tunnel::db::DnsRecords,
 }
 
 rpc_toolkit::reflect_ts!(WgSubnetConfig);
@@ -224,9 +227,8 @@ pub struct WgConfig {
     /// migration from the capability flags.
     #[serde(default)]
     pub kind: WgClientKind,
-    /// Whether this device may inject DNS records via RFC 2136. Off by default
-    /// — only enable for devices you trust (it lets the device add records to
-    /// the tunnel's DNS for every peer to resolve).
+    /// Whether this device may inject DNS records via RFC 2136 into its
+    /// subnet's catalog. Off by default.
     #[serde(default)]
     pub allow_dns_injection: bool,
     /// Whether this device may auto-create port forwards via PCP/IGD. Off by
