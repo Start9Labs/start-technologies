@@ -1,11 +1,11 @@
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use crate::context::RpcContext;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::cifs::{Cifs, SharedCifs};
-use crate::disk::mount::filesystem::syscall::open_beneath;
+use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath, open_beneath_dir};
 use crate::disk::mount::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard, WeakMountGuard};
 use crate::prelude::*;
@@ -21,13 +21,19 @@ pub(crate) use ownership::migrate_local_ownership;
 pub async fn create_local_directory(path: &Path) -> Result<(), Error> {
     tokio::fs::create_dir_all(path.parent().expect("managed volume root")).await?;
     crate::util::btrfs::create_subvolume(path).await?;
-    finish_directory_publication(path, set_local_permissions(path).await).await
+    finish_directory_publication(path, set_volume_root_permissions(path)).await
 }
 
-pub(crate) async fn set_local_permissions(path: &Path) -> Result<(), Error> {
-    std::os::unix::fs::chown(path, Some(0), Some(0))?;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).await?;
-    Ok(())
+/// Makes a volume root writable by every container user.
+/// Every volume root StartOS creates, including a formatted filesystem, must receive it.
+pub(crate) fn set_volume_root_permissions(path: &Path) -> Result<(), Error> {
+    set_root_permissions(std::fs::File::open(path)?)
+}
+
+fn set_root_permissions(root: impl AsFd) -> Result<(), Error> {
+    std::os::unix::fs::fchown(&root, Some(0), Some(0))?;
+    nix::sys::stat::fchmod(root, nix::sys::stat::Mode::from_bits_truncate(0o777))
+        .with_kind(ErrorKind::Filesystem)
 }
 
 // The directory must be newly allocated for this publication.
@@ -460,12 +466,35 @@ pub(super) async fn prepare_external_source(
     })
 }
 
+/// An existing folder keeps its permissions.
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    use std::os::fd::AsFd;
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::{Mode, mkdirat};
 
     let relative = confined_relative(path)?;
+    let Some(name) = relative.file_name() else {
+        return Ok(());
+    };
     let root = open_beneath(root, Path::new(""))?;
-    crate::disk::mount::filesystem::syscall::create_beneath(root.as_fd(), &relative, true).map(drop)
+    let parent = create_beneath(
+        root.as_fd(),
+        relative.parent().unwrap_or(Path::new("")),
+        true,
+    )?;
+    match mkdirat(&parent, name, Mode::from_bits_truncate(0o700)) {
+        Ok(()) => set_root_permissions(
+            openat(
+                &parent,
+                name,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .with_kind(ErrorKind::Filesystem)?,
+        ),
+        Err(Errno::EEXIST) => open_beneath_dir(parent.as_fd(), Path::new(name)).map(drop),
+        Err(error) => Err(Error::new(error, ErrorKind::Filesystem)),
+    }
 }
 
 #[cfg(test)]

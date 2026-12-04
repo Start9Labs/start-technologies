@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 
 #[tokio::test]
@@ -451,6 +453,24 @@ fn folder_creation_is_confined_and_preserves_existing_contents() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_theirs() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    create_directory_beneath(root.path(), Path::new("library/photos")).unwrap();
+    let created = std::fs::metadata(root.path().join("library/photos")).unwrap();
+    assert_eq!(
+        (created.uid(), created.gid(), created.mode() & 0o7777),
+        (0, 0, 0o777)
+    );
+    let existing = root.path().join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750)).unwrap();
+    create_directory_beneath(root.path(), Path::new("existing")).unwrap();
+    assert_eq!(std::fs::metadata(&existing).unwrap().mode() & 0o7777, 0o750);
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root, STARTOS_TEST_EXTERNAL_PARTITION and STARTOS_TEST_USERNS_HELPER"]
 async fn external_folder_is_created_pinned_and_limits_consumer_subpaths() {
@@ -492,7 +512,7 @@ async fn external_folder_is_created_pinned_and_limits_consumer_subpaths() {
     )
     .await
     .unwrap();
-    let uid = crate::lxc::BASE_IDMAP.to_id.to_string();
+    let uid = (crate::lxc::BASE_IDMAP.to_id + 1000).to_string();
     tokio::process::Command::new("setpriv")
         .args([
             "--reuid",

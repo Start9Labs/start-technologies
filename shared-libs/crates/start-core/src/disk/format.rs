@@ -18,8 +18,9 @@ use crate::os_install::gpt::{
 use crate::os_install::partition_for;
 use crate::os_install::quiesce::{list_partitions, update_partition_table};
 use crate::prelude::*;
+use crate::shared_volumes::source::set_volume_root_permissions;
 use crate::util::Invoke;
-use crate::util::io::read_file_to_string;
+use crate::util::io::{TmpDir, read_file_to_string};
 use crate::util::serde::{WithIoFormat, display_serializable};
 
 pub const DEFAULT_LABEL: &str = "StartOS Backups";
@@ -107,11 +108,15 @@ async fn erase_and_partition(
 }
 
 async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<(), Error> {
+    let root = TmpDir::new().await?;
+    set_volume_root_permissions(&root)?;
     Command::new("mkfs.btrfs")
         .arg("-q")
         .arg("-f")
         .arg("-L")
         .arg(label)
+        .arg("--rootdir")
+        .arg(&*root)
         .arg(partition)
         .invoke(ErrorKind::DiskManagement)
         .await?;
@@ -361,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn backup_filesystem_is_btrfs_with_the_requested_label() {
+    async fn formatted_filesystem_is_btrfs_with_the_requested_label_and_a_volume_root() {
         let image = tempfile::NamedTempFile::new().unwrap();
         image.as_file().set_len(256 * 1024 * 1024).unwrap();
         let label = format!("{}a", "é".repeat(127));
@@ -385,6 +390,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8(actual_label).unwrap().trim(), label);
+        let tree = Command::new("btrfs")
+            .args(["inspect-internal", "dump-tree", "-t", "fs"])
+            .arg(image.path())
+            .invoke(ErrorKind::DiskManagement)
+            .await
+            .unwrap();
+        let tree = String::from_utf8(tree).unwrap();
+        let root = tree
+            .split("key (256 INODE_ITEM 0)")
+            .nth(1)
+            .and_then(|item| item.lines().nth(2))
+            .unwrap();
+        assert!(root.contains("mode 40777 "), "{}", root);
+        assert!(root.contains(" uid 0 gid 0 "), "{}", root);
     }
 
     #[test]
