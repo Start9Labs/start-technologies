@@ -381,13 +381,17 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
 const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
 
 /// Runs with the given filesystem IDs and unchanged effective capabilities on a fresh thread.
-/// Changing filesystem IDs can reset process-wide dumpability.
+/// Restores the process's dumpability, which the kernel resets on a filesystem ID change.
 pub(crate) fn with_fs_ids<T: Send + 'static>(
     uid: u32,
     gid: u32,
     operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    std::thread::Builder::new()
+    static DUMPABLE: std::sync::OnceLock<libc::c_int> = std::sync::OnceLock::new();
+    let zero = 0 as libc::c_ulong;
+    let dumpable = *DUMPABLE
+        .get_or_init(|| unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) });
+    let result = std::thread::Builder::new()
         .spawn(move || {
             let zero = 0 as libc::c_ulong;
             let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS, zero, zero, zero, zero) };
@@ -421,7 +425,15 @@ pub(crate) fn with_fs_ids<T: Send + 'static>(
         })
         .with_kind(ErrorKind::Filesystem)?
         .join()
-        .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
+        .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?;
+    if dumpable == 1 {
+        check(
+            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1 as libc::c_ulong, zero, zero, zero) }
+                as i64,
+            "PR_SET_DUMPABLE",
+        )?;
+    }
+    result
 }
 
 /// Creates a detached overlay with pinned lower layers ordered top to bottom.
@@ -706,4 +718,37 @@ pub fn unshare_userns_main() -> std::io::Result<()> {
     let mut buf = [0u8; 1];
     let _ = std::io::stdin().read(&mut buf);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_fs_ids;
+
+    fn dumpable() -> libc::c_int {
+        let zero = 0 as libc::c_ulong;
+        unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) }
+    }
+
+    #[test]
+    fn fs_id_change_keeps_the_process_dumpable() {
+        let before = dumpable();
+        let ids = with_fs_ids(
+            crate::lxc::BASE_IDMAP.to_id,
+            crate::lxc::BASE_IDMAP.to_id,
+            || Ok(unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) }),
+        );
+        if nix::unistd::geteuid().is_root() {
+            let id = crate::lxc::BASE_IDMAP.to_id as i32;
+            assert_eq!(ids.unwrap(), (id, id));
+        }
+        assert_eq!(dumpable(), before);
+        let (uid, gid) = unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) };
+        assert_eq!(
+            (uid as u32, gid as u32),
+            (
+                nix::unistd::geteuid().as_raw(),
+                nix::unistd::getegid().as_raw()
+            )
+        );
+    }
 }

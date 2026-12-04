@@ -172,7 +172,10 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
             Some(layer) => Upper::Persistent(layer),
             None => Upper::Temporary(TmpDir::new().await?),
         };
-        let post = post.iter().map(|p| p.as_ref().to_owned()).collect::<Vec<_>>();
+        let post = post
+            .iter()
+            .map(|p| p.as_ref().to_owned())
+            .collect::<Vec<_>>();
         let (mount, guard, upper) = tokio::task::spawn_blocking(move || {
             let pin = |p: &Path| syscall::open_beneath(p, Path::new(""));
             let base = pin(guard.path())?;

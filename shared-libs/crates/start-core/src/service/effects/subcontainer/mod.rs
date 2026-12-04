@@ -279,15 +279,12 @@ pub async fn create_subcontainer_fs(
     let container = &context.seed.persistent_container;
     if let Some(image) = container.images.get(&image_id).cloned() {
         let guid = Guid::new();
-        let lxc_container = container
-            .lxc_container
-            .get()
-            .ok_or_else(|| {
-                Error::new(
-                    eyre!("PersistentContainer has been destroyed"),
-                    ErrorKind::Incoherent,
-                )
-            })?;
+        let lxc_container = container.lxc_container.get().ok_or_else(|| {
+            Error::new(
+                eyre!("PersistentContainer has been destroyed"),
+                ErrorKind::Incoherent,
+            )
+        })?;
         let container_guid = &lxc_container.guid;
         let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
         let rel = Path::new("media/startos/subcontainers").join(guid.as_ref());
@@ -430,7 +427,9 @@ mod volume_layer_tests {
         symlink(OVERLAY_WORK_DIR, root.join("alias")).unwrap();
         assert!(prepare_persisted_layer(root, root, Path::new("alias/upper")).is_err());
         assert_eq!(
-            std::fs::read_dir(root.join(OVERLAY_WORK_DIR)).unwrap().count(),
+            std::fs::read_dir(root.join(OVERLAY_WORK_DIR))
+                .unwrap()
+                .count(),
             0
         );
 
@@ -494,7 +493,12 @@ mod tests {
         let path = writer.path().to_owned();
         let id = BASE_IDMAP.to_id;
         with_fs_ids(id, id, move || {
-            write_identity(&confined_fs::Dir::open(&path)?, (id, id), "test\n", "hosts\n")?;
+            write_identity(
+                &confined_fs::Dir::open(&path)?,
+                (id, id),
+                "test\n",
+                "hosts\n",
+            )?;
             std::fs::write(path.join("installed"), b"volume")?;
             std::fs::remove_file(path.join("removed"))?;
             Ok(())
