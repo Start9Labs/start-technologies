@@ -215,77 +215,152 @@ startos_repack_paths "$2"
   }
 })
 
-test('private repacks retire partial output before admission and stop on admission failure', t => {
+function repackFixture(t, stalePartial = true) {
   const source = read('projects/start-os/build/lib/scripts/chroot-and-upgrade')
-  const prepare = source.match(/^prepare_repack_output\(\) \{[\s\S]*?^\}/m)?.[0]
+  const prepare = source.match(
+    /^prepare_repack_output\(\) [({][\s\S]*?^[)}]/m,
+  )?.[0]
   assert.ok(prepare)
-  assert.match(
-    source,
-    /prepare_repack_output "\$REPACK_IMAGE" "\$REPACK_ROOT" \/media\/startos\/config \|\| exit/,
-  )
-  for (const status of [0, 73]) {
-    const directory = mkdtempSync(
-      path.join(tmpdir(), 'startos-repack-admission-'),
-    )
-    t.after(() => rmSync(directory, { recursive: true, force: true }))
-    const tree = path.join(directory, 'root with space')
-    const config = path.join(directory, 'config')
-    const output = path.join(directory, 'next.squashfs')
-    const trace = path.join(directory, 'admission')
-    const built = path.join(directory, 'build-entered')
-    mkdirSync(tree)
-    mkdirSync(config)
-    writeFileSync(path.join(tree, 'private'), 'retained workspace data')
-    writeFileSync(path.join(config, 'selected.rootfs'), 'selected')
-    execFileSync('ln', [
-      '-s',
-      'selected.rootfs',
-      path.join(config, 'current.rootfs'),
-    ])
-    writeFileSync(output, 'incomplete SquashFS')
-    writeFileSync(path.join(directory, 'unrelated'), 'keep')
-    writeFileSync(
-      path.join(directory, 'prune-images'),
-      `#!/bin/bash
+  const invocation = source.match(
+    /if \[ "\$CHROOT_RES" -eq 0 \]; then([\s\S]*?)^    hash=/m,
+  )?.[1]
+  assert.ok(invocation)
+  const directory = mkdtempSync(path.join(tmpdir(), 'startos-repack-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const tree = path.join(directory, 'root with space')
+  const config = path.join(directory, 'config')
+  const output = path.join(directory, 'next.squashfs')
+  const partial = `${output}.partial`
+  const trace = path.join(directory, 'admission')
+  const built = path.join(directory, 'build-entered')
+  mkdirSync(tree)
+  mkdirSync(config)
+  writeFileSync(path.join(tree, 'private'), 'retained workspace data')
+  writeFileSync(path.join(config, 'selected.rootfs'), 'selected')
+  execFileSync('ln', [
+    '-s',
+    'selected.rootfs',
+    path.join(config, 'current.rootfs'),
+  ])
+  writeFileSync(output, 'legacy incomplete SquashFS')
+  if (stalePartial) {
+    writeFileSync(partial, 'abandoned incomplete SquashFS')
+  }
+  writeFileSync(path.join(directory, 'unrelated'), 'keep')
+  writeFileSync(
+    path.join(directory, 'prune-images'),
+    `#!/bin/bash
 [ ! -e "$OUTPUT" ] || exit 91
+[ ! -e "$PARTIAL" ] || exit 92
 printf '%s\\n' "$1" > "$TRACE"
 exit "$STATUS"
 `,
-      { mode: 0o755 },
-    )
-    const result = spawnSync(
-      'bash',
-      [
-        '-ec',
-        `SOURCE_DIR=$1
-${prepare}
-prepare_repack_output "$OUTPUT" "$TREE" "$CONFIG" || exit
-printf built > "$BUILT"
+    { mode: 0o755 },
+  )
+  writeFileSync(
+    path.join(directory, 'mksquashfs'),
+    `#!/bin/bash
+[ ! -e "$OUTPUT" ] || exit 93
+printf '%s' "$2" > "$BUILT"
+printf incomplete > "$2"
+case "$MODE" in
+    failure) exit 74 ;;
+    HUP|INT|TERM) kill -s "$MODE" "$PPID" ;;
+esac
+printf complete > "$2"
 `,
-        'repack-admission',
-        directory,
-      ],
-      {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          OUTPUT: output,
-          TREE: tree,
-          CONFIG: config,
-          TRACE: trace,
-          STATUS: String(status),
-          BUILT: built,
+    { mode: 0o755 },
+  )
+  return {
+    output,
+    partial,
+    trace,
+    built,
+    run(mode = 'success', status = 0) {
+      const result = spawnSync(
+        'bash',
+        [
+          '-ec',
+          `SOURCE_DIR=$1
+${prepare}
+REPACK_IMAGE=$OUTPUT
+REPACK_ROOT=$TREE
+REPACK_UPPER=$1/upper
+umount() { :; }
+${invocation.replaceAll('/media/startos/config', '"$CONFIG"')}
+`,
+          'repack-output',
+          directory,
+        ],
+        {
+          encoding: 'utf8',
+          timeout: 10000,
+          env: {
+            ...process.env,
+            PATH: `${directory}:${process.env.PATH}`,
+            OUTPUT: output,
+            PARTIAL: partial,
+            TREE: tree,
+            CONFIG: config,
+            TRACE: trace,
+            STATUS: String(status),
+            BUILT: built,
+            MODE: mode,
+          },
         },
-      },
-    )
+      )
+      assert.equal(result.error, undefined, result.stderr)
+      assert.equal(result.signal, null, result.stderr)
+      assert.equal(existsSync(partial), false)
+      assert.equal(
+        readFileSync(path.join(tree, 'private'), 'utf8'),
+        'retained workspace data',
+      )
+      assert.equal(
+        readFileSync(path.join(directory, 'unrelated'), 'utf8'),
+        'keep',
+      )
+      return result
+    },
+  }
+}
+
+test('private repacks retire partial output before admission and stop on admission failure', t => {
+  for (const status of [0, 73]) {
+    const f = repackFixture(t)
+    const result = f.run('success', status)
     assert.equal(result.status, status, result.stderr)
-    assert.equal(existsSync(output), false)
-    assert.equal(existsSync(built), status === 0)
-    assert.match(readFileSync(trace, 'utf8'), /^\d+\n$/)
-    assert.equal(
-      readFileSync(path.join(directory, 'unrelated'), 'utf8'),
-      'keep',
-    )
+    assert.equal(existsSync(f.output), status === 0)
+    assert.equal(existsSync(f.built), status === 0)
+    assert.match(readFileSync(f.trace, 'utf8'), /^\d+\n$/)
+    if (existsSync(f.built)) {
+      assert.equal(readFileSync(f.built, 'utf8'), f.partial)
+    }
+    if (status === 0) {
+      assert.equal(readFileSync(f.output, 'utf8'), 'complete')
+    }
+  }
+})
+
+test('failed repack production removes incomplete output and preserves the editable workspace', t => {
+  const f = repackFixture(t, false)
+  const result = f.run('failure')
+  assert.equal(result.status, 74, result.stderr)
+  assert.equal(existsSync(f.output), false)
+  assert.equal(existsSync(f.built), true)
+})
+
+test('interrupted repack production cannot publish incomplete output', t => {
+  for (const [signal, status] of [
+    ['HUP', 129],
+    ['INT', 130],
+    ['TERM', 143],
+  ]) {
+    const f = repackFixture(t, false)
+    const result = f.run(signal)
+    assert.equal(result.status, status, `${signal}: ${result.stderr}`)
+    assert.equal(existsSync(f.output), false)
+    assert.equal(existsSync(f.built), true)
   }
 })
 

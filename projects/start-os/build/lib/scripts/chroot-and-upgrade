@@ -3,15 +3,21 @@
 SOURCE_DIR="$(dirname $(realpath "${BASH_SOURCE[0]}"))"
 
 # The caller owns the unpublished output and stable source view.
-prepare_repack_output() {
-    local output=$1 root=$2 configuration=$3 size
-    rm -f -- "$output" || return
+prepare_repack_output() (
+    local output=$1 root=$2 configuration=$3 size partial="$1.partial"
+    trap 'rm -f -- "$partial"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    rm -f -- "$output" "$partial" || return
     if [ -h "$configuration/current.rootfs" ] && [ -e "$configuration/current.rootfs" ]; then
         size=$(du -s --bytes -- "$root") || return
         size=${size%%[[:space:]]*}
         "$SOURCE_DIR/prune-images" "$size" || return
     fi
-}
+    time mksquashfs "$root" "$partial" -b 4096 -comp gzip || return
+    mv -- "$partial" "$output"
+)
 
 if [ "$UID" -ne 0 ]; then
     >&2 echo 'Must be run as root'
@@ -106,16 +112,9 @@ umount -l "$REPACK_ROOT/media/startos/root"
 
 if [ "$CHROOT_RES" -eq 0 ]; then
 
-    prepare_repack_output "$REPACK_IMAGE" "$REPACK_ROOT" /media/startos/config || exit
-
     echo 'Upgrading...'
 
-    if ! time mksquashfs "$REPACK_ROOT" "$REPACK_IMAGE" -b 4096 -comp gzip; then
-        umount -l "$REPACK_ROOT"
-        umount -l "$REPACK_UPPER"
-        rm -rf "$REPACK_UPPER" "$REPACK_ROOT"
-        exit 1
-    fi
+    prepare_repack_output "$REPACK_IMAGE" "$REPACK_ROOT" /media/startos/config || exit
     hash=$(b3sum "$REPACK_IMAGE" | head -c 32)
     mv "$REPACK_IMAGE" /media/startos/images/${hash}.rootfs
     ln -rsf /media/startos/images/${hash}.rootfs /media/startos/config/current.rootfs
