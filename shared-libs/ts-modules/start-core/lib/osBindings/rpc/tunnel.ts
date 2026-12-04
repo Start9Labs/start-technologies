@@ -160,6 +160,9 @@ export type HasUnenrolledKeys = z.output<typeof schemas.HasUnenrolledKeys>
 export type HttpRedirectStatus = z.output<typeof schemas.HttpRedirectStatus>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
 export type ListDevicesParamsInput = z.input<typeof schemas.ListDevicesParams>
+export type ListDnsRecordsParamsInput = z.input<
+  typeof schemas.ListDnsRecordsParams
+>
 export type ListKeysParamsInput = z.input<typeof schemas.ListKeysParams>
 export type LogoutParamsInput = z.input<typeof schemas.LogoutParams>
 
@@ -239,6 +242,7 @@ export type ApplyWithPathParamsInput = z.input<
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeys = z.output<typeof schemas.AuthKeys>
+export type DnsRecords = z.output<typeof schemas.DnsRecords>
 export type LoginParamsInput = z.input<typeof schemas.LoginParams>
 
 /**

@@ -2,16 +2,16 @@
 #![allow(clippy::unnecessary_cast)] // libc::S_* are u16 or u32 depending on the platform
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_int;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+use confined_fs::Dir;
 use fd_lock_rs::{FdLock, LockType};
 use fuser::{
     AccessFlags, BsdFileFlags, CopyFileRangeFlags, Errno, FileHandle, Filesystem, FopenFlags,
@@ -132,20 +132,10 @@ impl Drop for Committing<'_> {
     }
 }
 
-fn lock_store(data_dir: &Path) -> BkfsResult<FdLock<File>> {
-    fd_lock_rs::FdLock::lock(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(data_dir.join(".lock"))?,
-        LockType::Exclusive,
-        false,
-    )
-    .map_err(io::Error::from)
-    .map_err(Into::into)
+fn lock_store(data: &Dir) -> BkfsResult<FdLock<File>> {
+    fd_lock_rs::FdLock::lock(data.open_or_create(".lock")?, LockType::Exclusive, false)
+        .map_err(io::Error::from)
+        .map_err(Into::into)
 }
 
 impl BackupFS {
@@ -163,13 +153,9 @@ impl BackupFS {
         if config.readonly {
             return BkfsResult::errno_notrace(libc::EROFS);
         }
-        let _lock = lock_store(&config.data_dir)?;
-        superblock::Superblock::convert_with_progress(
-            &config.data_dir.join("superblock"),
-            &password,
-            &mut report,
-        )
-        .map(|_| ())
+        let data = Dir::open(&config.data_dir)?;
+        let _lock = lock_store(&data)?;
+        superblock::Superblock::convert_with_progress(&data, &password, &mut report).map(|_| ())
     }
 
     pub fn new(config: BackupFSOptions) -> BkfsResult<BackupFS> {
@@ -184,9 +170,10 @@ impl BackupFS {
     }
 
     fn open(config: BackupFSOptions, snapshot: Option<&str>) -> BkfsResult<Self> {
-        let lock = lock_store(&config.data_dir)?;
+        let data = Dir::open(&config.data_dir)?;
+        let lock = lock_store(&data)?;
 
-        let ctrl = Controller::open(config, snapshot)?;
+        let ctrl = Controller::open(data, config, snapshot)?;
 
         if !ctrl.exists::<InodeAttributes>(Inode(FUSE_ROOT_ID)) {
             let root = InodeAttributes::new(

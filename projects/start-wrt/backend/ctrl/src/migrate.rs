@@ -19,6 +19,7 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
+const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -47,6 +48,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
     Migration::BindDevicePermissionsToProfiles,
+    Migration::ConfigureDnsListenerAddress,
+    Migration::StoreVpnClientMtus,
+    Migration::RouteVpnChainsByParent,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +95,10 @@ enum Migration {
     RankWanBehindProfiles,
     /// Earlier releases granted a device's permissions on every profile.
     BindDevicePermissionsToProfiles,
+    ConfigureDnsListenerAddress,
+    /// Earlier releases stored only the MTU each outbound VPN's interface used.
+    StoreVpnClientMtus,
+    RouteVpnChainsByParent,
 }
 
 impl Migration {
@@ -121,6 +129,9 @@ impl Migration {
             Migration::BindDevicePermissionsToProfiles => {
                 bind_device_permissions_to_profiles(root).await
             }
+            Migration::ConfigureDnsListenerAddress => configure_dns_listener_address(root).await,
+            Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
+            Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
         }
     }
 
@@ -166,6 +177,11 @@ impl Migration {
             Migration::BindDevicePermissionsToProfiles => {
                 "limit each device's permissions to the Security Profile they were granted on"
             }
+            Migration::ConfigureDnsListenerAddress => "keep the DNS publishing listener local",
+            Migration::StoreVpnClientMtus => {
+                "size each outbound VPN's MTU to fit what it connects via"
+            }
+            Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
         }
     }
 }
@@ -599,10 +615,53 @@ async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let uci_root = uci_root(root);
+    let mut cfgs = parse_all(&uci_root, &arena, &["network"]).await?;
+    let is_listener = |section: &uciedit::Section<'_>| {
+        section.ty() == NetworkInterface::TY
+            && section.name().as_deref() == Some(DNS_LISTENER_INTERFACE)
+    };
+    if cfgs["network"].sections.iter().any(is_listener) {
+        return Ok(());
+    }
+    let defaults =
+        uciedit::Config::parse_str(&arena, include_str!("../../firstboot_config/network"))?;
+    let listener = defaults
+        .sections
+        .into_iter()
+        .find(is_listener)
+        .expect("factory network config must include the DNS listener");
+    cfgs["network"].sections.push(listener);
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
     if crate::profiles::name_profile_firewall_sections(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn store_vpn_client_mtus(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::vpn_client::adopt_interface_mtus(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn route_vpn_chains_by_parent(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let before = [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()];
+    crate::vpn_client::rewrite_vpn_chain_routes(&mut cfgs, &crate::boot::id().await?)?;
+    if [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()] != before {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -977,6 +1036,38 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn upgrade_installs_the_factory_dns_listener_on_loopback() {
+        let migration = Migration::ConfigureDnsListenerAddress;
+        let dir = router(Some(&pending(migration)), true);
+        let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+
+        let once = read(&dir, "etc/config/network");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &once).unwrap();
+        let mut listeners = cfg
+            .sections
+            .iter()
+            .filter(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE));
+        let listener = listeners.next().unwrap().get::<NetworkInterface>().unwrap();
+        assert!(listeners.next().is_none());
+        assert_eq!(listener.device, "@loopback");
+        assert_eq!(listener.proto, InterfaceProto::STATIC);
+        let addr = listener.ipaddr.unwrap();
+        assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+        assert_eq!(addr.prefix, Some(32));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
     async fn pre_runner_install_runs_every_migration() {
         let dir = router(None, true);
         write(&dir, "etc/config/network", PPPOE_WAN);
@@ -1040,6 +1131,76 @@ config forwarding
         assert!(migrated[2].contains("option lan_access 'all'"));
         assert!(migrated[2].contains("option lan_access 'same_profile'"));
         assert!(migrated[5].contains("list listen_http '127.0.0.1:8080'"));
+    }
+
+    #[tokio::test]
+    async fn pending_chain_migration_replaces_old_routes_before_network_start() {
+        let migration = Migration::RouteVpnChainsByParent;
+        let dir = router(Some(&pending(migration)), true);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "\
+config vpn_client 'wg_parent'
+\toption interface 'wg_parent'
+\toption label 'Parent'
+\toption target 'Internet'
+
+config vpn_client 'wg_child'
+\toption interface 'wg_child'
+\toption label 'Child'
+\toption target 'Parent'
+",
+        );
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config interface 'wg_parent'
+\toption proto 'wireguard'
+\toption private_key 'parent-key'
+\tlist addresses '10.0.0.2/32'
+
+config interface 'wg_child'
+\toption proto 'wireguard'
+\toption private_key 'child-key'
+\toption nohostroute '1'
+
+config route 'vcr_wg_child'
+\toption interface 'wg_parent'
+\toption target '192.0.2.1/32'
+
+config route 'vcrb_wg_child'
+\toption interface 'loopback'
+\toption target '192.0.2.1/32'
+\toption type 'unreachable'
+",
+        );
+
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let network = read(&dir, "etc/config/network");
+        let startwrt = read(&dir, "etc/config/startwrt");
+        let arena = Arena::new();
+        let config = uciedit::Config::parse_str(&arena, &network).unwrap();
+        let section = |name| {
+            config
+                .sections
+                .iter()
+                .find(|section| section.name().as_deref() == Some(name))
+        };
+        assert!(section("vcr_wg_child").is_none());
+        assert!(section("vcrb_wg_child").is_none());
+        assert!(section("wg_child").unwrap().lines.iter().any(|line| {
+            matches!(line, uciedit::Line::Option { option, value, .. }
+                if option.as_str() == "fwmark" && value.as_str() == "0x1000000")
+        }));
+        assert!(section("vcm_wg_parent").is_some());
+        assert!(section("vcm6_out_wg_parent").is_some());
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
+        assert_eq!(read(&dir, "etc/config/startwrt"), startwrt);
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use color_eyre::eyre::eyre;
+use confined_fs::Dir;
 use futures::FutureExt;
 use tokio::io::AsyncWriteExt;
 use tracing::instrument;
@@ -16,15 +17,16 @@ use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::backupfs::BackupFS;
 use crate::disk::mount::guard::SubPath;
 use crate::disk::util::BackupUnencryptedMetadata;
+use crate::disk::{BACKUP_DIR_NAME, ENCRYPTED_DATA_DIR};
 use crate::prelude::*;
-use crate::rpc_continuations::Guid;
 use crate::util::crypto::{unwrap_backup_key, wrap_backup_key};
-use crate::util::io::AtomicFile;
+use crate::util::io::{AtomicFile, blocking_fs};
 use crate::util::serde::IoFormat;
 
-const ENCRYPTED_DATA_DIR: &str = "crypt";
+const KEY_LOCK: &str = ".key.lock";
 
-fn backup_directory(root: &Path, server_id: &str) -> Result<PathBuf, Error> {
+/// A server's backup directory beneath the target root.
+fn backup_directory(server_id: &str) -> Result<PathBuf, Error> {
     let mut components = Path::new(server_id).components();
     if !matches!(components.next(), Some(Component::Normal(name)) if name == Path::new(server_id).as_os_str())
         || components.next().is_some()
@@ -34,10 +36,73 @@ fn backup_directory(root: &Path, server_id: &str) -> Result<PathBuf, Error> {
             crate::ErrorKind::InvalidRequest,
         ));
     }
-    Ok(BackupUnencryptedMetadata::path(root, server_id)
-        .parent()
-        .unwrap()
-        .to_owned())
+    Ok(Path::new(BACKUP_DIR_NAME).join(server_id))
+}
+
+/// `None` for a missing entry.
+fn found<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+/// Opens the target root and creates the server's backup directory beneath it.
+async fn create_backup_directory(root: &Path, server_id: &str) -> Result<(Dir, Dir), Error> {
+    let relative = backup_directory(server_id)?;
+    let root = root.to_owned();
+    blocking_fs(move || {
+        let root = Dir::open(root)?;
+        let directory = root.create_dir_all(&relative)?;
+        Ok((root, directory))
+    })
+    .await
+}
+
+async fn find_backup_directory(root: &Path, server_id: &str) -> Result<Option<Dir>, Error> {
+    let relative = backup_directory(server_id)?;
+    let root = root.to_owned();
+    blocking_fs(move || found(Dir::open(root)?.open_dir(&relative))).await
+}
+
+async fn read_unencrypted_metadata(
+    directory: &Dir,
+) -> Result<Option<BackupUnencryptedMetadata>, Error> {
+    let reader = directory.try_clone()?;
+    blocking_fs(move || found(reader.read(BackupUnencryptedMetadata::FILE_NAME)))
+        .await
+        .with_ctx(|_| {
+            (
+                crate::ErrorKind::Filesystem,
+                directory
+                    .path()
+                    .join(BackupUnencryptedMetadata::FILE_NAME)
+                    .display()
+                    .to_string(),
+            )
+        })?
+        .map(|bytes| IoFormat::Json.from_slice(&bytes))
+        .transpose()
+}
+
+/// A backup store opened beneath its target, named by a path valid while held.
+#[derive(Debug)]
+pub struct StoreDir {
+    path: PathBuf,
+    _dir: Dir,
+}
+impl StoreDir {
+    pub(crate) fn new(dir: Dir) -> Self {
+        Self {
+            path: dir.pinned_path(),
+            _dir: dir,
+        }
+    }
+}
+impl AsRef<Path> for StoreDir {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }
 
 fn existing_key(
@@ -59,45 +124,42 @@ pub struct BackupMountGuard<G: GenericMountGuard> {
     backup_disk_mount_guard: Option<G>,
     encrypted_guard: Option<TmpMountGuard>,
     enc_key: Zeroizing<String>,
-    unencrypted_metadata_path: PathBuf,
+    server_id: String,
+    /// Closes before the backing mount is released.
+    backup_directory: Option<Arc<Dir>>,
     pub unencrypted_metadata: BackupUnencryptedMetadata,
     pub metadata: BackupInfo,
 }
 impl<G: GenericMountGuard> BackupMountGuard<G> {
     /// Persists a new store's key before encrypted data can be written.
     #[instrument(skip_all)]
-    pub async fn load_metadata(
+    async fn load_metadata(
         backup_disk_path: &Path,
         server_id: &str,
         password: &str,
-    ) -> Result<(BackupUnencryptedMetadata, String), Error> {
-        let backup_dir = backup_directory(backup_disk_path, server_id)?;
+    ) -> Result<(Dir, BackupUnencryptedMetadata, String), Error> {
+        let (root, backup_dir) = create_backup_directory(backup_disk_path, server_id).await?;
         let _key_initialization =
-            crate::util::FileLock::new(backup_dir.join(".key.lock"), true).await?;
-        let unencrypted_metadata_path =
-            BackupUnencryptedMetadata::path(backup_disk_path, server_id);
-        let crypt_path = backup_dir.join(ENCRYPTED_DATA_DIR);
-        let mut unencrypted_metadata: BackupUnencryptedMetadata =
-            match tokio::fs::read(&unencrypted_metadata_path).await {
-                Ok(bytes) => IoFormat::Json.from_slice(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-                Err(e) => {
-                    return Err(e).with_ctx(|_| {
-                        (
-                            crate::ErrorKind::Filesystem,
-                            unencrypted_metadata_path.display().to_string(),
-                        )
-                    });
-                }
-            };
+            crate::util::FileLock::new_in(&backup_dir, KEY_LOCK, true).await?;
+        let mut unencrypted_metadata = read_unencrypted_metadata(&backup_dir)
+            .await?
+            .unwrap_or_default();
         let (enc_key, needs_wrap) = match (
             unencrypted_metadata.password_hash.as_ref(),
             unencrypted_metadata.wrapped_key.as_ref(),
         ) {
             (Some(_), Some(_)) => existing_key(&unencrypted_metadata, password)?,
             (None, None) => {
-                if tokio::fs::try_exists(&crypt_path).await? {
-                    crate::backup::trash::move_to_trash(backup_disk_path, &crypt_path).await?;
+                let exists = {
+                    let backup_dir = backup_dir.try_clone()?;
+                    blocking_fs(move || backup_dir.try_exists(ENCRYPTED_DATA_DIR)).await?
+                };
+                if exists {
+                    crate::backup::trash::move_to_trash(
+                        &root,
+                        backup_directory(server_id)?.join(ENCRYPTED_DATA_DIR),
+                    )
+                    .await?;
                 }
                 (
                     base32::encode(
@@ -124,11 +186,10 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
             unencrypted_metadata.wrapped_key = Some(wrap_backup_key(&enc_key, password)?);
         }
         if new_store {
-            tokio::fs::create_dir_all(&backup_dir).await?;
-            save_unencrypted_metadata(&unencrypted_metadata_path, &unencrypted_metadata).await?;
+            save_unencrypted_metadata(&backup_dir, &unencrypted_metadata).await?;
             super::util::sync_filesystem(backup_disk_path).await?;
         }
-        Ok((unencrypted_metadata, enc_key))
+        Ok((backup_dir, unencrypted_metadata, enc_key))
     }
 
     /// Checks the password without mounting the encrypted filesystem.
@@ -138,24 +199,14 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
         server_id: &str,
         password: &str,
     ) -> Result<(), Error> {
-        backup_directory(backup_disk_path, server_id)?;
-        let unencrypted_metadata_path =
-            BackupUnencryptedMetadata::path(backup_disk_path, server_id);
-        let bytes = match tokio::fs::read(&unencrypted_metadata_path).await {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(e).with_ctx(|_| {
-                    (
-                        crate::ErrorKind::Filesystem,
-                        unencrypted_metadata_path.display().to_string(),
-                    )
-                });
-            }
+        let Some(backup_dir) = find_backup_directory(backup_disk_path, server_id).await? else {
+            return Ok(());
         };
-        let unencrypted_metadata: BackupUnencryptedMetadata = IoFormat::Json.from_slice(&bytes)?;
-        if let Some(hash) = unencrypted_metadata.password_hash.as_ref() {
-            check_password(hash, password)?;
+        if let Some(hash) = read_unencrypted_metadata(&backup_dir)
+            .await?
+            .and_then(|metadata| metadata.password_hash)
+        {
+            check_password(&hash, password)?;
         }
         Ok(())
     }
@@ -165,26 +216,38 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
         backup_disk_path: &Path,
         server_id: &str,
         password: &str,
-    ) -> Result<(PathBuf, Zeroizing<String>), Error> {
-        let directory = backup_directory(backup_disk_path, server_id)?;
-        let data = directory.join(ENCRYPTED_DATA_DIR);
-        if !tokio::fs::try_exists(&data).await? {
-            return Err(Error::new(
+    ) -> Result<(StoreDir, Zeroizing<String>), Error> {
+        let no_store = || {
+            Error::new(
                 eyre!("{}", t!("backup.conversion.no-store")),
                 crate::ErrorKind::NotFound,
-            ));
-        }
-        let _key_lock = crate::util::FileLock::new(directory.join(".key.lock"), true).await?;
-        let path = BackupUnencryptedMetadata::path(backup_disk_path, server_id);
-        let mut metadata: BackupUnencryptedMetadata =
-            IoFormat::Json.from_slice(&tokio::fs::read(&path).await?)?;
+            )
+        };
+        let Some(directory) = find_backup_directory(backup_disk_path, server_id).await? else {
+            return Err(no_store());
+        };
+        let data = {
+            let directory = directory.try_clone()?;
+            blocking_fs(move || found(directory.open_dir(ENCRYPTED_DATA_DIR)))
+                .await?
+                .ok_or_else(no_store)?
+        };
+        let _key_lock = crate::util::FileLock::new_in(&directory, KEY_LOCK, true).await?;
+        let mut metadata = read_unencrypted_metadata(&directory)
+            .await?
+            .ok_or_else(|| {
+                Error::new(
+                    eyre!("{}", t!("disk.mount.backup.invalid-key-metadata")),
+                    crate::ErrorKind::Backup,
+                )
+            })?;
         let (key, needs_wrap) = existing_key(&metadata, password)?;
         let key = Zeroizing::new(key);
         if needs_wrap {
             metadata.wrapped_key = Some(wrap_backup_key(&key, password)?);
-            save_unencrypted_metadata(&path, &metadata).await?;
+            save_unencrypted_metadata(&directory, &metadata).await?;
         }
-        Ok((data, key))
+        Ok((StoreDir::new(data), key))
     }
 
     #[instrument(skip_all)]
@@ -194,26 +257,32 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
         password: &str,
     ) -> Result<Self, Error> {
         let backup_disk_path = backup_disk_mount_guard.path();
-        let (unencrypted_metadata, enc_key) =
+        let (backup_directory, unencrypted_metadata, enc_key) =
             Self::load_metadata(backup_disk_path, server_id, password)
                 .boxed()
                 .await?;
         let enc_key = Zeroizing::new(enc_key);
-        let backup_dir = backup_directory(backup_disk_path, server_id)?;
-        let unencrypted_metadata_path =
-            BackupUnencryptedMetadata::path(backup_disk_path, server_id);
-        let crypt_path = backup_dir.join(ENCRYPTED_DATA_DIR);
-
-        if tokio::fs::metadata(&crypt_path).await.is_err() {
-            tokio::fs::create_dir_all(&crypt_path).await.with_ctx(|_| {
-                (
-                    crate::ErrorKind::Filesystem,
-                    crypt_path.display().to_string(),
-                )
-            })?;
-        }
-        let encrypted_guard =
-            TmpMountGuard::mount(&BackupFS::new(&crypt_path, enc_key.as_str()), ReadWrite).await?;
+        let store = {
+            let backup_directory = backup_directory.try_clone()?;
+            blocking_fs(move || backup_directory.create_dir_all(ENCRYPTED_DATA_DIR))
+                .await
+                .with_ctx(|_| {
+                    (
+                        crate::ErrorKind::Filesystem,
+                        backup_disk_path
+                            .join(BACKUP_DIR_NAME)
+                            .join(server_id)
+                            .join(ENCRYPTED_DATA_DIR)
+                            .display()
+                            .to_string(),
+                    )
+                })?
+        };
+        let encrypted_guard = TmpMountGuard::mount(
+            &BackupFS::new(StoreDir::new(store), enc_key.as_str()),
+            ReadWrite,
+        )
+        .await?;
 
         let metadata_path = encrypted_guard.path().join("metadata.json");
         let metadata: BackupInfo = if tokio::fs::metadata(&metadata_path).await.is_ok() {
@@ -227,13 +296,14 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
             Default::default()
         };
 
-        save_unencrypted_metadata(&unencrypted_metadata_path, &unencrypted_metadata).await?;
+        save_unencrypted_metadata(&backup_directory, &unencrypted_metadata).await?;
 
         Ok(Self {
             backup_disk_mount_guard: Some(backup_disk_mount_guard),
             encrypted_guard: Some(encrypted_guard),
             enc_key,
-            unencrypted_metadata_path,
+            server_id: server_id.to_owned(),
+            backup_directory: Some(Arc::new(backup_directory)),
             unencrypted_metadata,
             metadata,
         })
@@ -250,11 +320,8 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
     }
 
     pub fn encrypted_relative_path(&self) -> PathBuf {
-        self.unencrypted_metadata_path
-            .parent()
-            .unwrap()
-            .strip_prefix(self.backup_disk_path())
-            .unwrap()
+        Path::new(BACKUP_DIR_NAME)
+            .join(&self.server_id)
             .join(ENCRYPTED_DATA_DIR)
     }
 
@@ -305,7 +372,11 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
         file.write_all(&IoFormat::Json.to_vec(&self.metadata)?)
             .await?;
         file.save().await?;
-        save_unencrypted_metadata(&self.unencrypted_metadata_path, &self.unencrypted_metadata).await
+        let directory = self
+            .backup_directory
+            .as_deref()
+            .expect("backup directory present");
+        save_unencrypted_metadata(directory, &self.unencrypted_metadata).await
     }
 
     #[instrument(skip_all)]
@@ -328,6 +399,7 @@ impl<G: GenericMountGuard> GenericMountGuard for BackupMountGuard<G> {
             sync_directory(guard.path()).await?;
             guard.unmount().await?;
         }
+        drop(self.backup_directory.take());
         if let Some(guard) = self.backup_disk_mount_guard.take() {
             guard.unmount().await?;
         }
@@ -336,6 +408,7 @@ impl<G: GenericMountGuard> GenericMountGuard for BackupMountGuard<G> {
 }
 impl<G: GenericMountGuard> Drop for BackupMountGuard<G> {
     fn drop(&mut self) {
+        drop(self.backup_directory.take());
         let first = self.encrypted_guard.take();
         let second = self.backup_disk_mount_guard.take();
         tokio::spawn(async move {
@@ -350,14 +423,15 @@ impl<G: GenericMountGuard> Drop for BackupMountGuard<G> {
     }
 }
 
+/// Replaces the metadata file atomically and durably.
 async fn save_unencrypted_metadata(
-    path: &Path,
+    directory: &Dir,
     metadata: &BackupUnencryptedMetadata,
 ) -> Result<(), Error> {
-    let temporary = path.with_extension(format!("{}.tmp", Guid::new()));
-    let mut file = AtomicFile::new(path, Some(temporary)).await?;
-    file.write_all(&IoFormat::Json.to_vec(metadata)?).await?;
-    file.save().await
+    let bytes = IoFormat::Json.to_vec(metadata)?;
+    let directory = directory.try_clone()?;
+    blocking_fs(move || directory.replace_file(BackupUnencryptedMetadata::FILE_NAME, &bytes, None))
+        .await
 }
 
 impl<G: GenericMountGuard> std::fmt::Debug for BackupMountGuard<G> {
@@ -372,9 +446,16 @@ impl<G: GenericMountGuard> std::fmt::Debug for BackupMountGuard<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::BACKUP_DIR_NAME;
     use crate::util::Never;
     use crate::util::crypto::backup_key_tests::{KEY, LEGACY_PASSWORD, legacy_fixture};
+
+    async fn save_at(path: &Path, metadata: &BackupUnencryptedMetadata) -> Result<(), Error> {
+        assert_eq!(
+            path.file_name().unwrap(),
+            BackupUnencryptedMetadata::FILE_NAME
+        );
+        save_unencrypted_metadata(&Dir::open(path.parent().unwrap()).unwrap(), metadata).await
+    }
 
     async fn legacy_metadata(path: &Path) -> BackupUnencryptedMetadata {
         tokio::fs::create_dir_all(path.parent().unwrap())
@@ -392,18 +473,18 @@ mod tests {
             wrapped_key: Some(legacy_fixture(true)),
             ..Default::default()
         };
-        save_unencrypted_metadata(path, &metadata).await.unwrap();
+        save_at(path, &metadata).await.unwrap();
         metadata
     }
 
     #[test]
     fn server_backup_paths_reject_traversal_and_aliases() {
         for invalid in ["", ".", "..", "../other", "/absolute", "a/b", "server/"] {
-            assert!(backup_directory(Path::new("/target"), invalid).is_err());
+            assert!(backup_directory(invalid).is_err());
         }
         assert_eq!(
-            backup_directory(Path::new("/target"), "server-id").unwrap(),
-            Path::new("/target").join(BACKUP_DIR_NAME).join("server-id")
+            backup_directory("server-id").unwrap(),
+            Path::new(BACKUP_DIR_NAME).join("server-id")
         );
     }
 
@@ -455,7 +536,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(path, root.join("crypt"));
+        assert_eq!(
+            crate::util::io::file_identity(path.as_ref()).await.unwrap(),
+            crate::util::io::file_identity(root.join("crypt"))
+                .await
+                .unwrap()
+        );
         assert_eq!(key.as_str(), KEY);
         assert_ne!(tokio::fs::read(&metadata).await.unwrap(), before);
     }
@@ -470,15 +556,15 @@ mod tests {
             .join("unencrypted-metadata.json");
         legacy_metadata(&path).await;
         let original = tokio::fs::read(&path).await.unwrap();
-        let (metadata, key) =
+        let (_, metadata, key) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", LEGACY_PASSWORD)
                 .await
                 .unwrap();
         assert!(key == KEY);
         assert!(metadata.wrapped_key.as_ref().unwrap().starts_with("v1:"));
         assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
-        save_unencrypted_metadata(&path, &metadata).await.unwrap();
-        let (reopened, key) =
+        save_at(&path, &metadata).await.unwrap();
+        let (_, reopened, key) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", LEGACY_PASSWORD)
                 .await
                 .unwrap();
@@ -504,7 +590,7 @@ mod tests {
         );
         assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
         metadata.wrapped_key = Some("v2:invalid".to_owned());
-        save_unencrypted_metadata(&path, &metadata).await.unwrap();
+        save_at(&path, &metadata).await.unwrap();
         let malformed = tokio::fs::read(&path).await.unwrap();
         assert!(
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", LEGACY_PASSWORD)
@@ -513,13 +599,54 @@ mod tests {
         );
         assert_eq!(tokio::fs::read(&path).await.unwrap(), malformed);
         metadata.wrapped_key = None;
-        save_unencrypted_metadata(&path, &metadata).await.unwrap();
+        save_at(&path, &metadata).await.unwrap();
         assert!(
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", LEGACY_PASSWORD)
                 .await
                 .is_err()
         );
         assert_eq!(tokio::fs::read(&marker).await.unwrap(), b"retain");
+    }
+
+    #[tokio::test]
+    async fn target_links_are_never_followed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("target");
+        let outside = directory.path().join("outside");
+        tokio::fs::create_dir_all(root.join(BACKUP_DIR_NAME).join("server"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        let victim = outside.join("victim");
+        tokio::fs::write(&victim, b"server file").await.unwrap();
+        tokio::fs::symlink(
+            &victim,
+            root.join(BACKUP_DIR_NAME).join("server").join(KEY_LOCK),
+        )
+        .await
+        .unwrap();
+        assert!(
+            BackupMountGuard::<Never>::load_metadata(&root, "server", "password")
+                .await
+                .is_err()
+        );
+        tokio::fs::symlink(&outside, root.join(BACKUP_DIR_NAME).join("linked"))
+            .await
+            .unwrap();
+        assert!(
+            BackupMountGuard::<Never>::load_metadata(&root, "linked", "password")
+                .await
+                .is_err()
+        );
+        assert!(
+            BackupMountGuard::<Never>::prepare_conversion(&root, "linked", "password")
+                .await
+                .is_err()
+        );
+        assert_eq!(tokio::fs::read(&victim).await.unwrap(), b"server file");
+        let mut entries = tokio::fs::read_dir(&outside).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_some());
+        assert!(entries.next_entry().await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -546,7 +673,7 @@ mod tests {
             b"unreadable"
         );
         assert!(entries.next_entry().await.unwrap().is_none());
-        let (_, persisted) =
+        let (_, _, persisted) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "password")
                 .await
                 .unwrap();
@@ -560,10 +687,10 @@ mod tests {
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "password"),
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "password"),
         );
-        let (_, first) = first.unwrap();
-        let (_, second) = second.unwrap();
+        let (_, _, first) = first.unwrap();
+        let (_, _, second) = second.unwrap();
         assert_eq!(first, second);
-        let (_, saved) =
+        let (_, _, saved) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "password")
                 .await
                 .unwrap();
@@ -577,10 +704,7 @@ mod tests {
         let first = BackupUnencryptedMetadata::default();
         let mut second = first.clone();
         second.timestamp += chrono::Duration::seconds(1);
-        let (a, b) = tokio::join!(
-            save_unencrypted_metadata(&path, &first),
-            save_unencrypted_metadata(&path, &second),
-        );
+        let (a, b) = tokio::join!(save_at(&path, &first), save_at(&path, &second),);
         a.unwrap();
         b.unwrap();
         let saved: BackupUnencryptedMetadata = IoFormat::Json
@@ -592,10 +716,57 @@ mod tests {
         assert!(entries.next_entry().await.unwrap().is_none());
     }
 
+    #[derive(Debug)]
+    struct CloseCheckedMount {
+        path: PathBuf,
+        directory: std::sync::Weak<Dir>,
+        unmounted: tokio::sync::oneshot::Sender<()>,
+    }
+
+    impl GenericMountGuard for CloseCheckedMount {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        async fn unmount(self) -> Result<(), Error> {
+            assert!(self.directory.upgrade().is_none());
+            self.unmounted.send(()).unwrap();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn releases_metadata_directory_before_unmounting_the_target() {
+        let root = tempfile::tempdir().unwrap();
+        for explicit in [false, true] {
+            let directory = Arc::new(Dir::open(root.path()).unwrap());
+            let (unmounted, done) = tokio::sync::oneshot::channel();
+            let backup = BackupMountGuard {
+                backup_disk_mount_guard: Some(CloseCheckedMount {
+                    path: root.path().to_owned(),
+                    directory: Arc::downgrade(&directory),
+                    unmounted,
+                }),
+                encrypted_guard: None,
+                enc_key: Zeroizing::new(String::new()),
+                server_id: "server".into(),
+                backup_directory: Some(directory),
+                unencrypted_metadata: Default::default(),
+                metadata: Default::default(),
+            };
+            if explicit {
+                backup.unmount().await.unwrap();
+            } else {
+                drop(backup);
+            }
+            done.await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn new_metadata_and_password_changes_use_authenticated_wrapping() {
         let directory = tempfile::tempdir().unwrap();
-        let (metadata, key) =
+        let (_, metadata, key) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "first-password")
                 .await
                 .unwrap();
@@ -609,7 +780,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let (reopened, reopened_key) =
+        let (_, reopened, reopened_key) =
             BackupMountGuard::<Never>::load_metadata(directory.path(), "server", "first-password")
                 .await
                 .unwrap();
@@ -619,7 +790,8 @@ mod tests {
             backup_disk_mount_guard: None,
             encrypted_guard: None,
             enc_key: Zeroizing::new(key.clone()),
-            unencrypted_metadata_path: directory.path().join("unencrypted-metadata.json"),
+            server_id: "server".into(),
+            backup_directory: Some(Arc::new(Dir::open(directory.path()).unwrap())),
             unencrypted_metadata: metadata,
             metadata: Default::default(),
         };

@@ -34,9 +34,13 @@ fn versioned_storage_persists_without_retained_snapshots() {
     fs.create_snapshot("second").unwrap();
     assert_eq!(fs.list_snapshots().unwrap().len(), 1);
     assert_eq!(
-        crate::superblock::Superblock::open_or_create(&primary, "password", true)
-            .unwrap()
-            .format_version,
+        crate::superblock::Superblock::open_or_create(
+            &confined_fs::Dir::open(primary.parent().unwrap()).unwrap(),
+            "password",
+            true
+        )
+        .unwrap()
+        .format_version,
         crate::superblock::FORMAT_VERSION
     );
 }
@@ -85,11 +89,11 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 fn segment_bytes(data: &Path) -> u64 {
-    crate::seglog::segment_ids(&data.join("segments"))
+    crate::seglog::segment_ids(&confined_fs::Dir::open(data.join("segments")).unwrap())
         .unwrap()
         .into_iter()
         .map(|id| {
-            std::fs::metadata(crate::seglog::segment_path(&data.join("segments"), id))
+            std::fs::metadata(data.join("segments").join(crate::seglog::segment_path(id)))
                 .unwrap()
                 .len()
         })
@@ -463,15 +467,15 @@ fn retired_legacy_files_cannot_resurrect_after_catalog_publication() {
     let data = tempfile::tempdir().unwrap();
     crate::legacy::fixture(data.path());
     let inode = Inode(4);
-    let old =
-        crate::superblock::Superblock::load(&data.path().join("superblock"), "password", true)
-            .unwrap();
-    let original = crate::legacy::object_path(
-        data.path(),
-        &old.key,
-        crate::seglog::RecordKey::Block(inode.0, 3),
+    let old = crate::superblock::Superblock::load(
+        &confined_fs::Dir::open(data.path()).unwrap(),
+        "password",
+        true,
     )
     .unwrap();
+    let original = data.path().join(
+        crate::legacy::object_path(&old.key, crate::seglog::RecordKey::Block(inode.0, 3)).unwrap(),
+    );
     let raw = std::fs::read(&original).unwrap();
     BackupFS::convert(config(data.path())).unwrap();
     let (key, ecc) = {
@@ -483,7 +487,11 @@ fn retired_legacy_files_cannot_resurrect_after_catalog_publication() {
         contents.flush().unwrap();
         (*c.key(), c.ecc())
     };
-    let mut log = crate::seglog::SegmentLog::open(data.path().join("segments"), key).unwrap();
+    let mut log = crate::seglog::SegmentLog::open(
+        &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+        key,
+    )
+    .unwrap();
     let mut catalog =
         crate::snapshot::Catalog::load(log.directory(), &key, log.catalog_reference()).unwrap();
     catalog.entries.clear();
@@ -596,8 +604,8 @@ fn snapshot_flushes_dirty_handler_metadata_and_open_content() {
 fn durable_replay_floor_prevents_pinned_history_from_resurrecting_a_deleted_inode() {
     let data = tempfile::tempdir().unwrap();
     let key = chacha20::Key::from([0x29; 32]);
-    let dir = data.path().join("segments");
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(data.path().join("segments")).unwrap();
+    let dir = confined_fs::Dir::open(data.path().join("segments")).unwrap();
     crate::state::State::create(
         &dir,
         &key,
@@ -611,7 +619,7 @@ fn durable_replay_floor_prevents_pinned_history_from_resurrecting_a_deleted_inod
     )
     .unwrap();
     let mut log = crate::seglog::SegmentLog::open_sized(
-        dir.clone(),
+        &dir,
         key,
         4096,
         crate::vault::EccParams::default(),
@@ -633,7 +641,7 @@ fn durable_replay_floor_prevents_pinned_history_from_resurrecting_a_deleted_inod
     log.sync().unwrap();
     drop(log);
     let mut log = crate::seglog::SegmentLog::open_sized(
-        dir,
+        &dir,
         key,
         4096,
         crate::vault::EccParams::default(),

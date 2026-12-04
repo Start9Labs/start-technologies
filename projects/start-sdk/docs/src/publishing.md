@@ -53,3 +53,14 @@ Before publishing to your own registry — or before opening / updating a PR on 
 3. **All checks pass.** `tsc --noEmit`, tests, and the pack step must be green.
 4. **README is current.** Every action, volume, port, dependency, and limitation matches the code. No version numbers anywhere — see [Writing READMEs](./writing-readmes.md).
 5. **Tested end-to-end on StartOS.** Installed cleanly, service started, UI loaded (if applicable), health checks went green. Uninstall and reinstall to confirm teardown works.
+
+## Available on Start9 badge
+
+Once your package is on a Start9 registry, the upstream project can say so in its README with the official badge, the way many READMEs show an app store's. Offer it to the upstream maintainers when you publish: paste the snippet below into an issue or pull request on their repository, with your package's ID in place of `YOUR-PACKAGE-ID`.
+
+<!-- prettier-ignore -->
+```html
+<a href="https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com&id=YOUR-PACKAGE-ID"><picture><source media="(prefers-color-scheme: dark)" srcset="https://start9.com/design/badge/badge_dark.svg"><img src="https://start9.com/design/badge/badge_light.svg" alt="Available on Start9"></picture></a>
+```
+
+The badge follows the reader's light or dark mode and links to the package's page on the Start9 Marketplace. For a package on the Start9 registry rather than the community one, drop `community-` from the link. Never redraw the badge or change its colors; [start9.com/design](https://start9.com/design) has both versions as SVG and PNG, and the rules for using Start9's marks.

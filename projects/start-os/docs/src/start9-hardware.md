@@ -107,9 +107,9 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 ## Server One (2023)
 
 - **Sold:** 2023 – December 2024
-- **Base hardware:** Intel NUC 11 Essential, NUC11ATKC4
-- **CPU:** Intel Celeron N5105, 4 cores / 4 threads, up to 2.9 GHz
-- **RAM:** 16 GB as 2× 8 GB DDR4-2933 SO-DIMM, upgradeable — 2 slots, 32 GB max. Modules must be 1.2 V, non-ECC; faster modules run at 2933.
+- **Base hardware:** Intel NUC 11 Essential, NUC11ATKC2
+- **CPU:** Intel Celeron N4505, 2 cores / 2 threads, up to 2.9 GHz
+- **RAM:** 16 GB as 2× 8 GB DDR4-2933 SO-DIMM, filling both slots. Replacement modules must be 1.2 V, non-ECC; faster modules run at 2933.
 - **Memory bandwidth:** about 47 GB/s (theoretical)
 - **Storage:** 1, 2 or 4 TB M.2 2280 SSD. The slot takes SATA drives only.
 - **Graphics:** Intel UHD, integrated
@@ -120,7 +120,7 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Firmware:** Intel BIOS — see [Accessing the BIOS](accessing-the-bios.md#server-one-2023) and [Flashing Firmware - Server One (2023)](firmware-one-2023.md)
 - **StartOS image:** x86_64, standard
 - **How to identify it:** black Intel NUC 11 Essential chassis
-- **Known issues:** Intel has discontinued the NUC line, and AT0043 is the last BIOS release it will publish.
+- **Known issues:** Intel has discontinued the NUC line. ASUS now publishes its BIOS updates, on the [NUC11ATKC2 support page](https://www.asus.com/supportonly/nuc11atkc2/helpdesk_bios/).
 
 ## Server Pure (2023)
 

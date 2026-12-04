@@ -5,14 +5,14 @@
 //! for their writes and synchronizes the files; no byte range is written twice.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use confined_fs::Dir;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
 use crate::aligned_io::AlignedBuf;
@@ -64,21 +64,15 @@ impl Stream {
     }
 }
 
-fn create_segment(dir: &Path, id: u64) -> io::Result<File> {
-    let open = |direct: bool| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW | if direct { libc::O_DIRECT } else { 0 })
-            .open(segment_path(dir, id))
-    };
-    match open(true) {
+fn create_segment(dir: &Dir, id: u64) -> io::Result<File> {
+    match dir.create_new(segment_path(id), libc::O_DIRECT) {
         Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
-            std::fs::remove_file(segment_path(dir, id)).or_else(|e| match e.kind() {
-                io::ErrorKind::NotFound => Ok(()),
-                _ => Err(e),
-            })?;
-            open(false)
+            dir.remove_file(segment_path(id))
+                .or_else(|e| match e.kind() {
+                    io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(e),
+                })?;
+            dir.create_new(segment_path(id), 0)
         }
         result => result,
     }
@@ -344,7 +338,7 @@ impl Active {
 
 /// Appends frames to one active segment per [`Stream`].
 pub(crate) struct SegmentWriter {
-    dir: PathBuf,
+    dir: Dir,
     limit: u64,
     next_id: u64,
     active: [Option<Active>; 2],
@@ -360,9 +354,9 @@ pub(crate) struct SegmentWriter {
 
 impl SegmentWriter {
     /// The first segment id must exceed every existing one.
-    pub fn new(dir: &Path, limit: u64, next_id: u64) -> Self {
-        Self {
-            dir: dir.to_owned(),
+    pub fn new(dir: &Dir, limit: u64, next_id: u64) -> io::Result<Self> {
+        Ok(Self {
+            dir: dir.try_clone()?,
             limit,
             next_id,
             active: [None, None],
@@ -371,7 +365,7 @@ impl SegmentWriter {
             lengths: HashMap::new(),
             failed: None,
             pool: Pool::new(),
-        }
+        })
     }
 
     pub fn check(&self) -> BkfsResult<()> {

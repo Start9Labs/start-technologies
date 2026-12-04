@@ -227,7 +227,7 @@ impl Known {
                 }
                 None => self.add_domain(&value),
             },
-            ("network", "endpoint_host") => self.add_domain(&value),
+            ("network", "endpoint_host") | ("startwrt", "server") => self.add_domain(&value),
             ("dhcp", "domain") => self
                 .local_domains
                 .push(value.trim_matches('.').to_ascii_lowercase()),
