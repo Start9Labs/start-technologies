@@ -22,8 +22,6 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 import { getManifest } from 'src/app/utils/get-package-data'
 
-const NEW_SERVER_LINK = `~${SMTP_LINK.join('/')}`
-
 @Component({
   template: `
     <section>
@@ -115,13 +113,16 @@ export default class ServiceEmail {
           this.patch.watch$('packageData', pkgId),
         ]).pipe(
           map(([servers, pkg]) => {
-            const assigned = Object.entries(servers).find(
+            const entries = Object.entries(servers)
+            const assigned = entries.find(
               ([, server]) => server.assignments[pkgId],
             )
             return {
               pkgId,
               title: pkg ? getManifest(pkg).title : '',
-              options: this.serverOptions(servers),
+              options: Object.fromEntries(
+                entries.map(([id, { name }]) => [id, name]),
+              ),
               id: assigned?.[0] ?? null,
               from: assigned?.[1].assignments[pkgId]?.from ?? null,
             }
@@ -149,6 +150,10 @@ export default class ServiceEmail {
           },
           buttons: [
             {
+              text: this.i18n.transform('New SMTP server'),
+              link: SMTP_LINK.join('/'),
+            },
+            {
               text: this.i18n.transform('Save'),
               handler: (input: typeof spec._TYPE) =>
                 this.tasks.run(() => this.save(pkgId, input), 'Saving'),
@@ -158,15 +163,6 @@ export default class ServiceEmail {
       }),
     ),
   )
-
-  private serverOptions(servers: DataModel['smtpServers']) {
-    return {
-      ...Object.fromEntries(
-        Object.entries(servers).map(([id, { name }]) => [id, name]),
-      ),
-      [NEW_SERVER_LINK]: this.i18n.transform('New SMTP server'),
-    }
-  }
 
   private spec(values: Record<string, string>, title: string) {
     return ISB.InputSpec.of({
