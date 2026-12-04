@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+// Usage: node install-package-deps.mjs [--branch <name>] [--sdk-source <git url>]
+// Installs the dependencies of the service package in the working directory,
+// leaving package.json and package-lock.json as committed. Builds an unpublished
+// SDK pin from this checkout, or from --sdk-source's master. On the preview
+// branch, installs each git dependency at its own preview branch's tip.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
@@ -59,7 +64,9 @@ async function run(command, args) {
       throw new Failure(`${command}: ${error.message}`)
     })
     if (interrupted || status !== 0)
-      throw new Failure(`${command} failed (${interrupted ?? signal ?? status})`)
+      throw new Failure(
+        `${command} failed (${interrupted ?? signal ?? status})`,
+      )
   } finally {
     runningChild = undefined
   }
