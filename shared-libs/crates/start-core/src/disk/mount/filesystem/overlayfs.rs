@@ -8,7 +8,7 @@ use itertools::Itertools;
 use sha2::Sha256;
 
 use crate::disk::mount::filesystem::{FileSystem, MountType, ReadWrite, syscall};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
+use crate::disk::mount::guard::{GenericMountGuard, MountGuard, MountLease};
 use crate::disk::mount::util::sync_filesystem;
 use crate::prelude::*;
 use crate::util::io::TmpDir;
@@ -162,6 +162,7 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
         guard: G,
         post: &[P],
         persist: Option<PersistentOverlayUpper>,
+        lease: MountLease,
         mountpoint: &Path,
     ) -> Result<Self, Error> {
         enum Upper {
@@ -176,7 +177,7 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
             .iter()
             .map(|p| p.as_ref().to_owned())
             .collect::<Vec<_>>();
-        let (mount, guard, upper) = tokio::task::spawn_blocking(move || {
+        let (pending, guard, upper) = tokio::task::spawn_blocking(move || {
             let pin = |p: &Path| syscall::open_beneath(p, Path::new(""));
             let base = pin(guard.path())?;
             let post = post.iter().map(|p| pin(p)).collect::<Result<Vec<_>, _>>()?;
@@ -201,11 +202,11 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
                     (mount, None)
                 }
             };
-            Ok::<_, Error>((mount, guard, upper))
+            Ok::<_, Error>(((mount, lease), guard, upper))
         })
         .await
         .with_kind(ErrorKind::Unknown)??;
-        let inner_guard = MountGuard::attach_detached(mount, mountpoint).await?;
+        let inner_guard = MountGuard::attach_detached(pending, mountpoint).await?;
         Ok(Self {
             lower: Some(guard),
             upper,

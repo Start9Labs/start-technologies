@@ -10,8 +10,8 @@ use sha2::Sha256;
 use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::overlayfs::{OverlayGuard, PersistentOverlayUpper};
-use crate::disk::mount::filesystem::syscall::with_fs_ids;
-use crate::disk::mount::guard::{GenericMountGuard, TMP_MOUNTPOINT};
+use crate::disk::mount::filesystem::syscall::{same_mount, with_fs_ids};
+use crate::disk::mount::guard::{GenericMountGuard, MountLease, TMP_MOUNTPOINT};
 use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
@@ -33,7 +33,7 @@ mod sync;
 mod sync_dummy;
 
 use layer_claims::LayerDir;
-pub(crate) use layer_claims::{LayerClaim, LayerClaims};
+pub(crate) use layer_claims::LayerClaims;
 pub use sync::*;
 #[cfg(not(target_os = "linux"))]
 use sync_dummy as sync;
@@ -166,13 +166,24 @@ impl VolumeLayer {
         })
     }
 
-    /// Pins a read-only layer without following symlinks.
+    fn persisted_layer(&self) -> Result<PersistedLayer, Error> {
+        let (path, work) = persisted_layer_paths(&self.subpath)?;
+        Ok(PersistedLayer {
+            dir: LayerDir {
+                volume_id: self.volume_id.clone(),
+                path,
+            },
+            work,
+        })
+    }
+}
+
+impl LayerDir {
     fn pin(&self, container: &PersistentContainer) -> Result<OwnedFd, Error> {
-        let dir = self.layer_dir()?;
-        Ok(confined_fs::Dir::open(self.volume_root(container)?)?
-            .open_dir(&dir.path)?
-            .as_fd()
-            .try_clone_to_owned()?)
+        pin_volume_directory(
+            &confined_fs::Dir::open(self.volume_root(container)?)?,
+            &self.path,
+        )
     }
 
     fn volume_root<'a>(&self, container: &'a PersistentContainer) -> Result<&'a Path, Error> {
@@ -218,65 +229,68 @@ fn persisted_layer_paths(subpath: &Path) -> Result<(PathBuf, PathBuf), Error> {
     Ok((relative, work))
 }
 
-/// Pins separate non-symlink upper and work directories on the volume's service view.
-fn prepare_persisted_layer(
-    volume_data: &Path,
-    volume_view: &Path,
-    subpath: &Path,
-) -> Result<PersistentOverlayUpper, Error> {
-    let (upper, work) = persisted_layer_paths(subpath)?;
-    // Host root cannot create directories through the volume's idmap.
-    let unmapped = confined_fs::Dir::open(volume_data)?;
-    unmapped.create_dir_all(&upper)?;
-    unmapped.create_dir_all(&work)?;
-    let view = confined_fs::Dir::open(volume_view)?;
-    Ok(PersistentOverlayUpper {
-        upper: view.open_dir(&upper)?.as_fd().try_clone_to_owned()?,
-        work: view.open_dir(&work)?.as_fd().try_clone_to_owned()?,
-        creator_id: crate::lxc::BASE_IDMAP.to_id,
-    })
+struct PersistedLayer {
+    dir: LayerDir,
+    work: PathBuf,
 }
 
-/// Claims the requested volume layers for a new subcontainer. None without layers.
-fn claim_layers(
-    container: &PersistentContainer,
-    layers: &[VolumeLayer],
-    persist: Option<&VolumeLayer>,
-) -> Result<Option<LayerClaim>, Error> {
-    if layers.is_empty() && persist.is_none() {
-        return Ok(None);
+impl PersistedLayer {
+    fn prepare(&self, container: &PersistentContainer) -> Result<PersistentOverlayUpper, Error> {
+        let view = self.dir.volume_root(container)?;
+        let data = data_dir(
+            DATA_DIR,
+            &container.s9pk.as_manifest().id,
+            &self.dir.volume_id,
+        );
+        self.prepare_on(&data, view)
     }
-    let readonly = layers
-        .iter()
-        .map(VolumeLayer::layer_dir)
-        .collect::<Result<Vec<_>, _>>()?;
-    let writable = persist
-        .map(|layer| {
-            Ok::<_, Error>(LayerDir {
-                volume_id: layer.volume_id.clone(),
-                path: persisted_layer_paths(&layer.subpath)?.0,
-            })
+
+    fn prepare_on(
+        &self,
+        volume_data: &Path,
+        volume_view: &Path,
+    ) -> Result<PersistentOverlayUpper, Error> {
+        // Host root cannot create directories through the volume's idmap.
+        let unmapped = confined_fs::Dir::open(volume_data)?;
+        unmapped.create_dir_all(&self.dir.path)?;
+        unmapped.create_dir_all(&self.work)?;
+        let view = confined_fs::Dir::open(volume_view)?;
+        Ok(PersistentOverlayUpper {
+            upper: pin_volume_directory(&view, &self.dir.path)?,
+            work: pin_volume_directory(&view, &self.work)?,
+            creator_id: crate::lxc::BASE_IDMAP.to_id,
         })
-        .transpose()?;
-    LayerClaims::claim(&container.layer_claims, readonly, writable).map(Some)
+    }
+}
+
+/// Pins a directory on the volume mount, excluding nested mounts and symlinks.
+fn pin_volume_directory(volume: &confined_fs::Dir, subpath: &Path) -> Result<OwnedFd, Error> {
+    let dir = volume.open_dir(subpath)?;
+    if !same_mount(volume.as_fd(), dir.as_fd())? {
+        return Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "service.effects.subcontainer.layer-crosses-mount",
+                    path = subpath.display()
+                )
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(dir.as_fd().try_clone_to_owned()?)
 }
 
 fn prepare_volume_layers(
     container: &PersistentContainer,
-    layers: &[VolumeLayer],
-    persist: Option<VolumeLayer>,
+    layers: &[LayerDir],
+    persist: Option<PersistedLayer>,
 ) -> Result<(Vec<OwnedFd>, Option<PersistentOverlayUpper>), Error> {
     let layers = layers
         .iter()
         .map(|layer| layer.pin(container))
         .collect::<Result<Vec<_>, _>>()?;
-    let persist = persist
-        .map(|layer| {
-            let view = layer.volume_root(container)?;
-            let data = data_dir(DATA_DIR, &container.s9pk.as_manifest().id, &layer.volume_id);
-            prepare_persisted_layer(&data, view, &layer.subpath)
-        })
-        .transpose()?;
+    let persist = persist.map(|layer| layer.prepare(container)).transpose()?;
     Ok((layers, persist))
 }
 
@@ -367,20 +381,46 @@ pub async fn create_subcontainer_fs(
             &[]
         };
 
-        let mountpoint = Path::new(TMP_MOUNTPOINT).join(format!("subcontainer-{guid}"));
+        let layers = layers
+            .iter()
+            .map(VolumeLayer::layer_dir)
+            .collect::<Result<Vec<_>, _>>()?;
+        let persist = persist
+            .as_ref()
+            .map(VolumeLayer::persisted_layer)
+            .transpose()?;
         let persistent = persist.is_some();
-        let layer_claim = claim_layers(container, &layers, persist.as_ref())?;
-        let overlay = if layer_claim.is_none() {
-            OverlayGuard::mount_layers(&[], image, nvidia_overlay, &mountpoint).await?
+        let mountpoint = Path::new(TMP_MOUNTPOINT).join(format!("subcontainer-{guid}"));
+        let (overlay, attachment_lease) = if layers.is_empty() && !persistent {
+            (
+                OverlayGuard::mount_layers(&[], image, nvidia_overlay, &mountpoint).await?,
+                None,
+            )
         } else {
+            let lease: MountLease = context.seed.ctx.layer_claims.claim(
+                &context.seed.id,
+                &layers,
+                persist.as_ref().map(|layer| &layer.dir),
+            )?;
+            let attachment_lease = lease.clone();
             let context = context.clone();
-            let (layers, persist) = tokio::task::spawn_blocking(move || {
-                prepare_volume_layers(&context.seed.persistent_container, &layers, persist)
+            let (layers, persist, lease) = tokio::task::spawn_blocking(move || {
+                let (layers, persist) =
+                    prepare_volume_layers(&context.seed.persistent_container, &layers, persist)?;
+                Ok::<_, Error>((layers, persist, lease))
             })
             .await
             .with_kind(ErrorKind::Unknown)??;
-            OverlayGuard::mount_pinned_layers(layers, image, nvidia_overlay, persist, &mountpoint)
-                .await?
+            let overlay = OverlayGuard::mount_pinned_layers(
+                layers,
+                image,
+                nvidia_overlay,
+                persist,
+                lease,
+                &mountpoint,
+            )
+            .await?;
+            (overlay, Some(attachment_lease))
         };
         let hostname = format!("{container_guid}\n");
         let hosts = format!(
@@ -401,12 +441,18 @@ pub async fn create_subcontainer_fs(
         })
         .await
         .with_kind(ErrorKind::Unknown)??;
-        let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel, ReadWrite).await?;
+        let attached = ConfinedMount::attach_retaining(
+            overlay.path(),
+            &rootfs,
+            &rel,
+            ReadWrite,
+            attachment_lease,
+        )
+        .await?;
         let subcontainer_wrapper = Subcontainer {
             overlay,
             attached,
             rel,
-            _layer_claim: layer_claim,
             name: name
                 .unwrap_or_else(|| InternedString::intern(format!("subcontainer-{}", image_id))),
             image_id: image_id.clone(),
@@ -436,6 +482,14 @@ mod volume_layer_tests {
         assert_eq!(layer.volume_id, "main".parse::<VolumeId>().unwrap());
         assert_eq!(layer.subpath, Path::new("layers/drivers"));
         assert!("main".parse::<VolumeLayer>().is_err());
+    }
+
+    #[test]
+    fn readonly_layer_uses_normalized_paths_outside_the_work_dir() {
+        let layer: VolumeLayer = "main:/layers//./drivers/".parse().unwrap();
+        assert_eq!(layer.layer_dir().unwrap().path, Path::new("layers/drivers"));
+        let reserved: VolumeLayer = format!("main:/{OVERLAY_WORK_DIR}/cache").parse().unwrap();
+        assert!(reserved.layer_dir().is_err());
     }
 
     #[test]
@@ -477,7 +531,15 @@ mod volume_layer_tests {
         std::fs::create_dir(root.join("data")).unwrap();
         std::fs::create_dir(root.join(OVERLAY_WORK_DIR)).unwrap();
         symlink(OVERLAY_WORK_DIR, root.join("alias")).unwrap();
-        assert!(prepare_persisted_layer(root, root, Path::new("alias/upper")).is_err());
+        let resolve = |path: &str| {
+            VolumeLayer {
+                volume_id: "main".parse().unwrap(),
+                subpath: path.into(),
+            }
+            .persisted_layer()
+            .unwrap()
+        };
+        assert!(resolve("alias/upper").prepare_on(root, root).is_err());
         assert_eq!(
             std::fs::read_dir(root.join(OVERLAY_WORK_DIR))
                 .unwrap()
@@ -485,11 +547,11 @@ mod volume_layer_tests {
             0
         );
 
-        let (_, work) = persisted_layer_paths(Path::new("data")).unwrap();
-        symlink("../data", root.join(&work)).unwrap();
-        assert!(prepare_persisted_layer(root, root, Path::new("data")).is_err());
-        std::fs::remove_file(root.join(work)).unwrap();
-        assert!(prepare_persisted_layer(root, root, Path::new("data")).is_ok());
+        let layer = resolve("data");
+        symlink("../data", root.join(&layer.work)).unwrap();
+        assert!(layer.prepare_on(root, root).is_err());
+        std::fs::remove_file(root.join(&layer.work)).unwrap();
+        assert!(layer.prepare_on(root, root).is_ok());
     }
 }
 
@@ -501,7 +563,6 @@ mod tests {
     use super::*;
     use crate::disk::mount::filesystem::ReadOnly;
     use crate::disk::mount::filesystem::bind::Bind;
-    use crate::disk::mount::filesystem::syscall::open_beneath;
     use crate::lxc::{BASE_IDMAP, service_filesystem};
 
     #[tokio::test]
@@ -511,7 +572,7 @@ mod tests {
         let root = confined_fs::Dir::open(fixture.path()).unwrap();
         let volume = fixture.path().join("volume");
         let base = fixture.path().join("image");
-        std::fs::create_dir(&volume).unwrap();
+        std::fs::create_dir_all(volume.join("nested")).unwrap();
         std::fs::create_dir(&base).unwrap();
         std::fs::write(base.join("removed"), b"image").unwrap();
 
@@ -533,13 +594,44 @@ mod tests {
             .await
             .unwrap(),
         );
-        let upper = prepare_persisted_layer(&volume, view.path(), Path::new("layer")).unwrap();
+        let volume_view = confined_fs::Dir::open(view.path()).unwrap();
+        let nested = ConfinedMount::attach(
+            image.path(),
+            &volume_view,
+            Path::new("nested"),
+            ReadOnly,
+        )
+        .await
+        .unwrap();
+        assert!(pin_volume_directory(&volume_view, Path::new("nested")).is_err());
+        nested.unmount(false).await.unwrap();
+
+        let package = "package".parse().unwrap();
+        let claims = LayerClaims::default();
+        let layer = VolumeLayer {
+            volume_id: "main".parse().unwrap(),
+            subpath: "layer".into(),
+        }
+        .persisted_layer()
+        .unwrap();
+        let upper = layer.prepare_on(&volume, view.path()).unwrap();
+        let lease: MountLease = claims.claim(&package, &[], Some(&layer.dir)).unwrap();
         let writer = OverlayGuard::mount_pinned_layers::<&Path>(
             Vec::new(),
             image.clone(),
             &[],
             Some(upper),
+            lease.clone(),
             &fixture.path().join("writer"),
+        )
+        .await
+        .unwrap();
+        let attachment = ConfinedMount::attach_retaining(
+            writer.path(),
+            &root,
+            Path::new("writer-view"),
+            ReadWrite,
+            Some(lease),
         )
         .await
         .unwrap();
@@ -558,15 +650,25 @@ mod tests {
         })
         .unwrap();
         writer.unmount(true).await.unwrap();
+        assert!(
+            claims
+                .claim(&package, std::slice::from_ref(&layer.dir), None)
+                .is_err()
+        );
+        attachment.unmount(true).await.unwrap();
 
         let installed = std::fs::metadata(volume.join("layer/installed")).unwrap();
         assert_eq!((installed.uid(), installed.gid()), (0, 0));
-        let layer = open_beneath(view.path(), Path::new("layer")).unwrap();
+        let lease = claims
+            .claim(&package, std::slice::from_ref(&layer.dir), None)
+            .unwrap();
+        let layer = pin_volume_directory(&volume_view, &layer.dir.path).unwrap();
         let reader = OverlayGuard::mount_pinned_layers::<&Path>(
             vec![layer],
             image,
             &[],
             None,
+            lease,
             &fixture.path().join("reader"),
         )
         .await
