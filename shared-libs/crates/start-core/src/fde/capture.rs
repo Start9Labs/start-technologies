@@ -416,7 +416,7 @@ pub(crate) async fn run(path: &Path) -> Result<(), Error> {
     cleanup
 }
 
-/// Thaws before PID1 waits for killed descendants blocked on frozen filesystems.
+/// Successful producer kill precedes thaw; PID1 joins blocked descendants afterward.
 pub(crate) async fn stop(path: &Path, unit: &str) -> Result<(), Error> {
     let epoch = request(path).await?;
     let killed = if std::env::var_os("MAINPID").is_some() {
@@ -857,7 +857,7 @@ async fn stopped_unit(unit: &str) -> Result<bool, Error> {
 /// The image-store reservation excludes native update/pruning through manifest preparation.
 /// The operation request contains paths, never signing or unlock secrets.
 /// Unpublished preparation does not admit the base as a public builder source.
-/// Publishes nothing; awaits candidate and fresh-backing disposal under the reservation.
+/// Publishes nothing; retires candidate staging under the reservation and retains private backings.
 pub(crate) async fn prepare(ctx: &RpcContext) -> Result<(), Error> {
     let memory = ProcessSecretMemory::protect()?;
     let images = crate::os_overlay::reserve_image_store(false).await?;

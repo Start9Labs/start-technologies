@@ -182,6 +182,7 @@ impl MokRequest {
 /// The root holds both the certificate and `etc/shadow`.
 /// FDE-owned authentication remains unchanged. Returns request submission, not enrollment.
 /// Unset or locked credentials leave enrollment unchanged.
+/// The caller must retry after writing the start9 password.
 pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
     let mok_pub = &root.join(DKMS_MOK_PUB.trim_start_matches('/'));
     tracing::info!("enroll_mok: checking EFI and mok_pub={}", mok_pub.display());
