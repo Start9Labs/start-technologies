@@ -126,6 +126,10 @@ async fn owned_download_retirement_restores_retention_admission_without_skipping
         .await
         .unwrap();
     let output = volume.join("images/next.squashfs");
+    let partial = volume.join("images/next.squashfs.partial");
+    tokio::fs::write(&partial, b"abandoned native repack")
+        .await
+        .unwrap();
     tokio::fs::write(&output, b"incomplete producer output")
         .await
         .unwrap();
@@ -135,6 +139,7 @@ async fn owned_download_retirement_restores_retention_admission_without_skipping
         .await
         .unwrap();
     assert!(!output.exists());
+    assert!(!partial.exists());
     let unowned = volume.join("images/recovery.rootfs");
     tokio::fs::write(&unowned, b"unreadable independent image")
         .await

@@ -100,14 +100,20 @@ startos_selected_image() {
     printf '%s\0' "$target"
 }
 
-# The caller owns this producer output and retains the image-store lease.
+# The caller owns the output and its .partial name under the image-store lease.
 startos_retire_image_output() {
-    local volume=$1 output=$2
-    if [[ $output -ef "$volume/config/current.rootfs" ]]; then
-        >&2 echo "Refusing to remove selected image output: $output"
-        return 1
-    fi
-    rm -f -- "$output"
+    local volume=$1 output=$2 candidate
+    for candidate in "$output" "$output.partial"; do
+        if [[ $candidate -ef "$volume/config/current.rootfs" ]]; then
+            >&2 echo "Refusing to remove selected image output: $candidate"
+            return 1
+        fi
+        if [[ -d $candidate && ! -L $candidate ]]; then
+            >&2 echo "Refusing to remove image output directory: $candidate"
+            return 1
+        fi
+    done
+    rm -f -- "$output" "$output.partial"
 }
 
 startos_prune_images() {

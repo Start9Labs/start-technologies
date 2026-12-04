@@ -16,13 +16,21 @@ async fn owned_output_recovery_retires_stale_bytes_without_following_leaf_redire
     let output = directory.join("next.squashfs");
     let unrelated = directory.join("rollback.rootfs");
     std::fs::write(&unrelated, b"retained rollback bytes").unwrap();
+    let partial = directory.join("next.squashfs.partial");
     std::fs::write(&output, b"incomplete native producer bytes").unwrap();
+    std::fs::write(&partial, b"abandoned repack bytes").unwrap();
     retire_output(&lease, root.path(), &output).await.unwrap();
     assert!(!output.exists());
+    assert!(!partial.exists());
+    std::fs::write(&partial, b"partial without final output").unwrap();
+    retire_output(&lease, root.path(), &output).await.unwrap();
+    assert!(!partial.exists());
     retire_output(&lease, root.path(), &output).await.unwrap();
     std::os::unix::fs::symlink(&unrelated, &output).unwrap();
+    std::os::unix::fs::symlink(&unrelated, &partial).unwrap();
     retire_output(&lease, root.path(), &output).await.unwrap();
     assert!(std::fs::symlink_metadata(&output).is_err());
+    assert!(std::fs::symlink_metadata(&partial).is_err());
     assert_eq!(
         std::fs::read(&unrelated).unwrap(),
         b"retained rollback bytes"
@@ -77,6 +85,47 @@ async fn owned_output_recovery_rejects_directories_without_recursive_deletion() 
     std::fs::write(output.join("unowned"), b"preserved").unwrap();
     assert!(retire_output(&lease, root.path(), &output).await.is_err());
     assert_eq!(std::fs::read(output.join("unowned")).unwrap(), b"preserved");
+}
+
+#[tokio::test]
+async fn owned_output_recovery_preserves_both_names_when_partial_is_selected_or_a_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let configuration = root.path().join("config");
+    std::fs::create_dir(&configuration).unwrap();
+    let lease = crate::util::FileLock::new(configuration.join("fixture-lease"), true)
+        .await
+        .unwrap();
+    let output = root.path().join("next.squashfs");
+    let partial = root.path().join("next.squashfs.partial");
+    let selected = root.path().join("selected.rootfs");
+    std::fs::write(&output, b"preserved final bytes").unwrap();
+    std::fs::write(&selected, b"selected bytes").unwrap();
+    std::os::unix::fs::symlink(&selected, configuration.join("current.rootfs")).unwrap();
+    for symbolic in [false, true] {
+        if symbolic {
+            std::os::unix::fs::symlink(&selected, &partial).unwrap();
+        } else {
+            std::fs::hard_link(&selected, &partial).unwrap();
+        }
+        let error = retire_output(&lease, root.path(), &output)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(partial.to_str().unwrap()),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&partial).unwrap(), b"selected bytes");
+        assert_eq!(std::fs::read(&output).unwrap(), b"preserved final bytes");
+        std::fs::remove_file(&partial).unwrap();
+    }
+    std::fs::create_dir(&partial).unwrap();
+    std::fs::write(partial.join("unowned"), b"preserved directory bytes").unwrap();
+    assert!(retire_output(&lease, root.path(), &output).await.is_err());
+    assert_eq!(std::fs::read(&output).unwrap(), b"preserved final bytes");
+    assert_eq!(
+        std::fs::read(partial.join("unowned")).unwrap(),
+        b"preserved directory bytes"
+    );
 }
 
 #[tokio::test]

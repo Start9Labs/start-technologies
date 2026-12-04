@@ -96,8 +96,8 @@ pub(crate) async fn repair_selection(
     Ok(())
 }
 
-/// Retires an owned producer output before retention or space admission.
-/// The caller retains the image-store lease and owns the output pathname.
+/// Retires an owned producer output and its `.partial` before space admission.
+/// The caller retains the image-store lease and owns both pathnames.
 pub(crate) async fn retire_output(
     lease: &crate::util::FileLock,
     volume: &Path,
