@@ -1,7 +1,7 @@
 use tokio::io::AsyncWriteExt;
 
 use super::*;
-use crate::util::io::{AtomicFile, TmpDir};
+use crate::util::io::{AtomicFile, TmpDir, blocking_fs};
 
 #[test]
 fn closed_runtime_cleanup_registration_drops_work_outside_the_registry_lock() {
@@ -41,7 +41,7 @@ async fn blocking_filesystem_work_retains_resources_after_its_caller_is_cancelle
     let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
     wait_for_filesystem_cleanup().await;
     assert_eq!(run_filesystem_blocking(|| 42).await.unwrap(), 42);
-    for poll_caller in [false, true] {
+    for (poll_caller, confined) in [(false, false), (true, false), (true, true)] {
         let (started, running) = oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let (cleanup_started, cleanup_running) = oneshot::channel();
@@ -54,11 +54,17 @@ async fn blocking_filesystem_work_retains_resources_after_its_caller_is_cancelle
                 destroyed.send(()).unwrap();
             });
         });
-        let work = run_filesystem_blocking(move || {
+        let callback = move || {
             started.send(()).unwrap();
             released.recv().unwrap();
             guard
-        });
+        };
+        let work: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = if confined {
+            Box::pin(async move { blocking_fs(move || Ok(callback())).await.unwrap() })
+        } else {
+            let work = run_filesystem_blocking(callback);
+            Box::pin(async move { work.await.unwrap() })
+        };
         if poll_caller {
             let caller = tokio::spawn(work);
             tokio::time::timeout(std::time::Duration::from_secs(3), running)

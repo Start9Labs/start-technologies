@@ -644,8 +644,7 @@ pub async fn delete_legacy(
     let guard = target_id.load(&peek)?.mount(ReadWrite).await?;
     let _disk_refresh = target_id.refresh_disks_on_drop(ctx.disk_updates.clone());
     let legacy_dir = Path::new(crate::disk::LEGACY_BACKUP_DIR_NAME).join(&server_id);
-    let root = guard.path().to_owned();
-    let root = crate::util::io::blocking_fs(move || confined_fs::Dir::open(root)).await?;
+    let root = crate::util::io::blocking_fs_at(guard.path(), Ok).await?;
     let exists = {
         let (root, legacy_dir) = (root.try_clone()?, legacy_dir.clone());
         crate::util::io::blocking_fs(move || root.try_exists(legacy_dir)).await?

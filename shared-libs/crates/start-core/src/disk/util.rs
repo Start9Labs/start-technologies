@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{self, eyre};
-use confined_fs::{Dir, Kind};
+use confined_fs::Kind;
 use futures::TryStreamExt;
 use nom::bytes::complete::{tag, take_till1};
 use nom::character::complete::multispace1;
@@ -23,7 +23,7 @@ use crate::disk::mount::guard::GenericMountGuard;
 use crate::hostname::ServerHostname;
 use crate::prelude::*;
 use crate::util::Invoke;
-use crate::util::io::blocking_fs;
+use crate::util::io::{blocking_fs, blocking_fs_at};
 use crate::util::serde::IoFormat;
 
 #[cfg(test)]
@@ -73,13 +73,10 @@ pub struct PartitionInfo {
 rpc_toolkit::reflect_ts!(PartitionInfo);
 rpc_toolkit::ts_export!(PartitionInfo, namespaces = [""]);
 
-/// Whether this server's pre-V2 `StartOSBackups/<server_id>` backup is present
-/// on a mounted target. Scoped to `server_id` so a target shared by several
-/// servers only flags (and later deletes) this server's own legacy backup.
+/// Whether the mounted target contains this server's pre-V2 backup.
 pub async fn has_legacy_backup(mountpoint: impl AsRef<Path>, server_id: &str) -> bool {
-    let root = mountpoint.as_ref().to_owned();
     let legacy = Path::new(super::LEGACY_BACKUP_DIR_NAME).join(server_id);
-    blocking_fs(move || Dir::open(root)?.metadata(legacy))
+    blocking_fs_at(mountpoint.as_ref(), move |root| root.metadata(legacy))
         .await
         .is_ok_and(|m| m.kind == Kind::Dir)
 }
@@ -368,16 +365,15 @@ pub async fn recovery_info(
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
     use std::io::ErrorKind as IoErrorKind;
 
-    let root = mountpoint.as_ref().to_owned();
-    let listing = blocking_fs(
-        move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
+    let listing = blocking_fs_at(mountpoint.as_ref(), |root| {
+        match root.open_dir(super::BACKUP_DIR_NAME) {
             Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
             backups => {
                 let backups = backups?;
                 Ok(Some((backups.read_dir("")?, backups)))
             }
-        },
-    )
+        }
+    })
     .await?;
     let Some((entries, backups)) = listing else {
         return Ok(BTreeMap::new());

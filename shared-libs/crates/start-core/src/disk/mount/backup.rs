@@ -21,7 +21,7 @@ use crate::disk::{BACKUP_DIR_NAME, ENCRYPTED_DATA_DIR};
 use crate::prelude::*;
 use crate::util::cleanup::spawn_filesystem_cleanup;
 use crate::util::crypto::{unwrap_backup_key, wrap_backup_key};
-use crate::util::io::{AtomicFile, blocking_fs};
+use crate::util::io::{AtomicFile, blocking_fs, blocking_fs_at};
 use crate::util::serde::IoFormat;
 
 const KEY_LOCK: &str = ".key.lock";
@@ -51,9 +51,7 @@ fn found<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
 /// Opens the target root and creates the server's backup directory beneath it.
 async fn create_backup_directory(root: &Path, server_id: &str) -> Result<(Dir, Dir), Error> {
     let relative = backup_directory(server_id)?;
-    let root = root.to_owned();
-    blocking_fs(move || {
-        let root = Dir::open(root)?;
+    blocking_fs_at(root, move |root| {
         let directory = root.create_dir_all(&relative)?;
         Ok((root, directory))
     })
@@ -62,8 +60,7 @@ async fn create_backup_directory(root: &Path, server_id: &str) -> Result<(Dir, D
 
 async fn find_backup_directory(root: &Path, server_id: &str) -> Result<Option<Dir>, Error> {
     let relative = backup_directory(server_id)?;
-    let root = root.to_owned();
-    blocking_fs(move || found(Dir::open(root)?.open_dir(&relative))).await
+    blocking_fs_at(root, move |root| found(root.open_dir(&relative))).await
 }
 
 async fn read_unencrypted_metadata(

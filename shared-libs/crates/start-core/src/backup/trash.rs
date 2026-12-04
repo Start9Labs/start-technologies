@@ -9,7 +9,7 @@ use futures::future::{BoxFuture, Shared, WeakShared};
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::util::io::blocking_fs;
+use crate::util::io::{blocking_fs, blocking_fs_at};
 use crate::util::sync::SyncMutex;
 
 /// Deleting a backup is an unlink per encrypted file — hours on a large backup,
@@ -28,8 +28,7 @@ pub fn trash_dir(backup_root: impl AsRef<Path>) -> PathBuf {
 }
 
 pub async fn has_trash(backup_root: impl AsRef<Path>) -> bool {
-    let root = backup_root.as_ref().to_owned();
-    blocking_fs(move || Dir::open(root)?.try_exists(TRASH_DIR_NAME))
+    blocking_fs_at(backup_root.as_ref(), |root| root.try_exists(TRASH_DIR_NAME))
         .await
         .unwrap_or(false)
 }
@@ -89,9 +88,8 @@ async fn ensure_sweep<G: GenericMountGuard>(guard: G) -> Result<Shared<SweepFutu
 }
 
 async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
-    let root = guard.path().to_owned();
-    blocking_fs(move || {
-        let root = Dir::open(root)?;
+    let trash = trash_dir(guard.path());
+    blocking_fs_at(guard.path(), |root| {
         match root.remove_dir_all(TRASH_DIR_NAME) {
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
@@ -102,10 +100,5 @@ async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
         Ok(())
     })
     .await
-    .with_ctx(|_| {
-        (
-            ErrorKind::Filesystem,
-            lazy_format!("rm -rf {:?}", trash_dir(guard.path())),
-        )
-    })
+    .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("rm -rf {trash:?}")))
 }

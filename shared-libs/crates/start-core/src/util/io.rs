@@ -34,6 +34,9 @@ use crate::util::cleanup::spawn_filesystem_cleanup;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::sync::SyncMutex;
 
+#[cfg(test)]
+mod confined_tests;
+
 pub trait AsyncReadSeek: AsyncRead + AsyncSeek {}
 impl<T: AsyncRead + AsyncSeek> AsyncReadSeek for T {}
 
@@ -1079,6 +1082,20 @@ pub async fn blocking_fs<T: Send + 'static>(
         .await
         .with_kind(ErrorKind::Unknown)?
         .with_kind(ErrorKind::Filesystem)
+}
+
+/// Pins the root until confined filesystem work finishes.
+pub(crate) async fn blocking_fs_at<T: Send + 'static>(
+    root: &Path,
+    work: impl FnOnce(confined_fs::Dir) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Error> {
+    let root = crate::shared_volumes::mounts::PinnedDirectory::open(root, Path::new(""))?;
+    blocking_fs(move || {
+        let directory = confined_fs::Dir::open(root.path())?;
+        drop(root);
+        work(directory)
+    })
+    .await
 }
 
 #[instrument(skip_all)]
