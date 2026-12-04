@@ -1,9 +1,10 @@
 //! DNS injection: RFC 2136 UPDATE ingress for the router's resolver.
 //!
-//! The nft include `13-startwrt-dns-update-divert.nft` redirects UDP UPDATE
+//! The nft include `13-startwrt-dns-update-divert.nft` diverts UDP UPDATE
 //! packets and every TCP connection arriving on a gateway's port 53 to the
-//! per-profile listeners here. UDP queries stay with dnsmasq; a TCP
-//! connection's queries pass through to it. Accepted records are rendered
+//! listener here, on `DNS_UPDATE_ADDR`, and drops any other outside arrival
+//! at that address. UDP queries stay with dnsmasq; a TCP connection's queries
+//! pass through to its source's profile dnsmasq. Accepted records are rendered
 //! into per-profile addn-hosts files that dnsmasq re-reads on SIGHUP.
 //!
 //! Only a LAN device or an inbound WireGuard peer holding the permission may
@@ -13,10 +14,8 @@
 //! Both are refused a name under `lan.`. A name belongs to the first owner
 //! that claims it.
 //!
-//! Listeners bind each profile's gateway address, and its WireGuard server
-//! address for inbound-VPN arrivals, and outlive the interface being
-//! recreated. Records, ownership and the directory live in memory;
-//! clients re-assert within 180 s of a restart.
+//! Records, ownership and the directory live in memory; clients re-assert
+//! within 180 s of a restart.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -27,12 +26,13 @@ use std::time::{Duration, Instant};
 use hickory_server::proto::op::ResponseCode;
 use hickory_server::proto::rr::{DNSClass, LowerName, Name, RData, Record, RecordType};
 use hickory_server::server::Server;
+use hickory_server::zone_handler::Catalog;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::net::dns_update::derive_tsig_key;
 use startos::net::dns_update::rfc2136::{
-    DnsInjector, InjectedRecord, InjectingHandler, UpdateAuth,
+    DnsInjector, InjectedRecord, InjectingHandler, RecordStore, UpdateAuth,
 };
-use startos::net::dns_update::{derive_tsig_key, forwarding_catalog};
 use startos::util::future::NonDetachingJoinHandle;
 use startos::util::sync::SyncMutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,24 +45,23 @@ use uciedit::{parse_all, Arena, Configs, Line, LineComment, Section, Token};
 
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
+use crate::permissions::{self, Permission};
 use crate::port_control::{supervise, uci_task};
 use crate::prelude::*;
 use crate::recent::Recent;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{CliContext, CtrlContext, Error, ServerContext};
 
-/// Redirect targets of the nft include for LAN and inbound-WireGuard
-/// arrivals. Both sit above SmartDNS's 5300–9394 range.
-pub(crate) const DNS_UPDATE_PORT_LAN: u16 = 9553;
-pub(crate) const DNS_UPDATE_PORT_WG: u16 = 9554;
+/// The divert target, provisioned by netifd on `lo` outside profile subnets.
+pub(crate) const DNS_UPDATE_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 53, 53);
+/// Above SmartDNS's 5300–9394 range.
+const DNS_UPDATE_PORT: u16 = 9553;
 
 /// Directory rebuild and sweep cadence.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(30);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle limit on a TCP client, and on each exchange with dnsmasq.
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Concurrent TCP clients per listening socket; more are closed on accept.
+/// Concurrent TCP clients per profile; more are closed on accept.
 const TCP_MAX_CLIENTS: usize = 16;
 /// Refusal log lines per second, box-wide.
 const REFUSAL_LOG_RATE: u32 = 20;
@@ -118,10 +117,15 @@ pub(crate) fn set_peer_dns_inject(section: &mut Section, allow: bool) {
     }
 }
 
-/// Who injected a record: a LAN MAC, or an inbound WireGuard peer's public key.
+/// Who injected a record: a LAN device on the profile it published from, or an
+/// inbound WireGuard peer's public key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Owner {
-    Mac(String),
+    Device {
+        /// Uppercase.
+        mac: String,
+        profile: String,
+    },
     WgPeer(String),
 }
 
@@ -133,19 +137,18 @@ struct Injector {
     profile: String,
 }
 
-/// One profile's network identity, as the listeners and renderer need it.
+/// One profile's network identity, as the listener and renderer need it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProfileNet {
     /// UCI interface name, e.g. "lan" / "guest".
     interface: String,
+    /// L3 device, e.g. "br-lan.20".
+    device: String,
     gateway: Ipv4Addr,
     /// Firewall zone, for the `lan_access` visibility relation.
     zone: String,
     /// The inbound-VPN device (`wg_<interface>`), when one is configured.
     wg_device: Option<String>,
-    /// The inbound-VPN device's IPv4 address, where `redirect` delivers its
-    /// updates.
-    wg_address: Option<Ipv4Addr>,
 }
 
 /// State the injector's synchronous hooks read. A refresher task rebuilds it
@@ -193,8 +196,8 @@ struct HostNames {
 struct NetSnapshot {
     profiles: Vec<ProfileNet>,
     reach: BTreeSet<(String, String)>,
-    /// Uppercase MACs with `_allow_dns_inject '1'`.
-    allowed_macs: BTreeSet<String>,
+    /// Uppercase MAC → the profile interface it may publish from.
+    grants: BTreeMap<String, String>,
     /// Uppercase MAC → its static reservations, one per profile.
     reserved: HashMap<String, Vec<Ipv4Addr>>,
     /// Uppercase MAC → the name set on the device.
@@ -217,15 +220,7 @@ pub struct DnsInject {
     render_tx: tokio::sync::watch::Sender<Vec<InjectedRecord>>,
     /// Wakes the refresher without waiting out the interval.
     poke: Arc<tokio::sync::Notify>,
-    listeners: tokio::sync::Mutex<Vec<Listener>>,
-}
-
-/// A running per-profile UPDATE listener. Shut down by cancelling `shutdown`
-/// and then awaiting `task`; an abort alone leaves the socket bound.
-struct Listener {
-    net: ProfileNet,
-    shutdown: CancellationToken,
-    task: NonDetachingJoinHandle<()>,
+    listener: tokio::sync::Mutex<Option<NonDetachingJoinHandle<()>>>,
 }
 
 impl DnsInject {
@@ -244,9 +239,8 @@ impl DnsInject {
                 move |records| {
                     let _ = tx.send(records);
                 },
-                move |src, updates: Vec<Record>, auth| {
-                    let directory = policy_dir.clone();
-                    async move { policy(&directory, src, &updates, auth) }
+                move |src, updates: &[Record], auth, _: &RecordStore| {
+                    policy(&policy_dir, src, updates, auth)
                 },
             )
         };
@@ -257,7 +251,7 @@ impl DnsInject {
             render_rx: rx,
             render_tx,
             poke: Arc::new(tokio::sync::Notify::new()),
-            listeners: tokio::sync::Mutex::new(Vec::new()),
+            listener: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -295,8 +289,7 @@ async fn run_refresh(di: Arc<DnsInject>) {
     }
 }
 
-/// One refresher pass: rebuild the directory, sweep stale records, rebind
-/// listeners to the current profile set.
+/// Rebuilds the directory, sweeps stale records and retries a failed listener bind.
 async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let uci_root = di.uci_root.clone();
     let snapshot = uci_task(move || async move {
@@ -311,9 +304,8 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     })
     .await?;
 
-    let all_leases = crate::devices::current_leases().await.unwrap_or_default();
-    let hosts = host_names(&snapshot, &all_leases);
-    let leases: HashMap<String, String> = all_leases.into_iter().map(|l| (l.mac, l.ip)).collect();
+    let leases = crate::devices::current_leases().await.unwrap_or_default();
+    let hosts = host_names(&snapshot, &leases);
     let neigh = tokio::process::Command::new("ip")
         .args(["neigh", "show"])
         .invoke(ErrorKind::Network.into())
@@ -324,14 +316,15 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let neighbors = crate::devices::parse_neigh_output(&neigh);
     let (by_ip, wg_keys) = injectors(&snapshot, &leases, &neighbors);
 
-    // The sweep runs under the same lock that publishes the directory.
-    let stale = di.directory.mutate(|d| {
-        d.by_ip = by_ip;
-        d.wg_keys = wg_keys;
-        d.profiles = snapshot.profiles.clone();
-        d.reach = snapshot.reach.clone();
-        d.hosts = hosts;
-        sweep_owners(d, &snapshot, &leases, &neighbors, &di.injector.list())
+    let stale = di.injector.prune_rrsets(|records| {
+        di.directory.mutate(|d| {
+            d.by_ip = by_ip;
+            d.wg_keys = wg_keys;
+            d.profiles = snapshot.profiles.clone();
+            d.reach = snapshot.reach.clone();
+            d.hosts = hosts;
+            sweep_owners(d, &snapshot, &leases, &neighbors, records)
+        })
     });
     // The daemon's default filter is `warn`.
     for (name, rtype) in stale {
@@ -339,48 +332,66 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
             "DNS-inject sweep dropped {name} {rtype}: its owner no longer holds \
              the permission or the address it published from"
         );
-        di.injector.delete(&Name::from(name), Some(rtype));
     }
 
     // The rendered files encode the directory too; the renderer's content
     // diff keeps a quiet pass free.
     di.render_tx.send_replace(di.injector.list());
 
-    sync_listeners(di, &snapshot.profiles).await;
+    ensure_listener(di).await;
     Ok(())
+}
+
+/// The device's addresses on the profile: reservations and leases in its
+/// subnet, and neighbor entries on its device.
+fn device_addrs(
+    snapshot: &NetSnapshot,
+    leases: &[crate::devices::DhcpLease],
+    neighbors: &[crate::devices::ArpEntry],
+    mac: &str,
+    net: &ProfileNet,
+) -> BTreeSet<Ipv4Addr> {
+    let on_profile = |ip: &Ipv4Addr| {
+        profile_for(&snapshot.profiles, *ip).is_some_and(|p| p.interface == net.interface)
+    };
+    let reserved = snapshot.reserved.get(mac).into_iter().flatten().copied();
+    let leased = leases
+        .iter()
+        .filter(|l| l.mac.eq_ignore_ascii_case(mac))
+        .filter_map(|l| l.ip.parse().ok());
+    let seen = neighbors
+        .iter()
+        .filter(|e| e.interface == net.device && e.mac.eq_ignore_ascii_case(mac))
+        .filter_map(|e| e.ip.parse().ok());
+    reserved
+        .chain(leased)
+        .chain(seen)
+        .filter(on_profile)
+        .collect()
 }
 
 /// The addresses allowed to inject, and the TSIG keys of every peer.
 fn injectors(
     snapshot: &NetSnapshot,
-    leases: &HashMap<String, String>,
+    leases: &[crate::devices::DhcpLease],
     neighbors: &[crate::devices::ArpEntry],
 ) -> (BTreeMap<IpAddr, Injector>, BTreeMap<IpAddr, [u8; 32]>) {
-    // Candidate addresses per allowed MAC: reservation, lease, neighbor entry.
     let mut by_ip: BTreeMap<IpAddr, Injector> = BTreeMap::new();
-    for mac in &snapshot.allowed_macs {
-        let mut addrs: BTreeSet<Ipv4Addr> = BTreeSet::new();
-        addrs.extend(snapshot.reserved.get(mac).into_iter().flatten());
-        if let Some(ip) = leases.get(mac).and_then(|ip| ip.parse().ok()) {
-            addrs.insert(ip);
-        }
-        for entry in neighbors {
-            if entry.mac.eq_ignore_ascii_case(mac) {
-                if let Ok(ip) = entry.ip.parse::<Ipv4Addr>() {
-                    addrs.insert(ip);
-                }
-            }
-        }
-        for ip in addrs {
-            if let Some(p) = profile_for(&snapshot.profiles, ip) {
-                by_ip.insert(
-                    IpAddr::V4(ip),
-                    Injector {
-                        owner: Owner::Mac(mac.clone()),
-                        profile: p.interface.clone(),
+    for (mac, profile) in &snapshot.grants {
+        let Some(net) = snapshot.profiles.iter().find(|p| &p.interface == profile) else {
+            continue;
+        };
+        for ip in device_addrs(snapshot, leases, neighbors, mac, net) {
+            by_ip.insert(
+                IpAddr::V4(ip),
+                Injector {
+                    owner: Owner::Device {
+                        mac: mac.clone(),
+                        profile: profile.clone(),
                     },
-                );
-            }
+                    profile: profile.clone(),
+                },
+            );
         }
     }
     for (ip, (pubkey, profile)) in &snapshot.wg_peers {
@@ -405,33 +416,29 @@ fn injectors(
 fn sweep_owners(
     d: &mut Directory,
     snapshot: &NetSnapshot,
-    leases: &HashMap<String, String>,
+    leases: &[crate::devices::DhcpLease],
     neighbors: &[crate::devices::ArpEntry],
     records: &[InjectedRecord],
 ) -> Vec<(LowerName, RecordType)> {
-    // The same three address sources the directory build admits.
-    let mac_holds = |mac: &str, ip: Ipv4Addr| {
-        snapshot
-            .reserved
-            .get(mac)
-            .is_some_and(|ips| ips.contains(&ip))
-            || leases.get(mac).and_then(|l| l.parse().ok()) == Some(ip)
-            || neighbors
-                .iter()
-                .any(|e| e.mac.eq_ignore_ascii_case(mac) && e.ip.parse().ok() == Some(ip))
-    };
     let mut stale = Vec::new();
     for ((name, rtype), owner) in &d.owners {
         let mut published = records
             .iter()
             .filter(|r| &LowerName::from(&r.name) == name && r.rtype == *rtype);
         let live = match owner {
-            Owner::Mac(mac) => {
-                snapshot.allowed_macs.contains(mac)
-                    && published.all(|r| match r.source {
-                        IpAddr::V4(source) => mac_holds(mac, source),
+            Owner::Device { mac, profile } => {
+                let net = snapshot
+                    .profiles
+                    .iter()
+                    .find(|p| &p.interface == profile)
+                    .filter(|_| snapshot.grants.get(mac) == Some(profile));
+                net.is_some_and(|net| {
+                    let held = device_addrs(snapshot, leases, neighbors, mac, net);
+                    published.all(|r| match r.source {
+                        IpAddr::V4(source) => held.contains(&source),
                         IpAddr::V6(_) => true,
                     })
+                })
             }
             Owner::WgPeer(pubkey) => snapshot.wg_peers.values().any(|(pk, _)| pk == pubkey),
         };
@@ -548,11 +555,12 @@ fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
     })?;
     cfgs["startwrt"].each::<crate::profiles::UciProfile, Error>(|_, profile| {
         let iface = profile.interface.clone();
-        let Some(gateway) = cfgs["network"].sections.iter().find_map(|s| {
+        let Some((gateway, device)) = cfgs["network"].sections.iter().find_map(|s| {
             if s.name().as_deref() != Some(iface.as_str()) {
                 return None;
             }
-            s.get::<NetworkInterface>().ok()?.ipv4()
+            let net = s.get::<NetworkInterface>().ok()?;
+            Some((net.ipv4()?, net.device))
         }) else {
             return;
         };
@@ -566,27 +574,19 @@ fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
             .sections
             .iter()
             .find(|s| s.name().as_deref() == Some(wg_name.as_str()));
-        let wg_address = wg_section
-            .and_then(|s| s.get::<crate::vpn_server::WgInterface>().ok())
-            .and_then(|wg| {
-                wg.addresses
-                    .iter()
-                    .find_map(|a| a.split('/').next()?.parse::<Ipv4Addr>().ok())
-            });
         snapshot.profiles.push(ProfileNet {
             interface: iface,
+            device,
             gateway,
             zone,
             wg_device: wg_section.map(|_| wg_name.clone()),
-            wg_address,
         });
     })?;
 
-    // Permitted LAN devices and their static reservations.
+    snapshot.grants = permissions::grants(&cfgs["dhcp"], Permission::DnsInjection)
+        .into_iter()
+        .collect();
     cfgs["dhcp"].each::<DhcpHost, Error>(|_, host| {
-        if host._allow_dns_inject.as_deref() == Some("1") {
-            snapshot.allowed_macs.insert(host.mac.to_uppercase());
-        }
         if let Some(ip) = host.ip.as_deref().and_then(|ip| ip.parse().ok()) {
             snapshot
                 .reserved
@@ -826,69 +826,36 @@ fn log_refusal(src: IpAddr, why: &Refusal) {
 
 // ── Listeners ──────────────────────────────────────────────
 
-/// Rebinds listeners to the current profile set. A failed bind is retried
-/// next refresh.
-async fn sync_listeners(di: &Arc<DnsInject>, profiles: &[ProfileNet]) {
-    let mut listeners = di.listeners.lock().await;
-    let (keep, drop): (Vec<_>, Vec<_>) = std::mem::take(&mut *listeners)
-        .into_iter()
-        .partition(|l| profiles.contains(&l.net));
-    *listeners = keep;
-    for l in drop {
-        l.shutdown.cancel();
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, l.task)
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                "dns-inject listener for {} did not shut down in time",
-                l.net.interface
-            );
-        }
+async fn ensure_listener(di: &Arc<DnsInject>) {
+    let mut listener = di.listener.lock().await;
+    if listener.is_some() {
+        return;
     }
-    for p in profiles {
-        if listeners.iter().any(|l| &l.net == p) {
-            continue;
-        }
-        match bind_listener(di.injector.clone(), p) {
-            Ok(l) => listeners.push(l),
-            Err(e) => {
-                tracing::warn!("dns-inject bind for {} failed: {e}", p.interface);
-            }
-        }
+    match bind_listener(di) {
+        Ok(task) => *listener = Some(task),
+        Err(e) => tracing::warn!("dns-inject bind failed: {e}"),
     }
 }
 
-fn bind_listener(injector: Arc<DnsInjector>, p: &ProfileNet) -> Result<Listener, Error> {
-    // The profile's own dnsmasq.
-    let upstream = SocketAddr::from((p.gateway, 53));
-    let catalog = forwarding_catalog(vec![upstream], FORWARD_TIMEOUT)?;
-    let mut server = Server::new(InjectingHandler::new(injector.clone(), catalog));
-    server.register_socket(bind_udp(p.gateway, DNS_UPDATE_PORT_LAN)?);
-    let mut tcp = vec![bind_tcp(p.gateway, DNS_UPDATE_PORT_LAN)?];
-    if let Some(wg_address) = p.wg_address {
-        server.register_socket(bind_udp(wg_address, DNS_UPDATE_PORT_WG)?);
-        tcp.push(bind_tcp(wg_address, DNS_UPDATE_PORT_WG)?);
-    }
+fn bind_listener(di: &Arc<DnsInject>) -> Result<NonDetachingJoinHandle<()>, Error> {
+    // UDP carries UPDATEs alone; an empty catalog refuses anything else.
+    let mut server = Server::new(InjectingHandler::new(di.injector.clone(), Catalog::new()));
+    server.register_socket(bind_udp(DNS_UPDATE_ADDR, DNS_UPDATE_PORT)?);
+    let tcp = bind_tcp(DNS_UPDATE_ADDR, DNS_UPDATE_PORT)?;
     let shutdown = server.shutdown_token().clone();
-    let tcp_shutdown = shutdown.clone();
-    let iface = p.interface.clone();
-    let task = tokio::spawn(async move {
-        let tcp = futures::future::join_all(
-            tcp.into_iter()
-                .map(|l| serve_tcp(l, injector.clone(), upstream, tcp_shutdown.clone())),
+    let injector = di.injector.clone();
+    let directory = di.directory.clone();
+    let upstream = move |src| directory.peek(|d| upstream_for(&d.profiles, src));
+    Ok(tokio::spawn(async move {
+        let (udp, _) = tokio::join!(
+            server.block_until_done(),
+            serve_tcp(tcp, injector, upstream, shutdown)
         );
-        let (udp, _) = tokio::join!(server.block_until_done(), tcp);
         if let Err(e) = udp {
-            tracing::warn!("dns-inject listener for {iface} exited: {e}");
+            tracing::warn!("dns-inject listener exited: {e}");
         }
     })
-    .into();
-    Ok(Listener {
-        net: p.clone(),
-        shutdown,
-        task,
-    })
+    .into())
 }
 
 fn bind_tcp(addr: Ipv4Addr, port: u16) -> Result<TcpListener, Error> {
@@ -897,14 +864,15 @@ fn bind_tcp(addr: Ipv4Addr, port: u16) -> Result<TcpListener, Error> {
     TcpListener::from_std(socket.into()).with_kind(ErrorKind::Network)
 }
 
-/// Serves DNS-over-TCP clients until `shutdown`.
+/// Serves DNS-over-TCP clients until `shutdown`. A client whose source has
+/// no upstream is closed.
 async fn serve_tcp(
     listener: TcpListener,
     injector: Arc<DnsInjector>,
-    upstream: SocketAddr,
+    upstream_for: impl Fn(IpAddr) -> Option<SocketAddr>,
     shutdown: CancellationToken,
 ) {
-    let slots = Arc::new(Semaphore::new(TCP_MAX_CLIENTS));
+    let mut slots: HashMap<SocketAddr, Arc<Semaphore>> = HashMap::new();
     // Dropping the set on shutdown aborts every client.
     let mut clients = JoinSet::new();
     loop {
@@ -921,7 +889,13 @@ async fn serve_tcp(
                 continue;
             }
         };
-        let Ok(slot) = slots.clone().try_acquire_owned() else {
+        let Some(upstream) = upstream_for(peer.ip()) else {
+            continue;
+        };
+        let profile_slots = slots
+            .entry(upstream)
+            .or_insert_with(|| Arc::new(Semaphore::new(TCP_MAX_CLIENTS)));
+        let Ok(slot) = profile_slots.clone().try_acquire_owned() else {
             continue;
         };
         let injector = injector.clone();
@@ -932,6 +906,12 @@ async fn serve_tcp(
             }
         });
     }
+}
+
+/// The dnsmasq serving the source's profile. `None` outside every profile.
+fn upstream_for(profiles: &[ProfileNet], src: IpAddr) -> Option<SocketAddr> {
+    let IpAddr::V4(src) = src else { return None };
+    profile_for(profiles, src).map(|p| SocketAddr::from((p.gateway, 53)))
 }
 
 /// Answers UPDATEs itself and relays every other message to `upstream`.
@@ -1274,7 +1254,7 @@ pub async fn injected_list(ctx: ServerContext) -> Result<Vec<InjectedDnsRecord>,
             let (name, rtype, value, ttl, source) = r.to_parts();
             let owner = owners.get(&(LowerName::from(&r.name), r.rtype));
             let (owner_mac, owner_peer) = match owner {
-                Some(Owner::Mac(mac)) => (Some(mac.clone()), None),
+                Some(Owner::Device { mac, .. }) => (Some(mac.clone()), None),
                 Some(Owner::WgPeer(pk)) => (None, Some(pk.clone())),
                 None => (None, None),
             };
@@ -1301,54 +1281,34 @@ pub struct SetDnsInjectionReq {
 
 rpc_toolkit::reflect_ts!(SetDnsInjectionReq);
 
-/// Sets a device's DNS-injection permission on its DHCP host entry and
-/// rewrites the per-profile dnsmasq instances.
+/// Sets a device's DNS-injection permission on its DHCP host entry, bound to
+/// the profile the device is on.
 #[instrument(skip_all)]
 pub async fn set_dns_injection<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<SetDnsInjectionReq>,
 ) -> Result<(), Error> {
-    // A bad MAC in a `config host` section can stop dnsmasq loading the file.
-    if !crate::published_ports::validate_mac(&req.mac) {
-        return Err(Error::new(
-            eyre!("invalid mac: {}", req.mac),
-            ErrorKind::InvalidValue,
-        ));
-    }
     let mac_upper = req.mac.to_uppercase();
-    let allow = req.allow;
-    let log_failure = |err: &Error| {
-        crate::activity::log(
-            "device",
-            "dns-injection",
-            false,
-            &format!("Failed to update DNS injection for {mac_upper}"),
-            Some(&err.to_string()),
-        );
-    };
-    let written =
-        crate::devices::upsert_dhcp_host(&ctx.uci_root(), &req.mac, move |host, existed| {
-            if !existed && !allow {
-                return false; // nothing to do: absent = denied
-            }
-            host._allow_dns_inject = allow.then(|| "1".to_string());
-            true
-        })
+    let outcome = permissions::set(&ctx, &req.mac, Permission::DnsInjection, req.allow)
         .await
-        .inspect_err(|err| log_failure(err))?;
-    if written {
-        permission_changed();
-        crate::activity::log(
-            "device",
-            "dns-injection",
-            true,
-            &format!(
-                "{} DNS injection for {mac_upper}",
-                if req.allow { "Enabled" } else { "Disabled" }
-            ),
-            None,
-        );
-    }
+        .inspect_err(|err| {
+            crate::activity::log(
+                "device",
+                "dns-injection",
+                false,
+                &format!("Failed to update DNS injection for {mac_upper}"),
+                Some(&err.to_string()),
+            );
+        })?;
+    let summary = match outcome {
+        permissions::Outcome::Unchanged => return Ok(()),
+        permissions::Outcome::Granted(profile) => {
+            format!("Enabled DNS injection for {mac_upper} on {profile}")
+        }
+        permissions::Outcome::Revoked => format!("Disabled DNS injection for {mac_upper}"),
+    };
+    permission_changed();
+    crate::activity::log("device", "dns-injection", true, &summary, None);
     Ok(())
 }
 
@@ -1409,29 +1369,83 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, host)
     }
 
+    const DIVERT_RULES: &str = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+
     #[test]
     fn divert_rules_leave_wan_arrivals_to_published_ports() {
-        let rules: Vec<&str> = include_str!("../../nftables/13-startwrt-dns-update-divert.nft")
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_addr = {DNS_UPDATE_ADDR}")
+        }));
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_port = {DNS_UPDATE_PORT}")
+        }));
+        let rules: Vec<_> = DIVERT_RULES
             .lines()
             .map(str::trim)
-            .filter(|l| l.contains("redirect to"))
+            .filter(|l| l.contains(" dnat ip to "))
             .collect();
-        let lan_target = format!("redirect to :{DNS_UPDATE_PORT_LAN}");
-        let wg_target = format!("redirect to :{DNS_UPDATE_PORT_WG}");
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        for rule in &rules {
+            assert!(
+                rule.ends_with("dnat ip to $startwrt_dns_update_addr:$startwrt_dns_update_port"),
+                "{rule}"
+            );
+        }
         let (lan, wg): (Vec<&str>, Vec<&str>) = rules
             .iter()
             .copied()
-            .partition(|r| r.ends_with(&lan_target));
+            .partition(|r| r.starts_with("iifname \"br-lan*\" "));
         assert_eq!(lan.len(), 2, "{rules:?}");
-        assert_eq!(wg.len(), 2, "{rules:?}");
         for rule in lan {
-            assert!(rule.starts_with("iifname \"br-lan*\" "), "{rule}");
             assert!(rule.contains("fib daddr . iif type local"), "{rule}");
         }
         for rule in wg {
-            assert!(rule.ends_with(&wg_target), "{rule}");
             assert!(rule.starts_with("iifname \"wg_*\" "), "{rule}");
         }
+    }
+
+    #[test]
+    fn outside_arrivals_reach_the_listener_only_through_the_divert() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_guard {\n",
+            "\ttype filter hook input priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr ct status dnat accept\n",
+            "\tiifname != \"lo\" ip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
+    }
+
+    #[test]
+    fn divert_target_is_not_forwarded_when_the_local_address_is_absent() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_no_forward {\n",
+            "\ttype filter hook forward priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
+    }
+
+    /// A query relayed over TCP reads its source's profile view, whichever
+    /// gateway it was sent to.
+    #[test]
+    fn tcp_relay_follows_the_source_profile() {
+        let profiles = [profile("lan", 1, "lan"), profile("guest", 2, "guest")];
+        let dnsmasq = |third: u8| Some(SocketAddr::from((Ipv4Addr::new(192, 168, third, 1), 53)));
+        assert_eq!(upstream_for(&profiles, lan_ip(50).into()), dnsmasq(1));
+        assert_eq!(
+            upstream_for(&profiles, Ipv4Addr::new(192, 168, 2, 200).into()),
+            dnsmasq(2)
+        );
+        assert_eq!(
+            upstream_for(&profiles, Ipv4Addr::new(10, 0, 0, 5).into()),
+            None
+        );
+        assert_eq!(upstream_for(&profiles, "fd00::5".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn listener_address_is_outside_every_profile_subnet() {
+        assert!(crate::lan::validate_lan_block(DNS_UPDATE_ADDR).is_err());
     }
 
     /// A directory with one permitted LAN device and one WireGuard peer.
@@ -1440,14 +1454,14 @@ mod tests {
         d.by_ip.insert(
             IpAddr::V4(lan_ip(50)),
             Injector {
-                owner: Owner::Mac("AA:BB:CC:DD:EE:FF".into()),
+                owner: device_owner("AA:BB:CC:DD:EE:FF"),
                 profile: "lan".into(),
             },
         );
         d.by_ip.insert(
             IpAddr::V4(lan_ip(51)),
             Injector {
-                owner: Owner::Mac("11:22:33:44:55:66".into()),
+                owner: device_owner("11:22:33:44:55:66"),
                 profile: "lan".into(),
             },
         );
@@ -1483,7 +1497,7 @@ mod tests {
             d.by_ip.insert(
                 stranger,
                 Injector {
-                    owner: Owner::Mac("AA:00:00:00:00:77".into()),
+                    owner: device_owner("AA:00:00:00:00:77"),
                     profile: "lan".into(),
                 },
             )
@@ -1675,9 +1689,9 @@ mod tests {
             |_| true,
             |_| None,
             |_| {},
-            move |_, _, auth| {
+            move |_, _, auth, _: &RecordStore| {
                 *record_auth.lock().unwrap() = Some(auth);
-                async { ResponseCode::NoError }
+                ResponseCode::NoError
             },
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1686,7 +1700,7 @@ mod tests {
         let server = tokio::spawn(serve_tcp(
             listener,
             injector.clone(),
-            upstream_addr,
+            move |_| Some(upstream_addr),
             shutdown.clone(),
         ));
 
@@ -1876,12 +1890,36 @@ mod tests {
         );
     }
 
-    fn snapshot_with(macs: &[&str]) -> NetSnapshot {
-        let mut s = NetSnapshot::default();
-        for mac in macs {
-            s.allowed_macs.insert(mac.to_string());
+    fn device_owner(mac: &str) -> Owner {
+        Owner::Device {
+            mac: mac.into(),
+            profile: "lan".into(),
         }
-        s
+    }
+
+    /// lan and guest, with `macs` granted on lan.
+    fn snapshot_with(macs: &[&str]) -> NetSnapshot {
+        NetSnapshot {
+            profiles: vec![profile("lan", 1, "lan"), profile("guest", 20, "vlan_guest")],
+            grants: macs
+                .iter()
+                .map(|mac| (mac.to_string(), "lan".to_string()))
+                .collect(),
+            ..NetSnapshot::default()
+        }
+    }
+
+    fn leased(mac: &str, ip: Ipv4Addr) -> Vec<crate::devices::DhcpLease> {
+        vec![lease("dns_lan", mac, ip, "*", 0)]
+    }
+
+    fn neighbor(mac: &str, ip: Ipv4Addr, interface: &str) -> crate::devices::ArpEntry {
+        crate::devices::ArpEntry {
+            ip: ip.to_string(),
+            mac: mac.into(),
+            interface: interface.into(),
+            state: "REACHABLE".into(),
+        }
     }
 
     #[tokio::test]
@@ -1890,24 +1928,24 @@ mod tests {
         let mut d = Directory::default();
         let name = LowerName::from(&fqdn("nas.example.com"));
         d.owners
-            .insert((name.clone(), RecordType::A), Owner::Mac(mac.into()));
+            .insert((name.clone(), RecordType::A), device_owner(mac));
         let records = vec![injected("nas.example.com", lan_ip(50), lan_ip(50))];
 
         // Permission revoked → reaped.
-        let stale = sweep_owners(&mut d, &snapshot_with(&[]), &HashMap::new(), &[], &records);
+        let stale = sweep_owners(&mut d, &snapshot_with(&[]), &[], &[], &records);
         assert_eq!(stale, vec![(name.clone(), RecordType::A)]);
         assert!(d.owners.is_empty());
 
         // Permitted and holding the address (lease) → kept.
         d.owners
-            .insert((name.clone(), RecordType::A), Owner::Mac(mac.into()));
-        let leases = HashMap::from([(mac.to_string(), lan_ip(50).to_string())]);
+            .insert((name.clone(), RecordType::A), device_owner(mac));
+        let leases = leased(mac, lan_ip(50));
         assert!(sweep_owners(&mut d, &snapshot_with(&[mac]), &leases, &[], &records).is_empty());
         assert_eq!(d.owners.len(), 1);
 
         // Address moved to a different lease → reaped: DHCP is free to hand
         // the old address to someone else.
-        let moved = HashMap::from([(mac.to_string(), lan_ip(77).to_string())]);
+        let moved = leased(mac, lan_ip(77));
         assert_eq!(
             sweep_owners(&mut d, &snapshot_with(&[mac]), &moved, &[], &records),
             vec![(name.clone(), RecordType::A)]
@@ -1921,15 +1959,9 @@ mod tests {
             .wg_peers
             .insert(lan_ip(200), ("pk".into(), "lan".into()));
         let wg_records = vec![injected("nas.example.com", lan_ip(200), lan_ip(200))];
-        assert!(sweep_owners(&mut d, &with_peer, &HashMap::new(), &[], &wg_records).is_empty());
+        assert!(sweep_owners(&mut d, &with_peer, &[], &[], &wg_records).is_empty());
         assert_eq!(
-            sweep_owners(
-                &mut d,
-                &snapshot_with(&[]),
-                &HashMap::new(),
-                &[],
-                &wg_records
-            ),
+            sweep_owners(&mut d, &snapshot_with(&[]), &[], &[], &wg_records),
             vec![(name, RecordType::A)]
         );
     }
@@ -1942,11 +1974,11 @@ mod tests {
         let mut d = Directory::default();
         let name = LowerName::from(&fqdn("nas.example.com"));
         d.owners
-            .insert((name.clone(), RecordType::A), Owner::Mac(mac.into()));
+            .insert((name.clone(), RecordType::A), device_owner(mac));
         let records = vec![injected("nas.example.com", lan_ip(99), lan_ip(50))];
-        let holds = HashMap::from([(mac.to_string(), lan_ip(50).to_string())]);
+        let holds = leased(mac, lan_ip(50));
         assert!(sweep_owners(&mut d, &snapshot_with(&[mac]), &holds, &[], &records).is_empty());
-        let moved = HashMap::from([(mac.to_string(), lan_ip(99).to_string())]);
+        let moved = leased(mac, lan_ip(99));
         assert_eq!(
             sweep_owners(&mut d, &snapshot_with(&[mac]), &moved, &[], &records),
             vec![(name, RecordType::A)],
@@ -1962,27 +1994,51 @@ mod tests {
         let mut d = Directory::default();
         let name = LowerName::from(&fqdn("nas.example.com"));
         d.owners
-            .insert((name.clone(), RecordType::A), Owner::Mac(mac.into()));
+            .insert((name.clone(), RecordType::A), device_owner(mac));
         let records = vec![injected("nas.example.com", lan_ip(50), lan_ip(50))];
         // Lowercase, as `ip neigh` prints it: the match is case-insensitive.
-        let neighbors = vec![crate::devices::ArpEntry {
-            ip: lan_ip(50).to_string(),
-            mac: mac.to_lowercase(),
-            interface: "br-lan.1".into(),
-            state: "REACHABLE".into(),
-        }];
+        let neighbors = vec![neighbor(&mac.to_lowercase(), lan_ip(50), "br-lan.1")];
         assert!(
-            sweep_owners(
-                &mut d,
-                &snapshot_with(&[mac]),
-                &HashMap::new(),
-                &neighbors,
-                &records
-            )
-            .is_empty(),
+            sweep_owners(&mut d, &snapshot_with(&[mac]), &[], &neighbors, &records).is_empty(),
             "a neighbor entry holds the address as surely as a lease does"
         );
         assert_eq!(d.owners.len(), 1);
+    }
+
+    /// A device on another profile presenting the owner's MAC neither gains
+    /// the permission nor costs the owner its records.
+    #[tokio::test]
+    async fn a_copied_mac_on_another_profile_is_a_stranger() {
+        let mac = "AA:BB:CC:DD:EE:FF";
+        let guest_ip = Ipv4Addr::new(192, 168, 20, 66);
+        let snapshot = snapshot_with(&[mac]);
+        let mut leases = leased(mac, lan_ip(50));
+        leases.push(lease("dns_guest", mac, guest_ip, "*", u64::MAX));
+        let neighbors = vec![
+            neighbor(mac, guest_ip, "br-lan.20"),
+            // A lan-subnet source presented on the guest bridge.
+            neighbor(mac, lan_ip(66), "br-lan.20"),
+        ];
+        let (by_ip, _) = injectors(&snapshot, &leases, &neighbors);
+        assert_eq!(
+            by_ip.keys().copied().collect::<Vec<_>>(),
+            vec![IpAddr::V4(lan_ip(50))]
+        );
+
+        let mut d = Directory::default();
+        let name = LowerName::from(&fqdn("nas.example.com"));
+        d.owners
+            .insert((name.clone(), RecordType::A), device_owner(mac));
+        let records = vec![injected("nas.example.com", lan_ip(50), lan_ip(50))];
+        assert!(sweep_owners(&mut d, &snapshot, &leases, &neighbors, &records).is_empty());
+
+        // Granted on guest instead: the lan owner's claim lapses.
+        let mut moved = snapshot_with(&[]);
+        moved.grants.insert(mac.into(), "guest".into());
+        assert_eq!(
+            sweep_owners(&mut d, &moved, &leases, &neighbors, &records),
+            vec![(name, RecordType::A)]
+        );
     }
 
     #[tokio::test]
@@ -1991,9 +2047,9 @@ mod tests {
         let mut d = Directory::default();
         d.owners.insert(
             (LowerName::from(&fqdn("gone.example.com")), RecordType::A),
-            Owner::Mac(mac.into()),
+            device_owner(mac),
         );
-        let leases = HashMap::from([(mac.to_string(), lan_ip(50).to_string())]);
+        let leases = leased(mac, lan_ip(50));
         // No record backs the claim (the client withdrew it): released, but
         // not reported stale — there is nothing to delete from the store.
         assert!(sweep_owners(&mut d, &snapshot_with(&[mac]), &leases, &[], &[]).is_empty());
@@ -2003,10 +2059,10 @@ mod tests {
     fn profile(iface: &str, third_octet: u8, zone: &str) -> ProfileNet {
         ProfileNet {
             interface: iface.into(),
+            device: format!("br-lan.{third_octet}"),
             gateway: Ipv4Addr::new(192, 168, third_octet, 1),
             zone: zone.into(),
             wg_device: None,
-            wg_address: None,
         }
     }
 
@@ -2052,12 +2108,6 @@ mod tests {
             .find(|p| p.interface == "lan")
             .unwrap();
         assert_eq!(p.wg_device.as_deref(), Some("wg_lan"));
-        assert_eq!(
-            p.wg_address,
-            Some(Ipv4Addr::new(192, 168, 1, 254)),
-            "`redirect` delivers a peer's update to the WireGuard interface's \
-             own address, so the listener binds there, not the gateway"
-        );
 
         let (pubkey, profile) = snapshot
             .wg_peers
@@ -2081,7 +2131,7 @@ mod tests {
     #[tokio::test]
     async fn an_unpermitted_peer_has_a_key_but_no_entry() {
         let snapshot = snapshot_with_two_peers(true).await;
-        let (by_ip, wg_keys) = injectors(&snapshot, &HashMap::new(), &[]);
+        let (by_ip, wg_keys) = injectors(&snapshot, &[], &[]);
         let unpermitted = IpAddr::V4(lan_ip(201));
         assert!(!by_ip.contains_key(&unpermitted));
         assert_eq!(wg_keys.get(&unpermitted), Some(&derive_tsig_key(&[8; 32])));
@@ -2163,7 +2213,7 @@ mod tests {
         let snapshot = snapshot_with_two_peers(true).await;
         let root = tempfile::tempdir().unwrap();
         let di = DnsInject::new(root.path().to_path_buf());
-        let (by_ip, wg_keys) = injectors(&snapshot, &HashMap::new(), &[]);
+        let (by_ip, wg_keys) = injectors(&snapshot, &[], &[]);
         di.directory.mutate(|d| {
             d.by_ip = by_ip;
             d.wg_keys = wg_keys;
@@ -2211,10 +2261,10 @@ mod tests {
             Owner::WgPeer("permitted".into()),
         );
         let granted = snapshot_with_two_peers(true).await;
-        assert!(sweep_owners(&mut d, &granted, &HashMap::new(), &[], &records).is_empty());
+        assert!(sweep_owners(&mut d, &granted, &[], &[], &records).is_empty());
         let revoked = snapshot_with_two_peers(false).await;
         assert_eq!(
-            sweep_owners(&mut d, &revoked, &HashMap::new(), &[], &records),
+            sweep_owners(&mut d, &revoked, &[], &[], &records),
             vec![(name, RecordType::A)],
             "the peer config remains, but its permission is gone"
         );
