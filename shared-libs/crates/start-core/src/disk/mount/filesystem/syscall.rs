@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use libc::{
@@ -380,60 +381,96 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
 
 const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
 
+fn prctl(
+    option: libc::c_int,
+    argument: libc::c_ulong,
+    name: &'static str,
+) -> Result<libc::c_int, Error> {
+    let zero = 0 as libc::c_ulong;
+    let result = unsafe { libc::prctl(option, argument, zero, zero, zero) };
+    check(result as i64, name)?;
+    Ok(result)
+}
+
+fn dumpability() -> Result<libc::c_int, Error> {
+    prctl(libc::PR_GET_DUMPABLE, 0, "PR_GET_DUMPABLE")
+}
+
+fn set_dumpability(mode: libc::c_ulong) -> Result<(), Error> {
+    prctl(libc::PR_SET_DUMPABLE, mode, "PR_SET_DUMPABLE").map(drop)
+}
+
+fn with_dumpability_restore<T>(run_worker: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    struct Workers {
+        active: usize,
+        original: libc::c_int,
+    }
+    static WORKERS: Mutex<Workers> = Mutex::new(Workers {
+        active: 0,
+        original: 0,
+    });
+
+    {
+        let mut workers = WORKERS.lock().unwrap();
+        if workers.active == 0 {
+            workers.original = dumpability()?;
+        }
+        workers.active += 1;
+    }
+    let result = run_worker();
+    let restore = (|| {
+        let mut workers = WORKERS.lock().unwrap();
+        workers.active -= 1;
+        if workers.active == 0 && dumpability()? != workers.original {
+            // Only the kernel can set mode 2.
+            set_dumpability((workers.original == 1) as libc::c_ulong)?;
+        }
+        Ok::<_, Error>(())
+    })();
+    if result.is_err() {
+        restore.log_err();
+    } else {
+        restore?;
+    }
+    result
+}
+
 /// Runs with the given filesystem IDs and unchanged effective capabilities on a fresh thread.
-/// Restores the process's dumpability, which the kernel resets on a filesystem ID change.
+/// Restores ordinary dumpability after the last overlapping worker exits.
 pub(crate) fn with_fs_ids<T: Send + 'static>(
     uid: u32,
     gid: u32,
     operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    static DUMPABLE: std::sync::OnceLock<libc::c_int> = std::sync::OnceLock::new();
-    let zero = 0 as libc::c_ulong;
-    let dumpable = *DUMPABLE
-        .get_or_init(|| unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) });
-    let result = std::thread::Builder::new()
-        .spawn(move || {
-            let zero = 0 as libc::c_ulong;
-            let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS, zero, zero, zero, zero) };
-            check(bits as i64, "PR_GET_SECUREBITS")?;
-            check(
-                unsafe {
-                    libc::prctl(
-                        libc::PR_SET_SECUREBITS,
-                        (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
-                        zero,
-                        zero,
-                        zero,
-                    )
-                } as i64,
-                "PR_SET_SECUREBITS",
-            )?;
-            unsafe {
-                libc::setfsgid(gid);
-                libc::setfsuid(uid);
-            }
-            // An all-ones ID queries the current value without changing it.
-            if unsafe { libc::setfsgid(u32::MAX) } as u32 != gid
-                || unsafe { libc::setfsuid(u32::MAX) } as u32 != uid
-            {
-                return Err(Error::new(
-                    eyre!("failed to set filesystem IDs to {uid}:{gid}"),
-                    ErrorKind::Filesystem,
-                ));
-            }
-            operation()
-        })
-        .with_kind(ErrorKind::Filesystem)?
-        .join()
-        .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?;
-    if dumpable == 1 {
-        check(
-            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1 as libc::c_ulong, zero, zero, zero) }
-                as i64,
-            "PR_SET_DUMPABLE",
+    let worker = move || {
+        let bits = prctl(libc::PR_GET_SECUREBITS, 0, "PR_GET_SECUREBITS")?;
+        prctl(
+            libc::PR_SET_SECUREBITS,
+            (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
+            "PR_SET_SECUREBITS",
         )?;
-    }
-    result
+        unsafe {
+            libc::setfsgid(gid);
+            libc::setfsuid(uid);
+        }
+        // An all-ones ID queries the current value without changing it.
+        if unsafe { libc::setfsgid(u32::MAX) } as u32 != gid
+            || unsafe { libc::setfsuid(u32::MAX) } as u32 != uid
+        {
+            return Err(Error::new(
+                eyre!("failed to set filesystem IDs to {uid}:{gid}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+        operation()
+    };
+    with_dumpability_restore(|| {
+        std::thread::Builder::new()
+            .spawn(worker)
+            .with_kind(ErrorKind::Filesystem)?
+            .join()
+            .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
+    })
 }
 
 /// Creates a detached overlay with pinned lower layers ordered top to bottom.
@@ -722,33 +759,59 @@ pub fn unshare_userns_main() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::with_fs_ids;
+    use std::sync::mpsc;
 
-    fn dumpable() -> libc::c_int {
-        let zero = 0 as libc::c_ulong;
-        unsafe { libc::prctl(libc::PR_GET_DUMPABLE, zero, zero, zero, zero) }
-    }
+    use super::*;
 
     #[test]
-    fn fs_id_change_keeps_the_process_dumpable() {
-        let before = dumpable();
-        let ids = with_fs_ids(
-            crate::lxc::BASE_IDMAP.to_id,
-            crate::lxc::BASE_IDMAP.to_id,
-            || Ok(unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) }),
-        );
-        if nix::unistd::geteuid().is_root() {
-            let id = crate::lxc::BASE_IDMAP.to_id as i32;
-            assert_eq!(ids.unwrap(), (id, id));
+    fn dumpability_is_restored_only_after_the_last_fs_id_worker() {
+        let marker = "STARTOS_TEST_FS_ID_DUMPABILITY";
+        if std::env::var_os(marker).is_none() {
+            let test = concat!(
+                module_path!(),
+                "::dumpability_is_restored_only_after_the_last_fs_id_worker"
+            );
+            let test = test.split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(marker, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
         }
-        assert_eq!(dumpable(), before);
-        let (uid, gid) = unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) };
-        assert_eq!(
-            (uid as u32, gid as u32),
-            (
-                nix::unistd::geteuid().as_raw(),
-                nix::unistd::getegid().as_raw()
-            )
-        );
+
+        set_dumpability(1).unwrap();
+        let (entered, wait_entered) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            with_dumpability_restore(|| {
+                set_dumpability(0)?;
+                entered.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+        wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        with_dumpability_restore(|| Ok(())).unwrap();
+        let during = dumpability().unwrap();
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(during, 0);
+        assert_eq!(dumpability().unwrap(), 1);
+
+        set_dumpability(0).unwrap();
+        let error = with_dumpability_restore(|| {
+            set_dumpability(1)?;
+            Err::<(), _>(Error::new(eyre!("worker failed"), ErrorKind::Filesystem))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("worker failed"));
+        assert_eq!(dumpability().unwrap(), 0);
     }
 }
