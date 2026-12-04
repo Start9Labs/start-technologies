@@ -25,16 +25,19 @@ use crate::prelude::*;
 use crate::progress::{
     FullProgress, FullProgressTracker, forward_progress, progress_until_complete, with_cli_progress,
 };
+use crate::registry::asset::RegistryAsset;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfo;
 use crate::registry::package::get::{GetPackageParams, GetPackageResponse};
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
-use crate::s9pk::manifest::PackageId;
+use crate::s9pk::manifest::{HardwareRequirements, PackageId};
 use crate::s9pk::v2::SIG_CONTEXT;
 use crate::sign::SignatureMap;
+use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::trusted_keys::{self, TrustContext};
 use crate::upload::upload;
 use crate::util::io::open_file;
+use crate::util::serde::Base64;
 use crate::util::tui::choose;
 use crate::util::{FromStrParser, Never, VersionString};
 
@@ -126,6 +129,9 @@ pub struct InstallParams {
     registry: Url,
     id: PackageId,
     version: VersionString,
+    /// Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+    #[serde(default)]
+    sighash: Option<Base64<[u8; 32]>>,
     /// Accepts an untrusted signer without skipping signature or integrity verification.
     #[serde(default)]
     pub trust: bool,
@@ -134,6 +140,20 @@ pub struct InstallParams {
 rpc_toolkit::reflect_ts!(InstallParams);
 rpc_toolkit::ts_export!(InstallParams, namespaces = [""]);
 
+/// The asset with the given root sighash, or the first asset when none is given.
+fn requested_asset<'a>(
+    s9pks: &'a [(HardwareRequirements, RegistryAsset<MerkleArchiveCommitment>)],
+    sighash: Option<&Base64<[u8; 32]>>,
+) -> Option<&'a RegistryAsset<MerkleArchiveCommitment>> {
+    let mut assets = s9pks.iter().map(|(_, asset)| asset);
+    match sighash {
+        Some(sighash) => assets.find(|asset| &asset.commitment.root_sighash == sighash),
+        None => assets.next(),
+    }
+}
+
+/// Installs only an archive whose manifest declares the requested id and version,
+/// and only the requested asset when a sighash is given.
 #[instrument(skip_all)]
 pub async fn install(
     ctx: RpcContext,
@@ -141,6 +161,7 @@ pub async fn install(
         registry,
         id,
         version,
+        sighash,
         trust,
         accept_signers,
     }: InstallParams,
@@ -156,16 +177,29 @@ pub async fn install(
             device_info: Some(device),
             other_versions: None,
             all_revisions: false,
-            reader: Default::default(),
+            requester: Default::default(),
         },
     )?)?;
 
-    let (_, asset) = package
+    let asset = package
         .best
         .get(&version)
-        .and_then(|i| i.s9pks.first())
-        .ok_or_else(|| {
-            Error::new(
+        .and_then(|i| requested_asset(&i.s9pks, sighash.as_ref()))
+        .ok_or_else(|| match &sighash {
+            Some(sighash) => Error::new(
+                eyre!(
+                    "{}",
+                    t!(
+                        "install.asset-not-found-on-registry",
+                        id = id,
+                        version = version,
+                        sighash = sighash,
+                        registry = registry
+                    )
+                ),
+                ErrorKind::NotFound,
+            ),
+            None => Error::new(
                 eyre!(
                     "{}",
                     t!(
@@ -176,7 +210,7 @@ pub async fn install(
                     )
                 ),
                 ErrorKind::NotFound,
-            )
+            ),
         })?;
 
     let policy = trusted_keys::signer_policy(
@@ -193,7 +227,13 @@ pub async fn install(
         .services
         .install(
             ctx.clone(),
-            || asset.deserialize_s9pk_buffered(ctx.client.get(), download_progress),
+            || async {
+                let s9pk = asset
+                    .deserialize_s9pk_buffered(ctx.client.get(), download_progress)
+                    .await?;
+                s9pk.as_manifest().ensure_identity(&id, &version)?;
+                Ok(s9pk)
+            },
             Some(registry),
             None::<Never>,
             Some(progress_tracker),
@@ -264,12 +304,6 @@ pub async fn sideload(
         let progress_tracker = progress_tracker.clone();
         async move {
             let result: Result<(), Error> = async {
-                let key = ctx
-                    .db
-                    .peek()
-                    .await
-                    .into_private()
-                    .into_server_identity_key();
                 let server_policy = trusted_keys::signer_policy(
                     trusted_keys::required(&ctx, TrustContext::Marketplace, trust).await?,
                 );
@@ -285,15 +319,7 @@ pub async fn sideload(
                 ctx.services
                     .install(
                         ctx.clone(),
-                        || {
-                            crate::s9pk::load_for_sideload(
-                                file.clone(),
-                                || Ok(key.de()?.0),
-                                Some(&progress_tracker),
-                                &signatures,
-                                accepted,
-                            )
-                        },
+                        || crate::s9pk::load_for_sideload(file.clone(), &signatures, accepted),
                         None,
                         None::<Never>,
                         Some(progress_tracker.clone()),
@@ -570,6 +596,7 @@ pub async fn cli_install(
                     id,
                     registry,
                     version,
+                    sighash: None,
                     trust,
                     accept_signers: None,
                 })?,
@@ -591,9 +618,6 @@ async fn local_sideload_params(path: &PathBuf, trust: bool) -> Result<SideloadPa
         signer: None,
     };
     let source = Arc::new(MultiCursorFile::from(open_file(path).await?));
-    if crate::s9pk::is_v1(&source).await? {
-        return Ok(params);
-    }
     let package = crate::s9pk::S9pk::deserialize_local(&source, None).await?;
     let signatures = package.signatures().await?;
     params.accept_signers = Some(AcceptSigners::Any(

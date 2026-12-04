@@ -1,0 +1,45 @@
+name: 'Install Package Dependencies'
+description: |
+  Runs `npm ci` for a service package. When its lockfile pins an
+  @start9labs/start-sdk version without an integrity hash and npm does not serve it,
+  builds that version from start-technologies master and installs it through
+  projects/start-sdk/unpublished-sdk.mjs.
+inputs:
+  sdk-source:
+    description: 'Git URL of the start-technologies repository that builds an unpublished SDK.'
+    required: false
+    default: 'https://github.com/Start9Labs/start-technologies.git'
+runs:
+  using: 'composite'
+  steps:
+    - name: Install package dependencies
+      env:
+        SDK_SOURCE: ${{ inputs.sdk-source }}
+      run: |
+        pin=$(jq -r '.packages["node_modules/@start9labs/start-sdk"] | select(.integrity == null) | .version // empty' package-lock.json 2>/dev/null || true)
+        if [ -z "$pin" ] || lookup=$(npm view "@start9labs/start-sdk@$pin" version 2>&1); then
+          exec npm ci
+        fi
+        case "$lookup" in
+          *E404*) ;;
+          *)
+            echo "$lookup" >&2
+            exit 1
+            ;;
+        esac
+
+        echo "@start9labs/start-sdk $pin is not published; building it from $SDK_SOURCE master."
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        source="$scratch/start-technologies"
+        git clone --quiet --branch master --depth 1 --filter=blob:none --sparse "$SDK_SOURCE" "$source"
+        git -C "$source" sparse-checkout set build projects/start-sdk shared-libs/ts-modules/start-core shared-libs/ts-modules/scripts
+        sdk="$source/projects/start-sdk"
+        make -C "$sdk" start-sdk.tgz
+        built=$(tar -xzOf "$sdk/start-sdk.tgz" package/package.json | jq -r .version)
+        if [ "$built" != "$pin" ]; then
+          echo "::error::package-lock.json pins unpublished @start9labs/start-sdk $pin, but start-technologies master builds $built."
+          exit 1
+        fi
+        node "$sdk/unpublished-sdk.mjs" "$sdk/start-sdk.tgz" npm ci
+      shell: bash

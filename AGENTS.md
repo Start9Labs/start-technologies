@@ -273,7 +273,7 @@ What `### Environment` carries, by project:
 
 - **Label every PR with the project(s) it modifies.** Nothing labels it for you: [`issue-triage.yml`](.github/workflows/issue-triage.yml) is bound to `issues:` alone, and no workflow reads a PR's diff. Pass them when you open it — `gh pr create --label StartOS --label StartSDK` — or add them after with `gh pr edit <n> --add-label repo`. Take them from the same set as an issue, listed under [Filing issues](#filing-issues); `gh` fails on a label the repo doesn't have, and the casing is matched literally.
 - **Label product changes with an impact tier: `major`, `minor`, or `patch`.** Choose one tier for the largest change to the product the PR primarily concerns. Documentation-only and repo-only PRs do not require an impact label. When several products change, use the most relevant product rather than supporting changes: a StartOS change with a supporting start-cli change is labeled by its impact on StartOS.
-- **Name the model that wrote the change on a line of its own in the body: `model: <model id>`**, the exact ID your harness reports (`model: claude-opus-5-5`). List every model that wrote part of it, comma-separated, and `model: none` for a change written by hand. Start9 picks the AI reviewer from it, so update the line when a later push comes from a different model.
+- **Give agent metadata in the body for each agent that wrote part of the change: three lines of their own, `harness: <harness>`, `model: <model id>`, `effort: <level>`** (`harness: claude-code`, `model: claude-opus-5-5`, `effort: high`). `model` is the exact ID your harness reports and `effort` the reasoning effort it ran at, as the harness names it. Repeat the three lines for each further agent, and write `harness: none` for a change written by hand. Start9 picks the AI reviewer from them, so update them when a later push comes from a different agent.
 - **No "Test plan" section in the body.** Summarize what the change does and why, plus executed verification and its results. CI supplies an additional test record; a list of checks someone should run does not.
 - **The diff decides, so a PR takes as many labels as it needs.** An issue carries the one product a defect surfaces in; a PR carries every project whose files it changes, because that is what tells a reviewer and a release what a merge can break. Build, CI, and release tooling — `.github/`, `build/`, `scripts/`, `Makefile`, `debian/`, `apt/`, and the repo-root docs — is `repo`. A `shared-libs/` change has no label of its own: label the products whose behavior it changes.
 
@@ -322,6 +322,14 @@ Don't link GPL or AGPL code into a StartOS binary: the combined work would have
 to be conveyed under those terms. LGPL and MPL-2.0 code may be linked — both
 permit it — but each carries obligations we then owe downstream, so raise it
 before adding one. `deny.toml` encodes which licenses are accepted.
+
+## Threat models
+
+Every product directory under `projects/` carries a `THREAT_MODEL.md` stating what that product defends against; [`THREAT_MODEL.md`](THREAT_MODEL.md) at the root holds the positions shared by all of them and the meaning of each section.
+
+- **Update the threat model in the change that moves a guarantee.** A security feature that expands what a product defends against moves the guarantee into In scope; a guarantee that ships from Planned moves out of Planned; a deliberate trade-off goes under Out of scope. A new product gets its own file in the change that adds it.
+- **Use the threat model to identify the boundary; apply [SECURITY.md](SECURITY.md#what-we-treat-as-a-vulnerability) to classify the report.** When a report raises a question these files do not answer, the maintainer's decision is recorded in the threat model, not only in the report thread.
+- **State guarantees, never open weaknesses.** These files are public: describe what the product is meant to defend against and leave unfixed defects to the private advisory.
 
 ## Code style
 

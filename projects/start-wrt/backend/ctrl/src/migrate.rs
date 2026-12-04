@@ -19,6 +19,7 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
+const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -46,6 +47,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
+    Migration::BindDevicePermissionsToProfiles,
+    Migration::ConfigureDnsListenerAddress,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +91,9 @@ enum Migration {
     SplitAutomaticForwardTransports,
     /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
     RankWanBehindProfiles,
+    /// Earlier releases granted a device's permissions on every profile.
+    BindDevicePermissionsToProfiles,
+    ConfigureDnsListenerAddress,
 }
 
 impl Migration {
@@ -115,6 +121,10 @@ impl Migration {
                     .map(|_| ())
             }
             Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::BindDevicePermissionsToProfiles => {
+                bind_device_permissions_to_profiles(root).await
+            }
+            Migration::ConfigureDnsListenerAddress => configure_dns_listener_address(root).await,
         }
     }
 
@@ -157,6 +167,10 @@ impl Migration {
             Migration::RankWanBehindProfiles => {
                 "keep devices able to reach the router when a profile shares the upstream network"
             }
+            Migration::BindDevicePermissionsToProfiles => {
+                "limit each device's permissions to the Security Profile they were granted on"
+            }
+            Migration::ConfigureDnsListenerAddress => "keep the DNS publishing listener local",
         }
     }
 }
@@ -576,6 +590,43 @@ async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(
+        uci_root(root),
+        &arena,
+        &["dhcp", "firewall", "network", "startwrt"],
+    )
+    .await?;
+    if crate::permissions::bind_unbound(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let uci_root = uci_root(root);
+    let mut cfgs = parse_all(&uci_root, &arena, &["network"]).await?;
+    let is_listener = |section: &uciedit::Section<'_>| {
+        section.ty() == NetworkInterface::TY
+            && section.name().as_deref() == Some(DNS_LISTENER_INTERFACE)
+    };
+    if cfgs["network"].sections.iter().any(is_listener) {
+        return Ok(());
+    }
+    let defaults =
+        uciedit::Config::parse_str(&arena, include_str!("../../firstboot_config/network"))?;
+    let listener = defaults
+        .sections
+        .into_iter()
+        .find(is_listener)
+        .expect("factory network config must include the DNS listener");
+    cfgs["network"].sections.push(listener);
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
@@ -954,6 +1005,38 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn upgrade_installs_the_factory_dns_listener_on_loopback() {
+        let migration = Migration::ConfigureDnsListenerAddress;
+        let dir = router(Some(&pending(migration)), true);
+        let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+
+        let once = read(&dir, "etc/config/network");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &once).unwrap();
+        let mut listeners = cfg
+            .sections
+            .iter()
+            .filter(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE));
+        let listener = listeners.next().unwrap().get::<NetworkInterface>().unwrap();
+        assert!(listeners.next().is_none());
+        assert_eq!(listener.device, "@loopback");
+        assert_eq!(listener.proto, InterfaceProto::STATIC);
+        let addr = listener.ipaddr.unwrap();
+        assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+        assert_eq!(addr.prefix, Some(32));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
     async fn pre_runner_install_runs_every_migration() {
         let dir = router(None, true);
         write(&dir, "etc/config/network", PPPOE_WAN);
@@ -1099,6 +1182,43 @@ config forwarding
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
         }
+    }
+
+    #[tokio::test]
+    async fn device_permissions_bind_to_a_profile() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n\n\
+             config interface 'guest'\n\toption device 'br-lan.101'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.101.1'\n\toption netmask '255.255.255.0'\n",
+        );
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        write(
+            &dir,
+            "etc/config/dhcp",
+            "config host 'phone'\n\toption mac 'AA:BB:CC:DD:EE:01'\n\toption ip '192.168.101.20'\n\
+             \toption _allow_pcp '1'\n\toption _allow_ra '1'\n\n\
+             config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '1'\n",
+        );
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        let once = read(&dir, "etc/config/dhcp");
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), once);
+        for bound in [
+            "option _allow_pcp 'guest'",
+            "option _allow_ra 'guest'",
+            "option _allow_dns_inject 'lan'",
+        ] {
+            assert!(once.contains(bound), "{once}");
+        }
+        assert!(!once.contains("'1'"), "{once}");
     }
 
     #[tokio::test]

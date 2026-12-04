@@ -18,8 +18,9 @@ use crate::lxc::ContainerId;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::util::env::Environment;
+use crate::util::io::blocking_fs;
 use crate::util::serde::{WithIoFormat, display_serializable};
-use crate::{CAP_1_KiB, ImageId, PackageId};
+use crate::{CAP_1_KiB, CAP_1_MiB, ImageId, PackageId};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const TERMINATION_GRACE: Duration = Duration::from_secs(5);
@@ -107,29 +108,26 @@ impl SubcontainerTarget {
             .with_info(to_value(&subcontainers)?));
         };
 
-        let passwd = root_dir
-            .join("media/startos/subcontainers")
+        let root = confined_fs::Dir::open(&root_dir)?;
+        let passwd = Path::new("media/startos/subcontainers")
             .join(subcontainer_id.as_ref())
-            .join("etc")
-            .join("passwd");
+            .join("etc/passwd");
 
-        let image_meta = serde_json::from_str::<Value>(
-            &tokio::fs::read_to_string(
-                root_dir
-                    .join("media/startos/images/")
-                    .join(&image_id)
-                    .with_extension("json"),
-            )
-            .await?,
-        )
-        .with_kind(ErrorKind::Deserialization)?;
+        let image_meta = {
+            let root = root.try_clone()?;
+            let json = Path::new("media/startos/images")
+                .join(&image_id)
+                .with_extension("json");
+            let bytes = blocking_fs(move || root.read_limited(json, CAP_1_MiB)).await?;
+            serde_json::from_slice::<Value>(&bytes).with_kind(ErrorKind::Deserialization)?
+        };
 
         let user = user
             .clone()
             .or_else(|| image_meta["user"].as_str().map(InternedString::intern))
             .unwrap_or_else(|| InternedString::intern("root"));
 
-        let root_command = get_passwd_command(passwd, &*user).await;
+        let root_command = get_passwd_command(root, passwd, &*user).await;
 
         let workdir = image_meta["workdir"].as_str().map(|s| s.to_owned());
         let image_env: Option<Environment> = from_value(image_meta["env"].clone())?;
@@ -429,6 +427,29 @@ async fn run_to_completion(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn shell_lookup_uses_only_the_shell_field_or_the_default() {
+        let temp = tempfile::tempdir().unwrap();
+        let passwd = std::path::PathBuf::from("passwd");
+        std::fs::write(
+            temp.path().join(&passwd),
+            b"root:x:0:0:root:/root:/bin/bash\nother:x:1000:1000:Other:/home/other:\nbroken\n",
+        )
+        .unwrap();
+        for (user, expected) in [
+            ("root", "/bin/bash"),
+            ("other", "/bin/sh"),
+            ("broken", "/bin/sh"),
+        ] {
+            let root = confined_fs::Dir::open(temp.path()).unwrap();
+            assert_eq!(
+                get_passwd_command(root, passwd.clone(), user).await.0,
+                expected
+            );
+        }
+    }
 
     #[test]
     fn exec_cli_passes_trailing_arguments_to_the_command() {

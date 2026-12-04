@@ -19,7 +19,7 @@ use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfoMiddleware;
 use crate::registry::os::index::OsIndex;
-use crate::registry::package::index::{PackageIndex, Reader, ReaderParams};
+use crate::registry::package::index::{PackageIndex, Requester, RequesterParams};
 use crate::registry::reader::ReaderKey;
 use crate::registry::signer::SignerInfo;
 use crate::rpc_continuations::{Guid, RpcContinuations};
@@ -98,9 +98,9 @@ rpc_toolkit::ts_export!(FullIndex, namespaces = [""]);
 
 impl Model<FullIndex> {
     /// Drops what the requester cannot see, and the reader directory for non-admins.
-    pub fn retain_visible(&mut self, reader: Option<&Reader>) -> Result<(), Error> {
-        self.as_package_mut().retain_visible(reader)?;
-        if !reader.is_some_and(|reader| reader.admin) {
+    pub fn retain_visible(&mut self, requester: Option<&Requester>) -> Result<(), Error> {
+        self.as_package_mut().retain_visible(requester)?;
+        if !requester.is_some_and(|requester| requester.admin) {
             self.as_readers_mut().ser(&BTreeMap::new())?;
         }
         Ok(())
@@ -147,12 +147,12 @@ impl Model<FullIndex> {
 
 pub async fn get_full_index(
     ctx: RegistryContext,
-    params: ReaderParams,
+    params: RequesterParams,
 ) -> Result<FullIndex, Error> {
     let db = ctx.db.peek().await;
-    let reader = params.reader(&db)?;
+    let requester = params.requester(&db)?;
     let mut index = db.into_index();
-    index.retain_visible(reader.as_ref())?;
+    index.retain_visible(requester.as_ref())?;
     index.de()
 }
 

@@ -974,6 +974,14 @@ s9pk.init.start-cli-outdated:
   fr_FR: "start-cli %{running} est en retard sur la version publiée %{published}. Mettez-le à jour avec `apt upgrade` sous Debian, ou en relançant `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
   pl_PL: "start-cli %{running} jest starszy niż opublikowana wersja %{published}. Zaktualizuj go poleceniem `apt upgrade` w Debianie lub uruchamiając ponownie `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
 
+# s9pk/v2/manifest.rs
+s9pk.manifest.identity-mismatch:
+  en_US: "Requested %{id} %{version}, but the package archive is %{actual_id} %{actual_version}"
+  de_DE: "%{id} %{version} wurde angefordert, aber das Paketarchiv ist %{actual_id} %{actual_version}"
+  es_ES: "Se solicitó %{id} %{version}, pero el archivo del paquete es %{actual_id} %{actual_version}"
+  fr_FR: "%{id} %{version} a été demandé, mais l’archive du paquet est %{actual_id} %{actual_version}"
+  pl_PL: "Zażądano %{id} %{version}, ale archiwum pakietu to %{actual_id} %{actual_version}"
+
 # s9pk/v2/pack.rs
 s9pk.pack.git-hash-omitted:
   en_US: "No git commit found in %{path} — building without a commit hash in the manifest. Commit your work (or check that git is set up) to include it."
@@ -1063,6 +1071,12 @@ s9pk.trailer.unsupported-version:
   es_ES: "Se ignora la versión no compatible del bloque adicional"
   fr_FR: "Version non prise en charge du bloc supplémentaire ignorée"
   pl_PL: "Pomijanie nieobsługiwanej wersji dodatkowego bloku"
+s9pk.v1-unsupported:
+  en_US: "This package uses the legacy v1 s9pk format, which is no longer supported. Obtain a current version of the package."
+  de_DE: "Dieses Paket verwendet das veraltete s9pk-Format v1, das nicht mehr unterstützt wird. Besorgen Sie eine aktuelle Version des Pakets."
+  es_ES: "Este paquete usa el formato s9pk v1 heredado, que ya no es compatible. Obtenga una versión actual del paquete."
+  fr_FR: "Ce paquet utilise l’ancien format s9pk v1, qui n’est plus pris en charge. Procurez-vous une version actuelle du paquet."
+  pl_PL: "Ten pakiet używa przestarzałego formatu s9pk v1, który nie jest już obsługiwany. Pobierz aktualną wersję pakietu."
 setup.opening-data-drive:
   en_US: "Opening data drive"
   de_DE: "Datenlaufwerk wird geöffnet"
@@ -2300,6 +2314,13 @@ disk.mount.binding:
   es_ES: "Vinculando %{src} a %{dst}"
   fr_FR: "Liaison de %{src} à %{dst}"
   pl_PL: "Wiązanie %{src} do %{dst}"
+
+install.asset-not-found-on-registry:
+  en_US: "%{registry} does not offer the package asset %{sighash} for %{id} %{version} on this server"
+  de_DE: "%{registry} bietet das Paket-Asset %{sighash} für %{id} %{version} auf diesem Server nicht an"
+  es_ES: "%{registry} no ofrece el recurso de paquete %{sighash} para %{id} %{version} en este servidor"
+  fr_FR: "%{registry} ne propose pas la ressource de paquet %{sighash} pour %{id} %{version} sur ce serveur"
+  pl_PL: "%{registry} nie udostępnia zasobu pakietu %{sighash} dla %{id} %{version} na tym serwerze"
 
 install.invalid-min-max:
   en_US: 'Must be one of "min", "max".'
@@ -4011,11 +4032,11 @@ registry.package.promote.destination-admin-required:
   pl_PL: "Promowanie prywatnego s9pk z czytelnikami wymaga dostępu administratora do czytelników rejestru docelowego: %{error}"
 
 registry.package.promote.readers-unavailable:
-  en_US: "Promoting private s9pk %{commitment} without readers: only admins and the package's publishers can see its reader list"
-  de_DE: "Privates s9pk %{commitment} wird ohne Leser übertragen: Nur Administratoren und Herausgeber des Pakets sehen seine Leserliste"
-  es_ES: "Promoviendo el s9pk privado %{commitment} sin lectores: solo los administradores y publicadores del paquete ven su lista de lectores"
-  fr_FR: "Promotion du s9pk privé %{commitment} sans lecteurs : seuls les administrateurs et les éditeurs du paquet voient sa liste de lecteurs"
-  pl_PL: "Promowanie prywatnego s9pk %{commitment} bez czytelników: tylko administratorzy i wydawcy pakietu widzą jego listę czytelników"
+  en_US: "Promoting private s9pk %{commitment} without readers: its reader list is visible only to source registry admins and signers authorized for this version"
+  de_DE: "Privates s9pk %{commitment} wird ohne Leser übertragen: Die Leserliste ist nur für Administratoren der Quell-Registry und für Unterzeichner sichtbar, die für diese Version autorisiert sind"
+  es_ES: "Promoviendo el s9pk privado %{commitment} sin lectores: su lista de lectores solo es visible para los administradores del registro de origen y los firmantes autorizados para esta versión"
+  fr_FR: "Promotion du s9pk privé %{commitment} sans lecteurs : sa liste de lecteurs est réservée aux administrateurs du registre source et aux signataires autorisés pour cette version"
+  pl_PL: "Promowanie prywatnego s9pk %{commitment} bez czytelników: jego lista czytelników jest widoczna tylko dla administratorów rejestru źródłowego i sygnatariuszy uprawnionych do tej wersji"
 
 # registry/package/version.rs
 registry.package.cannot-remove-last-mirror:
@@ -4307,11 +4328,11 @@ service.mod.invalid-byte-length-for-signal:
   pl_PL: "nieprawidłowa długość bajtów dla sygnału: %{length}"
 
 service.mod.could-not-parse-etc-passwd:
-  en_US: "Could not parse /etc/passwd for shell: %{contents}"
-  de_DE: "Konnte /etc/passwd für Shell nicht parsen: %{contents}"
-  es_ES: "No se pudo analizar /etc/passwd para shell: %{contents}"
-  fr_FR: "Impossible d'analyser /etc/passwd pour le shell : %{contents}"
-  pl_PL: "Nie można przeanalizować /etc/passwd dla powłoki: %{contents}"
+  en_US: 'Could not find the login shell in /etc/passwd'
+  de_DE: 'Die Login-Shell wurde in /etc/passwd nicht gefunden'
+  es_ES: 'No se encontró la shell de inicio de sesión en /etc/passwd'
+  fr_FR: "Impossible de trouver le shell de connexion dans /etc/passwd"
+  pl_PL: 'Nie znaleziono powłoki logowania w /etc/passwd'
 
 service.mod.could-not-get-etc-passwd:
   en_US: "Could not get the /etc/passwd: %{error}"
@@ -4400,6 +4421,13 @@ service.effects.action.input-not-matches-requires-input:
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
 # service/effects/dependency.rs
+service.effects.dependency.invalid-mount-location:
+  en_US: 'The mount location must resolve below the container root'
+  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
+  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
+  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
+  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
+
 service.effects.dependency.unknown-dependency-kind:
   en_US: "unknown dependency kind %{kind}"
   de_DE: "unbekannter Abhängigkeitstyp %{kind}"

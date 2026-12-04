@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
@@ -13,7 +12,7 @@ use zeroize::Zeroizing;
 use super::{BackupTargetId, TargetMount};
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::{Database, DatabaseModel};
-use crate::disk::mount::backup::BackupMountGuard;
+use crate::disk::mount::backup::{BackupMountGuard, StoreDir};
 use crate::disk::mount::filesystem::{ReadWrite, backupfs};
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::notifications::{NotificationLevel, notify};
@@ -211,6 +210,7 @@ pub async fn start(
                 .await
                 .result;
             if let Err(error) = reservation {
+                drop(data);
                 guard.unmount().await.log_err();
                 return Err(error);
             }
@@ -250,7 +250,7 @@ struct PreparedConversion<G> {
     server_id: String,
     label: String,
     guard: G,
-    data: PathBuf,
+    data: StoreDir,
     key: Zeroizing<String>,
 }
 
@@ -287,10 +287,13 @@ impl<G: GenericMountGuard> PreparedConversion<G> {
             },
             Some(Duration::from_millis(300)),
         );
-        let result =
-            run_with_progress_sync(backupfs::convert(&data, &key, &mut progress), progress_sync)
-                .await;
+        let result = run_with_progress_sync(
+            backupfs::convert(data.as_ref(), &key, &mut progress),
+            progress_sync,
+        )
+        .await;
         drop(key);
+        drop(data);
         let result = match guard.unmount().await {
             Ok(()) => result,
             Err(error) => result.and(Err(error)),
