@@ -96,6 +96,8 @@ pub struct Subcontainer {
     pub(super) overlay: OverlayGuard<Arc<ConfinedMount>>,
     /// The attached mountpoint relative to the container rootfs.
     pub(super) rel: std::path::PathBuf,
+    /// Held until the overlay unmounts.
+    pub(super) _layer_claim: Option<crate::service::effects::subcontainer::LayerClaim>,
 }
 
 impl Subcontainer {
@@ -117,6 +119,8 @@ pub struct PersistentContainer {
     assets: Vec<ConfinedMount>,
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
+    pub(super) layer_claims:
+        Arc<std::sync::Mutex<crate::service::effects::subcontainer::LayerClaims>>,
     pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
     net_service: Option<NetService>,
@@ -330,6 +334,7 @@ impl PersistentContainer {
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
+            layer_claims: Arc::default(),
             shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
             net_service: None,

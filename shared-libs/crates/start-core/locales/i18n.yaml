@@ -4434,6 +4434,13 @@ service.effects.dependency.volume-missing:
   fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
   pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
 
+service.effects.subcontainer.invalid-layer-path:
+  en_US: "%{path} cannot be a layer: it lies in the reserved .startos-overlay-work directory"
+  de_DE: "%{path} kann keine Ebene sein: Es liegt im reservierten Verzeichnis .startos-overlay-work"
+  es_ES: "%{path} no puede ser una capa: se encuentra en el directorio reservado .startos-overlay-work"
+  fr_FR: "%{path} ne peut pas être une couche : il se trouve dans le répertoire réservé .startos-overlay-work"
+  pl_PL: "%{path} nie może być warstwą: znajduje się w zarezerwowanym katalogu .startos-overlay-work"
+
 service.effects.subcontainer.invalid-persist-path:
   en_US: "%{path} cannot be persisted: it must be a subdirectory of its volume outside .startos-overlay-work"
   de_DE: "%{path} kann nicht persistiert werden: Es muss ein Unterverzeichnis seines Volumes außerhalb von .startos-overlay-work sein"
@@ -4447,6 +4454,13 @@ service.effects.subcontainer.invalid-volume-layer:
   es_ES: "%{layer} no es una capa de volumen; se esperaba <volume>:<subpath>"
   fr_FR: "%{layer} n'est pas une couche de volume ; attendu <volume>:<subpath>"
   pl_PL: "%{layer} nie jest warstwą woluminu; oczekiwano <volume>:<subpath>"
+
+service.effects.subcontainer.layer-in-use:
+  en_US: "writable layer %{path} in volume %{volume} overlaps layer %{other} of a live subcontainer or the same request"
+  de_DE: "beschreibbare Ebene %{path} im Volume %{volume} überschneidet sich mit Ebene %{other} eines laufenden Subcontainers oder derselben Anfrage"
+  es_ES: "la capa escribible %{path} en el volumen %{volume} se superpone con la capa %{other} de un subcontenedor activo o de la misma solicitud"
+  fr_FR: "la couche inscriptible %{path} du volume %{volume} chevauche la couche %{other} d'un sous-conteneur actif ou de la même requête"
+  pl_PL: "zapisywalna warstwa %{path} w woluminie %{volume} nakłada się na warstwę %{other} działającego podkontenera lub tego samego żądania"
 
 service.effects.subcontainer.sync.unknown-group:
   en_US: "unknown group: %{group}"

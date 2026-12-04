@@ -10,7 +10,7 @@ use sha2::Sha256;
 use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::overlayfs::{OverlayGuard, PersistentOverlayUpper};
-use crate::disk::mount::filesystem::syscall::{open_beneath, with_fs_ids};
+use crate::disk::mount::filesystem::syscall::with_fs_ids;
 use crate::disk::mount::guard::{GenericMountGuard, TMP_MOUNTPOINT};
 use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
@@ -25,12 +25,15 @@ pub const NVIDIA_OVERLAY_PATH: &str = "/var/tmp/startos/nvidia-overlay";
 pub const NVIDIA_OVERLAY_DEBIAN: &str = "/var/tmp/startos/nvidia-overlay/debian";
 pub const NVIDIA_OVERLAY_GENERIC: &str = "/var/tmp/startos/nvidia-overlay/generic";
 
+mod layer_claims;
 #[cfg(target_os = "linux")]
 mod sync;
 
 #[cfg(not(target_os = "linux"))]
 mod sync_dummy;
 
+use layer_claims::LayerDir;
+pub(crate) use layer_claims::{LayerClaim, LayerClaims};
 pub use sync::*;
 #[cfg(not(target_os = "linux"))]
 use sync_dummy as sync;
@@ -142,11 +145,34 @@ impl ValueParserFactory for VolumeLayer {
 }
 
 impl VolumeLayer {
+    /// The directory of a read-only layer, outside the reserved work tree.
+    fn layer_dir(&self) -> Result<LayerDir, Error> {
+        let path = confined_relative(&self.subpath)?;
+        if path.starts_with(OVERLAY_WORK_DIR) {
+            return Err(Error::new(
+                eyre!(
+                    "{}",
+                    t!(
+                        "service.effects.subcontainer.invalid-layer-path",
+                        path = self.subpath.display()
+                    )
+                ),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        Ok(LayerDir {
+            volume_id: self.volume_id.clone(),
+            path,
+        })
+    }
+
+    /// Pins a read-only layer without following symlinks.
     fn pin(&self, container: &PersistentContainer) -> Result<OwnedFd, Error> {
-        open_beneath(
-            self.volume_root(container)?,
-            &confined_relative(&self.subpath)?,
-        )
+        let dir = self.layer_dir()?;
+        Ok(confined_fs::Dir::open(self.volume_root(container)?)?
+            .open_dir(&dir.path)?
+            .as_fd()
+            .try_clone_to_owned()?)
     }
 
     fn volume_root<'a>(&self, container: &'a PersistentContainer) -> Result<&'a Path, Error> {
@@ -209,6 +235,30 @@ fn prepare_persisted_layer(
         work: view.open_dir(&work)?.as_fd().try_clone_to_owned()?,
         creator_id: crate::lxc::BASE_IDMAP.to_id,
     })
+}
+
+/// Claims the requested volume layers for a new subcontainer. None without layers.
+fn claim_layers(
+    container: &PersistentContainer,
+    layers: &[VolumeLayer],
+    persist: Option<&VolumeLayer>,
+) -> Result<Option<LayerClaim>, Error> {
+    if layers.is_empty() && persist.is_none() {
+        return Ok(None);
+    }
+    let readonly = layers
+        .iter()
+        .map(VolumeLayer::layer_dir)
+        .collect::<Result<Vec<_>, _>>()?;
+    let writable = persist
+        .map(|layer| {
+            Ok::<_, Error>(LayerDir {
+                volume_id: layer.volume_id.clone(),
+                path: persisted_layer_paths(&layer.subpath)?.0,
+            })
+        })
+        .transpose()?;
+    LayerClaims::claim(&container.layer_claims, readonly, writable).map(Some)
 }
 
 fn prepare_volume_layers(
@@ -319,7 +369,8 @@ pub async fn create_subcontainer_fs(
 
         let mountpoint = Path::new(TMP_MOUNTPOINT).join(format!("subcontainer-{guid}"));
         let persistent = persist.is_some();
-        let overlay = if layers.is_empty() && !persistent {
+        let layer_claim = claim_layers(container, &layers, persist.as_ref())?;
+        let overlay = if layer_claim.is_none() {
             OverlayGuard::mount_layers(&[], image, nvidia_overlay, &mountpoint).await?
         } else {
             let context = context.clone();
@@ -355,6 +406,7 @@ pub async fn create_subcontainer_fs(
             overlay,
             attached,
             rel,
+            _layer_claim: layer_claim,
             name: name
                 .unwrap_or_else(|| InternedString::intern(format!("subcontainer-{}", image_id))),
             image_id: image_id.clone(),
@@ -449,6 +501,7 @@ mod tests {
     use super::*;
     use crate::disk::mount::filesystem::ReadOnly;
     use crate::disk::mount::filesystem::bind::Bind;
+    use crate::disk::mount::filesystem::syscall::open_beneath;
     use crate::lxc::{BASE_IDMAP, service_filesystem};
 
     #[tokio::test]

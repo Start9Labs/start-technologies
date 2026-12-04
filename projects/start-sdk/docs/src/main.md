@@ -120,8 +120,8 @@ const appSub = sdk.SubContainer.of(effects, { imageId: 'my-app', layers: [driver
 ```
 
 - **The package owns the layer.** StartOS never rebuilds or invalidates it. A layer built against one image can break on top of another (stale libraries or package databases), so record what it was built against — the package version, say — and delete and rebuild the directory when that changes. The retained directory is accessible at `/media/startos/volumes/<volume>/<subpath>`.
-- **Keep mounted layers stable.** Multiple subcontainers can read the same layer. A writable layer must not overlap any other mounted layer. Edit, replace, or delete the underlying directories only after all subcontainers using them are destroyed.
-- **`persist` creates its directory**; a `layers` entry must already exist. A persisted path must be a subdirectory with no symlink components. StartOS reserves `.startos-overlay-work` at the volume root for overlay bookkeeping.
+- **One writer per directory tree.** Multiple subcontainers can read the same layer. StartOS refuses to create a subcontainer whose `persist` directory is, contains, or lies inside a directory any live subcontainer uses as a layer or persists, or one its own `layers` cover; the refused subcontainer is not created. The check covers subcontainers, not the volume itself: edit, replace, or delete layer directories through `/media/startos/volumes` only after every subcontainer using them is destroyed.
+- **`persist` creates its directory**; a `layers` entry must already exist. Layer and persisted paths cannot pass through symlinks, and a persisted path must be a subdirectory. StartOS reserves `.startos-overlay-work` at the volume root for overlay bookkeeping.
 - **Rebuild layers after restore.** Keep rebuildable layers in a dedicated volume outside `sdk.setupBackups`. A raw overlay layer can store deletions as whiteouts and use privileged overlay xattrs; ordinary package backups do not preserve that format.
 - `layers` and `persist` are part of a daemon's `configHash`, so changing them restarts the daemon.
 
