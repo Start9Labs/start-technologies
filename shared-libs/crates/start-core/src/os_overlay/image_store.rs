@@ -96,6 +96,23 @@ pub(crate) async fn repair_selection(
     Ok(())
 }
 
+/// Retires an owned producer output before retention or space admission.
+/// The caller retains the image-store lease and owns the output pathname.
+pub(crate) async fn retire_output(
+    lease: &crate::util::FileLock,
+    volume: &Path,
+    output: &Path,
+) -> Result<(), Error> {
+    let mut command = command();
+    super::inherit_image_store(lease, &mut command)?;
+    command
+        .arg("startos_retire_image_output")
+        .arg(volume)
+        .arg(output);
+    command.invoke(ErrorKind::Filesystem).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "image_store_tests.rs"]
 mod tests;

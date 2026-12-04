@@ -107,6 +107,52 @@ async fn stored_repack_and_published_generation_independently_retain_public_sour
 }
 
 #[tokio::test]
+async fn owned_download_retirement_restores_retention_admission_without_skipping_other_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let volume = root.path().join("volume");
+    let cache = cache(&volume);
+    let lease = volume_lease(&volume).await;
+    let key = SigningKey::from_bytes(&[46; 32]);
+    let running = fixture(root.path(), "running", "gzip").await;
+    let unused = fixture(root.path(), "unused", "zstd").await;
+    let retained = cache
+        .retain(signed_asset(&unused, &key).await, &unused)
+        .await
+        .unwrap();
+    tokio::fs::rename(root.path().join("running"), volume.join("current"))
+        .await
+        .unwrap();
+    tokio::fs::symlink(&running, volume.join("config/current.rootfs"))
+        .await
+        .unwrap();
+    let output = volume.join("images/next.squashfs");
+    tokio::fs::write(&output, b"incomplete producer output")
+        .await
+        .unwrap();
+    assert!(cache.prune_boot_sources().await.is_err());
+    assert!(retained.path.is_file());
+    super::super::super::image_store::retire_output(&lease, &volume, &output)
+        .await
+        .unwrap();
+    assert!(!output.exists());
+    let unowned = volume.join("images/recovery.rootfs");
+    tokio::fs::write(&unowned, b"unreadable independent image")
+        .await
+        .unwrap();
+    let error = cache.prune_boot_sources().await.unwrap_err();
+    assert!(
+        error.to_string().contains(unowned.to_str().unwrap()),
+        "{error}"
+    );
+    assert!(retained.path.is_file());
+    assert!(unowned.is_file());
+    tokio::fs::remove_file(&unowned).await.unwrap();
+    cache.prune_boot_sources().await.unwrap();
+    assert!(!retained.path.exists());
+    assert!(running.is_file());
+}
+
+#[tokio::test]
 async fn invalid_stored_or_published_inputs_preserve_every_cached_source() {
     let root = tempfile::tempdir().unwrap();
     let volume = root.path().join("volume");
@@ -132,7 +178,8 @@ async fn invalid_stored_or_published_inputs_preserve_every_cached_source() {
         .unwrap();
     let bad = volume.join("images/bad.rootfs");
     tokio::fs::write(&bad, b"not SquashFS").await.unwrap();
-    assert!(cache.prune_boot_sources().await.is_err());
+    let error = cache.prune_boot_sources().await.unwrap_err();
+    assert!(error.to_string().contains(bad.to_str().unwrap()), "{error}");
     assert!(retained.path.is_file());
     tokio::fs::remove_file(&bad).await.unwrap();
     tokio::fs::symlink(&image, &bad).await.unwrap();
@@ -156,7 +203,11 @@ async fn invalid_stored_or_published_inputs_preserve_every_cached_source() {
     assert!(retained.path.is_file());
     tokio::fs::remove_file(&rootfs).await.unwrap();
     tokio::fs::write(&rootfs, b"not SquashFS").await.unwrap();
-    assert!(cache.prune_boot_sources().await.is_err());
+    let error = cache.prune_boot_sources().await.unwrap_err();
+    assert!(
+        error.to_string().contains(rootfs.to_str().unwrap()),
+        "{error}"
+    );
     assert!(retained.path.is_file());
     crate::util::io::delete_dir(generation).await.unwrap();
     let unknown = volume.join("config/fde/generations/unknown");

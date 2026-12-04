@@ -496,6 +496,9 @@ pub(crate) async fn do_update(
     #[cfg(target_os = "linux")]
     let sources = crate::os_overlay::public_source::SourceCache::system();
     prune_phase.start();
+    let path = Path::new("/media/startos/images/next.squashfs");
+    crate::os_overlay::image_store::retire_output(&images, Path::new("/media/startos"), path)
+        .await?;
     crate::os_overlay::admit_image_space(&images, asset.commitment.size).await?;
     crate::os_overlay::image_store_command(&images, "/usr/lib/startos/scripts/prune-boot")?
         .invoke(ErrorKind::Filesystem)
@@ -503,7 +506,6 @@ pub(crate) async fn do_update(
     prune_phase.complete();
 
     download_phase.start();
-    let path = Path::new("/media/startos/images/next.squashfs");
     let mut dst = AtomicFile::new(&path, None::<&Path>).await?;
     let mut download_writer = download_phase.writer(&mut *dst);
     asset.download(client, &mut download_writer).await?;

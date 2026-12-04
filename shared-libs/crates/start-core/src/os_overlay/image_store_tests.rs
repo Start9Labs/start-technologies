@@ -4,6 +4,82 @@ use super::*;
 mod repack;
 
 #[tokio::test]
+async fn owned_output_recovery_retires_stale_bytes_without_following_leaf_redirects() {
+    let root = tempfile::tempdir().unwrap();
+    let configuration = root.path().join("config");
+    let directory = root.path().join("images");
+    std::fs::create_dir(&configuration).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    let lease = crate::util::FileLock::new(configuration.join("fixture-lease"), true)
+        .await
+        .unwrap();
+    let output = directory.join("next.squashfs");
+    let unrelated = directory.join("rollback.rootfs");
+    std::fs::write(&unrelated, b"retained rollback bytes").unwrap();
+    std::fs::write(&output, b"incomplete native producer bytes").unwrap();
+    retire_output(&lease, root.path(), &output).await.unwrap();
+    assert!(!output.exists());
+    retire_output(&lease, root.path(), &output).await.unwrap();
+    std::os::unix::fs::symlink(&unrelated, &output).unwrap();
+    retire_output(&lease, root.path(), &output).await.unwrap();
+    assert!(std::fs::symlink_metadata(&output).is_err());
+    assert_eq!(
+        std::fs::read(&unrelated).unwrap(),
+        b"retained rollback bytes"
+    );
+}
+
+#[tokio::test]
+async fn owned_output_recovery_preserves_selected_image_inodes_and_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let configuration = root.path().join("config");
+    let directory = root.path().join("images");
+    std::fs::create_dir(&configuration).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    let lease = crate::util::FileLock::new(configuration.join("fixture-lease"), true)
+        .await
+        .unwrap();
+    let output = directory.join("next.squashfs");
+    let selected = directory.join("selected.rootfs");
+    std::fs::write(&output, b"selected image bytes").unwrap();
+    std::fs::hard_link(&output, &selected).unwrap();
+    std::os::unix::fs::symlink(&selected, configuration.join("current.rootfs")).unwrap();
+    let error = retire_output(&lease, root.path(), &output)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains(output.to_str().unwrap()),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Refusing to remove selected image output"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"selected image bytes");
+    std::fs::remove_file(&output).unwrap();
+    std::os::unix::fs::symlink(&selected, &output).unwrap();
+    assert!(retire_output(&lease, root.path(), &output).await.is_err());
+    assert_eq!(std::fs::read(output).unwrap(), b"selected image bytes");
+}
+
+#[tokio::test]
+async fn owned_output_recovery_rejects_directories_without_recursive_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let configuration = root.path().join("config");
+    std::fs::create_dir(&configuration).unwrap();
+    let lease = crate::util::FileLock::new(configuration.join("fixture-lease"), true)
+        .await
+        .unwrap();
+    let output = root.path().join("next.squashfs");
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(output.join("unowned"), b"preserved").unwrap();
+    assert!(retire_output(&lease, root.path(), &output).await.is_err());
+    assert_eq!(std::fs::read(output.join("unowned")).unwrap(), b"preserved");
+}
+
+#[tokio::test]
 async fn native_namespace_and_oldest_selection_preserve_byte_paths() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("images [one]");

@@ -100,6 +100,16 @@ startos_selected_image() {
     printf '%s\0' "$target"
 }
 
+# The caller owns this producer output and retains the image-store lease.
+startos_retire_image_output() {
+    local volume=$1 output=$2
+    if [[ $output -ef "$volume/config/current.rootfs" ]]; then
+        >&2 echo "Refusing to remove selected image output: $output"
+        return 1
+    fi
+    rm -f -- "$output"
+}
+
 startos_prune_images() {
     local volume=$1 needed=$2 margin=$3 current to_prune
     local target=$((needed + margin))

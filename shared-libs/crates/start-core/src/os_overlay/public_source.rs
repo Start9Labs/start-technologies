@@ -62,19 +62,23 @@ impl Release {
     }
 
     pub(crate) async fn read_image(path: &Path) -> Result<Self, Error> {
-        let mut fields = [Vec::new(), Vec::new(), Vec::new()];
-        for (field, name) in fields.iter_mut().zip(METADATA) {
-            *field = Command::new("/usr/bin/unsquashfs")
-                .env_clear()
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .env("LC_ALL", "C")
-                .arg("-cat")
-                .arg(path)
-                .arg(Path::new("usr/lib/startos").join(name))
-                .invoke(ErrorKind::Filesystem)
-                .await?;
+        async {
+            let mut fields = [Vec::new(), Vec::new(), Vec::new()];
+            for (field, name) in fields.iter_mut().zip(METADATA) {
+                *field = Command::new("/usr/bin/unsquashfs")
+                    .env_clear()
+                    .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                    .env("LC_ALL", "C")
+                    .arg("-cat")
+                    .arg(path)
+                    .arg(Path::new("usr/lib/startos").join(name))
+                    .invoke(ErrorKind::Filesystem)
+                    .await?;
+            }
+            Self::parse(fields)
         }
-        Self::parse(fields)
+        .await
+        .with_ctx(|error| (error.kind, lazy_format!("read image metadata {path:?}")))
     }
 }
 

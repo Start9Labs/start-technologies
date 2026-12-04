@@ -73,6 +73,47 @@ fn cache(root: &Path) -> SourceCache {
 }
 
 #[tokio::test]
+async fn unreadable_image_metadata_names_native_byte_paths_and_preserves_error_kinds() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), "invalid-metadata", "gzip").await;
+    let directory = root.path().join("invalid-metadata");
+    let version = directory.join("usr/lib/startos/VERSION.txt");
+    for (index, (bytes, kind, compression)) in [
+        (
+            b"invalid version".as_slice(),
+            ErrorKind::Deserialization,
+            "gzip",
+        ),
+        (b"\xff".as_slice(), ErrorKind::Deserialization, "zstd"),
+        (b"".as_slice(), ErrorKind::Filesystem, "gzip"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if bytes.is_empty() {
+            tokio::fs::remove_file(&version).await.unwrap();
+        } else {
+            tokio::fs::write(&version, bytes).await.unwrap();
+        }
+        let mut name = format!("image-{index}\n").into_bytes();
+        name.extend_from_slice(b"\xff.squashfs");
+        let image = root.path().join(std::ffi::OsString::from_vec(name));
+        Command::new("/usr/bin/mksquashfs")
+            .arg(&directory)
+            .arg(&image)
+            .args(["-noappend", "-comp", compression, "-no-progress"])
+            .invoke(ErrorKind::Filesystem)
+            .await
+            .unwrap();
+        let error = Release::read_image(&image).await.unwrap_err();
+        assert_eq!(error.kind, kind, "{error}");
+        assert!(error.to_string().contains(&format!("{image:?}")), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn retained_gzip_source_survives_original_unlink_without_a_registry() {
     let root = tempfile::tempdir().unwrap();
     let cache = cache(root.path());
