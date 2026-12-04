@@ -25,6 +25,7 @@ path = "src/lib.rs"
 [features]
 beta = []
 console = ["console-subscriber", "tokio/tracing"]
+db_arena = ["imbl-value/arena"]
 default = []
 dev = []
 test = []

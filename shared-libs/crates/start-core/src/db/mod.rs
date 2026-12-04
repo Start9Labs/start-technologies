@@ -1,7 +1,7 @@
 pub mod model;
 pub mod prelude;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +26,18 @@ use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::util::serde::{HandlerExtSerde, apply_expr};
+
+pub(crate) async fn open_main() -> Result<PatchDb, Error> {
+    let dir = Path::new(crate::MAIN_DATA);
+    #[cfg(all(feature = "db_arena", target_os = "linux"))]
+    if let Err(e) = imbl_value::arena::init(dir) {
+        tracing::warn!("database value paging unavailable: {e}");
+    }
+    let path = dir.join("embassy.db");
+    PatchDb::open(&path)
+        .await
+        .with_ctx(|_| (crate::ErrorKind::Filesystem, path.display().to_string()))
+}
 
 lazy_static::lazy_static! {
     static ref PUBLIC: JsonPointer = "/public".parse().unwrap();

@@ -23,25 +23,25 @@ pub enum GenericValue<K: ObjectKind> {
     Null,
     Bool(bool),
     Number(serde_json::Number),
-    String(Arc<String>),
-    Array(imbl::Vector<GenericValue<K>>),
+    String(K::Str),
+    Array(ValueVector<K>),
     Object(K::Map),
 }
 
 pub type Value = GenericValue<InOrder>;   // objects are InOMap<InternedString, Value>
-pub type OrdValue = GenericValue<Sorted>; // objects are imbl::OrdMap<InternedString, OrdValue>
+pub type OrdValue = GenericValue<Sorted>; // objects are OrdObject
 ```
 
 The variants are a one-to-one analogue of `serde_json::Value`, with three deliberate substitutions:
 
-- arrays use `imbl::Vector` instead of `Vec`,
-- objects use the map `K` selects instead of `Map`: `InOMap` (this crate) keeps insertion order, `imbl::OrdMap`
-  keeps keys sorted with O(log n) lookups,
-- strings are `Arc<String>` for cheap shared ownership.
+- arrays use `imbl::GenericVector` instead of `Vec`,
+- objects use the map `K` selects instead of `Map`: `InOMap` (this crate) keeps insertion order,
+  `imbl::GenericOrdMap` keeps keys sorted with O(log n) lookups,
+- strings have shared ownership (`Arc<String>` by default).
 
-`ObjectKind` (`object.rs`) names the map type, and `ObjectMap` is the set of map operations the crate's
-generic code uses. Every impl is written once over `GenericValue<K>`; `Value` and `OrdValue` convert into each
-other with `From`.
+`ObjectKind` (`object.rs`) names the map, pointer kind and string types. `ObjectMap` and `ValueStr`
+provide the operations used by `GenericValue<K>`. `Value` and `OrdValue` convert into each other with
+`From`.
 
 `Number` is re-used directly from `serde_json`, so numeric semantics match `serde_json` exactly. `lib.rs`
 also re-exports `imbl`, `InOMap`, `serde_json::{Number, Error as ErrorSource}`, and `yasi::InternedString`
@@ -79,9 +79,14 @@ constructs one during deserialization.
 
 - **`arbitrary`** pulls in `proptest`/`proptest-derive` and enables `imbl/proptest`, adding the `Arbitrary`
   impl and the strategy functions in `arbitrary.rs`. Used by `json-patch` for property-based tests.
+- **`arena`** selects arena allocations for `OrdValue` collection nodes and string values on Linux.
+  `Value`, interned keys, and number strings keep their default allocation. `arena::init` selects
+  file backing before the first allocation; the first successful call fixes the directory. Each
+  segment that cannot reserve and map file space falls back to anonymous memory. The unlinked
+  file and its mapped segments live until process exit and hold no persistent database state.
 
-`arbitrary` is off by default. RPC owns `Value`'s `unknown` and `InOMap`'s map
-bridges in its `ts` consumer, using a one-way dependency on this crate.
+Both features are off by default. RPC owns `Value`'s `unknown` and `InOMap`'s map bridges in its `ts`
+consumer, using a one-way dependency on this crate.
 
 ## Further reading
 
