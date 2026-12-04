@@ -52,8 +52,9 @@ let back: Config = from_value(v).unwrap();
 ## Features
 
 - `arbitrary` — proptest `Arbitrary` impl and value/number/array/object strategies (off by default).
-- `arena` — experimental Linux allocation for `OrdValue` collection nodes and strings. Call
-  `arena::init` before creating values to enable scratch-file backing (off by default).
+- `arena` — experimental Linux allocation for `OrdValue` collection nodes and strings (off by
+  default). Run the [`arena_rss` example](examples/arena_rss.rs) against disposable scratch
+  storage to measure file-backed paging independently of the StartOS database.
 
 Enable `rpc-toolkit/ts` for consumer-owned `Value` and `OrdValue` (`unknown`) and `InOMap` (map)
 bridges; this crate does not depend on that consumer.

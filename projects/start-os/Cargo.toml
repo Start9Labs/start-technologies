@@ -17,7 +17,6 @@ path = "src/bin/start-container.rs"
 [features]
 beta = ["start-core/beta"]
 console = ["start-core/console"]
-db_arena = ["start-core/db_arena"]
 default = []
 dev = ["start-core/dev"]
 test = ["start-core/test"]

@@ -32,7 +32,7 @@ root OS image build. Sibling product crates (`start-cli`, `start-registry`,
   `unshare(CLONE_NEWUSER)`, which the kernel rejects on a multi-threaded
   process, and the applet entry stays single-threaded.
 
-Cargo features (`beta`, `console`, `db_arena`, `dev`, `test`, `unstable`) forward to the
+Cargo features (`beta`, `console`, `dev`, `test`, `unstable`) forward to the
 matching `start-core` features.
 
 The sibling product crates (`start-cli`, `start-registry`, `start-tunnel`) are

@@ -137,7 +137,6 @@ OS builds use the repo-wide build variables (`PLATFORM`, `ENVIRONMENT`, `PROFILE
 - `dev` — enables password SSH before setup, skips frontend compression
 - `unstable` — enables assertions and debugging with a performance penalty
 - `console` — enables tokio-console for async debugging
-- `db_arena` — enables the experimental Linux PatchDB scratch-file allocator
 
 ### Building
 
