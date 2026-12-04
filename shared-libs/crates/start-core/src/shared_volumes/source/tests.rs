@@ -491,7 +491,7 @@ fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_
 
 #[cfg(target_os = "linux")]
 #[test]
-fn only_the_empty_directory_creation_produced_counts_as_new() {
+fn directory_guard_checks_owner_mode_and_contents() {
     let root = tempfile::tempdir().unwrap();
     let directory = |name: &str, mode: u32, owner: u32, child: bool| {
         let path = root.path().join(name);
@@ -503,11 +503,11 @@ fn only_the_empty_directory_creation_produced_counts_as_new() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         File::open(path).unwrap()
     };
-    assert!(is_new_directory(&directory("new", 0o700, 0, false)).unwrap());
-    assert!(is_new_directory(&directory("acl-narrowed", 0o500, 0, false)).unwrap());
-    assert!(!is_new_directory(&directory("populated", 0o700, 0, true)).unwrap());
-    assert!(!is_new_directory(&directory("group-access", 0o750, 0, false)).unwrap());
-    assert!(!is_new_directory(&directory("other-owner", 0o700, 1000, false)).unwrap());
+    assert!(is_empty_root_only_directory(&directory("owner-only", 0o700, 0, false)).unwrap());
+    assert!(is_empty_root_only_directory(&directory("acl-narrowed", 0o500, 0, false)).unwrap());
+    assert!(!is_empty_root_only_directory(&directory("populated", 0o700, 0, true)).unwrap());
+    assert!(!is_empty_root_only_directory(&directory("group-access", 0o750, 0, false)).unwrap());
+    assert!(!is_empty_root_only_directory(&directory("other-owner", 0o700, 1000, false)).unwrap());
 }
 
 #[cfg(target_os = "linux")]

@@ -501,7 +501,7 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
             )
             .with_kind(ErrorKind::Filesystem)?
             .into();
-            if !is_new_directory(&directory).with_kind(ErrorKind::Filesystem)? {
+            if !is_empty_root_only_directory(&directory).with_kind(ErrorKind::Filesystem)? {
                 return Err(Error::new(
                     eyre!(t!("shared-volumes.folder-replaced")),
                     ErrorKind::Filesystem,
@@ -514,13 +514,12 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Whether the directory is empty, root-owned and closed to group and others.
-/// A writer to the parent can replace the name before it is opened.
-/// A parent default ACL can narrow the owner bits of a genuine new directory.
-fn is_new_directory(directory: &File) -> std::io::Result<bool> {
+/// A snapshot; it does not establish creation identity or exclude writers.
+fn is_empty_root_only_directory(directory: &File) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
 
+    // A parent default ACL can narrow the owner bits.
     let metadata = directory.metadata()?;
     Ok(metadata.uid() == 0
         && metadata.mode() & 0o077 == 0
