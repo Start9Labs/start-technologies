@@ -270,6 +270,7 @@ impl ServiceMap {
         Ok(())
     }
 
+    /// The caller must keep polling through fence reset and service replacement.
     pub async fn force_stop(
         &self,
         ctx: &RpcContext,

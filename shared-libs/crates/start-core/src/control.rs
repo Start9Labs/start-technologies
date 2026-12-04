@@ -299,11 +299,15 @@ pub struct ForceStopParams {
 rpc_toolkit::reflect_ts!(ForceStopParams);
 rpc_toolkit::ts_export!(ForceStopParams, namespaces = [""]);
 
+/// Recovery continues after the caller disconnects.
 pub async fn force_stop(
     ctx: RpcContext,
     ForceStopParams { id, force_stop_at }: ForceStopParams,
 ) -> Result<(), Error> {
-    ctx.services.force_stop(&ctx, &id, force_stop_at).await
+    crate::util::future::complete_on_cancel(async move {
+        ctx.services.force_stop(&ctx, &id, force_stop_at).await
+    })
+    .await
 }
 
 pub async fn restart(ctx: RpcContext, ControlParams { id }: ControlParams) -> Result<(), Error> {
