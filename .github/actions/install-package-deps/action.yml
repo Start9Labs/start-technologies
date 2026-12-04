@@ -3,22 +3,41 @@ description: |
   Runs `npm ci` for a service package. When its lockfile pins an
   @start9labs/start-sdk version without an integrity hash and npm does not serve it,
   builds that version from start-technologies master and installs it through
-  projects/start-sdk/unpublished-sdk.mjs.
+  projects/start-sdk/unpublished-sdk.mjs. On a preview/ branch, installs each
+  git dependency whose repository has the same branch from that branch, without
+  committing the change.
 inputs:
   sdk-source:
     description: 'Git URL of the start-technologies repository that builds an unpublished SDK.'
     required: false
     default: 'https://github.com/Start9Labs/start-technologies.git'
+  branch:
+    description: 'Branch being built. A preview/ branch retargets git dependencies that have it.'
+    required: false
+    default: ${{ github.head_ref || github.ref_name }}
 runs:
   using: 'composite'
   steps:
     - name: Install package dependencies
       env:
         SDK_SOURCE: ${{ inputs.sdk-source }}
+        BRANCH: ${{ inputs.branch }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
+        install=(npm ci)
+        case "$BRANCH" in
+          preview/*)
+            retargeted=$(node "$ACTION_PATH/retarget-preview-deps.mjs" "$BRANCH")
+            if [ -n "$retargeted" ]; then
+              echo "Installing from $BRANCH:" $retargeted
+              install=(npm install --no-audit --no-fund)
+            fi
+            ;;
+        esac
+
         pin=$(jq -r '.packages["node_modules/@start9labs/start-sdk"] | select(.integrity == null) | .version // empty' package-lock.json 2>/dev/null || true)
         if [ -z "$pin" ] || lookup=$(npm view "@start9labs/start-sdk@$pin" version 2>&1); then
-          exec npm ci
+          exec "${install[@]}"
         fi
         case "$lookup" in
           *E404*) ;;
@@ -41,5 +60,5 @@ runs:
           echo "::error::package-lock.json pins unpublished @start9labs/start-sdk $pin, but start-technologies master builds $built."
           exit 1
         fi
-        node "$sdk/unpublished-sdk.mjs" "$sdk/start-sdk.tgz" npm ci
+        node "$sdk/unpublished-sdk.mjs" "$sdk/start-sdk.tgz" "${install[@]}"
       shell: bash

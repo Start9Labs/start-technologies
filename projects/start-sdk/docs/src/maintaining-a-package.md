@@ -121,6 +121,8 @@ node <start-technologies>/projects/start-sdk/unpublished-sdk.mjs \
 
 Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. That missing hash is what tells package CI to build the SDK from `master` before `npm ci`; once npm publishes the version, CI installs the published tarball from the same lock. CI builds whatever `master` holds at the time, so rerun the install when that build's dependencies change.
 
+Package CI builds a `preview/<topic>` branch against the same topic of its [sibling packages](#depending-on-another-packages-repo): every git dependency whose repository has a `preview/<topic>` branch installs from that branch, without anything being committed. A sibling without one installs from the commit the lock records. The build type-checks each sibling's `startos/` sources, so a sibling still on the older SDK fails it until that sibling has a `preview/<topic>` branch of its own.
+
 **Never edit the pin in `package.json` by hand.** The lock keeps the old published SDK with its integrity hash, so CI takes the plain `npm ci` path, which fails because `package.json` and the lock disagree.
 
 ## Depending on another package's repo
