@@ -9793,6 +9793,11 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/$defs/SmtpServerId" },
+            "name": {
+              "default": null,
+              "description": "Omitted keeps the stored label.",
+              "type": ["string", "null"]
+            },
             "host": { "type": "string" },
             "port": {
               "type": "integer",
@@ -9819,6 +9824,11 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/SmtpServerId" },
+        "name": {
+          "default": null,
+          "description": "Omitted keeps the stored label.",
+          "type": ["string", "null"]
+        },
         "host": { "type": "string" },
         "port": {
           "type": "integer",

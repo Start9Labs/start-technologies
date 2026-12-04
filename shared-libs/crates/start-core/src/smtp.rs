@@ -827,10 +827,7 @@ pub async fn rename(
     ctx: RpcContext,
     RenameSmtpServerParams { id, name }: RenameSmtpServerParams,
 ) -> Result<(), Error> {
-    ctx.db
-        .mutate(|db| rename_in(db, &id, name))
-        .await
-        .result
+    ctx.db.mutate(|db| rename_in(db, &id, name)).await.result
 }
 
 fn rename_in(db: &mut DatabaseModel, id: &SmtpServerId, name: String) -> Result<(), Error> {

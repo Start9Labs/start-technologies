@@ -112,7 +112,9 @@ fn move_system_smtp_to_table(db: &mut Value) -> Result<(), Error> {
     if !servers.contains_key(&id) {
         let name = crate::smtp::first_free_name(
             host.as_str().unwrap_or_default().to_owned(),
-            servers.values().filter_map(|server| server["name"].as_str()),
+            servers
+                .values()
+                .filter_map(|server| server["name"].as_str()),
         );
         servers.insert(id.clone(), json!({ "name": name, "assignments": {} }));
     }

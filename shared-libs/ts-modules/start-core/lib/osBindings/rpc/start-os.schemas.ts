@@ -3663,6 +3663,10 @@ export const UpdateCifsTargetParams: z.ZodObject<{
 })
 export const UpdateSmtpServerParams: z.ZodObject<{
   id: typeof SmtpServerId
+  /**
+   * Omitted keeps the stored label.
+   */
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   host: z.ZodString
   port: z.ZodInt
   security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
@@ -3673,6 +3677,16 @@ export const UpdateSmtpServerParams: z.ZodObject<{
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: SmtpServerId,
+  /**
+   * Omitted keeps the stored label.
+   */
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored label.',
+    }),
   host: z.string(),
   port: z.int(),
   security: wire(SmtpSecurity.optional(), SmtpSecurity),
