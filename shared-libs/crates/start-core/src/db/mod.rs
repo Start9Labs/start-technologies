@@ -1,7 +1,7 @@
 pub mod model;
 pub mod prelude;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,20 +22,21 @@ use tokio::sync::watch;
 use tracing::instrument;
 
 use crate::context::{CliContext, RpcContext};
+use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::util::serde::{HandlerExtSerde, apply_expr};
 
-/// Backs database values with a deleted file in the data directory, once per process.
-///
-/// Without the `db-arena` feature, or when the file can't be created, values stay on the heap.
-pub fn init_value_arena(dir: &std::path::Path) {
-    #[cfg(feature = "db-arena")]
+pub(crate) async fn open_main() -> Result<PatchDb, Error> {
+    let dir = Path::new(crate::MAIN_DATA);
+    #[cfg(all(feature = "db_arena", target_os = "linux"))]
     if let Err(e) = imbl_value::arena::init(dir) {
-        tracing::warn!("database values stay in memory: {e}");
+        tracing::warn!("database value paging unavailable: {e}");
     }
-    #[cfg(not(feature = "db-arena"))]
-    let _ = dir;
+    let path = dir.join("embassy.db");
+    PatchDb::open(&path)
+        .await
+        .with_ctx(|_| (crate::ErrorKind::Filesystem, path.display().to_string()))
 }
 
 lazy_static::lazy_static! {
@@ -71,10 +72,16 @@ pub fn db<C: Context>() -> ParentHandler<C> {
                 .with_display_serializable()
                 .with_about("about.filter-query-db"),
         )
-        .subcommand("dump", from_fn_async(dump).no_cli())
+        .subcommand(
+            "dump",
+            from_fn_async(dump)
+                .with_metadata(EFFECT, Effect::Read.into())
+                .no_cli(),
+        )
         .subcommand(
             "subscribe",
             from_fn_async(subscribe)
+                .with_metadata(EFFECT, Effect::Read.into())
                 .with_metadata("get_signer", Value::Bool(true))
                 .with_metadata(crate::mcp::MCP, Value::Bool(false))
                 .no_cli(),
@@ -85,6 +92,7 @@ pub fn db<C: Context>() -> ParentHandler<C> {
                 .subcommand(
                     "update",
                     from_fn_async(update_subscription)
+                        .with_metadata(EFFECT, Effect::Read.into())
                         .with_metadata(crate::mcp::MCP, Value::Bool(false))
                         .no_cli(),
                 )
@@ -101,7 +109,13 @@ pub fn db<C: Context>() -> ParentHandler<C> {
                 .no_display()
                 .with_about("about.update-db-record"),
         )
-        .subcommand("apply", from_fn_async(apply).no_cli())
+        .subcommand(
+            "apply",
+            from_fn_async(apply)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .with_metadata(crate::mcp::MCP, Value::Bool(false))
+                .no_cli(),
+        )
 }
 
 #[derive(Deserialize, Serialize)]
@@ -758,6 +772,8 @@ pub fn put<C: Context>() -> ParentHandler<C> {
     ParentHandler::new().subcommand(
         "ui",
         from_fn_async(ui)
+            .with_metadata(EFFECT, Effect::Destructive.into())
+            .with_metadata(crate::mcp::MCP, Value::Bool(false))
             .with_display_serializable()
             .with_about("about.add-path-value-db")
             .with_call_remote::<CliContext>(),

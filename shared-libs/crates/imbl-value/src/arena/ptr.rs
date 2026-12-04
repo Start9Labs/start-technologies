@@ -1,7 +1,7 @@
 use std::alloc::Layout;
 use std::fmt;
 use std::ptr::NonNull;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use imbl::shared_ptr::SharedPointerKind;
 
@@ -19,6 +19,14 @@ struct Inner<T> {
     value: T,
 }
 
+struct Allocation<T>(NonNull<Inner<T>>);
+
+impl<T> Drop for Allocation<T> {
+    fn drop(&mut self) {
+        unsafe { super::dealloc(self.0.cast(), Layout::new::<Inner<T>>()) }
+    }
+}
+
 impl ArenaK {
     fn alloc<T>(value: T) -> Self {
         let ptr = super::alloc(Layout::new::<Inner<T>>()).cast::<Inner<T>>();
@@ -31,13 +39,12 @@ impl ArenaK {
         Self { inner: ptr.cast() }
     }
 
-    unsafe fn inner<T>(&self) -> &Inner<T> {
-        unsafe { self.inner.cast::<Inner<T>>().as_ref() }
+    unsafe fn count<T>(&self) -> &AtomicUsize {
+        unsafe { &(*self.inner.cast::<Inner<T>>().as_ptr()).count }
     }
 
-    /// Frees the allocation without dropping its value.
-    unsafe fn free<T>(&self) {
-        unsafe { super::dealloc(self.inner.cast(), Layout::new::<Inner<T>>()) }
+    unsafe fn value<T>(&self) -> *mut T {
+        unsafe { &raw mut (*self.inner.cast::<Inner<T>>().as_ptr()).value }
     }
 }
 
@@ -51,67 +58,55 @@ unsafe impl SharedPointerKind for ArenaK {
     }
 
     unsafe fn as_ptr<T>(&self) -> *const T {
-        unsafe { &self.inner::<T>().value }
+        unsafe { self.value::<T>() }
     }
 
     unsafe fn deref<T>(&self) -> &T {
-        unsafe { &self.inner::<T>().value }
+        unsafe { &*self.value::<T>() }
     }
 
     unsafe fn try_unwrap<T>(self) -> Result<T, Self> {
-        let inner = unsafe { self.inner::<T>() };
-        if inner
-            .count
+        if unsafe { self.count::<T>() }
             .compare_exchange(1, 0, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
             return Err(self);
         }
-        let value = unsafe { std::ptr::read(&inner.value) };
-        unsafe { self.free::<T>() };
-        Ok(value)
+        let _allocation = Allocation(self.inner.cast::<Inner<T>>());
+        Ok(unsafe { self.value::<T>().read() })
     }
 
     unsafe fn get_mut<T>(&mut self) -> Option<&mut T> {
-        if unsafe { self.inner::<T>() }.count.load(Ordering::Acquire) == 1 {
-            Some(unsafe { &mut self.inner.cast::<Inner<T>>().as_mut().value })
+        if unsafe { self.strong_count::<T>() } == 1 {
+            Some(unsafe { &mut *self.value::<T>() })
         } else {
             None
         }
     }
 
     unsafe fn make_mut<T: Clone>(&mut self) -> &mut T {
-        if unsafe { self.inner::<T>() }.count.load(Ordering::Acquire) != 1 {
+        if unsafe { self.strong_count::<T>() } != 1 {
             let copy = Self::alloc(unsafe { self.deref::<T>() }.clone());
-            unsafe { self.drop::<T>() };
-            *self = copy;
+            // The handle remains valid if the previous destructor panics.
+            let mut previous = std::mem::replace(self, copy);
+            unsafe { previous.drop::<T>() };
         }
-        unsafe { &mut self.inner.cast::<Inner<T>>().as_mut().value }
+        unsafe { &mut *self.value::<T>() }
     }
 
     unsafe fn strong_count<T>(&self) -> usize {
-        unsafe { self.inner::<T>() }.count.load(Ordering::Acquire)
+        unsafe { self.count::<T>() }.load(Ordering::Acquire)
     }
 
     unsafe fn clone<T>(&self) -> Self {
-        unsafe { self.inner::<T>() }
-            .count
-            .fetch_add(1, Ordering::Relaxed);
+        super::retain(unsafe { self.count::<T>() });
         Self { inner: self.inner }
     }
 
     unsafe fn drop<T>(&mut self) {
-        if unsafe { self.inner::<T>() }
-            .count
-            .fetch_sub(1, Ordering::Release)
-            != 1
-        {
-            return;
-        }
-        fence(Ordering::Acquire);
-        unsafe {
-            std::ptr::drop_in_place(&mut self.inner.cast::<Inner<T>>().as_mut().value);
-            self.free::<T>();
+        if super::release(unsafe { self.count::<T>() }) {
+            let _allocation = Allocation(self.inner.cast::<Inner<T>>());
+            unsafe { self.value::<T>().drop_in_place() };
         }
     }
 }

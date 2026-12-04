@@ -6,6 +6,8 @@ use imbl::shared_ptr::{DefaultSharedPtr, SharedPointerKind};
 use imbl::{GenericOrdMap, GenericVector};
 use yasi::InternedString;
 
+#[cfg(all(feature = "arena", target_os = "linux"))]
+use crate::arena::{ArenaK as SortedPtr, ArenaStr as SortedStr};
 use crate::{GenericValue, InOMap};
 
 /// The map backing a JSON object whose values are `V`.
@@ -66,7 +68,7 @@ impl ValueStr for Arc<String> {
     }
 }
 
-#[cfg(feature = "arena")]
+#[cfg(all(feature = "arena", target_os = "linux"))]
 impl ValueStr for crate::arena::ArenaStr {
     fn as_str(&self) -> &str {
         crate::arena::ArenaStr::as_str(self)
@@ -80,6 +82,9 @@ impl ValueStr for crate::arena::ArenaStr {
     fn from_str_ref(s: &str) -> Self {
         Self::new(s)
     }
+    fn from_arc(s: Arc<String>) -> Self {
+        Self::new(s.as_str())
+    }
 }
 
 /// Selects the map, shared pointer and string that back a [`GenericValue`].
@@ -92,13 +97,9 @@ pub trait ObjectKind: Sized + 'static {
 /// The array of a [`GenericValue`] of the kind.
 pub type ValueVector<K> = GenericVector<GenericValue<K>, <K as ObjectKind>::Ptr>;
 
-#[cfg(feature = "arena")]
-type SortedPtr = crate::arena::ArenaK;
-#[cfg(not(feature = "arena"))]
+#[cfg(not(all(feature = "arena", target_os = "linux")))]
 type SortedPtr = DefaultSharedPtr;
-#[cfg(feature = "arena")]
-type SortedStr = crate::arena::ArenaStr;
-#[cfg(not(feature = "arena"))]
+#[cfg(not(all(feature = "arena", target_os = "linux")))]
 type SortedStr = Arc<String>;
 
 /// Objects as [`InOMap`]s, which keep keys in insertion order.
@@ -113,7 +114,7 @@ impl ObjectKind for InOrder {
 
 /// Objects as [`imbl::OrdMap`]s, which keep keys sorted.
 ///
-/// With the `arena` feature, its nodes and strings live in the [`crate::arena`].
+/// On Linux with the `arena` feature, its nodes and strings use the value arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Sorted {}
 

@@ -2,10 +2,13 @@
 //!
 //! `cargo run --release --example arena_rss [--features arena] -- <dir> <megabytes>`
 
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
 use imbl_value::{ord_json, OrdValue};
 
+#[cfg(target_os = "linux")]
 fn status() -> String {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     status
@@ -18,6 +21,7 @@ fn status() -> String {
         .join(" / ")
 }
 
+#[cfg(target_os = "linux")]
 fn page_out_everything() {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
     for line in maps.lines() {
@@ -29,6 +33,13 @@ fn page_out_everything() {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("arena_rss requires Linux");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("scratch directory");

@@ -10,7 +10,6 @@ use reqwest::Url;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::MAIN_DATA;
 use crate::prelude::*;
 use crate::util::serde::IoFormat;
 use crate::version::VersionT;
@@ -352,13 +351,7 @@ impl ServerConfig {
         Ok(self)
     }
     pub async fn db(&self) -> Result<PatchDb, Error> {
-        let db_path = Path::new(MAIN_DATA).join("embassy.db");
-        crate::db::init_value_arena(Path::new(MAIN_DATA));
-        let db = PatchDb::open(&db_path)
-            .await
-            .with_ctx(|_| (crate::ErrorKind::Filesystem, db_path.display().to_string()))?;
-
-        Ok(db)
+        crate::db::open_main().await
     }
 }
 

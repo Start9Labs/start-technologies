@@ -7,7 +7,7 @@ use index::Index;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-#[cfg(feature = "arena")]
+#[cfg(all(feature = "arena", target_os = "linux"))]
 pub mod arena;
 pub mod de;
 mod from;

@@ -5,7 +5,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 /// An immutable, atomically counted string stored in one value-arena allocation.
 pub struct ArenaStr {
@@ -67,7 +67,7 @@ impl ArenaStr {
 
 impl Clone for ArenaStr {
     fn clone(&self) -> Self {
-        self.header().count.fetch_add(1, Ordering::Relaxed);
+        super::retain(&self.header().count);
         Self {
             header: self.header,
         }
@@ -76,12 +76,10 @@ impl Clone for ArenaStr {
 
 impl Drop for ArenaStr {
     fn drop(&mut self) {
-        if self.header().count.fetch_sub(1, Ordering::Release) != 1 {
-            return;
+        if super::release(&self.header().count) {
+            let len = self.header().len;
+            unsafe { super::dealloc(self.header.cast(), layout(len)) }
         }
-        fence(Ordering::Acquire);
-        let len = self.header().len;
-        unsafe { super::dealloc(self.header.cast(), layout(len)) }
     }
 }
 

@@ -1,20 +1,21 @@
-//! A process-wide allocator for `OrdValue` nodes and strings, backed by a deleted scratch file.
+//! A process-wide allocator for `OrdValue` nodes and strings on Linux.
 //!
-//! Pages of a shared file mapping can be written back and evicted by the kernel without swap,
-//! so cold database values leave resident memory under pressure. The file is unlinked when
-//! opened and holds nothing across restarts.
-//!
-//! Without [`init`], segments are anonymous memory and the arena behaves like the heap.
+//! [`init`] selects a deleted scratch file. The kernel can write back and evict its shared pages
+//! without swap. Each file mapping requires a successful space reservation; if the reservation or
+//! mapping fails, that segment uses anonymous memory. Existing mappings still depend on the
+//! filesystem servicing page faults. Btrfs metadata exhaustion can still deliver `SIGBUS` on
+//! an existing mapping. The arena retains its segments until exit.
 
 mod ptr;
 mod str;
 
 use std::alloc::{handle_alloc_error, GlobalAlloc, Layout};
+use std::fs::File;
 use std::io;
-use std::os::fd::{IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
 
 use talc::base::binning::Binning;
 use talc::base::Talc;
@@ -25,36 +26,31 @@ pub use self::str::ArenaStr;
 
 const SEGMENT_SIZE: usize = 64 << 20;
 
-static BACKING_FD: AtomicI32 = AtomicI32::new(-1);
-static BACKING_LEN: AtomicUsize = AtomicUsize::new(0);
-static MAPPED: AtomicBool = AtomicBool::new(false);
+static ARENA: talc::TalcLock<parking_lot::RawMutex, Segments> =
+    talc::TalcLock::new(Segments::Uninitialized);
 
-static ARENA: talc::TalcLock<parking_lot::RawMutex, Segments> = talc::TalcLock::new(Segments);
-
-/// Backs every later arena segment with a deleted file in the given directory.
+/// Selects a scratch file for the arena before the first allocation.
 ///
-/// Fails once any segment is mapped, and when the directory's filesystem refuses the file.
+/// The first successful call chooses the directory for the life of the process. Later calls
+/// reuse that file. Fails if the arena has already allocated with no backing file.
 pub fn init(dir: &Path) -> io::Result<()> {
-    if MAPPED.load(Ordering::Acquire) {
-        return Err(io::Error::other("the value arena already holds data"));
+    let mut arena = ARENA.lock();
+    match arena.source {
+        Segments::Uninitialized => {
+            arena.source = Segments::File {
+                file: tempfile::tempfile_in(dir)?,
+                len: 0,
+            };
+            Ok(())
+        }
+        Segments::Anonymous => Err(io::Error::other("the value arena uses anonymous memory")),
+        Segments::File { .. } => Ok(()),
     }
-    let file = tempfile::tempfile_in(dir)?;
-    let fd = file.into_raw_fd();
-    if BACKING_FD
-        .compare_exchange(-1, fd, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        unsafe { libc::close(fd) };
-        return Err(io::Error::other(
-            "the value arena is already backed by a file",
-        ));
-    }
-    Ok(())
 }
 
-/// Bytes of the backing file mapped so far; zero for anonymous segments.
+/// Bytes of file-backed segments mapped so far.
 pub fn backing_len() -> usize {
-    BACKING_LEN.load(Ordering::Relaxed)
+    ARENA.lock().source.backing_len()
 }
 
 pub(crate) fn alloc(layout: Layout) -> NonNull<u8> {
@@ -69,56 +65,101 @@ pub(crate) unsafe fn dealloc(ptr: NonNull<u8>, layout: Layout) {
     unsafe { GlobalAlloc::dealloc(&ARENA, ptr.as_ptr(), layout) }
 }
 
+fn retain(count: &AtomicUsize) {
+    if count.fetch_add(1, Ordering::Relaxed) > isize::MAX as usize {
+        std::process::abort();
+    }
+}
+
+fn release(count: &AtomicUsize) -> bool {
+    if count.fetch_sub(1, Ordering::Release) != 1 {
+        return false;
+    }
+    fence(Ordering::Acquire);
+    true
+}
+
 #[derive(Debug)]
-struct Segments;
+enum Segments {
+    Uninitialized,
+    Anonymous,
+    File { file: File, len: usize },
+}
 
 impl Segments {
-    /// Maps a new segment of at least the requested size; must not allocate.
-    fn map(size: usize) -> Option<NonNull<u8>> {
-        let fd: RawFd = BACKING_FD.load(Ordering::Acquire);
-        let ptr = unsafe {
-            if fd >= 0 {
-                let offset = BACKING_LEN.load(Ordering::Relaxed);
-                if libc::ftruncate(fd, (offset + size) as libc::off_t) != 0 {
-                    return None;
-                }
-                let ptr = libc::mmap(
-                    std::ptr::null_mut(),
-                    size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    fd,
-                    offset as libc::off_t,
-                );
-                if ptr != libc::MAP_FAILED {
-                    BACKING_LEN.store(offset + size, Ordering::Relaxed);
-                }
-                ptr
-            } else {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                    -1,
-                    0,
-                )
-            }
-        };
-        if ptr == libc::MAP_FAILED {
-            return None;
+    fn backing_len(&self) -> usize {
+        match self {
+            Self::File { len, .. } => *len,
+            _ => 0,
         }
-        MAPPED.store(true, Ordering::Release);
-        NonNull::new(ptr.cast())
     }
+
+    fn map(&mut self, size: usize) -> Option<NonNull<u8>> {
+        if let Self::File { file, len } = self {
+            if let Some(ptr) = map_file(file, len, size) {
+                return Some(ptr);
+            }
+        }
+        let ptr = map_segment(size, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)?;
+        if matches!(self, Self::Uninitialized) {
+            *self = Self::Anonymous;
+        }
+        Some(ptr)
+    }
+}
+
+fn map_file(file: &File, len: &mut usize, size: usize) -> Option<NonNull<u8>> {
+    let end = len.checked_add(size)?;
+    let offset = libc::off_t::try_from(*len).ok()?;
+    let reserve = libc::off_t::try_from(end).ok()? - offset;
+    let fd = file.as_raw_fd();
+    let ptr = if unsafe { libc::fallocate(fd, 0, offset, reserve) } == 0 {
+        map_segment(size, libc::MAP_SHARED, fd, offset)
+    } else {
+        None
+    };
+    if ptr.is_some() {
+        *len = end;
+    } else {
+        let _ = file.set_len(*len as u64);
+    }
+    ptr
+}
+
+fn map_segment(
+    size: usize,
+    flags: libc::c_int,
+    fd: RawFd,
+    offset: libc::off_t,
+) -> Option<NonNull<u8>> {
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            flags,
+            fd,
+            offset,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return None;
+    }
+    NonNull::new(ptr.cast())
 }
 
 unsafe impl Source for Segments {
     fn acquire<B: Binning>(talc: &mut Talc<Self, B>, layout: Layout) -> Result<(), ()> {
-        let page = 4096;
-        let wanted = layout.size() + layout.align() + 2 * page;
-        let size = wanted.max(SEGMENT_SIZE).next_multiple_of(page);
-        let base = Segments::map(size).ok_or(())?;
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).map_err(|_| ())?;
+        let wanted = layout
+            .size()
+            .checked_add(layout.align() + 2 * page)
+            .ok_or(())?;
+        let size = wanted
+            .max(SEGMENT_SIZE)
+            .checked_next_multiple_of(page)
+            .ok_or(())?;
+        let base = talc.source.map(size).ok_or(())?;
         unsafe { talc.claim(base.as_ptr(), size) }
             .map(|_| ())
             .ok_or(())
