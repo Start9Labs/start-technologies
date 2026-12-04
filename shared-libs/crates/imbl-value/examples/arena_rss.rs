@@ -1,12 +1,19 @@
-//! Builds a large `OrdValue`, asks the kernel to page out every mapping, then reads it back.
+//! Measures RSS around a page-out request and validates note payloads on reread.
 //!
-//! `cargo run --release --example arena_rss [--features arena] -- <dir> <megabytes>`
+//! `cargo run -p imbl-value --release --example arena_rss [--features arena] -- <dir> <megabytes>`
+//!
+//! The scratch directory belongs on a disposable, disk-backed filesystem.
 
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
 #[cfg(target_os = "linux")]
 use imbl_value::{ord_json, OrdValue};
+
+#[cfg(target_os = "linux")]
+const NOTE_BYTES: usize = 900;
+#[cfg(target_os = "linux")]
+const NOTE_BYTE: u8 = b'x';
 
 #[cfg(target_os = "linux")]
 fn status() -> String {
@@ -33,6 +40,21 @@ fn page_out_everything() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn read_notes(db: &OrdValue) -> usize {
+    db["packages"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|value| {
+            let notes = std::hint::black_box(value["notes"].as_str().unwrap());
+            assert_eq!(notes.len(), NOTE_BYTES);
+            assert!(notes.bytes().all(|byte| byte == NOTE_BYTE));
+            notes.len()
+        })
+        .sum()
+}
+
 #[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("arena_rss requires Linux");
@@ -57,12 +79,18 @@ fn main() {
             format!("pkg-{i:08}").into(),
             ord_json!({
                 "title": format!("Package {i}"),
-                "notes": "x".repeat(900),
+                "notes": String::from_utf8(vec![NOTE_BYTE; NOTE_BYTES]).unwrap(),
                 "versions": [i, i + 1, i + 2],
             }),
         );
     }
     println!("built {entries} entries in {:?}", started.elapsed());
+    #[cfg(feature = "arena")]
+    {
+        let backed = imbl_value::arena::backing_len();
+        assert_ne!(backed, 0, "no file-backed arena segments");
+        println!("mapped {backed} file-backed arena bytes");
+    }
     println!(
         "resident after build      (anon / file / shmem): {}",
         status()
@@ -74,16 +102,41 @@ fn main() {
         status()
     );
     let started = Instant::now();
-    let total: usize = db["packages"]
-        .as_object()
-        .unwrap()
-        .values()
-        .map(|v| v["notes"].as_str().unwrap().len())
-        .sum();
-    println!("read back {total} bytes in {:?}", started.elapsed());
+    let total = read_notes(&db);
+    println!("read back {total} note bytes in {:?}", started.elapsed());
     println!(
         "resident after read-back  (anon / file / shmem): {}",
         status()
     );
     let _: &OrdValue = &db;
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_every_note_payload() {
+        let db = ord_json!({ "packages": {
+            "a": { "notes": "x".repeat(900) },
+            "b": { "notes": "x".repeat(900) },
+        } });
+        assert_eq!(read_notes(&db), 1800);
+    }
+
+    #[test]
+    fn rejects_corrupted_note_bytes() {
+        for offset in [0, 450, 899] {
+            let mut notes = "x".repeat(900);
+            notes.replace_range(offset..offset + 1, "y");
+            let db = ord_json!({ "packages": { "a": { "notes": notes } } });
+            assert!(std::panic::catch_unwind(|| read_notes(&db)).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_note_payloads() {
+        let db = ord_json!({ "packages": { "a": { "notes": "x".repeat(899) } } });
+        assert!(std::panic::catch_unwind(|| read_notes(&db)).is_err());
+    }
 }

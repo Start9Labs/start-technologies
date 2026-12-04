@@ -33,6 +33,7 @@ static ARENA: talc::TalcLock<parking_lot::RawMutex, Segments> =
 ///
 /// The first successful call chooses the directory for the life of the process. Later calls
 /// reuse that file. Fails if the arena has already allocated with no backing file.
+/// File-backed experiments require disposable scratch storage.
 pub fn init(dir: &Path) -> io::Result<()> {
     let mut arena = ARENA.lock();
     match arena.source {
