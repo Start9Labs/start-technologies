@@ -2,9 +2,10 @@
 #
 # Update a StartOS server from a GitHub Actions build, without building locally.
 #
-# This is `make start-os-update-squashfs` with the squashfs fetched from CI
-# instead of results/: prune, upload to /media/startos/images/next.rootfs, and
-# run the checksummed upgrade. The server uses the new image after its next reboot.
+# Uses the same reserved image upload as `make start-os-update-squashfs`,
+# with the squashfs fetched from CI instead of results/.
+# The server must provide receive-os-image; older servers reject before upload.
+# The server uses the new image after its next reboot.
 #
 # Usage: scripts/update-from-gha.sh [options] <remote>
 #
@@ -36,7 +37,6 @@ PLATFORM=""
 KEEP_DIR=""
 ASSUME_YES=0
 
-# Print the header comment block (from line 3 to the first non-comment line).
 usage() {
     awk 'NR > 2 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"
     exit "${1:-0}"
@@ -131,8 +131,6 @@ if [ "$ASSUME_YES" -ne 1 ]; then
     esac
 fi
 
-# --- Fetch the image -------------------------------------------------------
-
 if [ -n "$KEEP_DIR" ]; then
     mkdir -p "$KEEP_DIR"
     DOWNLOAD_DIR="$KEEP_DIR"
@@ -148,33 +146,7 @@ if ! "$(dirname "${BASH_SOURCE[0]}")/gha-artifact-download.sh" "$REPO" "$RUN_ID"
 fi
 SQUASHFS=$(find "$DOWNLOAD_DIR" -name "startos-*_${PLATFORM}.squashfs" -type f | head -n1)
 
-# The upgrade script compares against the first half of the blake3 hash, the
-# same truncation start-os-update-squashfs passes.
-SQFS_SUM=$(b3sum --no-names "$SQUASHFS" | head -c 32)
-SQFS_SIZE=$(stat -c %s "$SQUASHFS")
-echo "Image: $(basename "$SQUASHFS") (${SQFS_SIZE} bytes, blake3 ${SQFS_SUM})"
-
-# --- Install ---------------------------------------------------------------
-
-echo "Pruning old images to make room..."
-remote_sh "sudo /usr/lib/startos/scripts/prune-images $SQFS_SIZE"
-remote_sh 'sudo /usr/lib/startos/scripts/prune-boot'
-
-echo "Uploading the image..."
-# Streamed through tee rather than scp'd: /media/startos/images is root-owned,
-# and this needs no writable staging area on a server that was just pruned for
-# exactly this file's worth of space.
-remote_sh 'sudo tee /media/startos/images/next.rootfs > /dev/null' < "$SQUASHFS"
-
-echo "Installing the incoming updater..."
-remote_sh 'sudo unsquashfs -n -f -d / /media/startos/images/next.rootfs /usr/lib/startos/scripts/upgrade'
-
-echo "Upgrading..."
-# The checksum is passed twice on purpose. Servers running an older image carry
-# an `upgrade` that only compares when a second positional argument is present,
-# so CHECKSUM alone would be silently ignored there; the current script keys off
-# CHECKSUM and ignores $2. Passing both verifies on either.
-remote_sh "if test -x /usr/lib/startos/scripts/with-os-image-store; then sudo CHECKSUM=$SQFS_SUM /usr/lib/startos/scripts/with-os-image-store /usr/lib/startos/scripts/upgrade /media/startos/images/next.rootfs $SQFS_SUM; else sudo CHECKSUM=$SQFS_SUM /usr/lib/startos/scripts/upgrade /media/startos/images/next.rootfs $SQFS_SUM; fi"
+bash "$(dirname -- "${BASH_SOURCE[0]}")/upload-os-image.sh" "$REMOTE" "$SQUASHFS"
 
 echo
 echo "Done — $REMOTE will run ${RUN_SHA:0:7} after it reboots."

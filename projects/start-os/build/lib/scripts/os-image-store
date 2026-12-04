@@ -117,7 +117,7 @@ startos_retire_image_output() {
 }
 
 startos_prune_images() {
-    local volume=$1 needed=$2 margin=$3 current to_prune
+    local volume=$1 needed=$2 margin=$3 current to_prune available
     local target=$((needed + margin))
     startos_reserve_image_store "$volume/config" || return
     startos_repair_image_selection "$volume" || return
@@ -126,7 +126,13 @@ startos_prune_images() {
         startos_prune_public_sources "$volume" || return
         echo 'Pruning...'
         IFS= read -r -d '' current < <(startos_selected_image "$volume/config") || return
-        while [[ "$(df -B1 --output=avail --sync "$volume/images" | tail -n1)" -lt "$target" ]]; do
+        while true; do
+            available=$(set -o pipefail; df -B1 --output=avail --sync "$volume/images" | tail -n1) || return
+            if ! [[ $available =~ ^[[:blank:]]*[0-9]+[[:blank:]]*$ ]]; then
+                >&2 echo 'Cannot determine available image space'
+                return 1
+            fi
+            [[ $available -lt $target ]] || break
             to_prune="$(startos_oldest_unselected_image "$volume/images" "$current")" || return
             if [ -e "$to_prune" ]; then
                 echo "  Pruning $to_prune"

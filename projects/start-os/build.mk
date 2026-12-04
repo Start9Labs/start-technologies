@@ -47,7 +47,11 @@ start-os-fde-uki-test: start-os-fde-deps-test projects/start-os/build/lib/script
 start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.test.mjs projects/start-os/build/lib/scripts/upgrade projects/start-os/build/lib/scripts/chroot-and-upgrade projects/start-os/build/lib/scripts/os-image-store projects/start-os/build/lib/scripts/forget-server-identity shared-libs/crates/start-core/src/context/startup.rs shared-libs/crates/start-core/src/developer/mod.rs
 	node --test projects/start-os/build/tests/upgrade-identity.test.mjs
 
-start-os-scripts-test: start-os-upgrade-identity-test
+.PHONY: start-os-image-upload-test
+start-os-image-upload-test: projects/start-os/build/tests/image-upload.test.mjs projects/start-os/build/lib/scripts/receive-os-image projects/start-os/build/lib/scripts/os-image-store scripts/upload-os-image.sh scripts/update-from-gha.sh
+	node --test --test-timeout=15000 projects/start-os/build/tests/image-upload.test.mjs
+
+start-os-scripts-test: start-os-upgrade-identity-test start-os-image-upload-test
 
 .PHONY: start-os-grub-query-test
 start-os-grub-query-test: $(call ls-files,projects/start-os/build/image-recipe/grub-query) projects/start-os/build/tests/grub-query.Dockerfile projects/start-os/build/tests/grub-query-test.sh projects/start-os/build/tests/grub-query-test.mjs projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk
@@ -217,12 +221,7 @@ start-os-update-deb: results/$(BASENAME).deb # better than update, but only avai
 
 start-os-update-squashfs: results/$(BASENAME).squashfs
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
-	$(eval SQFS_SUM := $(shell b3sum results/$(BASENAME).squashfs | head -c 32))
-	$(eval SQFS_SIZE := $(shell du -s --bytes results/$(BASENAME).squashfs | awk '{print $$1}'))
-	$(call ssh,'sudo /usr/lib/startos/scripts/prune-images $(SQFS_SIZE)')
-	$(call ssh,'sudo /usr/lib/startos/scripts/prune-boot')
-	$(call cp,results/$(BASENAME).squashfs,/media/startos/images/next.rootfs)
-	$(call ssh,'sudo CHECKSUM=$(SQFS_SUM) /usr/lib/startos/scripts/upgrade /media/startos/images/next.rootfs $(SQFS_SUM)')
+	SSHPASS="$(SSHPASS)" bash scripts/upload-os-image.sh "$(REMOTE)" "results/$(BASENAME).squashfs"
 
 start-os-update-from-gha: # update from a CI build rather than a local one (RUN_ID=<id|url>, or BRANCH=<name> for that branch's latest)
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi

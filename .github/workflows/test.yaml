@@ -213,7 +213,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- .github/actions/upload-each/dist)"
 
       - name: Install shell test dependencies
-        run: sudo apt-get install -y bash-completion grub-common
+        run: sudo apt-get install -y bash-completion b3sum grub-common
 
       - name: Run SDK, runtime and script tests
         run: make start-sdk-test container-runtime-test start-os-scripts-test bash-completion-test
