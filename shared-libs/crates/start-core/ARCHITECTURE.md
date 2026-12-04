@@ -134,6 +134,14 @@ Patch-DB provides diff-based state synchronization. Changes under `db/model/publ
 
 See [patchdb.md](patchdb.md) for `TypedDbWatch<T>` construction, API, and usage patterns.
 
+## Service container filesystems
+
+`disk::mount::confined::ConfinedMount` owns managed attachments beneath a service rootfs. A staging clone has independent propagation and enforces the requested read-only mode even if staging returned a writable view. Teardown uses the attached descriptor; subcontainer teardown retains it while identifying and killing init.
+
+Dependency mounts pin both roots and accept only destinations strictly below the service rootfs. In-tree links remain valid. `DetachedMount::configure_bind` keeps writable clones source-slave and read-only clones private and recursively read-only.
+
+Host reads of a subcontainer's passwd and image metadata accept up to 1 MiB of regular-file contents each. Shell lookup failures report no passwd contents. Crash diagnostics read at most 64 KiB before continuing teardown.
+
 ## Shared service volumes
 
 `shared_volumes::mounts` stages confined sources beneath the host-owned `/media/startos/shared-volumes` service path, separate from the package-volume ID namespace. One `mount-shared-volume` request owns authorization, placeholder installation and data attachment. The host pins source and target directories, clones in the service mount namespace, and retains the descriptor returned by attachment. Staging paths and lifecycle remain internal; there is no SDK preparation token or second attachment request. `DetachedMount::configure_bind` owns bind policy for this operation and ordinary `start-container bind-mount`: writable trees retain incoming source propagation; read-only trees are private and recursively read-only. Propagation is set before attachment, preserving cleanup of copies in execution namespaces. Each target keeps an inaccessible read-only placeholder below optional data mounts. Read-only staging crosses into the service user namespace before target binding; the service cannot clear the inherited read-only lock. Retiring a stage leaves independently cloned bindings and open handles usable. Source cloning and idmapping failures return optional unavailability; request validation and target attachment failures remain RPC errors.

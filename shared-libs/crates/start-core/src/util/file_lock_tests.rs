@@ -63,6 +63,56 @@ async fn locking_an_existing_file_preserves_its_contents() {
 }
 
 #[tokio::test]
+async fn confined_file_lock_preserves_contents_and_inherited_exclusion() {
+    if isolated_test(
+        "util::file_lock_tests::confined_file_lock_preserves_contents_and_inherited_exclusion",
+    )
+    .await
+    {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = confined_fs::Dir::open(root.path()).unwrap();
+    let path = root.path().join(lock_name());
+    tokio::fs::write(&path, b"retained-confined-lock")
+        .await
+        .unwrap();
+    let identity = crate::util::io::file_identity(&path).await.unwrap();
+    for explicit_unlock in [false, true] {
+        let lease = FileLock::new_in(&dir, lock_name(), false).await.unwrap();
+        let shared = lease.share().unwrap();
+        assert!(FileLock::new(&path, false).await.is_err());
+        if explicit_unlock {
+            lease.unlock().await.unwrap();
+        } else {
+            drop(lease);
+        }
+        assert!(FileLock::new_in(&dir, lock_name(), false).await.is_err());
+        assert!(FileLock::new(&path, false).await.is_err());
+        drop(shared);
+        FileLock::new_in(&dir, lock_name(), false)
+            .await
+            .unwrap()
+            .unlock()
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read(&path).await.unwrap(),
+            b"retained-confined-lock"
+        );
+        assert_eq!(
+            crate::util::io::file_identity(&path).await.unwrap(),
+            identity
+        );
+    }
+    let fresh = FileLock::new_in(&dir, "fresh", false).await.unwrap();
+    assert!(root.path().join("fresh").is_file());
+    fresh.unlock().await.unwrap();
+    std::os::unix::fs::symlink(&path, root.path().join("redirect")).unwrap();
+    assert!(FileLock::new_in(&dir, "redirect", false).await.is_err());
+}
+
+#[tokio::test]
 async fn shared_descriptor_retains_the_kernel_lease_with_close_on_exec() {
     use std::os::fd::AsRawFd;
 

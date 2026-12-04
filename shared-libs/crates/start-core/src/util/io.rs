@@ -1193,6 +1193,16 @@ pub async fn read_file_to_string(path: impl AsRef<Path>) -> Result<String, Error
         .or_not_found(path.as_ref().display())
 }
 
+/// Runs blocking filesystem work, such as `confined_fs::Dir` calls, off the async runtime.
+pub async fn blocking_fs<T: Send + 'static>(
+    f: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .with_kind(ErrorKind::Unknown)?
+        .with_kind(ErrorKind::Filesystem)
+}
+
 #[instrument(skip_all)]
 pub async fn create_file(path: impl AsRef<Path>) -> Result<File, Error> {
     let path = path.as_ref();
@@ -1981,23 +1991,13 @@ pub fn confined_relative(path: &Path) -> Result<PathBuf, Error> {
 }
 
 pub(crate) fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    use nix::errno::Errno;
-    use nix::sys::stat::{Mode, mkdirat};
+    use std::os::fd::AsFd;
 
     use crate::disk::mount::filesystem::syscall::open_beneath;
 
     let relative = confined_relative(path)?;
-    let mut parent = PathBuf::new();
-    for name in relative.iter() {
-        let directory = open_beneath(root, &parent)?;
-        match mkdirat(&directory, name, Mode::from_bits_truncate(0o755)) {
-            Ok(()) | Err(Errno::EEXIST) => {}
-            Err(error) => return Err(Error::new(error, ErrorKind::Filesystem)),
-        }
-        parent.push(name);
-    }
-    open_beneath(root, &relative)?;
-    Ok(())
+    let root = open_beneath(root, Path::new(""))?;
+    crate::disk::mount::filesystem::syscall::create_beneath(root.as_fd(), &relative, true).map(drop)
 }
 
 pub(crate) async fn same_file(left: &Path, right: &Path) -> Result<bool, Error> {

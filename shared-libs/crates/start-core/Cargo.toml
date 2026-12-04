@@ -66,6 +66,7 @@ chrono = { version = "0.4.31", features = ["serde"] }
 clap = { version = "4.4.12", features = ["string"] }
 clap_complete = "4.6"
 color-eyre = "0.6.2"
+confined-fs = { path = "../confined-fs" }
 console = "0.16.2"
 console-subscriber = { version = "0.5.0", optional = true }
 const_format = "0.2.34"

@@ -785,25 +785,10 @@ impl FileLock {
         blocking: bool,
         mode: u32,
     ) -> Result<Self, Error> {
-        lazy_static! {
-            static ref INTERNAL_LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> =
-                Mutex::new(BTreeMap::new());
-        }
         let path = canonicalize(path.as_ref(), true)
             .await
             .with_kind(ErrorKind::Filesystem)?;
-        let mut internal_locks = INTERNAL_LOCKS.lock().await;
-        if !internal_locks.contains_key(&path) {
-            internal_locks.insert(path.clone(), Arc::new(Mutex::new(())));
-        }
-        let tex = internal_locks.get(&path).unwrap().clone();
-        drop(internal_locks);
-        let tex_guard = if blocking {
-            tex.lock_owned().await
-        } else {
-            tex.try_lock_owned()
-                .with_kind(crate::ErrorKind::Filesystem)?
-        };
+        let tex_guard = Self::internal_lock(path.clone(), blocking).await?;
         let parent = path.parent().unwrap_or(Path::new("/"));
         if tokio::fs::metadata(parent).await.is_err() {
             tokio::fs::create_dir_all(parent)
@@ -830,6 +815,48 @@ impl FileLock {
             result => result,
         }
         .with_kind(ErrorKind::Filesystem)?;
+        Self::lock_file(tex_guard, f, blocking).await
+    }
+    /// Locks a file opened through a confined directory, creating it when missing.
+    #[instrument(skip_all)]
+    pub async fn new_in(
+        dir: &confined_fs::Dir,
+        rel: impl AsRef<Path>,
+        blocking: bool,
+    ) -> Result<Self, Error> {
+        let rel = rel.as_ref().to_owned();
+        let path = dir.path().join(&rel);
+        let tex_guard = Self::internal_lock(path.clone(), blocking).await?;
+        let dir = dir.try_clone()?;
+        let f = tokio::task::spawn_blocking(move || dir.open_or_create(&rel))
+            .await
+            .with_kind(crate::ErrorKind::Unknown)?
+            .with_ctx(|_| (crate::ErrorKind::Filesystem, path.display().to_string()))?;
+        Self::lock_file(tex_guard, File::from_std(f), blocking).await
+    }
+    async fn internal_lock(path: PathBuf, blocking: bool) -> Result<OwnedMutexGuard<()>, Error> {
+        lazy_static! {
+            static ref INTERNAL_LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> =
+                Mutex::new(BTreeMap::new());
+        }
+        let tex = INTERNAL_LOCKS
+            .lock()
+            .await
+            .entry(path)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone();
+        Ok(if blocking {
+            tex.lock_owned().await
+        } else {
+            tex.try_lock_owned()
+                .with_kind(crate::ErrorKind::Filesystem)?
+        })
+    }
+    async fn lock_file(
+        tex_guard: OwnedMutexGuard<()>,
+        f: File,
+        blocking: bool,
+    ) -> Result<Self, Error> {
         let file_guard = Self::lock(f, FileLockAccess::Exclusive, blocking).await?;
         Ok(FileLock(Some(tex_guard), Some(file_guard)))
     }
