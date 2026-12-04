@@ -100,6 +100,7 @@ boundary(
     'TuiRadioList',
     'TuiPassword',
     'TuiSegmented',
+    'TuiSkeleton',
     'TuiSwitch',
     'TuiTextarea',
     'TuiTooltip',
