@@ -32,8 +32,8 @@ mod sync;
 #[cfg(not(target_os = "linux"))]
 mod sync_dummy;
 
-use layer_claims::LayerDir;
 pub(crate) use layer_claims::LayerClaims;
+use layer_claims::LayerDir;
 pub use sync::*;
 #[cfg(not(target_os = "linux"))]
 use sync_dummy as sync;
@@ -595,14 +595,10 @@ mod tests {
             .unwrap(),
         );
         let volume_view = confined_fs::Dir::open(view.path()).unwrap();
-        let nested = ConfinedMount::attach(
-            image.path(),
-            &volume_view,
-            Path::new("nested"),
-            ReadOnly,
-        )
-        .await
-        .unwrap();
+        let nested =
+            ConfinedMount::attach(image.path(), &volume_view, Path::new("nested"), ReadOnly)
+                .await
+                .unwrap();
         assert!(pin_volume_directory(&volume_view, Path::new("nested")).is_err());
         nested.unmount(false).await.unwrap();
 

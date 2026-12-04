@@ -46,18 +46,21 @@ impl LayerClaims {
             });
             let leases = packages.entry(package.clone()).or_default();
             let active = leases.iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
-            let conflict = writable
-                .and_then(|dir| {
-                    dir.overlap(readonly.iter().chain(active.iter().flat_map(|lease| {
-                        lease.readonly.iter().chain(lease.writable.iter())
-                    })))
-                })
-                .or_else(|| {
-                    active
-                        .iter()
-                        .filter_map(|lease| lease.writable.as_ref())
-                        .find_map(|dir| dir.overlap(readonly.iter()))
-                });
+            let conflict =
+                writable
+                    .and_then(|dir| {
+                        dir.overlap(readonly.iter().chain(
+                            active.iter().flat_map(|lease| {
+                                lease.readonly.iter().chain(lease.writable.iter())
+                            }),
+                        ))
+                    })
+                    .or_else(|| {
+                        active
+                            .iter()
+                            .filter_map(|lease| lease.writable.as_ref())
+                            .find_map(|dir| dir.overlap(readonly.iter()))
+                    });
             if let Some((writable, other)) = conflict {
                 return Err(Error::new(
                     eyre!(
