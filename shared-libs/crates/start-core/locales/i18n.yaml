@@ -5047,6 +5047,13 @@ shared-volumes.backup-isolation:
   fr_FR: "Les volumes sont inaccessibles pendant la sauvegarde et la restauration d'un service"
   pl_PL: "Woluminy są niedostępne podczas tworzenia kopii zapasowej i przywracania usługi"
 
+shared-volumes.folder-replaced:
+  en_US: "The new volume folder changed while it was being created. Try again."
+  de_DE: "Der neue Volume-Ordner wurde während der Erstellung verändert. Erneut versuchen."
+  es_ES: "La nueva carpeta del volumen cambió mientras se creaba. Inténtalo de nuevo."
+  fr_FR: "Le nouveau dossier du volume a changé pendant sa création. Réessayez."
+  pl_PL: "Nowy folder woluminu zmienił się podczas tworzenia. Spróbuj ponownie."
+
 shared-volumes.invalid-drive:
   en_US: "Select a detected external drive partition"
   de_DE: "Eine erkannte externe Laufwerkspartition auswählen"

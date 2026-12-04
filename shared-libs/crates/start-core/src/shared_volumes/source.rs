@@ -491,20 +491,43 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         relative.parent().unwrap_or(Path::new("")),
         true,
     )?;
-    match mkdirat(&parent, name, Mode::from_bits_truncate(0o700)) {
+    match mkdirat(&parent, name, Mode::from_bits_truncate(NEW_DIRECTORY_MODE)) {
         Ok(()) => {
-            let directory = openat(
+            let directory: File = openat(
                 &parent,
                 name,
                 OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )
-            .with_kind(ErrorKind::Filesystem)?;
-            set_root_permissions(directory.into()).with_kind(ErrorKind::Filesystem)
+            .with_kind(ErrorKind::Filesystem)?
+            .into();
+            if !is_new_directory(&directory).with_kind(ErrorKind::Filesystem)? {
+                return Err(Error::new(
+                    eyre!(t!("shared-volumes.folder-replaced")),
+                    ErrorKind::Filesystem,
+                ));
+            }
+            set_root_permissions(directory).with_kind(ErrorKind::Filesystem)
         }
         Err(Errno::EEXIST) => open_beneath_dir(root.as_fd(), &relative).map(drop),
         Err(error) => Err(Error::new(error, ErrorKind::Filesystem)),
     }
+}
+
+const NEW_DIRECTORY_MODE: libc::mode_t = 0o700;
+
+/// Whether the directory is still the empty, root-owned one `mkdirat` produced.
+/// A writer to the parent can replace the name before it is opened.
+fn is_new_directory(directory: &File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = directory.metadata()?;
+    Ok(metadata.uid() == 0
+        && metadata.mode() & 0o777 == NEW_DIRECTORY_MODE as u32
+        && std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?
+            .next()
+            .is_none())
 }
 
 #[cfg(test)]

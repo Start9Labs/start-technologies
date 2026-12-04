@@ -491,6 +491,26 @@ fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_
 
 #[cfg(target_os = "linux")]
 #[test]
+fn only_the_empty_directory_creation_produced_counts_as_new() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = |name: &str, mode: u32, owner: u32, child: bool| {
+        let path = root.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        if child {
+            std::fs::write(path.join("existing"), b"kept").unwrap();
+        }
+        std::os::unix::fs::chown(&path, Some(owner), Some(owner)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        File::open(path).unwrap()
+    };
+    assert!(is_new_directory(&directory("new", 0o700, 0, false)).unwrap());
+    assert!(!is_new_directory(&directory("populated", 0o700, 0, true)).unwrap());
+    assert!(!is_new_directory(&directory("other-mode", 0o750, 0, false)).unwrap());
+    assert!(!is_new_directory(&directory("other-owner", 0o700, 1000, false)).unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_new_external_volume_discards_an_inherited_access_acl() {
     let root = tempfile::tempdir().unwrap();
     let default_acl = acl(1000);
@@ -498,7 +518,10 @@ fn a_new_external_volume_discards_an_inherited_access_acl() {
     let name = Path::new("volume");
     create_directory_beneath(root.path(), name).unwrap();
     let volume = root.path().join(name);
-    assert_eq!(xattr::get(&volume, "system.posix_acl_access").unwrap(), None);
+    assert_eq!(
+        xattr::get(&volume, "system.posix_acl_access").unwrap(),
+        None
+    );
     assert_eq!(
         xattr::get(&volume, "system.posix_acl_default").unwrap(),
         Some(default_acl)

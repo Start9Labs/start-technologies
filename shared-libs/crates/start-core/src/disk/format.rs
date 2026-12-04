@@ -432,7 +432,10 @@ mod tests {
         initialize_volume_root(&device).await.unwrap();
         let volume = TmpMountGuard::mount(&device, ReadOnly).await.unwrap();
         let root = std::fs::metadata(volume.path()).unwrap();
-        assert_eq!((root.uid(), root.gid(), root.mode() & 0o7777), (0, 0, 0o777));
+        assert_eq!(
+            (root.uid(), root.gid(), root.mode() & 0o7777),
+            (0, 0, 0o777)
+        );
         volume.unmount().await.unwrap();
     }
 
