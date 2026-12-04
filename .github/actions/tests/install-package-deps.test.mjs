@@ -12,7 +12,7 @@ import {
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
 const require = createRequire(import.meta.url)
@@ -29,8 +29,50 @@ const actionPath = fileURLToPath(
 )
 
 function git(cwd, ...args) {
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+  return execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      '-c',
+      'commit.gpgSign=false',
+      '-c',
+      'tag.gpgSign=false',
+      ...args,
+    ],
+    { cwd, encoding: 'utf8' },
+  ).trim()
+}
+
+function commitSource(repo, source) {
+  writeFileSync(join(repo, 'source.txt'), source)
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', source)
+}
+
+function createSibling(repo, name, dependencies) {
+  mkdirSync(repo, { recursive: true })
+  git(repo, 'init', '-q', '-b', 'next')
+  writeFileSync(
+    join(repo, 'package.json'),
+    JSON.stringify({ name, version: '1.0.0', dependencies }),
+  )
+  commitSource(repo, 'next')
+  return `git+${pathToFileURL(repo)}`
+}
+
+function install(cwd, branch, env) {
+  return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
     cwd,
+    env: {
+      ...process.env,
+      ...env,
+      BRANCH: branch,
+      GITHUB_ACTION_PATH: actionPath,
+    },
+    encoding: 'utf8',
   })
 }
 
@@ -60,15 +102,13 @@ function fixture(
   const dependencies = {}
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
-    mkdirSync(repo, { recursive: true })
-    git(repo, 'init', '-q', '-b', 'next')
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'next')
+    const url = createSibling(repo, sibling.name)
     for (const head of sibling.branches ?? []) git(repo, 'branch', head)
-    if (sibling.missing) rmSync(repo, { recursive: true })
     packages[sibling.path ?? `node_modules/${sibling.name}`] = {
-      resolved: `git+file://${repo}#0123abcd`,
+      resolved: `${url}#${git(repo, 'rev-parse', 'HEAD')}`,
     }
-    if (!sibling.path) dependencies[sibling.name] = `git+file://${repo}#next`
+    if (sibling.missing) rmSync(repo, { recursive: true })
+    if (!sibling.path) dependencies[sibling.name] = `${url}#next`
   }
   writeFileSync(join(pkg, 'package-lock.json'), JSON.stringify({ packages }))
   writeFileSync(
@@ -83,38 +123,33 @@ function fixture(
   )
   writeFileSync(
     join(source, 'projects/start-sdk/unpublished-sdk.mjs'),
-    `import { appendFileSync, copyFileSync } from 'node:fs'\n` +
+    `import { appendFileSync, copyFileSync, mkdirSync } from 'node:fs'\n` +
       `appendFileSync(process.env.CMD_LOG, 'overlay ' + process.argv.slice(2).join(' ') + '\\n')\n` +
-      `copyFileSync('package.json', process.env.CMD_LOG + '.manifest')\n`,
+      `copyFileSync('package.json', process.env.CMD_LOG + '.manifest')\n` +
+      `await new Promise(resolve => setTimeout(resolve, 50))\n` +
+      `mkdirSync('node_modules', { recursive: true })\n`,
   )
   git(source, 'init', '-q', '-b', 'master')
   git(source, 'add', '.')
   git(source, 'commit', '-qm', 'sdk')
 
-  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
-    cwd: pkg,
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      SDK_SOURCE: `file://${source}`,
-      BRANCH: branch,
-      ACTION_PATH: actionPath,
-      CMD_LOG: log,
-    },
-    encoding: 'utf8',
+  const result = install(pkg, branch, {
+    PATH: `${bin}:${process.env.PATH}`,
+    SDK_SOURCE: `file://${source}`,
+    CMD_LOG: log,
   })
   let commands = []
   try {
     commands = readFileSync(log, 'utf8').trim().split('\n')
   } catch {}
-  const installed = existsSync(`${log}.manifest`)
+  const manifest = existsSync(`${log}.manifest`)
     ? JSON.parse(readFileSync(`${log}.manifest`, 'utf8'))
     : undefined
   const committed = readFileSync(join(pkg, 'package.json'), 'utf8')
   return {
     ...result,
     commands,
-    manifest: installed,
+    manifest,
     restored: committed === JSON.stringify({ name: 'pkg', dependencies }),
     installedLast:
       existsSync(join(pkg, 'node_modules')) &&
@@ -123,7 +158,6 @@ function fixture(
           statSync(join(pkg, file)).mtimeMs <=
           statSync(join(pkg, 'node_modules')).mtimeMs,
       ),
-    repos: join(dir, 'repos'),
   }
 }
 
@@ -201,38 +235,90 @@ test('a failed registry lookup fails without building', t => {
   ])
 })
 
-test('a preview branch installs sibling git dependencies from the same branch', t => {
+test('npm installs the preview commits and keeps siblings without the branch locked', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-package-deps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const direct = join(dir, 'direct-startos')
+  const transitive = join(dir, 'transitive-startos')
+  const unchanged = join(dir, 'unchanged-startos')
+  const transitiveUrl = createSibling(transitive, 'transitive-startos')
+  const unchangedUrl = createSibling(unchanged, 'unchanged-startos')
+  const directUrl = createSibling(direct, 'direct-startos', {
+    'transitive-startos': `${transitiveUrl}#next`,
+    'unchanged-startos': `${unchangedUrl}#next`,
+  })
+  const pkg = join(dir, 'pkg')
+  mkdirSync(pkg)
+  writeFileSync(
+    join(pkg, 'package.json'),
+    JSON.stringify({
+      name: 'pkg',
+      dependencies: { 'direct-startos': `${directUrl}#next` },
+    }),
+  )
+  const env = {
+    ...process.env,
+    npm_config_cache: join(dir, 'npm-cache'),
+    npm_config_ignore_scripts: 'true',
+  }
+  execFileSync(
+    'npm',
+    ['install', '--package-lock-only', '--no-audit', '--no-fund'],
+    { cwd: pkg, env },
+  )
+  for (const repo of [direct, transitive]) {
+    git(repo, 'tag', 'preview')
+    git(repo, 'switch', '-qc', 'preview')
+    commitSource(repo, 'preview')
+    git(repo, 'switch', '-q', 'next')
+  }
+  commitSource(unchanged, 'later next')
+
+  const committed = readFileSync(join(pkg, 'package.json'), 'utf8')
+  const run = install(pkg, 'preview', env)
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(readFileSync(join(pkg, 'package.json'), 'utf8'), committed)
+  const consumer = createRequire(join(pkg, 'package.json'))
+  const sibling = createRequire(consumer.resolve('direct-startos/package.json'))
+  assert.equal(
+    readFileSync(consumer.resolve('direct-startos/source.txt'), 'utf8'),
+    'preview',
+  )
+  assert.equal(
+    readFileSync(sibling.resolve('transitive-startos/source.txt'), 'utf8'),
+    'preview',
+  )
+  assert.equal(
+    readFileSync(sibling.resolve('unchanged-startos/source.txt'), 'utf8'),
+    'next',
+  )
+})
+
+test('a preview override does not replace a same-named dependency from another source', t => {
   const run = fixture(t, {
-    branch: 'preview/topic',
+    branch: 'preview',
     lookup: 'exit 1',
     masterVersion: '5.0.0',
     siblings: [
-      { name: 'direct-startos', branches: ['preview/topic'] },
+      { name: 'sibling-startos' },
       {
-        name: 'transitive-startos',
-        path: 'node_modules/direct-startos/node_modules/transitive-startos',
-        branches: ['preview/topic'],
+        name: 'fork-startos',
+        path: 'node_modules/another-package/node_modules/sibling-startos',
+        branches: ['preview'],
       },
-      { name: 'stale-startos', branches: ['preview/other'] },
     ],
   })
-  assert.equal(run.status, 0, run.stderr)
-  assert.deepEqual(run.commands, ['npm install --no-audit --no-fund'])
-  assert.deepEqual(run.manifest.dependencies, {
-    'direct-startos': `git+file://${run.repos}/direct-startos#preview/topic`,
-    'stale-startos': `git+file://${run.repos}/stale-startos#next`,
-  })
-  assert.ok(run.restored)
-  assert.ok(run.installedLast)
-  assert.deepEqual(run.manifest.overrides, {
-    'direct-startos': '$direct-startos',
-    'transitive-startos': `git+file://${run.repos}/transitive-startos#preview/topic`,
-  })
+  assert.notEqual(run.status, 0)
+  assert.match(
+    run.stdout,
+    /sibling-startos: its locked copies have different sources/,
+  )
+  assert.deepEqual(run.commands, [])
 })
 
 test('a preview branch no sibling carries installs with plain npm ci', t => {
   const run = fixture(t, {
-    branch: 'preview/topic',
+    branch: 'preview',
     lookup: 'exit 1',
     masterVersion: '5.0.0',
     siblings: [{ name: 'sibling-startos' }],
@@ -242,7 +328,7 @@ test('a preview branch no sibling carries installs with plain npm ci', t => {
   assert.equal(run.manifest.overrides, undefined)
 })
 
-test('a branch outside preview/ leaves sibling dependencies alone', t => {
+test('a branch other than preview leaves sibling dependencies alone', t => {
   const run = fixture(t, {
     branch: 'feat/topic',
     lookup: 'exit 1',
@@ -256,22 +342,25 @@ test('a branch outside preview/ leaves sibling dependencies alone', t => {
 
 test('a retargeted preview build installs an unpublished SDK through the overlay', t => {
   const run = fixture(t, {
-    branch: 'preview/topic',
+    branch: 'preview',
     pin: '5.0.0',
     lookup: 'echo "npm error code E404" >&2; exit 1',
     masterVersion: '5.0.0',
-    siblings: [{ name: 'sibling-startos', branches: ['preview/topic'] }],
+    siblings: [{ name: 'sibling-startos', branches: ['preview'] }],
   })
   assert.equal(run.status, 0, run.stderr)
   assert.match(
     run.commands[1],
     /^overlay \S+\/start-sdk\.tgz npm install --no-audit --no-fund$/,
   )
+  assert.match(run.manifest.dependencies['sibling-startos'], /#[0-9a-f]{40}$/)
+  assert.ok(run.restored)
+  assert.ok(run.installedLast)
 })
 
 test('an unreachable sibling repository fails the install', t => {
   const run = fixture(t, {
-    branch: 'preview/topic',
+    branch: 'preview',
     lookup: 'exit 1',
     masterVersion: '5.0.0',
     siblings: [{ name: 'sibling-startos', missing: true }],

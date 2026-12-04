@@ -12,7 +12,7 @@ name: Build
         description: Developer signing key
         required: false
 env:
-  START_CLI_CHANNEL: ${{ startsWith(github.head_ref || github.ref_name, 'preview/') && 'alpha' || 'release' }}
+  START_CLI_CHANNEL: ${{ (github.head_ref || github.ref_name) == 'preview' && 'alpha' || 'release' }}
 jobs:
   DiscoverMatrix:
     runs-on: ubuntu-latest

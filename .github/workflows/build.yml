@@ -13,7 +13,7 @@ on:
         required: false
 
 env:
-  START_CLI_CHANNEL: ${{ startsWith(github.head_ref || github.ref_name, 'preview/') && 'alpha' || 'release' }}
+  START_CLI_CHANNEL: ${{ (github.head_ref || github.ref_name) == 'preview' && 'alpha' || 'release' }}
 
 jobs:
   # Read the package's build matrix by running `make -s print-TARGETS`.

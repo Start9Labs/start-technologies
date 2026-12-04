@@ -3,8 +3,8 @@
 // Installs the dependencies of the service package in the working directory.
 // A lockfile SDK pin without an integrity hash that npm does not serve is built
 // from this checkout, or from --sdk-source's master, and installed through
-// unpublished-sdk.mjs. On a preview/ branch, each locked git dependency whose
-// repository has the same branch installs from it. package.json and
+// unpublished-sdk.mjs. On the preview branch, each locked git dependency whose
+// repository has a preview branch installs at its tip. package.json and
 // package-lock.json are left as committed, older than node_modules.
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
@@ -30,6 +30,7 @@ const { values } = parseArgs({
 const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
+const previewBranch = 'preview'
 
 class Failure extends Error {}
 
@@ -52,7 +53,9 @@ function run(command, args, options = {}) {
 }
 
 // An SSH or git:// URL becomes HTTPS, which CI can read without credentials.
+// Undefined for a registry or file dependency.
 function repositoryUrl(resolved) {
+  if (!resolved || !/^(git\+|git:\/\/)/.test(resolved)) return
   const url = new URL(resolved.replace(/^git\+/, ''))
   url.hash = ''
   if (url.protocol === 'ssh:' || url.protocol === 'git:')
@@ -60,47 +63,76 @@ function repositoryUrl(resolved) {
   return url.href
 }
 
-function hasBranch(repository) {
-  const { status, stderr } = spawnSync(
+// Undefined when the repository has no such branch.
+function branchCommit(repository, ref) {
+  const { error, status, stdout, stderr } = spawnSync(
     'git',
-    ['ls-remote', '--exit-code', '--heads', repository, `refs/heads/${branch}`],
-    { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] },
+    ['ls-remote', '--exit-code', '--heads', '--', repository, ref],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   )
-  if (status === 0) return true
-  if (status === 2) return false
-  throw new Failure(`git ls-remote ${repository} failed: ${stderr.trim()}`)
+  if (error) throw new Failure(`git: ${error.message}`)
+  if (status === 2) return
+  if (status !== 0)
+    throw new Failure(`git ls-remote ${repository} failed: ${stderr.trim()}`)
+  const match = stdout.split('\n').find(line => line.endsWith(`\t${ref}`))
+  return match?.split('\t', 1)[0]
 }
 
-// Returns the names it points at the branch.
+function retargetDependency(pkg, name, spec) {
+  const direct = [
+    'dependencies',
+    'devDependencies',
+    'optionalDependencies',
+    'peerDependencies',
+  ].filter(field => Object.hasOwn(pkg[field] ?? {}, name))
+  for (const field of direct) pkg[field][name] = spec
+
+  // npm requires direct dependencies and their overrides to agree.
+  const override = direct.length ? `$${name}` : spec
+  pkg.overrides ??= {}
+  const existing = pkg.overrides[name]
+  pkg.overrides[name] =
+    typeof existing === 'object' ? { ...existing, '.': override } : override
+}
+
+// Rewrites package.json and the lock in place; returns `<name> <commit>` lines.
 function retargetGitDependencies(lock) {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
-  const repositories = new Map()
+  const entriesByName = new Map()
   for (const [path, entry] of Object.entries(lock.packages ?? {})) {
-    if (!path || !entry.resolved?.startsWith('git+')) continue
-    const marker = 'node_modules/'
-    const name = path.slice(path.lastIndexOf(marker) + marker.length)
-    repositories.set(name, repositoryUrl(entry.resolved))
+    const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
+    if (!name) continue
+    if (!entriesByName.has(name)) entriesByName.set(name, [])
+    entriesByName.get(name).push(entry)
   }
 
+  const ref = `refs/heads/${branch}`
+  const commits = new Map()
   const retargeted = []
-  for (const [name, repository] of repositories) {
-    if (!hasBranch(repository)) continue
-    const spec = `git+${repository}#${branch}`
-    pkg.overrides ??= {}
-    const direct = ['dependencies', 'devDependencies'].find(
-      field => pkg[field]?.[name],
-    )
-    if (direct) {
-      pkg[direct][name] = spec
-      // npm rejects an override that differs from a direct dependency's spec.
-      pkg.overrides[name] = `$${name}`
-    } else {
-      pkg.overrides[name] = spec
-    }
-    retargeted.push(name)
+  for (const [name, entries] of entriesByName) {
+    const sources = new Set(entries.map(entry => repositoryUrl(entry.resolved)))
+    const repository = [...sources].find(source => {
+      if (!source) return false
+      if (!commits.has(source)) commits.set(source, branchCommit(source, ref))
+      return commits.get(source)
+    })
+    if (!repository) continue
+    // An override applies to every copy of the name, whatever its source.
+    if (sources.size !== 1)
+      throw new Failure(
+        `Cannot retarget ${name}: its locked copies have different sources`,
+      )
+
+    const commit = commits.get(repository)
+    retargetDependency(pkg, name, `git+${repository}#${commit}`)
+    // npm can reuse a locked Git resolution despite a different requested ref.
+    for (const entry of entries) delete entry.resolved
+    retargeted.push(`${name} ${commit}`)
   }
-  if (retargeted.length)
+  if (retargeted.length) {
     writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`)
+    writeFileSync('package-lock.json', `${JSON.stringify(lock, null, 2)}\n`)
+  }
   return retargeted
 }
 
@@ -174,10 +206,10 @@ const scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
 try {
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
   let install = ['ci']
-  if (branch.startsWith('preview/')) {
+  if (branch === previewBranch) {
     const retargeted = retargetGitDependencies(lock)
     if (retargeted.length) {
-      console.log(`Installing from ${branch}: ${retargeted.join(' ')}`)
+      console.log(`Installing from ${branch}:\n${retargeted.join('\n')}`)
       install = ['install', '--no-audit', '--no-fund']
     }
   }
