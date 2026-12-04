@@ -299,7 +299,7 @@ pub struct ForceStopParams {
 rpc_toolkit::reflect_ts!(ForceStopParams);
 rpc_toolkit::ts_export!(ForceStopParams, namespaces = [""]);
 
-/// Recovery continues after the caller disconnects.
+/// The force stop continues if the caller cancels.
 pub async fn force_stop(
     ctx: RpcContext,
     ForceStopParams { id, force_stop_at }: ForceStopParams,
