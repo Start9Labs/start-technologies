@@ -1,9 +1,9 @@
 use super::*;
 
-pub(super) fn acl(user: u32) -> Vec<u8> {
+pub(super) fn acl(user: u32, owner_permissions: u16) -> Vec<u8> {
     let mut acl = 2u32.to_le_bytes().to_vec();
     for (tag, permission, id) in [
-        (0x01u16, 7u16, u32::MAX),
+        (0x01u16, owner_permissions, u32::MAX),
         (0x02, 4, user),
         (0x04, 5, u32::MAX),
         (0x10, 5, u32::MAX),
@@ -513,11 +513,15 @@ fn only_the_empty_directory_creation_produced_counts_as_new() {
 #[test]
 fn a_new_external_volume_discards_an_inherited_access_acl() {
     let root = tempfile::tempdir().unwrap();
-    let default_acl = acl(1000);
+    let default_acl = acl(1000, 0o5);
     xattr::set(root.path(), "system.posix_acl_default", &default_acl).unwrap();
     let name = Path::new("volume");
     create_directory_beneath(root.path(), name).unwrap();
     let volume = root.path().join(name);
+    assert_eq!(
+        std::fs::metadata(&volume).unwrap().permissions().mode() & 0o777,
+        0o777
+    );
     assert_eq!(
         xattr::get(&volume, "system.posix_acl_access").unwrap(),
         None

@@ -83,7 +83,7 @@ mod tests {
         xattr::set(
             path.join("sentinel"),
             "system.posix_acl_access",
-            &acl(100123),
+            &acl(100123, 0o7),
         )
         .unwrap();
         let executable = path.join("executable");
@@ -97,7 +97,7 @@ mod tests {
             ],
         )
         .unwrap();
-        xattr::set(path, "system.posix_acl_default", &acl(100123)).unwrap();
+        xattr::set(path, "system.posix_acl_default", &acl(100123, 0o7)).unwrap();
     }
 
     #[tokio::test]
@@ -136,11 +136,11 @@ mod tests {
         );
         assert_eq!(
             xattr::get(path.join("sentinel"), "system.posix_acl_access").unwrap(),
-            Some(acl(123))
+            Some(acl(123, 0o7))
         );
         assert_eq!(
             xattr::get(&path, "system.posix_acl_default").unwrap(),
-            Some(acl(123))
+            Some(acl(123, 0o7))
         );
         assert_eq!(
             xattr::get(path.join("executable"), "system.posix_acl_access").unwrap(),
