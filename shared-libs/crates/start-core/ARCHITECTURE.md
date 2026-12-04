@@ -137,6 +137,8 @@ See [patchdb.md](patchdb.md) for `TypedDbWatch<T>` construction, API, and usage 
 
 `disk::mount::confined::ConfinedMount` owns managed attachments beneath a service rootfs. A staging clone has independent propagation and enforces the requested read-only mode even if staging returned a writable view. Teardown uses the attached descriptor; subcontainer teardown retains it while identifying and killing init.
 
+When a subcontainer uses volume layers, the mount worker owns their descriptors until it returns a detached overlay. Only the mount guard publishes the staging mount. A persisted upper and its work directory use the same service volume view without following symlinks; overlayfs stashes the mapped container-root filesystem IDs. The package coordinates layer writers and invalidation.
+
 Dependency mounts pin both roots and accept only destinations strictly below the service rootfs. In-tree links remain valid. `DetachedMount::configure_bind` keeps writable clones source-slave and read-only clones private and recursively read-only.
 
 Host reads of a subcontainer's passwd and image metadata accept up to 1 MiB of regular-file contents each. Shell lookup failures report no passwd contents. Crash diagnostics read at most 64 KiB before continuing teardown.

@@ -10,6 +10,7 @@ use lazy_static::lazy_static;
 use tokio::sync::Mutex;
 use tracing::instrument;
 
+use super::filesystem::syscall::DetachedMount;
 use super::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use super::util::{is_mountpoint, unmount};
 use crate::prelude::{eyre, t};
@@ -96,15 +97,27 @@ impl MountGuard {
         let mountpoint = mountpoint.as_ref().to_owned();
         let device = capture_device(filesystem).await?;
         filesystem.mount(&mountpoint, mount_type).await?;
-        let guard = MountGuard {
+        let guard = Self::mounted(mountpoint, device);
+        guard.check_device().await?;
+        filesystem.check_mount(guard.path()).await?;
+        Ok(guard)
+    }
+    pub(super) async fn attach_detached(
+        mount: DetachedMount,
+        mountpoint: &Path,
+    ) -> Result<Self, Error> {
+        tokio::fs::create_dir_all(mountpoint).await?;
+        let mountpoint = mountpoint.to_owned();
+        mount.attach(&mountpoint)?;
+        Ok(Self::mounted(mountpoint, None))
+    }
+    fn mounted(mountpoint: PathBuf, device: Option<DeviceIdentity>) -> Self {
+        Self {
             mountpoint,
             mounted: AtomicBool::new(true),
             device,
             slot: None,
-        };
-        guard.check_device().await?;
-        filesystem.check_mount(guard.path()).await?;
-        Ok(guard)
+        }
     }
     fn as_unmounted(&self) -> Self {
         Self {

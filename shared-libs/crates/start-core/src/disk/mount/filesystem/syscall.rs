@@ -380,75 +380,110 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
 
 const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
 
-/// Runs the operation on a fresh thread whose filesystem UID and GID are the given IDs.
-/// Keeps every capability; only the filesystem IDs change.
-pub fn with_fs_ids<T: Send + 'static>(
+/// Runs with the given filesystem IDs and unchanged effective capabilities on a fresh thread.
+/// Changing filesystem IDs can reset process-wide dumpability.
+pub(crate) fn with_fs_ids<T: Send + 'static>(
     uid: u32,
     gid: u32,
     operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    // Credentials are per thread; this thread exits with the altered ones.
-    std::thread::spawn(move || -> Result<T, Error> {
-        let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS) };
-        check(bits as i64, "PR_GET_SECUREBITS")?;
-        check(
+    std::thread::Builder::new()
+        .spawn(move || {
+            let zero = 0 as libc::c_ulong;
+            let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS, zero, zero, zero, zero) };
+            check(bits as i64, "PR_GET_SECUREBITS")?;
+            check(
+                unsafe {
+                    libc::prctl(
+                        libc::PR_SET_SECUREBITS,
+                        (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
+                        zero,
+                        zero,
+                        zero,
+                    )
+                } as i64,
+                "PR_SET_SECUREBITS",
+            )?;
             unsafe {
-                libc::prctl(
-                    libc::PR_SET_SECUREBITS,
-                    (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
-                )
-            } as i64,
-            "PR_SET_SECUREBITS",
-        )?;
-        unsafe {
-            libc::setfsgid(gid);
-            libc::setfsuid(uid);
-        }
-        // Both calls return the previous ID, so a repeat reports the current one.
-        if unsafe { libc::setfsgid(gid) } as u32 != gid
-            || unsafe { libc::setfsuid(uid) } as u32 != uid
-        {
-            return Err(Error::new(
-                eyre!("failed to set filesystem IDs to {uid}:{gid}"),
-                ErrorKind::Filesystem,
-            ));
-        }
-        operation()
-    })
-    .join()
-    .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
+                libc::setfsgid(gid);
+                libc::setfsuid(uid);
+            }
+            // An all-ones ID queries the current value without changing it.
+            if unsafe { libc::setfsgid(u32::MAX) } as u32 != gid
+                || unsafe { libc::setfsuid(u32::MAX) } as u32 != uid
+            {
+                return Err(Error::new(
+                    eyre!("failed to set filesystem IDs to {uid}:{gid}"),
+                    ErrorKind::Filesystem,
+                ));
+            }
+            operation()
+        })
+        .with_kind(ErrorKind::Filesystem)?
+        .join()
+        .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
 }
 
-/// Mounts a filesystem whose stashed creator credentials carry the given filesystem IDs.
-pub fn mount_with_fs_ids(
-    fs_type: &str,
-    options: &str,
-    mountpoint: &Path,
-    readonly: bool,
-    uid: u32,
-    gid: u32,
-) -> Result<(), Error> {
-    let fs_type = cstr_str(fs_type)?;
-    let options = cstr_str(options)?;
-    let target = cstr_path(mountpoint)?;
-    with_fs_ids(uid, gid, move || {
+/// Creates a detached overlay with pinned lower layers ordered top to bottom.
+/// The mount retains the creating thread's filesystem credentials.
+pub(crate) fn create_overlay(
+    lower: &[OwnedFd],
+    upper: BorrowedFd,
+    work: BorrowedFd,
+) -> Result<DetachedMount, Error> {
+    let fs = fd_from_raw(
+        unsafe { libc::syscall(libc::SYS_fsopen, c"overlay".as_ptr(), libc::FSOPEN_CLOEXEC) }
+            as i64,
+        "fsopen overlay",
+    )?;
+    let set_layer = |key: &CStr, directory: BorrowedFd<'_>| {
         check(
             unsafe {
-                libc::mount(
-                    fs_type.as_ptr(),
-                    target.as_ptr(),
-                    fs_type.as_ptr(),
-                    if readonly { libc::MS_RDONLY } else { 0 },
-                    options.as_ptr() as *const libc::c_void,
+                libc::syscall(
+                    libc::SYS_fsconfig,
+                    fs.as_raw_fd(),
+                    libc::FSCONFIG_SET_FD as libc::c_uint,
+                    key.as_ptr(),
+                    std::ptr::null::<libc::c_void>(),
+                    directory.as_raw_fd(),
                 )
             } as i64,
-            "mount",
+            "fsconfig overlay layer",
         )
-    })
+    };
+    for directory in lower {
+        set_layer(c"lowerdir+", directory.as_fd())?;
+    }
+    set_layer(c"upperdir", upper)?;
+    set_layer(c"workdir", work)?;
+    check(
+        unsafe {
+            libc::syscall(
+                libc::SYS_fsconfig,
+                fs.as_raw_fd(),
+                libc::FSCONFIG_CMD_CREATE as libc::c_uint,
+                std::ptr::null::<libc::c_char>(),
+                std::ptr::null::<libc::c_void>(),
+                0,
+            )
+        } as i64,
+        "fsconfig create overlay",
+    )?;
+    let mount = fd_from_raw(
+        unsafe {
+            libc::syscall(
+                libc::SYS_fsmount,
+                fs.as_raw_fd(),
+                libc::FSMOUNT_CLOEXEC,
+                libc::MOUNT_ATTR_RELATIME as libc::c_uint,
+            )
+        } as i64,
+        "fsmount overlay",
+    )?;
+    Ok(DetachedMount::from_fd(mount))
 }
 
-/// A detached mount fd (from `open_tree`/`open_tree_attr`). Not visible at any
-/// path until [`DetachedMount::attach`]; dropping the fd discards it.
+/// A detached mount descriptor. Dropping it before attaching discards the mount.
 #[derive(Debug)]
 pub struct DetachedMount {
     fd: OwnedFd,

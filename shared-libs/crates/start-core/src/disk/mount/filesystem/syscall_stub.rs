@@ -48,7 +48,7 @@ pub fn open_beneath(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
-pub fn with_fs_ids<T: Send + 'static>(
+pub(crate) fn with_fs_ids<T: Send + 'static>(
     _uid: u32,
     _gid: u32,
     _operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
@@ -56,14 +56,11 @@ pub fn with_fs_ids<T: Send + 'static>(
     unsupported()
 }
 
-pub fn mount_with_fs_ids(
-    _fs_type: &str,
-    _options: &str,
-    _mountpoint: &Path,
-    _readonly: bool,
-    _uid: u32,
-    _gid: u32,
-) -> Result<(), Error> {
+pub(crate) fn create_overlay(
+    _lower: &[OwnedFd],
+    _upper: BorrowedFd,
+    _work: BorrowedFd,
+) -> Result<DetachedMount, Error> {
     unsupported()
 }
 

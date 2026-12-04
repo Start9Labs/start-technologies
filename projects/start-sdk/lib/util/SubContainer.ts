@@ -26,9 +26,9 @@ export type VolumeLayer<Manifest extends T.SDKManifest> = {
 /**
  * The image a subcontainer launches from, and the volume layers over it.
  *
- * The package owns its layers' contents, including invalidating them when
- * the image changes. A persisted layer must not be in use by any other
- * subcontainer, as a layer or persisted, while this one is mounted.
+ * The package owns invalidation when image inputs change. Keep layer
+ * directories stable until every subcontainer using them is destroyed.
+ * Writable layers must not overlap any other mounted layer.
  */
 export type SubContainerImage<Manifest extends T.SDKManifest> = {
   /** Must be declared in the manifest. */
@@ -40,7 +40,8 @@ export type SubContainerImage<Manifest extends T.SDKManifest> = {
   /**
    * Writable top layer kept after the subcontainer is destroyed, created if
    * absent. Later subcontainers can stack it through `layers`. Unset discards
-   * writes with the subcontainer. The subpath cannot be the volume root.
+   * writes with the subcontainer. Use a strict subdirectory without symlinks
+   * outside the reserved `.startos-overlay-work` directory.
    */
   persist?: VolumeLayer<Manifest> | null
 }

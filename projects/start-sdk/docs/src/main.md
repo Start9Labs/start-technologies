@@ -101,6 +101,8 @@ By default, subcontainers share `/dev` and `/sys` with the host. Setting `shared
 
 ### Volume Layers
 
+Volume layers require StartOS 0.4.3 or later. Keep the SDK's default OS version or declare at least `0.4.3` in the manifest.
+
 A subcontainer's root is an overlay of its image. Writes normally land in a temporary layer that is discarded when the subcontainer is destroyed. `persist` keeps that writable layer in a directory of one of your volumes instead, and `layers` stacks such directories, read-only, over the image of later subcontainers. Together they let a package extend an image at runtime — installing libraries or drivers with the image's own package manager — and reuse the result:
 
 ```typescript
@@ -117,11 +119,10 @@ await sdk.SubContainer.withTemp(effects, { imageId: 'my-app', persist: driversLa
 const appSub = sdk.SubContainer.of(effects, { imageId: 'my-app', layers: [driversLayer] }, mounts, 'my-app-sub')
 ```
 
-- **The package owns the layer.** StartOS never rebuilds or invalidates it. A layer built against one image can break on top of another (stale libraries or package databases), so record what it was built against — the package version, say — and delete and rebuild the directory when that changes. Its contents are ordinary files in the volume, readable and removable at `/media/startos/volumes/<volume>/<subpath>`.
-- **One writer at a time.** While a subcontainer persists a directory, no other subcontainer may use it, as a layer or persisted. The kernel does not prevent this, and the files each subcontainer sees become undefined.
-- **`persist` creates its directory**; a `layers` entry must already exist. A persisted directory cannot be the volume root.
-- **StartOS keeps overlay bookkeeping in `.startos-overlay-work`** at the root of a persisting volume. Leave it alone.
-- **Back layers up only if you mean to.** A dedicated volume left out of `sdk.setupBackups` keeps rebuildable layers out of backups; after a restore the directory is missing and the package builds it again.
+- **The package owns the layer.** StartOS never rebuilds or invalidates it. A layer built against one image can break on top of another (stale libraries or package databases), so record what it was built against — the package version, say — and delete and rebuild the directory when that changes. The retained directory is accessible at `/media/startos/volumes/<volume>/<subpath>`.
+- **Keep mounted layers stable.** Multiple subcontainers can read the same layer. A writable layer must not overlap any other mounted layer. Edit, replace, or delete the underlying directories only after all subcontainers using them are destroyed.
+- **`persist` creates its directory**; a `layers` entry must already exist. A persisted path must be a subdirectory with no symlink components. StartOS reserves `.startos-overlay-work` at the volume root for overlay bookkeeping.
+- **Rebuild layers after restore.** Keep rebuildable layers in a dedicated volume outside `sdk.setupBackups`. A raw overlay layer can store deletions as whiteouts and use privileged overlay xattrs; ordinary package backups do not preserve that format.
 - `layers` and `persist` are part of a daemon's `configHash`, so changing them restarts the daemon.
 
 ### Convention: Inline SubContainer.of()
