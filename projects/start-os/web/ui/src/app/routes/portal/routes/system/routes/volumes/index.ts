@@ -13,6 +13,7 @@ import {
 } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiButton, TuiHint, TuiIcon } from '@taiga-ui/core'
+import { TuiSkeleton } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { filter, firstValueFrom } from 'rxjs'
 
@@ -110,9 +111,19 @@ import { DELETE_LOCAL } from './delete-local'
             </td>
           </tr>
         } @empty {
-          <tr>
-            <td colspan="6">{{ 'No shared volumes' | i18n }}</td>
-          </tr>
+          @if (volumes()) {
+            <tr>
+              <td colspan="6">{{ 'No shared volumes' | i18n }}</td>
+            </tr>
+          } @else {
+            @for (i of ['', '']; track $index) {
+              <tr>
+                <td colspan="6">
+                  <div [tuiSkeleton]="true">{{ 'Loading' | i18n }}</div>
+                </td>
+              </tr>
+            }
+          }
         }
       </table>
     </section>
@@ -183,6 +194,7 @@ import { DELETE_LOCAL } from './delete-local'
     TuiButton,
     TuiHint,
     TuiIcon,
+    TuiSkeleton,
     KeyValuePipe,
     TableComponent,
     VolumeStatus,
@@ -200,7 +212,7 @@ export default class Volumes {
   private readonly volumes$ =
     inject<PatchDB<DataModel>>(PatchDB).watch$('sharedVolumes')
 
-  protected readonly volumes = toSignal(this.volumes$, { initialValue: {} })
+  protected readonly volumes = toSignal(this.volumes$, { initialValue: null })
   protected readonly types = VOLUME_TYPES
   protected readonly path = volumePath
 

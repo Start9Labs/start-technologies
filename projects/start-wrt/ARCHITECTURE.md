@@ -79,7 +79,8 @@ responder on UDP 1900 + HTTP control on 49001), and a lease-expiry sweep. The
 protocol cores are shared from `start-core` (`net::port_map::server`, also used
 by StartTunnel); StartWRT's `GatewayBackend` impl maps forwards onto tagged UCI
 `redirect` sections (`_apf_*` options, invisible to manual published ports) and
-authorizes per device via a default-off DHCP-host flag (`_allow_pcp`). Renewals
+authorizes per device and profile via a default-off DHCP-host option
+(`_allow_pcp`) naming the profile interface it was granted on. Renewals
 are tracked in memory to avoid flash writes; UCI is only written on
 create/change/remove. The OpenWrt image must **not** ship `miniupnpd` — it
 would conflict on these ports and manage forwards outside the UCI model.
