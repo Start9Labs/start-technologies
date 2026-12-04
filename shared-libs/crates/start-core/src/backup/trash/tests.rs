@@ -50,6 +50,56 @@ async fn aliases_of_the_same_target_join_one_sweep() {
     assert!(!has_trash(&directory).await);
 }
 
+#[test]
+fn queued_sweep_stops_only_after_its_last_waiter_drops() {
+    use crate::util::cleanup::{FILESYSTEM_CLEANUP_TEST_LOCK, wait_for_filesystem_cleanup};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+            wait_for_filesystem_cleanup().await;
+            for keep_waiter in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let trash = trash_dir(root.path());
+                std::fs::create_dir(&trash).unwrap();
+                let entry = trash.join("abandoned-backup");
+                std::fs::write(&entry, b"old").unwrap();
+                let sweep = ensure_sweep(Directory(root.path().to_owned()))
+                    .await
+                    .unwrap();
+                let retained = keep_waiter.then(|| sweep.clone());
+                let (started, running) = tokio::sync::oneshot::channel();
+                let (release, released) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+                running.await.unwrap();
+                let mut sweep = Box::pin(sweep);
+                assert!(futures::poll!(&mut sweep).is_pending());
+                drop(sweep);
+                let drain = wait_for_filesystem_cleanup();
+                tokio::pin!(drain);
+                assert!(futures::poll!(&mut drain).is_pending());
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                drain.await;
+                assert_eq!(entry.exists(), !keep_waiter);
+                if let Some(retained) = retained {
+                    retained.await.unwrap();
+                }
+                sweep_until_clear(&Directory(root.path().to_owned()))
+                    .await
+                    .unwrap();
+                assert!(!trash.exists());
+            }
+        });
+}
+
 #[tokio::test]
 async fn trash_moves_stay_on_the_target() {
     let root = tempfile::tempdir().unwrap();

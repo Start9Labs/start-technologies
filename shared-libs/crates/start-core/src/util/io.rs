@@ -1871,7 +1871,11 @@ pub(crate) async fn file_identity(path: impl AsRef<Path>) -> Result<(u64, u64), 
     let metadata = tokio::fs::metadata(path)
         .await
         .with_ctx(|_| (ErrorKind::Filesystem, path.display().to_string()))?;
-    Ok((metadata.dev(), metadata.ino()))
+    Ok(metadata_identity(&metadata))
+}
+
+pub(super) fn metadata_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
 }
 
 /// Detects overlapping directory identities across symlinks and mount aliases.

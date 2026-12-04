@@ -5,6 +5,7 @@ use std::sync::Arc;
 use confined_fs::Dir;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, WeakShared};
+use tokio_util::sync::CancellationToken;
 
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::prelude::*;
@@ -12,12 +13,7 @@ use crate::rpc_continuations::Guid;
 use crate::util::io::{blocking_fs, blocking_fs_at};
 use crate::util::sync::SyncMutex;
 
-/// Deleting a backup is an unlink per encrypted file — hours on a large backup,
-/// depending on the target's filesystem — so deletion instead atomically renames
-/// the backup into this hidden dir at the target root and a background sweep
-/// unlinks the contents. A sweep interrupted by shutdown or an unplugged drive
-/// leaves the trash in place; the next sweep of the same target (one runs before
-/// any backup to it) picks it up.
+/// Holds discarded backups until a sweep reclaims their space.
 pub const TRASH_DIR_NAME: &str = ".startos-trash";
 
 #[cfg(test)]
@@ -55,10 +51,7 @@ lazy_static::lazy_static! {
         SyncMutex::new(BTreeMap::new());
 }
 
-/// Unlink everything in the target's trash, then return. A joined sweep that
-/// started before the caller's dir landed in the trash may finish without having
-/// seen it, so loop until the trash is actually gone. Mount retention ends with
-/// the last waiter.
+/// Unlinks all trash on the target, including entries added during a sweep.
 pub async fn sweep_until_clear<G: GenericMountGuard + Clone>(guard: &G) -> Result<(), Error> {
     while has_trash(guard.path()).await {
         ensure_sweep(guard.clone())
@@ -87,16 +80,27 @@ async fn ensure_sweep<G: GenericMountGuard>(guard: G) -> Result<Shared<SweepFutu
     }))
 }
 
+/// Losing the last waiter stops traversal; teardown still joins in-flight I/O.
 async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
     let trash = trash_dir(guard.path());
-    blocking_fs_at(guard.path(), |root| {
-        match root.remove_dir_all(TRASH_DIR_NAME) {
+    let cancelled = CancellationToken::new();
+    let _cancel_on_drop = cancelled.clone().drop_guard();
+    blocking_fs_at(guard.path(), move |root| {
+        let result = root.remove_dir_all_checked(TRASH_DIR_NAME, || {
+            if cancelled.is_cancelled() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+        match result {
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
                     || e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
             result => result?,
         }
-        let _ = root.remove_dir(crate::disk::LEGACY_BACKUP_DIR_NAME);
+        if !cancelled.is_cancelled() {
+            let _ = root.remove_dir(crate::disk::LEGACY_BACKUP_DIR_NAME);
+        }
         Ok(())
     })
     .await

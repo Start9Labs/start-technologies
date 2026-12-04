@@ -130,6 +130,71 @@ async fn discarded_file_lock_result_is_joined_and_releases_its_lock() {
     wait_for_filesystem_cleanup().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn file_lock_aliases_share_async_admission() {
+    use crate::util::FileLock;
+
+    let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+    wait_for_filesystem_cleanup().await;
+    let directory = tempfile::tempdir().unwrap();
+    let root = confined_fs::Dir::open(directory.path()).unwrap();
+    let alias = confined_fs::Dir::open(root.pinned_path()).unwrap();
+    let held = FileLock::new_in(&root, "lock", true).await.unwrap();
+    let busy = FileLock::new_in(&alias, "lock", false).await.err().unwrap();
+    assert!(busy.source.is::<tokio::sync::TryLockError>());
+    let hardlink = directory.path().join("hardlink");
+    std::fs::hard_link(directory.path().join("lock"), &hardlink).unwrap();
+    let busy = FileLock::new(&hardlink, false).await.err().unwrap();
+    assert!(busy.source.is::<tokio::sync::TryLockError>());
+    held.unlock().await.unwrap();
+    FileLock::new_in(&alias, "lock", false)
+        .await
+        .unwrap()
+        .unlock()
+        .await
+        .unwrap();
+}
+
+#[test]
+fn dropping_a_file_lock_keeps_admission_until_kernel_unlock() {
+    use crate::util::FileLock;
+    use crate::util::io::file_identity;
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+            wait_for_filesystem_cleanup().await;
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("lock");
+            let held = FileLock::new(&path, true).await.unwrap();
+            let identity = file_identity(&path).await.unwrap();
+            let (started, running) = oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                released.recv().unwrap();
+            });
+            running.await.unwrap();
+            drop(held);
+            let busy = FileLock::internal_lock(identity, false).await.is_err();
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            wait_for_filesystem_cleanup().await;
+            assert!(busy);
+            FileLock::new(&path, false)
+                .await
+                .unwrap()
+                .unlock()
+                .await
+                .unwrap();
+        });
+}
+
 #[tokio::test]
 async fn temporary_directory_drop_cleanup_finishes_before_teardown_returns() {
     let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;

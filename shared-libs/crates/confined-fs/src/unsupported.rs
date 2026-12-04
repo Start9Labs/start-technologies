@@ -59,7 +59,7 @@ pub(crate) fn lstat(fd: &Fd, _: &OsStr) -> io::Result<Metadata> {
     match *fd {}
 }
 
-pub(crate) fn read_dir(fd: &Fd) -> io::Result<Vec<Entry>> {
+pub(crate) fn read_dir(fd: &Fd, _: &mut impl FnMut() -> io::Result<()>) -> io::Result<Vec<Entry>> {
     match *fd {}
 }
 
