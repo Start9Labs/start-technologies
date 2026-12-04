@@ -870,8 +870,9 @@ pub(crate) async fn published_images(store: &Path) -> Result<Vec<PathBuf>, Error
     Ok(images)
 }
 
-/// Startup finishes reserved recovery before exposing setup, initialization or runtime handlers.
+/// Startup runs reserved recovery before exposing setup, initialization or runtime handlers.
 /// Waiting for inherited image-store holders preserves active preparation staging.
+/// The caller logs failure; staging then waits for preparation's own recovery.
 pub(crate) async fn recover_unpublished_on_startup(config: &Path) -> Result<(), Error> {
     let _lease = reserve_image_store_in(config, true).await?;
     if let Some(store) = crate::fde::boot::existing_generation_store(config).await? {
