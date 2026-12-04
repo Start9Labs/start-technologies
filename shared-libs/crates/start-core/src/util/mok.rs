@@ -138,7 +138,7 @@ impl MokRequest {
     /// Rejects unsupported tools before the caller changes enrollment state or swap.
     pub(crate) async fn acquire_for_enrollment() -> Result<Self, Error> {
         let request = Self::acquire().await?;
-        request.require_auth_refresh().await?;
+        request.require_enrollment_support().await?;
         Ok(request)
     }
 
@@ -153,13 +153,17 @@ impl MokRequest {
         Ok(command)
     }
 
-    async fn require_auth_refresh(&self) -> Result<(), Error> {
+    async fn require_enrollment_support(&self) -> Result<(), Error> {
         let help = self
             .command()?
             .arg("--help")
             .invoke(ErrorKind::Bios)
             .await?;
-        if !String::from_utf8_lossy(&help).contains("--refresh-import-auth") {
+        let help = String::from_utf8_lossy(&help);
+        if !["--refresh-import-auth", "--test-import"]
+            .iter()
+            .all(|operation| help.contains(operation))
+        {
             return Err(Error::new(
                 eyre!("{}", t!("util.mok.unsupported-auth-refresh")),
                 ErrorKind::Bios,
@@ -168,10 +172,35 @@ impl MokRequest {
         Ok(())
     }
 
+    /// Observes pending membership independently of enrolled MOKs and firmware databases.
+    /// The caller keeps the certificate file stable through the probe.
+    pub(crate) async fn import_pending(&self, certificate: &Path) -> Result<bool, Error> {
+        self.require_enrollment_support().await?;
+        let output = self
+            .command()?
+            .arg("--test-import")
+            .arg(certificate)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        if output.stdout.is_empty() && output.stderr.is_empty() {
+            match output.status.code() {
+                Some(0) => return Ok(false),
+                Some(1) => return Ok(true),
+                _ => {}
+            }
+        }
+        super::check_command_output(output, ErrorKind::Bios, "mokutil --test-import")?;
+        Err(Error::new(
+            eyre!(t!("util.mok.invalid-status")),
+            ErrorKind::Bios,
+        ))
+    }
+
     /// Appends certificates and refreshes the shared native request authentication.
     /// A failed firmware write requires retry; pending membership does not confirm authentication.
     pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
-        self.require_auth_refresh().await?;
+        self.require_enrollment_support().await?;
         let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
         self.command()?
             .arg("--import")
@@ -324,7 +353,14 @@ mod enrollment_tests {
                 "failed",
                 Some("printf -- '--refresh-import-auth\\n'\nexit 1\n"),
             ),
-            ("supported", Some("printf -- '--refresh-import-auth\\n'\n")),
+            (
+                "refresh-only",
+                Some("printf -- '--refresh-import-auth\\n'\n"),
+            ),
+            (
+                "supported",
+                Some("printf -- '--refresh-import-auth --test-import\\n'\n"),
+            ),
         ] {
             let root = directory.path().join(name);
             std::fs::create_dir(&root).unwrap();

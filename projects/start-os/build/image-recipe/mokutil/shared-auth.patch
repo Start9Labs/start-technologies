@@ -10,25 +10,27 @@ The upstream OpenSSL linking exception applies to these modifications.
 
 --- a/src/mokutil.c
 +++ b/src/mokutil.c
-@@ -89,6 +89,8 @@
+@@ -89,6 +89,9 @@
  #define UNTRUST_MOK        (1 << 28)
  #define SET_SBAT           (1 << 29)
  #define SET_SSP            (1 << 30)
 +#define REFRESH_IMPORT_AUTH (1U << 31)
 +#define CANCEL_IMPORT     (1ULL << 32)
++#define TEST_IMPORT       (1ULL << 33)
  
  #define DEFAULT_CRYPT_METHOD SHA512_BASED
  #define DEFAULT_SALT_SIZE    SHA512_SALT_MAX
-@@ -121,6 +123,8 @@
+@@ -121,6 +124,9 @@
  	printf ("  --list-delete, -D\t\t\tList the keys to be deleted\n");
  	printf ("  --import, -i <der file...>\t\tImport keys\n");
  	printf ("  --delete, -D <der file...>\t\tDelete specific keys\n");
 +	printf ("  --refresh-import-auth\t\t\tRefresh the pending import password\n");
++	printf ("  --test-import <der file>\t\tTest pending import membership\n");
 +	printf ("  --cancel-import <der file>\t\tCancel only this pending certificate\n");
  	printf ("  --revoke-import\t\t\tRevoke the import request\n");
  	printf ("  --revoke-delete\t\t\tRevoke the delete request\n");
  	printf ("  --export, -x\t\t\t\tExport keys to files\n");
-@@ -446,107 +450,108 @@
+@@ -446,107 +452,108 @@
  }
  
  static int
@@ -46,10 +48,10 @@ The upstream OpenSSL linking exception applies to these modifications.
 -	uint32_t attributes = EFI_VARIABLE_NON_VOLATILE
 -			      | EFI_VARIABLE_BOOTSERVICE_ACCESS
 -			      | EFI_VARIABLE_RUNTIME_ACCESS;
--
+ 
 -	bzero (&pw_crypt, sizeof(pw_crypt_t));
 -	pw_crypt.method = DEFAULT_CRYPT_METHOD;
- 
+-
 -	switch (req) {
 -	case ENROLL_MOK:
 -		req_name = "MokNew";
@@ -211,7 +213,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  }
  
  static int
-@@ -909,6 +914,10 @@
+@@ -909,6 +916,10 @@
  			goto error;
  		}
  	} else {
@@ -222,7 +224,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  		list_size += old_req_data_size;
  	}
  	ret = -1;
-@@ -985,13 +994,16 @@
+@@ -985,13 +996,16 @@
  		if (is_valid_request (&efi_guid_x509_cert, mok, mok_size, req)) {
  			ptr += mok_size;
  			real_size += mok_size + sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t);
@@ -245,7 +247,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  			ptr -= sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t);
  		}
  
-@@ -1079,10 +1091,15 @@
+@@ -1079,10 +1093,15 @@
  		printf ("Skip hash\n");
  		ret = 0;
  		goto error;
@@ -265,7 +267,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	}
  
  	list_size = sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t) + hash_size;
-@@ -1099,9 +1116,10 @@
+@@ -1099,9 +1118,10 @@
  		list_size += old_req_data_size;
  		mok_list = build_mok_list (old_req_data, old_req_data_size,
  					   &mok_num);
@@ -278,7 +280,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  		for (unsigned int i = 0; i < mok_num; i++) {
  			efi_guid_t sigtype = mok_list[i].header->SignatureType;
  			if (efi_guid_cmp (&sigtype, &hash_type) == 0) {
-@@ -1142,32 +1160,19 @@
+@@ -1142,32 +1162,19 @@
  			memcpy (ptr, old_req_data, old_req_data_size);
  		}
  	} else {
@@ -324,7 +326,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	}
  
  	if (update_request (new_list, list_size, req, pw_hash_file, root_pw) < 0) {
-@@ -1189,12 +1194,7 @@
+@@ -1189,12 +1196,7 @@
  static int
  revoke_request (const MokRequest req)
  {
@@ -338,7 +340,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  }
  
  static int
-@@ -1524,28 +1524,50 @@
+@@ -1524,28 +1526,79 @@
  }
  
  static int
@@ -378,7 +380,6 @@ The upstream OpenSSL linking exception applies to these modifications.
 -	if (!is_valid_cert (key, read_size)) {
 -		fprintf (stderr, "Not a valid x509 certificate\n");
 -		goto error;
--	}
 +static int
 +cancel_import (const char *filename)
 +{
@@ -394,6 +395,35 @@ The upstream OpenSSL linking exception applies to these modifications.
 +}
 +
 +static int
++test_import (const char *filename)
++{
++	void *certificate = NULL;
++	uint8_t *data = NULL;
++	size_t certificate_size, size;
++	uint32_t attributes;
++	int ret = -1;
++
++	if (read_certificate (filename, &certificate, &certificate_size) < 0)
++		return -1;
++	if (efi_get_variable (efi_guid_shim, "MokNew", &data, &size, &attributes) < 0) {
++		if (errno == ENOENT)
++			ret = 0;
++		else
++			fprintf (stderr, "Failed to read MokNew: %m\n");
++		goto out;
++	}
++	if (validate_signature_lists (data, size) < 0) {
++		fprintf (stderr, "Invalid MokNew signature lists\n");
++		goto out;
+ 	}
++	ret = check_one_duplicate (&efi_guid_x509_cert, certificate, certificate_size, data, size);
++out:
++	free (data);
++	free (certificate);
++	return ret;
++}
++
++static int
 +test_key (const MokRequest req, const char *key_file)
 +{
 +	void *key = NULL;
@@ -405,7 +435,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  
  	if (check_keyring && is_in_trusted_keyring (key, read_size)) {
  		fprintf (stderr, "%s is already in the built-in trusted keyring\n",
-@@ -1577,9 +1599,6 @@
+@@ -1577,9 +1630,6 @@
  	if (key)
  		free (key);
  
@@ -415,31 +445,38 @@ The upstream OpenSSL linking exception applies to these modifications.
  	return ret;
  }
  
-@@ -1825,7 +1844,8 @@
+@@ -1825,7 +1875,9 @@
  	char *timeout = NULL;
  	const char *option;
  	int c, i, f_ind, total = 0;
 -	unsigned int command = 0;
 +	uint64_t command = 0;
 +	const char *cancel_file = NULL;
++	const char *test_import_file = NULL;
  	int use_root_pw = 0;
  	uint8_t verbosity = 0;
  	uint8_t fb_verbosity = 0;
-@@ -1847,6 +1867,8 @@
+@@ -1847,6 +1899,9 @@
  			{"list-delete",	       no_argument,       0, 'D'},
  			{"import",             required_argument, 0, 'i'},
  			{"delete",             required_argument, 0, 'd'},
 +			{"refresh-import-auth", no_argument,       0, 0  },
 +			{"cancel-import",       required_argument, 0, 0  },
++			{"test-import",         required_argument, 0, 0  },
  			{"revoke-import",      no_argument,       0, 0  },
  			{"revoke-delete",      no_argument,       0, 0  },
  			{"export",             no_argument,       0, 'x'},
-@@ -1898,7 +1920,14 @@
+@@ -1898,7 +1953,19 @@
  		switch (c) {
  		case 0:
  			option = long_options[option_index].name;
 -			if (strcmp (option, "revoke-import") == 0) {
-+			if (strcmp (option, "cancel-import") == 0) {
++			if (strcmp (option, "test-import") == 0) {
++				if (test_import_file)
++					command |= HELP;
++				test_import_file = optarg;
++				command |= TEST_IMPORT;
++			} else if (strcmp (option, "cancel-import") == 0) {
 +				if (cancel_file)
 +					command |= HELP;
 +				cancel_file = optarg;
@@ -450,11 +487,12 @@ The upstream OpenSSL linking exception applies to these modifications.
  				command |= REVOKE_IMPORT;
  			} else if (strcmp (option, "revoke-delete") == 0) {
  				command |= REVOKE_DELETE;
-@@ -2155,6 +2184,11 @@
+@@ -2155,6 +2222,12 @@
  
  	if (pw_hash_file && use_root_pw)
  		command |= HELP;
-+	if ((command & CANCEL_IMPORT) && command != CANCEL_IMPORT) {
++	if (((command & CANCEL_IMPORT) && command != CANCEL_IMPORT) ||
++	    ((command & TEST_IMPORT) && command != TEST_IMPORT)) {
 +		print_help ();
 +		ret = -1;
 +		goto out;
@@ -462,7 +500,16 @@ The upstream OpenSSL linking exception applies to these modifications.
  
  	if (!(command & HELP) && !efi_variables_supported ()) {
  		fprintf (stderr, "EFI variables are not supported on this system\n");
-@@ -2222,6 +2256,12 @@
+@@ -2164,7 +2237,7 @@
+ 	if (db_name != MOK_LIST_RT && !(command & ~MOKX))
+ 		command |= LIST_ENROLLED;
+ 
+-	sb_check = !(command & HELP || command & TEST_KEY ||
++	sb_check = !(command & HELP || command & TEST_KEY || command & TEST_IMPORT ||
+ 		     command & VERBOSITY || command & TIMEOUT ||
+ 		     command & FB_VERBOSITY || command & FB_NOREBOOT);
+ 	if (sb_check) {
+@@ -2222,6 +2295,12 @@
  			ret = issue_hash_request (hash_str, DELETE_MOK,
  						  pw_hash_file, use_root_pw);
  			break;
@@ -474,6 +521,16 @@ The upstream OpenSSL linking exception applies to these modifications.
 +			break;
  		case REVOKE_IMPORT:
  			ret = revoke_request (ENROLL_MOK);
+ 			break;
+@@ -2247,6 +2326,9 @@
+ 		case SB_STATE:
+ 			ret = sb_state ();
+ 			break;
++		case TEST_IMPORT:
++			ret = test_import (test_import_file);
++			break;
+ 		case TEST_KEY:
+ 			ret = test_key (ENROLL_MOK, key_file);
  			break;
 --- a/src/util.c
 +++ b/src/util.c
@@ -891,7 +948,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  \fBmokutil\fR [--revoke-import]
          ([--mokx | -X])
  .br
-@@ -109,6 +114,20 @@
+@@ -109,6 +114,26 @@
  Collect the following files and form a deleting request to shim. The files must be
  in DER format.
  .TP
@@ -899,6 +956,12 @@ The upstream OpenSSL linking exception applies to these modifications.
 +Update the password for a nonempty pending import request. All pending request
 +bytes remain unchanged, including unrecognized signature lists. A failed
 +firmware write requires retry; pending membership does not confirm authentication.
++.TP
++\fB--test-import\fR
++Test byte-identical DER certificate membership in MokNew independently of enrolled
++or blocked keys. Exit 1 indicates membership, 0 absence, and 255 a read or format
++error. Successful observations emit no output. The caller must keep the certificate
++stable and exclude concurrent request writers through use of the observation.
 +.TP
 +\fB--cancel-import\fR
 +Remove every byte-identical instance of the DER certificate from the pending

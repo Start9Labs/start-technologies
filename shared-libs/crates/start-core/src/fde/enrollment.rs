@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use openssl::pkey::{PKey, Private};
 use openssl::x509::X509;
@@ -25,8 +25,70 @@ use crate::util::mok::{DKMS_MOK_PUB, MokEnrollment, MokRequest, enrollment_statu
 use crate::util::serde::Pem;
 use crate::util::{GeneralBoxedGuard, Invoke, new_guid};
 
-/// Reserves shared MOK authentication before import; presence does not attest enrollment.
-pub(crate) const REQUEST_CERTIFICATE: &str = "/media/startos/config/fde/enrollment.der";
+const REQUEST_DIRECTORY: &str = "/media/startos/config/fde";
+
+struct RequestCertificates([PathBuf; 2]);
+
+impl RequestCertificates {
+    fn new(directory: &Path) -> Self {
+        Self([
+            directory.join("enrollment.der"),
+            directory.join("enrollment-modules.der"),
+        ])
+    }
+
+    async fn is_live(&self, request: &MokRequest) -> Result<bool, Error> {
+        let mut live = false;
+        for path in &self.0 {
+            if request_marker(path).await? {
+                live |= request.import_pending(path).await?;
+            }
+        }
+        Ok(live)
+    }
+
+    /// Records stable subjects before mutation; pending coverage cannot be replaced.
+    async fn reserve<'a>(
+        &self,
+        request: &MokRequest,
+        image: &[u8],
+        modules: Option<&[u8]>,
+        approval_code: Option<&'a str>,
+    ) -> Result<&'a str, Error> {
+        let code = approval_code.ok_or_else(|| {
+            Error::new(
+                eyre!(t!("fde.enrollment.trusted-reenrollment")),
+                ErrorKind::Bios,
+            )
+        })?;
+        let subjects = [Some(image), modules];
+        for (path, proposed) in self.0.iter().zip(subjects) {
+            if request_marker(path).await?
+                && request.import_pending(path).await?
+                && proposed != Some(tokio::fs::read(path).await?.as_slice())
+            {
+                return Err(Error::new(
+                    eyre!(t!("error.invalid-request")),
+                    ErrorKind::Bios,
+                ));
+            }
+        }
+        for (path, subject) in self.0.iter().zip(subjects).rev() {
+            match subject {
+                Some(bytes) => write_file_private_atomic(path, bytes).await?,
+                None => delete_file(path).await?,
+            }
+        }
+        Ok(code)
+    }
+
+    async fn clear(&self) -> Result<(), Error> {
+        for path in self.0.iter().rev() {
+            delete_file(path).await?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Enrollment {
@@ -75,8 +137,10 @@ pub struct FdeEnrollmentProgress {
 }
 rpc_toolkit::reflect_ts!(FdeEnrollmentProgress);
 
-pub(crate) async fn owns_enrollment_request(_request: &MokRequest) -> Result<bool, Error> {
-    request_marker(Path::new(REQUEST_CERTIFICATE)).await
+pub(crate) async fn owns_enrollment_request(request: &MokRequest) -> Result<bool, Error> {
+    RequestCertificates::new(Path::new(REQUEST_DIRECTORY))
+        .is_live(request)
+        .await
 }
 
 fn requires_authentication_request(enrollment: MokEnrollment, approval_code: Option<&str>) -> bool {
@@ -167,22 +231,6 @@ fn require_hardware(secure_boot: bool, tpm_version: Option<&str>) -> Result<(), 
     }
 }
 
-async fn reserve_request<'a>(
-    path: &Path,
-    certificate: &[u8],
-    approval_code: Option<&'a str>,
-) -> Result<&'a str, Error> {
-    let Some(code) = approval_code else {
-        delete_file(path).await?;
-        return Err(Error::new(
-            eyre!(t!("fde.enrollment.trusted-reenrollment")),
-            ErrorKind::Bios,
-        ));
-    };
-    write_file_private_atomic(path, certificate).await?;
-    Ok(code)
-}
-
 /// Begins enrollment and prepares administrator authority after firmware approval.
 /// Requires an acknowledged generic-UEFI enable request; activation remains separate.
 pub async fn begin(
@@ -269,10 +317,18 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
     let image_certificate = workspace.join("image.der");
     let certificate = enrollment.image_certificate.to_der()?;
     write_file_private_atomic(&image_certificate, &certificate).await?;
+    let modules = if request_marker(Path::new(DKMS_MOK_PUB)).await? {
+        Some(tokio::fs::read(DKMS_MOK_PUB).await?)
+    } else {
+        None
+    };
     let mut required = vec![(CertificatePurpose::Image, image_certificate)];
-    if request_marker(Path::new(DKMS_MOK_PUB)).await? {
-        required.push((CertificatePurpose::Modules, DKMS_MOK_PUB.into()));
+    if let Some(bytes) = &modules {
+        let path = workspace.join("modules.der");
+        write_file_private_atomic(&path, bytes).await?;
+        required.push((CertificatePurpose::Modules, path));
     }
+    let reservation = RequestCertificates::new(Path::new(REQUEST_DIRECTORY));
     let mut pending = Vec::new();
     let mut needs_request = false;
     for (_, certificate) in &required {
@@ -284,12 +340,14 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
         }
     }
     if needs_request {
-        let code = reserve_request(
-            Path::new(REQUEST_CERTIFICATE),
-            &certificate,
-            enrollment.approval_code.as_deref(),
-        )
-        .await?;
+        let code = reservation
+            .reserve(
+                request,
+                &certificate,
+                modules.as_deref(),
+                enrollment.approval_code.as_deref(),
+            )
+            .await?;
         let hash = crate::util::crypto::shadow_password_hash(code)?;
         request.submit(&pending, &hash).await?;
     }
@@ -313,7 +371,7 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
     let firmware_enrolled = certificates
         .iter()
         .all(|certificate| certificate.enrollment == MokEnrollment::Enrolled);
-    if firmware_enrolled {
+    if firmware_enrolled && !reservation.is_live(request).await? {
         enrollment.approval_code = None;
         ctx.db
             .mutate(|db| {
@@ -323,7 +381,7 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
             })
             .await
             .result?;
-        delete_file(REQUEST_CERTIFICATE).await?;
+        reservation.clear().await?;
     }
     workspace.delete().await?;
     memory.check()?;
@@ -396,24 +454,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_import_never_keeps_a_shared_authentication_reservation() {
-        let directory = tempfile::tempdir().unwrap();
-        let marker = directory.path().join("request.der");
-        let certificate = b"public certificate";
-        assert!(reserve_request(&marker, certificate, None).await.is_err());
-        assert!(!marker.exists());
-        assert_eq!(
-            reserve_request(&marker, certificate, Some("approval"))
-                .await
-                .unwrap(),
-            "approval"
-        );
-        assert_eq!(std::fs::read(&marker).unwrap(), certificate);
-        assert!(reserve_request(&marker, certificate, None).await.is_err());
-        assert!(!marker.exists());
-    }
-
-    #[tokio::test]
     async fn request_ownership_is_intent_not_enrollment_and_rejects_symlinks() {
         let directory = tempfile::tempdir().unwrap();
         let marker = directory.path().join("request.der");
@@ -423,6 +463,84 @@ mod tests {
         std::fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink("/dev/null", &marker).unwrap();
         assert!(request_marker(&marker).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the native mokutil component fixture"]
+    async fn native_reserved_subjects_survive_root_changes_and_release_abandoned_requests() {
+        let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+        let directory = root.join("reservation");
+        std::fs::create_dir(&directory).unwrap();
+        let reservation = RequestCertificates::new(&directory);
+        let lease = MokRequest::acquire().await.unwrap();
+        let image = std::fs::read(root.join("certificate.der")).unwrap();
+        let module_path = root.join("other.der");
+        let modules = std::fs::read(&module_path).unwrap();
+        let replacement_path = root.join("replacement.der");
+        let replacement = std::fs::read(&replacement_path).unwrap();
+        let variables = root.join("efivars");
+        let pending = variables.join("MokNew-605dab50-e046-4300-abb6-3dd810dd8b23");
+        let enrolled = variables.join("MokListRT-605dab50-e046-4300-abb6-3dd810dd8b23");
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        assert_eq!(
+            reservation
+                .reserve(&lease, &image, Some(&modules), Some("approval"))
+                .await
+                .unwrap(),
+            "approval"
+        );
+        assert_eq!(std::fs::read(&reservation.0[0]).unwrap(), image);
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        assert!(reservation.is_live(&lease).await.unwrap());
+        let submitted = std::fs::read(&pending).unwrap();
+        std::fs::remove_file(&pending).unwrap();
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        assert!(reservation.0.iter().all(|path| path.exists()));
+        std::fs::write(&pending, submitted).unwrap();
+        std::fs::remove_file(&module_path).unwrap();
+        assert!(reservation.is_live(&lease).await.unwrap());
+        std::fs::write(&enrolled, std::fs::read(&pending).unwrap()).unwrap();
+        assert_eq!(
+            enrollment_status(&reservation.0[1]).await.unwrap(),
+            MokEnrollment::Enrolled
+        );
+        assert!(reservation.is_live(&lease).await.unwrap());
+        assert!(
+            reservation
+                .reserve(&lease, &replacement, Some(&replacement), Some("approval"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&reservation.0[0]).unwrap(), image);
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        assert!(
+            reservation
+                .reserve(&lease, &image, Some(&modules), None)
+                .await
+                .is_err()
+        );
+        assert!(reservation.is_live(&lease).await.unwrap());
+        reservation
+            .reserve(&lease, &image, Some(&modules), Some("approval"))
+            .await
+            .unwrap();
+        std::fs::remove_file(&reservation.0[0]).unwrap();
+        assert!(reservation.is_live(&lease).await.unwrap());
+        let original = std::fs::read(&pending).unwrap();
+        std::fs::write(&pending, [original.as_slice(), b"malformed tail"].concat()).unwrap();
+        assert!(reservation.is_live(&lease).await.is_err());
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        std::fs::remove_file(&pending).unwrap();
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        let hash = std::fs::read_to_string(root.join("new.hash")).unwrap();
+        lease
+            .submit(&[replacement_path.clone()], hash.trim())
+            .await
+            .unwrap();
+        assert!(lease.import_pending(&replacement_path).await.unwrap());
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        reservation.clear().await.unwrap();
+        assert!(reservation.0.iter().all(|path| !path.exists()));
     }
 
     #[tokio::test]

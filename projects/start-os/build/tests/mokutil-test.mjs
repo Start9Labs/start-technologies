@@ -16,6 +16,7 @@ import {
   variable,
   newHash,
   createCertificate,
+  nativeRequest,
 } from './mokutil-fixture.mjs'
 import './mokutil-cancel-test.mjs'
 
@@ -114,7 +115,94 @@ test('failed native authentication writes preserve shared imports; stock cleanup
   }
 })
 
+test('pending import observation is independent of enrolled and blocked certificate state', t => {
+  const f = fixture(t)
+  const request = variable(f.efivars, 'MokNew')
+  const original = readFileSync(request)
+  const auth = readFileSync(variable(f.efivars, 'MokAuth'))
+  for (const name of ['MokListRT', 'MokListXRT']) {
+    writeFileSync(variable(f.efivars, name), original)
+    const result = f.run(['--test-import', f.certificate])
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, '')
+  }
+  rmSync(request)
+  const absent = f.run(['--test-import', f.certificate])
+  assert.equal(absent.status, 0, absent.stderr)
+  assert.equal(absent.stdout, '')
+  assert.equal(absent.stderr, '')
+  assert.deepEqual(readFileSync(variable(f.efivars, 'MokAuth')), auth)
+  assert.deepEqual(readFileSync(variable(f.efivars, 'MokListRT')), original)
+})
+
+test('pending import observation rejects unreadable and malformed inputs without mutation', t => {
+  const f = fixture(t)
+  const request = variable(f.efivars, 'MokNew')
+  const original = readFileSync(request)
+  const auth = readFileSync(variable(f.efivars, 'MokAuth'))
+  const bad = join(f.root, 'invalid.der')
+  writeFileSync(bad, 'not a certificate')
+  for (const file of [bad, join(f.root, 'missing.der')]) {
+    assert.equal(f.run(['--test-import', file]).status, 255)
+    assert.deepEqual(readFileSync(request), original)
+  }
+  const broken = Buffer.concat([original, Buffer.from('broken tail')])
+  writeFileSync(request, broken)
+  assert.equal(f.run(['--test-import', f.certificate]).status, 255)
+  assert.deepEqual(readFileSync(request), broken)
+  rmSync(request)
+  mkdirSync(request)
+  assert.equal(f.run(['--test-import', f.certificate]).status, 255)
+  assert.deepEqual(readFileSync(variable(f.efivars, 'MokAuth')), auth)
+  for (const args of [
+    ['--test-import', f.certificate, '--import', f.certificate],
+    ['--test-import', f.certificate, '--test-import', f.certificate],
+    ['--test-import', f.certificate, '--mokx'],
+  ])
+    assert.equal(f.run(args).status, 255)
+})
+
 const productionBinary = process.env.FDE_MOK_TEST_BINARY
+
+test(
+  'production native reserved subjects survive root changes and release abandoned requests',
+  { skip: !productionBinary },
+  t => {
+    const f = fixture(t)
+    const other = createCertificate(f.root, 'other')
+    createCertificate(f.root, 'replacement')
+    const original = readFileSync(variable(f.efivars, 'MokNew'))
+    const modules = nativeRequest(f, ['--import', other])
+    writeFileSync(variable(f.efivars, 'MokListRT'), original)
+    writeFileSync(
+      variable(f.efivars, 'MokNew'),
+      Buffer.concat([original.subarray(0, 4), modules]),
+    )
+    const result = spawnSync(
+      productionBinary,
+      [
+        '--exact',
+        'fde::enrollment::tests::native_reserved_subjects_survive_root_changes_and_release_abandoned_requests',
+        '--ignored',
+        '--nocapture',
+      ],
+      {
+        env: {
+          ...process.env,
+          FDE_MOK_NATIVE_ROOT: f.root,
+          EFIVARFS_PATH: `${f.efivars}/`,
+          LC_ALL: 'C',
+          LD_PRELOAD: process.env.MOKUTIL_EFIVAR_FIXTURE,
+        },
+        encoding: 'utf8',
+        timeout: 30000,
+      },
+    )
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /1 passed; 0 failed/)
+  },
+)
 for (const name of [
   'native_pending_refresh_preserves_subjects_and_changes_authentication',
   'native_unpatched_tool_rejects_before_request_mutation',

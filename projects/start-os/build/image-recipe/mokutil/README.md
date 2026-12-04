@@ -7,6 +7,12 @@ never links these sources. The installed corresponding-source archive includes
 the patch, native Debian build files, component revision and exact Start9 build
 and source-acquisition scripts.
 
+`--test-import certificate.der` observes byte-identical membership in `MokNew`,
+independently of enrolled and blocked keys. It validates the entire native
+signature-list framing first. Exit 1 means pending, 0 absent, and 255 a read or
+format error; successful observations emit no output. StartOS consumes this under
+its MOK lease to distinguish live FDE authentication ownership from abandoned intent.
+
 `--refresh-import-auth` retains the complete opaque pending request while
 refreshing its native authentication. `--cancel-import certificate.der` removes
 all byte-identical pending X509 entries for that certificate. Other entries,
