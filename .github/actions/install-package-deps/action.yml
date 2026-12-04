@@ -14,11 +14,16 @@ inputs:
   branch:
     description: 'Branch being built. The preview branch retargets git dependencies that have one.'
     required: false
-    default: ${{ github.head_ref || github.ref_name }}
+    default: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}
+outputs:
+  start-cli-channel:
+    description: 'The start-cli channel for this branch.'
+    value: ${{ steps.install.outputs.start-cli-channel }}
 runs:
   using: 'composite'
   steps:
     - name: Install package dependencies
+      id: install
       env:
         SDK_SOURCE: ${{ inputs.sdk-source }}
         BRANCH: ${{ inputs.branch }}

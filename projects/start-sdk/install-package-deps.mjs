@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-// Usage: node install-package-deps.mjs [--branch <name>] [--sdk-source <git url>]
-// Installs the dependencies of the service package in the working directory.
-// A lockfile SDK pin without an integrity hash that npm does not serve is built
-// from this checkout, or from --sdk-source's master, and installed through
-// unpublished-sdk.mjs. On the preview branch, each locked git dependency whose
-// repository has a preview branch installs at its tip. package.json and
-// package-lock.json are left as committed, older than node_modules.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
+  appendFileSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -31,25 +26,43 @@ const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
 const previewBranch = 'preview'
+const preview = branch === previewBranch
+const manifestPath = 'package.json'
+const lockPath = 'package-lock.json'
+const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+let runningChild
+let interrupted
 
 class Failure extends Error {}
 
 function currentBranch() {
   const { status, stdout } = spawnSync(
     'git',
-    ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+    ['symbolic-ref', '--quiet', 'HEAD'],
     { encoding: 'utf8' },
   )
-  return status === 0 ? stdout.trim() : ''
+  return status === 0 ? stdout.trim().replace(/^refs\/heads\//, '') : ''
 }
 
-function run(command, args, options = {}) {
-  const { status, error } = spawnSync(command, args, {
-    stdio: 'inherit',
-    ...options,
-  })
-  if (error) throw new Failure(`${command}: ${error.message}`)
-  if (status !== 0) throw new Failure(`${command} ${args.join(' ')} failed`)
+function interrupt(signal) {
+  interrupted ??= signal
+  runningChild?.kill(signal)
+}
+
+async function run(command, args) {
+  if (interrupted) throw new Failure(`Interrupted by ${interrupted}`)
+
+  const child = spawn(command, args, { stdio: 'inherit' })
+  runningChild = child
+  try {
+    const [status, signal] = await once(child, 'close').catch(error => {
+      throw new Failure(`${command}: ${error.message}`)
+    })
+    if (interrupted || status !== 0)
+      throw new Failure(`${command} failed (${interrupted ?? signal ?? status})`)
+  } finally {
+    runningChild = undefined
+  }
 }
 
 // An SSH or git:// URL becomes HTTPS, which CI can read without credentials.
@@ -95,9 +108,8 @@ function retargetDependency(pkg, name, spec) {
     typeof existing === 'object' ? { ...existing, '.': override } : override
 }
 
-// Rewrites package.json and the lock in place; returns `<name> <commit>` lines.
-function retargetGitDependencies(lock) {
-  const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+function previewEdits(lock) {
+  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const entriesByName = new Map()
   for (const [path, entry] of Object.entries(lock.packages ?? {})) {
     const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
@@ -106,7 +118,7 @@ function retargetGitDependencies(lock) {
     entriesByName.get(name).push(entry)
   }
 
-  const ref = `refs/heads/${branch}`
+  const ref = `refs/heads/${previewBranch}`
   const commits = new Map()
   const retargeted = []
   for (const [name, entries] of entriesByName) {
@@ -129,32 +141,33 @@ function retargetGitDependencies(lock) {
     for (const entry of entries) delete entry.resolved
     retargeted.push(`${name} ${commit}`)
   }
-  if (retargeted.length) {
-    writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`)
-    writeFileSync('package-lock.json', `${JSON.stringify(lock, null, 2)}\n`)
-  }
-  return retargeted
+  if (!retargeted.length) return []
+  console.log(`Installing from ${previewBranch}:\n${retargeted.join('\n')}`)
+  return [
+    [manifestPath, `${JSON.stringify(pkg, null, 2)}\n`],
+    [lockPath, `${JSON.stringify(lock, null, 2)}\n`],
+  ]
 }
 
 function isPublished(version) {
-  const { status, stdout, stderr } = spawnSync(
+  const { error, status, stdout, stderr } = spawnSync(
     'npm',
     ['view', `${sdkName}@${version}`, 'version'],
     { encoding: 'utf8' },
   )
+  if (error) throw new Failure(`npm: ${error.message}`)
   if (status === 0) return true
   const output = `${stdout}${stderr}`
   if (output.includes('E404')) return false
   throw new Failure(output.trim())
 }
 
-// Returns the directory holding start-sdk.tgz and unpublished-sdk.mjs.
-function buildSdk(version, scratch) {
+async function buildSdk(version, scratch) {
   let sdk = dirname(fileURLToPath(import.meta.url))
   let builder = 'this start-technologies checkout'
   if (sdkSource) {
     const source = join(scratch, 'start-technologies')
-    run('git', [
+    await run('git', [
       'clone',
       '--quiet',
       '--branch',
@@ -166,7 +179,7 @@ function buildSdk(version, scratch) {
       sdkSource,
       source,
     ])
-    run('git', [
+    await run('git', [
       '-C',
       source,
       'sparse-checkout',
@@ -182,7 +195,7 @@ function buildSdk(version, scratch) {
   console.log(
     `${sdkName} ${version} is not published; building it from ${builder}.`,
   )
-  run('make', ['-C', sdk, 'start-sdk.tgz'])
+  await run('make', ['-C', sdk, 'start-sdk.tgz'])
   const built = JSON.parse(
     execFileSync(
       'tar',
@@ -199,46 +212,71 @@ function buildSdk(version, scratch) {
   return sdk
 }
 
-const committed = ['package.json', 'package-lock.json']
-  .filter(file => existsSync(file))
-  .map(file => ({ file, bytes: readFileSync(file), stat: statSync(file) }))
-const scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
-try {
-  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
-  let install = ['ci']
-  if (branch === previewBranch) {
-    const retargeted = retargetGitDependencies(lock)
-    if (retargeted.length) {
-      console.log(`Installing from ${branch}:\n${retargeted.join('\n')}`)
-      install = ['install', '--no-audit', '--no-fund']
+function setInstalledTime(time) {
+  if (existsSync('node_modules')) utimesSync('node_modules', time, time)
+}
+
+async function installDependencies(command, args, edits) {
+  const originals = edits.map(([file]) => ({
+    file,
+    bytes: readFileSync(file),
+    stat: statSync(file),
+  }))
+  try {
+    for (const [file, bytes] of edits) writeFileSync(file, bytes)
+    await run(command, args).catch(error => {
+      setInstalledTime(0)
+      throw error
+    })
+  } finally {
+    for (const { file, bytes, stat } of originals) {
+      writeFileSync(file, bytes)
+      utimesSync(file, stat.atime, stat.mtime)
     }
   }
+  // Only a completed install satisfies s9pk.mk's node_modules target.
+  setInstalledTime(new Date())
+}
 
+async function main() {
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
   const sdkEntry = lock.packages?.[`node_modules/${sdkName}`]
   const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
-  if (pin && !isPublished(pin)) {
-    const sdk = buildSdk(pin, scratch)
-    run('node', [
-      join(sdk, 'unpublished-sdk.mjs'),
-      join(sdk, 'start-sdk.tgz'),
-      'npm',
-      ...install,
-    ])
-  } else {
-    run('npm', install)
+  const edits = preview ? previewEdits(lock) : []
+  const install = edits.length ? ['install', '--no-audit', '--no-fund'] : ['ci']
+  let scratch
+  try {
+    let command = ['npm', ...install]
+    if (pin && !isPublished(pin)) {
+      if (sdkSource)
+        scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
+      const sdk = await buildSdk(pin, scratch)
+      command = [
+        process.execPath,
+        join(sdk, 'unpublished-sdk.mjs'),
+        join(sdk, 'start-sdk.tgz'),
+        ...command,
+      ]
+    }
+    await installDependencies(command[0], command.slice(1), edits)
+    if (process.env.GITHUB_OUTPUT)
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `start-cli-channel=${preview ? 'alpha' : 'release'}\n`,
+      )
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true })
   }
+}
+
+for (const signal of signals) process.on(signal, interrupt)
+try {
+  await main()
 } catch (error) {
   if (!(error instanceof Failure)) throw error
   const prefix = process.env.GITHUB_ACTIONS ? '::error::' : ''
   console.log(`${prefix}${error.message}`)
   process.exitCode = 1
 } finally {
-  rmSync(scratch, { recursive: true, force: true })
-  for (const { file, bytes, stat } of committed) {
-    writeFileSync(file, bytes)
-    utimesSync(file, stat.atime, stat.mtime)
-  }
-  // s9pk.mk reinstalls with npm ci when node_modules is older than either file.
-  if (existsSync('node_modules'))
-    utimesSync('node_modules', new Date(), new Date())
+  for (const signal of signals) process.off(signal, interrupt)
 }

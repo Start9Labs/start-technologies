@@ -35,14 +35,13 @@ Work that needs an SDK, StartOS, or `start-cli` feature not yet released goes on
 
 Each locked Git dependency whose repository has a `preview` branch installs at that branch's tip. The dependency edits stay in the build's checkout, and other lock entries remain available for npm to reuse. The install fails when a selected dependency has multiple locked sources under the same npm name. The build type-checks each [sibling's](#depending-on-another-packages-repo) `startos/` sources, so a sibling still on the older SDK fails it until it has a `preview` branch of its own.
 
-To build `preview` locally the way CI does, install with the SDK's script from a start-technologies checkout on `master`, then build as usual:
+Use a dedicated Git worktree for local `preview` builds. From that package worktree, install dependencies with the SDK script from a start-technologies checkout on `master`:
 
 ```sh
-node <start-technologies>/projects/start-sdk/install-package-deps.mjs
-make
+node /path/to/start-technologies/projects/start-sdk/install-package-deps.mjs && make
 ```
 
-It builds an unpublished SDK pin from that checkout, installs siblings from their `preview` branches, and leaves `package.json` and `package-lock.json` as committed, so nothing it changes reaches a commit.
+The installer restores the package's manifest and lockfile, but `node_modules` retains the preview dependencies. Run `npm ci` before building another branch in the same worktree, even if the lockfile did not change.
 
 - **Keep the pull request a draft until npm publishes the SDK it pins.** The release workflow installs with plain `npm ci` and cannot resolve an unpublished version.
 - **Test on a StartOS built from `master`** (the alpha channel).
