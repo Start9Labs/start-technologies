@@ -135,6 +135,13 @@ impl MokRequest {
         Self::at_path(Path::new("/run/startos-mok-request.lock")).await
     }
 
+    /// Rejects unsupported tools before the caller changes enrollment state or swap.
+    pub(crate) async fn acquire_for_enrollment() -> Result<Self, Error> {
+        let request = Self::acquire().await?;
+        request.require_auth_refresh().await?;
+        Ok(request)
+    }
+
     async fn at_path(path: &Path) -> Result<Self, Error> {
         Ok(Self(FileLock::new_private(path, true).await?))
     }
@@ -146,9 +153,7 @@ impl MokRequest {
         Ok(command)
     }
 
-    /// Appends certificates and refreshes the shared native request authentication.
-    /// A failed firmware write requires retry; pending membership does not confirm authentication.
-    pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
+    async fn require_auth_refresh(&self) -> Result<(), Error> {
         let help = self
             .command()?
             .arg("--help")
@@ -160,6 +165,13 @@ impl MokRequest {
                 ErrorKind::Bios,
             ));
         }
+        Ok(())
+    }
+
+    /// Appends certificates and refreshes the shared native request authentication.
+    /// A failed firmware write requires retry; pending membership does not confirm authentication.
+    pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
+        self.require_auth_refresh().await?;
         let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
         self.command()?
             .arg("--import")
@@ -257,6 +269,91 @@ mod enrollment_tests {
             (255, "is already enrolled"),
         ] {
             assert!(parse_enrollment(certificate, output(code, message)).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn enrollment_admission_rejects_unsupported_tools_and_releases_the_request_lease() {
+        const CHILD: &str = "STARTOS_TEST_MOK_ADMISSION";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let supported = root.file_name().unwrap() == "supported";
+            let result = MokRequest::acquire_for_enrollment().await;
+            if supported {
+                let request = result.unwrap();
+                assert!(
+                    FileLock::new("/run/startos-mok-request.lock", false)
+                        .await
+                        .is_err()
+                );
+                drop(request);
+            } else {
+                let error = match result {
+                    Ok(_) => panic!("unsupported enrollment tool admitted"),
+                    Err(error) => error,
+                };
+                if root.file_name().unwrap() == "stock" {
+                    assert_eq!(
+                        error.source.to_string(),
+                        t!("util.mok.unsupported-auth-refresh").to_string()
+                    );
+                }
+            }
+            assert!(
+                FileLock::new("/run/startos-mok-request.lock", false)
+                    .await
+                    .is_ok()
+            );
+            let calls = std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+            assert_eq!(
+                calls,
+                if root.file_name().unwrap() == "missing" {
+                    ""
+                } else {
+                    "--help\n"
+                }
+            );
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("missing", None),
+            ("stock", Some("printf 'ordinary mokutil\\n'\n")),
+            (
+                "failed",
+                Some("printf -- '--refresh-import-auth\\n'\nexit 1\n"),
+            ),
+            ("supported", Some("printf -- '--refresh-import-auth\\n'\n")),
+        ] {
+            let root = directory.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            if let Some(body) = body {
+                let tool = root.join("mokutil");
+                std::fs::write(
+                    &tool,
+                    format!(
+                        r#"#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --help ] || exit 90
+[ -e /proc/self/fd/"$STARTOS_MOK_REQUEST_FD" ] || exit 91
+printf '%s\n' "$1" >> "$STARTOS_TEST_MOK_ADMISSION/calls"
+{body}"#
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "util::mok::enrollment_tests::enrollment_admission_rejects_unsupported_tools_and_releases_the_request_lease",
+                    "--nocapture",
+                ])
+                .env(CHILD, &root)
+                .env("PATH", &root)
+                .invoke(ErrorKind::Filesystem)
+                .await
+                .unwrap();
         }
     }
 
@@ -418,7 +515,7 @@ mod enrollment_tests {
     #[ignore = "requires the native mokutil component fixture"]
     async fn native_pending_refresh_preserves_subjects_and_changes_authentication() {
         let (_, certificate, request, auth, hash) = native_fixture();
-        let lease = MokRequest::acquire().await.unwrap();
+        let lease = MokRequest::acquire_for_enrollment().await.unwrap();
         let original_request = std::fs::read(&request).unwrap();
         let original_auth = std::fs::read(&auth).unwrap();
         assert_eq!(
@@ -438,9 +535,10 @@ mod enrollment_tests {
     #[ignore = "requires the unpatched native mokutil component fixture"]
     async fn native_unpatched_tool_rejects_before_request_mutation() {
         let (_, certificate, request, auth, hash) = native_fixture();
-        let lease = MokRequest::acquire().await.unwrap();
         let original_request = std::fs::read(&request).unwrap();
         let original_auth = std::fs::read(&auth).unwrap();
+        assert!(MokRequest::acquire_for_enrollment().await.is_err());
+        let lease = MokRequest::acquire().await.unwrap();
         assert!(lease.submit(&[certificate], &hash).await.is_err());
         assert_eq!(std::fs::read(&request).unwrap(), original_request);
         assert_eq!(std::fs::read(&auth).unwrap(), original_auth);

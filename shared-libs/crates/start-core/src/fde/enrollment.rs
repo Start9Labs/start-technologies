@@ -208,10 +208,12 @@ pub async fn begin(
         )?;
         #[cfg(target_os = "linux")]
         super::capture::check_eligibility().await?;
+        let request = MokRequest::acquire_for_enrollment().await?;
         let zram_was_active = crate::system::zram_active().await?;
         let result = async {
             crate::system::disable_zram().await?;
-            let progress = enroll(&ctx).await?;
+            let progress = enroll(&ctx, &request).await?;
+            drop(request);
             if progress.firmware_enrolled {
                 super::enable::prepare_administrator(&ctx.db, &ctx.account, &pool, &password)
                     .await?;
@@ -243,10 +245,9 @@ pub(crate) async fn restore_uncommitted_zram(
 }
 
 /// The caller owns `password_changes` and disables managed swap.
-async fn enroll(ctx: &RpcContext) -> Result<FdeEnrollmentProgress, Error> {
+async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentProgress, Error> {
     super::memory::require_tmpfs(Path::new("/run"))?;
     let memory = super::memory::ProcessSecretMemory::protect()?;
-    let request = MokRequest::acquire().await?;
     let snapshot = ctx.db.peek().await;
     let mut enrollment = match snapshot.as_private().as_fde_enrollment().de()? {
         Some(enrollment) => enrollment,
