@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -48,7 +50,8 @@ function fixture(
   writeFileSync(
     join(bin, 'npm'),
     `#!/bin/bash\nprintf 'npm %s\\n' "$*" >> "$CMD_LOG"\n` +
-      `[ "$1" = view ] || exit 0\n${lookup}\n`,
+      `[ "$1" = view ] || { cp package.json "$CMD_LOG.manifest"; sleep 0.05; mkdir -p node_modules; exit 0; }\n` +
+      `${lookup}\n`,
     { mode: 0o755 },
   )
   const packages = pin
@@ -80,8 +83,9 @@ function fixture(
   )
   writeFileSync(
     join(source, 'projects/start-sdk/unpublished-sdk.mjs'),
-    `import { appendFileSync } from 'node:fs'\n` +
-      `appendFileSync(process.env.CMD_LOG, 'overlay ' + process.argv.slice(2).join(' ') + '\\n')\n`,
+    `import { appendFileSync, copyFileSync } from 'node:fs'\n` +
+      `appendFileSync(process.env.CMD_LOG, 'overlay ' + process.argv.slice(2).join(' ') + '\\n')\n` +
+      `copyFileSync('package.json', process.env.CMD_LOG + '.manifest')\n`,
   )
   git(source, 'init', '-q', '-b', 'master')
   git(source, 'add', '.')
@@ -103,8 +107,24 @@ function fixture(
   try {
     commands = readFileSync(log, 'utf8').trim().split('\n')
   } catch {}
-  const manifest = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'))
-  return { ...result, commands, manifest, repos: join(dir, 'repos') }
+  const installed = existsSync(`${log}.manifest`)
+    ? JSON.parse(readFileSync(`${log}.manifest`, 'utf8'))
+    : undefined
+  const committed = readFileSync(join(pkg, 'package.json'), 'utf8')
+  return {
+    ...result,
+    commands,
+    manifest: installed,
+    restored: committed === JSON.stringify({ name: 'pkg', dependencies }),
+    installedLast:
+      existsSync(join(pkg, 'node_modules')) &&
+      ['package.json', 'package-lock.json'].every(
+        file =>
+          statSync(join(pkg, file)).mtimeMs <=
+          statSync(join(pkg, 'node_modules')).mtimeMs,
+      ),
+    repos: join(dir, 'repos'),
+  }
 }
 
 test('an integrity-pinned SDK installs without querying registry metadata', t => {
@@ -175,7 +195,7 @@ test('a failed registry lookup fails without building', t => {
     masterVersion: '5.0.0',
   })
   assert.notEqual(run.status, 0)
-  assert.match(run.stderr, /ECONNRESET/)
+  assert.match(run.stdout, /ECONNRESET/)
   assert.deepEqual(run.commands, [
     'npm view @start9labs/start-sdk@5.0.0 version',
   ])
@@ -202,6 +222,8 @@ test('a preview branch installs sibling git dependencies from the same branch', 
     'direct-startos': `git+file://${run.repos}/direct-startos#preview/topic`,
     'stale-startos': `git+file://${run.repos}/stale-startos#next`,
   })
+  assert.ok(run.restored)
+  assert.ok(run.installedLast)
   assert.deepEqual(run.manifest.overrides, {
     'direct-startos': '$direct-startos',
     'transitive-startos': `git+file://${run.repos}/transitive-startos#preview/topic`,
@@ -255,6 +277,6 @@ test('an unreachable sibling repository fails the install', t => {
     siblings: [{ name: 'sibling-startos', missing: true }],
   })
   assert.notEqual(run.status, 0)
-  assert.match(run.stderr, /git ls-remote \S+sibling-startos failed/)
+  assert.match(run.stdout, /git ls-remote \S+sibling-startos failed/)
   assert.deepEqual(run.commands, [])
 })
