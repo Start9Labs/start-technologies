@@ -59,11 +59,23 @@ pub fn mount_with_fs_ids(
     unsupported()
 }
 
+pub(crate) fn create_beneath(
+    _root: BorrowedFd,
+    _relative: &Path,
+    _directory: bool,
+) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
 pub fn open_tree_clone_fd(_source: BorrowedFd, _recursive: bool) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
-pub fn open_tree_attr_idmap_fd(_source: BorrowedFd, _userns: BorrowedFd) -> Result<OwnedFd, Error> {
+pub fn open_tree_attr_idmap_fd(
+    _source: BorrowedFd,
+    _userns: BorrowedFd,
+    _recursive: bool,
+) -> Result<OwnedFd, Error> {
     unsupported()
 }
 

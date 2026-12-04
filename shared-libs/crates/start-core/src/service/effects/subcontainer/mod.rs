@@ -1,3 +1,4 @@
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -5,17 +6,18 @@ use clap::builder::ValueParserFactory;
 use digest::Digest;
 use imbl_value::InternedString;
 use sha2::Sha256;
-use tokio::process::Command;
 
+use crate::disk::mount::confined::ConfinedMount;
+use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
-use crate::disk::mount::guard::GenericMountGuard;
+use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath};
+use crate::disk::mount::guard::{GenericMountGuard, TMP_MOUNTPOINT};
 use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::mounts::{PinnedDirectory, confined_relative};
-use crate::shared_volumes::source::create_directory_beneath;
-use crate::util::io::write_file_owned_atomic;
-use crate::util::{FromStrParser, Invoke};
+use crate::util::FromStrParser;
+use crate::util::io::blocking_fs;
 use crate::volume::data_dir;
 use crate::{DATA_DIR, ImageId, VolumeId};
 
@@ -48,16 +50,16 @@ pub async fn destroy_subcontainer_fs(
     DestroySubcontainerFsParams { guid }: DestroySubcontainerFsParams,
 ) -> Result<(), Error> {
     let context = context.deref()?;
-    let overlay = context
+    let subcontainer = context
         .seed
         .persistent_container
         .subcontainers
         .lock()
         .await
         .remove(&guid);
-    if let Some(overlay) = overlay {
+    if let Some(subcontainer) = subcontainer {
         #[cfg(target_os = "linux")]
-        {
+        let subcontainer = {
             let container_init = context
                 .seed
                 .persistent_container
@@ -66,15 +68,18 @@ pub async fn destroy_subcontainer_fs(
                 .or_not_found("lxc container")?
                 .pid()
                 .await?;
-            let overlay_path = overlay.overlay.path().to_owned();
             tokio::task::spawn_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
-                sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &overlay_path)
+                sync::kill_init(
+                    std::os::fd::AsFd::as_fd(&owner),
+                    subcontainer.attached.path(),
+                )?;
+                Ok::<_, Error>(subcontainer)
             })
             .await
-            .with_kind(ErrorKind::Unknown)??;
-        }
+            .with_kind(ErrorKind::Unknown)??
+        };
         context
             .seed
             .persistent_container
@@ -83,7 +88,7 @@ pub async fn destroy_subcontainer_fs(
             .await
             .remove_subcontainer(&guid)
             .await?;
-        overlay.overlay.unmount(true).await?;
+        subcontainer.unmount().await?;
     } else {
         tracing::warn!(
             "Could not find a subcontainer fs to destroy; assumming that it already is destroyed and will be skipping"
@@ -189,14 +194,34 @@ fn prepare_persisted_layer(
 ) -> Result<(PinnedDirectory, PinnedDirectory), Error> {
     let (relative, work) = persisted_layer_paths(&layer.subpath)?;
     // Creation goes through the unmapped volume: the host root has no ID in the volume's idmap.
-    let unmapped = data_dir(DATA_DIR, &container.s9pk.as_manifest().id, &layer.volume_id);
-    create_directory_beneath(&unmapped, &relative)?;
-    create_directory_beneath(&unmapped, &work)?;
+    let unmapped = open_beneath(
+        &data_dir(DATA_DIR, &container.s9pk.as_manifest().id, &layer.volume_id),
+        Path::new(""),
+    )?;
+    create_beneath(unmapped.as_fd(), &relative, true)?;
+    create_beneath(unmapped.as_fd(), &work, true)?;
     let root = layer.volume_root(container)?;
     Ok((
         PinnedDirectory::open(root, &relative)?,
         PinnedDirectory::open(root, &work)?,
     ))
+}
+
+/// Writes the subcontainer's root, `etc`, hostname and hosts as service-owned entries.
+fn write_identity(
+    root: &confined_fs::Dir,
+    owner: (u32, u32),
+    hostname: &str,
+    hosts: &str,
+) -> std::io::Result<()> {
+    std::os::unix::fs::fchown(root, Some(owner.0), Some(owner.1))?;
+    match root.create_dir("etc") {
+        Ok(()) => std::os::unix::fs::fchown(&root.open_dir("etc")?, Some(owner.0), Some(owner.1))?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    root.replace_file("etc/hostname", hostname.as_bytes(), Some(owner))?;
+    root.replace_file("etc/hosts", hosts.as_bytes(), Some(owner))
 }
 
 #[derive(Debug, Deserialize, Serialize, Parser, visit_rs::VisitFields)]
@@ -256,16 +281,9 @@ pub async fn create_subcontainer_fs(
                 )
             })?;
         let container_guid = &lxc_container.guid;
-        let rootfs_dir = lxc_container.rootfs_dir();
-        let mountpoint = rootfs_dir
-            .join("media/startos/subcontainers")
-            .join(guid.as_ref());
-        tokio::fs::create_dir_all(&mountpoint).await?;
-        let container_mountpoint = Path::new("/").join(
-            mountpoint
-                .strip_prefix(rootfs_dir)
-                .with_kind(ErrorKind::Incoherent)?,
-        );
+        let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
+        let rel = Path::new("media/startos/subcontainers").join(guid.as_ref());
+        let container_mountpoint = Path::new("/").join(&rel);
         tracing::info!("Mounting overlay {guid} for {image_id}");
 
         let nvidia_overlay: &[&str] = if context
@@ -277,9 +295,14 @@ pub async fn create_subcontainer_fs(
             .get(&image_id)
             .map_or(false, |i| i.nvidia_container)
         {
-            let is_debian = tokio::fs::metadata(image.path().join("etc/debian_version"))
-                .await
-                .is_ok();
+            let probe = image.clone();
+            let is_debian = blocking_fs(move || {
+                let image = confined_fs::Dir::open(probe.path())?;
+                Ok(image
+                    .metadata("etc/debian_version")
+                    .is_ok_and(|meta| meta.kind == confined_fs::Kind::File))
+            })
+            .await?;
             if is_debian && tokio::fs::metadata(NVIDIA_OVERLAY_DEBIAN).await.is_ok() {
                 &[NVIDIA_OVERLAY_DEBIAN]
             } else if tokio::fs::metadata(NVIDIA_OVERLAY_GENERIC).await.is_ok() {
@@ -293,6 +316,7 @@ pub async fn create_subcontainer_fs(
 
         let layers = layers.iter().map(|l| l.path()).collect::<Vec<_>>();
         let nvidia_overlay = nvidia_overlay.iter().map(Path::new).collect::<Vec<_>>();
+        let mountpoint = Path::new(TMP_MOUNTPOINT).join(format!("subcontainer-{guid}"));
         let overlay = if let Some((upper, work)) = &persist {
             OverlayGuard::mount_layers_persistent(
                 &layers,
@@ -307,46 +331,24 @@ pub async fn create_subcontainer_fs(
         } else {
             OverlayGuard::mount_layers(&layers, image, &nvidia_overlay, &mountpoint).await?
         };
+        {
+            let root = confined_fs::Dir::open(overlay.path())?;
+            let hostname = format!("{container_guid}\n");
+            let hosts = format!(
+                "127.0.0.1\tlocalhost\n127.0.1.1\t{container_guid}\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+            );
+            let owner = (crate::lxc::BASE_IDMAP.to_id, crate::lxc::BASE_IDMAP.to_id);
+            blocking_fs(move || write_identity(&root, owner, &hostname, &hosts)).await?;
+        }
+        let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel, ReadWrite).await?;
         let subcontainer_wrapper = Subcontainer {
             overlay,
+            attached,
+            rel,
             name: name
                 .unwrap_or_else(|| InternedString::intern(format!("subcontainer-{}", image_id))),
             image_id: image_id.clone(),
         };
-
-        Command::new("chown")
-            .arg(format!("{0}:{0}", crate::lxc::BASE_IDMAP.to_id))
-            .arg(&mountpoint)
-            .invoke(ErrorKind::Filesystem)
-            .await?;
-        let etc = mountpoint.join("etc");
-        match tokio::fs::create_dir(&etc).await {
-            Ok(()) => {
-                Command::new("chown")
-                    .arg(format!("{0}:{0}", crate::lxc::BASE_IDMAP.to_id))
-                    .arg(&etc)
-                    .invoke(ErrorKind::Filesystem)
-                    .await?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(e) => {
-                return Err(e).with_ctx(|_| (ErrorKind::Filesystem, format!("mkdir {etc:?}")));
-            }
-        }
-        write_file_owned_atomic(
-            mountpoint.join("etc/hostname"),
-            format!("{container_guid}\n"),
-            crate::lxc::BASE_IDMAP.to_id,
-            crate::lxc::BASE_IDMAP.to_id,
-        )
-        .await?;
-        write_file_owned_atomic(
-            mountpoint.join("etc/hosts"),
-            format!("127.0.0.1\tlocalhost\n127.0.1.1\t{container_guid}\n::1\tlocalhost ip6-localhost ip6-loopback\n"),
-            crate::lxc::BASE_IDMAP.to_id,
-            crate::lxc::BASE_IDMAP.to_id,
-        )
-        .await?;
         tracing::info!("Mounted overlay {guid} for {image_id}");
         context
             .seed
@@ -365,7 +367,7 @@ pub async fn create_subcontainer_fs(
 }
 
 #[cfg(test)]
-mod tests {
+mod volume_layer_tests {
     use super::*;
 
     #[test]
@@ -403,5 +405,60 @@ mod tests {
         let (_, other) = persisted_layer_paths(Path::new("layers/tools")).unwrap();
         assert_eq!(work, same);
         assert_ne!(work, other);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::write_identity;
+
+    #[test]
+    fn identity_files_replace_image_links_instead_of_writing_through_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(&outside, b"host file").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("etc/hostname")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("etc/hosts")).unwrap();
+        let meta = std::fs::metadata(&root).unwrap();
+        write_identity(
+            &confined_fs::Dir::open(&root).unwrap(),
+            (meta.uid(), meta.gid()),
+            "guid\n",
+            "hosts\n",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"host file");
+        assert_eq!(std::fs::read(root.join("etc/hostname")).unwrap(), b"guid\n");
+        assert_eq!(std::fs::read(root.join("etc/hosts")).unwrap(), b"hosts\n");
+        assert!(
+            std::fs::symlink_metadata(root.join("etc/hosts"))
+                .unwrap()
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn a_linked_etc_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("etc")).unwrap();
+        let meta = std::fs::metadata(&root).unwrap();
+        assert!(
+            write_identity(
+                &confined_fs::Dir::open(&root).unwrap(),
+                (meta.uid(), meta.gid()),
+                "guid\n",
+                "hosts\n",
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }
