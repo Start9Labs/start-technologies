@@ -34,7 +34,7 @@ async fn inner_main(
     crate::os_overlay::recover_unpublished_on_startup(std::path::Path::new(
         "/media/startos/config",
     ))
-    .await?;
+    .await;
     let rpc_ctx = if !tokio::fs::metadata("/run/startos/initialized")
         .await
         .is_ok()
