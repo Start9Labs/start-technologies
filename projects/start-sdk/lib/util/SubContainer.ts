@@ -28,15 +28,15 @@ export type VolumeLayer<Manifest extends T.SDKManifest> = {
  *
  * The package owns invalidation when image inputs change. Keep layer
  * directories stable until every subcontainer using them is destroyed.
- * Creation fails when `persist` overlaps a layer directory of a live
- * subcontainer or of its own `layers`.
+ * Creation fails when overlapping layer directories include a writable layer,
+ * including overlaps within the same request.
  */
 export type SubContainerImage<Manifest extends T.SDKManifest> = {
   /** Must be declared in the manifest. */
   imageId: keyof Manifest['images'] & T.ImageId
   /** Rbinds the host's `/run` if true. */
   sharedRun?: boolean
-  /** Read-only layers over the image, topmost first. Each subpath must exist without symlinks. */
+  /** Read-only layers over the image, topmost first. Each subpath must exist on its volume mount without symlinks. */
   layers?: VolumeLayer<Manifest>[]
   /**
    * Writable top layer kept after the subcontainer is destroyed, created if

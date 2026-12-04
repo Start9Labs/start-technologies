@@ -4455,6 +4455,13 @@ service.effects.subcontainer.invalid-volume-layer:
   fr_FR: "%{layer} n'est pas une couche de volume ; attendu <volume>:<subpath>"
   pl_PL: "%{layer} nie jest warstwą woluminu; oczekiwano <volume>:<subpath>"
 
+service.effects.subcontainer.layer-crosses-mount:
+  en_US: "layer %{path} crosses a mount within the volume"
+  de_DE: "Ebene %{path} überschreitet einen Einhängepunkt innerhalb des Volumes"
+  es_ES: "la capa %{path} atraviesa un punto de montaje dentro del volumen"
+  fr_FR: "la couche %{path} traverse un point de montage dans le volume"
+  pl_PL: "warstwa %{path} przechodzi przez punkt montowania wewnątrz woluminu"
+
 service.effects.subcontainer.layer-in-use:
   en_US: "writable layer %{path} in volume %{volume} overlaps layer %{other} of a live subcontainer or the same request"
   de_DE: "beschreibbare Ebene %{path} im Volume %{volume} überschneidet sich mit Ebene %{other} eines laufenden Subcontainers oder derselben Anfrage"
