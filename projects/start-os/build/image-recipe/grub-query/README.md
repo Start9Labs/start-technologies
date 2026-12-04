@@ -61,9 +61,9 @@ sources reject rather than receiving a guessed identity; this is an unfinished
 adapter, not an approved FDE configuration restriction.
 
 The result reports native state transitions, including one-shot evaluation,
-without consuming live intent. FDE must choose its pending-one-shot policy
-before accepting that state for signing. The generic query implements no such
-product choice. The caller must retain source content, identity and alias
+without consuming live intent. FDE's [permanent-selection contract](../../../FDE.md)
+excludes pending one-shot selection from protected signing. The generic query
+does not implement that product policy. The caller must retain source content, identity and alias
 stability through completion; the snapshots confer no reclamation authority.
 The query is not installed or connected to FDE signing by this build fixture.
 Private configuration remains separate from public `BuildSource` admission.
