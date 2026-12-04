@@ -461,20 +461,11 @@ pub(super) async fn prepare_external_source(
 }
 
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    use nix::errno::Errno;
-    use nix::sys::stat::{Mode, mkdirat};
+    use std::os::fd::AsFd;
+
     let relative = confined_relative(path)?;
-    let mut parent = PathBuf::new();
-    for name in relative.iter() {
-        let directory = open_beneath(root, &parent)?;
-        match mkdirat(&directory, name, Mode::from_bits_truncate(0o755)) {
-            Ok(()) | Err(Errno::EEXIST) => {}
-            Err(error) => return Err(Error::new(error, ErrorKind::Filesystem)),
-        }
-        parent.push(name);
-    }
-    open_beneath(root, &relative)?;
-    Ok(())
+    let root = open_beneath(root, Path::new(""))?;
+    crate::disk::mount::filesystem::syscall::create_beneath(root.as_fd(), &relative, true).map(drop)
 }
 
 #[cfg(test)]

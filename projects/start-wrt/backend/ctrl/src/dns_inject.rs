@@ -31,7 +31,7 @@ use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use startos::net::dns_update::derive_tsig_key;
 use startos::net::dns_update::rfc2136::{
-    DnsInjector, InjectedRecord, InjectingHandler, UpdateAuth,
+    DnsInjector, InjectedRecord, InjectingHandler, RecordStore, UpdateAuth,
 };
 use startos::util::future::NonDetachingJoinHandle;
 use startos::util::sync::SyncMutex;
@@ -239,9 +239,8 @@ impl DnsInject {
                 move |records| {
                     let _ = tx.send(records);
                 },
-                move |src, updates: Vec<Record>, auth| {
-                    let directory = policy_dir.clone();
-                    async move { policy(&directory, src, &updates, auth) }
+                move |src, updates: &[Record], auth, _: &RecordStore| {
+                    policy(&policy_dir, src, updates, auth)
                 },
             )
         };
@@ -317,14 +316,15 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let neighbors = crate::devices::parse_neigh_output(&neigh);
     let (by_ip, wg_keys) = injectors(&snapshot, &leases, &neighbors);
 
-    // The sweep runs under the same lock that publishes the directory.
-    let stale = di.directory.mutate(|d| {
-        d.by_ip = by_ip;
-        d.wg_keys = wg_keys;
-        d.profiles = snapshot.profiles.clone();
-        d.reach = snapshot.reach.clone();
-        d.hosts = hosts;
-        sweep_owners(d, &snapshot, &leases, &neighbors, &di.injector.list())
+    let stale = di.injector.prune_rrsets(|records| {
+        di.directory.mutate(|d| {
+            d.by_ip = by_ip;
+            d.wg_keys = wg_keys;
+            d.profiles = snapshot.profiles.clone();
+            d.reach = snapshot.reach.clone();
+            d.hosts = hosts;
+            sweep_owners(d, &snapshot, &leases, &neighbors, records)
+        })
     });
     // The daemon's default filter is `warn`.
     for (name, rtype) in stale {
@@ -332,7 +332,6 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
             "DNS-inject sweep dropped {name} {rtype}: its owner no longer holds \
              the permission or the address it published from"
         );
-        di.injector.delete(&Name::from(name), Some(rtype));
     }
 
     // The rendered files encode the directory too; the renderer's content
@@ -1690,9 +1689,9 @@ mod tests {
             |_| true,
             |_| None,
             |_| {},
-            move |_, _, auth| {
+            move |_, _, auth, _: &RecordStore| {
                 *record_auth.lock().unwrap() = Some(auth);
-                async { ResponseCode::NoError }
+                ResponseCode::NoError
             },
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

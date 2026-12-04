@@ -1081,6 +1081,16 @@ pub async fn read_file_to_string(path: impl AsRef<Path>) -> Result<String, Error
         .or_not_found(path.as_ref().display())
 }
 
+/// Runs blocking filesystem work, such as `confined_fs::Dir` calls, off the async runtime.
+pub async fn blocking_fs<T: Send + 'static>(
+    f: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .with_kind(ErrorKind::Unknown)?
+        .with_kind(ErrorKind::Filesystem)
+}
+
 #[instrument(skip_all)]
 pub async fn create_file(path: impl AsRef<Path>) -> Result<File, Error> {
     let path = path.as_ref();
