@@ -723,19 +723,19 @@ pub fn dir_copy<'a, P0: AsRef<Path>, P1: AsRef<Path>>(
     dst: P1,
     ctr: Option<&'a Counter>,
 ) -> BoxFuture<'a, Result<(), crate::Error>> {
-    dir_copy_inner(src.as_ref().to_owned(), dst.as_ref().to_owned(), None, ctr)
+    dir_copy_inner(src.as_ref().to_owned(), dst.as_ref().to_owned(), &[], ctr)
 }
 
 pub(crate) fn dir_copy_excluding<'a, P0: AsRef<Path>, P1: AsRef<Path>>(
     src: P0,
     dst: P1,
-    excluded: &'a Path,
+    excluded: &'a [PathBuf],
     ctr: Option<&'a Counter>,
 ) -> BoxFuture<'a, Result<(), crate::Error>> {
     dir_copy_inner(
         src.as_ref().to_owned(),
         dst.as_ref().to_owned(),
-        Some(excluded),
+        excluded,
         ctr,
     )
 }
@@ -743,7 +743,7 @@ pub(crate) fn dir_copy_excluding<'a, P0: AsRef<Path>, P1: AsRef<Path>>(
 fn dir_copy_inner<'a>(
     src: PathBuf,
     dst: PathBuf,
-    excluded: Option<&'a Path>,
+    excluded: &'a [PathBuf],
     ctr: Option<&'a Counter>,
 ) -> BoxFuture<'a, Result<(), crate::Error>> {
     async move {
@@ -783,7 +783,7 @@ fn dir_copy_inner<'a>(
             .map_err(|e| crate::Error::new(e, crate::ErrorKind::Filesystem))
             .try_for_each(|e| async move {
                 let src_path = e.path();
-                if excluded.is_some_and(|excluded| excluded == src_path) {
+                if excluded.contains(&src_path) {
                     return Ok(());
                 }
                 let m = e.metadata().await?;
@@ -2532,7 +2532,7 @@ mod test {
         assert_eq!(size.load(), 4);
 
         let copied = Counter::new(0, std::sync::atomic::Ordering::Relaxed);
-        dir_copy_excluding(&src, &dst, &excluded, Some(&copied))
+        dir_copy_excluding(&src, &dst, std::slice::from_ref(&excluded), Some(&copied))
             .await
             .unwrap();
         assert_eq!(tokio::fs::read(dst.join("keep")).await.unwrap(), b"keep");

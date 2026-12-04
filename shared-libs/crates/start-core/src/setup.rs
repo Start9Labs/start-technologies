@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,7 +43,8 @@ use crate::shutdown::Shutdown;
 use crate::system::{KeyboardOptions, SetLanguageParams, save_language, sync_kiosk};
 use crate::util::Invoke;
 use crate::util::io::{
-    Counter, dir_copy, dir_copy_excluding, dir_size, dir_size_excluding, read_file_to_string,
+    Counter, TmpDir, copy_file, dir_copy_excluding, dir_size, dir_size_excluding, open_file,
+    read_file_to_string, rename,
 };
 use crate::util::serde::{HandlerExtSerde, IoFormat, Pem};
 use crate::{DATA_DIR, Error, ErrorKind, MAIN_DATA, PACKAGE_DATA, PLATFORM, ResultExt};
@@ -1151,6 +1153,89 @@ fn reset_transferred_authorities(db: &mut DatabaseModel) -> Result<(), Error> {
     Ok(())
 }
 
+/// Keeps copied authority invisible until native recovery and durable reset finish.
+async fn stage_transferred_database(
+    files: &[PathBuf; 4],
+    destination: &Path,
+    progress: &Counter,
+) -> Result<TmpDir, Error> {
+    let staging = TmpDir::new_in(destination).await?;
+    tokio::fs::set_permissions(&*staging, std::fs::Permissions::from_mode(0o700)).await?;
+    let mut has_store = false;
+    for (index, source) in files.iter().enumerate() {
+        let metadata = match tokio::fs::symlink_metadata(source).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_ctx(|_| (ErrorKind::Filesystem, source.display()));
+            }
+        };
+        if !metadata.is_file() {
+            return Err(Error::new(
+                eyre!("expected regular database file: {source:?}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+        copy_file(source, staging.join(source.file_name().unwrap())).await?;
+        progress.add(metadata.len());
+        has_store |= index < 2;
+    }
+    if !has_store {
+        return Err(Error::new(
+            std::io::Error::new(std::io::ErrorKind::NotFound, files[0].display().to_string()),
+            ErrorKind::Filesystem,
+        ));
+    }
+    let path = staging.join(crate::db::DATABASE_NAME);
+    let database = PatchDb::open(&path).await?;
+    let reset = async {
+        let db = TypedPatchDb::<Database>::load_unchecked(database.clone());
+        let _secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
+        db.mutate(reset_transferred_authorities).await.result
+    }
+    .await;
+    database.close().await;
+    reset?;
+    open_file(&path).await?.sync_all().await?;
+    Ok(staging)
+}
+
+/// Publishes the database after both copies finish and copied authority resets durably.
+/// Requires stable read-only sources and exclusive ownership of fresh destination trees.
+async fn copy_transferred_data(
+    main_source: &Path,
+    package_source: &Path,
+    main_destination: &Path,
+    package_destination: &Path,
+    progress: &Counter,
+) -> Result<(), Error> {
+    let database_files = PatchDb::storage_paths(main_source.join(crate::db::DATABASE_NAME));
+    let excluded_package_paths = [package_source.join("tmp")];
+    try_join!(
+        dir_copy_excluding(
+            main_source,
+            main_destination,
+            &database_files,
+            Some(progress)
+        ),
+        dir_copy_excluding(
+            package_source,
+            package_destination,
+            &excluded_package_paths,
+            Some(progress),
+        )
+    )?;
+    let staging = stage_transferred_database(&database_files, main_destination, progress).await?;
+    rename(
+        staging.join(crate::db::DATABASE_NAME),
+        main_destination.join(crate::db::DATABASE_NAME),
+    )
+    .await?;
+    open_file(main_destination).await?.sync_all().await?;
+    staging.delete().await?;
+    Ok(())
+}
+
 #[instrument(skip_all)]
 async fn migrate(
     ctx: &SetupContext,
@@ -1221,15 +1306,13 @@ async fn migrate(
 
         tokio::select! {
             res = async {
-                try_join!(
-                    dir_copy(main_transfer_args.0, main_transfer_args.1, Some(&transfer_progress)),
-                    dir_copy_excluding(
-                        package_data_transfer_args.0,
-                        package_data_transfer_args.1,
-                        &package_data_tmp,
-                        Some(&transfer_progress),
-                    )
-                )?;
+                copy_transferred_data(
+                    Path::new(main_transfer_args.0),
+                    Path::new(package_data_transfer_args.0),
+                    Path::new(&main_transfer_args.1),
+                    Path::new(&package_data_transfer_args.1),
+                    &transfer_progress,
+                ).await?;
                 Ok::<_, Error>(())
             } => { res? },
             res = async {
@@ -1239,10 +1322,6 @@ async fn migrate(
                 }
             } => res,
         }
-        let db = TypedPatchDb::<Database>::load_unchecked(ctx.db().await?);
-        let _secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
-        db.mutate(reset_transferred_authorities).await.result?;
-        drop(db);
         Command::new("sync").invoke(ErrorKind::Filesystem).await?;
         Ok::<_, Error>(())
     }

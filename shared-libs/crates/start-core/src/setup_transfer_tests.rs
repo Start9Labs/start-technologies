@@ -111,6 +111,7 @@ fn transferred_authority_reset_does_not_decode_or_reuse_incomplete_enrollment() 
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn copied_database_reset_persists_without_changing_the_attached_source() {
     let directory = tempfile::tempdir().unwrap();
@@ -122,20 +123,18 @@ async fn copied_database_reset_persists_without_changing_the_attached_source() {
     source.put(&ROOT, &source_value).await.unwrap();
     source.close().await;
 
-    dir_copy(&source_path, &destination_path, None)
-        .await
-        .unwrap();
-    let destination = PatchDb::open(destination_path.join("embassy.db"))
-        .await
-        .unwrap();
-    let typed = TypedPatchDb::<Database>::load_unchecked(destination.clone());
-    typed
-        .mutate(reset_transferred_authorities)
-        .await
-        .result
-        .unwrap();
-    drop(typed);
-    destination.close().await;
+    let packages = directory.path().join("packages");
+    std::fs::create_dir(&packages).unwrap();
+    let progress = Counter::new(0, std::sync::atomic::Ordering::Relaxed);
+    copy_transferred_data(
+        &source_path,
+        &packages,
+        &destination_path,
+        &directory.path().join("destination-packages"),
+        &progress,
+    )
+    .await
+    .unwrap();
 
     let destination = PatchDb::open(destination_path.join("embassy.db"))
         .await
@@ -148,4 +147,152 @@ async fn copied_database_reset_persists_without_changing_the_attached_source() {
         source_value
     );
     source.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn transfer_recovers_native_backup_without_publishing_source_bound_sidecars() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main");
+    let packages = directory.path().join("packages");
+    let destination = directory.path().join("destination");
+    let destination_packages = directory.path().join("destination-packages");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir_all(packages.join("tmp/private")).unwrap();
+    std::fs::write(packages.join("tmp/private/uncommitted"), b"exclude").unwrap();
+    std::fs::write(packages.join("package-state"), b"package bytes").unwrap();
+    std::fs::write(source.join("ordinary"), b"main bytes").unwrap();
+    let database = source.join("embassy.db");
+    let db = PatchDb::open(&database).await.unwrap();
+    db.put(&ROOT, &source_database("installing", "stable"))
+        .await
+        .unwrap();
+    db.close().await;
+    let recovery = directory.path().join("recovery.db");
+    let db = PatchDb::open(&recovery).await.unwrap();
+    let mut recovered = source_database("installed", "retiring");
+    recovered["public"]["recovered"] = json!(true);
+    db.put(&ROOT, &recovered).await.unwrap();
+    db.close().await;
+    std::fs::copy(&recovery, source.join("embassy.bak")).unwrap();
+    std::fs::write(source.join("embassy.bak.tmp"), b"incomplete compaction").unwrap();
+    std::fs::write(source.join("embassy.failed"), b"failed patches").unwrap();
+    let files = PatchDb::storage_paths(&database);
+    let original: Vec<_> = files
+        .iter()
+        .map(|file| std::fs::read(file).unwrap())
+        .collect();
+    let progress = Counter::new(0, std::sync::atomic::Ordering::Relaxed);
+    copy_transferred_data(
+        &source,
+        &packages,
+        &destination,
+        &destination_packages,
+        &progress,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(destination.join("ordinary")).unwrap(),
+        b"main bytes"
+    );
+    assert_eq!(
+        std::fs::read(destination_packages.join("package-state")).unwrap(),
+        b"package bytes"
+    );
+    assert!(!destination_packages.join("tmp").exists());
+    for path in ["embassy.bak", "embassy.bak.tmp", "embassy.failed"] {
+        assert!(!destination.join(path).exists(), "{path}");
+    }
+    for (path, bytes) in files.iter().zip(original) {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    let db = PatchDb::open(destination.join("embassy.db")).await.unwrap();
+    let actual = db.get::<JsonValue, _, _>(&ROOT).await.unwrap();
+    assert!(actual["private"]["fdeEnrollment"].is_null());
+    assert!(actual["private"]["luksCredentials"].is_null());
+    assert_eq!(actual["public"]["recovered"], json!(true));
+    assert_eq!(
+        actual["private"]["password"],
+        recovered["private"]["password"]
+    );
+    db.close().await;
+    assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn staged_transfer_has_no_attachable_database_before_reset_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("embassy.db");
+    let destination = directory.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let db = PatchDb::open(&source).await.unwrap();
+    db.put(&ROOT, &source_database("installed", "installing"))
+        .await
+        .unwrap();
+    db.close().await;
+    let progress = Counter::new(0, std::sync::atomic::Ordering::Relaxed);
+    let staging =
+        stage_transferred_database(&PatchDb::storage_paths(&source), &destination, &progress)
+            .await
+            .unwrap();
+    for path in PatchDb::storage_paths(destination.join("embassy.db")) {
+        assert!(!path.exists());
+    }
+    let staged = PatchDb::open(staging.join("embassy.db")).await.unwrap();
+    assert_reset(&staged.get::<JsonValue, _, _>(&ROOT).await.unwrap());
+    staged.close().await;
+    let abandoned = staging.to_path_buf();
+    staging.leak();
+    assert!(abandoned.join("embassy.db").exists());
+    assert!(!destination.join("embassy.db").exists());
+}
+
+#[tokio::test]
+async fn failed_bulk_or_database_transfer_never_publishes_attachable_authority() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    let packages = directory.path().join("packages");
+    std::fs::create_dir(&source).unwrap();
+    let db = PatchDb::open(source.join("embassy.db")).await.unwrap();
+    db.put(&ROOT, &source_database("installed", "stable"))
+        .await
+        .unwrap();
+    db.close().await;
+    let progress = Counter::new(0, std::sync::atomic::Ordering::Relaxed);
+    for failure in [
+        "missing-packages",
+        "invalid-database",
+        "redirected-backup",
+        "missing-database",
+    ] {
+        let destination = directory.path().join(failure);
+        if failure != "missing-packages" {
+            std::fs::create_dir_all(&packages).unwrap();
+        }
+        if failure == "invalid-database" {
+            std::fs::write(source.join("embassy.db"), b"invalid native database").unwrap();
+        } else if failure == "redirected-backup" {
+            std::os::unix::fs::symlink("embassy.db", source.join("embassy.bak")).unwrap();
+        } else if failure == "missing-database" {
+            std::fs::remove_file(source.join("embassy.bak")).unwrap();
+            std::fs::remove_file(source.join("embassy.db")).unwrap();
+        }
+        assert!(
+            copy_transferred_data(
+                &source,
+                &packages,
+                &destination,
+                &directory.path().join(format!("{failure}-packages")),
+                &progress,
+            )
+            .await
+            .is_err(),
+            "{failure}"
+        );
+        for path in PatchDb::storage_paths(destination.join("embassy.db")) {
+            assert!(!path.exists(), "{}", path.display());
+        }
+    }
 }

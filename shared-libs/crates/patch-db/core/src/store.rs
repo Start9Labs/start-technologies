@@ -75,7 +75,7 @@ impl Store {
         };
         let mut res = tokio::task::spawn_blocking(move || {
             use std::io::Seek;
-            let bak = path.with_extension("bak");
+            let [_, bak, _, failed] = PatchDb::storage_paths(&path);
             if bak.exists() {
                 std::fs::rename(&bak, &path)?;
             }
@@ -105,7 +105,7 @@ impl Store {
                             .create(true)
                             .append(true)
                             .mode(STORE_FILE_MODE)
-                            .open(path.with_extension("failed"))?,
+                            .open(&failed)?,
                         "{}",
                         imbl_value::to_value(&patch).map_err(Error::JSON)?,
                     )?;
@@ -219,8 +219,7 @@ impl Store {
         let Some(storage) = &mut self.storage else {
             return Ok(());
         };
-        let bak = storage.path.with_extension("bak");
-        let bak_tmp = bak.with_extension("bak.tmp");
+        let [_, bak, bak_tmp, _] = PatchDb::storage_paths(&storage.path);
         let revision_cbor = serde_cbor::to_vec(&self.revision)?;
         let data_cbor = serde_cbor::to_vec(&self.persistent)?;
 
@@ -426,6 +425,18 @@ impl PatchDb {
             })),
             mutations: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Store, recovery backup, incomplete compaction and failed-patch diagnostic paths, in order.
+    /// Paths may be absent; an existing recovery backup takes precedence on open.
+    pub fn storage_paths(path: impl AsRef<Path>) -> [PathBuf; 4] {
+        let path = path.as_ref();
+        [
+            path.to_path_buf(),
+            path.with_extension("bak"),
+            path.with_extension("bak.tmp"),
+            path.with_extension("failed"),
+        ]
     }
 
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
