@@ -619,6 +619,15 @@ pub struct ProfileDnsmasq {
 }
 
 #[derive(Debug, TypedSection, Default)]
+#[uci(ty = "odhcpd")]
+pub struct Odhcpd {
+    /// Where odhcpd writes a hosts file of each interface's lease names.
+    /// Unset writes none.
+    #[uci(default)]
+    pub hostsdir: Option<String>,
+}
+
+#[derive(Debug, TypedSection, Default)]
 #[uci(ty = "host")]
 pub struct DhcpHost {
     /// LuCI writes a static lease's address as a `list`.
