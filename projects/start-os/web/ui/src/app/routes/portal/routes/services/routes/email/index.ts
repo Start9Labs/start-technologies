@@ -7,17 +7,11 @@ import {
   TaskService,
 } from '@start9labs/shared'
 import { ISB } from '@start9labs/start-core'
+import { tuiControlValue } from '@taiga-ui/cdk'
 import { TuiButton, TuiTitle } from '@taiga-ui/core'
 import { TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
-import {
-  combineLatest,
-  distinctUntilChanged,
-  map,
-  of,
-  startWith,
-  switchMap,
-} from 'rxjs'
+import { combineLatest, distinctUntilChanged, map, of, switchMap } from 'rxjs'
 
 import { FormComponent } from 'src/app/routes/portal/components/form.component'
 import { FORM_LIVE_FOOTNOTE } from 'src/app/routes/portal/components/form/live-footnote'
@@ -95,18 +89,18 @@ export default class ServiceEmail {
   public readonly pkgId = input.required<string>()
 
   private readonly appForm = viewChild(FormComponent)
-  private readonly formValue = toSignal(
+  private readonly previewAddress = toSignal(
     toObservable(this.appForm).pipe(
       switchMap(form =>
         form
-          ? form.form.valueChanges.pipe(startWith(form.form.value))
+          ? tuiControlValue(form.form).pipe(map(value => this.address(value)))
           : of(null),
       ),
     ),
     { initialValue: null },
   )
   readonly previewText = computed(() => {
-    const address = this.preview(this.formValue())
+    const address = this.previewAddress()
     return (
       address &&
       `${this.i18n.transform('Recipients see')} <b>${escapeHtml(address)}</b>`
@@ -226,7 +220,7 @@ export default class ServiceEmail {
     })
   }
 
-  protected preview(value: unknown) {
+  private address(value: unknown) {
     const { smtp } = value as Partial<ReturnType<ServiceEmail['spec']>['_TYPE']>
     if (smtp?.selection !== 'enabled') return null
     const { account, domain, name } = smtp.value
