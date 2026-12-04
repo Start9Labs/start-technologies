@@ -4,6 +4,8 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::{io, ptr};
 
+use confined_fs::Dir;
+
 const BLOCK_SIZE: usize = 4096;
 const ALIGN_MASK: usize = BLOCK_SIZE - 1;
 const WINDOW: usize = 1 << 20;
@@ -18,9 +20,16 @@ pub(crate) struct RangeReader {
 }
 
 impl RangeReader {
-    pub fn read_exact(&mut self, path: &Path, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+    /// The reader must be used with one directory.
+    pub fn read_exact(
+        &mut self,
+        dir: &Dir,
+        path: &Path,
+        offset: u64,
+        bytes: &mut [u8],
+    ) -> io::Result<()> {
         if self.file.as_ref().map(|(cached, _)| cached.as_path()) != Some(path) {
-            self.file = Some((path.to_owned(), File::open(path)?));
+            self.file = Some((path.to_owned(), dir.open_file(path)?));
             self.window.clear();
         }
         let file = &self.file.as_ref().unwrap().1;

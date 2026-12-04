@@ -51,12 +51,14 @@ Schema:
 {
   "useMocks": true,
   "api": { "url": "rpc", "version": "v1" },
-  "gitHash": ""
+  "gitHash": "",
+  "mocks": { "maskAsHttps": true }
 }
 ```
 
 - `useMocks: true` — Uses `MockApiService` (no router needed)
 - `useMocks: false` — Uses `LiveApiService` (requires running backend)
 - `gitHash` — Stamped at build time; available via `WorkspaceConfig.gitHash` for About / diagnostics UIs.
+- `mocks.maskAsHttps` — With mocks, skips the Root CA screen in a browser secure context, including loopback HTTP. LAN addresses require HTTPS for login's WebCrypto key generation.
 
 The API URL resolves to `document.location.origin + /rpc/v1`.
