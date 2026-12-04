@@ -10,7 +10,7 @@ use sha2::Sha256;
 use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
-use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath};
+use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath, with_fs_ids};
 use crate::disk::mount::guard::{GenericMountGuard, TMP_MOUNTPOINT};
 use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
@@ -337,8 +337,16 @@ pub async fn create_subcontainer_fs(
             let hosts = format!(
                 "127.0.0.1\tlocalhost\n127.0.1.1\t{container_guid}\n::1\tlocalhost ip6-localhost ip6-loopback\n"
             );
-            let owner = (crate::lxc::BASE_IDMAP.to_id, crate::lxc::BASE_IDMAP.to_id);
-            blocking_fs(move || write_identity(&root, owner, &hostname, &hosts)).await?;
+            let id = crate::lxc::BASE_IDMAP.to_id;
+            // A persisted upper layer's idmap has no host root; the container's root writes these.
+            tokio::task::spawn_blocking(move || {
+                with_fs_ids(id, id, move || {
+                    write_identity(&root, (id, id), &hostname, &hosts)
+                        .with_kind(ErrorKind::Filesystem)
+                })
+            })
+            .await
+            .with_kind(ErrorKind::Unknown)??;
         }
         let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel, ReadWrite).await?;
         let subcontainer_wrapper = Subcontainer {

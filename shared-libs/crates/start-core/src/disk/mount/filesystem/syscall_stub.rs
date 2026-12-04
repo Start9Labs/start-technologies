@@ -48,6 +48,14 @@ pub fn open_beneath(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
+pub fn with_fs_ids<T: Send + 'static>(
+    _uid: u32,
+    _gid: u32,
+    _operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    unsupported()
+}
+
 pub fn mount_with_fs_ids(
     _fs_type: &str,
     _options: &str,

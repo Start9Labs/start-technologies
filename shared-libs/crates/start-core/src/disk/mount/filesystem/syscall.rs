@@ -380,21 +380,15 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
 
 const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
 
-/// Mounts a filesystem whose stashed creator credentials carry the given filesystem IDs.
+/// Runs the operation on a fresh thread whose filesystem UID and GID are the given IDs.
 /// Keeps every capability; only the filesystem IDs change.
-pub fn mount_with_fs_ids(
-    fs_type: &str,
-    options: &str,
-    mountpoint: &Path,
-    readonly: bool,
+pub fn with_fs_ids<T: Send + 'static>(
     uid: u32,
     gid: u32,
-) -> Result<(), Error> {
-    let fs_type = cstr_str(fs_type)?;
-    let options = cstr_str(options)?;
-    let target = cstr_path(mountpoint)?;
+    operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
     // Credentials are per thread; this thread exits with the altered ones.
-    std::thread::spawn(move || -> Result<(), Error> {
+    std::thread::spawn(move || -> Result<T, Error> {
         let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS) };
         check(bits as i64, "PR_GET_SECUREBITS")?;
         check(
@@ -419,6 +413,25 @@ pub fn mount_with_fs_ids(
                 ErrorKind::Filesystem,
             ));
         }
+        operation()
+    })
+    .join()
+    .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
+}
+
+/// Mounts a filesystem whose stashed creator credentials carry the given filesystem IDs.
+pub fn mount_with_fs_ids(
+    fs_type: &str,
+    options: &str,
+    mountpoint: &Path,
+    readonly: bool,
+    uid: u32,
+    gid: u32,
+) -> Result<(), Error> {
+    let fs_type = cstr_str(fs_type)?;
+    let options = cstr_str(options)?;
+    let target = cstr_path(mountpoint)?;
+    with_fs_ids(uid, gid, move || {
         check(
             unsafe {
                 libc::mount(
@@ -432,8 +445,6 @@ pub fn mount_with_fs_ids(
             "mount",
         )
     })
-    .join()
-    .map_err(|_| Error::new(eyre!("mount thread panicked"), ErrorKind::Unknown))?
 }
 
 /// A detached mount fd (from `open_tree`/`open_tree_attr`). Not visible at any
