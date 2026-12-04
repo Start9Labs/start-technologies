@@ -1171,10 +1171,8 @@ async fn stage_transferred_database(
             }
         };
         if !metadata.is_file() {
-            return Err(Error::new(
-                eyre!("expected regular database file: {source:?}"),
-                ErrorKind::Filesystem,
-            ));
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+                .with_ctx(|_| (ErrorKind::Filesystem, source.display()));
         }
         copy_file(source, staging.join(source.file_name().unwrap())).await?;
         progress.add(metadata.len());
