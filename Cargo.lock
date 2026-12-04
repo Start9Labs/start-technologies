@@ -9622,6 +9622,7 @@ dependencies = [
  "inpt",
  "serde",
  "strum",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "typed-arena",
