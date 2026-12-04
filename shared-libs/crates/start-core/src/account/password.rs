@@ -48,7 +48,9 @@ async fn committed_password_matches(
     password: &str,
 ) -> Result<bool, Error> {
     let hash = db.peek().await.as_private().as_password().de()?;
-    Ok(crate::auth::check_password(&hash, password).is_ok())
+    Ok(crate::auth::check_password_async(&hash, password)
+        .await
+        .is_ok())
 }
 
 /// Committed passwords own shadow credentials even when slot retirement fails.
@@ -110,7 +112,7 @@ async fn change_password(ctx: &RpcContext, password: &str) -> Result<(), Error> 
         return commit_password(
             &ctx.db,
             &ctx.account,
-            &super::hash_password(password)?,
+            &crate::auth::with_blocking_password(password, super::hash_password).await?,
             None,
         )
         .await;
@@ -159,12 +161,19 @@ pub(crate) async fn change_encrypted_password(
                 }
                 credentials = LuksCredentials::Installing {
                     plan: pool.plan_password_change(&admin).await?,
-                    target_hash: super::hash_password(password)?,
+                    target_hash: crate::auth::with_blocking_password(
+                        password,
+                        super::hash_password,
+                    )
+                    .await?,
                 };
                 persist_credentials(db, &credentials).await?;
             }
             LuksCredentials::Installing { plan, target_hash } => {
-                if crate::auth::check_password(&target_hash, password).is_err() {
+                if crate::auth::check_password_async(&target_hash, password)
+                    .await
+                    .is_err()
+                {
                     pool.abort_password_change(&plan, keys).await?;
                     credentials = LuksCredentials::Stable {
                         admin: plan.previous_admin_slots(),
@@ -235,6 +244,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cache.read().password, hash);
+        assert!(
+            committed_password_matches(&db, "new-account-password")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !committed_password_matches(&db, "old-account-password")
+                .await
+                .unwrap()
+        );
         assert_eq!(
             stored
                 .as_private()

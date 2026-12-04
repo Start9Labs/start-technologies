@@ -211,7 +211,7 @@ impl LoginContext for RpcContext {
         crate::util::future::complete_owned_operation(async move {
             let _exclusive = ctx.password_changes.lock().await;
             if shadow_overlay_exists().await
-                || Self::check_password(&ctx.db.peek().await, &password).is_err()
+                || verify_password::<Self>(&ctx, &password).await.is_err()
             {
                 return Ok(());
             }
@@ -814,7 +814,7 @@ pub async fn login_params<C: IdKeyContext>(ctx: &C) -> Result<Value, Error> {
 
 pub fn check_password(hash: &str, password: &str) -> Result<(), Error> {
     ensure_code!(
-        argon2::verify_encoded(&hash, password.as_bytes()).map_err(|_| {
+        argon2::verify_encoded(hash, password.as_bytes()).map_err(|_| {
             Error::new(
                 eyre!("{}", t!("auth.password-incorrect")),
                 crate::ErrorKind::IncorrectPassword,
@@ -824,6 +824,22 @@ pub fn check_password(hash: &str, password: &str) -> Result<(), Error> {
         t!("auth.password-incorrect")
     );
     Ok(())
+}
+
+/// Owns zeroizing plaintext through blocking credential work, including waiter cancellation.
+pub(crate) async fn with_blocking_password<T: Send + 'static>(
+    password: &str,
+    operation: impl FnOnce(&str) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    tokio::task::spawn_blocking(move || operation(&password))
+        .await
+        .with_kind(ErrorKind::Unknown)?
+}
+
+pub(crate) async fn check_password_async(hash: &str, password: &str) -> Result<(), Error> {
+    let hash = hash.to_owned();
+    with_blocking_password(password, move |password| check_password(&hash, password)).await
 }
 
 #[derive(Deserialize, Serialize, VisitFields)]
@@ -885,22 +901,20 @@ pub async fn login_impl<C: LoginContext>(
 }
 
 /// Returns the verified database hash; holds no database lock while hashing.
-async fn verify_password<C: LoginContext>(
+pub(crate) async fn verify_password<C: LoginContext>(
     ctx: &C,
     password: &str,
 ) -> Result<Option<String>, Error> {
     let db = ctx.db().peek().await;
-    let password = password.to_owned();
-    tokio::task::spawn_blocking(move || {
-        C::check_password(&db, &password)?;
+    with_blocking_password(password, move |password| {
+        C::check_password(&db, password)?;
         C::password_hash(&db)
     })
     .await
-    .with_kind(ErrorKind::Unknown)?
 }
 
 /// Enrollment rejects a replaced database password before inserting persistent or ephemeral keys.
-fn check_verified_password<C: LoginContext>(
+pub(crate) fn check_verified_password<C: LoginContext>(
     db: &Model<C::Database>,
     verified_hash: &Option<String>,
 ) -> Result<(), Error> {
@@ -1179,6 +1193,75 @@ mod password_snapshot_tests {
     use super::*;
     use crate::tunnel::context::TunnelContext;
     use crate::tunnel::db::TunnelDatabase;
+
+    #[tokio::test]
+    async fn password_verification_preserves_whitespace_and_error_classification() {
+        let password = "  correct horse\n";
+        let hash = argon2::hash_encoded(
+            password.as_bytes(),
+            b"verification fixture salt",
+            &argon2::Config::default(),
+        )
+        .unwrap();
+        check_password_async(&hash, password).await.unwrap();
+        for (hash, password) in [
+            (hash.as_str(), password.trim()),
+            (hash.as_str(), "wrong"),
+            ("malformed", password),
+            ("", password),
+        ] {
+            assert_eq!(
+                check_password_async(hash, password).await.unwrap_err().kind,
+                ErrorKind::IncorrectPassword
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn blocking_password_work_keeps_the_async_executor_available() {
+        let executor_thread = std::thread::current().id();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let verify = with_blocking_password("  worker secret\n", move |password| {
+            assert_ne!(std::thread::current().id(), executor_thread);
+            entered.send(()).unwrap();
+            blocked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(password, "  worker secret\n");
+            Ok(42)
+        });
+        let observer = async move {
+            ready.await.unwrap();
+            resume.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(verify, observer);
+        assert_eq!(result.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn cancelled_password_waiter_retains_the_worker_input_until_completion() {
+        let password = zeroize::Zeroizing::new("  retained secret\n".to_owned());
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let (completed, finished) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            with_blocking_password(&password, move |password| {
+                entered.send(()).unwrap();
+                blocked
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                completed.send(password == "  retained secret\n").unwrap();
+                Ok(())
+            })
+            .await
+        });
+        ready.await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        resume.send(()).unwrap();
+        assert!(finished.await.unwrap());
+    }
 
     #[test]
     fn startos_password_replacement_invalidates_verified_snapshot() {

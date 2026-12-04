@@ -69,7 +69,7 @@ pub(crate) async fn prepare_administrator(
     let memory = pool.protect_secret_handling()?;
     crate::disk::fde::validate_new_password(password)?;
     let snapshot = db.peek().await;
-    crate::auth::check_password(&snapshot.as_private().as_password().de()?, password)?;
+    crate::auth::check_password_async(&snapshot.as_private().as_password().de()?, password).await?;
     let enrollment = snapshot
         .as_private()
         .as_fde_enrollment()
@@ -94,7 +94,10 @@ pub(crate) async fn prepare_administrator(
     loop {
         match setup {
             AdministratorSetup::Installing { plan, target_hash } => {
-                if crate::auth::check_password(&target_hash, password).is_err() {
+                if crate::auth::check_password_async(&target_hash, password)
+                    .await
+                    .is_err()
+                {
                     pool.abort_administrator_installation(&plan, &keys).await?;
                     setup = AdministratorSetup::Installing {
                         plan: pool

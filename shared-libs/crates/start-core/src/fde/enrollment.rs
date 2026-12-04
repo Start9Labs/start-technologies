@@ -197,7 +197,8 @@ pub async fn begin(
             return Err(hardware_required());
         }
         let snapshot = ctx.db.peek().await;
-        crate::auth::check_password(&snapshot.as_private().as_password().de()?, &password)?;
+        crate::auth::check_password_async(&snapshot.as_private().as_password().de()?, &password)
+            .await?;
         crate::disk::fde::validate_new_password(&password)?;
         let pool = crate::disk::fde::LuksPool::system(&ctx.disk_guid)?;
         require_hardware(
