@@ -27,7 +27,7 @@ You can add as many servers as you like, one per account: StartOS refuses a seco
 
 1. Go to the service's dashboard and open **Email**. Only services that support it show this page.
 
-1. Set **SMTP** to **Enabled** and choose an **SMTP server**, or set it to **Disabled** to turn the service's email off. **New SMTP server** in the list opens System > SMTP Servers to add one.
+1. Set **SMTP** to **Enabled** and choose an **SMTP server**, or set it to **Disabled** to turn the service's email off. **New SMTP server** at the bottom of the form opens **System > SMTP Servers** to add one.
 
 1. Enter the address the service sends from: the **From domain** (after the @), the **From account** (before the @) and, optionally, a **From name** recipients see beside it. The page shows the address recipients will see. Your SMTP provider must allow sending from it.
 
