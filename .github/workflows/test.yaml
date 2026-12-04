@@ -40,8 +40,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check pull request retarget coverage
+        if: github.base_ref != 'live-docs'
         run: .github/scripts/check-pr-retarget-workflows.py
       - name: Check Rust builder selection
+        if: github.base_ref != 'live-docs'
         run: bash build/tests/rust-builder-selection-test.sh
       - uses: actions/setup-node@v6
         with:

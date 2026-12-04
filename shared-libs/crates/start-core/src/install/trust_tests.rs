@@ -1,7 +1,6 @@
 use ed25519_dalek::SigningKey;
 
 use super::*;
-use crate::registry::asset::RegistryAsset;
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::sign::ed25519::Ed25519ph;
 use crate::sign::{AnySignature, AnyVerifyingKey, SignatureMap, SignatureScheme};
@@ -220,4 +219,33 @@ async fn package_request_pins_use_update_policy_and_remain_required_with_overrid
     install["version"] = serde_json::json!("1.0.0:0");
     let params: InstallParams = serde_json::from_value(install).unwrap();
     assert!(params.accept_signers.is_some());
+}
+
+#[test]
+fn requested_sighash_selects_only_that_asset() {
+    let asset = |seed| RegistryAsset {
+        published_at: chrono::Utc::now(),
+        urls: vec![],
+        commitment: MerkleArchiveCommitment {
+            root_sighash: Base64([seed; 32]),
+            root_maxsize: 1,
+        },
+        signatures: SignatureMap::new(),
+        private: None,
+        readers: Default::default(),
+    };
+    let s9pks = vec![
+        (HardwareRequirements::default(), asset(1)),
+        (HardwareRequirements::default(), asset(2)),
+    ];
+    let root = |a: Option<&RegistryAsset<MerkleArchiveCommitment>>| {
+        a.map(|a| a.commitment.root_sighash.0[0])
+    };
+    assert_eq!(root(requested_asset(&s9pks, None)), Some(1));
+    assert_eq!(
+        root(requested_asset(&s9pks, Some(&Base64([2; 32])))),
+        Some(2)
+    );
+    assert_eq!(root(requested_asset(&s9pks, Some(&Base64([3; 32])))), None);
+    assert_eq!(root(requested_asset(&[], None)), None);
 }
