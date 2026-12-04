@@ -4322,11 +4322,11 @@ service.mod.invalid-byte-length-for-signal:
   pl_PL: "nieprawidłowa długość bajtów dla sygnału: %{length}"
 
 service.mod.could-not-parse-etc-passwd:
-  en_US: "Could not parse /etc/passwd for shell: %{contents}"
-  de_DE: "Konnte /etc/passwd für Shell nicht parsen: %{contents}"
-  es_ES: "No se pudo analizar /etc/passwd para shell: %{contents}"
-  fr_FR: "Impossible d'analyser /etc/passwd pour le shell : %{contents}"
-  pl_PL: "Nie można przeanalizować /etc/passwd dla powłoki: %{contents}"
+  en_US: 'Could not find the login shell in /etc/passwd'
+  de_DE: 'Die Login-Shell wurde in /etc/passwd nicht gefunden'
+  es_ES: 'No se encontró la shell de inicio de sesión en /etc/passwd'
+  fr_FR: "Impossible de trouver le shell de connexion dans /etc/passwd"
+  pl_PL: 'Nie znaleziono powłoki logowania w /etc/passwd'
 
 service.mod.could-not-get-etc-passwd:
   en_US: "Could not get the /etc/passwd: %{error}"
@@ -4415,6 +4415,13 @@ service.effects.action.input-not-matches-requires-input:
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
 # service/effects/dependency.rs
+service.effects.dependency.invalid-mount-location:
+  en_US: 'The mount location must resolve below the container root'
+  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
+  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
+  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
+  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
+
 service.effects.dependency.unknown-dependency-kind:
   en_US: "unknown dependency kind %{kind}"
   de_DE: "unbekannter Abhängigkeitstyp %{kind}"

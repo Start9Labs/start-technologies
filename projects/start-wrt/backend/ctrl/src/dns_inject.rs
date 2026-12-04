@@ -1,9 +1,10 @@
 //! DNS injection: RFC 2136 UPDATE ingress for the router's resolver.
 //!
-//! The nft include `13-startwrt-dns-update-divert.nft` redirects UDP UPDATE
+//! The nft include `13-startwrt-dns-update-divert.nft` diverts UDP UPDATE
 //! packets and every TCP connection arriving on a gateway's port 53 to the
-//! per-profile listeners here. UDP queries stay with dnsmasq; a TCP
-//! connection's queries pass through to it. Accepted records are rendered
+//! listener here, on `DNS_UPDATE_ADDR`, and drops any other outside arrival
+//! at that address. UDP queries stay with dnsmasq; a TCP connection's queries
+//! pass through to its source's profile dnsmasq. Accepted records are rendered
 //! into per-profile addn-hosts files that dnsmasq re-reads on SIGHUP.
 //!
 //! Only a LAN device or an inbound WireGuard peer holding the permission may
@@ -13,10 +14,8 @@
 //! Both are refused a name under `lan.`. A name belongs to the first owner
 //! that claims it.
 //!
-//! Listeners bind each profile's gateway address, and its WireGuard server
-//! address for inbound-VPN arrivals, and outlive the interface being
-//! recreated. Records, ownership and the directory live in memory;
-//! clients re-assert within 180 s of a restart.
+//! Records, ownership and the directory live in memory; clients re-assert
+//! within 180 s of a restart.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -27,12 +26,13 @@ use std::time::{Duration, Instant};
 use hickory_server::proto::op::ResponseCode;
 use hickory_server::proto::rr::{DNSClass, LowerName, Name, RData, Record, RecordType};
 use hickory_server::server::Server;
+use hickory_server::zone_handler::Catalog;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::net::dns_update::derive_tsig_key;
 use startos::net::dns_update::rfc2136::{
     DnsInjector, InjectedRecord, InjectingHandler, UpdateAuth,
 };
-use startos::net::dns_update::{derive_tsig_key, forwarding_catalog};
 use startos::util::future::NonDetachingJoinHandle;
 use startos::util::sync::SyncMutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -52,18 +52,16 @@ use crate::recent::Recent;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{CliContext, CtrlContext, Error, ServerContext};
 
-/// Redirect targets of the nft include for LAN and inbound-WireGuard
-/// arrivals. Both sit above SmartDNS's 5300–9394 range.
-pub(crate) const DNS_UPDATE_PORT_LAN: u16 = 9553;
-pub(crate) const DNS_UPDATE_PORT_WG: u16 = 9554;
+/// The divert target, provisioned by netifd on `lo` outside profile subnets.
+pub(crate) const DNS_UPDATE_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 53, 53);
+/// Above SmartDNS's 5300–9394 range.
+const DNS_UPDATE_PORT: u16 = 9553;
 
 /// Directory rebuild and sweep cadence.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(30);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle limit on a TCP client, and on each exchange with dnsmasq.
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Concurrent TCP clients per listening socket; more are closed on accept.
+/// Concurrent TCP clients per profile; more are closed on accept.
 const TCP_MAX_CLIENTS: usize = 16;
 /// Refusal log lines per second, box-wide.
 const REFUSAL_LOG_RATE: u32 = 20;
@@ -139,7 +137,7 @@ struct Injector {
     profile: String,
 }
 
-/// One profile's network identity, as the listeners and renderer need it.
+/// One profile's network identity, as the listener and renderer need it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProfileNet {
     /// UCI interface name, e.g. "lan" / "guest".
@@ -151,9 +149,6 @@ struct ProfileNet {
     zone: String,
     /// The inbound-VPN device (`wg_<interface>`), when one is configured.
     wg_device: Option<String>,
-    /// The inbound-VPN device's IPv4 address, where `redirect` delivers its
-    /// updates.
-    wg_address: Option<Ipv4Addr>,
 }
 
 /// State the injector's synchronous hooks read. A refresher task rebuilds it
@@ -225,15 +220,7 @@ pub struct DnsInject {
     render_tx: tokio::sync::watch::Sender<Vec<InjectedRecord>>,
     /// Wakes the refresher without waiting out the interval.
     poke: Arc<tokio::sync::Notify>,
-    listeners: tokio::sync::Mutex<Vec<Listener>>,
-}
-
-/// A running per-profile UPDATE listener. Shut down by cancelling `shutdown`
-/// and then awaiting `task`; an abort alone leaves the socket bound.
-struct Listener {
-    net: ProfileNet,
-    shutdown: CancellationToken,
-    task: NonDetachingJoinHandle<()>,
+    listener: tokio::sync::Mutex<Option<NonDetachingJoinHandle<()>>>,
 }
 
 impl DnsInject {
@@ -265,7 +252,7 @@ impl DnsInject {
             render_rx: rx,
             render_tx,
             poke: Arc::new(tokio::sync::Notify::new()),
-            listeners: tokio::sync::Mutex::new(Vec::new()),
+            listener: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -303,8 +290,7 @@ async fn run_refresh(di: Arc<DnsInject>) {
     }
 }
 
-/// One refresher pass: rebuild the directory, sweep stale records, rebind
-/// listeners to the current profile set.
+/// Rebuilds the directory, sweeps stale records and retries a failed listener bind.
 async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     let uci_root = di.uci_root.clone();
     let snapshot = uci_task(move || async move {
@@ -353,7 +339,7 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     // diff keeps a quiet pass free.
     di.render_tx.send_replace(di.injector.list());
 
-    sync_listeners(di, &snapshot.profiles).await;
+    ensure_listener(di).await;
     Ok(())
 }
 
@@ -589,20 +575,12 @@ fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
             .sections
             .iter()
             .find(|s| s.name().as_deref() == Some(wg_name.as_str()));
-        let wg_address = wg_section
-            .and_then(|s| s.get::<crate::vpn_server::WgInterface>().ok())
-            .and_then(|wg| {
-                wg.addresses
-                    .iter()
-                    .find_map(|a| a.split('/').next()?.parse::<Ipv4Addr>().ok())
-            });
         snapshot.profiles.push(ProfileNet {
             interface: iface,
             device,
             gateway,
             zone,
             wg_device: wg_section.map(|_| wg_name.clone()),
-            wg_address,
         });
     })?;
 
@@ -849,69 +827,36 @@ fn log_refusal(src: IpAddr, why: &Refusal) {
 
 // ── Listeners ──────────────────────────────────────────────
 
-/// Rebinds listeners to the current profile set. A failed bind is retried
-/// next refresh.
-async fn sync_listeners(di: &Arc<DnsInject>, profiles: &[ProfileNet]) {
-    let mut listeners = di.listeners.lock().await;
-    let (keep, drop): (Vec<_>, Vec<_>) = std::mem::take(&mut *listeners)
-        .into_iter()
-        .partition(|l| profiles.contains(&l.net));
-    *listeners = keep;
-    for l in drop {
-        l.shutdown.cancel();
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, l.task)
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                "dns-inject listener for {} did not shut down in time",
-                l.net.interface
-            );
-        }
+async fn ensure_listener(di: &Arc<DnsInject>) {
+    let mut listener = di.listener.lock().await;
+    if listener.is_some() {
+        return;
     }
-    for p in profiles {
-        if listeners.iter().any(|l| &l.net == p) {
-            continue;
-        }
-        match bind_listener(di.injector.clone(), p) {
-            Ok(l) => listeners.push(l),
-            Err(e) => {
-                tracing::warn!("dns-inject bind for {} failed: {e}", p.interface);
-            }
-        }
+    match bind_listener(di) {
+        Ok(task) => *listener = Some(task),
+        Err(e) => tracing::warn!("dns-inject bind failed: {e}"),
     }
 }
 
-fn bind_listener(injector: Arc<DnsInjector>, p: &ProfileNet) -> Result<Listener, Error> {
-    // The profile's own dnsmasq.
-    let upstream = SocketAddr::from((p.gateway, 53));
-    let catalog = forwarding_catalog(vec![upstream], FORWARD_TIMEOUT)?;
-    let mut server = Server::new(InjectingHandler::new(injector.clone(), catalog));
-    server.register_socket(bind_udp(p.gateway, DNS_UPDATE_PORT_LAN)?);
-    let mut tcp = vec![bind_tcp(p.gateway, DNS_UPDATE_PORT_LAN)?];
-    if let Some(wg_address) = p.wg_address {
-        server.register_socket(bind_udp(wg_address, DNS_UPDATE_PORT_WG)?);
-        tcp.push(bind_tcp(wg_address, DNS_UPDATE_PORT_WG)?);
-    }
+fn bind_listener(di: &Arc<DnsInject>) -> Result<NonDetachingJoinHandle<()>, Error> {
+    // UDP carries UPDATEs alone; an empty catalog refuses anything else.
+    let mut server = Server::new(InjectingHandler::new(di.injector.clone(), Catalog::new()));
+    server.register_socket(bind_udp(DNS_UPDATE_ADDR, DNS_UPDATE_PORT)?);
+    let tcp = bind_tcp(DNS_UPDATE_ADDR, DNS_UPDATE_PORT)?;
     let shutdown = server.shutdown_token().clone();
-    let tcp_shutdown = shutdown.clone();
-    let iface = p.interface.clone();
-    let task = tokio::spawn(async move {
-        let tcp = futures::future::join_all(
-            tcp.into_iter()
-                .map(|l| serve_tcp(l, injector.clone(), upstream, tcp_shutdown.clone())),
+    let injector = di.injector.clone();
+    let directory = di.directory.clone();
+    let upstream = move |src| directory.peek(|d| upstream_for(&d.profiles, src));
+    Ok(tokio::spawn(async move {
+        let (udp, _) = tokio::join!(
+            server.block_until_done(),
+            serve_tcp(tcp, injector, upstream, shutdown)
         );
-        let (udp, _) = tokio::join!(server.block_until_done(), tcp);
         if let Err(e) = udp {
-            tracing::warn!("dns-inject listener for {iface} exited: {e}");
+            tracing::warn!("dns-inject listener exited: {e}");
         }
     })
-    .into();
-    Ok(Listener {
-        net: p.clone(),
-        shutdown,
-        task,
-    })
+    .into())
 }
 
 fn bind_tcp(addr: Ipv4Addr, port: u16) -> Result<TcpListener, Error> {
@@ -920,14 +865,15 @@ fn bind_tcp(addr: Ipv4Addr, port: u16) -> Result<TcpListener, Error> {
     TcpListener::from_std(socket.into()).with_kind(ErrorKind::Network)
 }
 
-/// Serves DNS-over-TCP clients until `shutdown`.
+/// Serves DNS-over-TCP clients until `shutdown`. A client whose source has
+/// no upstream is closed.
 async fn serve_tcp(
     listener: TcpListener,
     injector: Arc<DnsInjector>,
-    upstream: SocketAddr,
+    upstream_for: impl Fn(IpAddr) -> Option<SocketAddr>,
     shutdown: CancellationToken,
 ) {
-    let slots = Arc::new(Semaphore::new(TCP_MAX_CLIENTS));
+    let mut slots: HashMap<SocketAddr, Arc<Semaphore>> = HashMap::new();
     // Dropping the set on shutdown aborts every client.
     let mut clients = JoinSet::new();
     loop {
@@ -944,7 +890,13 @@ async fn serve_tcp(
                 continue;
             }
         };
-        let Ok(slot) = slots.clone().try_acquire_owned() else {
+        let Some(upstream) = upstream_for(peer.ip()) else {
+            continue;
+        };
+        let profile_slots = slots
+            .entry(upstream)
+            .or_insert_with(|| Arc::new(Semaphore::new(TCP_MAX_CLIENTS)));
+        let Ok(slot) = profile_slots.clone().try_acquire_owned() else {
             continue;
         };
         let injector = injector.clone();
@@ -955,6 +907,12 @@ async fn serve_tcp(
             }
         });
     }
+}
+
+/// The dnsmasq serving the source's profile. `None` outside every profile.
+fn upstream_for(profiles: &[ProfileNet], src: IpAddr) -> Option<SocketAddr> {
+    let IpAddr::V4(src) = src else { return None };
+    profile_for(profiles, src).map(|p| SocketAddr::from((p.gateway, 53)))
 }
 
 /// Answers UPDATEs itself and relays every other message to `upstream`.
@@ -1412,29 +1370,83 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, host)
     }
 
+    const DIVERT_RULES: &str = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+
     #[test]
     fn divert_rules_leave_wan_arrivals_to_published_ports() {
-        let rules: Vec<&str> = include_str!("../../nftables/13-startwrt-dns-update-divert.nft")
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_addr = {DNS_UPDATE_ADDR}")
+        }));
+        assert!(DIVERT_RULES.lines().any(|line| {
+            line == format!("define startwrt_dns_update_port = {DNS_UPDATE_PORT}")
+        }));
+        let rules: Vec<_> = DIVERT_RULES
             .lines()
             .map(str::trim)
-            .filter(|l| l.contains("redirect to"))
+            .filter(|l| l.contains(" dnat ip to "))
             .collect();
-        let lan_target = format!("redirect to :{DNS_UPDATE_PORT_LAN}");
-        let wg_target = format!("redirect to :{DNS_UPDATE_PORT_WG}");
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        for rule in &rules {
+            assert!(
+                rule.ends_with("dnat ip to $startwrt_dns_update_addr:$startwrt_dns_update_port"),
+                "{rule}"
+            );
+        }
         let (lan, wg): (Vec<&str>, Vec<&str>) = rules
             .iter()
             .copied()
-            .partition(|r| r.ends_with(&lan_target));
+            .partition(|r| r.starts_with("iifname \"br-lan*\" "));
         assert_eq!(lan.len(), 2, "{rules:?}");
-        assert_eq!(wg.len(), 2, "{rules:?}");
         for rule in lan {
-            assert!(rule.starts_with("iifname \"br-lan*\" "), "{rule}");
             assert!(rule.contains("fib daddr . iif type local"), "{rule}");
         }
         for rule in wg {
-            assert!(rule.ends_with(&wg_target), "{rule}");
             assert!(rule.starts_with("iifname \"wg_*\" "), "{rule}");
         }
+    }
+
+    #[test]
+    fn outside_arrivals_reach_the_listener_only_through_the_divert() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_guard {\n",
+            "\ttype filter hook input priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr ct status dnat accept\n",
+            "\tiifname != \"lo\" ip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
+    }
+
+    #[test]
+    fn divert_target_is_not_forwarded_when_the_local_address_is_absent() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_update_no_forward {\n",
+            "\ttype filter hook forward priority filter - 1; policy accept;\n",
+            "\tip daddr $startwrt_dns_update_addr counter drop\n",
+            "}",
+        )));
+    }
+
+    /// A query relayed over TCP reads its source's profile view, whichever
+    /// gateway it was sent to.
+    #[test]
+    fn tcp_relay_follows_the_source_profile() {
+        let profiles = [profile("lan", 1, "lan"), profile("guest", 2, "guest")];
+        let dnsmasq = |third: u8| Some(SocketAddr::from((Ipv4Addr::new(192, 168, third, 1), 53)));
+        assert_eq!(upstream_for(&profiles, lan_ip(50).into()), dnsmasq(1));
+        assert_eq!(
+            upstream_for(&profiles, Ipv4Addr::new(192, 168, 2, 200).into()),
+            dnsmasq(2)
+        );
+        assert_eq!(
+            upstream_for(&profiles, Ipv4Addr::new(10, 0, 0, 5).into()),
+            None
+        );
+        assert_eq!(upstream_for(&profiles, "fd00::5".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn listener_address_is_outside_every_profile_subnet() {
+        assert!(crate::lan::validate_lan_block(DNS_UPDATE_ADDR).is_err());
     }
 
     /// A directory with one permitted LAN device and one WireGuard peer.
@@ -1689,7 +1701,7 @@ mod tests {
         let server = tokio::spawn(serve_tcp(
             listener,
             injector.clone(),
-            upstream_addr,
+            move |_| Some(upstream_addr),
             shutdown.clone(),
         ));
 
@@ -2052,7 +2064,6 @@ mod tests {
             gateway: Ipv4Addr::new(192, 168, third_octet, 1),
             zone: zone.into(),
             wg_device: None,
-            wg_address: None,
         }
     }
 
@@ -2098,12 +2109,6 @@ mod tests {
             .find(|p| p.interface == "lan")
             .unwrap();
         assert_eq!(p.wg_device.as_deref(), Some("wg_lan"));
-        assert_eq!(
-            p.wg_address,
-            Some(Ipv4Addr::new(192, 168, 1, 254)),
-            "`redirect` delivers a peer's update to the WireGuard interface's \
-             own address, so the listener binds there, not the gateway"
-        );
 
         let (pubkey, profile) = snapshot
             .wg_peers

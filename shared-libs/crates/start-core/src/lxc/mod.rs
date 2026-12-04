@@ -13,29 +13,30 @@ use imbl_value::InternedString;
 use serde::{Deserialize, Serialize};
 use slot::ContainerSlot;
 use tokio::fs::ReadDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
 use crate::disk::mount::filesystem::{MountType, ReadOnly, ReadWrite};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
+use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
 use crate::service::ServiceStats;
-use crate::util::io::{open_file, write_file_owned_atomic};
+use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
 
 mod filesystem;
 
-pub(crate) use filesystem::{service_filesystem, unshifted_filesystem};
+pub(crate) use filesystem::{service_filesystem, service_idmap, unshifted_filesystem};
 
 fn config_text(
     guid: &str,
@@ -72,6 +73,7 @@ const LXC_CONTAINER_DIR: &str = "/var/lib/lxc";
 const RPC_DIR: &str = "media/startos/rpc"; // must not be absolute path
 pub const CONTAINER_RPC_SERVER_SOCKET: &str = "service.sock"; // must not be absolute path
 pub const HOST_RPC_SERVER_SOCKET: &str = "host.sock"; // must not be absolute path
+const CRASH_LOG_CAP: u64 = 64 * crate::CAP_1_KiB as u64;
 const HARDWARE_ACCELERATION_PATHS: &[&str] = &["/dev/dri", "/dev/nvidia*", "/dev/kfd"];
 const USERSPACE_FILESYSTEM_PATHS: &[&str] = &["/dev/fuse"];
 const VIRTUAL_NETWORKING_PATHS: &[&str] = &["/dev/net/tun"];
@@ -262,7 +264,7 @@ pub struct LxcContainer {
     rootfs: OverlayGuard<TmpMountGuard>,
     pub guid: Arc<ContainerId>,
     rpc_bind: TmpMountGuard,
-    log_mount: Option<MountGuard>,
+    log_mount: Option<ConfinedMount>,
     slot: ContainerSlot,
     /// Holds the user namespace open until LXC has joined it.
     _userns: OwnedFd,
@@ -375,9 +377,14 @@ impl LxcContainer {
             {
                 slot::rebase_legacy_ids(path.to_owned(), root).await?;
             }
-            let log_mount_point = rootfs_dir.join("var/log/journal").join(machine_id);
-            let log_mount =
-                MountGuard::mount(&Bind::new(path), &log_mount_point, MountType::ReadWrite).await?;
+            let log_mount = ConfinedMount::mount(
+                &Bind::new(path),
+                &confined_fs::Dir::open(&rootfs_dir)?,
+                &Path::new("var/log/journal").join(&machine_id),
+                MountType::ReadWrite,
+            )
+            .await?;
+            let log_mount_point = log_mount.path().to_owned();
             Command::new("chown")
                 // systemd-journal's container GID is 999.
                 .arg(format!("{}:{}", root, root + 999))
@@ -712,9 +719,17 @@ impl Drop for LxcContainer {
             if let Some(manager) = self.manager.upgrade() {
                 tokio::spawn(async move {
                     if let Err(e) = async {
-                        let err_path = rootfs.path().join("var/log/containerRuntime.err");
-                        if tokio::fs::metadata(&err_path).await.is_ok() {
-                            let mut lines = BufReader::new(open_file(&err_path).await?).lines();
+                        let root = confined_fs::Dir::open(rootfs.path())?;
+                        let log = crate::util::io::blocking_fs(move || {
+                            match root.open_file("var/log/containerRuntime.err") {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                                file => file.map(Some),
+                            }
+                        })
+                        .await?;
+                        if let Some(log) = log {
+                            let log = tokio::fs::File::from_std(log).take(CRASH_LOG_CAP);
+                            let mut lines = BufReader::new(log).lines();
                             while let Some(line) = lines.next_line().await? {
                                 let container = &**guid;
                                 tracing::error!(container, "{}", line);

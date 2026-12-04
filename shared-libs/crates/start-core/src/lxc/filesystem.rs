@@ -26,7 +26,7 @@ pub(crate) fn unshifted_filesystem<F: FileSystem>(filesystem: F) -> IdMapped<F> 
 
 // Re-idmapping replaces the source map; layered remaps require one composed map.
 // Explicit remaps win collisions; ties preserve the lowest on-disk ID.
-fn service_idmap(base: IdMap, custom: &[IdMap]) -> Vec<IdMap> {
+pub(crate) fn service_idmap(base: IdMap, custom: &[IdMap]) -> Vec<IdMap> {
     if custom.is_empty() {
         return vec![base];
     }

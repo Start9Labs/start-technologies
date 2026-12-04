@@ -14,11 +14,12 @@ use tokio::sync::{Mutex, OnceCell, oneshot, watch};
 use tracing::instrument;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::loop_dev::LoopDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::{MountType, ReadOnly};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
+use crate::disk::mount::guard::GenericMountGuard;
 use crate::lxc::{HOST_RPC_SERVER_SOCKET, LxcConfig, LxcContainer, service_filesystem};
 use crate::net::net_controller::NetService;
 use crate::prelude::*;
@@ -90,7 +91,19 @@ impl ServiceState {
 pub struct Subcontainer {
     pub(super) name: InternedString,
     pub(super) image_id: ImageId,
-    pub(super) overlay: OverlayGuard<Arc<MountGuard>>,
+    /// Detaches before the backing overlay is released.
+    pub(super) attached: ConfinedMount,
+    pub(super) overlay: OverlayGuard<Arc<ConfinedMount>>,
+    /// The attached mountpoint relative to the container rootfs.
+    pub(super) rel: std::path::PathBuf,
+}
+
+impl Subcontainer {
+    pub(super) async fn unmount(self) -> Result<(), Error> {
+        let attached = self.attached.unmount(true).await;
+        self.overlay.unmount(true).await?;
+        attached
+    }
 }
 
 /// Service filesystem and JavaScript runtime resources.
@@ -99,10 +112,10 @@ pub struct PersistentContainer {
     pub(super) lxc_container: OnceCell<LxcContainer>,
     pub(super) rpc_client: UnixRpcClient,
     pub(super) rpc_server: watch::Sender<Option<(NonDetachingJoinHandle<()>, ShutdownHandle)>>,
-    js_mount: MountGuard,
-    volumes: BTreeMap<VolumeId, MountGuard>,
-    assets: Vec<MountGuard>,
-    pub(super) images: BTreeMap<ImageId, Arc<MountGuard>>,
+    js_mount: Option<ConfinedMount>,
+    volumes: BTreeMap<VolumeId, ConfinedMount>,
+    assets: Vec<ConfinedMount>,
+    pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
     pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
@@ -186,7 +199,8 @@ impl PersistentContainer {
                 .register(&s9pk.as_manifest().id, &shared_volumes);
         }
         let rpc_client = lxc_container.connect_rpc(Some(RPC_CONNECT_TIMEOUT)).await?;
-        let js_mount = MountGuard::mount(
+        let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
+        let js_mount = ConfinedMount::mount(
             &LoopDev::from(
                 &**s9pk
                     .as_archive()
@@ -195,7 +209,8 @@ impl PersistentContainer {
                     .and_then(|f| f.as_file())
                     .or_not_found("javascript")?,
             ),
-            lxc_container.rootfs_dir().join("usr/lib/startos/package"),
+            &rootfs,
+            Path::new("usr/lib/startos/package"),
             ReadOnly,
         )
         .await?;
@@ -211,24 +226,21 @@ impl PersistentContainer {
             BTreeSet::default()
         };
         for volume in s9pk.as_manifest().volumes.union(&added) {
-            let mountpoint = lxc_container
-                .rootfs_dir()
-                .join("media/startos/volumes")
-                .join(volume);
-            let mount = MountGuard::mount(
+            let mount = ConfinedMount::mount(
                 &service_filesystem(
                     Bind::new(data_dir(DATA_DIR, &s9pk.as_manifest().id, volume)),
                     idmap,
                     &[],
                 ),
-                mountpoint,
+                &rootfs,
+                &Path::new("media/startos/volumes").join(volume),
                 MountType::ReadWrite,
             )
             .await?;
             volumes.insert(volume.clone(), mount);
         }
 
-        let mountpoint = lxc_container.rootfs_dir().join("media/startos/assets");
+        let assets_rel = Path::new("media/startos/assets");
         let assets = if let Some(sqfs) = s9pk
             .as_archive()
             .contents()
@@ -236,9 +248,10 @@ impl PersistentContainer {
             .and_then(|e| e.as_file())
         {
             vec![
-                MountGuard::mount(
+                ConfinedMount::mount(
                     &service_filesystem(LoopDev::from(&**sqfs), idmap, &[]),
-                    mountpoint,
+                    &rootfs,
+                    assets_rel,
                     MountType::ReadWrite,
                 )
                 .await?,
@@ -252,17 +265,15 @@ impl PersistentContainer {
             // Per-asset squashfs archives use the legacy layout.
             let mut assets = Vec::new();
             for (asset, entry) in &**dir {
-                let mountpoint = lxc_container
-                    .rootfs_dir()
-                    .join("media/startos/assets")
-                    .join(Path::new(asset).with_extension(""));
+                let mountpoint = assets_rel.join(Path::new(asset).with_extension(""));
                 let Some(sqfs) = entry.as_file() else {
                     continue;
                 };
                 assets.push(
-                    MountGuard::mount(
+                    ConfinedMount::mount(
                         &service_filesystem(LoopDev::from(&**sqfs), idmap, &[]),
-                        mountpoint,
+                        &rootfs,
+                        &mountpoint,
                         MountType::ReadWrite,
                     )
                     .await?,
@@ -290,13 +301,13 @@ impl PersistentContainer {
                 .get_path(&sqfs_path)
                 .and_then(|e| e.as_file())
                 .or_not_found(sqfs_path.display())?;
-            let mountpoint = image_path.join(image);
             images.insert(
                 image.clone(),
                 Arc::new(
-                    MountGuard::mount(
+                    ConfinedMount::mount(
                         &service_filesystem(LoopDev::from(&**sqfs), idmap, &[]),
-                        &mountpoint,
+                        &rootfs,
+                        &Path::new("media/startos/images").join(image),
                         ReadOnly,
                     )
                     .await?,
@@ -329,7 +340,7 @@ impl PersistentContainer {
             rpc_client,
             rpc_server: watch::channel(None).0,
             // procedures: Default::default(),
-            js_mount,
+            js_mount: Some(js_mount),
             volumes,
             assets,
             images,
@@ -346,7 +357,7 @@ impl PersistentContainer {
         &self,
         backup_path: impl AsRef<Path>,
         mount_type: MountType,
-    ) -> Result<MountGuard, Error> {
+    ) -> Result<ConfinedMount, Error> {
         let backup_path = backup_path.as_ref();
         let lxc = self.lxc_container.get().ok_or_else(|| {
             Error::new(
@@ -354,11 +365,16 @@ impl PersistentContainer {
                 ErrorKind::Incoherent,
             )
         })?;
-        let mountpoint = lxc.rootfs_dir().join("media/startos/backup");
-        tokio::fs::create_dir_all(&mountpoint).await?;
+        let rootfs = confined_fs::Dir::open(lxc.rootfs_dir())?;
         tokio::fs::create_dir_all(backup_path).await?;
         let bind = service_filesystem(Bind::new(backup_path), lxc.slot().idmap(), &[]);
-        MountGuard::mount(&bind, &mountpoint, mount_type).await
+        ConfinedMount::mount(
+            &bind,
+            &rootfs,
+            Path::new("media/startos/backup"),
+            mount_type,
+        )
+        .await
     }
 
     #[instrument(skip_all)]
@@ -494,13 +510,15 @@ impl PersistentContainer {
             for assets in assets {
                 errs.handle(assets.unmount(true).await);
             }
-            for (_, overlay) in std::mem::take(&mut *subcontainers.lock().await) {
-                errs.handle(overlay.overlay.unmount(true).await);
+            for (_, subcontainer) in std::mem::take(&mut *subcontainers.lock().await) {
+                errs.handle(subcontainer.unmount().await);
             }
             for (_, images) in images {
                 errs.handle(images.unmount().await);
             }
-            errs.handle(js_mount.unmount(true).await);
+            if let Some(js_mount) = js_mount {
+                errs.handle(js_mount.unmount(true).await);
+            }
             if let Some(lxc_container) = lxc_container {
                 errs.handle(lxc_container.exit().await);
             }
