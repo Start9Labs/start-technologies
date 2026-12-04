@@ -1,4 +1,6 @@
+use std::fs::File;
 use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::context::RpcContext;
@@ -14,6 +16,7 @@ use crate::shared_volumes::{
     SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeId, SharedVolumeInspection,
     SharedVolumeSource, local_path,
 };
+use crate::util::io::blocking_fs;
 
 mod ownership;
 pub(crate) use ownership::migrate_local_ownership;
@@ -21,19 +24,25 @@ pub(crate) use ownership::migrate_local_ownership;
 pub async fn create_local_directory(path: &Path) -> Result<(), Error> {
     tokio::fs::create_dir_all(path.parent().expect("managed volume root")).await?;
     crate::util::btrfs::create_subvolume(path).await?;
-    finish_directory_publication(path, set_volume_root_permissions(path)).await
+    finish_directory_publication(path, set_volume_root_permissions(path).await).await
 }
 
-/// Makes a volume root writable by every container user.
-/// Every volume root StartOS creates, including a formatted filesystem, must receive it.
-pub(crate) fn set_volume_root_permissions(path: &Path) -> Result<(), Error> {
-    set_root_permissions(std::fs::File::open(path)?)
+/// Makes a StartOS-created volume root writable by every container user.
+/// Adopted roots retain their permissions. Default ACLs remain in place.
+pub(crate) async fn set_volume_root_permissions(path: &Path) -> Result<(), Error> {
+    let path = path.to_owned();
+    blocking_fs(move || set_root_permissions(File::open(path)?)).await
 }
 
-fn set_root_permissions(root: impl AsFd) -> Result<(), Error> {
+fn set_root_permissions(root: File) -> std::io::Result<()> {
     std::os::unix::fs::fchown(&root, Some(0), Some(0))?;
-    nix::sys::stat::fchmod(root, nix::sys::stat::Mode::from_bits_truncate(0o777))
-        .with_kind(ErrorKind::Filesystem)
+    #[cfg(target_os = "linux")]
+    if let Err(error) = xattr::FileExt::remove_xattr(&root, "system.posix_acl_access")
+        && !matches!(error.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP))
+    {
+        return Err(error);
+    }
+    root.set_permissions(std::fs::Permissions::from_mode(0o777))
 }
 
 // The directory must be newly allocated for this publication.
@@ -483,16 +492,17 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         true,
     )?;
     match mkdirat(&parent, name, Mode::from_bits_truncate(0o700)) {
-        Ok(()) => set_root_permissions(
-            openat(
+        Ok(()) => {
+            let directory = openat(
                 &parent,
                 name,
                 OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )
-            .with_kind(ErrorKind::Filesystem)?,
-        ),
-        Err(Errno::EEXIST) => open_beneath_dir(parent.as_fd(), Path::new(name)).map(drop),
+            .with_kind(ErrorKind::Filesystem)?;
+            set_root_permissions(directory.into()).with_kind(ErrorKind::Filesystem)
+        }
+        Err(Errno::EEXIST) => open_beneath_dir(root.as_fd(), &relative).map(drop),
         Err(error) => Err(Error::new(error, ErrorKind::Filesystem)),
     }
 }

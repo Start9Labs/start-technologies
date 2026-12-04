@@ -341,9 +341,9 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
     crate::util::btrfs::create_subvolume(&path).await?;
     let mut incomplete = IncompleteRestore(Some(path.clone()));
     let result = async {
-        source::set_volume_root_permissions(&path)?;
+        source::set_volume_root_permissions(&path).await?;
         copy_folder(source, &path, Owners::Keep).await?;
-        source::set_volume_root_permissions(&path)?;
+        source::set_volume_root_permissions(&path).await?;
         sync_directory(&path).await?;
         // Publication can commit after its caller cancels.
         incomplete.0.take();

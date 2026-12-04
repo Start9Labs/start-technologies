@@ -50,6 +50,7 @@ mod tests {
     use super::*;
     use crate::disk::mount::filesystem::ReadWrite;
     use crate::shared_volumes::source::SourceFilesystem;
+    use crate::shared_volumes::source::tests::acl;
 
     #[tokio::test]
     async fn current_and_missing_local_roots_need_no_conversion() {
@@ -63,22 +64,6 @@ mod tests {
         migrate_local_ownership(&path).await.unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
         assert_eq!(std::fs::read(path.join("sentinel")).unwrap(), b"current");
-    }
-
-    fn acl(user: u32) -> Vec<u8> {
-        let mut acl = 2u32.to_le_bytes().to_vec();
-        for (tag, permission, id) in [
-            (0x01u16, 7u16, u32::MAX),
-            (0x02, 4, user),
-            (0x04, 5, u32::MAX),
-            (0x10, 5, u32::MAX),
-            (0x20, 0, u32::MAX),
-        ] {
-            acl.extend_from_slice(&tag.to_le_bytes());
-            acl.extend_from_slice(&permission.to_le_bytes());
-            acl.extend_from_slice(&id.to_le_bytes());
-        }
-        acl
     }
 
     async fn legacy(path: &Path) {

@@ -1,6 +1,20 @@
-use std::os::unix::fs::PermissionsExt;
-
 use super::*;
+
+pub(super) fn acl(user: u32) -> Vec<u8> {
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, permission, id) in [
+        (0x01u16, 7u16, u32::MAX),
+        (0x02, 4, user),
+        (0x04, 5, u32::MAX),
+        (0x10, 5, u32::MAX),
+        (0x20, 0, u32::MAX),
+    ] {
+        acl.extend_from_slice(&tag.to_le_bytes());
+        acl.extend_from_slice(&permission.to_le_bytes());
+        acl.extend_from_slice(&id.to_le_bytes());
+    }
+    acl
+}
 
 #[tokio::test]
 async fn host_views_carry_no_idmap_and_only_cifs_forces_an_owner() {
@@ -465,9 +479,30 @@ fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_
     );
     let existing = root.path().join("existing");
     std::fs::create_dir(&existing).unwrap();
+    std::os::unix::fs::chown(&existing, Some(1000), Some(2000)).unwrap();
     std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750)).unwrap();
     create_directory_beneath(root.path(), Path::new("existing")).unwrap();
-    assert_eq!(std::fs::metadata(&existing).unwrap().mode() & 0o7777, 0o750);
+    let existing = std::fs::metadata(&existing).unwrap();
+    assert_eq!(
+        (existing.uid(), existing.gid(), existing.mode() & 0o7777),
+        (1000, 2000, 0o750)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_external_volume_discards_an_inherited_access_acl() {
+    let root = tempfile::tempdir().unwrap();
+    let default_acl = acl(1000);
+    xattr::set(root.path(), "system.posix_acl_default", &default_acl).unwrap();
+    let name = Path::new("volume");
+    create_directory_beneath(root.path(), name).unwrap();
+    let volume = root.path().join(name);
+    assert_eq!(xattr::get(&volume, "system.posix_acl_access").unwrap(), None);
+    assert_eq!(
+        xattr::get(&volume, "system.posix_acl_default").unwrap(),
+        Some(default_acl)
+    );
 }
 
 #[cfg(target_os = "linux")]
