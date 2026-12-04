@@ -107,6 +107,136 @@ async fn recovery_preserves_absent_and_redirected_store_roots() {
 }
 
 #[tokio::test]
+async fn startup_recovery_preserves_absence_and_rejects_redirected_ancestors() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path();
+    recover_unpublished_on_startup(config).await.unwrap();
+    assert!(!config.join("fde").exists());
+    let outside = tempfile::tempdir().unwrap();
+    let store = crate::fde::boot::create_generation_store(outside.path()).unwrap();
+    let staging = store.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir(&staging).await.unwrap();
+    symlink(outside.path().join("fde"), config.join("fde")).unwrap();
+    assert!(recover_unpublished_on_startup(config).await.is_err());
+    assert!(staging.is_dir());
+    tokio::fs::remove_file(config.join("fde")).await.unwrap();
+    tokio::fs::create_dir(config.join("fde")).await.unwrap();
+    symlink(&store, crate::fde::boot::generation_store(config)).unwrap();
+    assert!(recover_unpublished_on_startup(config).await.is_err());
+    assert!(staging.is_dir());
+}
+
+#[tokio::test]
+async fn startup_recovery_retires_only_recognized_generations_before_retention_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path();
+    let store = crate::fde::boot::create_generation_store(config).unwrap();
+    let staging = store.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir(&staging).await.unwrap();
+    tokio::fs::write(staging.join(ROOTFS_FILE), b"incomplete rootfs")
+        .await
+        .unwrap();
+    let published = store.join(format!("{GENERATION_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir(&published).await.unwrap();
+    for name in [ROOTFS_FILE, OVERLAY_FILE] {
+        tokio::fs::write(published.join(name), name).await.unwrap();
+    }
+    let unknown = store.join(".staging-unrecognized");
+    let nested = unknown.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir_all(&nested).await.unwrap();
+    tokio::fs::write(nested.join("keep"), b"unknown namespace")
+        .await
+        .unwrap();
+    let backing = config.join("private-backing");
+    tokio::fs::write(&backing, b"retained private bytes")
+        .await
+        .unwrap();
+    recover_unpublished_on_startup(config).await.unwrap();
+    assert!(!staging.exists());
+    for name in [ROOTFS_FILE, OVERLAY_FILE] {
+        assert_eq!(
+            tokio::fs::read(published.join(name)).await.unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert_eq!(
+        tokio::fs::read(nested.join("keep")).await.unwrap(),
+        b"unknown namespace"
+    );
+    assert_eq!(
+        tokio::fs::read(&backing).await.unwrap(),
+        b"retained private bytes"
+    );
+    tokio::fs::remove_dir_all(&unknown).await.unwrap();
+    assert_eq!(published_images(&store).await.unwrap().len(), 2);
+    recover_unpublished_on_startup(config).await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn startup_recovery_waits_for_inherited_image_store_ownership() {
+    if crate::util::file_lock_tests::isolated_test(
+        "os_overlay::orphan_tests::startup_recovery_waits_for_inherited_image_store_ownership",
+    )
+    .await
+    {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path();
+    let store = crate::fde::boot::create_generation_store(config).unwrap();
+    let staging = store.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir(&staging).await.unwrap();
+    let witness = staging.join("active-producer");
+    tokio::fs::write(&witness, b"active").await.unwrap();
+    let lease = reserve_image_store_in(config, false).await.unwrap();
+    let inherited = lease.share().unwrap();
+    drop(lease);
+    let mut recovery = Box::pin(recover_unpublished_on_startup(config));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut recovery)
+            .await
+            .is_err()
+    );
+    assert_eq!(tokio::fs::read(&witness).await.unwrap(), b"active");
+    tokio::fs::write(&witness, b"completed producer")
+        .await
+        .unwrap();
+    drop(inherited);
+    tokio::time::timeout(std::time::Duration::from_secs(5), recovery)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!staging.exists());
+    drop(reserve_image_store_in(config, false).await.unwrap());
+}
+
+#[tokio::test]
+async fn startup_recovery_failure_preserves_candidates_and_releases_admission_for_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path();
+    let store = crate::fde::boot::create_generation_store(config).unwrap();
+    let valid = store.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::create_dir(&valid).await.unwrap();
+    tokio::fs::write(valid.join("keep"), b"candidate")
+        .await
+        .unwrap();
+    let invalid = store.join(format!("{STAGING_PREFIX}{}", Guid::new()));
+    tokio::fs::write(&invalid, b"not a directory")
+        .await
+        .unwrap();
+    assert!(recover_unpublished_on_startup(config).await.is_err());
+    assert_eq!(
+        tokio::fs::read(valid.join("keep")).await.unwrap(),
+        b"candidate"
+    );
+    drop(reserve_image_store_in(config, false).await.unwrap());
+    tokio::fs::remove_file(invalid).await.unwrap();
+    recover_unpublished_on_startup(config).await.unwrap();
+    assert!(!valid.exists());
+}
+
+#[tokio::test]
 #[ignore = "requires exclusive managed guest and native mount privileges"]
 async fn native_orphan_recovery_rejects_mounted_and_uninspectable_candidates() {
     assert_eq!(

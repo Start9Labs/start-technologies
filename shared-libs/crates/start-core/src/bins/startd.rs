@@ -31,6 +31,10 @@ async fn inner_main(
     config: &ServerConfig,
     boot: crate::fde::initramfs::BootMode,
 ) -> Result<Option<Shutdown>, Error> {
+    crate::os_overlay::recover_unpublished_on_startup(std::path::Path::new(
+        "/media/startos/config",
+    ))
+    .await?;
     let rpc_ctx = if !tokio::fs::metadata("/run/startos/initialized")
         .await
         .is_ok()

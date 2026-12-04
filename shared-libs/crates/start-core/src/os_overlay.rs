@@ -53,11 +53,15 @@ const STAGING_PREFIX: &str = ".staging-";
 
 /// Retain through image/boot reads or mutations, including every native subprocess.
 pub(crate) async fn reserve_image_store(wait: bool) -> Result<crate::util::FileLock, Error> {
+    reserve_image_store_in(Path::new("/media/startos/config"), wait).await
+}
+
+async fn reserve_image_store_in(config: &Path, wait: bool) -> Result<crate::util::FileLock, Error> {
     let name = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../projects/start-os/build/lib/scripts/os-image-lock-name"
     ));
-    crate::util::FileLock::new(Path::new("/media/startos/config").join(name.trim()), wait).await
+    crate::util::FileLock::new(config.join(name.trim()), wait).await
 }
 
 pub(crate) fn image_store_command(
@@ -864,6 +868,16 @@ pub(crate) async fn published_images(store: &Path) -> Result<Vec<PathBuf>, Error
     }
     images.sort();
     Ok(images)
+}
+
+/// Startup finishes reserved recovery before exposing setup, initialization or runtime handlers.
+/// Waiting for inherited image-store holders preserves active preparation staging.
+pub(crate) async fn recover_unpublished_on_startup(config: &Path) -> Result<(), Error> {
+    let _lease = reserve_image_store_in(config, true).await?;
+    if let Some(store) = crate::fde::boot::existing_generation_store(config).await? {
+        recover_unpublished(&store).await?;
+    }
+    Ok(())
 }
 
 /// Requires the exclusive image-store reservation, before admitting any new preparation.
