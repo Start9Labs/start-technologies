@@ -12,8 +12,11 @@ refreshing its native authentication. `--cancel-import certificate.der` removes
 all byte-identical pending X509 entries for that certificate. Other entries,
 signature headers, opaque lists and variable attributes survive unchanged.
 Authentication remains unchanged while request bytes remain. An empty result
-retires the pending request and authentication through separate native variable
-deletions. Enrolled keys and source certificate/private-key files survive.
+retires authentication before the pending request through the shared native
+request-removal owner. A failed authentication deletion leaves the request
+unchanged; a failed request deletion leaves it without authentication. This
+ordering excludes an intermediate authenticated reset request. Enrolled keys
+and source certificate/private-key files survive.
 Absence succeeds without changing shared authentication.
 
 The caller must exclude concurrent request writers and keep the certificate
@@ -23,8 +26,9 @@ submissions. Init/install/shadow/FDE inputs share that host owner; certificate
 roots do not select a different lease. The owner-only
 `/run/startos-mok-request.lock` stays in place through the OS boot. Native child
 descriptors retain admission after parent teardown. Manual/external writers must
-cooperate with that same lease; the application guard alone excludes none of them. A failure is not a rollback receipt: request retirement
-can precede failed authentication retirement. The application coordinator owns
+cooperate with that same lease; the application guard alone excludes none of them.
+A failure is not a rollback receipt: authentication may retire while the request
+remains. The application coordinator owns
 observation, retry, shared-authentication ownership and authority-record retirement.
 The native operation alone is not that lifecycle or an activation receipt.
 
@@ -57,7 +61,8 @@ another package source. The runtime stage contains no added build dependencies.
 
 Both fixtures use libefivar's `EFIVARFS_PATH` alternate directory. Regular files
 retain stale tails after shorter writes, unlike efivarfs variable replacement.
-The test-only `mokutil-file-fixture.c` write adapter truncates successful,
+The test-only `mokutil-file-fixture.c` adapter can deny unlink of one exact path
+and truncates successful,
 non-append regular-file writes beneath that directory to the actual write end.
 It interprets no signature, authentication or request bytes. The native library
 still owns access, identity checks, reads, mutation packets and deletion.

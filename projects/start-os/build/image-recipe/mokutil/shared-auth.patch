@@ -46,10 +46,10 @@ The upstream OpenSSL linking exception applies to these modifications.
 -	uint32_t attributes = EFI_VARIABLE_NON_VOLATILE
 -			      | EFI_VARIABLE_BOOTSERVICE_ACCESS
 -			      | EFI_VARIABLE_RUNTIME_ACCESS;
- 
+-
 -	bzero (&pw_crypt, sizeof(pw_crypt_t));
 -	pw_crypt.method = DEFAULT_CRYPT_METHOD;
--
+ 
 -	switch (req) {
 -	case ENROLL_MOK:
 -		req_name = "MokNew";
@@ -324,7 +324,21 @@ The upstream OpenSSL linking exception applies to these modifications.
  	}
  
  	if (update_request (new_list, list_size, req, pw_hash_file, root_pw) < 0) {
-@@ -1524,28 +1529,50 @@
+@@ -1189,12 +1194,7 @@
+ static int
+ revoke_request (const MokRequest req)
+ {
+-	if (test_and_delete_mok_var (get_req_var_name(req)) < 0)
+-		return -1;
+-	if (test_and_delete_mok_var (get_req_auth_var_name(req)) < 0)
+-		return -1;
+-
+-	return 0;
++	return delete_mok_request (req);
+ }
+ 
+ static int
+@@ -1524,28 +1524,50 @@
  }
  
  static int
@@ -391,7 +405,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  
  	if (check_keyring && is_in_trusted_keyring (key, read_size)) {
  		fprintf (stderr, "%s is already in the built-in trusted keyring\n",
-@@ -1577,9 +1604,6 @@
+@@ -1577,9 +1599,6 @@
  	if (key)
  		free (key);
  
@@ -401,7 +415,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	return ret;
  }
  
-@@ -1825,7 +1849,8 @@
+@@ -1825,7 +1844,8 @@
  	char *timeout = NULL;
  	const char *option;
  	int c, i, f_ind, total = 0;
@@ -411,7 +425,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	int use_root_pw = 0;
  	uint8_t verbosity = 0;
  	uint8_t fb_verbosity = 0;
-@@ -1847,6 +1872,8 @@
+@@ -1847,6 +1867,8 @@
  			{"list-delete",	       no_argument,       0, 'D'},
  			{"import",             required_argument, 0, 'i'},
  			{"delete",             required_argument, 0, 'd'},
@@ -420,7 +434,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  			{"revoke-import",      no_argument,       0, 0  },
  			{"revoke-delete",      no_argument,       0, 0  },
  			{"export",             no_argument,       0, 'x'},
-@@ -1898,7 +1925,14 @@
+@@ -1898,7 +1920,14 @@
  		switch (c) {
  		case 0:
  			option = long_options[option_index].name;
@@ -436,7 +450,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  				command |= REVOKE_IMPORT;
  			} else if (strcmp (option, "revoke-delete") == 0) {
  				command |= REVOKE_DELETE;
-@@ -2155,6 +2189,11 @@
+@@ -2155,6 +2184,11 @@
  
  	if (pw_hash_file && use_root_pw)
  		command |= HELP;
@@ -448,7 +462,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  
  	if (!(command & HELP) && !efi_variables_supported ()) {
  		fprintf (stderr, "EFI variables are not supported on this system\n");
-@@ -2222,6 +2261,12 @@
+@@ -2222,6 +2256,12 @@
  			ret = issue_hash_request (hash_str, DELETE_MOK,
  						  pw_hash_file, use_root_pw);
  			break;
@@ -532,6 +546,20 @@ The upstream OpenSSL linking exception applies to these modifications.
 -				free (list);
 -			return NULL;
 -		}
+-
+-		efi_guid_t sigtype = CertList->SignatureType;
+-
+-		if ((efi_guid_cmp (&sigtype, &efi_guid_x509_cert) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha1) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha224) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha256) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha384) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha512) != 0)) {
+-			dbsize -= CertList->SignatureListSize;
+-			CertList = (EFI_SIGNATURE_LIST *)((uint8_t *) CertList +
+-						  CertList->SignatureListSize);
+-			continue;
+-		}
 +	EFI_SIGNATURE_LIST *header;
 +	uint32_t count = 0;
 +	int result;
@@ -545,14 +573,8 @@ The upstream OpenSSL linking exception applies to these modifications.
 +		uint8_t *entries = (uint8_t *)(header + 1) + header->SignatureHeaderSize;
 +		size_t nodes = x509 ? payload / header->SignatureSize : (payload != 0);
  
--		efi_guid_t sigtype = CertList->SignatureType;
--
 -		if ((efi_guid_cmp (&sigtype, &efi_guid_x509_cert) != 0) &&
--		    (efi_guid_cmp (&sigtype, &efi_guid_sha1) != 0) &&
--		    (efi_guid_cmp (&sigtype, &efi_guid_sha224) != 0) &&
--		    (efi_guid_cmp (&sigtype, &efi_guid_sha256) != 0) &&
--		    (efi_guid_cmp (&sigtype, &efi_guid_sha384) != 0) &&
--		    (efi_guid_cmp (&sigtype, &efi_guid_sha512) != 0)) {
+-		    (CertList->SignatureSize != signature_size (&sigtype))) {
 -			dbsize -= CertList->SignatureListSize;
 -			CertList = (EFI_SIGNATURE_LIST *)((uint8_t *) CertList +
 -						  CertList->SignatureListSize);
@@ -575,14 +597,6 @@ The upstream OpenSSL linking exception applies to these modifications.
 +			list[count].mok = x509 ? (void *)entry->SignatureData : entries;
 +			count++;
  		}
--
--		if ((efi_guid_cmp (&sigtype, &efi_guid_x509_cert) != 0) &&
--		    (CertList->SignatureSize != signature_size (&sigtype))) {
--			dbsize -= CertList->SignatureListSize;
--			CertList = (EFI_SIGNATURE_LIST *)((uint8_t *) CertList +
--						  CertList->SignatureListSize);
--			continue;
--		}
 -
 -		Cert = (EFI_SIGNATURE_DATA *) (((uint8_t *) CertList) +
 -		  sizeof (EFI_SIGNATURE_LIST) + CertList->SignatureHeaderSize);
@@ -644,7 +658,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  }
  
  int
-@@ -210,8 +203,10 @@
+@@ -210,132 +203,92 @@
  	/* Attempt to delete it no matter what, problem efi_get_variable_size()
  	 * had, unless it just doesn't exist anyway. */
  	if (!(ret < 0 && errno == ENOENT)) {
@@ -656,7 +670,18 @@ The upstream OpenSSL linking exception applies to these modifications.
  	}
  
  	return ret;
-@@ -221,121 +216,71 @@
+ }
+ 
++/* Request absence with retained authentication authorizes a MOK reset. */
++int
++delete_mok_request (const MokRequest req)
++{
++	if (test_and_delete_mok_var (get_req_auth_var_name (req)) < 0)
++		return -1;
++	return test_and_delete_mok_var (get_req_var_name (req));
++}
++
+ int
  delete_data_from_req_var (const MokRequest req, const efi_guid_t *type,
  			  const void *data, const uint32_t data_size)
  {
@@ -735,7 +760,7 @@ The upstream OpenSSL linking exception applies to these modifications.
 -				end = start + sig_list_size;
 -				total -= sig_list_size;
 -				break;
- 			}
+-			}
 -		} else {
 -			del_ind = match_hash_array (type, data, list[i].mok,
 -						    list[i].mok_size);
@@ -756,7 +781,7 @@ The upstream OpenSSL linking exception applies to these modifications.
 -				list[i].header->SignatureListSize -= sig_size;
 -				remain += sig_list_size - sizeof(EFI_SIGNATURE_LIST) -
 -					  (del_ind + 1) * sig_size;
--			}
+ 			}
 -			break;
 +			memmove ((uint8_t *)output + header_size + kept * signature_size, entry, signature_size);
 +			kept++;
@@ -780,8 +805,7 @@ The upstream OpenSSL linking exception applies to these modifications.
 -	if (total == 0) {
 -		if (test_and_delete_mok_var (var_name) != 0)
 +	if (!total) {
-+		if (test_and_delete_mok_var (var_name) < 0 ||
-+		    test_and_delete_mok_var (get_req_auth_var_name (req)) < 0)
++		if (delete_mok_request (req) < 0)
  			goto done;
 -		if (test_and_delete_mok_var (authvar_name) != 0)
 +	} else {
@@ -821,7 +845,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	return ret;
  }
  
-@@ -377,10 +322,11 @@
+@@ -377,10 +330,11 @@
  		(void) tcsetattr (fileno (stdin), TCSAFLUSH, &old);
  	}
  
@@ -839,7 +863,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  const char *
 --- a/src/util.h
 +++ b/src/util.h
-@@ -40,9 +40,12 @@
+@@ -40,9 +40,13 @@
  #include <fcntl.h>
  
  int mok_get_variable(const char *name, uint8_t **datap, size_t *data_sizep);
@@ -848,6 +872,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  MokListNode *build_mok_list (const void *data, const uintptr_t data_size,
  			     uint32_t *mok_num);
  int test_and_delete_mok_var (const char *var_name);
++int delete_mok_request (const MokRequest req);
 +/* The caller excludes concurrent request writers through completion. */
  int delete_data_from_req_var (const MokRequest req, const efi_guid_t *type,
  			      const void *data, const uint32_t data_size);
@@ -879,8 +904,8 @@ The upstream OpenSSL linking exception applies to these modifications.
 +Remove every byte-identical instance of the DER certificate from the pending
 +import request. Other signatures, signature headers and variable attributes
 +remain unchanged. Authentication remains unchanged while request bytes remain.
-+An empty result retires the request and its authentication through separate
-+firmware writes. Failure can leave a partially retired request.
++An empty result retires authentication before the request through separate
++firmware writes. Failure preserves the request until authentication is absent.
 +Enrolled keys and certificate files remain unchanged. The caller must exclude
 +concurrent request writers throughout the operation.
 +.TP

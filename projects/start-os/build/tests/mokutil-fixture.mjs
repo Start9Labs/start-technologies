@@ -69,10 +69,11 @@ export function fixture(t) {
   writeFileSync(hashFile, oldHash)
   const certificate = createCertificate(root, 'certificate')
   writeFileSync(join(root, 'new.hash'), newHash)
-  const run = (args, binary = 'mokutil', input) =>
+  const run = (args, binary = 'mokutil', input, extraEnv = {}) =>
     spawnSync(binary, args, {
       env: {
         ...process.env,
+        ...extraEnv,
         EFIVARFS_PATH: `${efivars}/`,
         LC_ALL: 'C',
         LD_PRELOAD: process.env.MOKUTIL_EFIVAR_FIXTURE,

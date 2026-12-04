@@ -208,17 +208,52 @@ test('failed final request deletion is an error and retains the pending request'
   }
 })
 
-test('failed final authentication deletion reports partial retirement rather than success', t => {
-  const f = fixture(t)
-  const auth = variable(f.efivars, 'MokAuth')
-  rmSync(auth)
-  mkdirSync(auth)
-  const result = cancel(f)
-  assert.notEqual(result.status, 0)
-  assert.throws(() => readFileSync(variable(f.efivars, 'MokNew')), {
-    code: 'ENOENT',
-  })
-  assert(statSync(auth).isDirectory())
+test('failed authentication retirement preserves requests for surgical, inverse and broad cancellation', t => {
+  for (const command of ['--cancel-import', '--delete', '--revoke-import']) {
+    const f = fixture(t)
+    const request = variable(f.efivars, 'MokNew')
+    const bytes = readFileSync(request)
+    const auth = variable(f.efivars, 'MokAuth')
+    rmSync(auth)
+    mkdirSync(auth)
+    const args =
+      command === '--revoke-import' ? [command] : [command, f.certificate]
+    const result = f.run(args)
+    assert.notEqual(result.status, 0, command)
+    assert.deepEqual(readFileSync(request), bytes, command)
+    assert(statSync(auth).isDirectory())
+    rmSync(auth, { recursive: true })
+    assert.equal(f.run(args).status, 0, command)
+    assert.throws(() => readFileSync(request), { code: 'ENOENT' })
+  }
+})
+
+test('failed request retirement leaves no reset authentication and retries without losing enrolled keys', t => {
+  for (const command of ['--cancel-import', '--delete', '--revoke-import']) {
+    const f = fixture(t)
+    const request = variable(f.efivars, 'MokNew')
+    const auth = variable(f.efivars, 'MokAuth')
+    const bytes = readFileSync(request)
+    const enrolled = variable(f.efivars, 'MokListRT')
+    const enrolledBytes = Buffer.concat([
+      bytes.subarray(0, 4),
+      nativeRequest(f, ['--import', createCertificate(f.root, 'enrolled')]),
+    ])
+    writeFileSync(enrolled, enrolledBytes)
+    const args =
+      command === '--revoke-import' ? [command] : [command, f.certificate]
+    const result = f.run(args, 'mokutil', undefined, {
+      MOKUTIL_FIXTURE_DENY_UNLINK: request,
+    })
+    assert.notEqual(result.status, 0, command)
+    assert.deepEqual(readFileSync(request), bytes, command)
+    assert.throws(() => readFileSync(auth), { code: 'ENOENT' })
+    assert.deepEqual(readFileSync(enrolled), enrolledBytes)
+    assert.equal(f.run(args).status, 0, command)
+    assert.throws(() => readFileSync(request), { code: 'ENOENT' })
+    assert.throws(() => readFileSync(auth), { code: 'ENOENT' })
+    assert.deepEqual(readFileSync(enrolled), enrolledBytes)
+  }
 })
 
 test('native inverse certificate requests share surgical multi-entry removal', t => {

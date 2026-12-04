@@ -9,6 +9,24 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+int unlink(const char *path)
+{
+    static int (*native_unlink)(const char *);
+    const char *blocked = getenv("MOKUTIL_FIXTURE_DENY_UNLINK");
+
+    if (blocked && strcmp(path, blocked) == 0) {
+        errno = EACCES;
+        return -1;
+    }
+    if (!native_unlink)
+        native_unlink = dlsym(RTLD_NEXT, "unlink");
+    if (!native_unlink) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return native_unlink(path);
+}
+
 ssize_t write(int fd, const void *bytes, size_t size)
 {
     static ssize_t (*native_write)(int, const void *, size_t);
