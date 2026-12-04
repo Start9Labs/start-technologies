@@ -144,6 +144,70 @@ test('upload recovery precedes admission and one lease spans verified publicatio
   )
 })
 
+test('ordinary space admission recovers abandoned producer partials without touching other staging', t => {
+  const f = fixture(t)
+  const repackPartial = path.join(f.volume, 'images/next.squashfs.partial')
+  const untouched = path.join(f.volume, 'images/.staging-owned')
+  mkdirSync(untouched)
+  writeFileSync(
+    path.join(untouched, 'next.rootfs.partial'),
+    'active nested input',
+  )
+  writeFileSync(path.join(f.volume, 'images/.download.tmp'), 'atomic input')
+  writeFileSync(f.partial, 'abandoned upload')
+  writeFileSync(repackPartial, 'abandoned repack')
+  const result = spawnSync(
+    'bash',
+    [
+      '-ec',
+      'source "$1/os-image-store"; startos_prune_images "$2" 1 0',
+      'prune',
+      f.tools,
+      f.volume,
+    ],
+    { env: f.env, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(f.partial), false)
+  assert.equal(existsSync(repackPartial), false)
+  assert.equal(
+    readFileSync(path.join(untouched, 'next.rootfs.partial'), 'utf8'),
+    'active nested input',
+  )
+  assert.equal(
+    readFileSync(path.join(f.volume, 'images/.download.tmp'), 'utf8'),
+    'atomic input',
+  )
+  assert.equal(readFileSync(f.events, 'utf8'), 'admission\n')
+})
+
+test('cross-producer partial recovery refuses selected aliases and directories before any deletion', t => {
+  for (const kind of ['hardlink', 'directory']) {
+    const f = fixture(t)
+    const repackPartial = path.join(f.volume, 'images/next.squashfs.partial')
+    writeFileSync(repackPartial, 'preserve both names')
+    if (kind === 'hardlink') linkSync(f.current, f.partial)
+    else mkdirSync(f.partial)
+    const result = spawnSync(
+      'bash',
+      [
+        '-ec',
+        'source "$1/os-image-store"; startos_prune_images "$2" 1 0',
+        'prune',
+        f.tools,
+        f.volume,
+      ],
+      { env: f.env, encoding: 'utf8' },
+    )
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Refusing to remove/)
+    assert.equal(existsSync(f.partial), true)
+    assert.equal(readFileSync(repackPartial, 'utf8'), 'preserve both names')
+    assert.equal(readFileSync(f.current, 'utf8'), 'current')
+    assert.equal(existsSync(f.events), false)
+  }
+})
+
 test('truncated and oversized transport never publishes a listed image', t => {
   for (const input of [
     bytes.subarray(0, 3),

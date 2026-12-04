@@ -1,4 +1,10 @@
 _version: 2
+os-overlay.public-source.image-retained:
+  en_US: 'Cannot reclaim image space while aliases are retained: %{path}'
+  de_DE: 'Image-Speicherplatz kann nicht freigegeben werden, solange Aliase erhalten bleiben: %{path}'
+  es_ES: 'No se puede liberar espacio de la imagen mientras se conserven sus alias: %{path}'
+  fr_FR: 'Impossible de libérer l’espace de l’image tant que des alias sont conservés : %{path}'
+  pl_PL: 'Nie można odzyskać miejsca zajmowanego przez obraz, gdy zachowane są aliasy: %{path}'
 os-overlay.public-source.unavailable:
   en_US: 'An authenticated public OS source is unavailable'
   de_DE: 'Eine authentifizierte öffentliche Betriebssystemquelle ist nicht verfügbar'

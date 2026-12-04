@@ -166,6 +166,7 @@ test('upgrade refreshes missing and legacy workspace helpers before using their 
     for (const name of [
       'os-public-source-cache-name',
       'os-public-source-prune-name',
+      'os-image-prune-name',
     ]) {
       writeFileSync(path.join(directory, name), 'present\n')
     }
@@ -274,14 +275,16 @@ printf complete > "$2"
   return {
     output,
     partial,
+    config,
     trace,
     built,
-    run(mode = 'success', status = 0) {
+    run(mode = 'success', status = 0, partialExists = false) {
       const result = spawnSync(
         'bash',
         [
           '-ec',
           `SOURCE_DIR=$1
+source "$2"
 ${prepare}
 REPACK_IMAGE=$OUTPUT
 REPACK_ROOT=$TREE
@@ -291,6 +294,7 @@ ${invocation.replaceAll('/media/startos/config', '"$CONFIG"')}
 `,
           'repack-output',
           directory,
+          path.join(root, 'projects/start-os/build/lib/scripts/os-image-store'),
         ],
         {
           encoding: 'utf8',
@@ -311,7 +315,7 @@ ${invocation.replaceAll('/media/startos/config', '"$CONFIG"')}
       )
       assert.equal(result.error, undefined, result.stderr)
       assert.equal(result.signal, null, result.stderr)
-      assert.equal(existsSync(partial), false)
+      assert.equal(existsSync(partial), partialExists)
       assert.equal(
         readFileSync(path.join(tree, 'private'), 'utf8'),
         'retained workspace data',
@@ -361,6 +365,24 @@ test('interrupted repack production cannot publish incomplete output', t => {
     assert.equal(result.status, status, `${signal}: ${result.stderr}`)
     assert.equal(existsSync(f.output), false)
     assert.equal(existsSync(f.built), true)
+  }
+})
+
+test('repack recovery preserves both names when either names the selected image', t => {
+  for (const name of ['output', 'partial']) {
+    const f = repackFixture(t)
+    rmSync(f[name])
+    execFileSync('ln', [path.join(f.config, 'selected.rootfs'), f[name]])
+    const before = [f.output, f.partial].map(file => readFileSync(file))
+    const result = f.run('success', 0, true)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Refusing to remove selected image output/)
+    assert.equal(existsSync(f.trace), false)
+    assert.equal(existsSync(f.built), false)
+    assert.deepEqual(
+      [f.output, f.partial].map(file => readFileSync(file)),
+      before,
+    )
   }
 })
 

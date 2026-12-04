@@ -9,6 +9,7 @@ required := build/rust-build-profile.sh \
  projects/start-os/build/lib/scripts/os-image-lock-fd-name \
  projects/start-os/build/lib/scripts/os-public-source-cache-name \
  projects/start-os/build/lib/scripts/os-public-source-prune-name \
+ projects/start-os/build/lib/scripts/os-image-prune-name \
  projects/start-os/build/lib/scripts/fde-boot-mode \
  projects/start-os/build/lib/scripts/fde-boot-input-files \
  projects/start-os/build/lib/scripts/fde-descriptor-file \

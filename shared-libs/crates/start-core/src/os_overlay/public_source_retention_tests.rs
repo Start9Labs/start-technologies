@@ -262,6 +262,9 @@ async fn active_unpublished_preparation_neither_blocks_pruning_nor_filters_publi
     assert!(staging.is_dir());
 }
 
+#[path = "public_source_pruning_tests.rs"]
+mod pruning;
+
 #[tokio::test]
 #[ignore = "requires the actual built startbox in FDE_SOURCE_GC_STARTBOX"]
 async fn shell_retires_public_alias_before_rechecking_capacity_after_image_deletion() {
@@ -300,6 +303,24 @@ async fn shell_retires_public_alias_before_rechecking_capacity_after_image_delet
     .await
     .unwrap();
     command.env("FDE_TEST_CAPACITY_SOURCE", &retained.path);
+    let workspace = volume.join("next");
+    tokio::fs::create_dir(&workspace).await.unwrap();
+    tokio::fs::write(workspace.join("private-config"), b"mutable repack")
+        .await
+        .unwrap();
+    let partial = volume.join("images/next.rootfs.partial");
+    tokio::fs::write(&partial, b"abandoned upload")
+        .await
+        .unwrap();
+    let error = command.invoke(ErrorKind::Filesystem).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Cannot reclaim image space"),
+        "{error}"
+    );
+    assert!(unselected.is_file());
+    assert!(retained.path.is_file());
+    assert!(!partial.exists());
+    crate::util::io::delete_dir(workspace).await.unwrap();
     command.invoke(ErrorKind::Filesystem).await.unwrap();
     assert!(!unselected.exists());
     assert!(!retained.path.exists());

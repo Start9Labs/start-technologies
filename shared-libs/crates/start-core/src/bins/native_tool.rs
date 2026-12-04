@@ -4,15 +4,22 @@ use std::path::PathBuf;
 
 use crate::prelude::*;
 
-pub(super) fn path(mut args: VecDeque<OsString>) -> Result<PathBuf, Error> {
+pub(super) fn path(args: VecDeque<OsString>) -> Result<PathBuf, Error> {
+    paths(args).map(|[path]| path)
+}
+
+pub(super) fn paths<const N: usize>(mut args: VecDeque<OsString>) -> Result<[PathBuf; N], Error> {
     args.pop_front();
-    match (args.pop_front(), args.pop_front()) {
-        (Some(path), None) => Ok(path.into()),
-        _ => Err(Error::new(
-            eyre!(t!("error.invalid-request")),
-            ErrorKind::InvalidRequest,
-        )),
-    }
+    args.into_iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| {
+            Error::new(
+                eyre!(t!("error.invalid-request")),
+                ErrorKind::InvalidRequest,
+            )
+        })
 }
 
 pub(super) fn runtime() -> Result<tokio::runtime::Runtime, Error> {

@@ -3,6 +3,7 @@
 //! Callers hold the image-store lease through retention, selection, pruning and use.
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use exver::Version;
@@ -344,8 +345,43 @@ impl SourceCache {
         if self.entries().await?.is_empty() {
             return Ok(());
         }
-        let retained = self.retained_releases().await?;
+        let retained = self.retained_releases_except(None).await?;
         if !super::image_store::has_repack_workspace(&self.os_volume).await? {
+            self.prune(&retained).await?;
+        }
+        Ok(())
+    }
+
+    /// Preserves rollback names when retained aliases prevent capacity reclamation.
+    /// The caller holds the image-store lease through unlink and cache retirement.
+    pub(crate) async fn prune_image(&self, image: &Path) -> Result<(), Error> {
+        let images = super::image_store::image_paths(&self.os_volume.join("images")).await?;
+        let selected = super::image_store::selected_image(&self.os_volume.join("config")).await?;
+        if !images.iter().any(|path| path == image)
+            || crate::util::io::same_file(image, &selected).await?
+        {
+            return Err(invalid_source());
+        }
+        self.recover_workspace().await?;
+        Release::read_image(image).await?;
+        let retained = self.retained_releases_except(Some(image)).await?;
+        let repack = super::image_store::has_repack_workspace(&self.os_volume).await?;
+        let metadata = super::regular_file(image).await?.metadata().await?;
+        let mut aliases = 0;
+        for path in self.entries().await? {
+            if crate::util::io::same_file(image, &path.join(IMAGE)).await? {
+                super::regular_file(&path.join(IMAGE)).await?;
+                if repack || Self::entry_retained(&path, &retained).await {
+                    return Err(unreclaimable_image(image));
+                }
+                aliases += 1;
+            }
+        }
+        if metadata.nlink() != aliases + 1 {
+            return Err(unreclaimable_image(image));
+        }
+        crate::util::io::delete_file(image).await?;
+        if !repack {
             self.prune(&retained).await?;
         }
         Ok(())
@@ -353,7 +389,10 @@ impl SourceCache {
 
     /// Stored images and published rootfs bytes pin releases independently of boot eligibility.
     /// Metadata retains candidates; current signer policy and complete bytes still authorize use.
-    async fn retained_releases(&self) -> Result<BTreeSet<Release>, Error> {
+    async fn retained_releases_except(
+        &self,
+        retiring: Option<&Path>,
+    ) -> Result<BTreeSet<Release>, Error> {
         let configuration = self.os_volume.join("config");
         let mut releases = boot_releases(
             &self.os_volume.join("current"),
@@ -376,16 +415,23 @@ impl SourceCache {
             );
         }
         for image in images {
-            releases.insert(Release::read_image(&image).await?);
+            if Some(image.as_path()) != retiring {
+                releases.insert(Release::read_image(&image).await?);
+            }
         }
         Ok(releases)
     }
 
+    async fn entry_retained(path: &Path, retained: &BTreeSet<Release>) -> bool {
+        Self::record(path)
+            .await
+            .is_ok_and(|record| retained.contains(&record.release))
+    }
+
     async fn prune(&self, retained: &BTreeSet<Release>) -> Result<(), Error> {
         for path in self.entries().await? {
-            match Self::record(&path).await {
-                Ok(record) if retained.contains(&record.release) => (),
-                _ => remove_entry(&path).await?,
+            if !Self::entry_retained(&path, retained).await {
+                remove_entry(&path).await?;
             }
         }
         let directory = self.directory();
@@ -400,6 +446,16 @@ pub(crate) fn invalid_source() -> Error {
     Error::new(
         eyre!(t!("os-overlay.public-source.unavailable")),
         ErrorKind::InvalidSignature,
+    )
+}
+
+fn unreclaimable_image(image: &Path) -> Error {
+    Error::new(
+        eyre!(t!(
+            "os-overlay.public-source.image-retained",
+            path = format!("{image:?}")
+        )),
+        ErrorKind::Filesystem,
     )
 }
 

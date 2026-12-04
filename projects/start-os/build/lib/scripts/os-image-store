@@ -100,10 +100,11 @@ startos_selected_image() {
     printf '%s\0' "$target"
 }
 
-# The caller owns the output and its .partial name under the image-store lease.
-startos_retire_image_output() {
-    local volume=$1 output=$2 candidate
-    for candidate in "$output" "$output.partial"; do
+# The caller owns every pathname under the image-store lease.
+startos_retire_image_files() {
+    local volume=$1 candidate
+    shift
+    for candidate in "$@"; do
         if [[ $candidate -ef "$volume/config/current.rootfs" ]]; then
             >&2 echo "Refusing to remove selected image output: $candidate"
             return 1
@@ -113,13 +114,30 @@ startos_retire_image_output() {
             return 1
         fi
     done
-    rm -f -- "$output" "$output.partial"
+    rm -f -- "$@"
+}
+
+# The caller owns the output and its .partial name under the image-store lease.
+startos_retire_image_output() {
+    startos_retire_image_files "$1" "$2" "$2.partial"
+}
+
+startos_prune_image() {
+    local volume=$1 image=$2 name tool
+    read -r name < "$(dirname -- "${BASH_SOURCE[0]}")/os-public-source-cache-name" || return
+    if [[ -e "$volume/images/$name" || -L "$volume/images/$name" ]]; then
+        read -r tool < "$(dirname -- "${BASH_SOURCE[0]}")/os-image-prune-name" || return
+        startbox "$tool" "$volume" "$image"
+    else
+        startos_retire_image_files "$volume" "$image"
+    fi
 }
 
 startos_prune_images() {
     local volume=$1 needed=$2 margin=$3 current to_prune available
     local target=$((needed + margin))
     startos_reserve_image_store "$volume/config" || return
+    startos_retire_image_files "$volume" "$volume/images/next.rootfs.partial" "$volume/images/next.squashfs.partial" || return
     startos_repair_image_selection "$volume" || return
 
     if [ -h "$volume/config/current.rootfs" ] && [ -e "$volume/config/current.rootfs" ]; then
@@ -136,8 +154,7 @@ startos_prune_images() {
             to_prune="$(startos_oldest_unselected_image "$volume/images" "$current")" || return
             if [ -e "$to_prune" ]; then
                 echo "  Pruning $to_prune"
-                rm -rf "$to_prune" || return
-                startos_prune_public_sources "$volume" || return
+                startos_prune_image "$volume" "$to_prune" || return
                 sync || return
             else
                 >&2 echo "Not enough space and nothing to prune!"

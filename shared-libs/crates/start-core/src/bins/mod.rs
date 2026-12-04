@@ -189,14 +189,24 @@ impl MultiExecutable {
     }
     pub fn enable_os_image_tools(&mut self) -> &mut Self {
         #[cfg(target_os = "linux")]
-        self.bins.insert(
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../projects/start-os/build/lib/scripts/os-public-source-prune-name"
-            ))
-            .trim(),
-            os_image::prune_sources,
-        );
+        {
+            self.bins.insert(
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../projects/start-os/build/lib/scripts/os-public-source-prune-name"
+                ))
+                .trim(),
+                os_image::prune_sources,
+            );
+            self.bins.insert(
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../projects/start-os/build/lib/scripts/os-image-prune-name"
+                ))
+                .trim(),
+                os_image::prune_image,
+            );
+        }
         self
     }
     pub fn enable_unshare_userns(&mut self) -> &mut Self {

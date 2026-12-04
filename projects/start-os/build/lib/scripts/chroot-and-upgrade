@@ -5,11 +5,11 @@ SOURCE_DIR="$(dirname $(realpath "${BASH_SOURCE[0]}"))"
 # The caller owns the unpublished output and stable source view.
 prepare_repack_output() (
     local output=$1 root=$2 configuration=$3 size partial="$1.partial"
+    startos_retire_image_output "${configuration%/*}" "$output" || return
     trap 'rm -f -- "$partial"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    rm -f -- "$output" "$partial" || return
     if [ -h "$configuration/current.rootfs" ] && [ -e "$configuration/current.rootfs" ]; then
         size=$(du -s --bytes -- "$root") || return
         size=${size%%[[:space:]]*}
