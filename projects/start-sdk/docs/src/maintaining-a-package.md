@@ -105,6 +105,24 @@ Packages pin `@start9labs/start-sdk` to an exact version, so a bump is `npm inst
 
 **Then run `npm install` again until `package-lock.json` stops changing.** The first install after an SDK bump is not a fixed point: npm records the SDK's bundled dependencies only once the new tarball is extracted, so the lockfile the first install writes is one the second rewrites. Committing after a single install leaves a half-written lock; two installs have always been enough. Then check that no nested copy of the previous SDK survives in the lock — if one does, a sibling's pin didn't move (see [Keep one copy of the SDK](#keep-one-copy-of-the-sdk)).
 
+### Pinning an SDK that npm does not serve yet
+
+Work against an SDK version that is only on start-technologies `master` goes on a `preview/<topic>` branch; package CI builds `preview/` heads with the alpha `start-cli`. Pin the version with `npm install` through `projects/start-sdk/unpublished-sdk.mjs`, which serves a tarball built from a `master` checkout of start-technologies to npm:
+
+```sh
+# In a start-technologies checkout on master
+make -C projects/start-sdk start-sdk.tgz
+
+# In the package
+node <start-technologies>/projects/start-sdk/unpublished-sdk.mjs \
+  <start-technologies>/projects/start-sdk/start-sdk.tgz \
+  npm install --save-exact @start9labs/start-sdk@<version>
+```
+
+Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. That missing hash is what tells package CI to build the SDK from `master` before `npm ci`; once npm publishes the version, CI installs the published tarball from the same lock. CI builds whatever `master` holds at the time, so rerun the install when that build's dependencies change.
+
+**Never edit the pin in `package.json` by hand.** The lock keeps the old published SDK with its integrity hash, so CI takes the plain `npm ci` path, which fails because `package.json` and the lock disagree.
+
 ## Depending on another package's repo
 
 A package can depend on another package's repo through npm, to reuse its exported constants and types:

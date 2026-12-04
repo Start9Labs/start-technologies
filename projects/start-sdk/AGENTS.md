@@ -50,18 +50,7 @@ npm link @start9labs/start-sdk   # from your service package
 
 This symlinks the built `dist/` into your global `node_modules`, so the package picks up local SDK changes.
 
-To pin an unpublished SDK version, install through the overlay. The lockfile records the npmjs.org URL without an integrity hash. Package CI can use the same lockfile with a later `master` build or the published tarball while the locked dependency graph stays compatible. Refresh the lockfile when SDK dependency requirements change.
-
-```bash
-# From projects/start-sdk/
-make start-sdk.tgz
-
-# From the service package
-node <sdk>/unpublished-sdk.mjs <sdk>/start-sdk.tgz \
-  npm install --save-exact @start9labs/start-sdk@<version>
-```
-
-Package CI builds on `preview/` branches use the alpha `start-cli`. The release workflow uses the released CLI and plain `npm ci`.
+To pin an unpublished SDK version in a package, follow [Pinning an SDK that npm does not serve yet](docs/src/maintaining-a-package.md#pinning-an-sdk-that-npm-does-not-serve-yet). Package CI builds on `preview/` branches use the alpha `start-cli`. The release workflow uses the released CLI and plain `npm ci`.
 
 ## Cutting a release
 
