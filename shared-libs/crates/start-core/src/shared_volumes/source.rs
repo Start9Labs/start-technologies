@@ -491,7 +491,7 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         relative.parent().unwrap_or(Path::new("")),
         true,
     )?;
-    match mkdirat(&parent, name, Mode::from_bits_truncate(NEW_DIRECTORY_MODE)) {
+    match mkdirat(&parent, name, Mode::from_bits_truncate(0o700)) {
         Ok(()) => {
             let directory: File = openat(
                 &parent,
@@ -514,17 +514,16 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
     }
 }
 
-const NEW_DIRECTORY_MODE: libc::mode_t = 0o700;
-
-/// Whether the directory is still the empty, root-owned one `mkdirat` produced.
+/// Whether the directory is empty, root-owned and closed to group and others.
 /// A writer to the parent can replace the name before it is opened.
+/// A parent default ACL can narrow the owner bits of a genuine new directory.
 fn is_new_directory(directory: &File) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
 
     let metadata = directory.metadata()?;
     Ok(metadata.uid() == 0
-        && metadata.mode() & 0o777 == NEW_DIRECTORY_MODE as u32
+        && metadata.mode() & 0o077 == 0
         && std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?
             .next()
             .is_none())

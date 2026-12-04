@@ -504,8 +504,9 @@ fn only_the_empty_directory_creation_produced_counts_as_new() {
         File::open(path).unwrap()
     };
     assert!(is_new_directory(&directory("new", 0o700, 0, false)).unwrap());
+    assert!(is_new_directory(&directory("acl-narrowed", 0o500, 0, false)).unwrap());
     assert!(!is_new_directory(&directory("populated", 0o700, 0, true)).unwrap());
-    assert!(!is_new_directory(&directory("other-mode", 0o750, 0, false)).unwrap());
+    assert!(!is_new_directory(&directory("group-access", 0o750, 0, false)).unwrap());
     assert!(!is_new_directory(&directory("other-owner", 0o700, 1000, false)).unwrap());
 }
 
