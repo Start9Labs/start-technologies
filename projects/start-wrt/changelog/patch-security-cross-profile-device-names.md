@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- Each network keeps its own devices' remembered `<name>.lan` names while those devices are offline. A device on another network with the same name cannot take over the remembered name. Reported by [tcp-raw](https://github.com/tcp-raw).
+- A device's remembered `<name>.lan` name from an IPv4 lease stays on its own network while it is offline. Devices on other networks cannot take that name over IPv4 or IPv6. Reported by [tcp-raw](https://github.com/tcp-raw).

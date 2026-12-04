@@ -218,8 +218,7 @@ struct HostNames {
     /// address.
     leased: BTreeMap<String, BTreeMap<String, BTreeSet<Ipv4Addr>>>,
     v6: Dhcpv6Names,
-    /// Profile → lowercase names remembered for its devices that hold no
-    /// lease.
+    /// Profile → offline names learned from DHCPv4 leases.
     remembered: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -544,7 +543,7 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<Option<PathBuf>, Error> {
     let newest = newest_profile_leases(&snapshot, &leases);
     writer
         .commit(
-            &lease_observations(&snapshot, &newest),
+            &dhcpv4_name_observations(&snapshot, &newest),
             chrono::Utc::now().timestamp(),
         )
         .await;
@@ -981,7 +980,7 @@ fn servable_device_name<'a>(
 }
 
 /// Durable claims require a lease from the profile's own instance.
-fn lease_observations(snapshot: &NetSnapshot, newest: &NewestLeases<'_>) -> Vec<Observation> {
+fn dhcpv4_name_observations(snapshot: &NetSnapshot, newest: &NewestLeases<'_>) -> Vec<Observation> {
     newest
         .values()
         .filter(|current| current.served_here)
@@ -1694,15 +1693,11 @@ fn profile_hosts_content(
     lines.concat()
 }
 
-/// The device names profile `p` serves from its addn-hosts file. Each name
-/// comes from one profile: `p` when its own devices hold it, else the best
-/// reachable device's over IPv4, else the first reachable one leasing it over
-/// DHCPv6. An IPv4 name `p`'s own leases carry is left to them.
+/// All addresses for a name come from one profile. Native IPv4 lease answers
+/// stay with dnsmasq.
 ///
-/// Invariant: another profile's device never takes a name one of `p`'s own
-/// devices holds, by lease, assignment, reservation or remembered lease, over
-/// either family. A remembered name stays with its profile when that profile's
-/// subnet changes.
+/// A profile's own names outrank cross-profile answers over both families.
+/// Remembered DHCPv4 names retain that priority across subnet changes.
 fn profile_host_names<'a>(
     p: &ProfileNet,
     hosts: &'a HostNames,
@@ -2992,7 +2987,7 @@ mod tests {
         snapshot: &NetSnapshot,
         leases: &[DhcpLease],
     ) -> HashMap<String, CachedName> {
-        crate::device_names::observed_names(&lease_observations(
+        crate::device_names::observed_names(&dhcpv4_name_observations(
             snapshot,
             &newest_profile_leases(snapshot, leases),
         ))
@@ -3066,14 +3061,7 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         serde_json::from_value(serde_json::json!({ "device": device })).unwrap()
     }
 
-    async fn read_fixture_names(
-        snapshot: &NetSnapshot,
-        leases: &[crate::devices::DhcpLease],
-        etc_hosts: &str,
-        shared: &[(&str, &str)],
-        active: &Dhcpv6Leases,
-        neighbors: &str,
-    ) -> HostNames {
+    fn fixture_name_files(etc_hosts: &str, shared: &[(&str, &str)]) -> (tempfile::TempDir, NameFiles) {
         let dir = tempfile::tempdir().unwrap();
         let files = NameFiles {
             bogus: dir.path().join("bogus.conf"),
@@ -3086,6 +3074,18 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         for (name, content) in shared {
             std::fs::write(files.shared_hosts.join(name), content).unwrap();
         }
+        (dir, files)
+    }
+
+    async fn read_fixture_names(
+        snapshot: &NetSnapshot,
+        leases: &[crate::devices::DhcpLease],
+        etc_hosts: &str,
+        shared: &[(&str, &str)],
+        active: &Dhcpv6Leases,
+        neighbors: &str,
+    ) -> HostNames {
+        let (_dir, files) = fixture_name_files(etc_hosts, shared);
         let neighbors = crate::devices::parse_neigh_output(neighbors);
         read_host_names(
             snapshot,
@@ -3761,8 +3761,8 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         );
     }
 
-    #[test]
-    fn a_remembered_name_is_kept_from_other_profiles_over_ipv6() {
+    #[tokio::test]
+    async fn a_remembered_dhcpv4_name_blocks_cross_profile_a_and_aaaa() {
         let (snapshot, _) = name_fixture();
         let reach = BTreeSet::from([("lan".into(), "vlan_guest".into())]);
         let remembered = remember_leases(
@@ -3791,21 +3791,23 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
             "nas",
             0,
         )];
-        let with_v6 = |remembered: &HashMap<String, CachedName>| {
-            let mut hosts = leased_names(&snapshot, &guest_nas, remembered);
-            lease_v6(&mut hosts, "guest", "nas", "fd00:65::50");
-            lease_v6(&mut hosts, "guest", "printer", "fd00:65::51");
-            render_hosts(&snapshot, &reach, &hosts)
-        };
+        let active = active_dhcpv6(&[(
+            "br-lan.101",
+            vec![
+                dhcpv6_lease("00030001ac0000000003", "nas", "fd00:65::50"),
+                dhcpv6_lease("00030001ac0000000004", "printer", "fd00:65::51"),
+            ],
+        )]);
+        let (_dir, files) = fixture_name_files("", &[]);
+        let newest = newest_profile_leases(&snapshot, &guest_nas);
+        let protected =
+            read_host_names(&snapshot, &newest, &remembered, &active, &[], &files).await;
+        assert_eq!(render_hosts(&snapshot, &reach, &protected)[0], "");
+        let unprotected =
+            read_host_names(&snapshot, &newest, &HashMap::new(), &active, &[], &files).await;
         assert_eq!(
-            with_v6(&remembered)[0],
-            "",
-            "lan's offline nas and printer keep their names from guest's devices over A and AAAA"
-        );
-        assert_eq!(
-            with_v6(&HashMap::new())[0],
-            "192.168.101.50 nas.lan\nfd00:65::50 nas.lan\nfd00:65::51 printer.lan\n",
-            "with nothing remembered, lan resolves guest's names over both families"
+            render_hosts(&snapshot, &reach, &unprotected)[0],
+            "192.168.101.50 nas.lan\nfd00:65::50 nas.lan\nfd00:65::51 printer.lan\n"
         );
     }
 
