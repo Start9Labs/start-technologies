@@ -1693,11 +1693,15 @@ fn profile_hosts_content(
     lines.concat()
 }
 
-/// All addresses for a name come from one profile. Native IPv4 lease answers
-/// stay with dnsmasq.
+/// The device names profile `p` serves from its addn-hosts file. Each name
+/// comes from one profile: `p` when its own devices hold it, else the best
+/// reachable device's over IPv4, else the first reachable one leasing it over
+/// DHCPv6. An IPv4 name `p`'s own leases carry is left to them.
 ///
-/// A profile's own names outrank cross-profile answers over both families.
-/// Remembered DHCPv4 names retain that priority across subnet changes.
+/// Invariant: another profile's device never takes, over either family, a name
+/// one of `p`'s own devices holds by lease, assignment, reservation or
+/// remembered DHCPv4 lease. A remembered name stays with its profile when that
+/// profile's subnet changes.
 fn profile_host_names<'a>(
     p: &ProfileNet,
     hosts: &'a HostNames,
@@ -3061,7 +3065,10 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
         serde_json::from_value(serde_json::json!({ "device": device })).unwrap()
     }
 
-    fn fixture_name_files(etc_hosts: &str, shared: &[(&str, &str)]) -> (tempfile::TempDir, NameFiles) {
+    fn fixture_name_files(
+        etc_hosts: &str,
+        shared: &[(&str, &str)],
+    ) -> (tempfile::TempDir, NameFiles) {
         let dir = tempfile::tempdir().unwrap();
         let files = NameFiles {
             bogus: dir.path().join("bogus.conf"),
