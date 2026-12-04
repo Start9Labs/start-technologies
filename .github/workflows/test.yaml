@@ -136,7 +136,9 @@ jobs:
 
       - name: Run start-core tests
         run: make start-core-test
-      # Reuses the test harness compiled by the step above.
+      - name: Run software TPM and native profile tests
+        run: make start-os-fde-software-test
+      # Reuses the test harness compiled by the steps above.
       - name: Check man pages
         if: '!cancelled()'
         run: make manpages-check

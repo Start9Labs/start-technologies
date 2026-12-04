@@ -1,7 +1,6 @@
 #!/bin/bash
 
-# Sourced from the repo root. Man-page export reuses the unit-test harness only while both
-# callers pass `TEST_ARGS` unchanged.
+# Harness consumers must pass TEST_ARGS unchanged to reuse the unit-test build.
 
 set -ea
 

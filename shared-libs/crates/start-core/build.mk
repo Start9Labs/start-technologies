@@ -1,6 +1,11 @@
 start-core-test: $(CORE_SRC) $(ENVIRONMENT_FILE)
 	./shared-libs/crates/start-core/run-tests.sh
 
+CORE_TEST_BINARY ?= target/start-core-tests
+.PHONY: start-core-test-binary
+start-core-test-binary: metadata $(CORE_SRC) Cargo.toml Cargo.lock
+	bash shared-libs/crates/start-core/build/build-test-binary.sh "$(CORE_TEST_BINARY)"
+
 start-core-ts-bindings: shared-libs/crates/start-core/bindings/index.ts
 	mkdir -p shared-libs/ts-modules/start-core/lib/osBindings
 	rsync -ac --delete shared-libs/crates/start-core/bindings/ shared-libs/ts-modules/start-core/lib/osBindings/

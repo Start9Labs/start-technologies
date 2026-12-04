@@ -43,6 +43,26 @@ start-os-fde-deps-test: projects/start-os/build/tests/fde-deps-test.sh projects/
 start-os-fde-uki-test: start-os-fde-deps-test projects/start-os/build/lib/scripts/fde-build-uki projects/start-os/build/tests/fde-uki-test.sh projects/start-os/build/tests/fde-uki.Dockerfile
 	./projects/start-os/build/tests/fde-uki-test.sh
 
+.PHONY: start-os-fde-software-test start-os-fde-tpm-test start-os-fde-profiles-test start-os-fde-capture-test start-os-fde-verification-targets-test
+start-os-fde-software-test: start-os-fde-tpm-test start-os-fde-profiles-test
+
+start-os-fde-tpm-test: start-core-test-binary
+	bash projects/start-os/build/tests/fde-tpm-test.sh "$(CORE_TEST_BINARY)"
+
+start-os-fde-profiles-test: start-core-test-binary
+	bash projects/start-os/build/tests/fde-profiles-test.sh "$(CORE_TEST_BINARY)"
+
+# This target runs on the exclusive managed guest with prebuilt, transferred inputs.
+start-os-fde-capture-test:
+	@test "$(STARTOS_TEST_MANAGED_GUEST)" = 1 || { echo 'Requires an exclusive managed StartOS guest; never run on the build host.' >&2; exit 1; }
+	@test -n "$(FDE_TEST_BINARY)" -a -n "$(FDE_STARTBOX)" -a -n "$(FDE_SOURCE_IMAGE)" || { echo 'Set FDE_TEST_BINARY, FDE_STARTBOX and FDE_SOURCE_IMAGE to existing guest paths.' >&2; exit 1; }
+	STARTOS_TEST_MANAGED_GUEST=1 FDE_IMAGE_SCRIPTS="$(FDE_IMAGE_SCRIPTS)" bash projects/start-os/build/tests/fde-capture-test.sh "$(FDE_TEST_BINARY)" "$(FDE_STARTBOX)" "$(FDE_SOURCE_IMAGE)" $(FDE_CAPTURE_TESTS)
+
+start-os-fde-verification-targets-test:
+	node --test projects/start-os/build/tests/fde-verification-targets.test.mjs
+
+start-os-scripts-test: start-os-fde-verification-targets-test
+
 .PHONY: start-os-upgrade-identity-test
 start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.test.mjs projects/start-os/build/lib/scripts/upgrade projects/start-os/build/lib/scripts/chroot-and-upgrade projects/start-os/build/lib/scripts/os-image-store projects/start-os/build/lib/scripts/forget-server-identity shared-libs/crates/start-core/src/context/startup.rs shared-libs/crates/start-core/src/developer/mod.rs
 	node --test projects/start-os/build/tests/upgrade-identity.test.mjs
