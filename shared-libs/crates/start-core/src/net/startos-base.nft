@@ -30,3 +30,11 @@ add chain inet startos_egress_guard forward { type filter hook forward priority 
 flush chain inet startos_egress_guard forward
 add rule inet startos_egress_guard forward udp dport { 5351, 1900 } drop
 add rule inet startos_egress_guard forward iifname "lxcbr0" meta l4proto { tcp, udp } th dport 53 drop
+# The host's own bridge addresses (HOST_IP, START9_BRIDGE_V6_ADDR) answer only
+# the host and its containers: a LAN host routing to them through this server is
+# dropped before it reaches the listeners startd and NUT keep there.
+add table inet startos_bridge_guard
+add chain inet startos_bridge_guard input { type filter hook input priority -10; policy accept; }
+flush chain inet startos_bridge_guard input
+add rule inet startos_bridge_guard input ip daddr 10.0.3.1 iifname != { "lo", "lxcbr0" } drop
+add rule inet startos_bridge_guard input ip6 daddr fd00:3::1 iifname != { "lo", "lxcbr0" } drop
