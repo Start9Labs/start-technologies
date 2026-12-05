@@ -54,9 +54,14 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::AddTrunkBackhaul,
 ];
 
-#[derive(Clone, Copy, Debug)]
+/// Entries a release has shipped. A saved count past it can come from a
+/// development build that ordered the later entries differently.
+const RELEASED: usize = 18;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Migration {
     /// Earlier images staged their nft includes in `/etc/nftables.d`, which
     /// fw4 loads alongside the ones in `/usr/share/nftables.d`.
@@ -105,6 +110,8 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases carried managed-switch trunks with no backhaul.
+    AddTrunkBackhaul,
 }
 
 impl Migration {
@@ -139,6 +146,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::AddTrunkBackhaul => add_trunk_backhaul(root).await,
         }
     }
 
@@ -191,6 +199,9 @@ impl Migration {
             Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
+            }
+            Migration::AddTrunkBackhaul => {
+                "let access points connect through ports delegated to a managed switch"
             }
         }
     }
@@ -676,6 +687,28 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The unreleased entries ahead of a migration.
+fn unreleased_before(migration: Migration) -> &'static [Migration] {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| *m == migration)
+        .expect("listed migration");
+    &MIGRATIONS[RELEASED.min(at)..at]
+}
+
+async fn add_trunk_backhaul(root: &Path) -> Result<(), Error> {
+    // A saved count that covers this entry can leave an earlier one unrun.
+    for migration in unreleased_before(Migration::AddTrunkBackhaul) {
+        Box::pin(migration.apply(root)).await?;
+    }
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "firewall"]).await?;
+    if crate::backhaul::add_to_trunks(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
@@ -1023,6 +1056,28 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn every_earlier_migration_done_still_gives_a_trunk_its_backhaul() {
+        let dir = router(Some(&pending(Migration::AddTrunkBackhaul)), true);
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\n\
+config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\n\
+config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
+config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 'eth0:t'\n",
+        );
+        write(&dir, "etc/config/firewall", "");
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root(dir.path()), &arena, &["network"])
+            .await
+            .unwrap();
+        assert_eq!(crate::backhaul::recorded_vlan(&cfgs, "br-lan"), Some(4094));
+    }
+
+    #[tokio::test]
     async fn completed_remote_access_migration_still_splits_automatic_transports() {
         let dir = router(Some("16\n"), true);
         write(&dir, "etc/config/startwrt", &preferences(Some("always")));
@@ -1108,6 +1163,60 @@ config forwarding
 
         migration.apply(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[test]
+    fn the_backhaul_replays_exactly_the_unreleased_entries_ahead_of_it() {
+        let replayed = unreleased_before(Migration::AddTrunkBackhaul);
+        assert_eq!(replayed.first(), Some(&MIGRATIONS[RELEASED]));
+        assert_eq!(
+            MIGRATIONS[RELEASED + replayed.len()],
+            Migration::AddTrunkBackhaul
+        );
+        assert!(!replayed.contains(&Migration::RankWanBehindProfiles));
+    }
+
+    #[tokio::test]
+    async fn previous_backhaul_counts_preserve_dns_and_device_permissions() {
+        for (count, grant, bound) in [
+            ("19\n", "1", "lan"),
+            ("20\n", "guest", "guest"),
+            ("21\n", "guest", "guest"),
+        ] {
+            let dir = router(Some(count), true);
+            write(
+                &dir,
+                "etc/config/network",
+                "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n",
+            );
+            write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+            write(
+                &dir,
+                "etc/config/dhcp",
+                &format!(
+                    "config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '{grant}'\n"
+                ),
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert!(read(&dir, "etc/config/dhcp")
+                .contains(&format!("option _allow_dns_inject '{bound}'")));
+
+            let arena = Arena::new();
+            let network = read(&dir, "etc/config/network");
+            let cfg = uciedit::Config::parse_str(&arena, &network).unwrap();
+            let listener = cfg
+                .sections
+                .iter()
+                .find(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE))
+                .unwrap()
+                .get::<NetworkInterface>()
+                .unwrap();
+            assert_eq!(listener.device, "@loopback");
+            let addr = listener.ipaddr.unwrap();
+            assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+            assert_eq!(addr.prefix, Some(32));
+        }
     }
 
     #[tokio::test]

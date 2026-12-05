@@ -115,6 +115,12 @@ fn root_ca_response(
     }
 }
 
+async fn reload_firewall() {
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
+            .await;
+}
+
 /// Sets up the CA and the HTTPS certificate store. `None` serves HTTP alone.
 async fn init_tls(ctx: ServerContext) -> Option<crate::tls::RouterTlsHandler> {
     if let Err(e) = ssl::ensure_root_ca().await {
@@ -162,6 +168,10 @@ async fn inner_main() -> Result<(), Error> {
         server_identity,
     };
 
+    // In the role, adopted or not: a released access point holds no WAN, no
+    // addresses and no DHCP, and serves nothing until a main router takes it.
+    let is_access_point =
+        crate::access_points::load_role().role == crate::access_points::RouterRole::AccessPoint;
     if setup_mode {
         tracing::info!("setup mode detected (booted from removable media)");
 
@@ -196,6 +206,17 @@ async fn inner_main() -> Result<(), Error> {
             // Enable captive portal only when WiFi AP can start
             if let Err(e) = crate::captive::enable_captive_portal().await {
                 tracing::error!("captive portal setup failed: {e}");
+            }
+        }
+    } else if is_access_point {
+        // An access point holds nothing the main router does not push.
+        crate::update::check_pending_update_marker();
+        // The guard variant lives under /usr/share, which an upgrade replaces.
+        if let Some(uplink) = crate::access_points::load_role().uplink {
+            match crate::ap::sync_committed_bridge_filters(&uplink).await {
+                Ok(true) => reload_firewall().await,
+                Ok(false) => {}
+                Err(e) => tracing::error!("Access point bridge filters not written: {e}"),
             }
         }
     } else {
@@ -343,7 +364,7 @@ async fn inner_main() -> Result<(), Error> {
 
     let tls = init_tls(ctx.clone()).await;
 
-    if !setup_mode {
+    if !setup_mode && !is_access_point {
         // The IGD UUID derives from the initialized root CA.
         // Configure reply diversion before constructing the SNI demux.
         startos::net::transparent::set_divert_config(startos::net::transparent::DivertConfig {
@@ -368,6 +389,13 @@ async fn inner_main() -> Result<(), Error> {
         if crate::dns_inject::DNS_INJECT.set(di.clone()).is_ok() {
             tokio::spawn(crate::dns_inject::run(di));
         }
+    }
+    if !setup_mode {
+        crate::adoption::start();
+        crate::liveness::start();
+        crate::control::start();
+        // Must follow check_pending_update_marker.
+        crate::fleet_update::resume();
     }
 
     if !setup_mode {

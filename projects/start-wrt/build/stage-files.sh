@@ -218,6 +218,19 @@ start() {
 MIGRATEEOF
 chmod +x "${FILES_DIR}/etc/init.d/startwrt-migrate"
 
+# An access point boots dark: radios and access ports stay down until the
+# daemon has confirmed its settings with the main router.
+cat > "${FILES_DIR}/etc/init.d/startwrt-access-point" << 'APEOF'
+#!/bin/sh /etc/rc.common
+
+START=16
+
+start() {
+    /usr/bin/startwrt-cli access-point-boot 2>&1 | logger -t startwrt-access-point
+}
+APEOF
+chmod +x "${FILES_DIR}/etc/init.d/startwrt-access-point"
+
 # sysupgrade keep.d — additional files to include in config backups
 mkdir -p "${FILES_DIR}/lib/upgrade/keep.d"
 cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
@@ -244,6 +257,19 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 /etc/startwrt/ipv6_neighbors.json
 # The persistent system log (system.log_file) and its rotated half.
 /var/log/
+# Router role. Absent, load_role() reads as a main router, so an access point
+# that updated would boot as a main router and start serving its own LAN.
+/etc/startwrt/role.json
+# A stickerless access point keeps the credential first shown at setup.
+/etc/startwrt/adoption-code.json
+# Adopted access points. The main router is the only holder of these records;
+# losing them orphans every access point from the authoritative side.
+/etc/startwrt/access-points.json
+# The main router's sync generation. Lost, it restarts at one and every access
+# point refuses the payload as older than what it applied.
+/etc/startwrt/sync.json
+# An access point's last applied payload, including its router-advertisement grants.
+/etc/startwrt/ap-payload.json
 KEEPEOF
 
 echo "==> Staging complete."
