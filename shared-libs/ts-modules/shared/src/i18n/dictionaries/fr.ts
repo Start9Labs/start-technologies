@@ -1119,4 +1119,7 @@ export default {
   1325: 'Cette connexion a été signée pour un autre point de terminaison',
   1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  1328: 'Forcer l’arrêt',
+  1329: 'Arrêt forcé en cours',
+  1330: 'Forcer l’arrêt peut entraîner une perte de données ou laisser le service dans un état défectueux. Voulez-vous vraiment forcer l’arrêt ?',
 } satisfies i18n
