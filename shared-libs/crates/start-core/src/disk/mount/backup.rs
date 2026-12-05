@@ -412,7 +412,7 @@ impl<G: GenericMountGuard> Drop for BackupMountGuard<G> {
         if first.is_none() && second.is_none() {
             return;
         }
-        spawn_filesystem_cleanup(async move {
+        let _ = spawn_filesystem_cleanup(async move {
             if let Some(guard) = first {
                 sync_directory(guard.path()).await.log_err();
                 guard.unmount().await.log_err();
@@ -504,7 +504,7 @@ mod tests {
         impl Drop for DelayedMount {
             fn drop(&mut self) {
                 if let Some((started, release)) = self.cleanup.take() {
-                    spawn_filesystem_cleanup(async move {
+                    let _ = spawn_filesystem_cleanup(async move {
                         started.send(()).unwrap();
                         release.await.unwrap();
                     });

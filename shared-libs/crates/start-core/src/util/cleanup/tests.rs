@@ -48,7 +48,7 @@ async fn blocking_filesystem_work_retains_resources_after_its_caller_is_cancelle
         let (finish_cleanup, cleanup_finished) = oneshot::channel();
         let (destroyed, destruction) = oneshot::channel();
         let guard = crate::util::GeneralBoxedGuard::new(move || {
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 cleanup_started.send(()).unwrap();
                 cleanup_finished.await.unwrap();
                 destroyed.send(()).unwrap();

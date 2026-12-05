@@ -13,6 +13,9 @@ use crate::prelude::*;
 use crate::util::cleanup::spawn_filesystem_cleanup;
 use crate::util::io::TmpDir;
 
+#[cfg(test)]
+mod tests;
+
 pub struct OverlayFs<P0: AsRef<Path>, P1: AsRef<Path>, P2: AsRef<Path>> {
     lower: Vec<P0>,
     upper: P1,
@@ -106,32 +109,45 @@ pub struct OverlayGuard<G: GenericMountGuard> {
     inner_guard: MountGuard,
 }
 impl<G: GenericMountGuard> OverlayGuard<G> {
+    /// Mount construction retains its backing guards across caller cancellation.
     pub async fn mount_layers<P: AsRef<Path>>(
         pre: &[P],
         guard: G,
         post: &[P],
         mountpoint: impl AsRef<Path>,
     ) -> Result<Self, Error> {
-        let upper = TmpDir::new().await?;
-        let inner_guard = MountGuard::mount(
-            &OverlayFs::new(
-                std::iter::empty()
-                    .chain(pre.into_iter().map(|p| p.as_ref()))
-                    .chain([guard.path()])
-                    .chain(post.into_iter().map(|p| p.as_ref()))
-                    .collect(),
-                upper.as_ref().join("upper"),
-                upper.as_ref().join("work"),
-            ),
-            mountpoint,
-            ReadWrite,
-        )
-        .await?;
-        Ok(Self {
-            lower: Some(guard),
-            upper: Some(upper),
-            inner_guard,
+        let pre = pre
+            .iter()
+            .map(|path| path.as_ref().to_owned())
+            .collect::<Vec<_>>();
+        let post = post
+            .iter()
+            .map(|path| path.as_ref().to_owned())
+            .collect::<Vec<_>>();
+        let mountpoint = mountpoint.as_ref().to_owned();
+        spawn_filesystem_cleanup(async move {
+            let upper = TmpDir::new().await?;
+            let inner_guard = MountGuard::mount(
+                &OverlayFs::new(
+                    pre.into_iter()
+                        .chain([guard.path().to_owned()])
+                        .chain(post)
+                        .collect(),
+                    upper.as_ref().join("upper"),
+                    upper.as_ref().join("work"),
+                ),
+                mountpoint,
+                ReadWrite,
+            )
+            .await?;
+            Ok(Self {
+                lower: Some(guard),
+                upper: Some(upper),
+                inner_guard,
+            })
         })
+        .await
+        .with_kind(ErrorKind::Unknown)?
     }
     pub async fn mount(lower: G, mountpoint: impl AsRef<Path>) -> Result<Self, Error> {
         Self::mount_layers::<&Path>(&[], lower, &[], mountpoint).await
@@ -169,7 +185,7 @@ impl<G: GenericMountGuard> Drop for OverlayGuard<G> {
         let upper = self.upper.take();
         let guard = self.inner_guard.take();
         if lower.is_some() || upper.is_some() || guard.is_mounted() {
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 if guard.is_mounted() {
                     sync_filesystem(guard.path()).await.log_err();
                 }

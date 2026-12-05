@@ -218,7 +218,7 @@ impl Drop for MountGuard {
         if self.is_mounted() {
             let mountpoint = std::mem::take(&mut self.mountpoint);
             let slot = self.slot.take();
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 unmount_slot(&slot, &mountpoint, true, false)
                     .await
                     .log_err();

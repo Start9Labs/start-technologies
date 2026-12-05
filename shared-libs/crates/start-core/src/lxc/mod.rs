@@ -697,7 +697,7 @@ impl Drop for LxcContainer {
             let rootfs = self.rootfs.take();
             let guid = std::mem::take(&mut self.guid);
             if let Some(manager) = self.manager.upgrade() {
-                spawn_filesystem_cleanup(async move {
+                let _ = spawn_filesystem_cleanup(async move {
                     if let Err(e) = async {
                         let root = confined_fs::Dir::open(rootfs.path())?;
                         let log = crate::util::io::blocking_fs(move || {

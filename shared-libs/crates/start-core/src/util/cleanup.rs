@@ -19,8 +19,10 @@ lazy_static! {
     static ref FILESYSTEM_CLEANUP: CleanupTasks = SyncMutex::new(Vec::new());
 }
 
-pub(crate) fn spawn_filesystem_cleanup(future: impl Future<Output = ()> + Send + 'static) {
-    let _ = spawn_cleanup(&FILESYSTEM_CLEANUP, future);
+pub(crate) fn spawn_filesystem_cleanup<T: Send + 'static>(
+    future: impl Future<Output = T> + Send + 'static,
+) -> oneshot::Receiver<T> {
+    spawn_cleanup(&FILESYSTEM_CLEANUP, future)
 }
 
 /// Registers immediately; caller cancellation cannot release the callback's retained resources.
@@ -28,7 +30,7 @@ pub(crate) fn run_filesystem_blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = Result<T, tokio::task::JoinError>> + Send + 'static {
     let worker = tokio::task::spawn_blocking(work);
-    let completion = spawn_cleanup(&FILESYSTEM_CLEANUP, worker);
+    let completion = spawn_filesystem_cleanup(worker);
     async move {
         completion
             .await

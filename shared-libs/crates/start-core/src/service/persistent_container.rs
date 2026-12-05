@@ -652,7 +652,7 @@ impl PersistentContainer {
 impl Drop for PersistentContainer {
     fn drop(&mut self) {
         if let Some(destroy) = self.destroy(None, Some(DROP_RPC_SHUTDOWN_TIMEOUT)) {
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 destroy.await.log_err();
             });
         }

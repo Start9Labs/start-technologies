@@ -1033,7 +1033,7 @@ impl Drop for TmpDir {
     fn drop(&mut self) {
         if self.path != PathBuf::new() && self.path.exists() {
             let path = std::mem::take(&mut self.path);
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 tokio::fs::remove_dir_all(&path).await.log_err();
             });
         }
@@ -2096,7 +2096,7 @@ impl Drop for AtomicFile {
         if let Some(file) = self.file.take() {
             drop(file);
             let path = std::mem::take(&mut self.tmp_path);
-            spawn_filesystem_cleanup(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 tokio::fs::remove_file(path).await.log_err();
             });
         }
