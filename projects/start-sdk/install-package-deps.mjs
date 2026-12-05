@@ -81,12 +81,19 @@ async function run(command, args) {
   }
 }
 
-// An SSH or git:// URL becomes HTTPS, which CI can read without credentials.
-// Undefined for a registry or file dependency.
-function repositoryUrl(resolved) {
-  if (!resolved || !/^(git\+|git:\/\/)/.test(resolved)) return
-  const url = new URL(resolved.replace(/^git\+/, ''))
+// SSH and git:// sources need an HTTPS endpoint.
+function repositoryUrl(spec) {
+  if (!spec) return
+  let source
+  if (spec.startsWith('github:'))
+    source = `https://github.com/${spec.slice('github:'.length)}`
+  else if (/^(git\+|git:\/\/)/.test(spec)) source = spec.replace(/^git\+/, '')
+  else return
+
+  const url = new URL(source)
   url.hash = ''
+  if (url.hostname === 'github.com')
+    url.pathname = url.pathname.toLowerCase().replace(/(?:\.git)?\/?$/, '.git')
   if (url.protocol === 'ssh:' || url.protocol === 'git:')
     return `https://${url.host}${url.pathname}`
   return url.href
@@ -112,15 +119,15 @@ function requestedPreview(spec) {
   return next ? `${previewBranch}${next[1] ?? ''}` : null
 }
 
-function requestedPreviewTargets(pkg, lock) {
-  const targetsByName = new Map()
+function previewRequestsByName(pkg, lock) {
+  const requestsByName = new Map()
   for (const manifest of Object.values({ ...lock.packages, '': pkg }))
     for (const field of dependencyFields)
       for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
-        if (!targetsByName.has(name)) targetsByName.set(name, new Set())
-        targetsByName.get(name).add(requestedPreview(spec))
+        if (!requestsByName.has(name)) requestsByName.set(name, new Map())
+        requestsByName.get(name).set(spec, requestedPreview(spec))
       }
-  return targetsByName
+  return requestsByName
 }
 
 function retargetDependency(pkg, name, spec) {
@@ -137,9 +144,18 @@ function retargetDependency(pkg, name, spec) {
     typeof existing === 'object' ? { ...existing, '.': override } : override
 }
 
-// Points pkg at the preview commit of each dependency in the lock not yet in
-// done, and returns the names it pointed.
-function retargetPreview(pkg, lock, done) {
+function findPreview(sources, target, commits) {
+  const ref = `refs/heads/${target}`
+  for (const repository of sources) {
+    if (!repository) continue
+    const key = `${repository} ${ref}`
+    if (!commits.has(key)) commits.set(key, branchCommit(repository, ref))
+    const commit = commits.get(key)
+    if (commit) return { target, repository, commit }
+  }
+}
+
+function retargetPreview(original, pkg, lock, selected, commits) {
   const entriesByName = new Map()
   for (const [path, entry] of Object.entries(lock.packages ?? {})) {
     const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
@@ -148,50 +164,60 @@ function retargetPreview(pkg, lock, done) {
     entriesByName.get(name).push(entry)
   }
 
-  const targetsByName = requestedPreviewTargets(pkg, lock)
-  const commits = new Map()
+  const requestsByName = previewRequestsByName(original, lock)
   const retargeted = []
   for (const [name, entries] of entriesByName) {
-    if (done.has(name)) continue
-    const requests = targetsByName.get(name)
+    const requests = requestsByName.get(name)
     if (!requests) continue
-    const targets = [...requests].filter(target => target !== null)
-    if (!targets.length) continue
+    const targets = new Set(requests.values())
+    const keepLocked = targets.delete(null)
+    const active = selected.get(name)
+    if (!targets.size && !active) continue
     // An npm override applies to every request for a dependency name.
-    if (targets.length !== 1)
+    if (targets.size > 1)
       throw new Failure(
         `Cannot retarget ${name}: it is requested from several next branches`,
       )
     const [target] = targets
-    const ref = `refs/heads/${target}`
     const sources = new Set(entries.map(entry => repositoryUrl(entry.resolved)))
-    const lookup = source => `${source} ${ref}`
-    const repository = [...sources].find(source => {
-      if (!source) return false
-      if (!commits.has(lookup(source)))
-        commits.set(lookup(source), branchCommit(source, ref))
-      return commits.get(lookup(source))
-    })
-    if (!repository) continue
+    const selection = active ?? findPreview(sources, target, commits)
+    if (!selection) continue
+    if (keepLocked)
+      throw new Failure(
+        `Cannot retarget ${name}: it is also requested outside next or next/<base>`,
+      )
+    const { repository, commit } = selection
+    if (active) {
+      if (target !== active.target)
+        throw new Failure(
+          `Cannot retarget ${name}: it is now requested on a different next branch`,
+        )
+      // An active override can hide a new request's source in the lockfile.
+      if (
+        [...requests.keys()].some(
+          spec =>
+            !active.requests.has(spec) && repositoryUrl(spec) !== repository,
+        )
+      )
+        throw new Failure(
+          `Cannot retarget ${name}: its requests disagree with the selected repository`,
+        )
+    }
     if (sources.size !== 1)
       throw new Failure(
         `Cannot retarget ${name}: its locked copies have different sources`,
       )
-    if (requests.has(null))
-      throw new Failure(
-        `Cannot retarget ${name}: it is also requested outside next or next/<base>`,
-      )
+    if (active) continue
 
-    const commit = commits.get(lookup(repository))
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
     // npm can reuse a locked Git resolution despite a different requested ref.
     for (const entry of entries) delete entry.resolved
-    done.add(name)
+    selected.set(name, { ...selection, requests })
     retargeted.push(`${name} ${target} ${commit}`)
   }
-  if (retargeted.length)
-    console.log(`Installing from preview branches:\n${retargeted.join('\n')}`)
-  return retargeted
+  if (!retargeted.length) return false
+  console.log(`Resolving from preview branches:\n${retargeted.join('\n')}`)
+  return true
 }
 
 function isPublished(version) {
@@ -261,37 +287,66 @@ function setInstalledTime(time) {
   if (existsSync('node_modules')) utimesSync('node_modules', time, time)
 }
 
+function readJson(file) {
+  return JSON.parse(readFileSync(file, 'utf8'))
+}
+
 function writeJson(file, value) {
   writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
-// Runs install with package.json and package-lock.json restored afterwards.
-async function installDependencies(install) {
-  const originals = [manifestPath, lockPath]
-    .filter(file => existsSync(file))
-    .map(file => ({ file, bytes: readFileSync(file), stat: statSync(file) }))
+async function withRestoredPackageFiles(install) {
+  const originals = [manifestPath, lockPath].map(file => ({
+    file,
+    bytes: readFileSync(file),
+    stat: statSync(file),
+  }))
   try {
-    await install().catch(error => {
-      setInstalledTime(0)
-      throw error
-    })
+    await install()
   } finally {
     for (const { file, bytes, stat } of originals) {
       writeFileSync(file, bytes)
       utimesSync(file, stat.atime, stat.mtime)
     }
   }
-  // Only a completed install satisfies s9pk.mk's node_modules target.
-  setInstalledTime(new Date())
+}
+
+function preparePreviewInstall(lock) {
+  const original = readJson(manifestPath)
+  const pkg = structuredClone(original)
+  const selected = new Map()
+  const commits = new Map()
+  const retarget = current =>
+    retargetPreview(original, pkg, current, selected, commits)
+  if (retarget(lock)) return { pkg, retarget }
+}
+
+async function installPreview(runNpm, lock, { pkg, retarget }) {
+  await withRestoredPackageFiles(async () => {
+    for (let pass = 0; pass < maxRetargetPasses; pass++) {
+      writeJson(manifestPath, pkg)
+      writeJson(lockPath, lock)
+      await runNpm(
+        'install',
+        '--package-lock-only',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+      )
+      lock = readJson(lockPath)
+      if (!retarget(lock)) return runNpm('ci', '--no-audit', '--no-fund')
+    }
+    throw new Failure(
+      `Preview retargeting found new siblings after ${maxRetargetPasses} lockfile resolutions`,
+    )
+  })
 }
 
 async function main() {
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+  const lock = readJson(lockPath)
   const sdkEntry = lock.packages?.[`node_modules/${sdkName}`]
   const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
-  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const done = new Set()
-  const retargeting = preview && retargetPreview(pkg, lock, done).length > 0
+  const plan = preview ? preparePreviewInstall(lock) : undefined
   let scratch
   try {
     let npm = ['npm']
@@ -307,22 +362,13 @@ async function main() {
       ]
     }
     const runNpm = (...args) => run(npm[0], [...npm.slice(1), ...args])
-    await installDependencies(async () => {
-      if (!retargeting) return runNpm('ci')
-      // A preview sibling can bring in a sibling the committed lock lacks.
-      let current = lock
-      for (let pass = 1; ; pass++) {
-        writeJson(manifestPath, pkg)
-        writeJson(lockPath, current)
-        await runNpm('install', '--no-audit', '--no-fund')
-        current = JSON.parse(readFileSync(lockPath, 'utf8'))
-        if (!retargetPreview(pkg, current, done).length) return
-        if (pass === maxRetargetPasses)
-          throw new Failure(
-            `Preview retargeting found new siblings after ${pass} installs`,
-          )
-      }
+    const install = plan ? installPreview(runNpm, lock, plan) : runNpm('ci')
+    await install.catch(error => {
+      setInstalledTime(0)
+      throw error
     })
+    // Only a completed install satisfies s9pk.mk's node_modules target.
+    setInstalledTime(new Date())
     if (process.env.GITHUB_OUTPUT)
       appendFileSync(
         process.env.GITHUB_OUTPUT,
