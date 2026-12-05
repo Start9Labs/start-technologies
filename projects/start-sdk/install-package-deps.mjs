@@ -2,8 +2,9 @@
 // Usage: node install-package-deps.mjs [--branch <name>] [--sdk-source <git url>]
 // Installs the dependencies of the service package in the working directory,
 // leaving package.json and package-lock.json as committed. Builds an unpublished
-// SDK pin from this checkout, or from --sdk-source's master. On the preview
-// branch, installs each git dependency at its own preview branch's tip.
+// SDK pin from this checkout, or from --sdk-source's master. On a `preview` or
+// `preview/<base>` branch, installs each git dependency requested at `next` or
+// `next/<base>` at the tip of its `preview` or `preview/<base>` branch.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
@@ -31,7 +32,14 @@ const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
 const previewBranch = 'preview'
-const preview = branch === previewBranch
+const preview =
+  branch === previewBranch || branch.startsWith(`${previewBranch}/`)
+const dependencyFields = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+]
 const manifestPath = 'package.json'
 const lockPath = 'package-lock.json'
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -98,13 +106,26 @@ function branchCommit(repository, ref) {
   return match?.split('\t', 1)[0]
 }
 
+function requestedPreview(spec) {
+  const next = /^(?:github:|git\+|git:)[^#]+#next(\/.+)?$/.exec(spec)
+  return next ? `${previewBranch}${next[1] ?? ''}` : null
+}
+
+function requestedPreviewTargets(pkg, lock) {
+  const targetsByName = new Map()
+  for (const manifest of Object.values({ ...lock.packages, '': pkg }))
+    for (const field of dependencyFields)
+      for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
+        if (!targetsByName.has(name)) targetsByName.set(name, new Set())
+        targetsByName.get(name).add(requestedPreview(spec))
+      }
+  return targetsByName
+}
+
 function retargetDependency(pkg, name, spec) {
-  const direct = [
-    'dependencies',
-    'devDependencies',
-    'optionalDependencies',
-    'peerDependencies',
-  ].filter(field => Object.hasOwn(pkg[field] ?? {}, name))
+  const direct = dependencyFields.filter(field =>
+    Object.hasOwn(pkg[field] ?? {}, name),
+  )
   for (const field of direct) pkg[field][name] = spec
 
   // npm requires direct dependencies and their overrides to agree.
@@ -125,31 +146,47 @@ function previewEdits(lock) {
     entriesByName.get(name).push(entry)
   }
 
-  const ref = `refs/heads/${previewBranch}`
+  const targetsByName = requestedPreviewTargets(pkg, lock)
   const commits = new Map()
   const retargeted = []
   for (const [name, entries] of entriesByName) {
+    const requests = targetsByName.get(name)
+    if (!requests) continue
+    const targets = [...requests].filter(target => target !== null)
+    if (!targets.length) continue
+    // An npm override applies to every request for a dependency name.
+    if (targets.length !== 1)
+      throw new Failure(
+        `Cannot retarget ${name}: it is requested from several next branches`,
+      )
+    const [target] = targets
+    const ref = `refs/heads/${target}`
     const sources = new Set(entries.map(entry => repositoryUrl(entry.resolved)))
+    const lookup = source => `${source} ${ref}`
     const repository = [...sources].find(source => {
       if (!source) return false
-      if (!commits.has(source)) commits.set(source, branchCommit(source, ref))
-      return commits.get(source)
+      if (!commits.has(lookup(source)))
+        commits.set(lookup(source), branchCommit(source, ref))
+      return commits.get(lookup(source))
     })
     if (!repository) continue
-    // An override applies to every copy of the name, whatever its source.
     if (sources.size !== 1)
       throw new Failure(
         `Cannot retarget ${name}: its locked copies have different sources`,
       )
+    if (requests.has(null))
+      throw new Failure(
+        `Cannot retarget ${name}: it is also requested outside next or next/<base>`,
+      )
 
-    const commit = commits.get(repository)
+    const commit = commits.get(lookup(repository))
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
     // npm can reuse a locked Git resolution despite a different requested ref.
     for (const entry of entries) delete entry.resolved
-    retargeted.push(`${name} ${commit}`)
+    retargeted.push(`${name} ${target} ${commit}`)
   }
   if (!retargeted.length) return []
-  console.log(`Installing from ${previewBranch}:\n${retargeted.join('\n')}`)
+  console.log(`Installing from preview branches:\n${retargeted.join('\n')}`)
   return [
     [manifestPath, `${JSON.stringify(pkg, null, 2)}\n`],
     [lockPath, `${JSON.stringify(lock, null, 2)}\n`],

@@ -57,9 +57,9 @@ function commitSource(repo, source) {
   git(repo, 'commit', '-qm', source)
 }
 
-function createSibling(repo, name, dependencies) {
+function createSibling(repo, name, dependencies, base = 'next') {
   mkdirSync(repo, { recursive: true })
-  git(repo, 'init', '-q', '-b', 'next')
+  git(repo, 'init', '-q', '-b', base)
   writeFileSync(
     join(repo, 'package.json'),
     JSON.stringify({ name, version: '1.0.0', dependencies }),
@@ -121,13 +121,16 @@ function fixture(
   const dependencies = {}
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
-    const url = createSibling(repo, sibling.name)
+    const ref = sibling.ref ?? 'next'
+    const siblingDependencies = sibling.dependencies?.(dependencies)
+    const url = createSibling(repo, sibling.name, siblingDependencies, ref)
     for (const head of sibling.branches ?? []) git(repo, 'branch', head)
     packages[sibling.path ?? `node_modules/${sibling.name}`] = {
       resolved: `${url}#${git(repo, 'rev-parse', 'HEAD')}`,
+      dependencies: siblingDependencies,
     }
     if (sibling.missing) rmSync(repo, { recursive: true })
-    if (!sibling.path) dependencies[sibling.name] = `${url}#next`
+    if (!sibling.path) dependencies[sibling.name] = `${url}#${ref}`
   }
   const original = {
     'package.json': JSON.stringify({ name: 'pkg', dependencies }),
@@ -423,3 +426,83 @@ test('an unreachable sibling repository fails the install', t => {
   assert.match(run.stdout, /git ls-remote \S+sibling-startos failed/)
   assert.deepEqual(run.commands, [])
 })
+
+test('a release-line preview branch takes siblings from next/<base> to preview/<base>', t => {
+  const run = fixture(t, {
+    branch: 'preview/28.x',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [
+      { name: 'line-startos', ref: 'next/28.x', branches: ['preview/28.x'] },
+      { name: 'single-startos', branches: ['preview'] },
+    ],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm install --no-audit --no-fund'])
+  assert.match(run.stdout, /line-startos preview\/28\.x [0-9a-f]{40}/)
+  assert.match(run.stdout, /single-startos preview [0-9a-f]{40}/)
+  assert.equal(run.outputs, 'start-cli-channel=alpha\n')
+})
+
+test('a sibling requested at a ref other than next stays locked', t => {
+  const run = fixture(t, {
+    branch: 'preview',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [{ name: 'pinned-startos', ref: 'v1', branches: ['preview'] }],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm ci'])
+  assert.equal(run.manifest.overrides, undefined)
+})
+
+for (const [name, ref, branches, failure] of [
+  [
+    'a sibling requested from two next branches fails the install',
+    'next/28.x',
+    ['preview'],
+    /Cannot retarget sibling-startos: it is requested from several next branches/,
+  ],
+  [
+    'a preview override cannot replace a pinned request from the same repo',
+    'stable',
+    ['stable', 'preview'],
+    /Cannot retarget sibling-startos: it is also requested outside next/,
+  ],
+  [
+    'mixed requests stay locked when no preview branch exists',
+    'stable',
+    ['stable'],
+    null,
+  ],
+]) {
+  test(name, t => {
+    const run = fixture(t, {
+      branch: 'preview',
+      lookup: 'exit 1',
+      masterVersion: '5.0.0',
+      siblings: [
+        { name: 'sibling-startos', branches },
+        {
+          name: 'consumer-startos',
+          dependencies: deps => ({
+            'sibling-startos': deps['sibling-startos'].replace(
+              /#next$/,
+              `#${ref}`,
+            ),
+          }),
+        },
+      ],
+    })
+    if (failure) {
+      assert.notEqual(run.status, 0)
+      assert.match(run.stdout, failure)
+      assert.deepEqual(run.commands, [])
+    } else {
+      assert.equal(run.status, 0, run.stderr)
+      assert.deepEqual(run.commands, ['npm ci'])
+      assert.equal(run.manifest.overrides, undefined)
+    }
+    assert.ok(run.restored)
+  })
+}
