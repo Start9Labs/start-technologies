@@ -86,27 +86,7 @@ start_service() {
 FDLEOF
 chmod +x "${FILES_DIR}/etc/init.d/startwrt-fdl-reset"
 
-# Custom SmartDNS init script — uses our generated config instead of the
-# stock UCI-generated one. The stock init script generates its own config
-# from UCI at /var/etc/smartdns/smartdns.conf, ignoring ours.
-cat > "${FILES_DIR}/etc/init.d/smartdns" << 'SMARTDNSEOF'
-#!/bin/sh /etc/rc.common
-# StartWRT SmartDNS service — uses our generated config instead of UCI.
-START=19
-STOP=82
-USE_PROCD=1
-
-CONF="/etc/smartdns/smartdns.conf"
-
-start_service() {
-    [ -f "$CONF" ] || return
-    procd_open_instance
-    procd_set_param command /usr/sbin/smartdns -f -c "$CONF"
-    procd_set_param respawn
-    procd_close_instance
-}
-SMARTDNSEOF
-chmod +x "${FILES_DIR}/etc/init.d/smartdns"
+install -m 0755 "$PROJECT_DIR/build/smartdns.init" "${FILES_DIR}/etc/init.d/smartdns"
 
 # Serial console dispatcher — prints a hint when booted in setup mode,
 # then drops to login. WiFi provisioning is handled by startwrt-ctrld

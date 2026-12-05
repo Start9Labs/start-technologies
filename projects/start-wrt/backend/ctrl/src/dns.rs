@@ -288,10 +288,14 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
     let conf = generate_smartdns_conf(&groups);
     tokio::fs::create_dir_all("/etc/smartdns").await?;
     tokio::fs::write(SMARTDNS_CONF_PATH, &conf).await?;
+    restart_smartdns().await;
+    Ok(())
+}
+
+pub(crate) async fn restart_smartdns() {
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
             .await;
-    Ok(())
 }
 
 /// Rewrites the SmartDNS config from UCI, restarting SmartDNS only when it differs.
