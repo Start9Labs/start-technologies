@@ -31,7 +31,9 @@ const { values } = parseArgs({
 const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
-const preview = branch === 'preview' || branch.startsWith('preview/')
+const previewBranch = 'preview'
+const preview =
+  branch === previewBranch || branch.startsWith(`${previewBranch}/`)
 const dependencyFields = [
   'dependencies',
   'devDependencies',
@@ -104,31 +106,20 @@ function branchCommit(repository, ref) {
   return match?.split('\t', 1)[0]
 }
 
-// Undefined for a ref other than `next` or `next/<base>`.
-function previewRef(ref) {
-  if (ref === 'next') return 'preview'
-  if (ref?.startsWith('next/')) return `preview/${ref.slice('next/'.length)}`
+function requestedPreview(spec) {
+  const next = /^(?:github:|git\+|git:)[^#]+#next(\/.+)?$/.exec(spec)
+  return next ? `${previewBranch}${next[1] ?? ''}` : null
 }
 
-// The branch or tag after `#` in a git dependency spec; undefined otherwise.
-function requestedRef(spec) {
-  if (typeof spec !== 'string' || !/^(github:|git\+|git:)/.test(spec)) return
-  return /#(.+)$/.exec(spec)?.[1]
-}
-
-// Every ref each dependency name is requested at, by the package or a lock entry.
-function requestedRefs(pkg, lock) {
-  const refs = new Map()
-  const manifests = [pkg, ...Object.values(lock.packages ?? {})]
-  for (const manifest of manifests)
+function requestedPreviewTargets(pkg, lock) {
+  const targetsByName = new Map()
+  for (const manifest of Object.values({ ...lock.packages, '': pkg }))
     for (const field of dependencyFields)
       for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
-        const ref = requestedRef(spec)
-        if (!ref) continue
-        if (!refs.has(name)) refs.set(name, new Set())
-        refs.get(name).add(ref)
+        if (!targetsByName.has(name)) targetsByName.set(name, new Set())
+        targetsByName.get(name).add(requestedPreview(spec))
       }
-  return refs
+  return targetsByName
 }
 
 function retargetDependency(pkg, name, spec) {
@@ -155,16 +146,16 @@ function previewEdits(lock) {
     entriesByName.get(name).push(entry)
   }
 
-  const refsByName = requestedRefs(pkg, lock)
+  const targetsByName = requestedPreviewTargets(pkg, lock)
   const commits = new Map()
   const retargeted = []
   for (const [name, entries] of entriesByName) {
-    const targets = new Set(
-      [...(refsByName.get(name) ?? [])].map(previewRef).filter(Boolean),
-    )
-    if (!targets.size) continue
-    // An override applies to every copy of the name, whatever its ref.
-    if (targets.size !== 1)
+    const requests = targetsByName.get(name)
+    if (!requests) continue
+    const targets = [...requests].filter(target => target !== null)
+    if (!targets.length) continue
+    // An npm override applies to every request for a dependency name.
+    if (targets.length !== 1)
       throw new Failure(
         `Cannot retarget ${name}: it is requested from several next branches`,
       )
@@ -179,10 +170,13 @@ function previewEdits(lock) {
       return commits.get(lookup(source))
     })
     if (!repository) continue
-    // An override applies to every copy of the name, whatever its source.
     if (sources.size !== 1)
       throw new Failure(
         `Cannot retarget ${name}: its locked copies have different sources`,
+      )
+    if (requests.has(null))
+      throw new Failure(
+        `Cannot retarget ${name}: it is also requested outside next or next/<base>`,
       )
 
     const commit = commits.get(lookup(repository))

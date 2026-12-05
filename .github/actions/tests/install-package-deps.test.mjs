@@ -90,7 +90,6 @@ function fixture(
     masterVersion,
     branch = 'master',
     siblings = [],
-    extraPackages = {},
     installedBefore = false,
     finishInstall = 'exit 0',
   },
@@ -119,15 +118,16 @@ function fixture(
   const packages = pin
     ? { 'node_modules/@start9labs/start-sdk': { version: pin, integrity } }
     : {}
-  Object.assign(packages, extraPackages)
   const dependencies = {}
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
     const ref = sibling.ref ?? 'next'
-    const url = createSibling(repo, sibling.name, undefined, ref)
+    const siblingDependencies = sibling.dependencies?.(dependencies)
+    const url = createSibling(repo, sibling.name, siblingDependencies, ref)
     for (const head of sibling.branches ?? []) git(repo, 'branch', head)
     packages[sibling.path ?? `node_modules/${sibling.name}`] = {
       resolved: `${url}#${git(repo, 'rev-parse', 'HEAD')}`,
+      dependencies: siblingDependencies,
     }
     if (sibling.missing) rmSync(repo, { recursive: true })
     if (!sibling.path) dependencies[sibling.name] = `${url}#${ref}`
@@ -456,24 +456,53 @@ test('a sibling requested at a ref other than next stays locked', t => {
   assert.equal(run.manifest.overrides, undefined)
 })
 
-test('a sibling requested from two next branches fails the install', t => {
-  const run = fixture(t, {
-    branch: 'preview',
-    lookup: 'exit 1',
-    masterVersion: '5.0.0',
-    siblings: [{ name: 'sibling-startos', branches: ['preview'] }],
-    extraPackages: {
-      'node_modules/other-startos': {
-        dependencies: {
-          'sibling-startos': 'github:Start9Labs/sibling-startos#next/28.x',
-        },
-      },
-    },
-  })
-  assert.notEqual(run.status, 0)
-  assert.match(
-    run.stdout,
+for (const [name, ref, branches, failure] of [
+  [
+    'a sibling requested from two next branches fails the install',
+    'next/28.x',
+    ['preview'],
     /Cannot retarget sibling-startos: it is requested from several next branches/,
-  )
-  assert.deepEqual(run.commands, [])
-})
+  ],
+  [
+    'a preview override cannot replace a pinned request from the same repo',
+    'stable',
+    ['stable', 'preview'],
+    /Cannot retarget sibling-startos: it is also requested outside next/,
+  ],
+  [
+    'mixed requests stay locked when no preview branch exists',
+    'stable',
+    ['stable'],
+    null,
+  ],
+]) {
+  test(name, t => {
+    const run = fixture(t, {
+      branch: 'preview',
+      lookup: 'exit 1',
+      masterVersion: '5.0.0',
+      siblings: [
+        { name: 'sibling-startos', branches },
+        {
+          name: 'consumer-startos',
+          dependencies: deps => ({
+            'sibling-startos': deps['sibling-startos'].replace(
+              /#next$/,
+              `#${ref}`,
+            ),
+          }),
+        },
+      ],
+    })
+    if (failure) {
+      assert.notEqual(run.status, 0)
+      assert.match(run.stdout, failure)
+      assert.deepEqual(run.commands, [])
+    } else {
+      assert.equal(run.status, 0, run.stderr)
+      assert.deepEqual(run.commands, ['npm ci'])
+      assert.equal(run.manifest.overrides, undefined)
+    }
+    assert.ok(run.restored)
+  })
+}
