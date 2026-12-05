@@ -1,0 +1,591 @@
+//! Enable-owned signing identities and shared MOK-request authentication.
+//! Firmware approval codes authorize enrollment, never data unlock or recovery.
+//! Stopping setup must preserve enrolled image-signing authority for re-enable.
+
+use std::fmt;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use openssl::pkey::{PKey, Private};
+use openssl::x509::X509;
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+use visit_rs::{VisitFields, VisitVariants};
+use zeroize::Zeroizing;
+
+use crate::context::RpcContext;
+use crate::prelude::*;
+use crate::util::crypto::gen_nistp256;
+use crate::util::future::complete_owned_operation;
+use crate::util::io::{
+    TmpDir, delete_file, open_file, read_file_to_string, read_secret_file,
+    write_file_private_atomic,
+};
+use crate::util::mok::{DKMS_MOK_PUB, MokEnrollment, MokRequest, enrollment_status};
+use crate::util::serde::Pem;
+use crate::util::{GeneralBoxedGuard, Invoke, new_guid};
+
+const REQUEST_DIRECTORY: &str = "/media/startos/config/fde";
+
+struct RequestCertificates([PathBuf; 2]);
+
+impl RequestCertificates {
+    fn new(directory: &Path) -> Self {
+        Self([
+            directory.join("enrollment.der"),
+            directory.join("enrollment-modules.der"),
+        ])
+    }
+
+    async fn is_live(&self, request: &MokRequest) -> Result<bool, Error> {
+        let mut live = false;
+        for path in &self.0 {
+            if request_marker(path).await? {
+                live |= request.import_pending(path).await?;
+            }
+        }
+        Ok(live)
+    }
+
+    /// Records stable subjects before mutation; pending coverage cannot be replaced.
+    async fn reserve<'a>(
+        &self,
+        request: &MokRequest,
+        image: &[u8],
+        modules: Option<&[u8]>,
+        approval_code: Option<&'a str>,
+    ) -> Result<&'a str, Error> {
+        let code = approval_code.ok_or_else(|| {
+            Error::new(
+                eyre!(t!("fde.enrollment.trusted-reenrollment")),
+                ErrorKind::Bios,
+            )
+        })?;
+        let subjects = [Some(image), modules];
+        for (path, proposed) in self.0.iter().zip(subjects) {
+            if request_marker(path).await?
+                && request.import_pending(path).await?
+                && proposed != Some(tokio::fs::read(path).await?.as_slice())
+            {
+                return Err(Error::new(
+                    eyre!(t!("error.invalid-request")),
+                    ErrorKind::Bios,
+                ));
+            }
+        }
+        for (path, subject) in self.0.iter().zip(subjects).rev() {
+            match subject {
+                Some(bytes) => write_file_private_atomic(path, bytes).await?,
+                None => delete_file(path).await?,
+            }
+        }
+        Ok(code)
+    }
+
+    async fn clear(&self) -> Result<(), Error> {
+        for path in self.0.iter().rev() {
+            delete_file(path).await?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Enrollment {
+    pub(crate) image_key: Pem<PKey<Private>>,
+    pub(crate) image_certificate: Pem<X509>,
+    pub(crate) manifest_key: Pem<PKey<Private>>,
+    pub(crate) policy_key: Pem<PKey<Private>>,
+    approval_code: Option<String>,
+    #[serde(default)]
+    pub(crate) administrator: Option<super::enable::AdministratorSetup>,
+}
+
+impl fmt::Debug for Enrollment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Enrollment").finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize, Serialize, VisitVariants)]
+#[serde(rename_all = "camelCase")]
+pub enum CertificatePurpose {
+    Image,
+    Modules,
+}
+rpc_toolkit::reflect_ts!(CertificatePurpose);
+
+#[derive(Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateProgress {
+    pub purpose: CertificatePurpose,
+    /// SHA-256 of the DER certificate.
+    pub sha256: String,
+    /// SHA-1 display fingerprint for comparison with MokManager, not trust authorization.
+    pub firmware_fingerprint: String,
+    pub enrollment: MokEnrollment,
+}
+rpc_toolkit::reflect_ts!(CertificateProgress);
+
+/// Firmware enrollment observation, not proof of active disk protection.
+#[derive(Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct FdeEnrollmentProgress {
+    pub firmware_enrolled: bool,
+    pub approval_code: Option<String>,
+    pub certificates: Vec<CertificateProgress>,
+}
+rpc_toolkit::reflect_ts!(FdeEnrollmentProgress);
+
+pub(crate) async fn owns_enrollment_request(request: &MokRequest) -> Result<bool, Error> {
+    RequestCertificates::new(Path::new(REQUEST_DIRECTORY))
+        .is_live(request)
+        .await
+}
+
+fn requires_authentication_request(enrollment: MokEnrollment, approval_code: Option<&str>) -> bool {
+    enrollment == MokEnrollment::NotEnrolled
+        || (enrollment == MokEnrollment::Pending && approval_code.is_some())
+}
+
+async fn request_marker(path: &Path) -> Result<bool, Error> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(Error::new(
+            eyre!(t!("error.invalid-request")),
+            ErrorKind::Filesystem,
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl Enrollment {
+    pub(crate) async fn generate(runtime: &Path) -> Result<Self, Error> {
+        super::memory::require_tmpfs(runtime)?;
+        let memory = super::memory::ProcessSecretMemory::protect()?;
+        let directory = runtime.join(format!("startos-fde-enrollment-{}", new_guid()));
+        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let _cleanup = GeneralBoxedGuard::new({
+            let directory = directory.clone();
+            move || {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+        });
+        let key = directory.join("image.key");
+        let certificate = directory.join("image.pem");
+        Command::new("/usr/lib/systemd/ukify")
+            .args(["genkey", "--config=/dev/null"])
+            .arg(format!("--secureboot-private-key={}", key.display()))
+            .arg(format!(
+                "--secureboot-certificate={}",
+                certificate.display()
+            ))
+            .invoke(ErrorKind::OpenSsl)
+            .await?;
+        let encoded_key = read_secret_file(open_file(&key).await?).await?;
+        let image_key = PKey::private_key_from_pem(&encoded_key)?;
+        let image_certificate =
+            X509::from_pem(read_file_to_string(&certificate).await?.as_bytes())?;
+        image_key.rsa()?;
+        if !image_key.public_eq(image_certificate.public_key()?.as_ref()) {
+            return Err(Error::new(
+                eyre!(t!("error.invalid-request")),
+                ErrorKind::OpenSsl,
+            ));
+        }
+        memory.check()?;
+        Ok(Self {
+            image_key: Pem(image_key),
+            image_certificate: Pem(image_certificate),
+            manifest_key: Pem(gen_nistp256()?),
+            policy_key: Pem(gen_nistp256()?),
+            approval_code: Some(new_guid().chars().take(16).collect()),
+            administrator: None,
+        })
+    }
+}
+
+fn require_acknowledgment(acknowledged: bool) -> Result<(), Error> {
+    if !acknowledged {
+        return Err(Error::new(
+            eyre!(t!("fde.enrollment.offline-acknowledgment")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+fn hardware_required() -> Error {
+    Error::new(
+        eyre!(t!("fde.enrollment.hardware-required")),
+        ErrorKind::Bios,
+    )
+}
+
+fn require_hardware(secure_boot: bool, tpm_version: Option<&str>) -> Result<(), Error> {
+    if secure_boot && tpm_version.map(str::trim) == Some("2") {
+        Ok(())
+    } else {
+        Err(hardware_required())
+    }
+}
+
+/// Begins enrollment and prepares administrator authority after firmware approval.
+/// Requires an acknowledged generic-UEFI enable request; activation remains separate.
+pub async fn begin(
+    ctx: RpcContext,
+    password: Zeroizing<String>,
+    acknowledged_offline: bool,
+) -> Result<FdeEnrollmentProgress, Error> {
+    complete_owned_operation(async move {
+        let _exclusive = ctx.password_changes.lock().await;
+        require_acknowledgment(acknowledged_offline)?;
+        if !super::api::supported_platform(&crate::PLATFORM) {
+            return Err(hardware_required());
+        }
+        let snapshot = ctx.db.peek().await;
+        crate::auth::check_password_async(&snapshot.as_private().as_password().de()?, &password)
+            .await?;
+        crate::disk::fde::validate_new_password(&password)?;
+        let pool = crate::disk::fde::LuksPool::system(&ctx.disk_guid)?;
+        require_hardware(
+            crate::util::mok::is_secure_boot_enabled().await,
+            crate::util::io::maybe_read_file_to_string("/sys/class/tpm/tpm0/tpm_version_major")
+                .await?
+                .as_deref(),
+        )?;
+        #[cfg(target_os = "linux")]
+        super::capture::check_eligibility().await?;
+        let request = MokRequest::acquire_for_enrollment().await?;
+        let zram_was_active = crate::system::zram_active().await?;
+        let result = async {
+            crate::system::disable_zram().await?;
+            let progress = enroll(&ctx, &request).await?;
+            drop(request);
+            if progress.firmware_enrolled {
+                super::enable::prepare_administrator(&ctx.db, &ctx.account, &pool, &password)
+                    .await?;
+                #[cfg(target_os = "linux")]
+                super::capture::prepare(&ctx).await?;
+            }
+            Ok(progress)
+        }
+        .await;
+        if result.is_err() {
+            restore_uncommitted_zram(&ctx.db, zram_was_active)
+                .await
+                .log_err();
+        }
+        result
+    })
+    .await
+}
+
+/// The caller owns `password_changes` through the authority check and swap change.
+pub(crate) async fn restore_uncommitted_zram(
+    db: &TypedPatchDb<crate::db::model::Database>,
+    was_active: bool,
+) -> Result<(), Error> {
+    if was_active && !super::memory::requires_protection(&db.peek().await) {
+        crate::system::enable_zram().await?;
+    }
+    Ok(())
+}
+
+/// The caller owns `password_changes` and disables managed swap.
+async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentProgress, Error> {
+    super::memory::require_tmpfs(Path::new("/run"))?;
+    let memory = super::memory::ProcessSecretMemory::protect()?;
+    let snapshot = ctx.db.peek().await;
+    let mut enrollment = match snapshot.as_private().as_fde_enrollment().de()? {
+        Some(enrollment) => enrollment,
+        None => {
+            let enrollment = Enrollment::generate(Path::new("/run")).await?;
+            ctx.db
+                .mutate(|db| {
+                    db.as_private_mut()
+                        .as_fde_enrollment_mut()
+                        .ser(&Some(enrollment.clone()))
+                })
+                .await
+                .result?;
+            enrollment
+        }
+    };
+    let workspace = TmpDir::new().await?;
+    let image_certificate = workspace.join("image.der");
+    let certificate = enrollment.image_certificate.to_der()?;
+    write_file_private_atomic(&image_certificate, &certificate).await?;
+    let modules = if request_marker(Path::new(DKMS_MOK_PUB)).await? {
+        Some(tokio::fs::read(DKMS_MOK_PUB).await?)
+    } else {
+        None
+    };
+    let mut required = vec![(CertificatePurpose::Image, image_certificate)];
+    if let Some(bytes) = &modules {
+        let path = workspace.join("modules.der");
+        write_file_private_atomic(&path, bytes).await?;
+        required.push((CertificatePurpose::Modules, path));
+    }
+    let reservation = RequestCertificates::new(Path::new(REQUEST_DIRECTORY));
+    let mut pending = Vec::new();
+    let mut needs_request = false;
+    for (_, certificate) in &required {
+        let status = enrollment_status(certificate).await?;
+        needs_request |=
+            requires_authentication_request(status, enrollment.approval_code.as_deref());
+        if status != MokEnrollment::Enrolled {
+            pending.push(certificate.clone());
+        }
+    }
+    if needs_request {
+        let code = reservation
+            .reserve(
+                request,
+                &certificate,
+                modules.as_deref(),
+                enrollment.approval_code.as_deref(),
+            )
+            .await?;
+        let hash = crate::util::crypto::shadow_password_hash(code)?;
+        request.submit(&pending, &hash).await?;
+    }
+    let mut certificates = Vec::new();
+    for (purpose, path) in required {
+        let enrollment = enrollment_status(&path).await?;
+        if enrollment == MokEnrollment::NotEnrolled {
+            return Err(Error::new(
+                eyre!(t!("fde.enrollment.request-not-recorded")),
+                ErrorKind::Bios,
+            ));
+        }
+        let der = tokio::fs::read(path).await?;
+        certificates.push(CertificateProgress {
+            purpose,
+            sha256: hex::encode(openssl::sha::sha256(&der)),
+            firmware_fingerprint: hex::encode(openssl::sha::sha1(&der)),
+            enrollment,
+        });
+    }
+    let firmware_enrolled = certificates
+        .iter()
+        .all(|certificate| certificate.enrollment == MokEnrollment::Enrolled);
+    if firmware_enrolled && !reservation.is_live(request).await? {
+        enrollment.approval_code = None;
+        ctx.db
+            .mutate(|db| {
+                db.as_private_mut()
+                    .as_fde_enrollment_mut()
+                    .ser(&Some(enrollment.clone()))
+            })
+            .await
+            .result?;
+        reservation.clear().await?;
+    }
+    workspace.delete().await?;
+    memory.check()?;
+    Ok(FdeEnrollmentProgress {
+        firmware_enrolled,
+        approval_code: enrollment.approval_code,
+        certificates,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrollment_progress_reports_only_firmware_observations() {
+        let progress = FdeEnrollmentProgress {
+            firmware_enrolled: true,
+            approval_code: None,
+            certificates: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            serde_json::json!({
+                "firmwareEnrolled": true,
+                "approvalCode": null,
+                "certificates": [],
+            })
+        );
+    }
+
+    #[test]
+    fn pending_membership_requires_repair_with_the_retained_approval_code() {
+        for code in [None, Some("approval")] {
+            assert!(requires_authentication_request(
+                MokEnrollment::NotEnrolled,
+                code
+            ));
+            assert!(!requires_authentication_request(
+                MokEnrollment::Enrolled,
+                code
+            ));
+        }
+        assert!(requires_authentication_request(
+            MokEnrollment::Pending,
+            Some("approval")
+        ));
+        assert!(!requires_authentication_request(
+            MokEnrollment::Pending,
+            None
+        ));
+    }
+
+    #[test]
+    fn offline_acknowledgment_precedes_enrollment() {
+        assert!(require_acknowledgment(false).is_err());
+        require_acknowledgment(true).unwrap();
+    }
+
+    #[test]
+    fn hardware_admission_rejects_absent_or_older_tpm_and_disabled_secure_boot() {
+        for version in [None, Some("1"), Some(""), Some("3")] {
+            let error = require_hardware(true, version).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                require_hardware(false, Some("2")).unwrap_err().to_string()
+            );
+        }
+        require_hardware(true, Some("2\n")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_ownership_is_intent_not_enrollment_and_rejects_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("request.der");
+        assert!(!request_marker(&marker).await.unwrap());
+        std::fs::write(&marker, b"public certificate").unwrap();
+        assert!(request_marker(&marker).await.unwrap());
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &marker).unwrap();
+        assert!(request_marker(&marker).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the native mokutil component fixture"]
+    async fn native_reserved_subjects_survive_root_changes_and_release_abandoned_requests() {
+        let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+        let directory = root.join("reservation");
+        std::fs::create_dir(&directory).unwrap();
+        let reservation = RequestCertificates::new(&directory);
+        let lease = MokRequest::acquire().await.unwrap();
+        let image = std::fs::read(root.join("certificate.der")).unwrap();
+        let module_path = root.join("other.der");
+        let modules = std::fs::read(&module_path).unwrap();
+        let replacement_path = root.join("replacement.der");
+        let replacement = std::fs::read(&replacement_path).unwrap();
+        let variables = root.join("efivars");
+        let pending = variables.join("MokNew-605dab50-e046-4300-abb6-3dd810dd8b23");
+        let enrolled = variables.join("MokListRT-605dab50-e046-4300-abb6-3dd810dd8b23");
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        assert_eq!(
+            reservation
+                .reserve(&lease, &image, Some(&modules), Some("approval"))
+                .await
+                .unwrap(),
+            "approval"
+        );
+        assert_eq!(std::fs::read(&reservation.0[0]).unwrap(), image);
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        assert!(reservation.is_live(&lease).await.unwrap());
+        let submitted = std::fs::read(&pending).unwrap();
+        std::fs::remove_file(&pending).unwrap();
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        assert!(reservation.0.iter().all(|path| path.exists()));
+        std::fs::write(&pending, submitted).unwrap();
+        std::fs::remove_file(&module_path).unwrap();
+        assert!(reservation.is_live(&lease).await.unwrap());
+        std::fs::write(&enrolled, std::fs::read(&pending).unwrap()).unwrap();
+        assert_eq!(
+            enrollment_status(&reservation.0[1]).await.unwrap(),
+            MokEnrollment::Enrolled
+        );
+        assert!(reservation.is_live(&lease).await.unwrap());
+        assert!(
+            reservation
+                .reserve(&lease, &replacement, Some(&replacement), Some("approval"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&reservation.0[0]).unwrap(), image);
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        assert!(
+            reservation
+                .reserve(&lease, &image, Some(&modules), None)
+                .await
+                .is_err()
+        );
+        assert!(reservation.is_live(&lease).await.unwrap());
+        reservation
+            .reserve(&lease, &image, Some(&modules), Some("approval"))
+            .await
+            .unwrap();
+        std::fs::remove_file(&reservation.0[0]).unwrap();
+        assert!(reservation.is_live(&lease).await.unwrap());
+        let original = std::fs::read(&pending).unwrap();
+        std::fs::write(&pending, [original.as_slice(), b"malformed tail"].concat()).unwrap();
+        assert!(reservation.is_live(&lease).await.is_err());
+        assert_eq!(std::fs::read(&reservation.0[1]).unwrap(), modules);
+        std::fs::remove_file(&pending).unwrap();
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        let hash = std::fs::read_to_string(root.join("new.hash")).unwrap();
+        lease
+            .submit(&[replacement_path.clone()], hash.trim())
+            .await
+            .unwrap();
+        assert!(lease.import_pending(&replacement_path).await.unwrap());
+        assert!(!reservation.is_live(&lease).await.unwrap());
+        reservation.clear().await.unwrap();
+        assert!(reservation.0.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires native systemd ukify, RAM storage and protected process memory"]
+    async fn native_signing_identities_are_separate_and_private() {
+        let runtime = tempfile::tempdir_in("/dev/shm").unwrap();
+        let enrollment = Enrollment::generate(runtime.path()).await.unwrap();
+        assert!(enrollment.image_key.rsa().is_ok());
+        assert!(
+            enrollment
+                .image_key
+                .public_eq(enrollment.image_certificate.public_key().unwrap().as_ref())
+        );
+        assert!(!enrollment.policy_key.public_eq(&enrollment.manifest_key));
+        assert!(!enrollment.image_key.public_eq(&enrollment.policy_key));
+        assert_eq!(enrollment.approval_code.as_ref().unwrap().len(), 16);
+        assert!(!format!("{enrollment:?}").contains(enrollment.approval_code.as_ref().unwrap()));
+        assert!(std::fs::read_dir(runtime.path()).unwrap().next().is_none());
+        let account = crate::account::AccountInfo::new(
+            "memory-policy-test-password",
+            std::time::SystemTime::now(),
+            None,
+        )
+        .unwrap();
+        let initial = crate::db::model::Database::init(&account, false, None, None).unwrap();
+        let mut db = crate::db::prelude::Model::new(&initial).unwrap();
+        db.as_private_mut()
+            .as_fde_enrollment_mut()
+            .ser(&Some(enrollment.clone()))
+            .unwrap();
+        for preference in [false, true] {
+            db.as_public_mut()
+                .as_server_info_mut()
+                .as_zram_mut()
+                .ser(&preference)
+                .unwrap();
+            assert!(super::super::memory::requires_protection(&db));
+            super::super::memory::protect_authorities(&db)
+                .unwrap()
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        let roundtrip: Enrollment =
+            serde_json::from_slice(&serde_json::to_vec(&enrollment).unwrap()).unwrap();
+        assert!(roundtrip.image_key.public_eq(&enrollment.image_key));
+    }
+}

@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+
+# The caller owns an exclusive, disposable Debian image-build root.
+package=${1:?provide the Debian source package}
+version=${2:?provide the matching source version}
+shift 2
+(($#)) || exit 2
+scratch=$(mktemp -d)
+source_files=(sources.list.d)
+if [[ -e /etc/apt/sources.list ]]; then
+    source_files+=(sources.list)
+fi
+tar -C /etc/apt -cpf "$scratch/apt-sources.tar" "${source_files[@]}"
+cleanup_build_packages() {
+    [[ -f "$scratch/packages.before" ]] || return 0
+    dpkg-query -W -f='${binary:Package}\n' | sort > "$scratch/packages.after" || return
+    comm -13 "$scratch/packages.before" "$scratch/packages.after" > "$scratch/packages.new" || return
+    local build_packages=()
+    mapfile -t build_packages < "$scratch/packages.new" || return
+    if ((${#build_packages[@]})); then
+        apt-get purge -y -- "${build_packages[@]}"
+    fi
+}
+cleanup() {
+    local status=$?
+    cleanup_build_packages || status=1
+    rm -rf /etc/apt/sources.list.d /etc/apt/sources.list || status=1
+    tar -C /etc/apt -xpf "$scratch/apt-sources.tar" || status=1
+    rm -rf "$scratch" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+
+dpkg-query -W -f='${binary:Package}\n' | sort > "$scratch/packages.pending"
+mv "$scratch/packages.pending" "$scratch/packages.before"
+apt-get update
+apt-get install --no-install-recommends -y dpkg-dev
+apt --yes modernize-sources
+for source in /etc/apt/sources.list.d/*.sources; do
+    sed -i '/^Types:[[:space:]]*deb[[:space:]]*$/s/$/ deb-src/' "$source"
+done
+apt-get update
+apt-get build-dep --no-install-recommends -y "$package=$version"
+cd "$scratch"
+apt-get source --download-only "$package=$version"
+dpkg-source -x ./*.dsc source
+cd source
+"$@"
