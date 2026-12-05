@@ -884,15 +884,22 @@ pub async fn complete(ctx: SetupContext) -> Result<SetupResult, Error> {
             Ok(res.clone())
         }
         Some(Err(e)) => Err(e.clone_output()),
-        None => Err(Error::new(
-            eyre!("{}", t!("setup.execute-not-completed")),
-            crate::ErrorKind::InvalidRequest,
-        )),
+        None => Err(setup_not_completed()),
     }
+}
+
+fn setup_not_completed() -> Error {
+    Error::new(
+        eyre!("{}", t!("setup.execute-not-completed")),
+        ErrorKind::InvalidRequest,
+    )
 }
 
 #[instrument(skip_all)]
 pub async fn exit(ctx: SetupContext) -> Result<(), Error> {
+    if !ctx.try_prepare_exit() {
+        return Err(setup_not_completed());
+    }
     let shutdown = if let Some((rootfs, config)) = ctx.install_rootfs.replace(None) {
         config.unmount(false).await?;
         rootfs.unmount().await?;
