@@ -7,7 +7,9 @@ use crate::context::RpcContext;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::cifs::{Cifs, SharedCifs};
-use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath, open_beneath_dir};
+use crate::disk::mount::filesystem::syscall::{
+    create_beneath, mkdir_unmasked, open_beneath, open_beneath_dir,
+};
 use crate::disk::mount::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard, WeakMountGuard};
 use crate::prelude::*;
@@ -475,13 +477,9 @@ pub(super) async fn prepare_external_source(
     })
 }
 
-/// An existing folder keeps its permissions, except an empty root-only one swapped in
-/// by a writer to the parent while the folder is created.
+/// A new folder is root-owned at 0777 unless the parent's default ACL narrows it.
+/// An existing folder keeps its permissions.
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    use nix::errno::Errno;
-    use nix::fcntl::{OFlag, openat};
-    use nix::sys::stat::{Mode, mkdirat};
-
     let relative = confined_relative(path)?;
     let Some(name) = relative.file_name() else {
         return Ok(());
@@ -492,41 +490,8 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         relative.parent().unwrap_or(Path::new("")),
         true,
     )?;
-    match mkdirat(&parent, name, Mode::from_bits_truncate(0o700)) {
-        Ok(()) => {
-            let directory: File = openat(
-                &parent,
-                name,
-                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-                Mode::empty(),
-            )
-            .with_kind(ErrorKind::Filesystem)?
-            .into();
-            if !is_empty_root_only_directory(&directory).with_kind(ErrorKind::Filesystem)? {
-                return Err(Error::new(
-                    eyre!(t!("shared-volumes.folder-replaced")),
-                    ErrorKind::Filesystem,
-                ));
-            }
-            set_root_permissions(directory).with_kind(ErrorKind::Filesystem)
-        }
-        Err(Errno::EEXIST) => open_beneath_dir(root.as_fd(), &relative).map(drop),
-        Err(error) => Err(Error::new(error, ErrorKind::Filesystem)),
-    }
-}
-
-/// A snapshot; it does not establish creation identity or exclude writers.
-fn is_empty_root_only_directory(directory: &File) -> std::io::Result<bool> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::MetadataExt;
-
-    // A parent default ACL can narrow the owner bits.
-    let metadata = directory.metadata()?;
-    Ok(metadata.uid() == 0
-        && metadata.mode() & 0o077 == 0
-        && std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?
-            .next()
-            .is_none())
+    mkdir_unmasked(parent.as_fd(), name, 0o777)?;
+    open_beneath_dir(root.as_fd(), &relative).map(drop)
 }
 
 #[cfg(test)]

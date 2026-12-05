@@ -52,6 +52,14 @@ pub(crate) fn open_beneath_dir(_root: BorrowedFd, _relative: &Path) -> Result<Ow
     unsupported()
 }
 
+pub(crate) fn mkdir_unmasked(
+    _parent: BorrowedFd,
+    _name: &std::ffi::OsStr,
+    _mode: libc::mode_t,
+) -> Result<bool, Error> {
+    unsupported()
+}
+
 pub(crate) fn create_beneath(
     _root: BorrowedFd,
     _relative: &Path,
