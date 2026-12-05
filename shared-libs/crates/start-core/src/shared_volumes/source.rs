@@ -475,7 +475,8 @@ pub(super) async fn prepare_external_source(
     })
 }
 
-/// An existing folder keeps its permissions.
+/// An existing folder keeps its permissions, except an empty root-only one swapped in
+/// by a writer to the parent while the folder is created.
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
     use nix::errno::Errno;
     use nix::fcntl::{OFlag, openat};
