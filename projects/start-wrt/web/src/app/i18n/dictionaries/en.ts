@@ -132,7 +132,6 @@ export const ENGLISH: Record<string, number> = {
   'Changing the router IP will invalidate all existing VPN client configurations. The inbound VPN server and its peers will be removed and must be re-created.': 128,
   'Connection': 129,
   'Credentials': 130,
-  'Data': 131,
   'Data Usage': 132,
   ' (Default)': 133,
   'Delete VPN & Continue': 135,
@@ -614,4 +613,5 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 659,
   "The server refused a reused connection handshake; try again": 660,
   "This device's clock no longer matches the server's; try again": 661,
+  'Data (MB)': 662,
 }
