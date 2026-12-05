@@ -241,3 +241,29 @@ describe('SubContainer context ownership during materialization', () => {
     expect(firstEffects.subcontainer.destroyFs).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('SubContainer volume layers', () => {
+  it('passes layers and persist to createFs as volume layers', async () => {
+    const { effects } = context()
+    const createFs = jest.mocked(effects.subcontainer.createFs)
+    createFs.mockRejectedValueOnce(new Error('stop after createFs'))
+    await expect(
+      SubContainer.eager<any>(
+        effects,
+        {
+          imageId: 'main',
+          layers: [{ volume: 'data', subpath: 'drivers' }],
+          persist: { volume: 'data', subpath: 'tools' },
+        },
+        null,
+        'layered',
+      ),
+    ).rejects.toThrow('stop after createFs')
+    expect(createFs).toHaveBeenCalledWith({
+      imageId: 'main',
+      name: 'layered',
+      layers: [{ volumeId: 'data', subpath: 'drivers' }],
+      persist: { volumeId: 'data', subpath: 'tools' },
+    })
+  })
+})
