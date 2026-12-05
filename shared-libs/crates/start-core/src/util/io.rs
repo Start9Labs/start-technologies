@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io::Cursor;
 use std::mem::MaybeUninit;
+use std::os::fd::AsFd;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -1120,6 +1121,42 @@ pub async fn create_file_mod(path: impl AsRef<Path>, mode: u32) -> Result<File, 
         .open(path)
         .await
         .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create {path:?}")))
+}
+
+/// Creates a directory beneath an open parent with the given mode, ignoring the process umask.
+/// Inherited default ACLs and setgid group still apply. An existing entry is not an error;
+/// the caller validates its type.
+pub fn create_dir_mod(parent: impl AsFd, name: &std::ffi::OsStr, mode: u32) -> Result<(), Error> {
+    use std::os::unix::ffi::OsStrExt;
+
+    use nix::errno::Errno;
+    use nix::sys::stat::{Mode, mkdirat, umask};
+    use nix::sys::wait::{WaitStatus, waitpid};
+    use nix::unistd::{ForkResult, fork};
+    let name = std::ffi::CString::new(name.as_bytes()).with_kind(ErrorKind::InvalidRequest)?;
+    let mode = Mode::from_bits_truncate(mode as nix::libc::mode_t);
+    // The child calls only async-signal-safe functions.
+    let child = match unsafe { fork() }.with_kind(ErrorKind::Filesystem)? {
+        ForkResult::Child => {
+            umask(Mode::empty());
+            let code = match mkdirat(parent.as_fd(), name.as_c_str(), mode) {
+                Ok(()) => 0,
+                Err(error) => error as i32,
+            };
+            unsafe { nix::libc::_exit(code) }
+        }
+        ForkResult::Parent { child } => child,
+    };
+    match waitpid(child, None).with_kind(ErrorKind::Filesystem)? {
+        WaitStatus::Exited(_, code) if code == 0 || code == Errno::EEXIST as i32 => Ok(()),
+        WaitStatus::Exited(_, code) => {
+            Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem))
+        }
+        status => Err(Error::new(
+            eyre!("mkdir child ended with {status:?}"),
+            ErrorKind::Filesystem,
+        )),
+    }
 }
 
 #[instrument(skip_all)]

@@ -7,9 +7,7 @@ use crate::context::RpcContext;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::cifs::{Cifs, SharedCifs};
-use crate::disk::mount::filesystem::syscall::{
-    create_beneath, mkdir_unmasked, open_beneath, open_beneath_dir,
-};
+use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath, open_beneath_dir};
 use crate::disk::mount::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard, WeakMountGuard};
 use crate::prelude::*;
@@ -18,7 +16,7 @@ use crate::shared_volumes::{
     SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeId, SharedVolumeInspection,
     SharedVolumeSource, local_path,
 };
-use crate::util::io::blocking_fs;
+use crate::util::io::{blocking_fs, create_dir_mod};
 
 mod ownership;
 pub(crate) use ownership::migrate_local_ownership;
@@ -490,7 +488,7 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         relative.parent().unwrap_or(Path::new("")),
         true,
     )?;
-    mkdir_unmasked(parent.as_fd(), name, 0o777)?;
+    create_dir_mod(&parent, name, 0o777)?;
     open_beneath_dir(root.as_fd(), &relative).map(drop)
 }
 
