@@ -57,9 +57,9 @@ function commitSource(repo, source) {
   git(repo, 'commit', '-qm', source)
 }
 
-function createSibling(repo, name, dependencies) {
+function createSibling(repo, name, dependencies, base = 'next') {
   mkdirSync(repo, { recursive: true })
-  git(repo, 'init', '-q', '-b', 'next')
+  git(repo, 'init', '-q', '-b', base)
   writeFileSync(
     join(repo, 'package.json'),
     JSON.stringify({ name, version: '1.0.0', dependencies }),
@@ -90,6 +90,7 @@ function fixture(
     masterVersion,
     branch = 'master',
     siblings = [],
+    extraPackages = {},
     installedBefore = false,
     finishInstall = 'exit 0',
   },
@@ -118,16 +119,18 @@ function fixture(
   const packages = pin
     ? { 'node_modules/@start9labs/start-sdk': { version: pin, integrity } }
     : {}
+  Object.assign(packages, extraPackages)
   const dependencies = {}
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
-    const url = createSibling(repo, sibling.name)
+    const ref = sibling.ref ?? 'next'
+    const url = createSibling(repo, sibling.name, undefined, ref)
     for (const head of sibling.branches ?? []) git(repo, 'branch', head)
     packages[sibling.path ?? `node_modules/${sibling.name}`] = {
       resolved: `${url}#${git(repo, 'rev-parse', 'HEAD')}`,
     }
     if (sibling.missing) rmSync(repo, { recursive: true })
-    if (!sibling.path) dependencies[sibling.name] = `${url}#next`
+    if (!sibling.path) dependencies[sibling.name] = `${url}#${ref}`
   }
   const original = {
     'package.json': JSON.stringify({ name: 'pkg', dependencies }),
@@ -421,5 +424,56 @@ test('an unreachable sibling repository fails the install', t => {
   })
   assert.notEqual(run.status, 0)
   assert.match(run.stdout, /git ls-remote \S+sibling-startos failed/)
+  assert.deepEqual(run.commands, [])
+})
+
+test('a release-line preview branch takes siblings from next/<base> to preview/<base>', t => {
+  const run = fixture(t, {
+    branch: 'preview/28.x',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [
+      { name: 'line-startos', ref: 'next/28.x', branches: ['preview/28.x'] },
+      { name: 'single-startos', branches: ['preview'] },
+    ],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm install --no-audit --no-fund'])
+  assert.match(run.stdout, /line-startos preview\/28\.x [0-9a-f]{40}/)
+  assert.match(run.stdout, /single-startos preview [0-9a-f]{40}/)
+  assert.equal(run.outputs, 'start-cli-channel=alpha\n')
+})
+
+test('a sibling requested at a ref other than next stays locked', t => {
+  const run = fixture(t, {
+    branch: 'preview',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [{ name: 'pinned-startos', ref: 'v1', branches: ['preview'] }],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm ci'])
+  assert.equal(run.manifest.overrides, undefined)
+})
+
+test('a sibling requested from two next branches fails the install', t => {
+  const run = fixture(t, {
+    branch: 'preview',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [{ name: 'sibling-startos', branches: ['preview'] }],
+    extraPackages: {
+      'node_modules/other-startos': {
+        dependencies: {
+          'sibling-startos': 'github:Start9Labs/sibling-startos#next/28.x',
+        },
+      },
+    },
+  })
+  assert.notEqual(run.status, 0)
+  assert.match(
+    run.stdout,
+    /Cannot retarget sibling-startos: it is requested from several next branches/,
+  )
   assert.deepEqual(run.commands, [])
 })
