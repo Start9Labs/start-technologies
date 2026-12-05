@@ -56,7 +56,7 @@ pub(crate) fn mkdir_unmasked(
     _parent: BorrowedFd,
     _name: &std::ffi::OsStr,
     _mode: libc::mode_t,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     unsupported()
 }
 

@@ -306,20 +306,20 @@ pub(crate) fn same_mount(left: BorrowedFd, right: BorrowedFd) -> Result<bool, Er
     Ok(mount_id(left)? == mount_id(right)?)
 }
 
-/// Creates a directory with exactly the requested mode, ignoring the process umask.
-/// A parent default ACL still applies. False when the name already exists.
+/// Creates a directory without the process umask. Filesystem inheritance still applies.
+/// The caller passes one name and validates the type of any existing entry.
 pub(crate) fn mkdir_unmasked(
     parent: BorrowedFd,
     name: &std::ffi::OsStr,
     mode: libc::mode_t,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     use nix::errno::Errno;
     use nix::sys::stat::{Mode, mkdirat, umask};
     use nix::sys::wait::{WaitStatus, waitpid};
     use nix::unistd::{ForkResult, fork};
     let name = CString::new(name.as_bytes()).with_kind(ErrorKind::InvalidRequest)?;
     // The child calls only async-signal-safe functions.
-    match unsafe { fork() }.with_kind(ErrorKind::Filesystem)? {
+    let child = match unsafe { fork() }.with_kind(ErrorKind::Filesystem)? {
         ForkResult::Child => {
             umask(Mode::empty());
             let code = match mkdirat(parent, name.as_c_str(), Mode::from_bits_truncate(mode)) {
@@ -328,19 +328,15 @@ pub(crate) fn mkdir_unmasked(
             };
             unsafe { libc::_exit(code) }
         }
-        ForkResult::Parent { child } => {
-            match waitpid(child, None).with_kind(ErrorKind::Filesystem)? {
-                WaitStatus::Exited(_, 0) => Ok(true),
-                WaitStatus::Exited(_, code) if code == Errno::EEXIST as i32 => Ok(false),
-                WaitStatus::Exited(_, code) => {
-                    Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem))
-                }
-                status => Err(Error::new(
-                    eyre!("mkdir child ended with {status:?}"),
-                    ErrorKind::Filesystem,
-                )),
-            }
-        }
+        ForkResult::Parent { child } => child,
+    };
+    match waitpid(child, None).with_kind(ErrorKind::Filesystem)? {
+        WaitStatus::Exited(_, code) if code == 0 || code == Errno::EEXIST as i32 => Ok(()),
+        WaitStatus::Exited(_, code) => Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem)),
+        status => Err(Error::new(
+            eyre!("mkdir child ended with {status:?}"),
+            ErrorKind::Filesystem,
+        )),
     }
 }
 

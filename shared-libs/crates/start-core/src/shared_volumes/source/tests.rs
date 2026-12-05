@@ -491,6 +491,19 @@ fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_new_external_volume_keeps_the_setgid_parent_group() {
+    use std::os::unix::fs::MetadataExt;
+
+    let parent = tempfile::tempdir_in("/dev/shm").unwrap();
+    std::os::unix::fs::chown(parent.path(), None, Some(2000)).unwrap();
+    std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o2700)).unwrap();
+    create_directory_beneath(parent.path(), Path::new("volume")).unwrap();
+    let volume = std::fs::metadata(parent.path().join("volume")).unwrap();
+    assert_eq!((volume.gid(), volume.mode() & 0o7777), (2000, 0o2777));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_new_external_volume_honors_an_inherited_acl() {
     // tmpfs applies default ACLs; some container root filesystems only store them.
     let root = tempfile::tempdir_in("/dev/shm").unwrap();

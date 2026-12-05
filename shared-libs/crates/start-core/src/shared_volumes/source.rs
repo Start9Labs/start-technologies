@@ -477,8 +477,8 @@ pub(super) async fn prepare_external_source(
     })
 }
 
-/// A new folder is root-owned at 0777 unless the parent's default ACL narrows it.
-/// An existing folder keeps its permissions.
+/// A new folder requests mode `0777` subject to inherited ACLs and group ownership.
+/// Adopted folders retain their ownership, mode and ACLs.
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
     let relative = confined_relative(path)?;
     let Some(name) = relative.file_name() else {
