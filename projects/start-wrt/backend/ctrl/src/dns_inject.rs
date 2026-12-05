@@ -16,17 +16,22 @@
 //!
 //! Records, ownership and the directory live in memory; clients re-assert
 //! within 180 s of a restart.
+//!
+//! DHCPv6 names come from odhcpd's bound leases. Its hosts files outlive
+//! expired leases and only wake the refresher.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use hickory_server::proto::op::ResponseCode;
 use hickory_server::proto::rr::{DNSClass, LowerName, Name, RData, Record, RecordType};
 use hickory_server::server::Server;
 use hickory_server::zone_handler::Catalog;
+use inotify::{EventMask, EventStream, Inotify, WatchMask};
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use startos::net::dns_update::derive_tsig_key;
@@ -40,9 +45,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use uciedit::openwrt::{DhcpHost, FirewallForwarding, FirewallZone, NetworkInterface};
+use uciedit::openwrt::{DhcpHost, FirewallForwarding, FirewallZone, NetworkInterface, Odhcpd};
 use uciedit::{parse_all, Arena, Configs, Line, LineComment, Section, Token};
 
+use crate::device_names::{CachedName, LeaseName, Observation};
+use crate::devices::{lease_rank, DhcpLease};
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
 use crate::permissions::{self, Permission};
@@ -68,6 +75,14 @@ const REFUSAL_LOG_RATE: u32 = 20;
 const INJECT_FILE_PREFIX: &str = "startwrt-dns-inject.dns_";
 /// The domain every profile instance serves its devices under.
 const LAN_DOMAIN: &str = "lan";
+/// Followed by the interface, names odhcpd's hosts file for it.
+const ODHCPD_HOSTS_PREFIX: &str = "odhcpd.hosts.";
+/// How long a refresh waits for the rest of odhcpd's rewrite.
+const ODHCPD_SETTLE: Duration = Duration::from_secs(1);
+/// dnsmasq's list of the names a DHCP client may not take.
+const BOGUS_HOSTNAME_FILE: &str = "/usr/share/dnsmasq/dhcpbogushostname.conf";
+const BOGUS_HOSTNAME_TAG: &str = "dhcp_bogus_hostname";
+const ETC_HOSTS: &str = "/etc/hosts";
 
 /// The daemon's DNS-injection service; unset in CLI / `--configs-only` mode.
 pub static DNS_INJECT: OnceLock<Arc<DnsInject>> = OnceLock::new();
@@ -95,6 +110,16 @@ pub(crate) async fn ensure_hosts_file(interface: &str) {
 }
 
 const ALLOW_OPTION: &str = "_allow_dns_inject";
+
+/// The value UCI reads for an option: its last.
+fn option_value(section: &Section, name: &str) -> Option<String> {
+    section.lines.iter().rev().find_map(|line| match line {
+        Line::Option { option, value, .. } if option.as_str() == name => {
+            Some(value.as_str().into_owned())
+        }
+        _ => None,
+    })
+}
 
 pub(crate) fn peer_allows_dns_inject(section: &Section) -> bool {
     section.lines.iter().any(|line| {
@@ -181,14 +206,141 @@ struct HostName {
     rank: (bool, u64),
 }
 
+/// Profile → lowercase name → the addresses DHCPv6 leased under it there.
+type Dhcpv6Names = BTreeMap<String, BTreeMap<String, BTreeSet<Ipv6Addr>>>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct HostNames {
     entries: Vec<HostName>,
-    /// Profile → lowercase names its own leases carry, counting only each
-    /// device's newest lease. That profile's instance serves them itself and
-    /// refuses a lease a name it already has at another address.
-    leased: BTreeMap<String, BTreeSet<String>>,
+    /// Profile → lowercase name → the addresses its own leases carry under
+    /// it, counting only each device's newest lease. That profile's instance
+    /// serves them itself and refuses a lease a name it already has at another
+    /// address.
+    leased: BTreeMap<String, BTreeMap<String, BTreeSet<Ipv4Addr>>>,
+    v6: Dhcpv6Names,
+    /// Profile → offline names learned from DHCPv4 leases.
+    remembered: BTreeMap<String, BTreeSet<String>>,
 }
+
+impl HostNames {
+    fn leases(&self, profile: &str, name: &str) -> bool {
+        self.leased
+            .get(profile)
+            .is_some_and(|names| names.contains_key(name))
+    }
+
+    /// Device-specific name exceptions require a same-link neighbor binding.
+    fn add_dhcpv6(
+        &mut self,
+        snapshot: &NetSnapshot,
+        active: &Dhcpv6Leases,
+        v4_leases: &NewestLeases<'_>,
+        neighbors: &[crate::devices::ArpEntry],
+        bogus: &[String],
+        claims: &Claims,
+    ) {
+        let neighbors: HashMap<(&str, IpAddr), &crate::devices::ArpEntry> = neighbors
+            .iter()
+            .filter(|n| n.state != "FAILED")
+            .filter_map(|n| Some(((n.interface.as_str(), n.ip.parse().ok()?), n)))
+            .collect();
+        let bound_clients = active.bound_clients();
+        let v4_binding = |mac: &str| {
+            let current = v4_leases.get(mac)?;
+            Some((current.profile, &current.ip))
+        };
+        for profile in &snapshot.profiles {
+            let Some(device) = active.device.get(&profile.device) else {
+                continue;
+            };
+            let iface = &profile.interface;
+            let link = profile.device.as_str();
+            for lease in &device.leases {
+                let Some(name) = lease.served_name() else {
+                    continue;
+                };
+                let claim = claims.get(&name);
+                let needs_assignment =
+                    !snapshot.unfiltered.contains(iface) && is_bogus_hostname(&name, bogus);
+                let lease_mac = lease.ethernet_mac();
+                for addr in lease.valid_addresses() {
+                    let observed = neighbors.get(&(link, IpAddr::V6(addr))).copied();
+                    let mac = observed.map(|n| n.mac.as_str());
+                    let preferred = mac.or(lease_mac.as_deref()).and_then(&v4_binding);
+                    // IPv4 breaks ties between unconfirmed IPv6 bindings.
+                    if observed.is_none_or(|n| n.state != "REACHABLE")
+                        && preferred.is_some_and(|(other, _)| {
+                            other.interface != *iface
+                                && bound_clients.contains(&(
+                                    other.device.as_str(),
+                                    lease.duid.as_str(),
+                                    lease.iaid,
+                                ))
+                        })
+                    {
+                        continue;
+                    }
+                    if needs_assignment
+                        && !mac
+                            .and_then(|mac| snapshot.named.get(mac))
+                            .is_some_and(|assigned| assigned.eq_ignore_ascii_case(&name))
+                    {
+                        continue;
+                    }
+                    if let Some(claim) = claim {
+                        let same_device = if claim.v6.is_empty() {
+                            mac.is_some_and(|mac| {
+                                v4_binding(mac).is_some_and(|(source, ip)| {
+                                    source.interface == *iface && claim.v4.contains(ip)
+                                }) || claim.v4.iter().any(|ip| {
+                                    neighbors
+                                        .get(&(link, IpAddr::V4(*ip)))
+                                        .is_some_and(|n| n.mac == mac)
+                                })
+                            })
+                        } else {
+                            claim.v6.contains(&addr)
+                        };
+                        if !same_device {
+                            continue;
+                        }
+                    }
+                    self.v6
+                        .entry(iface.clone())
+                        .or_default()
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(addr);
+                }
+            }
+        }
+    }
+
+    fn drop_claimed_v4(&mut self, claims: &Claims) {
+        let v4_allows = |name: &str, ip: &Ipv4Addr| {
+            claims
+                .get(name)
+                .is_none_or(|c| c.v4.is_empty() || c.v4.contains(ip))
+        };
+        self.entries.retain(|h| v4_allows(&h.name, &h.ip));
+        for names in self.leased.values_mut() {
+            names.retain(|name, ips| {
+                ips.retain(|ip| v4_allows(name, ip));
+                !ips.is_empty()
+            });
+        }
+    }
+}
+
+/// The addresses the router's hosts files give one name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Claim {
+    v4: BTreeSet<Ipv4Addr>,
+    v6: BTreeSet<Ipv6Addr>,
+}
+
+/// Lowercase name under `lan.` → its claim.
+type Claims = BTreeMap<String, Claim>;
 
 /// What the refresher learns from one UCI pass, before live lease/neighbor
 /// data joins it.
@@ -207,6 +359,10 @@ struct NetSnapshot {
     /// Every inbound-WG peer's tunnel IP → its derived TSIG key, permitted or
     /// not.
     wg_keys: BTreeMap<Ipv4Addr, [u8; 32]>,
+    /// odhcpd's `hostsdir`.
+    odhcpd_hosts_dir: Option<PathBuf>,
+    /// Profiles whose dnsmasq instance ignores the bogus-hostname list.
+    unfiltered: BTreeSet<String>,
 }
 
 pub struct DnsInject {
@@ -278,19 +434,97 @@ pub async fn run(di: Arc<DnsInject>) {
 }
 
 async fn run_refresh(di: Arc<DnsInject>) {
+    let mut odhcpd = OdhcpdWatch::default();
     loop {
-        if let Err(e) = refresh(&di).await {
-            tracing::warn!("dns-inject refresh failed: {e}");
+        match refresh(&di).await {
+            Ok(hosts_dir) => odhcpd.follow(hosts_dir),
+            Err(e) => tracing::warn!("dns-inject refresh failed: {e}"),
         }
         tokio::select! {
             _ = tokio::time::sleep(REFRESH_INTERVAL) => {}
             _ = di.poke.notified() => {}
+            _ = odhcpd.changed() => {}
         }
     }
 }
 
+/// Wakes the refresher when odhcpd replaces one of its hosts files.
+#[derive(Default)]
+struct OdhcpdWatch {
+    dir: Option<PathBuf>,
+    events: Option<EventStream<[u8; 1024]>>,
+}
+
+impl OdhcpdWatch {
+    /// Creates a missing directory. A failed watch is retried on the next call,
+    /// and warned of once per directory.
+    fn follow(&mut self, dir: Option<PathBuf>) {
+        if dir == self.dir && self.events.is_some() {
+            return;
+        }
+        let moved = dir != self.dir;
+        self.events = dir.as_deref().and_then(|dir| {
+            watch_hosts_dir(dir)
+                .map_err(|e| {
+                    if moved {
+                        tracing::warn!("watching {}: {e}", dir.display())
+                    }
+                })
+                .ok()
+        });
+        self.dir = dir;
+    }
+
+    /// Returns once odhcpd's rewrite has settled, or the watch has ended; pends
+    /// while nothing is watched. An ended watch is dropped until the next
+    /// `follow`.
+    async fn changed(&mut self) {
+        if self.next_change().await.is_none() {
+            return std::future::pending().await;
+        }
+        tokio::time::sleep(ODHCPD_SETTLE).await;
+        while let Some(Some(true)) = futures::FutureExt::now_or_never(self.next_change()) {}
+    }
+
+    /// `Some(true)` on a rewrite, `Some(false)` when the watch ends.
+    async fn next_change(&mut self) -> Option<bool> {
+        let events = self.events.as_mut()?;
+        loop {
+            match events.next().await {
+                Some(Ok(e)) if e.mask.contains(EventMask::IGNORED) => break,
+                Some(Ok(e))
+                    if e.mask.contains(EventMask::Q_OVERFLOW)
+                        || e.name
+                            .as_deref()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(ODHCPD_HOSTS_PREFIX)) =>
+                {
+                    return Some(true)
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    tracing::warn!("watching odhcpd's hosts files: {e}");
+                    break;
+                }
+                None => break,
+            }
+        }
+        self.events = None;
+        Some(false)
+    }
+}
+
+/// odhcpd writes a temporary file and renames it over the hosts file.
+fn watch_hosts_dir(dir: &Path) -> std::io::Result<EventStream<[u8; 1024]>> {
+    std::fs::create_dir_all(dir)?;
+    let inotify = Inotify::init()?;
+    inotify.watches().add(dir, WatchMask::MOVED_TO)?;
+    inotify.into_event_stream([0; 1024])
+}
+
 /// Rebuilds the directory, sweeps stale records and retries a failed listener bind.
-async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
+/// Returns odhcpd's hosts directory.
+async fn refresh(di: &Arc<DnsInject>) -> Result<Option<PathBuf>, Error> {
     let uci_root = di.uci_root.clone();
     let snapshot = uci_task(move || async move {
         let arena = Arena::new();
@@ -304,8 +538,21 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     })
     .await?;
 
+    let writer = crate::device_names::writer().await;
     let leases = crate::devices::current_leases().await.unwrap_or_default();
-    let hosts = host_names(&snapshot, &leases);
+    let newest = newest_profile_leases(&snapshot, &leases);
+    writer
+        .commit(
+            &dhcpv4_name_observations(&snapshot, &newest),
+            chrono::Utc::now().timestamp(),
+        )
+        .await;
+    let remembered = crate::device_names::load_all();
+    let active = if snapshot.odhcpd_hosts_dir.is_some() && !snapshot.profiles.is_empty() {
+        read_dhcpv6_leases().await.unwrap_or_default()
+    } else {
+        Dhcpv6Leases::default()
+    };
     let neigh = tokio::process::Command::new("ip")
         .args(["neigh", "show"])
         .invoke(ErrorKind::Network.into())
@@ -314,6 +561,15 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
         .and_then(|out| String::from_utf8(out).ok())
         .unwrap_or_default();
     let neighbors = crate::devices::parse_neigh_output(&neigh);
+    let hosts = read_host_names(
+        &snapshot,
+        &newest,
+        &remembered,
+        &active,
+        &neighbors,
+        &NameFiles::system(),
+    )
+    .await;
     let (by_ip, wg_keys) = injectors(&snapshot, &leases, &neighbors);
 
     let stale = di.injector.prune_rrsets(|records| {
@@ -339,7 +595,7 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<(), Error> {
     di.render_tx.send_replace(di.injector.list());
 
     ensure_listener(di).await;
-    Ok(())
+    Ok(snapshot.odhcpd_hosts_dir)
 }
 
 /// The device's addresses on the profile: reservations and leases in its
@@ -467,38 +723,320 @@ fn servable_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Every device's name: the one set on the device, else its lease hostname, at
-/// its lease address, else at each of its reservations.
-fn host_names(snapshot: &NetSnapshot, leases: &[crate::devices::DhcpLease]) -> HostNames {
-    let expiry = |l: &crate::devices::DhcpLease| match l.expires {
-        0 => u64::MAX,
-        e => e,
-    };
-    let valid = servable_name;
-    let mut hosts = HostNames::default();
-    let mut newest: BTreeMap<&str, (&crate::devices::DhcpLease, Ipv4Addr)> = BTreeMap::new();
+/// The lowercase names a dnsmasq conf's `dhcp-name-match` lines tag as bogus.
+/// A trailing `*` matches any suffix.
+fn bogus_hostnames(conf: &str) -> Vec<String> {
+    conf.lines()
+        .filter_map(|line| line.trim().strip_prefix("dhcp-name-match="))
+        .filter_map(|value| {
+            let (tag, name) = value.split_once(',')?;
+            (tag.strip_prefix("set:").unwrap_or(tag) == BOGUS_HOSTNAME_TAG)
+                .then(|| name.trim().to_ascii_lowercase())
+        })
+        .collect()
+}
+
+/// Takes a lowercase name.
+fn is_bogus_hostname(name: &str, bogus: &[String]) -> bool {
+    bogus.iter().any(|b| match b.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == b,
+    })
+}
+
+/// Where the names a device may not take are read from.
+struct NameFiles {
+    bogus: PathBuf,
+    etc_hosts: PathBuf,
+    shared_hosts: PathBuf,
+}
+
+impl NameFiles {
+    fn system() -> Self {
+        Self {
+            bogus: BOGUS_HOSTNAME_FILE.into(),
+            etc_hosts: ETC_HOSTS.into(),
+            shared_hosts: crate::devices::DNSMASQ_HOSTS_DIR.into(),
+        }
+    }
+}
+
+/// The device names to serve, over both families.
+async fn read_host_names(
+    snapshot: &NetSnapshot,
+    newest: &NewestLeases<'_>,
+    remembered: &HashMap<String, CachedName>,
+    active: &Dhcpv6Leases,
+    neighbors: &[crate::devices::ArpEntry],
+    files: &NameFiles,
+) -> HostNames {
+    let mut hosts = host_names(snapshot, newest, remembered);
+    let claims = router_claims(&files.etc_hosts, &files.shared_hosts).await;
+    if !active.device.is_empty() {
+        let bogus = tokio::fs::read_to_string(&files.bogus)
+            .await
+            .map(|conf| bogus_hostnames(&conf))
+            .unwrap_or_default();
+        hosts.add_dhcpv6(snapshot, active, newest, neighbors, &bogus, &claims);
+    }
+    hosts.drop_claimed_v4(&claims);
+    hosts
+}
+
+/// What the router's own hosts files hold.
+async fn router_claims(etc_hosts: &Path, hosts_dir: &Path) -> Claims {
+    let mut files = vec![etc_hosts.to_path_buf()];
+    if let Ok(mut dir) = tokio::fs::read_dir(hosts_dir).await {
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            if entry.file_name().to_str().is_some_and(router_hosts_file) {
+                files.push(entry.path());
+            }
+        }
+    }
+    let mut claims = Claims::new();
+    for file in files {
+        if let Ok(content) = tokio::fs::read_to_string(file).await {
+            add_hosts_file(&mut claims, &content);
+        }
+    }
+    claims
+}
+
+/// Excludes odhcpd leases and files not yet moved into place.
+fn router_hosts_file(name: &str) -> bool {
+    let unrenamed = name.starts_with('.')
+        || name
+            .strip_prefix("dhcp.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(_, pid)| pid.bytes().all(|b| b.is_ascii_digit()));
+    !unrenamed && !name.starts_with(ODHCPD_HOSTS_PREFIX)
+}
+
+/// A bare name stands for itself under `lan.`.
+fn add_hosts_file(claims: &mut Claims, content: &str) {
+    let lan_suffix = format!(".{LAN_DOMAIN}");
+    for line in content.lines() {
+        let mut fields = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace();
+        let Some(Ok(ip)) = fields.next().map(str::parse::<IpAddr>) else {
+            continue;
+        };
+        for name in fields.map(str::to_ascii_lowercase) {
+            let canonical = name.strip_suffix('.').unwrap_or(&name);
+            let label = canonical.strip_suffix(&lan_suffix).unwrap_or(canonical);
+            if label.is_empty() || label.contains('.') {
+                continue;
+            }
+            let claim = claims.entry(label.to_string()).or_default();
+            match ip {
+                IpAddr::V4(ip) => claim.v4.insert(ip),
+                IpAddr::V6(ip) => claim.v6.insert(ip),
+            };
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Dhcpv6Leases {
+    device: BTreeMap<String, Dhcpv6DeviceLeases>,
+}
+
+impl Dhcpv6Leases {
+    fn bound_clients(&self) -> HashSet<(&str, &str, i32)> {
+        self.device
+            .iter()
+            .flat_map(|(device, leases)| {
+                leases
+                    .leases
+                    .iter()
+                    .filter(|lease| lease.is_bound() && lease.valid_addresses().next().is_some())
+                    .map(move |lease| (device.as_str(), lease.duid.as_str(), lease.iaid))
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct Dhcpv6DeviceLeases {
+    leases: Vec<Dhcpv6Lease>,
+}
+
+#[derive(Deserialize)]
+struct Dhcpv6Lease {
+    duid: String,
+    iaid: i32,
+    hostname: String,
+    flags: Vec<String>,
+    /// ubus prints unsigned lifetimes as signed 32-bit integers.
+    valid: i32,
+    #[serde(default, rename = "ipv6-addr")]
+    addresses: Vec<Dhcpv6LeaseAddress>,
+}
+
+impl Dhcpv6Lease {
+    fn is_bound(&self) -> bool {
+        self.valid != 0 && self.flags.iter().any(|f| f == "bound")
+    }
+
+    /// The lowercase name odhcpd's hosts file gives a bound lease.
+    fn served_name(&self) -> Option<String> {
+        (self.is_bound() && servable_name(&self.hostname) && !self.hostname.ends_with(['-', '_']))
+            .then(|| self.hostname.to_ascii_lowercase())
+    }
+
+    fn valid_addresses(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.addresses
+            .iter()
+            .filter(|a| a.valid != 0)
+            .map(|a| a.address)
+    }
+
+    /// Client-supplied identity; not sufficient to inherit a configured name.
+    fn ethernet_mac(&self) -> Option<String> {
+        let mac = self
+            .duid
+            .strip_prefix("00010001")
+            .and_then(|llt| llt.get(8..))
+            .or_else(|| self.duid.strip_prefix("00030001"))?;
+        crate::device_ident::normalize_mac(mac)
+    }
+}
+
+#[derive(Deserialize)]
+struct Dhcpv6LeaseAddress {
+    address: Ipv6Addr,
+    #[serde(rename = "valid-lifetime")]
+    valid: i32,
+}
+
+async fn read_dhcpv6_leases() -> Result<Dhcpv6Leases, Error> {
+    let output = tokio::process::Command::new("ubus")
+        .args(["call", "dhcp", "ipv6leases"])
+        .invoke(ErrorKind::Network.into())
+        .await?;
+    Ok(serde_json::from_str(&String::from_utf8_lossy(&output))?)
+}
+
+/// MAC → its newest lease attributed to a profile.
+type NewestLeases<'a> = BTreeMap<&'a str, ProfileLease<'a>>;
+
+struct ProfileLease<'a> {
+    lease: &'a DhcpLease,
+    ip: Ipv4Addr,
+    profile: &'a ProfileNet,
+    served_here: bool,
+}
+
+/// Unattributed lease files cannot place a device in a profile.
+fn newest_profile_leases<'a>(
+    snapshot: &'a NetSnapshot,
+    leases: &'a [DhcpLease],
+) -> NewestLeases<'a> {
+    let mut newest = NewestLeases::new();
     for lease in leases {
+        let Some(instance) = lease.instance.as_deref() else {
+            continue;
+        };
         let Ok(ip) = lease.ip.parse::<Ipv4Addr>() else {
             continue;
         };
-        let held = newest.entry(lease.mac.as_str()).or_insert((lease, ip));
-        if expiry(lease) > expiry(held.0) {
-            *held = (lease, ip);
-        }
-    }
-    for (lease, ip) in newest.values() {
-        let Some(p) = profile_for(&snapshot.profiles, *ip) else {
+        let Some(profile) = profile_for(&snapshot.profiles, ip) else {
             continue;
         };
-        if lease.instance.as_deref() == Some(format!("dns_{}", p.interface).as_str())
-            && valid(&lease.hostname)
+        let instance_profile = instance.strip_prefix("dns_");
+        if instance_profile.is_some_and(|interface| interface != profile.interface) {
+            continue;
+        }
+        let mac = lease.mac.as_str();
+        if newest
+            .get(mac)
+            .is_none_or(|held| lease_rank(lease) > lease_rank(held.lease))
         {
+            newest.insert(
+                mac,
+                ProfileLease {
+                    lease,
+                    ip,
+                    profile,
+                    served_here: instance_profile.is_some(),
+                },
+            );
+        }
+    }
+    newest
+}
+
+fn servable_device_name<'a>(
+    snapshot: &'a NetSnapshot,
+    mac: &str,
+    hostname: Option<&'a str>,
+) -> Option<(&'a str, bool)> {
+    let assigned = snapshot.named.get(mac).map(String::as_str);
+    let name = assigned.or(hostname).filter(|name| servable_name(name))?;
+    Some((name, assigned.is_some()))
+}
+
+/// Durable claims require a lease from the profile's own instance.
+fn dhcpv4_name_observations(snapshot: &NetSnapshot, newest: &NewestLeases<'_>) -> Vec<Observation> {
+    newest
+        .values()
+        .filter(|current| current.served_here)
+        .filter_map(|current| {
+            let hostname = current.lease.sent_hostname();
+            servable_device_name(snapshot, &current.lease.mac, hostname)?;
+            let hostname = hostname.map(str::to_owned);
+            Some(Observation {
+                mac: current.lease.mac.clone(),
+                hostname: hostname.clone(),
+                lease_name: Some(LeaseName {
+                    profile: current.profile.interface.clone(),
+                    hostname,
+                }),
+                fingerprint: None,
+            })
+        })
+        .collect()
+}
+
+/// Every device's name: the one set on the device, else its lease hostname, at
+/// its lease address, else at each of its reservations. A device without a
+/// lease keeps its name in the profile of its remembered lease.
+fn host_names(
+    snapshot: &NetSnapshot,
+    newest: &NewestLeases<'_>,
+    remembered: &HashMap<String, CachedName>,
+) -> HostNames {
+    let mut hosts = HostNames::default();
+    for current in newest.values() {
+        if current.served_here && servable_name(&current.lease.hostname) {
             hosts
                 .leased
-                .entry(p.interface.clone())
+                .entry(current.profile.interface.clone())
                 .or_default()
-                .insert(lease.hostname.to_ascii_lowercase());
+                .entry(current.lease.hostname.to_ascii_lowercase())
+                .or_default()
+                .insert(current.ip);
         }
+    }
+    for (mac, cached) in remembered {
+        if newest.contains_key(mac.as_str()) {
+            continue;
+        }
+        let Some(lease_name) = &cached.lease_name else {
+            continue;
+        };
+        let Some((name, _)) = servable_device_name(snapshot, mac, lease_name.hostname.as_deref())
+        else {
+            continue;
+        };
+        hosts
+            .remembered
+            .entry(lease_name.profile.clone())
+            .or_default()
+            .insert(name.to_ascii_lowercase());
     }
     let macs: BTreeSet<&str> = newest
         .keys()
@@ -507,16 +1045,12 @@ fn host_names(snapshot: &NetSnapshot, leases: &[crate::devices::DhcpLease]) -> H
         .collect();
     for mac in macs {
         let lease = newest.get(mac);
-        let configured = snapshot.named.get(mac);
-        let Some(name) = configured
-            .map(String::as_str)
-            .or_else(|| lease.map(|(l, _)| l.hostname.as_str()))
-            .filter(|n| valid(n))
-        else {
+        let hostname = lease.and_then(|l| l.lease.sent_hostname());
+        let Some((name, assigned)) = servable_device_name(snapshot, mac, hostname) else {
             continue;
         };
         let ips = match lease {
-            Some((_, ip)) => vec![*ip],
+            Some(l) => vec![l.ip],
             None => snapshot.reserved.get(mac).cloned().unwrap_or_default(),
         };
         for ip in ips {
@@ -527,7 +1061,7 @@ fn host_names(snapshot: &NetSnapshot, leases: &[crate::devices::DhcpLease]) -> H
                 name: name.to_ascii_lowercase(),
                 ip,
                 profile: p.interface.clone(),
-                rank: (configured.is_some(), lease.map_or(0, |(l, _)| expiry(l))),
+                rank: (assigned, lease.map_or(0, |l| lease_rank(l.lease))),
             });
         }
     }
@@ -598,6 +1132,25 @@ fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
             snapshot.named.insert(host.mac.to_uppercase(), name);
         }
     })?;
+    cfgs["dhcp"].each::<Odhcpd, Error>(|_, odhcpd| {
+        snapshot.odhcpd_hosts_dir = odhcpd
+            .hostsdir
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+    })?;
+    for section in cfgs["dhcp"].sections.iter().filter(|s| s.ty() == "dnsmasq") {
+        if option_value(section, "dhcpbogushostname").and_then(|v| uciedit::uci_bool(&v))
+            != Some(false)
+        {
+            continue;
+        }
+        if let Some(profile) = section
+            .name()
+            .and_then(|n| n.strip_prefix("dns_").map(str::to_string))
+        {
+            snapshot.unfiltered.insert(profile);
+        }
+    }
 
     // `wireguard_wg_<iface>` peer sections: public key, PSK, tunnel /32.
     for p in &snapshot.profiles {
@@ -1132,28 +1685,45 @@ fn profile_hosts_content(
     // name-only DHCP host.
     lines.extend(
         profile_host_names(p, hosts, reaches)
-            .map(|h| format!("{} {}.{LAN_DOMAIN}\n", h.ip, h.name)),
+            .into_iter()
+            .map(|(ip, name)| format!("{ip} {name}.{LAN_DOMAIN}\n")),
     );
     lines.sort();
     lines.dedup();
     lines.concat()
 }
 
-/// The device names profile `p` serves from its addn-hosts file, one device
-/// per name and its own devices first. A name its own leases carry is left to
-/// them.
+/// The device names profile `p` serves from its addn-hosts file. Each name
+/// comes from one profile: `p` when its own devices hold it, else the best
+/// reachable device's over IPv4, else the first reachable one leasing it over
+/// DHCPv6. An IPv4 name `p`'s own leases carry is left to them.
+///
+/// Invariant: another profile's device never takes, over either family, a name
+/// one of `p`'s own devices holds by lease, assignment, reservation or
+/// remembered DHCPv4 lease. A remembered name stays with its profile when that
+/// profile's subnet changes.
 fn profile_host_names<'a>(
     p: &ProfileNet,
     hosts: &'a HostNames,
     reaches: impl Fn(&str) -> bool,
-) -> impl Iterator<Item = &'a HostName> {
-    let leased = hosts.leased.get(&p.interface);
+) -> Vec<(IpAddr, &'a str)> {
+    let own = p.interface.as_str();
+    let leased = |name: &str| hosts.leases(own, name);
+    let remembered = |name: &str| {
+        hosts
+            .remembered
+            .get(own)
+            .is_some_and(|names| names.contains(name))
+    };
+    let v6_holds = |profile: &str, name: &str| {
+        hosts
+            .v6
+            .get(profile)
+            .is_some_and(|names| names.contains_key(name))
+    };
     let mut best: BTreeMap<&str, &HostName> = BTreeMap::new();
-    for h in &hosts.entries {
-        if leased.is_some_and(|names| names.contains(&h.name)) || !reaches(&h.profile) {
-            continue;
-        }
-        let key = |h: &HostName| (h.profile == p.interface, h.rank, h.ip);
+    for h in hosts.entries.iter().filter(|h| reaches(&h.profile)) {
+        let key = |h: &HostName| (h.profile == own, h.rank, h.ip);
         best.entry(&h.name)
             .and_modify(|b| {
                 if key(h) > key(b) {
@@ -1162,7 +1732,45 @@ fn profile_host_names<'a>(
             })
             .or_insert(h);
     }
-    best.into_values()
+    let names: BTreeSet<&str> = best
+        .keys()
+        .copied()
+        .chain(
+            hosts
+                .v6
+                .iter()
+                .filter(|(profile, _)| reaches(profile))
+                .flat_map(|(_, names)| names.keys().map(String::as_str)),
+        )
+        .collect();
+    let mut served = Vec::new();
+    for name in names {
+        let v4 = best.get(name);
+        let owner = if leased(name)
+            || remembered(name)
+            || v4.is_some_and(|h| h.profile == own)
+            || v6_holds(own, name)
+        {
+            own
+        } else if let Some(h) = v4 {
+            h.profile.as_str()
+        } else if let Some((profile, _)) = hosts
+            .v6
+            .iter()
+            .find(|(profile, names)| reaches(profile) && names.contains_key(name))
+        {
+            profile.as_str()
+        } else {
+            continue;
+        };
+        if let Some(h) = v4.filter(|h| h.profile == owner && !leased(name)) {
+            served.push((IpAddr::V4(h.ip), name));
+        }
+        if let Some(ips) = hosts.v6.get(owner).and_then(|names| names.get(name)) {
+            served.extend(ips.iter().map(|ip| (IpAddr::V6(*ip), name)));
+        }
+    }
+    served
 }
 
 /// SIGHUPs one dnsmasq instance through procd. dnsmasq runs in its own PID
@@ -2107,6 +2715,7 @@ mod tests {
             .iter()
             .find(|p| p.interface == "lan")
             .unwrap();
+        assert_eq!(p.device, "br-lan.1");
         assert_eq!(p.wg_device.as_deref(), Some("wg_lan"));
 
         let (pubkey, profile) = snapshot
@@ -2354,14 +2963,643 @@ mod tests {
         reach: &BTreeSet<(String, String)>,
         leases: &[crate::devices::DhcpLease],
     ) -> Vec<String> {
-        let hosts = host_names(snapshot, leases);
+        rendered_names_remembering(snapshot, reach, leases, &HashMap::new())
+    }
+
+    fn rendered_names_remembering(
+        snapshot: &NetSnapshot,
+        reach: &BTreeSet<(String, String)>,
+        leases: &[crate::devices::DhcpLease],
+        remembered: &HashMap<String, CachedName>,
+    ) -> Vec<String> {
+        render_hosts(snapshot, reach, &leased_names(snapshot, leases, remembered))
+    }
+
+    fn leased_names(
+        snapshot: &NetSnapshot,
+        leases: &[crate::devices::DhcpLease],
+        remembered: &HashMap<String, CachedName>,
+    ) -> HostNames {
+        host_names(
+            snapshot,
+            &newest_profile_leases(snapshot, leases),
+            remembered,
+        )
+    }
+
+    fn remember_leases(
+        snapshot: &NetSnapshot,
+        leases: &[DhcpLease],
+    ) -> HashMap<String, CachedName> {
+        crate::device_names::observed_names(&dhcpv4_name_observations(
+            snapshot,
+            &newest_profile_leases(snapshot, leases),
+        ))
+    }
+
+    fn render_hosts(
+        snapshot: &NetSnapshot,
+        reach: &BTreeSet<(String, String)>,
+        hosts: &HostNames,
+    ) -> Vec<String> {
         snapshot
             .profiles
             .iter()
             .map(|p| {
-                profile_hosts_content(p, &snapshot.profiles, reach, &BTreeMap::new(), &[], &hosts)
+                profile_hosts_content(p, &snapshot.profiles, reach, &BTreeMap::new(), &[], hosts)
             })
             .collect()
+    }
+
+    fn lease_v6(hosts: &mut HostNames, profile: &str, name: &str, ip: &str) {
+        hosts
+            .v6
+            .entry(profile.into())
+            .or_default()
+            .entry(name.into())
+            .or_default()
+            .insert(ip.parse().unwrap());
+    }
+
+    /// dnsmasq's list as StartWRT ships it.
+    const BOGUS_CONF: &str = "\
+# file included by default, option dhcpbogushostname 0  to disable
+
+dhcp-name-match=set:dhcp_bogus_hostname,localhost
+dhcp-name-match=set:dhcp_bogus_hostname,localhost.*
+dhcp-name-match=set:dhcp_bogus_hostname,wpad
+dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
+";
+
+    #[test]
+    fn bogus_names_match_as_dnsmasq_matches_them() {
+        let bogus = bogus_hostnames(
+            "dhcp-name-match=set:dhcp_bogus_hostname,WPAD\n\
+             dhcp-name-match=dhcp_bogus_hostname,localhost*\n\
+             dhcp-name-match=set:other,printer\n\
+             # dhcp-name-match=set:dhcp_bogus_hostname,phone\n",
+        );
+        assert!(is_bogus_hostname("wpad", &bogus));
+        assert!(!is_bogus_hostname("wpad2", &bogus));
+        assert!(is_bogus_hostname("localhost2", &bogus));
+        assert!(!is_bogus_hostname("printer", &bogus), "another tag");
+        assert!(!is_bogus_hostname("phone", &bogus), "a comment");
+    }
+
+    fn dhcpv6_lease(duid: &str, hostname: &str, address: &str) -> serde_json::Value {
+        serde_json::json!({
+            "duid": duid,
+            "iaid": 1,
+            "hostname": hostname,
+            "flags": ["bound"],
+            "ipv6-addr": [{ "address": address, "valid-lifetime": -1 }],
+            "valid": -1,
+        })
+    }
+
+    fn active_dhcpv6(devices: &[(&str, Vec<serde_json::Value>)]) -> Dhcpv6Leases {
+        let device: BTreeMap<_, _> = devices
+            .iter()
+            .map(|(device, leases)| (*device, serde_json::json!({ "leases": leases })))
+            .collect();
+        serde_json::from_value(serde_json::json!({ "device": device })).unwrap()
+    }
+
+    fn fixture_name_files(
+        etc_hosts: &str,
+        shared: &[(&str, &str)],
+    ) -> (tempfile::TempDir, NameFiles) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = NameFiles {
+            bogus: dir.path().join("bogus.conf"),
+            etc_hosts: dir.path().join("hosts"),
+            shared_hosts: dir.path().join("shared"),
+        };
+        std::fs::write(&files.bogus, BOGUS_CONF).unwrap();
+        std::fs::write(&files.etc_hosts, etc_hosts).unwrap();
+        std::fs::create_dir(&files.shared_hosts).unwrap();
+        for (name, content) in shared {
+            std::fs::write(files.shared_hosts.join(name), content).unwrap();
+        }
+        (dir, files)
+    }
+
+    async fn read_fixture_names(
+        snapshot: &NetSnapshot,
+        leases: &[crate::devices::DhcpLease],
+        etc_hosts: &str,
+        shared: &[(&str, &str)],
+        active: &Dhcpv6Leases,
+        neighbors: &str,
+    ) -> HostNames {
+        let (_dir, files) = fixture_name_files(etc_hosts, shared);
+        let neighbors = crate::devices::parse_neigh_output(neighbors);
+        read_host_names(
+            snapshot,
+            &newest_profile_leases(snapshot, leases),
+            &HashMap::new(),
+            active,
+            &neighbors,
+            &files,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn dhcpv6_names_follow_live_bound_leases() {
+        let (snapshot, reach) = name_fixture();
+        let desktop = dhcpv6_lease("00030001020000000010", "Desktop", "fd00:1::10");
+        let mut expired = dhcpv6_lease("00030001020000000011", "camera", "fd00:1::11");
+        expired["valid"] = serde_json::json!(0);
+        let mut withdrawn = dhcpv6_lease("00030001020000000012", "radio", "fd00:1::12");
+        withdrawn["ipv6-addr"][0]["valid-lifetime"] = serde_json::json!(0);
+        let mut offered = dhcpv6_lease("00030001020000000013", "tv", "fd00:1::13");
+        offered["flags"] = serde_json::json!([]);
+        let refused = dhcpv6_lease("00030001020000000014", "radio-", "fd00:1::14");
+        let active = active_dhcpv6(&[
+            (
+                "br-lan.1",
+                vec![desktop, expired, withdrawn, offered, refused],
+            ),
+            (
+                "wan",
+                vec![dhcpv6_lease(
+                    "00030001020000000020",
+                    "monitor",
+                    "fd00:2::20",
+                )],
+            ),
+        ]);
+        let hosts = read_fixture_names(&snapshot, &[], "", &[], &active, "").await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts),
+            ["fd00:1::10 desktop.lan\n", "fd00:1::10 desktop.lan\n", ""],
+        );
+
+        let no_leases = active_dhcpv6(&[]);
+        let hosts = read_fixture_names(&snapshot, &[], "", &[], &no_leases, "").await;
+        assert_eq!(render_hosts(&snapshot, &reach, &hosts), ["", "", ""]);
+    }
+
+    #[tokio::test]
+    async fn a_bogus_dhcpv6_name_stays_only_where_dnsmasq_would_allow_it() {
+        let (mut snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("lan".into(), "vlan_iot".into()),
+        ]);
+        snapshot.unfiltered = BTreeSet::from(["iot".to_string()]);
+        snapshot
+            .named
+            .insert("02:00:00:00:00:05".into(), "wpad".into());
+        let leases = [lease(
+            "dns_lan",
+            "02:00:00:00:00:05",
+            Ipv4Addr::new(192, 168, 1, 5),
+            "proxy",
+            0,
+        )];
+        let active = active_dhcpv6(&[
+            (
+                "br-lan.1",
+                vec![
+                    dhcpv6_lease("00030001020000000005", "wpad", "fd00:1::5"),
+                    dhcpv6_lease("00030001020000000009", "wpad", "fd00:1::9"),
+                ],
+            ),
+            (
+                "br-lan.101",
+                vec![
+                    dhcpv6_lease("00030001ab0000000006", "wpad", "fd00:65::6"),
+                    dhcpv6_lease("00030001ab0000000007", "localhost", "fd00:65::7"),
+                ],
+            ),
+            (
+                "br-lan.102",
+                vec![dhcpv6_lease(
+                    "00030001ab0000000008",
+                    "localhost",
+                    "fd00:66::8",
+                )],
+            ),
+        ]);
+        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active, "").await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[0],
+            "192.168.1.5 wpad.lan\nfd00:66::8 localhost.lan\n",
+            "a reported client identity alone does not extend the configured name to IPv6"
+        );
+        let hosts = read_fixture_names(
+            &snapshot,
+            &leases,
+            "",
+            &[],
+            &active,
+            "fd00:1::5 dev br-lan.1 lladdr 02:00:00:00:00:05 STALE\n",
+        )
+        .await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[0],
+            "192.168.1.5 wpad.lan\nfd00:1::5 wpad.lan\nfd00:66::8 localhost.lan\n",
+            "lan assigned its device wpad and iot's dnsmasq ignores the list; guest's are refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_moved_devices_dhcpv6_name_leaves_its_old_profile() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_guest".into(), "lan".into()),
+        ]);
+        let leases = [
+            lease(
+                "dns_lan",
+                "02:00:00:00:00:07",
+                Ipv4Addr::new(192, 168, 1, 7),
+                "laptop",
+                100,
+            ),
+            lease(
+                "dns_guest",
+                "02:00:00:00:00:07",
+                Ipv4Addr::new(192, 168, 101, 7),
+                "laptop",
+                200,
+            ),
+        ];
+        let active = active_dhcpv6(&[
+            (
+                "br-lan.1",
+                vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:1::7")],
+            ),
+            (
+                "br-lan.101",
+                vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:65::7")],
+            ),
+        ]);
+        let hosts = read_fixture_names(&snapshot, &leases, "", &[], &active, "").await;
+        let rendered = render_hosts(&snapshot, &reach, &hosts);
+        assert_eq!(
+            rendered[0], "192.168.101.7 laptop.lan\nfd00:65::7 laptop.lan\n",
+            "lan's stale DHCPv6 lease no longer shadows the device's new address"
+        );
+        assert_eq!(
+            rendered[1], "fd00:65::7 laptop.lan\n",
+            "guest's dnsmasq serves the IPv4 lease itself"
+        );
+        let hosts = read_fixture_names(&snapshot, &leases[1..], "", &[], &active, "").await;
+        assert_eq!(render_hosts(&snapshot, &reach, &hosts), rendered);
+    }
+
+    #[tokio::test]
+    async fn a_remaining_ipv4_lease_cannot_hide_the_only_ipv6_binding() {
+        let (snapshot, reach) = name_fixture();
+        let old_ipv4 = [lease(
+            "dns_lan",
+            "02:00:00:00:00:07",
+            Ipv4Addr::new(192, 168, 1, 7),
+            "laptop",
+            100,
+        )];
+        let active = active_dhcpv6(&[(
+            "br-lan.101",
+            vec![dhcpv6_lease("00030001020000000007", "laptop", "fd00:65::7")],
+        )]);
+        let hosts = read_fixture_names(&snapshot, &old_ipv4, "", &[], &active, "").await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[1],
+            "fd00:65::7 laptop.lan\n"
+        );
+    }
+
+    #[test]
+    fn dhcpv6_names_follow_lan_access() {
+        let (snapshot, reach) = name_fixture();
+        let mut hosts = HostNames::default();
+        lease_v6(&mut hosts, "lan", "desktop", "fd00:1::10");
+        lease_v6(&mut hosts, "guest", "phone", "fd00:65::20");
+        lease_v6(&mut hosts, "iot", "cam", "fd00:66::30");
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts),
+            vec![
+                "fd00:1::10 desktop.lan\n".to_string(),
+                "fd00:1::10 desktop.lan\nfd00:65::20 phone.lan\n".into(),
+                "fd00:66::30 cam.lan\n".into(),
+            ],
+            "each profile serves its own; guest reaches lan; lan and iot reach nobody"
+        );
+    }
+
+    #[test]
+    fn a_profiles_own_device_keeps_its_name_from_dhcpv6_elsewhere() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_guest".into(), "lan".into()),
+        ]);
+        let leases = [
+            lease(
+                "dns_lan",
+                "FF:00:00:00:00:01",
+                Ipv4Addr::new(192, 168, 1, 20),
+                "admin1",
+                0,
+            ),
+            lease(
+                "dns_guest",
+                "FF:00:00:00:00:02",
+                Ipv4Addr::new(192, 168, 101, 50),
+                "nas",
+                0,
+            ),
+        ];
+        let mut hosts = leased_names(&snapshot, &leases, &HashMap::new());
+        lease_v6(&mut hosts, "guest", "admin1", "fd00:65::66");
+        lease_v6(&mut hosts, "lan", "nas", "fd00:1::50");
+        lease_v6(&mut hosts, "guest", "printer", "fd00:65::70");
+        let rendered = render_hosts(&snapshot, &reach, &hosts);
+        assert_eq!(
+            rendered[0], "fd00:1::50 nas.lan\nfd00:65::70 printer.lan\n",
+            "lan's leased admin1 has no IPv6 name of guest's, and its nas none of guest's IPv4"
+        );
+        assert_eq!(
+            rendered[1], "fd00:65::66 admin1.lan\nfd00:65::70 printer.lan\n",
+            "guest's dnsmasq serves its leased nas, and lan's IPv6 nas is not served beside it"
+        );
+    }
+
+    #[test]
+    fn a_name_comes_from_one_profile_over_both_families() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("vlan_iot".into(), "lan".into()),
+            ("vlan_iot".into(), "vlan_guest".into()),
+        ]);
+        let leases = [lease(
+            "dns_lan",
+            "FF:00:00:00:00:03",
+            Ipv4Addr::new(192, 168, 1, 30),
+            "tv",
+            0,
+        )];
+        let mut hosts = leased_names(&snapshot, &leases, &HashMap::new());
+        lease_v6(&mut hosts, "lan", "tv", "fd00:1::30");
+        lease_v6(&mut hosts, "guest", "tv", "fd00:65::30");
+        lease_v6(&mut hosts, "lan", "pad", "fd00:1::40");
+        lease_v6(&mut hosts, "guest", "pad", "fd00:65::40");
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[2],
+            "192.168.1.30 tv.lan\nfd00:1::30 tv.lan\nfd00:65::40 pad.lan\n",
+            "the IPv4 holder's profile, else the first leasing it over DHCPv6"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_router_claims_its_hosts_files_names_at_their_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let etc_hosts = dir.path().join("hosts");
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(
+            &etc_hosts,
+            "127.0.0.1 localhost\n::1 localhost ip6-localhost\n",
+        )
+        .unwrap();
+        for (name, content) in [
+            (
+                "dhcp.cfg01411c",
+                "# auto-generated config file from /etc/config/dhcp\n\
+                 192.168.0.1 router\n\
+                 fd00::1 Router\n\
+                 192.168.0.50 NAS.lan. nas-alias # a comment\n\
+                 10.0.0.1 host.example.com bare.\n\
+                 not-an-address bogus\n\
+                 #192.168.0.9 commented\n",
+            ),
+            ("odhcpd.hosts.lan", "fd00::5\tphone\n"),
+            ("dhcp.cfg01411c.4242", "192.168.0.60 unrenamed\n"),
+            (".hidden", "192.168.0.61 hidden\n"),
+        ] {
+            std::fs::write(shared.join(name), content).unwrap();
+        }
+        let v4 = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let v6 = |s: &str| s.parse::<Ipv6Addr>().unwrap();
+        let claim = |a: &[&str], b: &[&str]| Claim {
+            v4: a.iter().map(|s| v4(s)).collect(),
+            v6: b.iter().map(|s| v6(s)).collect(),
+        };
+        assert_eq!(
+            router_claims(&etc_hosts, &shared).await,
+            Claims::from([
+                ("localhost".into(), claim(&["127.0.0.1"], &["::1"])),
+                ("ip6-localhost".into(), claim(&[], &["::1"])),
+                ("router".into(), claim(&["192.168.0.1"], &["fd00::1"])),
+                ("nas".into(), claim(&["192.168.0.50"], &[])),
+                ("nas-alias".into(), claim(&["192.168.0.50"], &[])),
+                ("bare".into(), claim(&["10.0.0.1"], &[])),
+            ]),
+            "odhcpd's file and dnsmasq.init's unrenamed one are not the router's"
+        );
+        assert_eq!(
+            router_claims(&dir.path().join("absent"), &dir.path().join("absent")).await,
+            Claims::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claimed_name_follows_its_device_not_its_profile() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_guest".into(), "lan".into()),
+        ]);
+        let leases = [
+            lease(
+                "dns_lan",
+                "02:00:00:00:00:50",
+                Ipv4Addr::new(192, 168, 1, 50),
+                "nas",
+                0,
+            ),
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:60",
+                Ipv4Addr::new(192, 168, 101, 60),
+                "nas",
+                0,
+            ),
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:61",
+                Ipv4Addr::new(192, 168, 101, 61),
+                "router",
+                0,
+            ),
+        ];
+        let active = active_dhcpv6(&[
+            (
+                "br-lan.1",
+                vec![
+                    dhcpv6_lease("00030001020000000050", "nas", "fd00:1::50"),
+                    dhcpv6_lease("00030001020000000051", "nas", "fd00:1::51"),
+                    dhcpv6_lease("00030001ab0000000098", "printer", "fd00:1::98"),
+                    dhcpv6_lease("00030001ab0000000099", "printer", "fd00:1::99"),
+                ],
+            ),
+            (
+                "br-lan.101",
+                vec![
+                    dhcpv6_lease("00030001ab0000000060", "nas", "fd00:65::60"),
+                    dhcpv6_lease("00030001ab0000000061", "router", "fd00:65::61"),
+                ],
+            ),
+        ]);
+        let hosts = read_fixture_names(
+            &snapshot,
+            &leases,
+            "fd00:1::99 printer\n",
+            &[
+                (
+                    "dhcp.cfg01411c",
+                    "192.168.1.1 router\n192.168.1.50 nas.lan.\n",
+                ),
+                ("dhcp.dns_guest", "192.168.101.1 router\n"),
+            ],
+            &active,
+            "fd00:1::50 dev br-lan.1 lladdr 02:00:00:00:00:50 REACHABLE\n",
+        )
+        .await;
+        let rendered = render_hosts(&snapshot, &reach, &hosts);
+        assert_eq!(
+            rendered[0], "fd00:1::50 nas.lan\nfd00:1::99 printer.lan\n",
+            "the device the router names nas keeps its IPv6 name; guest's nas and router are refused"
+        );
+        assert_eq!(
+            rendered[1], "192.168.1.50 nas.lan\nfd00:1::50 nas.lan\nfd00:1::99 printer.lan\n",
+            "guest's own instance refuses them too, and reaches lan's"
+        );
+    }
+
+    #[test]
+    fn a_claim_with_an_ipv4_neighbor_uses_the_same_links_ipv6_neighbor() {
+        let (snapshot, reach) = name_fixture();
+        let active = active_dhcpv6(&[(
+            "br-lan.1",
+            vec![
+                dhcpv6_lease("000402000000000000000000000000000050", "nas", "fd00:1::50"),
+                dhcpv6_lease("000402000000000000000000000000000051", "nas", "fd00:1::51"),
+            ],
+        )]);
+        let neighbors = crate::devices::parse_neigh_output(
+            "192.168.1.50 dev br-lan.1 lladdr 02:00:00:00:00:50 REACHABLE\n\
+             fd00:1::50 dev br-lan.1 lladdr 02:00:00:00:00:50 REACHABLE\n\
+             fd00:1::51 dev br-lan.101 lladdr 02:00:00:00:00:50 STALE\n",
+        );
+        let mut claims = Claims::new();
+        add_hosts_file(&mut claims, "192.168.1.50 nas\n");
+        let mut hosts = HostNames::default();
+        hosts.add_dhcpv6(
+            &snapshot,
+            &active,
+            &BTreeMap::new(),
+            &neighbors,
+            &[],
+            &claims,
+        );
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts)[0],
+            "fd00:1::50 nas.lan\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn odhcpd_replacing_a_hosts_file_wakes_the_refresher() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("odhcpd-hosts");
+        let quiet = Duration::from_millis(200);
+        let woken = Duration::from_secs(5);
+        let replace = |name: &str| {
+            std::fs::write(dir.join(".odhcpd.tmp"), "fd00::1\tphone\n").unwrap();
+            std::fs::rename(dir.join(".odhcpd.tmp"), dir.join(name)).unwrap();
+        };
+        let mut watch = OdhcpdWatch::default();
+        watch.follow(None);
+        assert!(tokio::time::timeout(quiet, watch.changed()).await.is_err());
+
+        watch.follow(Some(dir.clone()));
+        assert!(dir.is_dir(), "odhcpd's directory is created");
+        replace("unrelated");
+        assert!(tokio::time::timeout(quiet, watch.changed()).await.is_err());
+        replace("odhcpd.hosts.lan");
+        replace("odhcpd.hosts.guest");
+        replace("odhcpd.hosts.lan");
+        assert!(tokio::time::timeout(woken, watch.changed()).await.is_ok());
+        assert!(
+            tokio::time::timeout(quiet, watch.changed()).await.is_err(),
+            "one rewrite of several files wakes it once"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            tokio::time::timeout(woken, watch.changed()).await.is_ok(),
+            "a removed directory wakes it"
+        );
+        assert!(watch.events.is_none(), "and ends the watch");
+        assert!(tokio::time::timeout(quiet, watch.changed()).await.is_err());
+        watch.follow(Some(dir.clone()));
+        replace("odhcpd.hosts.guest");
+        assert!(
+            tokio::time::timeout(woken, watch.changed()).await.is_ok(),
+            "the next follow watches again"
+        );
+    }
+
+    async fn snapshot_of_dhcp(dhcp: &str) -> NetSnapshot {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["startwrt", "network", "firewall"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        std::fs::write(dir.path().join("dhcp"), dhcp).unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(
+            dir.path(),
+            &arena,
+            &["startwrt", "network", "dhcp", "firewall"],
+        )
+        .await
+        .unwrap();
+        read_snapshot(&cfgs).unwrap()
+    }
+
+    #[tokio::test]
+    async fn snapshot_reads_odhcpds_hosts_dir() {
+        for (dhcp, expected) in [
+            (
+                "config odhcpd 'odhcpd'\n\toption maindhcp '0'\n\toption hostsdir '/tmp/odhcpd-hosts'\n",
+                Some(PathBuf::from("/tmp/odhcpd-hosts")),
+            ),
+            ("config odhcpd 'odhcpd'\n\toption hostsdir ''\n", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                snapshot_of_dhcp(dhcp).await.odhcpd_hosts_dir,
+                expected,
+                "{dhcp}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_reads_unfiltered_instances() {
+        let snapshot = snapshot_of_dhcp(
+            "config dnsmasq 'dns_lan'\n\toption dhcpbogushostname '0'\n\n\
+             config dnsmasq 'dns_guest'\n\toption dhcpbogushostname ' 0 '\n\n\
+             config dnsmasq 'dns_iot'\n\n\
+             config dnsmasq\n\toption dhcpbogushostname 'off'\n",
+        )
+        .await;
+        assert_eq!(snapshot.unfiltered, BTreeSet::from(["lan".to_string()]));
     }
 
     #[test]
@@ -2430,6 +3668,7 @@ mod tests {
         assert_eq!(rendered[0], "192.168.1.110 debian.lan\n");
         assert_eq!(rendered[1], rendered[0]);
         assert_eq!(rendered[2], "");
+        assert!(remember_leases(&snapshot, &leases).is_empty());
     }
 
     #[test]
@@ -2470,6 +3709,192 @@ mod tests {
             "192.168.101.40 nas.lan
 ",
             "guest's own leased debian and reserved nas win over lan's"
+        );
+    }
+
+    #[test]
+    fn an_offline_device_keeps_its_name_from_other_profiles() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_guest".into(), "lan".into()),
+        ]);
+        let remembered = remember_leases(
+            &snapshot,
+            &[
+                lease(
+                    "dns_lan",
+                    "AB:00:00:00:00:01",
+                    [192, 168, 1, 5].into(),
+                    "NAS",
+                    0,
+                ),
+                lease(
+                    "dns_lan",
+                    "AB:00:00:00:00:03",
+                    [192, 168, 1, 7].into(),
+                    "laptop",
+                    0,
+                ),
+            ],
+        );
+        let leases = [
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:02",
+                Ipv4Addr::new(192, 168, 101, 50),
+                "nas",
+                0,
+            ),
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:03",
+                Ipv4Addr::new(192, 168, 101, 51),
+                "laptop",
+                0,
+            ),
+        ];
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered)[0],
+            "192.168.101.51 laptop.lan\n",
+            "lan's offline nas keeps its name from guest's device; the laptop now \
+             leasing on guest resolves there"
+        );
+        assert_eq!(
+            rendered_names(&snapshot, &reach, &leases)[0],
+            "192.168.101.50 nas.lan\n192.168.101.51 laptop.lan\n",
+            "with nothing remembered, a name lan's devices do not hold resolves \
+             to guest's device"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remembered_dhcpv4_name_blocks_cross_profile_a_and_aaaa() {
+        let (snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([("lan".into(), "vlan_guest".into())]);
+        let remembered = remember_leases(
+            &snapshot,
+            &[
+                lease(
+                    "dns_lan",
+                    "AC:00:00:00:00:01",
+                    [192, 168, 1, 5].into(),
+                    "nas",
+                    0,
+                ),
+                lease(
+                    "dns_lan",
+                    "AC:00:00:00:00:02",
+                    [192, 168, 1, 6].into(),
+                    "printer",
+                    0,
+                ),
+            ],
+        );
+        let guest_nas = [lease(
+            "dns_guest",
+            "AC:00:00:00:00:03",
+            [192, 168, 101, 50].into(),
+            "nas",
+            0,
+        )];
+        let active = active_dhcpv6(&[(
+            "br-lan.101",
+            vec![
+                dhcpv6_lease("00030001ac0000000003", "nas", "fd00:65::50"),
+                dhcpv6_lease("00030001ac0000000004", "printer", "fd00:65::51"),
+            ],
+        )]);
+        let (_dir, files) = fixture_name_files("", &[]);
+        let newest = newest_profile_leases(&snapshot, &guest_nas);
+        let protected =
+            read_host_names(&snapshot, &newest, &remembered, &active, &[], &files).await;
+        assert_eq!(render_hosts(&snapshot, &reach, &protected)[0], "");
+        let unprotected =
+            read_host_names(&snapshot, &newest, &HashMap::new(), &active, &[], &files).await;
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &unprotected)[0],
+            "192.168.101.50 nas.lan\nfd00:65::50 nas.lan\nfd00:65::51 printer.lan\n"
+        );
+    }
+
+    #[test]
+    fn renumbering_a_profile_does_not_transfer_its_remembered_names() {
+        let (mut snapshot, _) = name_fixture();
+        let reach = BTreeSet::from([
+            ("lan".into(), "vlan_guest".into()),
+            ("vlan_iot".into(), "vlan_guest".into()),
+        ]);
+        let former_lease = lease(
+            "dns_lan",
+            "AB:00:00:00:00:01",
+            [192, 168, 1, 5].into(),
+            "nas",
+            0,
+        );
+        let remembered = remember_leases(&snapshot, std::slice::from_ref(&former_lease));
+        let remembered =
+            serde_json::from_str(&serde_json::to_string(&remembered).unwrap()).unwrap();
+        snapshot.profiles[0].gateway = [192, 168, 2, 1].into();
+        snapshot.profiles[2].gateway = [192, 168, 1, 1].into();
+        let mut leases = [
+            lease(
+                "dns_guest",
+                "AB:00:00:00:00:02",
+                [192, 168, 101, 50].into(),
+                "nas",
+                0,
+            ),
+            former_lease,
+        ];
+        let rendered = rendered_names_remembering(&snapshot, &reach, &leases[..1], &remembered);
+        assert_eq!(rendered[0], "");
+        assert_eq!(rendered[2], "192.168.101.50 nas.lan\n");
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered),
+            rendered,
+            "an instance still holding an old lease cannot transfer the name"
+        );
+        leases[1].instance = None;
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered),
+            rendered,
+            "a stopped instance's old lease cannot transfer the name"
+        );
+        assert!(!remember_leases(&snapshot, &leases).contains_key(&leases[1].mac));
+    }
+
+    #[test]
+    fn a_remembered_lease_keeps_a_configured_name_without_a_dhcp_hostname() {
+        let (mut snapshot, _) = name_fixture();
+        let assigned_mac = "AB:00:00:00:00:01";
+        snapshot.named.insert(assigned_mac.into(), "printer".into());
+        let reach = BTreeSet::from([("lan".into(), "vlan_guest".into())]);
+        let remembered = remember_leases(
+            &snapshot,
+            &[lease(
+                "dns_lan",
+                assigned_mac,
+                [192, 168, 1, 5].into(),
+                "*",
+                0,
+            )],
+        );
+        let leases = [lease(
+            "dns_guest",
+            "AB:00:00:00:00:02",
+            [192, 168, 101, 50].into(),
+            "printer",
+            0,
+        )];
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered)[0],
+            ""
+        );
+        snapshot.named.remove(assigned_mac);
+        assert_eq!(
+            rendered_names_remembering(&snapshot, &reach, &leases, &remembered)[0],
+            "192.168.101.50 printer.lan\n"
         );
     }
 
