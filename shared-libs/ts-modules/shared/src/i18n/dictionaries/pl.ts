@@ -1119,4 +1119,10 @@ export default {
   1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
   1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  1328: 'Podatności',
+  1329: 'Podatne, gdy',
+  1330: 'Skutki',
+  1331: 'Zaleca się zatrzymanie tej usługi do czasu aktualizacji do poprawionej wersji.',
+  1332: 'Ta wersja StartOS ma znaną podatność',
+  1333: 'Ta wersja ma znaną podatność',
 } satisfies i18n

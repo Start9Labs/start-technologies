@@ -1119,4 +1119,10 @@ export default {
   1325: 'Esta conexión se firmó para otro punto de conexión',
   1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  1328: 'Vulnerabilidades',
+  1329: 'Vulnerable cuando',
+  1330: 'Impacto',
+  1331: 'Se recomienda detener este servicio hasta que se actualice a una versión corregida.',
+  1332: 'Esta versión de StartOS tiene una vulnerabilidad conocida',
+  1333: 'Esta versión tiene una vulnerabilidad conocida',
 } satisfies i18n
