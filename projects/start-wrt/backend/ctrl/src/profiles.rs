@@ -3539,20 +3539,31 @@ pub struct EditArgs {
 }
 rpc_toolkit::reflect_ts!(EditArgs);
 
+/// A new profile reaches no other profile until the user allows it. The
+/// profile that owns the LAN keeps All and access to new profiles.
+fn new_profile_template(id: ProfileIdOpt, owns_lan: bool) -> Profile<ProfileIdOpt> {
+    Profile {
+        id,
+        gateway_ip: std::net::Ipv4Addr::new(192, 168, 1, 1),
+        outbound: "wan".to_string(),
+        lan_access: if owns_lan {
+            LanAccess::All
+        } else {
+            LanAccess::SameProfile
+        },
+        wan_access: WanAccess::All,
+        dns_override: Vec::new(),
+        dns_source: String::new(),
+        access_to_new_profiles: owns_lan,
+        owns_lan,
+    }
+}
+
 #[instrument(skip_all)]
 pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, Error> {
     if args.create {
-        let template = Profile {
-            id: args.get.clone(),
-            gateway_ip: std::net::Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wan".to_string(),
-            lan_access: LanAccess::All,
-            wan_access: WanAccess::All,
-            dns_override: Vec::new(),
-            dns_source: String::new(),
-            access_to_new_profiles: true,
-            owns_lan: list(ctx.clone()).await?.is_empty(),
-        };
+        let owns_lan = list(ctx.clone()).await?.is_empty();
+        let template = new_profile_template(args.get.clone(), owns_lan);
         let modified_profile: Profile<ProfileIdOpt> = crate::utils::edit_in_editor(&template)?;
         create(ctx, DeserializeStdin(modified_profile)).await
     } else {
@@ -4492,6 +4503,23 @@ config wifi-vlan
             .and_then(|s| s.get::<FirewallRedirect>().ok())
             .map(|r| r.reflection_zone)
             .unwrap_or_else(|| panic!("missing redirect section {section}"))
+    }
+
+    #[test]
+    fn new_profile_template_reaches_only_its_own_profile() {
+        let template = new_profile_template(guest_query(), false);
+        assert!(matches!(template.lan_access, LanAccess::SameProfile));
+        assert!(!grants_access_to_new_profiles(&template));
+        assert!(!template.owns_lan);
+    }
+
+    #[test]
+    fn lan_owning_profile_template_reaches_every_profile() {
+        let template = new_profile_template(guest_query(), true);
+        assert!(matches!(template.lan_access, LanAccess::All));
+        assert!(grants_access_to_new_profiles(&template));
+        assert!(template.access_to_new_profiles);
+        assert!(template.owns_lan);
     }
 
     fn guest_profile(lan_access: LanAccess<ProfileIdOpt>) -> Profile<ProfileIdOpt> {

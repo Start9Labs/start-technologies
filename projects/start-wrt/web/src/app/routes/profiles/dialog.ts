@@ -530,7 +530,7 @@ class AddProfile {
 
   protected readonly outboundTypeOptions = ['direct', 'vpn'] as const
   protected readonly dnsModeOptions = ['system', 'custom'] as const
-  protected readonly lanAccessOptions = ['all', 'none', 'whitelist']
+  protected readonly lanAccessOptions = ['all', 'whitelist', 'none']
   protected readonly wanAccessOptions = [
     'all',
     'none',
@@ -645,8 +645,7 @@ class AddProfile {
   }
 
   private getLanAccessType(): string {
-    if (!this.existing) return 'all'
-    const access = this.existing.lan_access
+    const access = this.existing?.lan_access ?? 'SAME_PROFILE'
     if (access === 'ALL') return 'all'
     if (access === 'SAME_PROFILE') return 'none'
     if (typeof access === 'object' && 'other_profiles' in access) {
