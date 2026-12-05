@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -5,7 +7,7 @@ use crate::context::RpcContext;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::cifs::{Cifs, SharedCifs};
-use crate::disk::mount::filesystem::syscall::open_beneath;
+use crate::disk::mount::filesystem::syscall::{create_beneath, open_beneath, open_beneath_dir};
 use crate::disk::mount::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard, WeakMountGuard};
 use crate::prelude::*;
@@ -14,6 +16,7 @@ use crate::shared_volumes::{
     SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeId, SharedVolumeInspection,
     SharedVolumeSource, local_path,
 };
+use crate::util::io::{blocking_fs, create_dir_mod};
 
 mod ownership;
 pub(crate) use ownership::migrate_local_ownership;
@@ -21,14 +24,25 @@ pub(crate) use ownership::migrate_local_ownership;
 pub async fn create_local_directory(path: &Path) -> Result<(), Error> {
     tokio::fs::create_dir_all(path.parent().expect("managed volume root")).await?;
     crate::util::btrfs::create_subvolume(path).await?;
-    finish_directory_publication(path, set_local_permissions(path).await).await
+    finish_directory_publication(path, set_volume_root_permissions(path).await).await
 }
 
-/// Stores ids as each container sees them; consumers attach through their own idmap.
-pub(crate) async fn set_local_permissions(path: &Path) -> Result<(), Error> {
-    std::os::unix::fs::chown(path, Some(0), Some(0))?;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).await?;
-    Ok(())
+/// Makes a StartOS-created volume root writable by every container user.
+/// Adopted roots retain their permissions. Default ACLs remain in place.
+pub(crate) async fn set_volume_root_permissions(path: &Path) -> Result<(), Error> {
+    let path = path.to_owned();
+    blocking_fs(move || set_root_permissions(File::open(path)?)).await
+}
+
+fn set_root_permissions(root: File) -> std::io::Result<()> {
+    std::os::unix::fs::fchown(&root, Some(0), Some(0))?;
+    #[cfg(target_os = "linux")]
+    if let Err(error) = xattr::FileExt::remove_xattr(&root, "system.posix_acl_access")
+        && !matches!(error.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP))
+    {
+        return Err(error);
+    }
+    root.set_permissions(std::fs::Permissions::from_mode(0o777))
 }
 
 // The directory must be newly allocated for this publication.
@@ -461,12 +475,21 @@ pub(super) async fn prepare_external_source(
     })
 }
 
+/// A new folder requests mode `0777` subject to inherited ACLs and group ownership.
+/// Adopted folders retain their ownership, mode and ACLs.
 fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
-    use std::os::fd::AsFd;
-
     let relative = confined_relative(path)?;
+    let Some(name) = relative.file_name() else {
+        return Ok(());
+    };
     let root = open_beneath(root, Path::new(""))?;
-    crate::disk::mount::filesystem::syscall::create_beneath(root.as_fd(), &relative, true).map(drop)
+    let parent = create_beneath(
+        root.as_fd(),
+        relative.parent().unwrap_or(Path::new("")),
+        true,
+    )?;
+    create_dir_mod(parent.as_fd(), name, 0o777)?;
+    open_beneath_dir(root.as_fd(), &relative).map(drop)
 }
 
 #[cfg(test)]

@@ -1,5 +1,21 @@
 use super::*;
 
+pub(super) fn acl(user: u32, owner_permissions: u16) -> Vec<u8> {
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, permission, id) in [
+        (0x01u16, owner_permissions, u32::MAX),
+        (0x02, 4, user),
+        (0x04, 5, u32::MAX),
+        (0x10, 5, u32::MAX),
+        (0x20, 0, u32::MAX),
+    ] {
+        acl.extend_from_slice(&tag.to_le_bytes());
+        acl.extend_from_slice(&permission.to_le_bytes());
+        acl.extend_from_slice(&id.to_le_bytes());
+    }
+    acl
+}
+
 #[tokio::test]
 async fn host_views_carry_no_idmap_and_only_cifs_forces_an_owner() {
     let id = SharedVolumeId::new();
@@ -463,6 +479,66 @@ fn folder_creation_is_confined_and_preserves_existing_contents() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn created_folder_root_matches_local_root_permissions_and_existing_folders_keep_theirs() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    create_directory_beneath(root.path(), Path::new("library/photos")).unwrap();
+    let created = std::fs::metadata(root.path().join("library/photos")).unwrap();
+    assert_eq!(
+        (created.uid(), created.gid(), created.mode() & 0o7777),
+        (0, 0, 0o777)
+    );
+    let existing = root.path().join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    std::os::unix::fs::chown(&existing, Some(1000), Some(2000)).unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750)).unwrap();
+    create_directory_beneath(root.path(), Path::new("existing")).unwrap();
+    let existing = std::fs::metadata(&existing).unwrap();
+    assert_eq!(
+        (existing.uid(), existing.gid(), existing.mode() & 0o7777),
+        (1000, 2000, 0o750)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_external_volume_keeps_the_setgid_parent_group() {
+    use std::os::unix::fs::MetadataExt;
+
+    let parent = tempfile::tempdir_in("/dev/shm").unwrap();
+    std::os::unix::fs::chown(parent.path(), None, Some(2000)).unwrap();
+    std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o2700)).unwrap();
+    create_directory_beneath(parent.path(), Path::new("volume")).unwrap();
+    let volume = std::fs::metadata(parent.path().join("volume")).unwrap();
+    assert_eq!((volume.gid(), volume.mode() & 0o7777), (2000, 0o2777));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_external_volume_honors_an_inherited_acl() {
+    // tmpfs applies default ACLs; some container root filesystems only store them.
+    let root = tempfile::tempdir_in("/dev/shm").unwrap();
+    let default_acl = acl(1000, 0o5);
+    xattr::set(root.path(), "system.posix_acl_default", &default_acl).unwrap();
+    let name = Path::new("volume");
+    create_directory_beneath(root.path(), name).unwrap();
+    let volume = root.path().join(name);
+    assert_eq!(
+        std::fs::metadata(&volume).unwrap().permissions().mode() & 0o777,
+        0o550
+    );
+    assert_eq!(
+        xattr::get(&volume, "system.posix_acl_access").unwrap(),
+        Some(default_acl.clone())
+    );
+    assert_eq!(
+        xattr::get(&volume, "system.posix_acl_default").unwrap(),
+        Some(default_acl)
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root, STARTOS_TEST_EXTERNAL_PARTITION and STARTOS_TEST_USERNS_HELPER"]
 async fn external_folder_is_created_pinned_and_limits_consumer_subpaths() {
@@ -505,7 +581,7 @@ async fn external_folder_is_created_pinned_and_limits_consumer_subpaths() {
     )
     .await
     .unwrap();
-    let uid = slot.host_root().to_string();
+    let uid = (slot.host_root() + 1000).to_string();
     tokio::process::Command::new("setpriv")
         .args([
             "--reuid",

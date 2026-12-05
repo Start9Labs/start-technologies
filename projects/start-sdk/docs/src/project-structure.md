@@ -126,7 +126,7 @@ name: Build
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: ['master']
     paths-ignore: ['*.md']
 
@@ -138,16 +138,14 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-GitHub's default `pull_request` activities cover opened, updated, and reopened PRs.
-`ready_for_review` is listed explicitly so a draft's first ready state runs the build.
-The job gate keeps subsequent draft updates out of the build matrix.
+Draft PRs build like any other, so a draft's `.s9pk` artifact is available to install and
+test. Marking a draft ready does not rebuild it: the head it already built carries the check.
 
 **pr-retarget.yml** -- rebuilds the `.s9pk` against a PR's new base:
 
@@ -166,7 +164,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
