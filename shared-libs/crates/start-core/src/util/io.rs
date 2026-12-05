@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
+use std::ffi::{CString, OsStr};
 use std::future::Future;
 use std::io::Cursor;
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
+use std::os::fd::BorrowedFd;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -1123,23 +1124,27 @@ pub async fn create_file_mod(path: impl AsRef<Path>, mode: u32) -> Result<File, 
         .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create {path:?}")))
 }
 
-/// Creates a directory beneath an open parent with the given mode, ignoring the process umask.
-/// Inherited default ACLs and setgid group still apply. An existing entry is not an error;
-/// the caller validates its type.
-pub fn create_dir_mod(parent: impl AsFd, name: &std::ffi::OsStr, mode: u32) -> Result<(), Error> {
+/// Creates a directory beneath an open parent, ignoring the process umask.
+/// Requires a single normal path component. The filesystem still applies inheritance.
+/// An existing entry is unchanged; the caller validates its type.
+pub fn create_dir_mod(parent: BorrowedFd<'_>, name: &OsStr, mode: u32) -> Result<(), Error> {
     use std::os::unix::ffi::OsStrExt;
 
     use nix::errno::Errno;
     use nix::sys::stat::{Mode, mkdirat, umask};
     use nix::sys::wait::{WaitStatus, waitpid};
     use nix::unistd::{ForkResult, fork};
-    let name = std::ffi::CString::new(name.as_bytes()).with_kind(ErrorKind::InvalidRequest)?;
+
+    if Path::new(name).file_name() != Some(name) {
+        return Err(Error::new(Errno::EINVAL, ErrorKind::InvalidRequest));
+    }
+    let name = CString::new(name.as_bytes()).with_kind(ErrorKind::InvalidRequest)?;
     let mode = Mode::from_bits_truncate(mode as nix::libc::mode_t);
     // The child calls only async-signal-safe functions.
     let child = match unsafe { fork() }.with_kind(ErrorKind::Filesystem)? {
         ForkResult::Child => {
             umask(Mode::empty());
-            let code = match mkdirat(parent.as_fd(), name.as_c_str(), mode) {
+            let code = match mkdirat(parent, name.as_c_str(), mode) {
                 Ok(()) => 0,
                 Err(error) => error as i32,
             };
@@ -1147,7 +1152,13 @@ pub fn create_dir_mod(parent: impl AsFd, name: &std::ffi::OsStr, mode: u32) -> R
         }
         ForkResult::Parent { child } => child,
     };
-    match waitpid(child, None).with_kind(ErrorKind::Filesystem)? {
+    let status = loop {
+        match waitpid(child, None) {
+            Err(Errno::EINTR) => continue,
+            result => break result.with_kind(ErrorKind::Filesystem)?,
+        }
+    };
+    match status {
         WaitStatus::Exited(_, code) if code == 0 || code == Errno::EEXIST as i32 => Ok(()),
         WaitStatus::Exited(_, code) => {
             Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem))
@@ -2121,6 +2132,20 @@ mod test {
     use std::task::Context;
 
     use super::*;
+
+    #[test]
+    fn create_dir_mod_requires_one_name() {
+        use std::os::fd::AsFd;
+
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("nested")).unwrap();
+        let parent = std::fs::File::open(temp.path()).unwrap();
+        for name in ["", ".", "nested/leaf"] {
+            let error = create_dir_mod(parent.as_fd(), OsStr::new(name), 0o700).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        }
+        assert!(!temp.path().join("nested/leaf").exists());
+    }
 
     #[derive(Default)]
     struct ScriptedWriter {

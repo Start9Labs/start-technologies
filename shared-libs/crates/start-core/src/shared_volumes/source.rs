@@ -488,7 +488,7 @@ fn create_directory_beneath(root: &Path, path: &Path) -> Result<(), Error> {
         relative.parent().unwrap_or(Path::new("")),
         true,
     )?;
-    create_dir_mod(&parent, name, 0o777)?;
+    create_dir_mod(parent.as_fd(), name, 0o777)?;
     open_beneath_dir(root.as_fd(), &relative).map(drop)
 }
 
