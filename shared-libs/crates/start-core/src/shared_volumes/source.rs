@@ -16,7 +16,7 @@ use crate::shared_volumes::{
     SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeId, SharedVolumeInspection,
     SharedVolumeSource, local_path,
 };
-use crate::util::io::{blocking_fs, create_dir_mod};
+use crate::util::io::{blocking_fs_at, create_dir_mod};
 
 mod ownership;
 pub(crate) use ownership::migrate_local_ownership;
@@ -29,9 +29,12 @@ pub async fn create_local_directory(path: &Path) -> Result<(), Error> {
 
 /// Makes a StartOS-created volume root writable by every container user.
 /// Adopted roots retain their permissions. Default ACLs remain in place.
+/// Queued changes retain the original root across caller cancellation.
 pub(crate) async fn set_volume_root_permissions(path: &Path) -> Result<(), Error> {
-    let path = path.to_owned();
-    blocking_fs(move || set_root_permissions(File::open(path)?)).await
+    blocking_fs_at(path, |root| {
+        set_root_permissions(File::open(root.pinned_path())?)
+    })
+    .await
 }
 
 fn set_root_permissions(root: File) -> std::io::Result<()> {
@@ -441,12 +444,13 @@ pub(super) async fn prepare_external_source(
     let logicalname = BlockDev::new(device).persistent_path().await?;
     if !path.as_os_str().is_empty() {
         let drive = TmpMountGuard::mount(&BlockDev::new(&logicalname), ReadOnly).await?;
-        let root = drive.path().to_owned();
         let relative = path.clone();
-        let existing =
-            tokio::task::spawn_blocking(move || open_beneath(&root, &relative).map(drop))
-                .await
-                .with_kind(ErrorKind::Unknown)?;
+        let (drive, existing) = crate::util::cleanup::run_filesystem_blocking(move || {
+            let existing = open_beneath(drive.path(), &relative).map(drop);
+            (drive, existing)
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)?;
         drive.unmount().await?;
         if let Err(error) = existing {
             if !error
@@ -457,12 +461,13 @@ pub(super) async fn prepare_external_source(
                 return Err(error);
             }
             let drive = TmpMountGuard::mount(&BlockDev::new(&logicalname), ReadWrite).await?;
-            let root = drive.path().to_owned();
             let relative = path.clone();
-            let result =
-                tokio::task::spawn_blocking(move || create_directory_beneath(&root, &relative))
-                    .await
-                    .with_kind(ErrorKind::Unknown)?;
+            let (drive, result) = crate::util::cleanup::run_filesystem_blocking(move || {
+                let result = create_directory_beneath(drive.path(), &relative);
+                (drive, result)
+            })
+            .await
+            .with_kind(ErrorKind::Unknown)?;
             let unmount = drive.unmount().await;
             result?;
             unmount?;
