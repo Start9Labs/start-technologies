@@ -6,8 +6,13 @@ use gpt::disk::LogicalBlockSize;
 use gpt::partition_types::LINUX_FS;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use uuid::Uuid;
 
 use crate::context::RpcContext;
+use crate::disk::mount::filesystem::block_dev::BlockDev;
+use crate::disk::mount::filesystem::{FileSystem, ReadWrite};
+use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TMP_MOUNTPOINT};
+use crate::disk::mount::util::sync_directory;
 use crate::disk::util::{
     get_capacity, get_logical_block_size, get_mount_source, get_type, is_startos_pool_guid, pvscan,
 };
@@ -18,6 +23,8 @@ use crate::os_install::gpt::{
 use crate::os_install::partition_for;
 use crate::os_install::quiesce::{list_partitions, update_partition_table};
 use crate::prelude::*;
+use crate::rpc_continuations::Guid;
+use crate::shared_volumes::source::set_volume_root_permissions;
 use crate::util::Invoke;
 use crate::util::io::read_file_to_string;
 use crate::util::serde::{WithIoFormat, display_serializable};
@@ -43,6 +50,7 @@ pub struct FormatDiskParams {
 rpc_toolkit::reflect_ts!(FormatDiskParams);
 
 /// Erases a whole drive into one Btrfs partition and returns that partition's node.
+/// The formatted root is writable by every service with Read/write access.
 pub async fn format(
     ctx: RpcContext,
     FormatDiskParams { disk, label }: FormatDiskParams,
@@ -98,21 +106,38 @@ async fn erase_and_partition(
         .arg(&partition)
         .invoke(ErrorKind::DiskManagement)
         .await?;
-    create_backup_filesystem(&partition, &label).await?;
+    let uuid = create_backup_filesystem(&partition, &label).await?;
     crate::disk::util::settle_udev().await?;
+    initialize_volume_root(&BlockDev::by_uuid(uuid)).await?;
     Ok(partition)
 }
 
-async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<(), Error> {
+async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<Uuid, Error> {
+    let uuid = Uuid::new_v4();
     Command::new("mkfs.btrfs")
         .arg("-q")
         .arg("-f")
         .arg("-L")
         .arg(label)
+        .arg("-U")
+        .arg(uuid.to_string())
         .arg(partition)
         .invoke(ErrorKind::DiskManagement)
         .await?;
-    Ok(())
+    Ok(uuid)
+}
+
+async fn initialize_volume_root(filesystem: &impl FileSystem) -> Result<(), Error> {
+    let mountpoint = Path::new(TMP_MOUNTPOINT).join(Guid::new().to_string());
+    let mount = MountGuard::mount(filesystem, mountpoint, ReadWrite).await?;
+    let initialized = async {
+        set_volume_root_permissions(mount.path()).await?;
+        sync_directory(mount.path()).await
+    }
+    .await;
+    let unmounted = mount.unmount(true).await;
+    initialized?;
+    unmounted
 }
 
 pub fn display_formatted(
@@ -382,6 +407,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8(actual_label).unwrap().trim(), label);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires root and loop mounts"]
+    async fn formatted_root_permissions_survive_remount() {
+        use std::os::unix::fs::MetadataExt;
+
+        use crate::disk::mount::filesystem::ReadOnly;
+        use crate::disk::mount::filesystem::loop_dev::LoopDev;
+        use crate::disk::mount::guard::TmpMountGuard;
+
+        let image = tempfile::NamedTempFile::new().unwrap();
+        let size = 256 * 1024 * 1024;
+        image.as_file().set_len(size).unwrap();
+        create_backup_filesystem(image.path(), DEFAULT_LABEL)
+            .await
+            .unwrap();
+        let device = LoopDev::new(image.path(), 0, size);
+        initialize_volume_root(&device).await.unwrap();
+        let volume = TmpMountGuard::mount(&device, ReadOnly).await.unwrap();
+        let root = std::fs::metadata(volume.path()).unwrap();
+        assert_eq!(
+            (root.uid(), root.gid(), root.mode() & 0o7777),
+            (0, 0, 0o777)
+        );
+        volume.unmount().await.unwrap();
     }
 
     #[test]
