@@ -20,6 +20,7 @@ pub(super) mod dependency;
 mod files;
 mod health;
 mod init;
+mod metrics;
 mod net;
 pub mod notification;
 pub mod plugin;
@@ -488,6 +489,17 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<ContainerCliContext>(),
         )
         // system
+        .subcommand(
+            "get-system-metrics",
+            from_fn_async(metrics::get_system_metrics)
+                .with_display_serializable()
+                .with_custom_display_fn(|_, text| {
+                    print!("{text}");
+                    Ok(())
+                })
+                .with_about("about.container-get-system-metrics")
+                .with_call_remote::<ContainerCliContext>(),
+        )
         .subcommand(
             "get-system-smtp",
             from_fn_async(system::get_system_smtp)

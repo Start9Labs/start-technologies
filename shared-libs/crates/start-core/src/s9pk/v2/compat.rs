@@ -286,6 +286,7 @@ impl TryFrom<ManifestV1> for Manifest {
                 .chain([VolumeId::from_str("embassy").unwrap()])
                 .collect(),
             shared_volumes: false,
+            system_metrics: false,
             dependencies: Dependencies(
                 value
                     .dependencies
