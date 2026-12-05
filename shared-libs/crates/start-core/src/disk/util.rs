@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{self, eyre};
+use confined_fs::{Dir, Kind};
 use futures::TryStreamExt;
 use nom::bytes::complete::{tag, take_till1};
 use nom::character::complete::multispace1;
@@ -10,6 +11,7 @@ use nom::combinator::{opt, rest};
 use nom::sequence::{pair, preceded, terminated};
 use nom::{AsChar, IResult, Parser};
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tracing::instrument;
@@ -22,7 +24,8 @@ use crate::disk::mount::guard::GenericMountGuard;
 use crate::hostname::ServerHostname;
 use crate::prelude::*;
 use crate::util::Invoke;
-use crate::util::serde::read_json_file_bounded;
+use crate::util::io::blocking_fs;
+use crate::util::serde::read_json_bounded;
 
 #[cfg(test)]
 mod tests;
@@ -75,15 +78,11 @@ rpc_toolkit::ts_export!(PartitionInfo, namespaces = [""]);
 /// on a mounted target. Scoped to `server_id` so a target shared by several
 /// servers only flags (and later deletes) this server's own legacy backup.
 pub async fn has_legacy_backup(mountpoint: impl AsRef<Path>, server_id: &str) -> bool {
-    tokio::fs::metadata(
-        mountpoint
-            .as_ref()
-            .join(super::LEGACY_BACKUP_DIR_NAME)
-            .join(server_id),
-    )
-    .await
-    .map(|m| m.is_dir())
-    .unwrap_or(false)
+    let root = mountpoint.as_ref().to_owned();
+    let legacy = Path::new(super::LEGACY_BACKUP_DIR_NAME).join(server_id);
+    blocking_fs(move || Dir::open(root)?.metadata(legacy))
+        .await
+        .is_ok_and(|m| m.kind == Kind::Dir)
 }
 
 /// Contains key material; client responses use `StartOsRecoveryInfo`.
@@ -97,10 +96,12 @@ pub struct BackupUnencryptedMetadata {
     pub wrapped_key: Option<String>,
 }
 impl BackupUnencryptedMetadata {
+    pub const FILE_NAME: &str = "unencrypted-metadata.json";
+
     pub fn path(root: &Path, server_id: &str) -> PathBuf {
         root.join(super::BACKUP_DIR_NAME)
             .join(server_id)
-            .join("unencrypted-metadata.json")
+            .join(Self::FILE_NAME)
     }
 }
 
@@ -372,6 +373,7 @@ pub async fn pvscan() -> Result<BTreeMap<PathBuf, Option<InternedString>>, Error
 }
 
 /// Reads `StartOSBackupsV2` directly beneath the supplied root.
+/// Skips entries without confined regular metadata.
 pub async fn recovery_info(
     mountpoint: impl AsRef<Path>,
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
@@ -382,78 +384,123 @@ async fn recovery_info_with_limit(
     mountpoint: &Path,
     max_entries: usize,
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
-    let backup_root = mountpoint.join(super::BACKUP_DIR_NAME);
-    let mut res = BTreeMap::new();
-    if tokio::fs::metadata(&backup_root).await.is_ok() {
-        let mut dir = tokio::fs::read_dir(&backup_root).await?;
-        let mut entry_count = 0usize;
-        while let Some(entry) = dir.next_entry().await? {
-            entry_count = entry_count.saturating_add(1);
-            if entry_count > max_entries {
-                return Err(Error::new(
-                    eyre!(
-                        "{}",
-                        t!(
-                            "disk.util.too-many-recovery-entries",
-                            limit = max_entries,
-                            path = backup_root.display()
-                        )
-                    ),
-                    ErrorKind::Backup,
-                ));
-            }
-            let server_id = entry.file_name().to_string_lossy().into_owned();
-            if server_id.ends_with(".automatic") {
-                let base_server_id = server_id.trim_end_matches(".automatic").to_owned();
-                let metadata_path = entry.path().join("unencrypted-metadata.json");
-                if tokio::fs::metadata(&metadata_path).await.is_ok() {
-                    let scheduled: crate::backup::scheduled::ScheduledBackupRecoveryInfo =
-                        read_json_file_bounded(&metadata_path, MAX_BACKUP_RECOVERY_METADATA_BYTES)
-                            .await?;
-                    res.insert(
-                        server_id,
-                        StartOsRecoveryInfo {
-                            hostname: scheduled.hostname,
-                            version: scheduled.version,
-                            timestamp: scheduled.timestamp,
-                            scheduled: true,
-                            server_id: Some(base_server_id),
-                            has_system_backup: scheduled.has_system_backup,
-                            format_status: Default::default(),
-                        },
-                    );
-                }
-                continue;
-            }
-            let backup_unencrypted_metadata_path =
-                BackupUnencryptedMetadata::path(mountpoint.as_ref(), &server_id);
-            if tokio::fs::metadata(&backup_unencrypted_metadata_path)
-                .await
-                .is_ok()
-            {
-                let metadata: BackupUnencryptedMetadata = read_json_file_bounded(
-                    &backup_unencrypted_metadata_path,
-                    MAX_BACKUP_RECOVERY_METADATA_BYTES,
-                )
-                .await?;
-                let mut info: StartOsRecoveryInfo = metadata.into();
-                info.server_id = Some(server_id.clone());
-                info.format_status =
-                    match super::mount::filesystem::backupfs::inspect(&entry.path().join("crypt"))
-                        .await
-                    {
-                        Ok(status) => status,
-                        Err(error) => {
-                            tracing::debug!(?error, "backup format inspection failed");
-                            backup_fs_protocol::FormatStatus::Unknown
-                        }
-                    };
-                res.insert(server_id, info);
-            }
-        }
-    }
+    use std::io::ErrorKind as IoErrorKind;
 
+    let root = mountpoint.to_owned();
+    let listing = blocking_fs(
+        move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
+            Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
+            backups => {
+                let backups = backups?;
+                Ok(Some((
+                    backups.read_dir_up_to("", max_entries.saturating_add(1))?,
+                    backups,
+                )))
+            }
+        },
+    )
+    .await?;
+    let Some((entries, backups)) = listing else {
+        return Ok(BTreeMap::new());
+    };
+    if entries.len() > max_entries {
+        return Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "disk.util.too-many-recovery-entries",
+                    limit = max_entries,
+                    path = backups.path().display()
+                )
+            ),
+            ErrorKind::Backup,
+        ));
+    }
+    let mut res = BTreeMap::new();
+    for entry in entries {
+        let (Kind::Dir, Ok(server_id)) = (entry.kind, entry.name.into_string()) else {
+            continue;
+        };
+        let scheduled_server = server_id.strip_suffix(super::SCHEDULED_BACKUP_DIR_SUFFIX);
+        let scheduled = scheduled_server.is_some();
+        let (backup_dir, name) = (backups.try_clone()?, server_id.clone());
+        let candidate = blocking_fs(move || {
+            let dir = match backup_dir.open_dir(&name) {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::NotADirectory)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(None);
+                }
+                dir => dir?,
+            };
+            let metadata = match dir.open_file(BackupUnencryptedMetadata::FILE_NAME) {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(None);
+                }
+                metadata => metadata?,
+            };
+            let crypt = if scheduled {
+                None
+            } else {
+                dir.open_dir(super::ENCRYPTED_DATA_DIR).ok()
+            };
+            Ok(Some((metadata, crypt)))
+        })
+        .await?;
+        let Some((metadata, crypt)) = candidate else {
+            continue;
+        };
+        let directory = backups.path().join(&server_id);
+        if let Some(scheduled_server) = scheduled_server {
+            let recovery: crate::backup::scheduled::ScheduledBackupRecoveryInfo =
+                decode_recovery_metadata(metadata, &directory).await?;
+            let info = StartOsRecoveryInfo {
+                hostname: recovery.hostname,
+                version: recovery.version,
+                timestamp: recovery.timestamp,
+                scheduled: true,
+                server_id: Some(scheduled_server.to_owned()),
+                has_system_backup: recovery.has_system_backup,
+                format_status: Default::default(),
+            };
+            res.insert(server_id, info);
+            continue;
+        }
+        let metadata: BackupUnencryptedMetadata =
+            decode_recovery_metadata(metadata, &directory).await?;
+        let mut info = StartOsRecoveryInfo::from(metadata);
+        info.server_id = Some(server_id.clone());
+        info.format_status = match crypt {
+            Some(crypt) => {
+                match super::mount::filesystem::backupfs::inspect(&crypt.pinned_path()).await {
+                    Ok(status) => status,
+                    Err(error) => {
+                        tracing::debug!(?error, "backup format inspection failed");
+                        backup_fs_protocol::FormatStatus::Unknown
+                    }
+                }
+            }
+            None => backup_fs_protocol::FormatStatus::Unknown,
+        };
+        res.insert(server_id, info);
+    }
     Ok(res)
+}
+
+pub(crate) async fn decode_recovery_metadata<T: DeserializeOwned>(
+    file: std::fs::File,
+    directory: &Path,
+) -> Result<T, Error> {
+    read_json_bounded(
+        tokio::fs::File::from_std(file),
+        &directory.join(BackupUnencryptedMetadata::FILE_NAME),
+        MAX_BACKUP_RECOVERY_METADATA_BYTES,
+    )
+    .await
 }
 
 #[instrument(skip_all)]

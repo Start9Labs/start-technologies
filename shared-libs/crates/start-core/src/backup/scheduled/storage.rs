@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::eyre;
+use confined_fs::Dir;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -12,15 +13,21 @@ use super::{
 use crate::auth::check_password;
 #[cfg(test)]
 use crate::disk::BACKUP_DIR_NAME;
+use crate::disk::mount::backup::{
+    StoreDir, backup_directory, read_recovery_metadata, save_recovery_metadata,
+};
 use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::filesystem::backupfs::BackupFS;
 use crate::disk::mount::guard::{GenericMountGuard, SubPath, TmpMountGuard};
-use crate::disk::util::{MAX_BACKUP_RECOVERY_METADATA_BYTES, MAX_BACKUP_TARGET_METADATA_BYTES};
+use crate::disk::util::{BackupUnencryptedMetadata, MAX_BACKUP_TARGET_METADATA_BYTES};
+use crate::disk::{ENCRYPTED_DATA_DIR, SCHEDULED_BACKUP_DIR_SUFFIX};
 use crate::hostname::ServerHostname;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::util::crypto::{unwrap_backup_key, wrap_backup_key};
-use crate::util::io::{delete_dir, delete_file, dir_copy, dir_size, rename, write_file_atomic};
+use crate::util::io::{
+    blocking_fs, delete_dir, delete_file, dir_copy, dir_size, rename, write_file_atomic,
+};
 use crate::util::serde::{IoFormat, read_json_file_bounded};
 use crate::version::VersionT;
 use crate::{PackageId, SYSTEM_PACKAGE_ID};
@@ -172,7 +179,7 @@ impl OnTargetServiceHistory {
 pub struct ScheduledBackupMountGuard<G: GenericMountGuard> {
     target_guard: Option<G>,
     encrypted_guard: Option<TmpMountGuard>,
-    recovery_path: PathBuf,
+    recovery_directory: Option<Dir>,
     pub recovery: ScheduledBackupRecoveryInfo,
     pub metadata: ScheduledBackupOnTargetMetadata,
 }
@@ -192,19 +199,24 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         password: &str,
         old_password: Option<&str>,
     ) -> Result<(Self, String), Error> {
-        let root = scheduled_root(target_guard.path(), server_id)?;
-        let recovery_path = root.join("unencrypted-metadata.json");
-        let initializing = match tokio::fs::metadata(&root).await {
-            Ok(_) => false,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(error) => return Err(error.into()),
-        };
-        let (recovery, encryption_key) = if !initializing {
+        let root = target_guard.path().to_owned();
+        let relative = scheduled_root(server_id)?;
+        let (target, relative, directory) = blocking_fs(move || {
+            let target = Dir::open(root)?;
+            let directory = match target.open_dir(&relative) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                result => Some(result?),
+            };
+            Ok((target, relative, directory))
+        })
+        .await?;
+        let initializing = directory.is_none();
+        let (directory, recovery, encryption_key) = if let Some(directory) = directory {
+            drop(target);
             let password = old_password.unwrap_or(password);
-            let recovery: ScheduledBackupRecoveryInfo =
-                read_json_file_bounded(&recovery_path, MAX_BACKUP_RECOVERY_METADATA_BYTES).await?;
+            let recovery = read_scheduled_recovery(&directory).await?;
             let key = recovery.encryption_key(password)?;
-            (recovery, key)
+            (directory, recovery, key)
         } else {
             let encryption_key = base32::encode(
                 base32::Alphabet::Rfc4648 { padding: false },
@@ -224,13 +236,13 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
                 wrapped_key: wrap_backup_key(&encryption_key, password)?,
                 has_system_backup: Some(false),
             };
-            (recovery, encryption_key)
+            let directory = blocking_fs(move || target.create_dir_all(relative)).await?;
+            (directory, recovery, encryption_key)
         };
         let guard = Self::mount_inner(
             target_guard,
-            server_id,
+            directory,
             recovery,
-            recovery_path,
             &encryption_key,
             initializing,
         )
@@ -244,25 +256,14 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         expected_target_instance_id: &str,
         encryption_key: &str,
     ) -> Result<Self, Error> {
-        let recovery_path =
-            scheduled_root(target_guard.path(), server_id)?.join("unencrypted-metadata.json");
-        let recovery: ScheduledBackupRecoveryInfo =
-            read_json_file_bounded(&recovery_path, MAX_BACKUP_RECOVERY_METADATA_BYTES).await?;
+        let (directory, recovery) = open_scheduled_recovery(target_guard.path(), server_id).await?;
         if recovery.target_instance_id != expected_target_instance_id {
             return Err(Error::new(
                 TargetIdentityMismatch(t!("backup.scheduled.target-identity-mismatch").to_string()),
                 ErrorKind::InvalidRequest,
             ));
         }
-        Self::mount_inner(
-            target_guard,
-            server_id,
-            recovery,
-            recovery_path,
-            encryption_key,
-            false,
-        )
-        .await
+        Self::mount_inner(target_guard, directory, recovery, encryption_key, false).await
     }
 
     pub async fn mount_with_password(
@@ -287,37 +288,29 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         server_id: &str,
         password: &str,
     ) -> Result<(Self, String), Error> {
-        let recovery_path =
-            scheduled_root(target_guard.path(), server_id)?.join("unencrypted-metadata.json");
-        let recovery: ScheduledBackupRecoveryInfo =
-            read_json_file_bounded(&recovery_path, MAX_BACKUP_RECOVERY_METADATA_BYTES).await?;
+        let (directory, recovery) = open_scheduled_recovery(target_guard.path(), server_id).await?;
         let encryption_key = recovery.encryption_key(password)?;
-        let guard = Self::mount_inner(
-            target_guard,
-            server_id,
-            recovery,
-            recovery_path,
-            &encryption_key,
-            false,
-        )
-        .await?;
+        let guard =
+            Self::mount_inner(target_guard, directory, recovery, &encryption_key, false).await?;
         Ok((guard, encryption_key))
     }
 
     async fn mount_inner(
         target_guard: G,
-        server_id: &str,
+        directory: Dir,
         recovery: ScheduledBackupRecoveryInfo,
-        recovery_path: PathBuf,
         encryption_key: &str,
         initializing: bool,
     ) -> Result<Self, Error> {
-        let crypt_path = scheduled_root(target_guard.path(), server_id)?.join("crypt");
-        tokio::fs::create_dir_all(&crypt_path)
-            .await
-            .with_ctx(|_| (ErrorKind::Filesystem, crypt_path.display()))?;
-        let encrypted_guard =
-            TmpMountGuard::mount(&BackupFS::new(&crypt_path, encryption_key), ReadWrite).await?;
+        let store = {
+            let directory = directory.try_clone()?;
+            blocking_fs(move || directory.create_dir_all(ENCRYPTED_DATA_DIR)).await?
+        };
+        let encrypted_guard = TmpMountGuard::mount(
+            &BackupFS::new(StoreDir::new(store), encryption_key),
+            ReadWrite,
+        )
+        .await?;
         let metadata_path = encrypted_guard.path().join("metadata.json");
         let metadata = read_target_metadata(
             &metadata_path,
@@ -335,7 +328,7 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         Ok(Self {
             target_guard: Some(target_guard),
             encrypted_guard: Some(encrypted_guard),
-            recovery_path,
+            recovery_directory: Some(directory),
             recovery,
             metadata,
         })
@@ -468,7 +461,9 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         remove_snapshots(
             &self.path().to_owned(),
             &mut self.metadata,
-            &self.recovery_path,
+            self.recovery_directory
+                .as_ref()
+                .expect("recovery directory"),
             &mut self.recovery,
             &BTreeMap::from([(package_id.clone(), removed)]),
         )
@@ -520,7 +515,9 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         remove_snapshots(
             &self.path().to_owned(),
             &mut self.metadata,
-            &self.recovery_path,
+            self.recovery_directory
+                .as_ref()
+                .expect("recovery directory"),
             &mut self.recovery,
             snapshots,
         )
@@ -564,7 +561,13 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
     pub async fn save(&mut self) -> Result<(), Error> {
         self.recovery.has_system_backup = Some(contains_system_backup(&self.metadata));
         write_json(&self.path().join("metadata.json"), &self.metadata).await?;
-        write_json(&self.recovery_path, &self.recovery).await
+        save_recovery_metadata(
+            self.recovery_directory
+                .as_ref()
+                .expect("recovery directory"),
+            &self.recovery,
+        )
+        .await
     }
 
     pub(super) async fn reload_metadata(&mut self) -> Result<(), Error> {
@@ -591,6 +594,7 @@ impl<G: GenericMountGuard> GenericMountGuard for ScheduledBackupMountGuard<G> {
             crate::disk::mount::util::sync_directory(guard.path()).await?;
             guard.unmount().await?;
         }
+        drop(self.recovery_directory.take());
         if let Some(guard) = self.target_guard.take() {
             guard.unmount().await?;
         }
@@ -600,6 +604,7 @@ impl<G: GenericMountGuard> GenericMountGuard for ScheduledBackupMountGuard<G> {
 
 impl<G: GenericMountGuard> Drop for ScheduledBackupMountGuard<G> {
     fn drop(&mut self) {
+        drop(self.recovery_directory.take());
         let encrypted = self.encrypted_guard.take();
         let target = self.target_guard.take();
         tokio::spawn(async move {
@@ -616,9 +621,29 @@ impl<G: GenericMountGuard> Drop for ScheduledBackupMountGuard<G> {
     }
 }
 
-fn scheduled_root(target_path: &Path, server_id: &str) -> Result<PathBuf, Error> {
-    crate::disk::mount::backup::backup_directory(target_path, server_id)
-        .map(|path| path.with_file_name(format!("{server_id}.automatic")))
+fn scheduled_root(server_id: &str) -> Result<PathBuf, Error> {
+    backup_directory(server_id)
+        .map(|path| path.with_file_name(format!("{server_id}{SCHEDULED_BACKUP_DIR_SUFFIX}")))
+}
+
+async fn open_scheduled_recovery(
+    target_path: &Path,
+    server_id: &str,
+) -> Result<(Dir, ScheduledBackupRecoveryInfo), Error> {
+    let relative = scheduled_root(server_id)?;
+    let target_path = target_path.to_owned();
+    let directory = blocking_fs(move || Dir::open(target_path)?.open_dir(relative)).await?;
+    let recovery = read_scheduled_recovery(&directory).await?;
+    Ok((directory, recovery))
+}
+
+async fn read_scheduled_recovery(directory: &Dir) -> Result<ScheduledBackupRecoveryInfo, Error> {
+    read_recovery_metadata(directory).await?.or_not_found(
+        directory
+            .path()
+            .join(BackupUnencryptedMetadata::FILE_NAME)
+            .display(),
+    )
 }
 
 fn set_archive_state(history: &mut OnTargetServiceHistory, archived: bool) {
@@ -657,7 +682,7 @@ async fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Error> {
 async fn remove_snapshots(
     target: &Path,
     metadata: &mut ScheduledBackupOnTargetMetadata,
-    recovery_path: &Path,
+    recovery_directory: &Dir,
     recovery: &mut ScheduledBackupRecoveryInfo,
     removals: &BTreeMap<PackageId, BTreeSet<ServiceSnapshotId>>,
 ) -> Result<(), Error> {
@@ -676,9 +701,7 @@ async fn remove_snapshots(
     // Persist removals before deleting checkpoint data.
     write_json(&target.join("metadata.json"), &updated).await?;
     recovery.has_system_backup = Some(contains_system_backup(&updated));
-    write_json(recovery_path, recovery).await?;
-    crate::disk::mount::util::sync_directory(recovery_path.parent().expect("recovery directory"))
-        .await?;
+    save_recovery_metadata(recovery_directory, recovery).await?;
     crate::disk::mount::util::sync_directory(target).await?;
     *metadata = updated;
     for (package_id, snapshot_ids) in removals {
@@ -810,7 +833,7 @@ mod tests {
             package_id.clone(),
             BTreeSet::from([removed.id.clone(), failing.id.clone()]),
         )]);
-        let recovery_path = root.path().join("unencrypted-metadata.json");
+        let recovery_directory = Dir::open(root.path()).unwrap();
         let mut recovery = ScheduledBackupRecoveryInfo {
             target_instance_id: "target".into(),
             hostname: ServerHostname::new("test-server".into()).unwrap(),
@@ -824,7 +847,7 @@ mod tests {
             remove_snapshots(
                 root.path(),
                 &mut metadata,
-                &recovery_path,
+                &recovery_directory,
                 &mut recovery,
                 &removals
             )
@@ -832,10 +855,7 @@ mod tests {
             .is_err()
         );
         assert!(!snapshots_path.join(removed.id.as_ref()).exists());
-        let reloaded_recovery: ScheduledBackupRecoveryInfo =
-            read_json_file_bounded(&recovery_path, MAX_BACKUP_RECOVERY_METADATA_BYTES)
-                .await
-                .unwrap();
+        let reloaded_recovery = read_scheduled_recovery(&recovery_directory).await.unwrap();
         assert_eq!(reloaded_recovery.has_system_backup, Some(false));
 
         let reloaded = read_target_metadata(&root.path().join("metadata.json"), None)
@@ -1011,8 +1031,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn existing_store_requires_its_original_password() {
+    #[tokio::test]
+    async fn existing_store_requires_its_original_password() {
         use crate::util::crypto::backup_key_tests::{KEY, LEGACY_PASSWORD, legacy_fixture};
         let original = LEGACY_PASSWORD;
         let key = KEY;
@@ -1030,6 +1050,16 @@ mod tests {
             wrapped_key: wrap_backup_key(&key, original).unwrap(),
             has_system_backup: Some(false),
         };
+        let root = tempfile::tempdir().unwrap();
+        let directory = Dir::open(root.path())
+            .unwrap()
+            .create_dir_all(scheduled_root("server").unwrap())
+            .unwrap();
+        save_recovery_metadata(&directory, &recovery).await.unwrap();
+        let (_, recovery) = open_scheduled_recovery(root.path(), "server")
+            .await
+            .unwrap();
+        assert_eq!(recovery.target_instance_id, "target");
         assert_eq!(recovery.encryption_key(original).unwrap(), key);
         let mut legacy = recovery.clone();
         legacy.wrapped_key = legacy_fixture(true);
@@ -1229,19 +1259,16 @@ mod tests {
             "server/../../outside",
             "/outside",
         ] {
-            assert!(scheduled_root(Path::new("/target"), server).is_err());
+            assert!(scheduled_root(server).is_err());
         }
     }
 
     #[test]
     fn scheduled_root_is_separate_from_the_manual_backup_set() {
-        let target = Path::new("/target");
-        let manual = target.join(BACKUP_DIR_NAME).join("server-id");
-        let scheduled = scheduled_root(target, "server-id").unwrap();
-        assert_eq!(
-            scheduled,
-            target.join(BACKUP_DIR_NAME).join("server-id.automatic")
-        );
+        let backup_root = Path::new(BACKUP_DIR_NAME);
+        let manual = backup_root.join("server-id");
+        let scheduled = scheduled_root("server-id").unwrap();
+        assert_eq!(scheduled, backup_root.join("server-id.automatic"));
         assert_ne!(scheduled, manual);
     }
 

@@ -22,7 +22,7 @@ use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::Digest;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::IntoDoubleEndedIterator;
 use crate::prelude::*;
@@ -479,6 +479,14 @@ pub async fn read_json_file_bounded<T: DeserializeOwned>(
     max_bytes: u64,
 ) -> Result<T, Error> {
     let file = crate::util::io::open_file(path).await?;
+    read_json_bounded(file, path, max_bytes).await
+}
+
+pub(crate) async fn read_json_bounded<T: DeserializeOwned>(
+    file: impl AsyncRead + Unpin,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<T, Error> {
     let mut reader = file.take(max_bytes.saturating_add(1));
     let mut bytes = Vec::with_capacity(max_bytes.min(8 * 1024) as usize);
     reader
