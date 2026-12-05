@@ -26,6 +26,7 @@ use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::shared_volumes::source::set_volume_root_permissions;
 use crate::util::Invoke;
+use crate::util::cleanup::{CleanupTasks, spawn_cleanup};
 use crate::util::io::read_file_to_string;
 use crate::util::serde::{WithIoFormat, display_serializable};
 
@@ -65,8 +66,9 @@ pub async fn format(
     let block_size = supported_block_size(&disk).await?;
 
     let disk_updates = ctx.disk_updates.clone();
+    let cleanup = ctx.cleanup_tasks.clone();
     ctx.spawn_background_result(async move {
-        let result = erase_and_partition(disk, capacity, block_size, label).await;
+        let result = erase_and_partition(disk, capacity, block_size, label, &cleanup).await;
         disk_updates.send_replace(());
         result
     })?
@@ -79,6 +81,7 @@ async fn erase_and_partition(
     capacity: u64,
     block_size: LogicalBlockSize,
     label: String,
+    cleanup: &CleanupTasks,
 ) -> Result<PathBuf, Error> {
     Command::new("wipefs")
         .arg("-a")
@@ -111,7 +114,7 @@ async fn erase_and_partition(
         .arg("settle")
         .invoke(ErrorKind::DiskManagement)
         .await?;
-    initialize_volume_root(&BlockDev::by_uuid(uuid)).await?;
+    initialize_volume_root(cleanup, BlockDev::by_uuid(uuid)).await?;
     Ok(partition)
 }
 
@@ -130,17 +133,25 @@ async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<Uuid,
     Ok(uuid)
 }
 
-async fn initialize_volume_root(filesystem: &impl FileSystem) -> Result<(), Error> {
-    let mountpoint = Path::new(TMP_MOUNTPOINT).join(Guid::new().to_string());
-    let mount = MountGuard::mount(filesystem, mountpoint, ReadWrite).await?;
-    let initialized = async {
-        set_volume_root_permissions(mount.path()).await?;
-        sync_directory(mount.path()).await
-    }
-    .await;
-    let unmounted = mount.unmount(true).await;
-    initialized?;
-    unmounted
+/// Retains the temporary mount operation from invocation through unmount.
+async fn initialize_volume_root(
+    cleanup: &CleanupTasks,
+    filesystem: impl FileSystem + 'static,
+) -> Result<(), Error> {
+    spawn_cleanup(cleanup, async move {
+        let mountpoint = Path::new(TMP_MOUNTPOINT).join(Guid::new().to_string());
+        let mount = MountGuard::mount(&filesystem, mountpoint, ReadWrite).await?;
+        let initialized = async {
+            set_volume_root_permissions(mount.path()).await?;
+            sync_directory(mount.path()).await
+        }
+        .await;
+        let unmounted = mount.unmount(true).await;
+        initialized?;
+        unmounted
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 pub fn display_formatted(
@@ -412,6 +423,58 @@ mod tests {
         assert_eq!(String::from_utf8(actual_label).unwrap().trim(), label);
     }
 
+    #[tokio::test]
+    async fn cancelling_format_wait_still_joins_the_mount_attempt() {
+        use std::sync::Arc;
+
+        use tokio::sync::Notify;
+
+        use crate::disk::mount::filesystem::MountType;
+        use crate::util::cleanup::drain_cleanup;
+
+        struct HeldMount {
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        impl FileSystem for HeldMount {
+            async fn mount<P: AsRef<Path> + Send>(
+                &self,
+                _: P,
+                _: MountType,
+            ) -> Result<(), Error> {
+                self.started.notify_one();
+                self.release.notified().await;
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+            }
+
+            async fn source_hash(&self) -> Result<digest::Output<sha2::Sha256>, Error> {
+                Ok(Default::default())
+            }
+        }
+
+        let cleanup = Arc::new(CleanupTasks::new(Vec::new()));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let filesystem = HeldMount {
+            started: started.clone(),
+            release: release.clone(),
+        };
+        let task_cleanup = cleanup.clone();
+        let caller = tokio::spawn(async move {
+            initialize_volume_root(&task_cleanup, filesystem).await
+        });
+        started.notified().await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+
+        let drain = drain_cleanup(&cleanup);
+        tokio::pin!(drain);
+        assert!(futures::poll!(&mut drain).is_pending());
+        release.notify_one();
+        drain.await;
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires root and loop mounts"]
@@ -428,9 +491,11 @@ mod tests {
         create_backup_filesystem(image.path(), DEFAULT_LABEL)
             .await
             .unwrap();
-        let device = LoopDev::new(image.path(), 0, size);
-        initialize_volume_root(&device).await.unwrap();
-        let volume = TmpMountGuard::mount(&device, ReadOnly).await.unwrap();
+        let device = || LoopDev::new(image.path().to_owned(), 0, size);
+        initialize_volume_root(&CleanupTasks::new(Vec::new()), device())
+            .await
+            .unwrap();
+        let volume = TmpMountGuard::mount(&device(), ReadOnly).await.unwrap();
         let root = std::fs::metadata(volume.path()).unwrap();
         assert_eq!(
             (root.uid(), root.gid(), root.mode() & 0o7777),
