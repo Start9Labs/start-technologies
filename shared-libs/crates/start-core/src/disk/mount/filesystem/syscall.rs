@@ -332,7 +332,9 @@ pub(crate) fn mkdir_unmasked(
     };
     match waitpid(child, None).with_kind(ErrorKind::Filesystem)? {
         WaitStatus::Exited(_, code) if code == 0 || code == Errno::EEXIST as i32 => Ok(()),
-        WaitStatus::Exited(_, code) => Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem)),
+        WaitStatus::Exited(_, code) => {
+            Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem))
+        }
         status => Err(Error::new(
             eyre!("mkdir child ended with {status:?}"),
             ErrorKind::Filesystem,
