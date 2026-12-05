@@ -350,9 +350,9 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
         tasks,
     };
     let result = async {
-        source::set_local_permissions(&path).await?;
+        source::set_volume_root_permissions(&path).await?;
         copy_folder(source, &path, Owners::Keep).await?;
-        source::set_local_permissions(&path).await?;
+        source::set_volume_root_permissions(&path).await?;
         sync_directory(&path).await?;
         // Publication can commit after its caller cancels.
         incomplete.path.take();

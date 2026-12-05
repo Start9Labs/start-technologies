@@ -490,9 +490,14 @@ pub struct NetworkRoute6 {
 pub struct NetworkRule {
     #[uci(default)]
     pub src: Option<String>,
-    pub lookup: u32,
+    #[uci(default)]
+    pub lookup: Option<u32>,
     #[uci(default)]
     pub mark: Option<String>,
+    #[uci(default)]
+    pub invert: Option<bool>,
+    #[uci(default)]
+    pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
 }
@@ -509,9 +514,14 @@ pub struct NetworkRule6 {
     pub src: Option<String>,
     #[uci(default)]
     pub dest: Option<String>,
-    pub lookup: u32,
+    #[uci(default)]
+    pub lookup: Option<u32>,
     #[uci(default)]
     pub mark: Option<String>,
+    #[uci(default)]
+    pub invert: Option<bool>,
+    #[uci(default)]
+    pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
     /// `FRA_SUPPRESS_PREFIXLEN`: suppress matches whose prefix length is ≤ this value.
@@ -606,6 +616,15 @@ pub struct ProfileDnsmasq {
     /// Extra hosts files; dnsmasq re-reads them on SIGHUP.
     #[uci(default)]
     pub addnhosts: Vec<String>,
+}
+
+#[derive(Debug, TypedSection, Default)]
+#[uci(ty = "odhcpd")]
+pub struct Odhcpd {
+    /// Where odhcpd writes a hosts file of each interface's lease names.
+    /// Unset writes none.
+    #[uci(default)]
+    pub hostsdir: Option<String>,
 }
 
 #[derive(Debug, TypedSection, Default)]

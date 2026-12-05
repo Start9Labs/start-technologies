@@ -118,7 +118,7 @@ To resolve this, fully quit and restart your browser. A hard refresh or private 
 
 This warning means your server has not completed a successful time sync over the Internet (NTP) since it booted. The clock itself is usually still correct — it is set from the onboard hardware clock at boot — so services generally continue to run normally. Ongoing sync still matters (certificate validation, logs, and some services are time-sensitive), so the warning should not be ignored indefinitely.
 
-The usual cause is the network path, not the server: a router or firewall blocking outbound NTP (UDP port 123), an ISP filtering it, or the public `pool.ntp.org` servers assigned to your region being unreliable.
+The usual cause is the network path, not the server: a router or firewall blocking outbound NTP (UDP port 123), an ISP filtering it, or the `debian.pool.ntp.org` servers assigned to your region being unreliable.
 
 To diagnose, [connect via SSH](ssh.md) and run:
 
