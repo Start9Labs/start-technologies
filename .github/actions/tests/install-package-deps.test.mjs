@@ -506,3 +506,61 @@ for (const [name, ref, branches, failure] of [
     assert.ok(run.restored)
   })
 }
+
+test('a sibling a preview branch adds is installed from its own preview branch', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-package-deps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const direct = join(dir, 'direct-startos')
+  const added = join(dir, 'added-startos')
+  const addedUrl = createSibling(added, 'added-startos')
+  const directUrl = createSibling(direct, 'direct-startos')
+  const pkg = join(dir, 'pkg')
+  mkdirSync(pkg)
+  writeFileSync(
+    join(pkg, 'package.json'),
+    JSON.stringify({
+      name: 'pkg',
+      dependencies: { 'direct-startos': `${directUrl}#next` },
+    }),
+  )
+  const env = {
+    ...process.env,
+    GITHUB_OUTPUT: '',
+    npm_config_cache: join(dir, 'npm-cache'),
+    npm_config_ignore_scripts: 'true',
+  }
+  execFileSync(
+    'npm',
+    ['install', '--package-lock-only', '--no-audit', '--no-fund'],
+    { cwd: pkg, env },
+  )
+  git(direct, 'switch', '-qc', 'preview')
+  writeFileSync(
+    join(direct, 'package.json'),
+    JSON.stringify({
+      name: 'direct-startos',
+      version: '1.0.0',
+      dependencies: { 'added-startos': `${addedUrl}#next` },
+    }),
+  )
+  commitSource(direct, 'preview')
+  git(added, 'switch', '-qc', 'preview')
+  commitSource(added, 'preview')
+
+  git(pkg, 'init', '-q', '-b', 'preview')
+  git(pkg, 'add', 'package.json', 'package-lock.json')
+  git(pkg, 'commit', '-qm', 'package')
+  const run = spawnSync(process.execPath, [installer], {
+    cwd: pkg,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(git(pkg, 'status', '--porcelain', '--untracked-files=no'), '')
+  const consumer = createRequire(join(pkg, 'package.json'))
+  const sibling = createRequire(consumer.resolve('direct-startos/package.json'))
+  assert.equal(
+    readFileSync(sibling.resolve('added-startos/source.txt'), 'utf8'),
+    'preview',
+  )
+})

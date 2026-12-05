@@ -43,6 +43,7 @@ const dependencyFields = [
 const manifestPath = 'package.json'
 const lockPath = 'package-lock.json'
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+const maxRetargetPasses = 10
 let runningChild
 let interrupted
 
@@ -136,8 +137,9 @@ function retargetDependency(pkg, name, spec) {
     typeof existing === 'object' ? { ...existing, '.': override } : override
 }
 
-function previewEdits(lock) {
-  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
+// Points pkg at the preview commit of each dependency in the lock not yet in
+// done, and returns the names it pointed.
+function retargetPreview(pkg, lock, done) {
   const entriesByName = new Map()
   for (const [path, entry] of Object.entries(lock.packages ?? {})) {
     const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
@@ -150,6 +152,7 @@ function previewEdits(lock) {
   const commits = new Map()
   const retargeted = []
   for (const [name, entries] of entriesByName) {
+    if (done.has(name)) continue
     const requests = targetsByName.get(name)
     if (!requests) continue
     const targets = [...requests].filter(target => target !== null)
@@ -183,14 +186,12 @@ function previewEdits(lock) {
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
     // npm can reuse a locked Git resolution despite a different requested ref.
     for (const entry of entries) delete entry.resolved
+    done.add(name)
     retargeted.push(`${name} ${target} ${commit}`)
   }
-  if (!retargeted.length) return []
-  console.log(`Installing from preview branches:\n${retargeted.join('\n')}`)
-  return [
-    [manifestPath, `${JSON.stringify(pkg, null, 2)}\n`],
-    [lockPath, `${JSON.stringify(lock, null, 2)}\n`],
-  ]
+  if (retargeted.length)
+    console.log(`Installing from preview branches:\n${retargeted.join('\n')}`)
+  return retargeted
 }
 
 function isPublished(version) {
@@ -260,15 +261,17 @@ function setInstalledTime(time) {
   if (existsSync('node_modules')) utimesSync('node_modules', time, time)
 }
 
-async function installDependencies(command, args, edits) {
-  const originals = edits.map(([file]) => ({
-    file,
-    bytes: readFileSync(file),
-    stat: statSync(file),
-  }))
+function writeJson(file, value) {
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+// Runs install with package.json and package-lock.json restored afterwards.
+async function installDependencies(install) {
+  const originals = [manifestPath, lockPath]
+    .filter(file => existsSync(file))
+    .map(file => ({ file, bytes: readFileSync(file), stat: statSync(file) }))
   try {
-    for (const [file, bytes] of edits) writeFileSync(file, bytes)
-    await run(command, args).catch(error => {
+    await install().catch(error => {
       setInstalledTime(0)
       throw error
     })
@@ -286,23 +289,40 @@ async function main() {
   const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
   const sdkEntry = lock.packages?.[`node_modules/${sdkName}`]
   const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
-  const edits = preview ? previewEdits(lock) : []
-  const install = edits.length ? ['install', '--no-audit', '--no-fund'] : ['ci']
+  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const done = new Set()
+  const retargeting = preview && retargetPreview(pkg, lock, done).length > 0
   let scratch
   try {
-    let command = ['npm', ...install]
+    let npm = ['npm']
     if (pin && !isPublished(pin)) {
       if (sdkSource)
         scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
       const sdk = await buildSdk(pin, scratch)
-      command = [
+      npm = [
         process.execPath,
         join(sdk, 'unpublished-sdk.mjs'),
         join(sdk, 'start-sdk.tgz'),
-        ...command,
+        'npm',
       ]
     }
-    await installDependencies(command[0], command.slice(1), edits)
+    const runNpm = (...args) => run(npm[0], [...npm.slice(1), ...args])
+    await installDependencies(async () => {
+      if (!retargeting) return runNpm('ci')
+      // A preview sibling can bring in a sibling the committed lock lacks.
+      let current = lock
+      for (let pass = 1; ; pass++) {
+        writeJson(manifestPath, pkg)
+        writeJson(lockPath, current)
+        await runNpm('install', '--no-audit', '--no-fund')
+        current = JSON.parse(readFileSync(lockPath, 'utf8'))
+        if (!retargetPreview(pkg, current, done).length) return
+        if (pass === maxRetargetPasses)
+          throw new Failure(
+            `Preview retargeting found new siblings after ${pass} installs`,
+          )
+      }
+    })
     if (process.env.GITHUB_OUTPUT)
       appendFileSync(
         process.env.GITHUB_OUTPUT,
