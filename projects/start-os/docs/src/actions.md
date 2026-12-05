@@ -8,7 +8,7 @@ Actions vary by service. Common examples include:
 
 - **Retrieve credentials** — Display an auto-generated admin username and password. Sensitive values are masked by default and can be copied or revealed.
 - **Toggle a setting** — Enable or disable a feature, such as public registrations.
-- **Configure an integration** — Fill out a form to connect the service with an external system, such as an SMTP server for sending email.
+- **Configure an integration** — Fill out a form to connect the service with an external system, such as a storage backend or an external API.
 - **Reset a password** — Generate a new password and display it.
 
 ## Using Actions

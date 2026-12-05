@@ -149,6 +149,9 @@ export type SDKManifest = {
   /** Enables user grants of shared volumes; opting in grants no access automatically. */
   readonly sharedVolumes?: T.Manifest['sharedVolumes']
 
+  /** Lets the user assign this service one of the server's SMTP servers; opting in assigns none. */
+  readonly smtp?: T.Manifest['smtp']
+
   /**
    * @description Enable OS plugins
    */

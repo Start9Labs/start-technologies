@@ -9,10 +9,12 @@ import { Version } from '@start9labs/start-core/exver'
 const { manifest } = createRequire(import.meta.url)(
   resolve('javascript/index.js'),
 )
-export const requiresSharedVolumes = !!manifest.sharedVolumes
+export const requiredManifestCapabilities = ['sharedVolumes', 'smtp'].filter(
+  field => manifest[field] === true,
+)
 
 function checkCli() {
-  if (!requiresSharedVolumes) return
+  if (!requiredManifestCapabilities.length) return
   const required = '3.0.0'
   const installed = execFileSync('start-cli', ['--version'], {
     encoding: 'utf8',
@@ -21,7 +23,7 @@ function checkCli() {
     .replace(/^start-cli\s+/, '')
   if (Version.parse(installed).compare(Version.parse(required)) === 'less') {
     throw new Error(
-      `Volume packages require start-cli ${required} or later; found ${installed}`,
+      `Packages declaring ${requiredManifestCapabilities.join(', ')} require start-cli ${required} or later; found ${installed}`,
     )
   }
 }

@@ -9,7 +9,6 @@ import {
   TaskService,
 } from '@start9labs/shared'
 import { TUI_BREAKPOINT, TuiButton, TuiHint, TuiIcon } from '@taiga-ui/core'
-import { TuiTooltip } from '@taiga-ui/kit'
 import { filter, firstValueFrom } from 'rxjs'
 
 import { TableComponent } from 'src/app/routes/portal/components/table.component'
@@ -17,7 +16,6 @@ import { AddSourceService } from 'src/app/routes/portal/routes/system/routes/vol
 import { DELETE_LOCAL } from 'src/app/routes/portal/routes/system/routes/volumes/delete-local'
 import { SourcePickerData } from 'src/app/routes/portal/routes/system/routes/volumes/source-picker'
 import {
-  VOLUME_STATUSES,
   VOLUME_TYPES,
   targetName,
   volumePath,
@@ -71,6 +69,7 @@ const TARGET_SOURCES: SourcePickerData = {
   ],
 }
 
+import { VolumeStatus } from '../volumes/status'
 @Component({
   template: `
     <ng-container *title>
@@ -145,16 +144,11 @@ const TARGET_SOURCES: SourcePickerData = {
               <span class="mobile-path">{{ path(target.source) }}</span>
             </td>
             <td class="path">{{ path(target.source) }}</td>
-            <td
-              [class.g-positive]="target.availability === 'available'"
-              [class.g-negative]="target.availability === 'unavailable'"
-            >
-              {{ statuses[target.availability] | i18n }}
-              @if (target.error; as error) {
-                <tui-icon [tuiTooltip]="tooltip">
-                  <ng-template #tooltip>{{ error }}</ng-template>
-                </tui-icon>
-              }
+            <td>
+              <volume-status
+                [availability]="target.availability"
+                [error]="target.error"
+              />
             </td>
             <td [attr.data-label]="'Last backup' | i18n">
               @if (target.startOs[service.serverId()]; as backup) {
@@ -280,6 +274,7 @@ const TARGET_SOURCES: SourcePickerData = {
     }
   `,
   imports: [
+    VolumeStatus,
     DatePipe,
     RouterLink,
     KeyValuePipe,
@@ -288,7 +283,6 @@ const TARGET_SOURCES: SourcePickerData = {
     TuiButton,
     TuiHint,
     TuiIcon,
-    TuiTooltip,
     TableComponent,
     TitleDirective,
     BackupLegacyWarningComponent,
@@ -307,7 +301,6 @@ export default class BackupTargets {
 
   protected readonly service = inject(BackupService)
   protected readonly types = VOLUME_TYPES
-  protected readonly statuses = VOLUME_STATUSES
   protected readonly name = targetName
   protected readonly path = volumePath
 

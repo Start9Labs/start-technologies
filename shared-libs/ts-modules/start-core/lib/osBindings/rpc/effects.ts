@@ -190,6 +190,12 @@ export type SharedVolumeUnavailableReason = z.output<
   typeof schemas.SharedVolumeUnavailableReason
 >
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
+export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export type SmtpServerId = z.output<typeof schemas.SmtpServerId>
 export type StartStop = z.output<typeof schemas.StartStop>
 export type TaskCondition = z.output<typeof schemas.TaskCondition>
 export type TaskConditionInput = z.input<typeof schemas.TaskCondition>
@@ -302,14 +308,12 @@ export type GetServicePortForwardParamsInput = z.input<
 export type GetSharedVolumesParamsInput = z.input<
   typeof schemas.GetSharedVolumesParams
 >
+export type GetSmtpParamsInput = z.input<typeof schemas.GetSmtpParams>
 export type GetSslCertificateParamsInput = z.input<
   typeof schemas.GetSslCertificateParams
 >
 export type GetSslKeyParamsInput = z.input<typeof schemas.GetSslKeyParams>
 export type GetStatusParamsInput = z.input<typeof schemas.GetStatusParams>
-export type GetSystemSmtpParamsInput = z.input<
-  typeof schemas.GetSystemSmtpParams
->
 export type GrantedSharedVolume = z.output<typeof schemas.GrantedSharedVolume>
 export type HardwareRequirements = z.output<typeof schemas.HardwareRequirements>
 export type HostnameMetadata = z.output<typeof schemas.HostnameMetadata>
@@ -392,6 +396,7 @@ export type SharedVolumeMountResult = z.output<
   typeof schemas.SharedVolumeMountResult
 >
 export type SmtpValue = z.output<typeof schemas.SmtpValue>
+export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
 export type TaskInput = z.output<typeof schemas.TaskInput>
 export type TaskInputInput = z.input<typeof schemas.TaskInput>
 export type TaskTrigger = z.output<typeof schemas.TaskTrigger>
@@ -415,6 +420,7 @@ export type ExportServiceInterfaceParamsInput = z.input<
 >
 export type HostnameInfo = z.output<typeof schemas.HostnameInfo>
 export type ImageConfigRepr = z.output<typeof schemas.ImageConfigRepr>
+export type ImportSmtpSourceInput = z.input<typeof schemas.ImportSmtpSource>
 export type MetadataSrc = z.output<typeof schemas.MetadataSrc>
 export type MountParamsInput = z.input<typeof schemas.MountParams>
 export type NamedHealthCheckResult = z.output<
@@ -459,6 +465,7 @@ export type CreateTaskParamsInput = z.input<typeof schemas.CreateTaskParams>
 export type DepInfo = z.output<typeof schemas.DepInfo>
 export type DerivedAddressInfo = z.output<typeof schemas.DerivedAddressInfo>
 export type ImageConfig = z.output<typeof schemas.ImageConfig>
+export type ImportSmtpParamsInput = z.input<typeof schemas.ImportSmtpParams>
 export type SetBackupProgressInput = z.input<typeof schemas.SetBackupProgress>
 export type SetHealthInput = z.input<typeof schemas.SetHealth>
 export type SetInitProgressInput = z.input<typeof schemas.SetInitProgress>
