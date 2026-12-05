@@ -672,7 +672,7 @@ export default {
   799: 'Después de hacer clic en "Enroll MOK":',
   800: 'Cuando se le solicite, ingrese su contraseña de StartOS',
   801: 'Su sistema tiene Secure Boot habilitado, lo que requiere que todos los módulos del kernel estén firmados con una clave de confianza. Algunos controladores de hardware \u2014 como los de las GPU NVIDIA \u2014 no están firmados con la clave de distribución predeterminada. Registrar la clave de firma de StartOS permite que su firmware confíe en estos módulos para que su hardware pueda utilizarse completamente.',
-  803: 'Esta unidad usa ext4 y se convertirá automáticamente a btrfs. Se recomienda encarecidamente hacer una copia de seguridad antes de continuar.',
+  803: 'Los datos seleccionados usan ext4 y se convertirán a btrfs. Se recomienda encarecidamente hacer una copia de seguridad antes de continuar.',
   804: 'Tengo una copia de seguridad de mis datos',
   805: 'Agregar dominio público',
   806: 'Resultado',
@@ -1119,4 +1119,7 @@ export default {
   1325: 'Esta conexión se firmó para otro punto de conexión',
   1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  1328: 'La unidad del sistema operativo contiene otros datos de StartOS, que se sobrescribirán.',
+  1329: 'Los datos de StartOS que seleccionó se conservarán.',
+  1330: 'Esta unidad contiene más de un conjunto de datos de StartOS. Seleccione el que desea conservar. Los demás se sobrescribirán.',
 } satisfies i18n

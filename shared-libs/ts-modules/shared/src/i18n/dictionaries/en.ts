@@ -675,7 +675,7 @@ export const ENGLISH: Record<string, number> = {
   'After clicking "Enroll MOK":': 799,
   'When prompted, enter your StartOS password': 800,
   'Your system has Secure Boot enabled, which requires all kernel modules to be signed with a trusted key. Some hardware drivers \u2014 such as those for NVIDIA GPUs \u2014 are not signed by the default distribution key. Enrolling the StartOS signing key allows your firmware to trust these modules so your hardware can be fully utilized.': 801,
-  'This drive uses ext4 and will be automatically converted to btrfs. A backup is strongly recommended before proceeding.': 803,
+  'The selected data uses ext4 and will be converted to btrfs. A backup is strongly recommended before proceeding.': 803,
   'I have a backup of my data': 804,
   'Add Public Domain': 805,
   'Result': 806,
@@ -1120,4 +1120,7 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 1325,
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
+  'The OS drive contains other StartOS data, which will be overwritten.': 1328,
+  'The StartOS data you selected will be preserved.': 1329,
+  'This drive contains more than one set of StartOS data. Select the one to preserve. The others will be overwritten.': 1330,
 }
