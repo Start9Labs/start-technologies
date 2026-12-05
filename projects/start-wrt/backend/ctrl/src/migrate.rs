@@ -54,7 +54,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration::AddTrunkBackhaul,
 ];
 
-#[derive(Clone, Copy, Debug)]
+/// Entries a release has shipped. A saved count past it can come from a
+/// development build that ordered the later entries differently.
+const RELEASED: usize = 18;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Migration {
     /// Earlier images staged their nft includes in `/etc/nftables.d`, which
     /// fw4 loads alongside the ones in `/usr/share/nftables.d`.
@@ -645,10 +649,20 @@ async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The unreleased entries ahead of a migration.
+fn unreleased_before(migration: Migration) -> &'static [Migration] {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| *m == migration)
+        .expect("listed migration");
+    &MIGRATIONS[RELEASED.min(at)..at]
+}
+
 async fn add_trunk_backhaul(root: &Path) -> Result<(), Error> {
-    // A saved backhaul count can cover unrun prerequisites.
-    bind_device_permissions_to_profiles(root).await?;
-    configure_dns_listener_address(root).await?;
+    // A saved count that covers this entry can leave an earlier one unrun.
+    for migration in unreleased_before(Migration::AddTrunkBackhaul) {
+        Box::pin(migration.apply(root)).await?;
+    }
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "firewall"]).await?;
     if crate::backhaul::add_to_trunks(&mut cfgs)? {
@@ -1108,9 +1122,24 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
         assert_eq!(read(&dir, "etc/config/network"), once);
     }
 
+    #[test]
+    fn the_backhaul_replays_exactly_the_unreleased_entries_ahead_of_it() {
+        let replayed = unreleased_before(Migration::AddTrunkBackhaul);
+        assert_eq!(replayed.first(), Some(&MIGRATIONS[RELEASED]));
+        assert_eq!(
+            MIGRATIONS[RELEASED + replayed.len()],
+            Migration::AddTrunkBackhaul
+        );
+        assert!(!replayed.contains(&Migration::RankWanBehindProfiles));
+    }
+
     #[tokio::test]
     async fn previous_backhaul_counts_preserve_dns_and_device_permissions() {
-        for (count, grant, bound) in [("19\n", "1", "lan"), ("20\n", "guest", "guest")] {
+        for (count, grant, bound) in [
+            ("19\n", "1", "lan"),
+            ("20\n", "guest", "guest"),
+            ("21\n", "guest", "guest"),
+        ] {
             let dir = router(Some(count), true);
             write(
                 &dir,
