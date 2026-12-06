@@ -1119,4 +1119,5 @@ export default {
   1325: 'Cette connexion a été signée pour un autre point de terminaison',
   1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  1328: 'BIOS',
 } satisfies i18n
