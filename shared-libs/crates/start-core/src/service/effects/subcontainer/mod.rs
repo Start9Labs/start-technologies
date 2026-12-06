@@ -141,6 +141,7 @@ pub async fn create_subcontainer_fs(
                 )
             })?;
         let container_guid = &lxc_container.guid;
+        let host_root = lxc_container.slot().host_root();
         let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
         let rel = Path::new("media/startos/subcontainers").join(guid.as_ref());
         let container_mountpoint = Path::new("/").join(&rel);
@@ -187,7 +188,7 @@ pub async fn create_subcontainer_fs(
             let hosts = format!(
                 "127.0.0.1\tlocalhost\n127.0.1.1\t{container_guid}\n::1\tlocalhost ip6-localhost ip6-loopback\n"
             );
-            let owner = (crate::lxc::BASE_IDMAP.to_id, crate::lxc::BASE_IDMAP.to_id);
+            let owner = (host_root, host_root);
             blocking_fs(move || write_identity(&root, owner, &hostname, &hosts)).await?;
         }
         let attached = ConfinedMount::attach(overlay.path(), &rootfs, &rel, ReadWrite).await?;

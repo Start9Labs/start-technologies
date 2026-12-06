@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::Path;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_stream::try_stream;
@@ -96,6 +95,13 @@ pub fn default_keepalive() -> socket2::TcpKeepalive {
         .with_retries(6)
 }
 
+pub(crate) fn set_default_keepalive(stream: &TcpStream) {
+    if let Err(error) = socket2::SockRef::from(stream).set_tcp_keepalive(&default_keepalive()) {
+        tracing::error!("Failed to set tcp keepalive: {error}");
+        tracing::debug!("{error:?}");
+    }
+}
+
 pub async fn load_ip_info() -> Result<BTreeMap<GatewayId, IpInfo>, Error> {
     let output = String::from_utf8(
         Command::new("ip")
@@ -150,21 +156,11 @@ pub fn ipv6_is_local(addr: Ipv6Addr) -> bool {
     addr.is_loopback() || ipv6_is_ula(addr) || ipv6_is_link_local(addr)
 }
 
-/// Whether the address is on the container bridge subnet.
+/// Whether the address is on the container network.
 pub(crate) fn on_container_bridge(ip: IpAddr) -> bool {
-    static V6: LazyLock<Ipv6Net> = LazyLock::new(|| {
-        crate::net::forward::START9_BRIDGE_V6_SUBNET
-            .parse()
-            .expect("const subnet")
-    });
-    static V4: LazyLock<Ipv4Net> = LazyLock::new(|| {
-        Ipv4Net::new(crate::HOST_IP.into(), 24)
-            .expect("const prefix")
-            .trunc()
-    });
     match ip.to_canonical() {
-        IpAddr::V4(v4) => V4.contains(&v4),
-        IpAddr::V6(v6) => V6.contains(&v6),
+        IpAddr::V4(v4) => crate::lxc::slot::CONTAINER_NET.contains(&v4),
+        IpAddr::V6(v6) => crate::lxc::slot::CONTAINER_NET_V6.contains(&v6),
     }
 }
 
@@ -172,7 +168,8 @@ pub(crate) fn is_internal_ip(addr: IpAddr) -> bool {
     let addr = addr.to_canonical();
     addr.is_loopback()
         || addr == IpAddr::V4(crate::HOST_IP.into())
-        || addr == IpAddr::V6(crate::net::forward::START9_BRIDGE_V6_ADDR)
+        || addr == IpAddr::V6(crate::lxc::slot::HOST_IPV6)
+        || crate::lxc::slot::is_os_listen(addr)
 }
 
 pub fn is_private_ip(addr: IpAddr) -> bool {

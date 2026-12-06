@@ -209,15 +209,15 @@ pub async fn mount(
             ErrorKind::NotFound,
         ));
     }
-    let rootfs = context
+    let lxc = context
         .seed
         .persistent_container
         .lxc_container
         .get()
-        .or_not_found("lxc container")?
-        .rootfs_dir()
-        .to_owned();
-    let userns = userns_fd_from_idmap(&service_idmap(&idmap)).await?;
+        .or_not_found("lxc container")?;
+    let base = lxc.slot().idmap();
+    let rootfs = lxc.rootfs_dir().to_owned();
+    let userns = userns_fd_from_idmap(&service_idmap(base, &idmap), None).await?;
     let subpath = subpath.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "linux")]
@@ -661,6 +661,12 @@ pub async fn get_service_manifest(
 mod test {
     use super::*;
 
+    const BASE_IDMAP: IdMap = IdMap {
+        from_id: 0,
+        to_id: 100000,
+        range: 65536,
+    };
+
     #[test]
     fn dependency_titles_use_the_declaring_package_default_with_or_without_the_dependency() {
         let db = Model::from_value(imbl_value::json!({
@@ -884,6 +890,7 @@ mod test {
             Bind::new(&src)
                 .with_type(FileType::Directory)
                 .recursive(true),
+            BASE_IDMAP,
             &[idmap(0, 1000, 1)],
         )
         .mount(&target, MountType::ReadWrite)

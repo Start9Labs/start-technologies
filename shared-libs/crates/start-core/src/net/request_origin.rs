@@ -121,14 +121,35 @@ mod tests {
     }
 
     #[test]
+    fn a_container_dialing_the_os_listen_address_is_internal() {
+        for (local, peer) in [
+            (
+                std::net::IpAddr::from(crate::lxc::slot::OS_LISTEN_IP),
+                "172.16.0.3",
+            ),
+            (crate::lxc::slot::OS_LISTEN_IPV6.into(), "fd00:3::3"),
+        ] {
+            let tcp = TcpMetadata {
+                peer_addr: SocketAddr::new(peer.parse().unwrap(), 41000),
+                local_addr: SocketAddr::new(local, 80),
+            };
+            let origin = RequestOrigin::from_connection(Some(&tcp), None);
+            assert!(origin.is_internal(), "{local}");
+            assert_eq!(origin.gateway, None);
+        }
+    }
+
+    #[test]
     fn internal_requires_a_host_or_container_peer() {
         for (peer, local, internal) in [
-            ("10.0.3.5:1234", "10.0.3.1:443", true),
-            ("[fd00:3::5]:1234", "[fd00:3::1]:443", true),
+            ("172.16.0.3:1234", "172.16.0.1:443", true),
+            ("172.16.4.2:1234", "172.16.0.2:80", true),
+            ("[fd00:3::3]:1234", "[fd00:3::1]:443", true),
             ("127.0.0.1:1234", "127.0.0.1:443", true),
-            ("192.168.1.7:1234", "10.0.3.1:443", false),
+            ("192.168.1.7:1234", "172.16.0.1:443", false),
+            ("192.168.1.7:1234", "172.16.0.2:80", false),
             ("[fd10::7]:1234", "[fd00:3::1]:443", false),
-            ("10.0.3.5:1234", "192.168.1.2:443", false),
+            ("172.16.0.3:1234", "192.168.1.2:443", false),
         ] {
             let tcp = TcpMetadata {
                 peer_addr: peer.parse().unwrap(),
