@@ -37,7 +37,7 @@ pub const LOCAL_AUTH_COOKIE_PATH: &str = "/run/startwrt/rpc.authcookie";
 
 pub(crate) const AUTH_DB_PATH: &str = "/etc/startwrt/auth.db";
 
-const SHADOW_PATH: &str = "/etc/shadow";
+pub(crate) const SHADOW_PATH: &str = "/etc/shadow";
 
 /// Written by dnsmasq's ntp hotplug once ntpd reports a valid time.
 const TIME_VALID_PATH: &str = "/var/state/dnsmasqsec";
@@ -385,7 +385,7 @@ fn interface_addresses() -> Vec<IpAddr> {
 }
 
 /// `None` when the account has no password or is locked.
-fn get_shadow_hash(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
+pub(crate) fn get_shadow_hash(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
     let shadow_content = std::fs::read_to_string(shadow).map_err(|e| {
         Error::new(
             eyre!("Failed to read {}: {}", shadow.display(), e),
