@@ -1119,4 +1119,8 @@ export default {
   1325: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  1328: 'Bereitgestellt von',
+  1329: 'Abhängigkeitsanbieter auswählen',
+  1330: 'Anbieter fixieren',
+  1331: 'Fixierung aufheben',
 } satisfies i18n

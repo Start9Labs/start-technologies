@@ -1119,4 +1119,8 @@ export default {
   1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
   1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  1328: 'Dostarczane przez',
+  1329: 'Wybierz dostawcę zależności',
+  1330: 'Przypnij dostawcę',
+  1331: 'Odepnij dostawcę',
 } satisfies i18n

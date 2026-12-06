@@ -1119,4 +1119,8 @@ export default {
   1325: 'Cette connexion a été signée pour un autre point de terminaison',
   1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  1328: 'Fourni par',
+  1329: 'Sélectionner un fournisseur de dépendance',
+  1330: 'Verrouiller le fournisseur',
+  1331: 'Déverrouiller le fournisseur',
 } satisfies i18n
