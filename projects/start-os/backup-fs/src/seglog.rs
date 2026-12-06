@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chacha20::Key;
+use confined_fs::Dir;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{BkfsError, BkfsResult, BkfsResultExt};
@@ -117,12 +118,6 @@ pub struct SealedRecord {
     key: RecordKey,
     sealed: vault::Sealed,
     tombstone: bool,
-}
-
-impl SealedRecord {
-    pub(crate) fn len(&self) -> u64 {
-        self.sealed.bytes.len() as u64
-    }
 }
 
 pub(crate) fn seal_record(
@@ -305,22 +300,14 @@ pub(crate) struct SegMeta {
     pub live: u64,
 }
 
-pub(crate) fn segment_path(dir: &Path, id: u64) -> PathBuf {
-    dir.join(format!("{id:016x}.seg"))
+pub(crate) fn segment_path(id: u64) -> PathBuf {
+    PathBuf::from(format!("{id:016x}.seg"))
 }
 
-pub(crate) fn list_segments(dir: &Path) -> BkfsResult<Vec<(u64, u64)>> {
+pub(crate) fn list_segments(dir: &Dir) -> BkfsResult<Vec<(u64, u64)>> {
     let mut segments = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_suffix(".seg"))
-            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-        {
-            segments.push((id, entry.metadata()?.len()));
-        }
+    for id in segment_ids(dir)? {
+        segments.push((id, dir.metadata(segment_path(id))?.len));
     }
     segments.sort_unstable();
     Ok(segments)
@@ -410,11 +397,11 @@ const CACHED_WINDOWS: usize = 16;
 const WINDOWED_FRAME: u32 = 64 << 10;
 
 /// Segment ids present in the directory, ignoring their lengths.
-pub(crate) fn segment_ids(dir: &Path) -> BkfsResult<Vec<u64>> {
+pub(crate) fn segment_ids(dir: &Dir) -> BkfsResult<Vec<u64>> {
     let mut ids = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        if let Some(id) = entry?
-            .file_name()
+    for entry in dir.read_dir("")? {
+        if let Some(id) = entry
+            .name
             .to_str()
             .and_then(|name| name.strip_suffix(".seg"))
             .and_then(|hex| u64::from_str_radix(hex, 16).ok())
@@ -432,10 +419,10 @@ enum Persistence {
 }
 
 impl Persistence {
-    fn directory(&self) -> &Path {
+    fn directory(&self) -> &Dir {
         match self {
-            Self::Current(state) => state.directory_path(),
-            Self::Legacy(log) => &log.path,
+            Self::Current(state) => state.directory(),
+            Self::Legacy(log) => &log.dir,
         }
     }
     fn binding(&self) -> Binding {
@@ -515,12 +502,12 @@ impl Drop for SegmentLog {
 
 impl SegmentLog {
     #[cfg(test)]
-    pub fn open(dir: PathBuf, key: Key) -> BkfsResult<Self> {
+    pub fn open(dir: &Dir, key: Key) -> BkfsResult<Self> {
         Self::open_sized(dir, key, 8 * 1024 * 1024, EccParams::default(), false)
     }
 
     pub(crate) fn open_sized(
-        dir: PathBuf,
+        dir: &Dir,
         key: Key,
         segment_size: u64,
         ecc: EccParams,
@@ -537,7 +524,7 @@ impl SegmentLog {
     }
 
     pub(crate) fn open_format(
-        dir: PathBuf,
+        dir: &Dir,
         key: Key,
         segment_size: u64,
         ecc: EccParams,
@@ -545,11 +532,11 @@ impl SegmentLog {
         format: u32,
     ) -> BkfsResult<Self> {
         let (state, roots, counters) = if format == 1 {
-            let (log, mut roots, counters) = crate::legacy::Log::open(&dir, &key)?;
-            roots.sizes = list_segments(&log.path)?.into_iter().collect();
+            let (log, mut roots, counters) = crate::legacy::Log::open(dir, &key)?;
+            roots.sizes = list_segments(&log.dir)?.into_iter().collect();
             (Persistence::Legacy(log), roots, counters)
         } else {
-            let (state, roots) = State::open(&dir, &key)?;
+            let (state, roots) = State::open(dir, &key)?;
             let counters = state.counters();
             (Persistence::Current(state), roots, counters)
         };
@@ -560,11 +547,11 @@ impl SegmentLog {
             let mut next = roots.sizes.keys().max().map_or(0, |&id| id + 1);
             for id in segment_ids(directory)? {
                 if !roots.sizes.contains_key(&id) {
-                    std::fs::remove_file(segment_path(directory, id))?;
+                    directory.remove_file(segment_path(id))?;
                 }
                 next = next.max(id + 1);
             }
-            Some(SegmentWriter::new(directory, segment_size, next))
+            Some(SegmentWriter::new(directory, segment_size, next)?)
         };
         let mut log = Self {
             key,
@@ -587,7 +574,7 @@ impl SegmentLog {
         log.recompute_live();
         Ok(log)
     }
-    pub(crate) fn directory(&self) -> &Path {
+    pub(crate) fn directory(&self) -> &Dir {
         self.state.directory()
     }
     pub(crate) fn check_rw(&self) -> BkfsResult<()> {
@@ -668,7 +655,8 @@ impl SegmentLog {
                     let mut bytes = vec![0; loc.len as usize];
                     reader
                         .read_exact(
-                            &segment_path(self.directory(), loc.segment),
+                            self.directory(),
+                            &segment_path(loc.segment),
                             loc.offset,
                             &mut bytes,
                         )
@@ -698,7 +686,8 @@ impl SegmentLog {
             return Ok(file);
         }
         let file = std::sync::Arc::new(
-            File::open(segment_path(self.directory(), segment))
+            self.directory()
+                .open_file(segment_path(segment))
                 .map_err(BkfsError::referenced_io)?,
         );
         if readers.len() >= OPEN_READERS {
@@ -1079,7 +1068,7 @@ impl SegmentLog {
             self.windows
                 .borrow_mut()
                 .retain(|(segment, ..)| *segment != id);
-            match std::fs::remove_file(segment_path(self.directory(), id)) {
+            match self.directory().remove_file(segment_path(id)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(error.into())
                 }
@@ -1089,7 +1078,7 @@ impl SegmentLog {
             self.roots.sizes.remove(&id);
             self.state.record_size(id, 0)?;
         }
-        File::open(self.directory())?.sync_all()?;
+        self.directory().sync()?;
         self.sync()?;
         Ok(candidates.len())
     }

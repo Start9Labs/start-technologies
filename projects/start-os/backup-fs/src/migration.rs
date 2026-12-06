@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use chacha20::Key;
+use confined_fs::{Dir, Kind};
 use crossbeam_channel::bounded;
 use log::warn;
 
@@ -94,16 +94,15 @@ fn progress(
 
 /// Requires the exclusive store lock and authenticated pending marker.
 pub(crate) fn reseal_store(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     constants: Constants,
     mut report: Report,
 ) -> BkfsResult<()> {
-    let dir = data.join("segments");
-    fs::create_dir_all(&dir)?;
+    let dir = data.create_dir_all("segments")?;
     let unreadable = Unreadable::default();
-    if !dir.join("state").try_exists()? {
-        reseal_log(data, &dir, key, constants, &mut report, &unreadable)?;
+    if !dir.try_exists("state")? {
+        reseal_log(&dir, key, constants, &mut report, &unreadable)?;
     }
     let mut batch = BATCH_BYTES;
     loop {
@@ -121,14 +120,13 @@ pub(crate) fn reseal_store(
 
 /// Reseals format-1 log frames in place and publishes their index.
 fn reseal_log(
-    data: &Path,
-    dir: &Path,
+    dir: &Dir,
     key: &Key,
     constants: Constants,
     report: &mut Report,
     unreadable: &Unreadable,
 ) -> BkfsResult<()> {
-    let mut source = legacy::Source::load(data, key)?;
+    let mut source = legacy::Source::load(dir, key)?;
     let mut locations = HashMap::new();
     let mut sizes = HashMap::new();
     let segments = seglog::list_segments(dir)?;
@@ -136,8 +134,8 @@ fn reseal_log(
     let mut done = 0;
     progress(report, ConversionPhase::Records, done, Some(total))?;
     for (segment, size) in segments {
-        let path = seglog::segment_path(dir, segment);
-        let bytes = fs::read(&path)?;
+        let path = seglog::segment_path(segment);
+        let bytes = dir.read(&path)?;
         let mut rewritten = bytes.clone();
         let mut changed = false;
         for frame in Frames::new(&bytes) {
@@ -207,7 +205,7 @@ fn reseal_log(
         }
         sizes.insert(segment, rewritten.len() as u64);
         if changed {
-            let mut file = AtomicFile::create_buffered(path)?;
+            let mut file = AtomicFile::create_buffered(dir, path)?;
             file.write_all(&rewritten)?;
             file.save_durable()?;
         }
@@ -231,17 +229,27 @@ enum Fetched {
 }
 
 fn fetch(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     ecc: EccParams,
     wanted: RecordKey,
     unreadable: &Unreadable,
 ) -> BkfsResult<(PathBuf, Fetched)> {
-    let path = legacy::object_path(data, key, wanted).expect("object key");
-    let blob = match fs::read(&path) {
+    let path = legacy::object_path(key, wanted).expect("object key");
+    let blob = match data.read(&path) {
         Ok(blob) => blob,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok((path, Fetched::Missing))
+        }
+        Err(error)
+            if (error.kind() == io::ErrorKind::InvalidData
+                || error.raw_os_error() == Some(libc::ELOOP))
+                && data
+                    .metadata(&path)
+                    .is_ok_and(|entry| entry.kind != Kind::File) =>
+        {
+            unreadable.objects.fetch_add(1, Ordering::Relaxed);
+            return Ok((path, Fetched::Unreadable(Vec::new())));
         }
         Err(error) => return Err(error.into()),
     };
@@ -270,7 +278,7 @@ fn fetch(
 /// A committed record retires its source file; a retry resumes from the
 /// committed index.
 fn migrate_objects(
-    data: &Path,
+    data: &Dir,
     key: &Key,
     constants: Constants,
     batch: u64,
@@ -279,7 +287,7 @@ fn migrate_objects(
 ) -> BkfsResult<()> {
     let ecc = constants.ecc();
     let mut log = SegmentLog::open_sized(
-        data.join("segments"),
+        &data.open_dir("segments")?,
         *key,
         constants.segment_size,
         ecc,
@@ -351,8 +359,12 @@ fn migrate_objects(
             let failure = &failure;
             scope.spawn(move || {
                 while let Ok(path) = unlink_queue.recv() {
-                    if let Err(error) = fs::remove_file(&path) {
-                        if error.kind() != std::io::ErrorKind::NotFound {
+                    if let Err(error) = data.remove_file(&path) {
+                        // The final tree sweep reclaims directories at retired object paths.
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::IsADirectory
+                        ) {
                             failure.lock().unwrap().get_or_insert(error);
                         }
                     }
@@ -363,7 +375,7 @@ fn migrate_objects(
         drop(results);
         let retired_paths: Vec<_> = retired
             .iter()
-            .filter_map(|&object| legacy::object_path(data, key, object))
+            .filter_map(|&object| legacy::object_path(key, object))
             .collect();
         let feed = scope.spawn(move || {
             for object in wanted {
@@ -376,26 +388,24 @@ fn migrate_objects(
             let _ = unlinks.send(path);
         }
         let mut sources = Vec::new();
-        let mut pending = 0;
+        let mut committed_through = log.appended();
         let outcome = (|| -> BkfsResult<()> {
             for (object, result) in fetched.iter() {
                 let (path, fetched) = result?;
                 match fetched {
                     Fetched::Missing => {}
                     Fetched::Sealed(record) => {
-                        pending += record.len();
                         log.append(&record)?;
                         sources.push(path);
                     }
                     Fetched::Unreadable(blob) => {
-                        pending += blob.len() as u64;
                         log.preserve_unreadable(object, &blob)?;
                         sources.push(path);
                     }
                 }
-                if pending >= batch {
+                if log.appended() - committed_through >= batch {
                     commit_batch(&mut log)?;
-                    pending = 0;
+                    committed_through = log.appended();
                     for path in sources.drain(..) {
                         let _ = unlinks.send(path);
                     }

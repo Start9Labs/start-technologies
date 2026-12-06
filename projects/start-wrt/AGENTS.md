@@ -27,8 +27,14 @@ start-wrt was migrated from its own repo into this monorepo. Key consequences:
 
 A developer may keep a physical test router that you can drive yourself. Its details are
 **local and never committed** — an untracked `CLAUDE.local.md` at the repo root says whether
-this machine has one and describes it. With no such file, there is no bench: say what you would
-have tested and stop.
+this machine has one and describes it. With no such file and no virtual bench, there is no
+bench: say what you would have tested and stop.
+
+A **virtual bench** — the image under QEMU in a rig, [`bench/virt/`](bench/virt/README.md) —
+stands in for the physical one: `bench.sh` drives it with `WRT_RIG` set to the rig's SSH
+alias, and the protocol below applies unchanged. It deploys only an image built with its
+QEMU drivers, and adds to Out of reach the K1 Ethernet, UART, I²C, GPIO and boot-ROM paths;
+its README lists them. In it, the rig is the WAN-side client.
 
 ### Topology
 
@@ -428,3 +434,8 @@ To move the kernel:
    `FEDORA` and rerun.
 4. Rebuild the image and bench it. Commit the version, hash, regenerated patch, and a changelog
    fragment together.
+
+The K1 config (`openwrt-overlay/target/linux/spacemit/k1-sbc/config-6.18`) also carries the
+drivers the [virtual bench](bench/virt/README.md) boots with: `PCI_HOST_GENERIC`, `VIRTIO_PCI`,
+`MMC_SDHCI_PCI`, `VIRTIO_CONSOLE`, `HW_RANDOM_VIRTIO` and `RTC_DRV_GOLDFISH`. A kernel bump or
+config refresh keeps them, or images stop booting under QEMU.

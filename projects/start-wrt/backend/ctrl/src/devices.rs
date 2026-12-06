@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use uciedit::{dump_all, parse_all, Arena, Configs, Line, TypedSection};
 
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
+use crate::permissions::Permission;
 use crate::prelude::*;
 use crate::profiles::Lookup;
 use crate::reservations::{self, profile_networks, ProfileNetwork};
@@ -79,22 +80,23 @@ pub struct Device {
     pub ipv4_reservations: Vec<Ipv4Reservation>,
     /// The router's address on the device's profile, with its prefix length.
     pub profile_network: Option<String>,
-    /// Whether this device may auto-create port forwards via PCP/UPnP
-    /// (default off; set via `devices set-auto-forward`).
+    /// Whether this device may auto-create port forwards via PCP/UPnP on the
+    /// profile it is on (default off; set via `devices set-auto-forward`).
+    /// False on a profile whose WAN Access is None.
     pub allow_auto_port_forward: bool,
     /// External ports or ranges (`443`, `5000-5009`) the router refused to
     /// open for this device for lack of that permission in the last half hour.
     pub auto_port_forward_requests: Vec<String>,
     /// Whether this device may publish DNS records into the router's resolver
-    /// (`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a
-    /// VPN peer).
+    /// from the profile it is on (`devices set-dns-injection`;
+    /// `vpn-server peer-set-dns-injection` for a VPN peer).
     pub allow_dns_injection: bool,
     /// Whether the router refused this device's DNS records for lack of that
     /// permission in the last half hour.
     pub dns_injection_requested: bool,
     /// Whether the router forwards this device's IPv6 router advertisements
-    /// to the rest of the LAN (`devices set-router-advertisements`). Always
-    /// false for a VPN peer.
+    /// to the rest of the profile it is on (`devices set-router-advertisements`).
+    /// Always false for a VPN peer.
     pub allow_router_advertisements: bool,
     pub security_profile: Option<String>,
     pub speed: Option<SpeedData>,
@@ -247,6 +249,13 @@ pub(crate) struct DhcpLease {
     pub(crate) instance: Option<String>,
 }
 
+impl DhcpLease {
+    /// The hostname the device sent. None for `*` or empty.
+    pub(crate) fn sent_hostname(&self) -> Option<&str> {
+        Some(self.hostname.as_str()).filter(|h| *h != "*" && !h.is_empty())
+    }
+}
+
 /// Placeholder name for a device no source could name at all — not even a
 /// vendor label. `device-<last 6 hex chars>` (kept identical to the frontend's
 /// prior name generator; suffix shared with `device_ident`'s labels).
@@ -394,13 +403,8 @@ async fn read_current_leases(
     leases
 }
 
-/// Directory and filename prefix for dnsmasq lease files.
-///
-/// StartWRT runs a separate dnsmasq instance per profile (see `profiles.rs`),
-/// each writing its own lease file at
-/// `/tmp/dhcp.leases.dns_<interface>`; the base `/tmp/dhcp.leases` only holds
-/// clients of the main dnsmasq instance. To see every lease we must read them
-/// all. (odhcpd's IPv6 lease file lives under `/tmp/hosts/` and is not matched.)
+/// Holds the main dnsmasq instance's `dhcp.leases` and each profile
+/// instance's `dhcp.leases.dns_<interface>`.
 const DHCP_LEASES_DIR: &str = "/tmp";
 const DHCP_LEASES_PREFIX: &str = "dhcp.leases";
 
@@ -494,7 +498,9 @@ fn dnsmasq_option_value<'a>(contents: &'a str, option: &str) -> Option<&'a str> 
     contents.lines().find_map(|line| line.strip_prefix(&prefix))
 }
 
-const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
+/// The hosts files every dnsmasq instance reads, the router's own name among
+/// them.
+pub(crate) const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
 const DNSMASQ_STAMP_DIR: &str = "/var/run";
 
 /// Purges what the init script generated for `dns_*` instances whose UCI
@@ -777,6 +783,29 @@ pub struct FdbEntry {
     pub port: String,
     /// Unset when no entry carries a VLAN or the entries disagree.
     pub vlan: Option<u16>,
+    /// Every VLAN an entry carries.
+    pub vlans: BTreeSet<u16>,
+}
+
+impl FdbEntry {
+    /// The VLANs the entries carry; for untagged entries, that of the profile
+    /// on the bare LAN bridge.
+    pub(crate) fn vlans_on(&self, networks: &[ProfileNetwork]) -> BTreeSet<u16> {
+        if !self.vlans.is_empty() {
+            return self.vlans.clone();
+        }
+        networks
+            .iter()
+            .filter(|p| p.device == "br-lan")
+            .map(|p| p.vlan)
+            .collect()
+    }
+
+    /// The one VLAN [`Self::vlans_on`] yields.
+    pub(crate) fn sole_vlan_on(&self, networks: &[ProfileNetwork]) -> Option<u16> {
+        let vlans = self.vlans_on(networks);
+        (vlans.len() == 1).then(|| vlans.first().copied()).flatten()
+    }
 }
 
 /// Map each MAC the LAN bridge has learned to its bridge port and VLAN.
@@ -786,9 +815,8 @@ pub async fn get_bridge_fdb() -> HashMap<String, FdbEntry> {
     parse_bridge_fdb(&run_cmd("bridge", &["fdb", "show", "br", "br-lan"]).await)
 }
 
-fn parse_bridge_fdb(output: &str) -> HashMap<String, FdbEntry> {
+pub(crate) fn parse_bridge_fdb(output: &str) -> HashMap<String, FdbEntry> {
     let mut fdb: HashMap<String, FdbEntry> = HashMap::new();
-    let mut vlans: HashMap<String, std::collections::HashSet<u16>> = HashMap::new();
     for line in output.lines() {
         if line.contains("permanent") {
             continue;
@@ -800,25 +828,27 @@ fn parse_bridge_fdb(output: &str) -> HashMap<String, FdbEntry> {
         // Format: MAC dev PORT [vlan VLAN] master BRIDGE [offloaded] [...]
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4 && parts[1] == "dev" {
-            let mac = parts[0].to_uppercase();
+            let entry = fdb
+                .entry(parts[0].to_uppercase())
+                .or_insert_with(|| FdbEntry {
+                    port: parts[2].to_string(),
+                    vlan: None,
+                    vlans: BTreeSet::new(),
+                });
             if let Some(vlan) = parts
                 .windows(2)
                 .find(|w| w[0] == "vlan")
                 .and_then(|w| w[1].parse::<u16>().ok())
             {
-                vlans.entry(mac.clone()).or_default().insert(vlan);
+                entry.vlans.insert(vlan);
             }
-            fdb.entry(mac).or_insert_with(|| FdbEntry {
-                port: parts[2].to_string(),
-                vlan: None,
-            });
         }
     }
-    for (mac, entry) in fdb.iter_mut() {
-        entry.vlan = vlans
-            .get(mac)
-            .filter(|v| v.len() == 1)
-            .and_then(|v| v.iter().next().copied());
+    for entry in fdb.values_mut() {
+        entry.vlan = match entry.vlans.len() {
+            1 => entry.vlans.first().copied(),
+            _ => None,
+        };
     }
     fdb
 }
@@ -1321,7 +1351,7 @@ pub(crate) fn learned_bridge<'a>(
     networks: &'a [ProfileNetwork],
 ) -> Option<&'a str> {
     let by_vlan = fdb
-        .and_then(|e| e.vlan)
+        .and_then(|e| e.sole_vlan_on(networks))
         .and_then(|vlan| networks.iter().find(|p| p.vlan == vlan));
     by_vlan
         .or_else(|| reservations::profile_of(networks, newest_lease?.parse().ok()?))
@@ -1374,10 +1404,7 @@ fn device_vlan(
     chosen_arp
         .or_else(|| arp_list.first().copied())
         .and_then(|e| bridge_vlan(&e.interface))
-        .or_else(|| {
-            let entry = fdb?;
-            entry.vlan.or_else(|| bridge_vlan("br-lan"))
-        })
+        .or_else(|| fdb?.sole_vlan_on(profile_networks))
         .or_else(|| {
             let ip = ipv4?.parse::<Ipv4Addr>().ok()?;
             profile_networks
@@ -1385,6 +1412,135 @@ fn device_vlan(
                 .find(|p| p.address.is_some_and(|net| net.contains(&ip)))
                 .map(|p| p.vlan)
         })
+}
+
+/// Longest wait for solicited addresses to reach the bridge.
+const HEARD_WAIT: Duration = Duration::from_secs(1);
+
+/// An address of a device to solicit on a profile the bridge does not hold its
+/// MAC on.
+#[derive(Debug, PartialEq, Eq)]
+struct Solicitation {
+    ip: Ipv4Addr,
+    device: String,
+    vlan: u16,
+    /// Has a neighbor entry the kernel resolves dynamically.
+    probe: bool,
+}
+
+/// Each of the MAC's neighbor, lease and reserved addresses in a profile's
+/// subnet whose VLAN is not among those held.
+fn solicitations(
+    mac: &str,
+    networks: &[ProfileNetwork],
+    held: &BTreeSet<u16>,
+    neighbors: &[ArpEntry],
+    leases: &[DhcpLease],
+    reserved: &[Ipv4Addr],
+) -> Vec<Solicitation> {
+    let mut out: Vec<Solicitation> = Vec::new();
+    let addresses = neighbors
+        .iter()
+        .filter(|e| e.mac == mac)
+        .map(|e| e.ip.as_str())
+        .chain(
+            leases
+                .iter()
+                .filter(|lease| lease.mac.eq_ignore_ascii_case(mac))
+                .map(|lease| lease.ip.as_str()),
+        )
+        .filter_map(|ip| ip.parse::<Ipv4Addr>().ok())
+        .chain(reserved.iter().copied());
+    for ip in addresses {
+        let Some(profile) = reservations::profile_of(networks, ip) else {
+            continue;
+        };
+        if held.contains(&profile.vlan) || out.iter().any(|s| s.ip == ip) {
+            continue;
+        }
+        let probe = neighbors.iter().any(|e| {
+            e.mac == mac
+                && e.interface == profile.device
+                && e.ip.parse() == Ok(ip)
+                && matches!(e.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE")
+        });
+        out.push(Solicitation {
+            ip,
+            device: profile.device.clone(),
+            vlan: profile.vlan,
+            probe,
+        });
+    }
+    out
+}
+
+/// The VLANs the bridge holds the MAC on, once the device's addresses on every
+/// other profile have been solicited.
+///
+/// A dynamic neighbor entry is forced into `PROBE`, which solicits the cached
+/// address at once; every address is pinged. The device answers the ARP
+/// whatever its firewall does with the ping.
+pub(crate) async fn heard_vlans(
+    mac: &str,
+    networks: &[ProfileNetwork],
+    reserved: &[Ipv4Addr],
+) -> BTreeSet<u16> {
+    let held = |fdb: HashMap<String, FdbEntry>| {
+        fdb.get(mac)
+            .map(|entry| entry.vlans_on(networks))
+            .unwrap_or_default()
+    };
+    let (fdb, neighbors, leases) = tokio::join!(
+        get_bridge_fdb(),
+        run_cmd("ip", &["-4", "neigh", "show"]),
+        current_leases(),
+    );
+    let mut vlans = held(fdb);
+    let targets = solicitations(
+        mac,
+        networks,
+        &vlans,
+        &parse_arp_output(&neighbors),
+        &leases.unwrap_or_default(),
+        reserved,
+    );
+    if targets.is_empty() {
+        return vlans;
+    }
+    futures::future::join_all(targets.iter().filter(|t| t.probe).map(|t| {
+        let ip = t.ip.to_string();
+        let args = [
+            "-4", "neigh", "change", &ip, "dev", &t.device, "nud", "probe",
+        ];
+        let mut command = tokio::process::Command::new("ip");
+        command
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        async move { command.status().await }
+    }))
+    .await;
+    let _pings: Vec<tokio::process::Child> = targets
+        .iter()
+        .filter_map(|t| {
+            tokio::process::Command::new("ping")
+                .args(["-c", "1", "-W", "1", "-I", &t.device, &t.ip.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .ok()
+        })
+        .collect();
+    let deadline = Instant::now() + HEARD_WAIT;
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        vlans = held(get_bridge_fdb().await);
+        if Instant::now() >= deadline || targets.iter().all(|t| vlans.contains(&t.vlan)) {
+            return vlans;
+        }
+    }
 }
 
 /// Recover a device's name via a reverse mDNS (Bonjour) query against its IPv4.
@@ -1612,6 +1768,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 .map(|p| (p.vlan_tag, p.fullname.clone()))
                 .collect();
             let profile_networks = profile_networks(&cfgs, &lookup);
+            let without_wan = crate::profiles::without_wan_access(&cfgs["startwrt"]);
 
             // VPN server info and peer configs from UCI
             let vpn_servers = get_vpn_server_info(&cfgs, &lookup);
@@ -1628,6 +1785,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 reservations_by_mac,
                 profiles,
                 profile_networks,
+                without_wan,
                 vpn_peer_configs,
             ))
         },
@@ -1658,7 +1816,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     let wg_interfaces: Vec<String> = uci_result
         .as_ref()
         .ok()
-        .map(|(_, _, _, _, vpn_peer_configs)| {
+        .map(|(_, _, _, _, _, vpn_peer_configs)| {
             vpn_peer_configs
                 .iter()
                 .map(|(server, _)| server.wg_interface.clone())
@@ -1744,8 +1902,14 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     }
 
     // Unpack UCI results
-    let (hosts_by_mac, reservations_by_mac, profile_by_vlan, profile_networks, vpn_peer_configs) =
-        uci_result?;
+    let (
+        hosts_by_mac,
+        reservations_by_mac,
+        profile_by_vlan,
+        profile_networks,
+        without_wan,
+        vpn_peer_configs,
+    ) = uci_result?;
 
     // Build ARP index
     let mut arp_by_mac: HashMap<String, Vec<&ArpEntry>> = HashMap::new();
@@ -1827,8 +1991,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 .is_some()
                 || lease_by_mac
                     .get(mac)
-                    .map(|l| l.hostname != "*" && !l.hostname.is_empty())
-                    .unwrap_or(false)
+                    .is_some_and(|l| l.sent_hostname().is_some())
                 // A fingerprint-only cache entry (e.g. a Chromebook) is not a
                 // name — such a device still deserves its mDNS attempts.
                 || name_cache
@@ -1934,13 +2097,23 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
             .and_then(|vlan| profile_networks.iter().find(|p| p.vlan == vlan))
             .and_then(|p| p.address);
         let active_reservation = reservations::active_reservation(reserved, profile_address);
-        let security_profile = vlan
-            .or_else(|| {
-                active_reservation
-                    .and_then(|ip| reservations::profile_of(&profile_networks, ip))
-                    .map(|p| p.vlan)
-            })
-            .and_then(|vlan| profile_by_vlan.get(&vlan).cloned());
+        let profile_vlan = vlan.or_else(|| {
+            active_reservation
+                .and_then(|ip| reservations::profile_of(&profile_networks, ip))
+                .map(|p| p.vlan)
+        });
+        let security_profile = profile_vlan.and_then(|vlan| profile_by_vlan.get(&vlan).cloned());
+        let profile_interface = profile_vlan
+            .and_then(|vlan| profile_networks.iter().find(|p| p.vlan == vlan))
+            .map(|p| p.interface.as_str());
+        // A grant applies on the profile it names; unplaced, the device keeps it.
+        let granted = |permission: Permission| {
+            let grant = host.and_then(|h| permission.of(h));
+            match profile_interface {
+                Some(current) => grant == Some(current),
+                None => grant.is_some(),
+            }
+        };
         let ipv4_reservations = reserved
             .iter()
             .map(|&ip| Ipv4Reservation {
@@ -1966,13 +2139,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         // per daemon run: a cached (named) device is gated out by the cache
         // check, and a device that stays silent is retried on the bounded
         // MDNS_BACKOFF schedule, then left alone (MDNS_ATTEMPTS).
-        let dhcp_hostname = lease.and_then(|l| {
-            if l.hostname != "*" && !l.hostname.is_empty() {
-                Some(l.hostname.clone())
-            } else {
-                None
-            }
-        });
+        let dhcp_hostname = lease.and_then(|l| l.sent_hostname()).map(str::to_string);
         let mdns_hostname = mdns_by_mac.get(mac).cloned();
         let fingerprint = fp_by_mac
             .get(mac)
@@ -1991,6 +2158,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         name_observations.push(crate::device_names::Observation {
             mac: mac.clone(),
             hostname: dhcp_hostname.or(mdns_hostname),
+            lease_name: None,
             fingerprint: fp_by_mac.get(mac).cloned(),
         });
 
@@ -2018,7 +2186,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
 
         let data_usage = nlbw_by_mac.get(mac).copied();
 
-        let allow_dns_injection = host.is_some_and(|h| h._allow_dns_inject.as_deref() == Some("1"));
+        let allow_dns_injection = granted(Permission::DnsInjection);
         let dns_injection_requested = !allow_dns_injection
             && arp_list
                 .iter()
@@ -2027,7 +2195,8 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 .chain(ipv4.as_deref())
                 .filter_map(|ip| ip.parse::<IpAddr>().ok())
                 .any(|ip| asking_to_publish.contains(&ip));
-        let allow_auto_port_forward = host.is_some_and(|h| h._allow_pcp.as_deref() == Some("1"));
+        let allow_auto_port_forward = granted(Permission::AutoForward)
+            && !profile_interface.is_some_and(|profile| without_wan.contains(profile));
         let auto_port_forward_requests = if allow_auto_port_forward {
             Vec::new()
         } else {
@@ -2052,7 +2221,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
             auto_port_forward_requests,
             allow_dns_injection,
             dns_injection_requested,
-            allow_router_advertisements: host.is_some_and(|h| h._allow_ra.as_deref() == Some("1")),
+            allow_router_advertisements: granted(Permission::RouterAdvertisements),
             security_profile,
             speed,
             data_usage,
@@ -2063,7 +2232,10 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     // keep visible entries alive, opportunistic prune). Best-effort — never
     // fails the list. Then bound the append-only fingerprint capture file,
     // safe now that its contents are persisted.
-    crate::device_names::commit(&name_observations, cache_now).await;
+    crate::device_names::writer()
+        .await
+        .commit(&name_observations, cache_now)
+        .await;
     crate::device_ident::compact_fingerprint_file().await;
 
     // --- Phase 5: Add VPN-connected peers ---
@@ -2584,7 +2756,6 @@ pub async fn forget<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
-                crate::device_names::forget(&mac_upper).await;
                 crate::port_control::close_device_forwards(&mac_upper, &removed_static_ips).await;
                 // The sweep drops the device's published DNS records now.
                 if let Some(di) = crate::dns_inject::DNS_INJECT.get() {
@@ -2598,22 +2769,31 @@ pub async fn forget<C: CtrlContext>(
                         attempts.remove(&mac_upper);
                     }
                 }
+                // Revokes routing authority before the potentially slow dnsmasq reload.
+                let ra_result = if ctx.effectful() {
+                    crate::lan_guard::apply_ra_allow(ctx.uci_root()).await
+                } else {
+                    Ok(())
+                };
+                let writer = crate::device_names::writer().await;
                 if ctx.effectful() {
-                    // Revokes routing authority before the potentially slow dnsmasq reload.
-                    let ra_result = crate::lan_guard::apply_ra_allow(ctx.uci_root()).await;
                     flush_device_from_network(&mac_upper).await;
-                    if let Err(err) = ra_result {
-                        crate::activity::log(
-                            "device",
-                            "forgotten",
-                            false,
-                            &format!(
-                                "Forgot device {mac_upper}, but could not revoke its IPv6 router advertisements"
-                            ),
-                            Some(&err.to_string()),
-                        );
-                        return Err(err);
-                    }
+                }
+                writer.forget(&mac_upper).await;
+                if let Some(di) = crate::dns_inject::DNS_INJECT.get() {
+                    di.invalidate();
+                }
+                if let Err(err) = ra_result {
+                    crate::activity::log(
+                        "device",
+                        "forgotten",
+                        false,
+                        &format!(
+                            "Forgot device {mac_upper}, but could not revoke its IPv6 router advertisements"
+                        ),
+                        Some(&err.to_string()),
+                    );
+                    return Err(err);
                 }
                 crate::activity::log(
                     "device",
@@ -3603,6 +3783,7 @@ config wireguard_wg_lan 'wg_lan_0'
         let fdb = FdbEntry {
             port: "phy0-ap0-guest".into(),
             vlan: Some(20),
+            vlans: BTreeSet::from([20]),
         };
         let networks = profile_networks();
         let learned_on = learned_bridge(Some(&fdb), None, &networks);
@@ -3611,6 +3792,7 @@ config wireguard_wg_lan 'wg_lan_0'
         let ambiguous = FdbEntry {
             port: "phy0-ap0-guest".into(),
             vlan: None,
+            vlans: BTreeSet::from([1, 20]),
         };
         assert_eq!(
             learned_bridge(Some(&ambiguous), Some("192.168.20.150"), &networks),
@@ -3636,12 +3818,14 @@ config wireguard_wg_lan 'wg_lan_0'
         vec![
             ProfileNetwork {
                 vlan: 1,
+                interface: "lan".into(),
                 device: "br-lan.1".into(),
                 name: "Admin".into(),
                 address: Some("192.168.1.1/24".parse().unwrap()),
             },
             ProfileNetwork {
                 vlan: 20,
+                interface: "guest".into(),
                 device: "br-lan.20".into(),
                 name: "Guest".into(),
                 address: Some("192.168.20.1/24".parse().unwrap()),
@@ -3881,6 +4065,7 @@ config host 'host_aabbccddeeff_2'
         FdbEntry {
             port: "eth0".into(),
             vlan,
+            vlans: vlan.into_iter().collect(),
         }
     }
 
@@ -3998,6 +4183,123 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         assert_eq!((two.port.as_str(), two.vlan), ("phy0-ap0", None));
         let three = &fdb["AA:BB:CC:DD:EE:03"];
         assert_eq!((three.port.as_str(), three.vlan), ("eth0", None));
+        assert_eq!(three.vlans, BTreeSet::from([20, 30]));
+    }
+
+    #[test]
+    fn every_address_off_the_held_profiles_is_solicited() {
+        let networks = profile_networks();
+        let mac = "AA:BB:CC:DD:EE:01";
+        let neighbors = parse_arp_output(
+            "192.168.1.50 dev br-lan.1 lladdr aa:bb:cc:dd:ee:01 STALE\n\
+             192.168.20.7 dev br-lan.20 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n\
+             192.168.1.50 dev br-lan.20 lladdr aa:bb:cc:dd:ee:01 STALE\n\
+             192.168.1.52 dev br-lan.1 lladdr aa:bb:cc:dd:ee:01 PERMANENT\n\
+             10.9.9.9 dev br-lan.1 lladdr aa:bb:cc:dd:ee:01 STALE\n\
+             fd00::5 dev br-lan.1 lladdr aa:bb:cc:dd:ee:01 STALE\n\
+             192.168.1.60 dev br-lan.1 lladdr aa:bb:cc:dd:ee:09 STALE\n",
+        );
+        let admin = |ip: &str, probe: bool| Solicitation {
+            ip: ip.parse().unwrap(),
+            device: "br-lan.1".into(),
+            vlan: 1,
+            probe,
+        };
+        let leases = parse_dhcp_leases("200 aa:bb:cc:dd:ee:01 192.168.1.51 * *");
+        assert_eq!(
+            solicitations(
+                mac,
+                &networks,
+                &BTreeSet::from([20]),
+                &neighbors,
+                &leases,
+                &[],
+            ),
+            vec![
+                admin("192.168.1.50", true),
+                admin("192.168.1.52", false),
+                admin("192.168.1.51", false),
+            ]
+        );
+        assert_eq!(
+            solicitations(mac, &networks, &BTreeSet::new(), &neighbors, &[], &[]),
+            vec![
+                admin("192.168.1.50", true),
+                Solicitation {
+                    ip: "192.168.20.7".parse().unwrap(),
+                    device: "br-lan.20".into(),
+                    vlan: 20,
+                    probe: true,
+                },
+                admin("192.168.1.52", false),
+            ]
+        );
+        assert!(solicitations(
+            mac,
+            &networks,
+            &BTreeSet::from([1, 20]),
+            &neighbors,
+            &[],
+            &[],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn quiet_profiles_are_solicited_from_older_leases_and_reservations() {
+        let networks = profile_networks();
+        let mac = "AA:BB:CC:DD:EE:01";
+        let leases = parse_dhcp_leases(
+            "100 aa:bb:cc:dd:ee:01 192.168.1.50 * *\n\
+             200 aa:bb:cc:dd:ee:01 192.168.20.7 * *\n\
+             300 aa:bb:cc:dd:ee:09 192.168.1.60 * *\n",
+        );
+        let reserved = [
+            "192.168.1.51".parse().unwrap(),
+            "192.168.1.50".parse().unwrap(),
+        ];
+        let admin = |ip: &str| Solicitation {
+            ip: ip.parse().unwrap(),
+            device: "br-lan.1".into(),
+            vlan: 1,
+            probe: false,
+        };
+        assert_eq!(
+            solicitations(
+                mac,
+                &networks,
+                &BTreeSet::from([20]),
+                &[],
+                &leases,
+                &reserved,
+            ),
+            vec![admin("192.168.1.50"), admin("192.168.1.51")]
+        );
+        assert_eq!(
+            solicitations(mac, &networks, &BTreeSet::from([20]), &[], &[], &reserved),
+            vec![admin("192.168.1.51"), admin("192.168.1.50")]
+        );
+    }
+
+    #[test]
+    fn an_untagged_entry_is_on_the_bare_bridge_profile() {
+        let mut networks = profile_networks();
+        let fdb = parse_bridge_fdb(
+            "aa:bb:cc:dd:ee:02 dev phy0-ap0 master br-lan\n\
+             aa:bb:cc:dd:ee:03 dev eth0 vlan 20 master br-lan\n",
+        );
+        let untagged = &fdb["AA:BB:CC:DD:EE:02"];
+        assert!(untagged.vlans_on(&networks).is_empty());
+        assert_eq!(
+            fdb["AA:BB:CC:DD:EE:03"].vlans_on(&networks),
+            BTreeSet::from([20])
+        );
+        networks[0].device = "br-lan".into();
+        assert_eq!(untagged.vlans_on(&networks), BTreeSet::from([1]));
+        assert_eq!(
+            device_vlan(None, &[], Some(untagged), None, &networks),
+            Some(1)
+        );
     }
 
     #[test]

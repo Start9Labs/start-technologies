@@ -271,7 +271,7 @@ export default {
   294: 'Subir archivo de paquete .s9pk',
   295: 'Advertencia: la carga del paquete será lenta a través de Tor.',
   296: 'Seleccionar',
-  297: 'Se detectó un paquete s9pk de versión 1. Este formato está obsoleto. Puedes instalarlo manualmente con start-cli si es necesario.',
+  297: 'Se detectó un paquete s9pk de versión 1. Este formato ya no es compatible. Obtén una versión actual del paquete.',
   298: 'Archivo de paquete inválido',
   300: 'Ver instrucciones',
   303: 'Contacto',
