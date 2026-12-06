@@ -238,7 +238,6 @@ async fn mount_shared_volume_owned(
 ) -> Result<SharedVolumeMountResult, Error> {
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
-    use crate::disk::mount::guard::GenericMountGuard;
     use crate::shared_volumes::mounts::confined_relative;
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
@@ -282,10 +281,8 @@ async fn mount_shared_volume_owned(
     let root = subcontainers
         .get(&subcontainer)
         .or_not_found("subcontainer")?
-        .overlay
-        .path()
-        .strip_prefix(lxc.rootfs_dir())
-        .with_kind(ErrorKind::Incoherent)?;
+        .rel
+        .as_path();
     let pid = lxc.pid().await?;
     let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
