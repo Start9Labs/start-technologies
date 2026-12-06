@@ -25,7 +25,7 @@ use crate::nut::NutConfig;
 use crate::prelude::*;
 use crate::progress::FullProgress;
 use crate::ssh::SshKeys;
-use crate::system::{KeyboardOptions, SmtpValue};
+use crate::system::KeyboardOptions;
 use crate::trusted_keys::{
     Registries, TrustedKeys, initial_os_registry, initial_registries, initial_trusted_keys,
 };
@@ -57,6 +57,8 @@ pub struct Public {
     #[serde(default)]
     pub shared_volumes:
         BTreeMap<crate::shared_volumes::SharedVolumeId, crate::shared_volumes::SharedVolume>,
+    #[serde(default)]
+    pub smtp_servers: BTreeMap<crate::smtp::SmtpServerId, crate::smtp::SmtpServer>,
     #[serde(default)]
     pub backup_targets:
         BTreeMap<crate::backup::target::BackupTargetId, crate::backup::target::BackupTarget>,
@@ -154,7 +156,6 @@ impl Public {
                 zram: false,
                 governor: None,
                 epp: None,
-                smtp: None,
                 nut: NutConfig::default(),
                 echoip_urls: default_echoip_urls(),
                 ram: 0,
@@ -170,6 +171,7 @@ impl Public {
             os_update_cache: None,
             disks: Vec::new(),
             shared_volumes: BTreeMap::new(),
+            smtp_servers: BTreeMap::new(),
             backup_targets: BTreeMap::new(),
             ui: serde_json::from_str(*DB_UI_SEED_CELL.get().unwrap_or(&"null"))
                 .with_kind(ErrorKind::Deserialization)?,
@@ -224,7 +226,6 @@ pub struct ServerInfo {
     pub governor: Option<Governor>,
     #[serde(default)]
     pub epp: Option<Epp>,
-    pub smtp: Option<SmtpValue>,
     #[serde(default)]
     pub nut: NutConfig,
     #[serde(default = "default_echoip_urls")]

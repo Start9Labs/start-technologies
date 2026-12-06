@@ -43,17 +43,22 @@ export function setupManifest<
   return manifest
 }
 
-const sharedVolumeOsVersion = '0.4.3'
+const capabilityOsVersion = '0.4.3'
 
 function manifestOsVersion(manifest: SDKManifest): string {
-  const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
+  const capability = manifest.sharedVolumes
+    ? 'Shared volumes'
+    : manifest.smtp
+      ? 'SMTP servers'
+      : null
+  const required = capability ? capabilityOsVersion : OSVersion
   const requested = manifest.osVersion ?? required
   if (
-    manifest.sharedVolumes &&
+    capability &&
     StartOsVersion.parse(requested).compare(StartOsVersion.parse(required)) ===
       'less'
   ) {
-    throw new Error(`Shared volumes require StartOS ${required} or later`)
+    throw new Error(`${capability} require StartOS ${required} or later`)
   }
   return requested
 }
@@ -141,6 +146,7 @@ export function buildManifest<
     virtualNetworking: manifest.virtualNetworking ?? false,
     hardwareVirtualization: manifest.hardwareVirtualization ?? false,
     sharedVolumes: manifest.sharedVolumes ?? false,
+    smtp: manifest.smtp ?? false,
     plugins: manifest.plugins ?? [],
   }
 }

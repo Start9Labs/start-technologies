@@ -286,6 +286,7 @@ impl ServiceMap {
                                 db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
                             {
                                 let prev = pde.as_state_info().expect_installed()?.de()?;
+                                let opens_import = !prev.manifest.smtp && manifest.smtp;
                                 pde.as_state_info_mut().ser(&PackageState::Updating(
                                     UpdatingState {
                                         manifest: prev.manifest,
@@ -296,6 +297,9 @@ impl ServiceMap {
                                         },
                                     },
                                 ))?;
+                                if opens_import {
+                                    crate::smtp::open_import_window(db, &id)?;
+                                }
                             } else {
                                 let installing = InstallingState {
                                     installing_info: InstallingInfo {

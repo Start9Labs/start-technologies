@@ -21,6 +21,13 @@ about.commands-shared-volumes:
   fr_FR: "Commandes pour gérer les volumes partagés"
   pl_PL: "Polecenia do zarządzania współdzielonymi woluminami"
 
+about.commands-smtp:
+  en_US: "Commands for managing SMTP servers and assigning them to services"
+  de_DE: "Befehle zur Verwaltung von SMTP-Servern und ihrer Zuweisung zu Diensten"
+  es_ES: "Comandos para gestionar servidores SMTP y asignarlos a servicios"
+  fr_FR: "Commandes pour gérer les serveurs SMTP et les attribuer aux services"
+  pl_PL: "Polecenia do zarządzania serwerami SMTP i przypisywania ich do usług"
+
 about.container-action-clear:
   en_US: "Remove registered actions"
   de_DE: "Registrierte Aktionen entfernen"
@@ -238,6 +245,13 @@ about.container-get-shared-volumes:
   fr_FR: "Lister les volumes partagés accordés à ce service"
   pl_PL: "Wyświetl współdzielone woluminy przyznane tej usłudze"
 
+about.container-get-smtp:
+  en_US: "Display the SMTP server assigned to this service"
+  de_DE: "Den diesem Dienst zugewiesenen SMTP-Server anzeigen"
+  es_ES: "Mostrar el servidor SMTP asignado a este servicio"
+  fr_FR: "Afficher le serveur SMTP attribué à ce service"
+  pl_PL: "Wyświetl serwer SMTP przypisany do tej usługi"
+
 about.container-get-ssl-certificate:
   en_US: "Display a certificate chain for hostnames (JSON parameters on stdin)"
   de_DE: "Eine Zertifikatskette für Hostnamen anzeigen (JSON-Parameter über stdin)"
@@ -272,6 +286,13 @@ about.container-git-info:
   es_ES: "Mostrar el hash de git de la compilación de StartOS en ejecución"
   fr_FR: "Afficher le hash git de la version de StartOS en cours"
   pl_PL: "Wyświetl hash git uruchomionej kompilacji StartOS"
+
+about.container-import-smtp:
+  en_US: "Import this service's SMTP settings into the server's SMTP servers, from JSON on stdin"
+  de_DE: "Die SMTP-Einstellungen dieses Dienstes aus JSON auf stdin in die SMTP-Server des Servers importieren"
+  es_ES: "Importar la configuración SMTP de este servicio a los servidores SMTP del servidor, desde JSON en stdin"
+  fr_FR: "Importer les paramètres SMTP de ce service dans les serveurs SMTP du serveur, depuis du JSON sur stdin"
+  pl_PL: "Zaimportuj ustawienia SMTP tej usługi do serwerów SMTP serwera z JSON na stdin"
 
 about.container-list-service-interfaces:
   en_US: "List a service's interfaces"
@@ -615,6 +636,13 @@ about.rename-shared-volume:
   es_ES: "Renombrar un volumen compartido"
   fr_FR: "Renommer un volume partagé"
   pl_PL: "Zmień nazwę współdzielonego woluminu"
+
+about.rename-smtp-server:
+  en_US: "Rename an SMTP server"
+  de_DE: "Einen SMTP-Server umbenennen"
+  es_ES: "Cambiar el nombre de un servidor SMTP"
+  fr_FR: "Renommer un serveur SMTP"
+  pl_PL: "Zmień nazwę serwera SMTP"
 
 about.set-nut:
   en_US: "Configure UPS monitoring with Network UPS Tools"
@@ -5110,6 +5138,56 @@ shared-volumes.source-unavailable:
   fr_FR: "La source du volume est indisponible. Vérifiez la source, le réseau et les identifiants."
   pl_PL: "Źródło woluminu jest niedostępne. Sprawdź źródło, sieć i dane uwierzytelniające."
 
+# smtp.rs
+smtp.duplicate:
+  en_US: "This account is already set up as %{name}"
+  de_DE: "Dieses Konto ist bereits als %{name} eingerichtet"
+  es_ES: "Esta cuenta ya está configurada como %{name}"
+  fr_FR: "Ce compte est déjà configuré sous le nom %{name}"
+  pl_PL: "To konto jest już skonfigurowane jako %{name}"
+
+smtp.import-unparseable-from:
+  en_US: "Not importing SMTP settings whose from address is not valid"
+  de_DE: "SMTP-Einstellungen mit ungültiger Absenderadresse werden nicht importiert"
+  es_ES: "No se importa la configuración SMTP cuya dirección de remitente no es válida"
+  fr_FR: "Les paramètres SMTP dont l'adresse d'expéditeur n'est pas valide ne sont pas importés"
+  pl_PL: "Nie importuję ustawień SMTP z nieprawidłowym adresem nadawcy"
+
+smtp.imported-name:
+  en_US: "Imported %{time}"
+  de_DE: "Importiert %{time}"
+  es_ES: "Importado %{time}"
+  fr_FR: "Importé %{time}"
+  pl_PL: "Zaimportowany %{time}"
+
+smtp.in-use:
+  en_US: "SMTP server is used by %{packages}; remove it with --force to stop their email"
+  de_DE: "Der SMTP-Server wird von %{packages} verwendet; mit --force entfernen, um deren E-Mail-Versand zu beenden"
+  es_ES: "El servidor SMTP lo usan %{packages}; elimínelo con --force para detener su correo"
+  fr_FR: "Le serveur SMTP est utilisé par %{packages} ; supprimez-le avec --force pour arrêter leurs e-mails"
+  pl_PL: "Serwer SMTP jest używany przez %{packages}; usuń go z --force, aby zatrzymać ich pocztę"
+
+smtp.name-taken:
+  en_US: "An SMTP server named %{name} already exists"
+  de_DE: "Ein SMTP-Server namens %{name} existiert bereits"
+  es_ES: "Ya existe un servidor SMTP llamado %{name}"
+  fr_FR: "Un serveur SMTP nommé %{name} existe déjà"
+  pl_PL: "Serwer SMTP o nazwie %{name} już istnieje"
+
+smtp.name-required:
+  en_US: "SMTP server name is required"
+  de_DE: "Der Name des SMTP-Servers ist erforderlich"
+  es_ES: "El nombre del servidor SMTP es obligatorio"
+  fr_FR: "Le nom du serveur SMTP est obligatoire"
+  pl_PL: "Nazwa serwera SMTP jest wymagana"
+
+smtp.not-capable:
+  en_US: "%{package} does not support choosing an SMTP server"
+  de_DE: "%{package} unterstützt die Auswahl eines SMTP-Servers nicht"
+  es_ES: "%{package} no admite elegir un servidor SMTP"
+  fr_FR: "%{package} ne permet pas de choisir un serveur SMTP"
+  pl_PL: "%{package} nie obsługuje wyboru serwera SMTP"
+
 shutdown.beginning-restart:
   en_US: "Beginning server restart"
   de_DE: "Server-Neustart wird begonnen"
@@ -5543,7 +5621,6 @@ help.arg.address:
   es_ES: "Una dirección del vínculo (IP, <nombre>.local o dominio), con :puerto si sirve varios puertos; también se acepta un HostnameInfo en JSON"
   fr_FR: "Une adresse de la liaison (IP, <nom>.local ou domaine), avec :port si elle dessert plusieurs ports ; un HostnameInfo en JSON est aussi accepté"
   pl_PL: "Jeden z adresów powiązania (IP, <nazwa>.local lub domena), z :port, gdy obsługuje kilka portów; przyjmowany jest też HostnameInfo w JSON"
-
 
 help.arg.auth-key:
   en_US: "Device key to enroll, in DER64 or PEM form"
@@ -6399,7 +6476,6 @@ help.arg.pty-size:
   fr_FR: "Taille du terminal PTY (<lignes>:<cols>[:<x>:<y>])"
   pl_PL: "Rozmiar terminala PTY (<wiersze>:<kolumny>[:<x>:<y>])"
 
-
 help.arg.push-endpoint:
   en_US: "Push subscription endpoint URL"
   de_DE: "Endpunkt-URL des Push-Abonnements"
@@ -6610,6 +6686,27 @@ help.arg.smtp-from:
   fr_FR: "Adresse de l'expéditeur"
   pl_PL: "Adres nadawcy e-mail"
 
+help.arg.smtp-sender-account:
+  en_US: "Part of the service's address before the @"
+  de_DE: "Teil der Adresse des Dienstes vor dem @"
+  es_ES: "Parte de la dirección del servicio antes de la @"
+  fr_FR: "Partie de l'adresse du service avant le @"
+  pl_PL: "Część adresu usługi przed @"
+
+help.arg.smtp-sender-domain:
+  en_US: "Part of the service's address after the @"
+  de_DE: "Teil der Adresse des Dienstes nach dem @"
+  es_ES: "Parte de la dirección del servicio después de la @"
+  fr_FR: "Partie de l'adresse du service après le @"
+  pl_PL: "Część adresu usługi po @"
+
+help.arg.smtp-sender-name:
+  en_US: "Display name recipients see before the service's address"
+  de_DE: "Anzeigename, den Empfänger vor der Adresse des Dienstes sehen"
+  es_ES: "Nombre visible que los destinatarios ven antes de la dirección del servicio"
+  fr_FR: "Nom affiché que les destinataires voient avant l'adresse du service"
+  pl_PL: "Nazwa wyświetlana, którą odbiorcy widzą przed adresem usługi"
+
 help.arg.smtp-username:
   en_US: "SMTP authentication username"
   de_DE: "SMTP-Authentifizierungsbenutzername"
@@ -6631,6 +6728,13 @@ help.arg.smtp-port:
   fr_FR: "Port du serveur SMTP"
   pl_PL: "Port serwera SMTP"
 
+help.arg.smtp-remove-force:
+  en_US: "Remove the server even while services use it"
+  de_DE: "Den Server auch entfernen, wenn Dienste ihn verwenden"
+  es_ES: "Eliminar el servidor aunque haya servicios que lo usen"
+  fr_FR: "Supprimer le serveur même si des services l'utilisent"
+  pl_PL: "Usuń serwer, nawet jeśli korzystają z niego usługi"
+
 help.arg.smtp-host:
   en_US: "SMTP server hostname"
   de_DE: "SMTP-Server-Hostname"
@@ -6645,12 +6749,33 @@ help.arg.smtp-security:
   fr_FR: "Mode de sécurité de connexion (starttls ou tls)"
   pl_PL: "Tryb zabezpieczeń połączenia (starttls lub tls)"
 
+help.arg.smtp-server-id:
+  en_US: "SMTP server ID"
+  de_DE: "SMTP-Server-ID"
+  es_ES: "ID del servidor SMTP"
+  fr_FR: "ID du serveur SMTP"
+  pl_PL: "ID serwera SMTP"
+
+help.arg.smtp-server-name:
+  en_US: "Display name for the SMTP server"
+  de_DE: "Anzeigename des SMTP-Servers"
+  es_ES: "Nombre visible del servidor SMTP"
+  fr_FR: "Nom affiché du serveur SMTP"
+  pl_PL: "Wyświetlana nazwa serwera SMTP"
+
 help.arg.smtp-to:
   en_US: "Email recipient address"
   de_DE: "E-Mail-Empfängeradresse"
   es_ES: "Dirección del destinatario de correo"
   fr_FR: "Adresse du destinataire"
   pl_PL: "Adres odbiorcy e-mail"
+
+help.arg.smtp-update-password:
+  en_US: "New SMTP password; omit to keep the current one, empty to clear it"
+  de_DE: "Neues SMTP-Passwort; weglassen, um das aktuelle zu behalten, leer lassen, um es zu löschen"
+  es_ES: "Nueva contraseña SMTP; omítala para conservar la actual o déjela vacía para borrarla"
+  fr_FR: "Nouveau mot de passe SMTP ; omettez-le pour conserver l'actuel, laissez-le vide pour l'effacer"
+  pl_PL: "Nowe hasło SMTP; pomiń, aby zachować obecne, puste, aby je wyczyścić"
 
 help.arg.socket-path:
   en_US: "Path to Unix socket"
@@ -7155,7 +7280,6 @@ help.arg.internal-port:
   es_ES: "Número de puerto interno"
   fr_FR: "Numéro de port interne"
   pl_PL: "Numer portu wewnętrznego"
-
 
 help.arg.is-secure:
   en_US: "Whether the network reached through this gateway is trusted with unencrypted traffic"
@@ -7704,6 +7828,13 @@ about.add-signer:
   fr_FR: "Ajouter un signataire"
   pl_PL: "Dodaj sygnatariusza"
 
+about.add-smtp-server:
+  en_US: "Add an SMTP server"
+  de_DE: "Einen SMTP-Server hinzufügen"
+  es_ES: "Añadir un servidor SMTP"
+  fr_FR: "Ajouter un serveur SMTP"
+  pl_PL: "Dodaj serwer SMTP"
+
 about.add-ssh-key:
   en_US: "Add ssh key"
   de_DE: "SSH-Schlüssel hinzufügen"
@@ -7739,7 +7870,6 @@ about.add-wifi-ssid-password:
   fr_FR: "Ajouter un ssid et mot de passe wifi"
   pl_PL: "Dodaj ssid i hasło wifi"
 
-
 about.allow-gateway-infer-network-security:
   en_US: "Let StartOS decide whether a gateway's network is trusted with unencrypted traffic"
   de_DE: "StartOS entscheiden lassen, ob dem Netzwerk eines Gateways unverschlüsselter Datenverkehr anvertraut wird"
@@ -7753,6 +7883,13 @@ about.apply-available-update:
   es_ES: "Aplicar actualización disponible"
   fr_FR: "Appliquer la mise à jour disponible"
   pl_PL: "Zastosuj dostępną aktualizację"
+
+about.assign-smtp-server:
+  en_US: "Assign an SMTP server to a service"
+  de_DE: "Einem Dienst einen SMTP-Server zuweisen"
+  es_ES: "Asignar un servidor SMTP a un servicio"
+  fr_FR: "Attribuer un serveur SMTP à un service"
+  pl_PL: "Przypisz serwer SMTP do usługi"
 
 about.calculate-blake3-hash-for-file:
   en_US: "Calculate blake3 hash for a file"
@@ -7816,13 +7953,6 @@ about.clear-service-task:
   es_ES: "Borrar una tarea de servicio"
   fr_FR: "Effacer une tâche de service"
   pl_PL: "Wyczyść zadanie usługi"
-
-about.clear-smtp:
-  en_US: "Remove system smtp server and credentials"
-  de_DE: "System-SMTP-Server und Anmeldedaten entfernen"
-  es_ES: "Eliminar servidor smtp del sistema y credenciales"
-  fr_FR: "Supprimer le serveur smtp système et les identifiants"
-  pl_PL: "Usuń systemowy serwer smtp i dane uwierzytelniające"
 
 about.command-add-ui-record-db:
   en_US: "Command for adding UI record to db"
@@ -8720,7 +8850,6 @@ about.import-certificate-for-webserver:
   fr_FR: "Importer un certificat pour le serveur web"
   pl_PL: "Importuj certyfikat dla serwera internetowego"
 
-
 about.initialize-a-packaging-workspace:
   en_US: "Initialize a StartOS packaging workspace"
   de_DE: "Einen StartOS-Paketierungs-Arbeitsbereich initialisieren"
@@ -8909,6 +9038,13 @@ about.list-signers:
   es_ES: "Listar firmantes"
   fr_FR: "Lister les signataires"
   pl_PL: "Wyświetl sygnatariuszy"
+
+about.list-smtp-servers:
+  en_US: "List SMTP servers"
+  de_DE: "SMTP-Server auflisten"
+  es_ES: "Listar servidores SMTP"
+  fr_FR: "Lister les serveurs SMTP"
+  pl_PL: "Wyświetl serwery SMTP"
 
 about.list-ssh-keys:
   en_US: "List SSH keys"
@@ -9267,6 +9403,13 @@ about.remove-signer:
   fr_FR: "Supprimer le signataire et toutes ses autorisations"
   pl_PL: "Usuń sygnatariusza i wszystkie jego autoryzacje"
 
+about.remove-smtp-server:
+  en_US: "Remove an SMTP server"
+  de_DE: "Einen SMTP-Server entfernen"
+  es_ES: "Eliminar un servidor SMTP"
+  fr_FR: "Supprimer un serveur SMTP"
+  pl_PL: "Usuń serwer SMTP"
+
 about.remove-squashfs-registry:
   en_US: "Remove squashfs file from registry"
   de_DE: "Squashfs-Datei aus der Registry entfernen"
@@ -9547,7 +9690,6 @@ about.set-outbound-gateway-package:
   fr_FR: "Définir la passerelle sortante pour un package"
   pl_PL: "Ustaw bramę wychodzącą dla pakietu"
 
-
 about.set-registry-icon:
   en_US: "Set the registry icon"
   de_DE: "Das Registry-Symbol festlegen"
@@ -9582,13 +9724,6 @@ about.set-registry-trust-signers:
   es_ES: "Seleccionar los firmantes propuestos para confiar en paquetes; sin firmantes se borra la selección"
   fr_FR: "Sélectionner les signataires proposés pour la confiance des paquets ; sans signataires, effacer la sélection"
   pl_PL: "Wybierz podpisujących proponowanych do zaufania pakietom; brak podpisujących czyści wybór"
-
-about.set-smtp:
-  en_US: "Set SMTP configuration"
-  de_DE: "SMTP-Konfiguration festlegen"
-  es_ES: "Establecer configuración SMTP"
-  fr_FR: "Définir la configuration SMTP"
-  pl_PL: "Ustaw konfigurację SMTP"
 
 about.set-static-dns-servers:
   en_US: "Set static DNS servers"
@@ -9793,6 +9928,13 @@ about.test-smtp:
   fr_FR: "Tester la configuration SMTP"
   pl_PL: "Przetestuj konfigurację SMTP"
 
+about.test-smtp-server:
+  en_US: "Send a test email through an SMTP server"
+  de_DE: "Eine Test-E-Mail über einen SMTP-Server senden"
+  es_ES: "Enviar un correo de prueba a través de un servidor SMTP"
+  fr_FR: "Envoyer un e-mail de test via un serveur SMTP"
+  pl_PL: "Wyślij testową wiadomość e-mail przez serwer SMTP"
+
 about.tor-commands:
   en_US: "Tor commands"
   de_DE: "Tor-Befehle"
@@ -9806,6 +9948,13 @@ about.trust-custom-ca-root:
   es_ES: "Confiar en una raíz de CA personalizada para los procesos del host de StartOS"
   fr_FR: "Approuver une autorité de certification racine personnalisée pour les processus hôtes de StartOS"
   pl_PL: "Zaufaj niestandardowemu certyfikatowi głównemu CA dla procesów hosta StartOS"
+
+about.unassign-smtp-server:
+  en_US: "Remove a service's SMTP server"
+  de_DE: "Den SMTP-Server eines Dienstes entfernen"
+  es_ES: "Quitar el servidor SMTP de un servicio"
+  fr_FR: "Retirer le serveur SMTP d'un service"
+  pl_PL: "Usuń serwer SMTP usługi"
 
 about.unmount-backup-target:
   en_US: "Unmount a backup target"
@@ -9869,6 +10018,13 @@ about.update-port-forward-label:
   es_ES: "Actualizar la etiqueta de un reenvío de puerto"
   fr_FR: "Mettre à jour le libellé d'une redirection de port"
   pl_PL: "Zaktualizuj etykietę przekierowania portu"
+
+about.update-smtp-server:
+  en_US: "Update an SMTP server's connection and account"
+  de_DE: "Verbindung und Konto eines SMTP-Servers aktualisieren"
+  es_ES: "Actualizar la conexión y la cuenta de un servidor SMTP"
+  fr_FR: "Mettre à jour la connexion et le compte d'un serveur SMTP"
+  pl_PL: "Zaktualizuj połączenie i konto serwera SMTP"
 
 about.update-trusted-key:
   en_US: "Rename a trusted key and set what it is trusted for"

@@ -9,6 +9,7 @@ import {
   smtpInputSpec,
   smtpProviderVariants,
   systemSmtpSpec,
+  type SmtpSelection,
 } from '@start9labs/start-core/actions/input/inputSpecConstants'
 import {
   Action,
@@ -56,9 +57,11 @@ import { cooldownTrigger, onceTrigger, statusTrigger } from './trigger'
 import { defaultTrigger } from './trigger/defaultTrigger'
 import {
   GetOutboundGateway,
+  GetSmtp,
   GetSslCertificate,
   GetSystemSmtp,
   getRootCa,
+  importLegacySmtp,
   getServiceManifest,
   getSharedVolumes,
   nullIfEmpty,
@@ -154,6 +157,8 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       | 'clearCallbacks'
     type AlreadyExposed =
       | 'getSslCertificate'
+      | 'getSmtp'
+      | 'importSmtp'
       | 'getSystemSmtp'
       | 'getOutboundGateway'
       | 'getContainerIp'
@@ -624,8 +629,25 @@ export class StartSdk<Manifest extends T.SDKManifest> {
         },
       ) => new RangeInterfaceBuilder({ ...options, effects }),
       /**
-       * Get the system SMTP configuration with reactive subscription support.
-       * @param effects - The effects context
+       * The SMTP server the user assigned this service on its page, or `null` for none, with
+       * reactive subscription support. Requires `smtp: true` in the manifest.
+       */
+      getSmtp: (effects: Manifest extends { smtp: true } ? Effects : never) =>
+        new GetSmtp(effects),
+      smtp: {
+        /**
+         * Moves a selection stored by the deprecated `smtpInputSpec` into the server's SMTP
+         * servers and assigns it to this service. Call from the `up` migration of the first version
+         * that declares `smtp: true`. A retry returns the current assignment without updating it.
+         */
+        importLegacy: (
+          effects: Manifest extends { smtp: true } ? Effects : never,
+          selection: SmtpSelection | null | undefined,
+          options?: { from?: string | null; keepWindow?: boolean },
+        ) => importLegacySmtp(effects, selection, options),
+      },
+      /**
+       * @deprecated Declare `smtp: true` in the manifest and use `getSmtp`.
        */
       getSystemSmtp: <E extends Effects>(effects: E) =>
         new GetSystemSmtp(effects),

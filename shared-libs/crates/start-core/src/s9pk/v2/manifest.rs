@@ -39,6 +39,9 @@ pub struct Manifest {
     /// Enables user-managed grants to shared volumes; grants default to none.
     #[serde(default)]
     pub shared_volumes: bool,
+    /// Lets the user assign the service one of the server's SMTP servers; none is assigned by default.
+    #[serde(default)]
+    pub smtp: bool,
     #[serde(default)]
     pub dependencies: Dependencies,
     #[serde(default)]

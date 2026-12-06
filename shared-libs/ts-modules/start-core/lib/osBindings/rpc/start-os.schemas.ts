@@ -1310,6 +1310,34 @@ export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
     id: 'SmtpSecurity',
   })
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export const SmtpSender: z.ZodObject<{
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  account: z.ZodString
+  domain: z.ZodString
+}> = /* @__PURE__ */ object({
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  account: z.string(),
+  domain: z.string(),
+}).meta({
+  id: 'SmtpSender',
+  description:
+    'The address a service sends as, shown to recipients as `name <account@domain>`.',
+})
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export const SmtpServerId: z.ZodString = /* @__PURE__ */ z.string().meta({
+  id: 'SmtpServerId',
+  description: 'A 32-character uppercase base32 SMTP server identity.',
+})
 export const SshDeleteParams: z.ZodObject<{ fingerprint: z.ZodString }> =
   /* @__PURE__ */ object({ fingerprint: z.string() }).meta({
     id: 'SshDeleteParams',
@@ -1811,6 +1839,26 @@ export const AddPublicDomainParams: z.ZodObject<{
 }).meta({
   id: 'AddPublicDomainParams',
 })
+export const AddSmtpServerParams: z.ZodObject<{
+  name: z.ZodString
+  host: z.ZodString
+  port: z.ZodInt
+  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
+  username: z.ZodString
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  host: z.string(),
+  port: z.int(),
+  security: wire(SmtpSecurity.optional(), SmtpSecurity),
+  username: z.string(),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'AddSmtpServerParams',
+})
 export const AddTrustedKeyParams: z.ZodObject<{
   /**
    * Blank names each GPG key after its identity.
@@ -1899,6 +1947,17 @@ export const AlpnInfo: z.ZodArray<typeof MaybeUtf8String> = /* @__PURE__ */ z
     description:
       'The protocols a binding answers with, carried on the wire as the list itself.',
   })
+export const AssignSmtpServerParams: z.ZodObject<{
+  id: typeof SmtpServerId
+  packageId: typeof PackageId
+  from: typeof SmtpSender
+}> = /* @__PURE__ */ object({
+  id: SmtpServerId,
+  packageId: PackageId,
+  from: SmtpSender,
+}).meta({
+  id: 'AssignSmtpServerParams',
+})
 export const AttachParams: z.ZodObject<{
   id: typeof PackageId
   /**
@@ -3088,6 +3147,26 @@ export const RemoveKeyParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ keys: z.array(AnyVerifyingKey) }).meta({
   id: 'RemoveKeyParams',
 })
+export const RemoveSmtpServerParams: z.ZodObject<{
+  id: typeof SmtpServerId
+  /**
+   * Removes the server even while services use it.
+   */
+  force: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  id: SmtpServerId,
+  /**
+   * Removes the server even while services use it.
+   */
+  force: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description: 'Removes the server even while services use it.',
+    }),
+}).meta({
+  id: 'RemoveSmtpServerParams',
+})
 export const RemoveTunnelParams: z.ZodObject<{ id: typeof GatewayId }> =
   /* @__PURE__ */ object({ id: GatewayId }).meta({
     id: 'RemoveTunnelParams',
@@ -3103,6 +3182,12 @@ export const RenameSharedVolumeParams: z.ZodObject<{
   name: z.ZodString
 }> = /* @__PURE__ */ object({ id: SharedVolumeId, name: z.string() }).meta({
   id: 'RenameSharedVolumeParams',
+})
+export const RenameSmtpServerParams: z.ZodObject<{
+  id: typeof SmtpServerId
+  name: z.ZodString
+}> = /* @__PURE__ */ object({ id: SmtpServerId, name: z.string() }).meta({
+  id: 'RenameSmtpServerParams',
 })
 export const RenameTargetParams: z.ZodObject<{
   id: typeof BackupTargetId
@@ -3379,69 +3464,10 @@ export const SideloadResponse: z.ZodObject<{
 }).meta({
   id: 'SideloadResponse',
 })
-export const SmtpValue: z.ZodCodec<
-  z.ZodIntersection<
-    z.ZodIntersection<
-      z.ZodObject<{
-        host: z.ZodOptional<z.ZodString>
-        server: z.ZodOptional<z.ZodString>
-        port: z.ZodInt
-        from: z.ZodString
-        login: z.ZodOptional<z.ZodString>
-        username: z.ZodOptional<z.ZodString>
-        password: z.ZodOptional<z.ZodNullable<z.ZodString>>
-        security: z.ZodOptional<typeof SmtpSecurity>
-      }>,
-      z.ZodUnion<
-        readonly [
-          z.ZodObject<{ host: z.ZodString }>,
-          z.ZodObject<{ server: z.ZodString }>,
-        ]
-      >
-    >,
-    z.ZodUnion<
-      readonly [
-        z.ZodObject<{ login: z.ZodString }>,
-        z.ZodObject<{ username: z.ZodString }>,
-      ]
-    >
-  >,
-  z.ZodObject<{
-    host: z.ZodString
-    port: z.ZodInt
-    from: z.ZodString
-    username: z.ZodString
-    password: z.ZodNullable<z.ZodString>
-    security: typeof SmtpSecurity
-  }>
-> = /* @__PURE__ */ wire(
-  z.intersection(
-    z.intersection(
-      object({
-        host: z.string().optional(),
-        server: z.string().optional(),
-        port: z.int(),
-        from: z.string(),
-        login: z.string().optional(),
-        username: z.string().optional(),
-        password: z.string().nullable().optional(),
-        security: SmtpSecurity.optional(),
-      }),
-      z.union([object({ host: z.string() }), object({ server: z.string() })]),
-    ),
-    z.union([object({ login: z.string() }), object({ username: z.string() })]),
-  ),
-  object({
-    host: z.string(),
-    port: z.int(),
-    from: z.string(),
-    username: z.string(),
-    password: z.string().nullable(),
-    security: SmtpSecurity,
-  }),
-).meta({
-  id: 'SmtpValue',
-})
+export const SmtpAssignment: z.ZodObject<{ from: typeof SmtpSender }> =
+  /* @__PURE__ */ object({ from: SmtpSender }).meta({
+    id: 'SmtpAssignment',
+  })
 export const SshAddParams: z.ZodObject<{ key: typeof SshPubKey }> =
   /* @__PURE__ */ object({ key: SshPubKey }).meta({
     id: 'SshAddParams',
@@ -3535,6 +3561,17 @@ export const TestSmtpParams: z.ZodObject<{
 }).meta({
   id: 'TestSmtpParams',
 })
+export const TestSmtpServerParams: z.ZodObject<{
+  id: typeof SmtpServerId
+  from: z.ZodString
+  to: z.ZodString
+}> = /* @__PURE__ */ object({
+  id: SmtpServerId,
+  from: z.string(),
+  to: z.string(),
+}).meta({
+  id: 'TestSmtpServerParams',
+})
 export const TransportWire: z.ZodUnion<
   readonly [typeof TransportProtocol, z.ZodArray<typeof TransportProtocol>]
 > = /* @__PURE__ */ z
@@ -3548,6 +3585,11 @@ export const UmountParams: z.ZodObject<{
   targetId: BackupTargetId.nullable().default(() => null),
 }).meta({
   id: 'UmountParams',
+})
+export const UnassignSmtpServerParams: z.ZodObject<{
+  packageId: typeof PackageId
+}> = /* @__PURE__ */ object({ packageId: PackageId }).meta({
+  id: 'UnassignSmtpServerParams',
 })
 export const UninstallParams: z.ZodObject<{
   id: typeof PackageId
@@ -3618,6 +3660,49 @@ export const UpdateCifsTargetParams: z.ZodObject<{
     }),
 }).meta({
   id: 'UpdateCifsTargetParams',
+})
+export const UpdateSmtpServerParams: z.ZodObject<{
+  id: typeof SmtpServerId
+  /**
+   * Omitted keeps the stored label.
+   */
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  host: z.ZodString
+  port: z.ZodInt
+  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
+  username: z.ZodString
+  /**
+   * Omitted keeps the stored password; empty clears it.
+   */
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  id: SmtpServerId,
+  /**
+   * Omitted keeps the stored label.
+   */
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored label.',
+    }),
+  host: z.string(),
+  port: z.int(),
+  security: wire(SmtpSecurity.optional(), SmtpSecurity),
+  username: z.string(),
+  /**
+   * Omitted keeps the stored password; empty clears it.
+   */
+  password: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored password; empty clears it.',
+    }),
+}).meta({
+  id: 'UpdateSmtpServerParams',
 })
 export const UpdateSystemRes: z.ZodObject<{
   target: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -4331,6 +4416,23 @@ export const SideloadParams: z.ZodObject<{
     }),
 }).meta({
   id: 'SideloadParams',
+})
+export const SmtpServer: z.ZodObject<{
+  name: z.ZodString
+  host: z.ZodString
+  port: z.ZodInt
+  security: z.ZodCodec<z.ZodOptional<typeof SmtpSecurity>, typeof SmtpSecurity>
+  username: z.ZodString
+  assignments: z.ZodDefault<z.ZodRecord<z.ZodString, typeof SmtpAssignment>>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  host: z.string(),
+  port: z.int(),
+  security: wire(SmtpSecurity.optional(), SmtpSecurity),
+  username: z.string(),
+  assignments: z.record(z.string(), SmtpAssignment).default(() => ({})),
+}).meta({
+  id: 'SmtpServer',
 })
 export const SubscribeParams: z.ZodIntersection<
   z.ZodObject<{
@@ -6266,12 +6368,6 @@ export const Api = {
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
-        'clear-smtp': {
-          _PARAMS: /* @__PURE__ */ empty,
-          _RETURN: /* @__PURE__ */ z.null(),
-          _ITEM: /* @__PURE__ */ z.never(),
-          _FINAL: /* @__PURE__ */ z.null(),
-        },
         'device-info': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             object({ format: IoFormat.nullable().default(() => null) }),
@@ -6700,12 +6796,6 @@ export const Api = {
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
-        'set-smtp': {
-          _PARAMS: /* @__PURE__ */ SmtpValue,
-          _RETURN: /* @__PURE__ */ z.null(),
-          _ITEM: /* @__PURE__ */ z.never(),
-          _FINAL: /* @__PURE__ */ z.null(),
-        },
         shutdown: {
           _PARAMS: /* @__PURE__ */ ShutdownParams,
           _RETURN: /* @__PURE__ */ z.null(),
@@ -6808,6 +6898,71 @@ export const Api = {
       _CHILDREN: {
         cifs: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
         disk: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+      },
+    },
+    smtp: {
+      _PARAMS: /* @__PURE__ */ empty,
+      _CHILDREN: {
+        add: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            AddSmtpServerParams,
+          ),
+          _RETURN: /* @__PURE__ */ SmtpServerId,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        assign: {
+          _PARAMS: /* @__PURE__ */ AssignSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        list: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ z.record(z.string(), SmtpServer),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        remove: {
+          _PARAMS: /* @__PURE__ */ RemoveSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        rename: {
+          _PARAMS: /* @__PURE__ */ RenameSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        test: {
+          _PARAMS: /* @__PURE__ */ TestSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        unassign: {
+          _PARAMS: /* @__PURE__ */ UnassignSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        update: {
+          _PARAMS: /* @__PURE__ */ UpdateSmtpServerParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
       },
     },
     ssh: {
