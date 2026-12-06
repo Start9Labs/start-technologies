@@ -18,7 +18,7 @@
 
 If `compress()` succeeded (wrote patched state to disk) but a later step failed, `Drop` rolled back the in-memory state while the on-disk state already reflected the patch. On next startup, the file replayed the patch, creating a permanent divergence.
 
-**Fix:** Rewrote `compress()` with three explicit phases (atomic backup, main file rewrite, non-fatal backup removal). Return type changed to `Result<bool, Error>` so the caller knows whether undo is safe. If the backup was committed, `TentativeUpdated` disarms the undo.
+**Fix:** A write commits at its synced append. Compaction replaces the log with a snapshot of the same committed revision. The store reports a failed write only after confirming rollback.
 
 #### 3. `push_start_idx` doesn't update existing segment ranges — FIXED
 
@@ -90,7 +90,7 @@ If multiple revisions queued up, the `Stream` implementation applied one at a ti
 
 If `remove_file(bak)` failed after the main file was successfully rewritten, the error propagated. On next open, `Store::open` saw the stale `.bak` file and renamed it over the successfully compacted main file.
 
-**Fix:** Backup removal is now non-fatal (`let _ = ...`). A leftover backup is harmlessly replayed on restart since it matches the main file content.
+**Fix:** Compaction installs a snapshot directly at the store path. Open recovers legacy backups before any appends.
 
 #### 11. `DbWatch::sync` permanently desynchronizes on patch error — IGNORED
 
@@ -138,7 +138,7 @@ All `watch$` overloads claimed `NonNullable<...>`, but runtime values can be `nu
 
 Entries were inserted on open but never cleaned up on close. Unbounded growth over the lifetime of a process that opens many different database files.
 
-**Fix:** `Store::close()` now removes the entry from `OPEN_STORES`.
+**Fix:** `FdLock` excludes concurrent openers without a process-local map.
 
 #### 16. `Broadcast::send` clones patches per subscriber under write lock — DEFERRED
 
