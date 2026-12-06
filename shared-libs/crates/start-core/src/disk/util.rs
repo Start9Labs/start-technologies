@@ -11,6 +11,7 @@ use nom::combinator::{opt, rest};
 use nom::sequence::{pair, preceded, terminated};
 use nom::{AsChar, IResult, Parser};
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tracing::instrument;
@@ -24,7 +25,7 @@ use crate::hostname::ServerHostname;
 use crate::prelude::*;
 use crate::util::Invoke;
 use crate::util::io::blocking_fs;
-use crate::util::serde::IoFormat;
+use crate::util::serde::read_json_bounded;
 
 #[cfg(test)]
 mod tests;
@@ -84,11 +85,7 @@ pub async fn has_legacy_backup(mountpoint: impl AsRef<Path>, server_id: &str) ->
         .is_ok_and(|m| m.kind == Kind::Dir)
 }
 
-/// `unencrypted-metadata.json` as stored on a backup target, and the only place
-/// `password_hash`/`wrapped_key` may live. Together they are exactly what an attacker
-/// needs to crack the password offline and then unwrap the backup's encryption key, so
-/// this type must never be serialized to a client — the API hands out
-/// [`StartOsRecoveryInfo`] instead.
+/// Contains key material; client responses use `StartOsRecoveryInfo`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupUnencryptedMetadata {
@@ -114,6 +111,9 @@ impl From<BackupUnencryptedMetadata> for StartOsRecoveryInfo {
             hostname: meta.hostname,
             version: meta.version,
             timestamp: meta.timestamp,
+            scheduled: false,
+            server_id: None,
+            has_system_backup: Some(true),
             format_status: Default::default(),
         }
     }
@@ -128,6 +128,12 @@ pub struct StartOsRecoveryInfo {
     pub version: exver::Version,
     pub timestamp: DateTime<Utc>,
     #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub has_system_backup: Option<bool>,
+    #[serde(default)]
     pub format_status: backup_fs_protocol::FormatStatus,
 }
 
@@ -136,9 +142,14 @@ rpc_toolkit::ts_export!(StartOsRecoveryInfo, namespaces = [""]);
 
 const DISK_PATH: &str = "/dev/disk/by-path";
 const SYS_BLOCK_PATH: &str = "/sys/block";
-/// EFI System Partition type ids as reported by `lsblk -no PARTTYPE`: the GPT
-/// partition type GUID and the MBR partition type.
+/// GPT and MBR partition types reported by `lsblk -no PARTTYPE`.
 const ESP_PART_TYPES: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
+
+/// Recovery metadata contains only scalar identity and key-wrapping fields.
+pub(crate) const MAX_BACKUP_RECOVERY_METADATA_BYTES: u64 = 1024 * 1024;
+/// Encrypted target metadata may contain histories for many services and snapshots.
+pub(crate) const MAX_BACKUP_TARGET_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BACKUP_RECOVERY_ENTRIES: usize = 1024;
 
 lazy_static::lazy_static! {
     static ref PARTITION_REGEX: Regex = Regex::new("-part[0-9]+$").unwrap();
@@ -366,15 +377,25 @@ pub async fn pvscan() -> Result<BTreeMap<PathBuf, Option<InternedString>>, Error
 pub async fn recovery_info(
     mountpoint: impl AsRef<Path>,
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
+    recovery_info_with_limit(mountpoint.as_ref(), MAX_BACKUP_RECOVERY_ENTRIES).await
+}
+
+async fn recovery_info_with_limit(
+    mountpoint: &Path,
+    max_entries: usize,
+) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
     use std::io::ErrorKind as IoErrorKind;
 
-    let root = mountpoint.as_ref().to_owned();
+    let root = mountpoint.to_owned();
     let listing = blocking_fs(
         move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
             Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
             backups => {
                 let backups = backups?;
-                Ok(Some((backups.read_dir("")?, backups)))
+                Ok(Some((
+                    backups.read_dir_up_to("", max_entries.saturating_add(1))?,
+                    backups,
+                )))
             }
         },
     )
@@ -382,14 +403,29 @@ pub async fn recovery_info(
     let Some((entries, backups)) = listing else {
         return Ok(BTreeMap::new());
     };
+    if entries.len() > max_entries {
+        return Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "disk.util.too-many-recovery-entries",
+                    limit = max_entries,
+                    path = backups.path().display()
+                )
+            ),
+            ErrorKind::Backup,
+        ));
+    }
     let mut res = BTreeMap::new();
     for entry in entries {
         let (Kind::Dir, Ok(server_id)) = (entry.kind, entry.name.into_string()) else {
             continue;
         };
-        let (backups, name) = (backups.try_clone()?, server_id.clone());
+        let scheduled_server = server_id.strip_suffix(super::SCHEDULED_BACKUP_DIR_SUFFIX);
+        let scheduled = scheduled_server.is_some();
+        let (backup_dir, name) = (backups.try_clone()?, server_id.clone());
         let candidate = blocking_fs(move || {
-            let dir = match backups.open_dir(&name) {
+            let dir = match backup_dir.open_dir(&name) {
                 Err(e)
                     if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::NotADirectory)
                         || e.raw_os_error() == Some(libc::ELOOP) =>
@@ -398,7 +434,7 @@ pub async fn recovery_info(
                 }
                 dir => dir?,
             };
-            let metadata = match dir.read(BackupUnencryptedMetadata::FILE_NAME) {
+            let metadata = match dir.open_file(BackupUnencryptedMetadata::FILE_NAME) {
                 Err(e)
                     if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData)
                         || e.raw_os_error() == Some(libc::ELOOP) =>
@@ -407,18 +443,37 @@ pub async fn recovery_info(
                 }
                 metadata => metadata?,
             };
-            Ok(Some((
-                metadata,
-                dir.open_dir(super::ENCRYPTED_DATA_DIR).ok(),
-            )))
+            let crypt = if scheduled {
+                None
+            } else {
+                dir.open_dir(super::ENCRYPTED_DATA_DIR).ok()
+            };
+            Ok(Some((metadata, crypt)))
         })
         .await?;
         let Some((metadata, crypt)) = candidate else {
             continue;
         };
-        let mut info: StartOsRecoveryInfo = IoFormat::Json
-            .from_slice::<BackupUnencryptedMetadata>(&metadata)?
-            .into();
+        let directory = backups.path().join(&server_id);
+        if let Some(scheduled_server) = scheduled_server {
+            let recovery: crate::backup::scheduled::ScheduledBackupRecoveryInfo =
+                decode_recovery_metadata(metadata, &directory).await?;
+            let info = StartOsRecoveryInfo {
+                hostname: recovery.hostname,
+                version: recovery.version,
+                timestamp: recovery.timestamp,
+                scheduled: true,
+                server_id: Some(scheduled_server.to_owned()),
+                has_system_backup: recovery.has_system_backup,
+                format_status: Default::default(),
+            };
+            res.insert(server_id, info);
+            continue;
+        }
+        let metadata: BackupUnencryptedMetadata =
+            decode_recovery_metadata(metadata, &directory).await?;
+        let mut info = StartOsRecoveryInfo::from(metadata);
+        info.server_id = Some(server_id.clone());
         info.format_status = match crypt {
             Some(crypt) => {
                 match super::mount::filesystem::backupfs::inspect(&crypt.pinned_path()).await {
@@ -436,8 +491,18 @@ pub async fn recovery_info(
     Ok(res)
 }
 
-/// Returns the canonical path of the source device for a given mount point,
-/// or None if the mount point doesn't exist or isn't mounted.
+pub(crate) async fn decode_recovery_metadata<T: DeserializeOwned>(
+    file: std::fs::File,
+    directory: &Path,
+) -> Result<T, Error> {
+    read_json_bounded(
+        tokio::fs::File::from_std(file),
+        &directory.join(BackupUnencryptedMetadata::FILE_NAME),
+        MAX_BACKUP_RECOVERY_METADATA_BYTES,
+    )
+    .await
+}
+
 #[instrument(skip_all)]
 pub async fn get_mount_source(mountpoint: impl AsRef<Path>) -> Result<Option<PathBuf>, Error> {
     let mounts_content = tokio::fs::read_to_string("/proc/mounts")
@@ -451,7 +516,6 @@ pub async fn get_mount_source(mountpoint: impl AsRef<Path>) -> Result<Option<Pat
         let mount = parts.next();
         if let (Some(source), Some(mount)) = (source, mount) {
             if Path::new(mount) == mountpoint {
-                // Try to canonicalize the source path
                 if let Ok(canonical) = tokio::fs::canonicalize(source).await {
                     return Ok(Some(canonical));
                 }
@@ -900,4 +964,139 @@ fn test_pvscan_parser() {
     println!("{:?}", parse_pvscan_output(s2));
     println!("{:?}", parse_pvscan_output(s3));
     println!("{:?}", parse_pvscan_output(s4));
+}
+
+#[test]
+fn recovery_info_accepts_metadata_without_format_status() {
+    let recovery: StartOsRecoveryInfo = serde_json::from_value(serde_json::json!({
+        "hostname": "server",
+        "version": "0.4.0",
+        "timestamp": "2026-01-01T00:00:00Z",
+    }))
+    .unwrap();
+    assert_eq!(
+        recovery.format_status,
+        backup_fs_protocol::FormatStatus::Unknown
+    );
+    assert!(!recovery.scheduled);
+}
+
+#[tokio::test]
+async fn recovery_info_rejects_oversized_scheduled_and_legacy_metadata() {
+    let root = PathBuf::from(format!(
+        "/tmp/start-core-recovery-metadata-{}",
+        std::process::id()
+    ));
+    let backup_root = root.join(super::BACKUP_DIR_NAME);
+    let oversized = vec![b' '; MAX_BACKUP_RECOVERY_METADATA_BYTES as usize + 1];
+
+    let scheduled = backup_root.join("server.automatic");
+    tokio::fs::create_dir_all(&scheduled).await.unwrap();
+    tokio::fs::write(scheduled.join("unencrypted-metadata.json"), &oversized)
+        .await
+        .unwrap();
+    let error = recovery_info(&root).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Filesystem);
+    assert!(error.to_string().contains("size limit"));
+
+    tokio::fs::remove_dir_all(&backup_root).await.unwrap();
+    let legacy = backup_root.join("server");
+    tokio::fs::create_dir_all(&legacy).await.unwrap();
+    tokio::fs::write(legacy.join("unencrypted-metadata.json"), &oversized)
+        .await
+        .unwrap();
+    let error = recovery_info(&root).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Filesystem);
+    assert!(error.to_string().contains("size limit"));
+
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_info_rejects_entry_limit_plus_one() {
+    let root = PathBuf::from(format!(
+        "/tmp/start-core-recovery-entries-{}",
+        std::process::id()
+    ));
+    let backup_root = root.join(super::BACKUP_DIR_NAME);
+    tokio::fs::create_dir_all(&backup_root).await.unwrap();
+    for entry in ["one", "two", "three"] {
+        tokio::fs::create_dir(backup_root.join(entry))
+            .await
+            .unwrap();
+    }
+
+    let error = recovery_info_with_limit(&root, 2).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Backup);
+    assert!(
+        error.to_string().contains(
+            t!(
+                "disk.util.too-many-recovery-entries",
+                limit = 2,
+                path = backup_root.display()
+            )
+            .as_ref()
+        )
+    );
+
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_info_marks_scheduled_backups() {
+    let root = PathBuf::from(format!(
+        "/tmp/start-core-scheduled-recovery-info-{}",
+        std::process::id()
+    ));
+    let scheduled = root.join(super::BACKUP_DIR_NAME).join("server.automatic");
+    tokio::fs::create_dir_all(&scheduled).await.unwrap();
+    tokio::fs::write(
+        scheduled.join("unencrypted-metadata.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "targetInstanceId": "target",
+            "hostname": "server",
+            "version": "0.4.0",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "passwordHash": "hash",
+            "wrappedKey": "key",
+            "hasSystemBackup": true
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let service_only = root
+        .join(super::BACKUP_DIR_NAME)
+        .join("service-only.automatic");
+    tokio::fs::create_dir_all(&service_only).await.unwrap();
+    tokio::fs::write(
+        service_only.join("unencrypted-metadata.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "targetInstanceId": "target",
+            "hostname": "service-only",
+            "version": "0.4.0",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "passwordHash": "hash",
+            "wrappedKey": "key",
+            "hasSystemBackup": false
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let info = recovery_info(&root).await.unwrap();
+    assert!(info["server.automatic"].scheduled);
+    assert_eq!(
+        info["server.automatic"].server_id.as_deref(),
+        Some("server")
+    );
+    assert_eq!(info["server.automatic"].has_system_backup, Some(true));
+    assert!(info["service-only.automatic"].scheduled);
+    assert_eq!(
+        info["service-only.automatic"].has_system_backup,
+        Some(false)
+    );
+
+    tokio::fs::remove_dir_all(root).await.unwrap();
 }
