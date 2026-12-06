@@ -125,9 +125,14 @@ pub(crate) fn lstat(dir: &Fd, name: &OsStr) -> io::Result<Metadata> {
     )?))
 }
 
-pub(crate) fn read_dir(dir: &Fd) -> io::Result<Vec<Entry>> {
+pub(crate) fn read_dir(
+    dir: &Fd,
+    checkpoint: &mut impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<Entry>> {
+    checkpoint()?;
     let mut entries = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir.as_fd())? {
+        checkpoint()?;
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         if name == "." || name == ".." {

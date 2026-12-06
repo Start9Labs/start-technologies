@@ -19,8 +19,9 @@ use crate::disk::mount::guard::SubPath;
 use crate::disk::util::BackupUnencryptedMetadata;
 use crate::disk::{BACKUP_DIR_NAME, ENCRYPTED_DATA_DIR};
 use crate::prelude::*;
+use crate::util::cleanup::spawn_filesystem_cleanup;
 use crate::util::crypto::{unwrap_backup_key, wrap_backup_key};
-use crate::util::io::{AtomicFile, blocking_fs};
+use crate::util::io::{AtomicFile, blocking_fs, blocking_fs_at};
 use crate::util::serde::IoFormat;
 
 const KEY_LOCK: &str = ".key.lock";
@@ -50,9 +51,7 @@ fn found<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
 /// Opens the target root and creates the server's backup directory beneath it.
 async fn create_backup_directory(root: &Path, server_id: &str) -> Result<(Dir, Dir), Error> {
     let relative = backup_directory(server_id)?;
-    let root = root.to_owned();
-    blocking_fs(move || {
-        let root = Dir::open(root)?;
+    blocking_fs_at(root, move |root| {
         let directory = root.create_dir_all(&relative)?;
         Ok((root, directory))
     })
@@ -61,8 +60,7 @@ async fn create_backup_directory(root: &Path, server_id: &str) -> Result<(Dir, D
 
 async fn find_backup_directory(root: &Path, server_id: &str) -> Result<Option<Dir>, Error> {
     let relative = backup_directory(server_id)?;
-    let root = root.to_owned();
-    blocking_fs(move || found(Dir::open(root)?.open_dir(&relative))).await
+    blocking_fs_at(root, move |root| found(root.open_dir(&relative))).await
 }
 
 async fn read_unencrypted_metadata(
@@ -411,7 +409,10 @@ impl<G: GenericMountGuard> Drop for BackupMountGuard<G> {
         drop(self.backup_directory.take());
         let first = self.encrypted_guard.take();
         let second = self.backup_disk_mount_guard.take();
-        tokio::spawn(async move {
+        if first.is_none() && second.is_none() {
+            return;
+        }
+        let _ = spawn_filesystem_cleanup(async move {
             if let Some(guard) = first {
                 sync_directory(guard.path()).await.log_err();
                 guard.unmount().await.log_err();
@@ -475,6 +476,75 @@ mod tests {
         };
         save_at(path, &metadata).await.unwrap();
         metadata
+    }
+
+    #[tokio::test]
+    async fn dropped_backup_cleanup_joins_unmount_and_its_destructor_cleanup() {
+        use tokio::sync::oneshot;
+
+        use crate::util::cleanup::{FILESYSTEM_CLEANUP_TEST_LOCK, wait_for_filesystem_cleanup};
+
+        #[derive(Debug)]
+        struct DelayedMount {
+            path: PathBuf,
+            started: Option<oneshot::Sender<()>>,
+            release: Option<oneshot::Receiver<()>>,
+            cleanup: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+        }
+        impl GenericMountGuard for DelayedMount {
+            fn path(&self) -> &Path {
+                &self.path
+            }
+            async fn unmount(mut self) -> Result<(), Error> {
+                self.started.take().unwrap().send(()).unwrap();
+                self.release.take().unwrap().await.unwrap();
+                Ok(())
+            }
+        }
+        impl Drop for DelayedMount {
+            fn drop(&mut self) {
+                if let Some((started, release)) = self.cleanup.take() {
+                    let _ = spawn_filesystem_cleanup(async move {
+                        started.send(()).unwrap();
+                        release.await.unwrap();
+                    });
+                }
+            }
+        }
+
+        let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+        wait_for_filesystem_cleanup().await;
+        let (started, running) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let (cleanup_started, cleanup_running) = oneshot::channel();
+        let (cleanup_release, cleanup_released) = oneshot::channel();
+        drop(BackupMountGuard {
+            backup_disk_mount_guard: Some(DelayedMount {
+                path: PathBuf::from("/unused-backup"),
+                started: Some(started),
+                release: Some(released),
+                cleanup: Some((cleanup_started, cleanup_released)),
+            }),
+            encrypted_guard: None,
+            enc_key: Zeroizing::new(String::new()),
+            server_id: String::new(),
+            backup_directory: None,
+            unencrypted_metadata: Default::default(),
+            metadata: Default::default(),
+        });
+        let teardown = wait_for_filesystem_cleanup();
+        tokio::pin!(teardown);
+        assert!(futures::poll!(&mut teardown).is_pending());
+        running.await.unwrap();
+
+        release.send(()).unwrap();
+        cleanup_running.await.unwrap();
+        assert!(futures::poll!(&mut teardown).is_pending());
+
+        cleanup_release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), teardown)
+            .await
+            .expect("teardown did not join transitive mount cleanup");
     }
 
     #[test]

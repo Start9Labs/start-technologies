@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use tracing::instrument;
 use url::Url;
 
 use crate::shutdown::Shutdown;
-use crate::util::io::{canonicalize, create_file};
+use crate::util::io::{blocking_fs, metadata_identity};
 use crate::util::serde::{deserialize_from_str, serialize_display};
 use crate::{Error, ErrorKind, ResultExt as _};
 
@@ -37,6 +37,7 @@ mod command_tests;
 pub mod actor;
 pub mod btrfs;
 pub mod clap;
+pub(crate) mod cleanup;
 pub mod clone;
 pub mod collections;
 pub mod cpupower;
@@ -692,30 +693,46 @@ impl<F: FnOnce() -> T, T> Drop for GeneralGuard<F, T> {
     }
 }
 
-pub struct FileLock(#[allow(unused)] OwnedMutexGuard<()>, Option<FdLock<File>>);
+/// Local contenders for one file wait outside the blocking pool until kernel unlock.
+pub struct FileLock(Option<HeldFileLock>);
+
+struct HeldFileLock {
+    fd: FdLock<std::fs::File>,
+    _permit: OwnedMutexGuard<()>,
+}
+
+impl HeldFileLock {
+    fn unlock(self) -> Result<(), fd_lock_rs::Error> {
+        self.fd.unlock(true).map(drop).map_err(|(_, error)| error)
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
-        if let Some(fd_lock) = self.1.take() {
-            tokio::task::spawn_blocking(|| fd_lock.unlock(true).map_err(|(_, e)| e).log_err());
+        if let Some(held) = self.0.take() {
+            let _ = cleanup::run_filesystem_blocking(move || held.unlock().log_err());
         }
     }
 }
+
 impl FileLock {
     #[instrument(skip_all)]
     pub async fn new(path: impl AsRef<Path> + Send + Sync, blocking: bool) -> Result<Self, Error> {
-        let path = canonicalize(path.as_ref(), true)
-            .await
-            .with_kind(ErrorKind::Filesystem)?;
-        let tex_guard = Self::internal_lock(path.clone(), blocking).await?;
-        let parent = path.parent().unwrap_or(Path::new("/"));
-        if tokio::fs::metadata(parent).await.is_err() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .with_ctx(|_| (crate::ErrorKind::Filesystem, parent.display().to_string()))?;
-        }
-        let f = create_file(&path).await?;
-        Self::lock_file(tex_guard, f, blocking).await
+        let path = path.as_ref();
+        let file = path.to_owned();
+        Self::lock_file(path, blocking, move || {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(file)
+        })
+        .await
     }
+
     /// Locks a file opened through a confined directory, creating it when missing.
     #[instrument(skip_all)]
     pub async fn new_in(
@@ -725,51 +742,68 @@ impl FileLock {
     ) -> Result<Self, Error> {
         let rel = rel.as_ref().to_owned();
         let path = dir.path().join(&rel);
-        let tex_guard = Self::internal_lock(path.clone(), blocking).await?;
         let dir = dir.try_clone()?;
-        let f = tokio::task::spawn_blocking(move || dir.open_or_create(&rel))
-            .await
-            .with_kind(crate::ErrorKind::Unknown)?
-            .with_ctx(|_| (crate::ErrorKind::Filesystem, path.display().to_string()))?;
-        Self::lock_file(tex_guard, File::from_std(f), blocking).await
+        Self::lock_file(&path, blocking, move || dir.open_or_create(rel)).await
     }
-    async fn internal_lock(path: PathBuf, blocking: bool) -> Result<OwnedMutexGuard<()>, Error> {
+
+    async fn internal_lock(
+        identity: (u64, u64),
+        blocking: bool,
+    ) -> Result<OwnedMutexGuard<()>, Error> {
         lazy_static! {
-            static ref INTERNAL_LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> =
+            static ref INTERNAL_LOCKS: Mutex<BTreeMap<(u64, u64), Weak<Mutex<()>>>> =
                 Mutex::new(BTreeMap::new());
         }
-        let tex = INTERNAL_LOCKS
-            .lock()
-            .await
-            .entry(path)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone();
+        let tex = {
+            let mut locks = INTERNAL_LOCKS.lock().await;
+            if let Some(tex) = locks.get(&identity).and_then(Weak::upgrade) {
+                tex
+            } else {
+                locks.retain(|_, tex| tex.strong_count() != 0);
+                let tex = Arc::new(Mutex::new(()));
+                locks.insert(identity, Arc::downgrade(&tex));
+                tex
+            }
+        };
         Ok(if blocking {
             tex.lock_owned().await
         } else {
-            tex.try_lock_owned()
-                .with_kind(crate::ErrorKind::Filesystem)?
+            tex.try_lock_owned().with_kind(ErrorKind::Filesystem)?
         })
     }
+
     async fn lock_file(
-        tex_guard: OwnedMutexGuard<()>,
-        f: File,
+        path: &Path,
         blocking: bool,
+        open: impl FnOnce() -> std::io::Result<std::fs::File> + Send + 'static,
     ) -> Result<Self, Error> {
-        let file_guard = tokio::task::spawn_blocking(move || {
-            fd_lock_rs::FdLock::lock(f, fd_lock_rs::LockType::Exclusive, blocking)
+        let (file, identity) = blocking_fs(move || {
+            let file = open()?;
+            let identity = metadata_identity(&file.metadata()?);
+            Ok((file, identity))
         })
         .await
-        .with_kind(crate::ErrorKind::Unknown)?
-        .with_kind(crate::ErrorKind::Filesystem)?;
-        Ok(FileLock(tex_guard, Some(file_guard)))
+        .with_ctx(|error| (error.kind, path.display().to_string()))?;
+        let permit = Self::internal_lock(identity, blocking).await?;
+        cleanup::run_filesystem_blocking(move || {
+            FdLock::lock(file, fd_lock_rs::LockType::Exclusive, blocking).map(|fd| {
+                Self(Some(HeldFileLock {
+                    fd,
+                    _permit: permit,
+                }))
+            })
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)?
+        .with_kind(ErrorKind::Filesystem)
     }
+
     pub async fn unlock(mut self) -> Result<(), Error> {
-        if let Some(fd_lock) = self.1.take() {
-            tokio::task::spawn_blocking(|| fd_lock.unlock(true).map_err(|(_, e)| e))
+        if let Some(held) = self.0.take() {
+            cleanup::run_filesystem_blocking(move || held.unlock())
                 .await
-                .with_kind(crate::ErrorKind::Unknown)?
-                .with_kind(crate::ErrorKind::Filesystem)?;
+                .with_kind(ErrorKind::Unknown)?
+                .with_kind(ErrorKind::Filesystem)?;
         }
         Ok(())
     }
