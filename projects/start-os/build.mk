@@ -1,6 +1,7 @@
 # When this product's build inputs change, mirror them into its entry in
 # .github/scripts/changed-products.mjs (see root AGENTS.md "Coupled changes").
 
+STARTOS_REPACK_ROOT := $(shell /bin/bash -c 'source projects/start-os/build/lib/scripts/os-image-store; startos_repack_root /media/startos')
 IMAGE_TYPE=$(shell if [ "$(PLATFORM)" = raspberrypi ]; then echo img; else echo iso; fi)
 FIRMWARE_ROMS := projects/start-os/build/firmware/$(PLATFORM) $(shell jq --raw-output '.[] | select(.platform[] | contains("$(PLATFORM)")) | "./projects/start-os/build/firmware/$(PLATFORM)/" + .id + ".rom.gz"' projects/start-os/build/lib/firmware.json)
 BUILD_SRC := $(call ls-files, projects/start-os/build/lib projects/start-os/build/etc) build/lib/scripts/forward-port build/lib/scripts/forward-port6 projects/start-os/build/lib/depends projects/start-os/build/lib/conflicts $(FIRMWARE_ROMS) projects/start-os/build/lib/migration-images/.done
@@ -32,15 +33,63 @@ backup-fs-test: $(call ls-files, projects/start-os/backup-fs/src) projects/start
 container-runtime-test: projects/start-os/container-runtime/node_modules/.package-lock.json $(call ls-files, projects/start-os/container-runtime/src) projects/start-os/container-runtime/package.json projects/start-os/container-runtime/tsconfig.json
 	cd projects/start-os/container-runtime && npm test
 
+.PHONY: start-os-mokutil-test start-os-fde-deps-test start-os-fde-uki-test
+start-os-mokutil-test: projects/start-os/build/image-recipe/with-debian-source $(call ls-files,projects/start-os/build/image-recipe/mokutil) projects/start-os/build/image-recipe/setup-user projects/start-os/build/tests/mokutil-install-test.sh projects/start-os/build/tests/image-user-test.sh projects/start-os/build/lib/scripts/enable-kiosk projects/start-os/build/tests/image-kiosk-test.sh projects/start-os/build/tests/mokutil-test.sh projects/start-os/build/tests/mokutil-test.mjs projects/start-os/build/tests/mokutil-fixture.mjs projects/start-os/build/tests/mokutil-file-fixture.c projects/start-os/build/tests/mokutil-file-fixture-build projects/start-os/build/tests/mokutil-cancel-test.mjs projects/start-os/build/tests/mokutil.Dockerfile projects/start-os/build/tests/mokutil-retained.Dockerfile
+	./projects/start-os/build/tests/mokutil-test.sh
+
+start-os-fde-deps-test: projects/start-os/build/tests/fde-deps-test.sh projects/start-os/build/dpkg-deps/uefi.platforms projects/start-os/build/dpkg-deps/generate.sh projects/start-os/build/dpkg-deps/depends projects/start-os/build/dpkg-deps/conflicts $(wildcard projects/start-os/build/dpkg-deps/*.depends)
+	./projects/start-os/build/tests/fde-deps-test.sh
+
+start-os-fde-uki-test: start-os-fde-deps-test projects/start-os/build/lib/scripts/fde-build-uki projects/start-os/build/tests/fde-uki-test.sh projects/start-os/build/tests/fde-uki.Dockerfile
+	./projects/start-os/build/tests/fde-uki-test.sh
+
+.PHONY: start-os-fde-software-test start-os-fde-tpm-test start-os-fde-profiles-test start-os-fde-capture-test start-os-fde-verification-targets-test
+start-os-fde-software-test: start-os-fde-tpm-test start-os-fde-profiles-test
+
+start-os-fde-tpm-test: start-core-test-binary
+	bash projects/start-os/build/tests/fde-tpm-test.sh "$(CORE_TEST_BINARY)"
+
+start-os-fde-profiles-test: start-core-test-binary
+	bash projects/start-os/build/tests/fde-profiles-test.sh "$(CORE_TEST_BINARY)"
+
+# This target runs on the exclusive managed guest with prebuilt, transferred inputs.
+start-os-fde-capture-test:
+	@test "$(STARTOS_TEST_MANAGED_GUEST)" = 1 || { echo 'Requires an exclusive managed StartOS guest; never run on the build host.' >&2; exit 1; }
+	@test -n "$(FDE_TEST_BINARY)" -a -n "$(FDE_STARTBOX)" -a -n "$(FDE_SOURCE_IMAGE)" || { echo 'Set FDE_TEST_BINARY, FDE_STARTBOX and FDE_SOURCE_IMAGE to existing guest paths.' >&2; exit 1; }
+	STARTOS_TEST_MANAGED_GUEST=1 FDE_IMAGE_SCRIPTS="$(FDE_IMAGE_SCRIPTS)" bash projects/start-os/build/tests/fde-capture-test.sh "$(FDE_TEST_BINARY)" "$(FDE_STARTBOX)" "$(FDE_SOURCE_IMAGE)" $(FDE_CAPTURE_TESTS)
+
+start-os-fde-verification-targets-test:
+	node --test projects/start-os/build/tests/fde-verification-targets.test.mjs
+
+start-os-scripts-test: start-os-fde-verification-targets-test
+
 .PHONY: start-os-upgrade-identity-test
-start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.test.mjs projects/start-os/build/lib/scripts/upgrade projects/start-os/build/lib/scripts/forget-server-identity shared-libs/crates/start-core/src/context/startup.rs shared-libs/crates/start-core/src/developer/mod.rs
+start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.test.mjs projects/start-os/build/lib/scripts/upgrade projects/start-os/build/lib/scripts/chroot-and-upgrade projects/start-os/build/lib/scripts/os-image-store projects/start-os/build/lib/scripts/forget-server-identity shared-libs/crates/start-core/src/context/startup.rs shared-libs/crates/start-core/src/developer/mod.rs
 	node --test projects/start-os/build/tests/upgrade-identity.test.mjs
 
+.PHONY: start-os-image-upload-test
+start-os-image-upload-test: projects/start-os/build/tests/image-upload.test.mjs projects/start-os/build/lib/scripts/receive-os-image projects/start-os/build/lib/scripts/os-image-store scripts/upload-os-image.sh scripts/update-from-gha.sh
+	node --test --test-timeout=15000 projects/start-os/build/tests/image-upload.test.mjs
+
+start-os-scripts-test: start-os-upgrade-identity-test start-os-image-upload-test
+
+.PHONY: start-os-grub-query-test
+start-os-grub-query-test: $(call ls-files,projects/start-os/build/image-recipe/grub-query) projects/start-os/build/tests/grub-query.Dockerfile projects/start-os/build/tests/grub-query-test.sh projects/start-os/build/tests/grub-query-test.mjs projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk
+	./projects/start-os/build/tests/grub-query-test.sh
+
+.PHONY: start-os-grub-query-source
+start-os-grub-query-source: projects/start-os/build/tests/grub-query-source.Dockerfile projects/start-os/build/image-recipe/with-debian-source
+	docker build --output type=local,dest=target/grub-query-source -f projects/start-os/build/tests/grub-query-source.Dockerfile .
+
+.PHONY: start-os-grub-probe-test
+start-os-grub-probe-test: projects/start-os/build/tests/grub-probe-test.sh projects/start-os/build/lib/scripts/grub-probe-eos
+	bash projects/start-os/build/tests/grub-probe-test.sh
+
 .PHONY: start-os-grub-test
-start-os-grub-test: projects/start-os/build/tests/grub-overrides-test.sh projects/start-os/build/lib/grub-user.cfg projects/start-os/build/lib/scripts/nvme-isolation-test projects/start-os/debian/postinst projects/start-os/build/image-recipe/raspberrypi/squashfs/etc/default/grub.d/raspberrypi.cfg
+start-os-grub-test: start-os-grub-probe-test projects/start-os/build/tests/grub-overrides-test.sh projects/start-os/build/lib/grub-user.cfg projects/start-os/build/lib/scripts/nvme-isolation-test projects/start-os/debian/postinst projects/start-os/build/image-recipe/raspberrypi/squashfs/etc/default/grub.d/raspberrypi.cfg
 	./projects/start-os/build/tests/grub-overrides-test.sh
 
-start-os-scripts-test: start-os-grub-test start-os-forward-transport-test start-os-upgrade-identity-test start-os-kbuild-test projects/start-os/build/tests/dns-config-test.sh projects/start-os/build/lib/resolved.conf projects/start-os/container-runtime/deb-install.sh projects/start-os/container-runtime/update-image.sh projects/start-os/build/lib/scripts/normalize-fstab projects/start-os/build/tests/normalize-fstab-test.sh projects/start-os/build/image-recipe/raspberrypi/img/usr/lib/startos/scripts/init_resize.sh projects/start-os/build/tests/init-resize-test.sh projects/start-os/build/image-recipe/build.sh projects/start-os/build/tests/backports-pref-test.sh projects/start-os/build/lib/scripts/gather-debug-info projects/start-os/debian/postinst projects/start-os/build/tests/crash-diagnostics-test.sh projects/start-os/build/tests/btrfsmaintenance-test.sh projects/start-os/build/dpkg-deps/depends projects/start-os/build/tests/runtime-package-upgrade-test.sh projects/start-os/build/tests/migration-images-test.sh projects/start-os/build/save-migration-images.sh
+start-os-scripts-test: start-os-mokutil-test start-os-grub-test start-os-fde-deps-test start-os-forward-transport-test start-os-kbuild-test projects/start-os/build/tests/dns-config-test.sh projects/start-os/build/lib/resolved.conf projects/start-os/container-runtime/deb-install.sh projects/start-os/container-runtime/update-image.sh projects/start-os/build/lib/scripts/normalize-fstab projects/start-os/build/tests/normalize-fstab-test.sh projects/start-os/build/image-recipe/raspberrypi/img/usr/lib/startos/scripts/init_resize.sh projects/start-os/build/tests/init-resize-test.sh projects/start-os/build/image-recipe/build.sh projects/start-os/build/tests/backports-pref-test.sh projects/start-os/build/lib/scripts/gather-debug-info projects/start-os/debian/postinst projects/start-os/build/tests/crash-diagnostics-test.sh projects/start-os/build/tests/btrfsmaintenance-test.sh projects/start-os/build/dpkg-deps/depends projects/start-os/build/tests/runtime-package-upgrade-test.sh projects/start-os/build/tests/migration-images-test.sh projects/start-os/build/save-migration-images.sh
 	./projects/start-os/build/tests/migration-images-test.sh
 	./projects/start-os/build/tests/normalize-fstab-test.sh
 	./projects/start-os/build/tests/init-resize-test.sh
@@ -49,6 +98,12 @@ start-os-scripts-test: start-os-grub-test start-os-forward-transport-test start-
 	./projects/start-os/build/tests/dns-config-test.sh
 	./projects/start-os/build/tests/btrfsmaintenance-test.sh
 	./projects/start-os/build/tests/runtime-package-upgrade-test.sh
+
+.PHONY: start-os-image-inputs-test
+start-os-image-inputs-test: projects/start-os/build/tests/image-inputs-test.sh build/common.mk
+	bash projects/start-os/build/tests/image-inputs-test.sh
+
+start-os-scripts-test: start-os-image-inputs-test
 
 .PHONY: start-os-forward-transport-test
 start-os-forward-transport-test: build/lib/scripts/forward-port build/lib/scripts/forward-port6 projects/start-os/build/tests/forward-transport-test.sh
@@ -168,30 +223,25 @@ start-os-wormhole-squashfs: results/$(BASENAME).squashfs
 start-os-update: $(STARTOS_TARGETS)
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
 	$(call ssh,'sudo /usr/lib/startos/scripts/chroot-and-upgrade --create')
-	$(MAKE) start-os-install REMOTE=$(REMOTE) SSHPASS=$(SSHPASS) DESTDIR=/media/startos/next PLATFORM=$(PLATFORM)
-	$(call ssh,'sudo /media/startos/next/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y $(shell cat ./projects/start-os/build/lib/depends)"')
+	$(MAKE) start-os-install REMOTE=$(REMOTE) SSHPASS=$(SSHPASS) DESTDIR=$(STARTOS_REPACK_ROOT) PLATFORM=$(PLATFORM)
+	$(call ssh,'sudo $(STARTOS_REPACK_ROOT)/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y $(shell cat ./projects/start-os/build/lib/depends)"')
 
 start-os-update-startbox: target/$(RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startbox # only update binary (faster than full update)
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
 	$(call ssh,'sudo /usr/lib/startos/scripts/chroot-and-upgrade --create')
-	$(call cp,target/$(RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startbox,/media/startos/next/usr/bin/startbox)
-	$(call ssh,'sudo /media/startos/next/usr/lib/startos/scripts/chroot-and-upgrade --no-sync true')
+	$(call cp,target/$(RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startbox,$(STARTOS_REPACK_ROOT)/usr/bin/startbox)
+	$(call ssh,'sudo $(STARTOS_REPACK_ROOT)/usr/lib/startos/scripts/chroot-and-upgrade --no-sync true')
 
 start-os-update-deb: results/$(BASENAME).deb # better than update, but only available from debian
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
 	$(call ssh,'sudo /usr/lib/startos/scripts/chroot-and-upgrade --create')
-	$(call mkdir,/media/startos/next/var/tmp/startos-deb)
-	$(call cp,results/$(BASENAME).deb,/media/startos/next/var/tmp/startos-deb/$(BASENAME).deb)
-	$(call ssh,'sudo /media/startos/next/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y --reinstall /var/tmp/startos-deb/$(BASENAME).deb"')
+	$(call mkdir,$(STARTOS_REPACK_ROOT)/var/tmp/startos-deb)
+	$(call cp,results/$(BASENAME).deb,$(STARTOS_REPACK_ROOT)/var/tmp/startos-deb/$(BASENAME).deb)
+	$(call ssh,'sudo $(STARTOS_REPACK_ROOT)/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y --reinstall /var/tmp/startos-deb/$(BASENAME).deb"')
 
 start-os-update-squashfs: results/$(BASENAME).squashfs
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
-	$(eval SQFS_SUM := $(shell b3sum results/$(BASENAME).squashfs | head -c 32))
-	$(eval SQFS_SIZE := $(shell du -s --bytes results/$(BASENAME).squashfs | awk '{print $$1}'))
-	$(call ssh,'sudo /usr/lib/startos/scripts/prune-images $(SQFS_SIZE)')
-	$(call ssh,'sudo /usr/lib/startos/scripts/prune-boot')
-	$(call cp,results/$(BASENAME).squashfs,/media/startos/images/next.rootfs)
-	$(call ssh,'sudo CHECKSUM=$(SQFS_SUM) /usr/lib/startos/scripts/upgrade /media/startos/images/next.rootfs $(SQFS_SUM)')
+	SSHPASS="$(SSHPASS)" bash scripts/upload-os-image.sh "$(REMOTE)" "results/$(BASENAME).squashfs"
 
 start-os-update-from-gha: # update from a CI build rather than a local one (RUN_ID=<id|url>, or BRANCH=<name> for that branch's latest)
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
@@ -200,10 +250,10 @@ start-os-update-from-gha: # update from a CI build rather than a local one (RUN_
 start-os-emulate-reflash: $(STARTOS_TARGETS)
 	@if [ -z "$(REMOTE)" ]; then >&2 echo "Must specify REMOTE" && false; fi
 	$(call ssh,'sudo /usr/lib/startos/scripts/chroot-and-upgrade --create')
-	$(MAKE) start-os-install REMOTE=$(REMOTE) SSHPASS=$(SSHPASS) DESTDIR=/media/startos/next PLATFORM=$(PLATFORM)
-	$(call ssh,'sudo /media/startos/next/usr/lib/startos/scripts/forget-server-identity')
+	$(MAKE) start-os-install REMOTE=$(REMOTE) SSHPASS=$(SSHPASS) DESTDIR=$(STARTOS_REPACK_ROOT) PLATFORM=$(PLATFORM)
+	$(call ssh,'sudo $(STARTOS_REPACK_ROOT)/usr/lib/startos/scripts/forget-server-identity')
 	$(call ssh,'sudo rm -f /media/startos/config/overlay/etc/hostname')
-	$(call ssh,'sudo /media/startos/next/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y $(shell cat ./projects/start-os/build/lib/depends)"')
+	$(call ssh,'sudo $(STARTOS_REPACK_ROOT)/usr/lib/startos/scripts/chroot-and-upgrade --no-sync "apt-get install -y $(shell cat ./projects/start-os/build/lib/depends)"')
 
 projects/start-os/container-runtime/debian.$(ARCH).squashfs: ./projects/start-os/container-runtime/download-base-image.sh
 	ARCH=$(ARCH) ./projects/start-os/container-runtime/download-base-image.sh

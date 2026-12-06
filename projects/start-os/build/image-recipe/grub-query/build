@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+resources=$(cd "$(dirname "$0")" && pwd)
+source_dir=$PWD
+output=$(realpath "${1:?absolute output directory required}")
+patch_name=startos-read-only-query.patch
+install -m 0644 "$resources/read-only-query.patch" "debian/patches/$patch_name"
+printf '\n%s\n' "$patch_name" >> debian/patches/series
+dpkg-source --before-build .
+./autogen.sh
+install -m 0755 "$resources/compile" startos-query-build.sh
+tar -czf "$output/startos-source.tar.gz" .
+"$source_dir/startos-query-build.sh" "$output"

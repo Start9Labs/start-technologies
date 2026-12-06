@@ -225,7 +225,12 @@ test('an untrusted startup-mode reply cannot downgrade a private login', async c
   )
 })
 
-for (const method of ['init.subscribe', 'diagnostic.error', 'net.dns.status'])
+for (const [method, params] of [
+  ['init.subscribe', {}],
+  ['diagnostic.error', {}],
+  ['net.dns.status', {}],
+  ['unlock', { password: 'fixture' }],
+])
   test(`${method} uses the explicit startup client without credentials`, async context => {
     const f = fixture(context)
     f.keys.lease = () => {
@@ -234,12 +239,12 @@ for (const method of ['init.subscribe', 'diagnostic.error', 'net.dns.status'])
     const [namespace, ...path] = method.split('.')
     let call = f.startup.rpc[namespace]
     for (const segment of path) call = call[segment]
-    await call({})
+    await call(params)
     assert.deepEqual(
       f.calls.map(call => call.transport),
       ['admission', 'encrypted'],
     )
-    assert.equal(JSON.parse(f.calls[1].body).method, method)
+    assert.deepEqual(JSON.parse(f.calls[1].body), { method, params })
     assert.equal(f.calls[1].options.allowTemporaryIdentity, true)
     assert.deepEqual(f.observed, [])
   })
