@@ -162,6 +162,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       | 'setDataVersion'
       | 'getServiceManifest'
       | 'getSharedVolumes'
+      | 'getSystemMetrics'
       | 'prepareUpload'
       | 'prepareDownload'
       | 'resolveUpload'
@@ -657,6 +658,11 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       getSharedVolumes: (
         effects: Manifest extends { sharedVolumes: true } ? Effects : never,
       ) => getSharedVolumes(effects),
+      /**
+       * Metrics in the Prometheus text format, read on each call: the calling service's own
+       * series, plus host, every service's and UPS series when the manifest declares `systemMetrics`.
+       */
+      getSystemMetrics: (effects: Effects) => effects.getSystemMetrics(),
       /**
        * Built-in health check functions for use in `ready.fn`.
        *

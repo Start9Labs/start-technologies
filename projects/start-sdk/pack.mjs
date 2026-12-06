@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
-import { requiresSharedVolumes } from './check-cli.mjs'
+import { declaredCapabilities } from './check-cli.mjs'
 
 const [output, ...args] = process.argv.slice(2)
 try {
   execFileSync('start-cli', ['s9pk', 'pack', ...args, '-o', output], {
     stdio: 'inherit',
   })
-  if (requiresSharedVolumes) {
+  if (declaredCapabilities.length) {
     const manifest = JSON.parse(
       execFileSync(
         'start-cli',
@@ -18,10 +18,11 @@ try {
         },
       ),
     )
-    if (manifest.sharedVolumes !== true)
-      throw new Error(
-        'The packer did not preserve sharedVolumes. Upgrade start-cli to a volume-capable build.',
-      )
+    for (const key of declaredCapabilities)
+      if (manifest[key] !== true)
+        throw new Error(
+          `The packer did not preserve ${key}. Upgrade start-cli to a build that supports it.`,
+        )
   }
 } catch (error) {
   rmSync(output, { force: true })

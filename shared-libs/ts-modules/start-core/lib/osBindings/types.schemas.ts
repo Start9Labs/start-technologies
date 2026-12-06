@@ -7200,6 +7200,10 @@ export const Manifest: z.ZodIntersection<
      * Enables user-managed grants to shared volumes; grants default to none.
      */
     sharedVolumes: z.ZodDefault<z.ZodBoolean>
+    /**
+     * Lets the package read host, service and UPS metrics through `get-system-metrics`.
+     */
+    systemMetrics: z.ZodDefault<z.ZodBoolean>
     dependencies: z.ZodCodec<
       z.ZodOptional<typeof Dependencies>,
       typeof Dependencies
@@ -7228,6 +7232,16 @@ export const Manifest: z.ZodIntersection<
         .meta({
           description:
             'Enables user-managed grants to shared volumes; grants default to none.',
+        }),
+      /**
+       * Lets the package read host, service and UPS metrics through `get-system-metrics`.
+       */
+      systemMetrics: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            'Lets the package read host, service and UPS metrics through `get-system-metrics`.',
         }),
       dependencies: wire(Dependencies.optional(), Dependencies),
       hardwareRequirements: wire(

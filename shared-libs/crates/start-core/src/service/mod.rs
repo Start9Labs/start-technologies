@@ -28,7 +28,7 @@ use crate::db::model::package::{
 };
 use crate::disk::mount::filesystem::ReadOnly;
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
-use crate::lxc::ContainerId;
+use crate::lxc::{ContainerId, LxcContainer};
 use crate::notifications::{NotificationLevel, notify};
 use crate::prelude::*;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocket, WebSocketPolicy};
@@ -909,22 +909,25 @@ impl Service {
         s9pk_res
     }
 
-    pub fn container_id(&self) -> Result<ContainerId, Error> {
-        let id = &self.seed.id;
-        let container_id = (*self
-            .seed
+    fn container(&self) -> Result<&LxcContainer, Error> {
+        self.seed
             .persistent_container
             .lxc_container
             .get()
-            .or_not_found(format!("container for {id}"))?
-            .guid)
-            .clone();
-        Ok(container_id)
+            .or_not_found(format!("container for {}", self.seed.id))
     }
+
+    pub fn container_id(&self) -> Result<ContainerId, Error> {
+        Ok((*self.container()?.guid).clone())
+    }
+
+    pub(crate) async fn container_pid(&self) -> Result<u32, Error> {
+        self.container()?.pid().await
+    }
+
     #[instrument(skip_all)]
     pub async fn stats(&self) -> Result<ServiceStats, Error> {
-        let container = &self.seed.persistent_container;
-        let lxc_container = container.lxc_container.get().or_not_found("container")?;
+        let lxc_container = self.container()?;
         let (total, used) = lxc_container
             .command(&["free", "-m"])
             .await?
