@@ -1,6 +1,7 @@
 //! Network UPS Tools configuration, service management, and status reporting.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use tokio::net::TcpStream;
 use tokio::process::Command;
 
 use crate::context::{CliContext, RpcContext};
+use crate::net::forward::START9_BRIDGE_V6_ADDR;
 use crate::prelude::*;
 use crate::util::Invoke;
 use crate::util::io::{delete_file, write_file_atomic};
@@ -401,10 +403,14 @@ async fn apply_nut(settings: NutSettings) -> Result<(), Error> {
             write_nut_file("ups.conf", &ups_conf(&device), 0o640).await?;
             write_nut_file(
                 "upsd.conf",
-                if listen_all {
-                    "LISTEN 0.0.0.0 3493\nLISTEN :: 3493\n"
+                &if listen_all {
+                    format!("LISTEN 0.0.0.0 {NUT_PORT}\nLISTEN :: {NUT_PORT}\n")
                 } else {
-                    "LISTEN 127.0.0.1 3493\nLISTEN ::1 3493\n"
+                    format!(
+                        "LISTEN 127.0.0.1 {NUT_PORT}\nLISTEN ::1 {NUT_PORT}\nLISTEN {} {NUT_PORT}\nLISTEN {} {NUT_PORT}\n",
+                        Ipv4Addr::from(crate::HOST_IP),
+                        START9_BRIDGE_V6_ADDR,
+                    )
                 },
                 0o640,
             )
