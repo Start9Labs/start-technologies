@@ -1,4 +1,4 @@
-import { Component } from '@angular/core'
+import { Component, computed, linkedSignal, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { i18nKey, i18nPipe } from '@start9labs/shared'
 import {
@@ -9,14 +9,23 @@ import {
   TuiNotification,
   TuiTitle,
 } from '@taiga-ui/core'
+import { TuiRadioList } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 
-export interface PreserveOverwriteData {
-  isExt4: boolean
-  // Why the data cannot be preserved, or null when it can
-  blockedReason: i18nKey | null
+export interface StartOsPool {
+  stablePath: string
+  label: string
+  needsConversion: boolean
 }
+
+interface PreserveOverwriteData {
+  blockedReason: i18nKey | null
+  pools: readonly StartOsPool[]
+}
+
+/** The stable path of the pool to preserve, or false to overwrite. */
+export type PreserveOverwriteResult = string | false
 
 @Component({
   imports: [
@@ -26,9 +35,15 @@ export interface PreserveOverwriteData {
     TuiCheckbox,
     TuiHeader,
     TuiNotification,
+    TuiRadioList,
     TuiTitle,
     i18nPipe,
   ],
+  styles: `
+    tui-radio-list {
+      overflow-wrap: anywhere;
+    }
+  `,
   template: `
     <header tuiHeader>
       <hgroup tuiTitle>
@@ -44,6 +59,20 @@ export interface PreserveOverwriteData {
         </span>
       </div>
     }
+    @if (!context.data.blockedReason && context.data.pools.length > 1) {
+      <p>
+        {{
+          'This drive contains more than one set of StartOS data. Select the one to preserve. The others will be overwritten.'
+            | i18n
+        }}
+      </p>
+      <tui-radio-list
+        [items]="context.data.pools"
+        [itemContent]="poolContent"
+        [(ngModel)]="selectedPool"
+      />
+      <ng-template #poolContent let-pool>{{ pool.label }}</ng-template>
+    }
     <ul>
       <li>
         <strong class="g-positive">{{ 'Preserve' | i18n }}</strong>
@@ -54,10 +83,10 @@ export interface PreserveOverwriteData {
         {{ 'to discard' | i18n }}
       </li>
     </ul>
-    @if (context.data.isExt4) {
+    @if (needsConversion()) {
       <p tuiNotification appearance="warning" size="m">
         {{
-          'This drive uses ext4 and will be automatically converted to btrfs. A backup is strongly recommended before proceeding.'
+          'The selected data uses ext4 and will be converted to btrfs. A backup is strongly recommended before proceeding.'
             | i18n
         }}
       </p>
@@ -66,6 +95,7 @@ export interface PreserveOverwriteData {
         <span tuiTitle>{{ 'I have a backup of my data' | i18n }}</span>
       </label>
     }
+    @let pool = selectedPool();
     <footer>
       <button
         tuiButton
@@ -79,9 +109,11 @@ export interface PreserveOverwriteData {
         appearance=""
         [style.background]="'var(--tui-status-positive)'"
         [disabled]="
-          !!context.data.blockedReason || (context.data.isExt4 && !backupAck)
+          !!context.data.blockedReason ||
+          !pool ||
+          (needsConversion() && !backupAck())
         "
-        (click)="context.completeWith(true)"
+        (click)="pool && context.completeWith(pool.stablePath)"
       >
         {{ 'Preserve' | i18n }}
       </button>
@@ -90,8 +122,19 @@ export interface PreserveOverwriteData {
 })
 export class PreserveOverwriteDialog {
   protected readonly context =
-    injectContext<TuiDialogContext<boolean, PreserveOverwriteData>>()
-  protected backupAck = false
+    injectContext<
+      TuiDialogContext<PreserveOverwriteResult, PreserveOverwriteData>
+    >()
+  protected readonly selectedPool = signal<StartOsPool | null>(
+    this.context.data.pools.length === 1 ? this.context.data.pools[0]! : null,
+  )
+  protected readonly needsConversion = computed(
+    () => this.selectedPool()?.needsConversion ?? false,
+  )
+  protected readonly backupAck = linkedSignal({
+    source: this.selectedPool,
+    computation: (): boolean => false,
+  })
 }
 
 export const PRESERVE_OVERWRITE = new PolymorpheusComponent(

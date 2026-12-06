@@ -672,7 +672,7 @@ export default {
   799: 'Nach Klick auf "Enroll MOK":',
   800: 'Geben Sie bei Aufforderung Ihr StartOS-Passwort ein',
   801: 'Ihr System hat Secure Boot aktiviert, was erfordert, dass alle Kernel-Module mit einem vertrauenswürdigen Schlüssel signiert sind. Einige Hardware-Treiber \u2014 wie die für NVIDIA-GPUs \u2014 sind nicht mit dem Standard-Distributionsschlüssel signiert. Die Registrierung des StartOS-Signaturschlüssels ermöglicht es Ihrer Firmware, diesen Modulen zu vertrauen, damit Ihre Hardware vollständig genutzt werden kann.',
-  803: 'Dieses Laufwerk verwendet ext4 und wird automatisch in btrfs konvertiert. Ein Backup wird dringend empfohlen, bevor Sie fortfahren.',
+  803: 'Die ausgewählten Daten verwenden ext4 und werden in btrfs konvertiert. Vor dem Fortfahren wird dringend eine Sicherung empfohlen.',
   804: 'Ich habe ein Backup meiner Daten',
   805: 'Öffentliche Domain hinzufügen',
   806: 'Ergebnis',
@@ -1119,4 +1119,7 @@ export default {
   1325: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  1328: 'Das OS-Laufwerk enthält weitere StartOS-Daten, die überschrieben werden.',
+  1329: 'Die ausgewählten StartOS-Daten bleiben erhalten.',
+  1330: 'Dieses Laufwerk enthält mehr als einen Satz StartOS-Daten. Wählen Sie den aus, der erhalten bleiben soll. Die anderen werden überschrieben.',
 } satisfies i18n
