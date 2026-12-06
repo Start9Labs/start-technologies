@@ -519,17 +519,20 @@ sdk.Mounts.of()
 
 ### Remapping Ownership (`idmap`)
 
-Every mount (`mountVolume` / `mountAssets` / `mountDependency`) takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files stored under one uid/gid on the volume appear under the uid/gid the service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
+**`mountDependency`** takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files the dependency stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
 
 ```typescript
-sdk.Mounts.of().mountVolume({
-  volumeId: 'main',
-  subpath: null,
-  mountpoint: '/data',
-  readonly: false,
-  idmap: [{ fromId: 0, toId: 1000 }], // files owned by uid 0 on the volume appear as uid 1000 in the container
+sdk.Mounts.of().mountDependency({
+  dependencyId: 'lnd',
+  volumeId: 'public',
+  subpath: 'admin',
+  mountpoint: '/mnt/lnd',
+  readonly: true,
+  idmap: [{ fromId: 0, toId: 1000 }], // credentials LND wrote as uid 0 appear as uid 1000 in the container
 })
 ```
+
+**Leave `idmap` unset or empty on `mountVolume` and `mountAssets`.** A non-empty idmap there fails with `open_tree_attr IDMAP: Operation not permitted` and the subcontainer never starts. To give a non-root image your own volume, `chown` it in a [oneshot](#oneshots-runtime) instead; that data is yours to re-own, while a dependency's is not.
 
 ## Writing to Subcontainer Rootfs
 
