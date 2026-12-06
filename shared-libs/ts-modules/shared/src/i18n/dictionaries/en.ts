@@ -1120,4 +1120,10 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 1325,
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
+  'Vulnerabilities': 1328,
+  'Vulnerable when': 1329,
+  'Impact': 1330,
+  'Stopping this service is recommended until it is updated to a patched version.': 1331,
+  'This StartOS version has a known vulnerability': 1332,
+  'This version has a known vulnerability': 1333,
 }
