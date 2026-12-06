@@ -1,4 +1,5 @@
 use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use clap::Parser;
@@ -27,6 +28,21 @@ const ACTIVITY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS activity (
 );";
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
+static QUIESCED: AtomicUsize = AtomicUsize::new(0);
+pub(crate) struct QuiesceGuard<'a>(&'a AtomicUsize);
+impl Drop for QuiesceGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+fn quiesce_slot<'a>(q: &'a AtomicUsize, db: &Mutex<Option<Connection>>) -> QuiesceGuard<'a> {
+    q.fetch_add(1, Ordering::SeqCst);
+    *db.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    QuiesceGuard(q)
+}
+pub(crate) fn quiesce() -> QuiesceGuard<'static> {
+    quiesce_slot(&QUIESCED, &DB)
+}
 
 struct Db(MutexGuard<'static, Option<Connection>>);
 
@@ -46,11 +62,15 @@ fn db() -> Result<Db, Error> {
     let mut slot = DB
         .lock()
         .map_err(|e| Error::new(eyre!("lock poisoned: {e}"), ErrorKind::Incoherent))?;
-    ensure_open(&mut slot, path)?;
+    ensure_open(&mut slot, path, &QUIESCED)?;
     Ok(Db(slot))
 }
 
-fn ensure_open(slot: &mut Option<Connection>, path: &str) -> Result<(), Error> {
+fn ensure_open(slot: &mut Option<Connection>, path: &str, q: &AtomicUsize) -> Result<(), Error> {
+    if q.load(Ordering::SeqCst) > 0 {
+        let err = eyre!("activity database is quiesced");
+        return Err(Error::new(err, ErrorKind::Filesystem));
+    }
     if slot.is_none() {
         *slot = Some(open_db(path).map_err(|e| {
             Error::new(
@@ -366,12 +386,36 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
         let blocked = file.join("activity.db");
+        let quiesced = AtomicUsize::new(0);
         let mut slot = None;
-        assert!(ensure_open(&mut slot, blocked.to_str().unwrap()).is_err());
+        assert!(ensure_open(&mut slot, blocked.to_str().unwrap(), &quiesced).is_err());
         assert!(slot.is_none());
         let path = dir.path().join("activity.db");
-        ensure_open(&mut slot, path.to_str().unwrap()).unwrap();
+        ensure_open(&mut slot, path.to_str().unwrap(), &quiesced).unwrap();
         assert!(slot.is_some());
+    }
+
+    #[test]
+    fn quiesce_closes_connection_and_blocks_reopen_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.db");
+        let path = path.to_str().unwrap();
+        let quiesced = AtomicUsize::new(0);
+        let db = Mutex::new(None);
+        {
+            let mut slot = db.lock().unwrap();
+            ensure_open(&mut slot, path, &quiesced).unwrap();
+            assert!(slot.is_some());
+        }
+        let g1 = quiesce_slot(&quiesced, &db);
+        assert!(db.lock().unwrap().is_none());
+        assert!(ensure_open(&mut db.lock().unwrap(), path, &quiesced).is_err());
+        let g2 = quiesce_slot(&quiesced, &db);
+        drop(g1);
+        assert!(ensure_open(&mut db.lock().unwrap(), path, &quiesced).is_err());
+        drop(g2);
+        ensure_open(&mut db.lock().unwrap(), path, &quiesced).unwrap();
+        assert!(db.lock().unwrap().is_some());
     }
 
     #[test]
