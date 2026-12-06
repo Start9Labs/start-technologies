@@ -221,9 +221,7 @@ pub async fn mount_shared_volume(
     context: EffectContext,
     params: MountSharedVolumeParams,
 ) -> Result<SharedVolumeMountResult, Error> {
-    tokio::spawn(mount_shared_volume_owned(context, params))
-        .await
-        .with_kind(ErrorKind::Cancelled)?
+    crate::util::future::complete_on_cancel(mount_shared_volume_owned(context, params)).await
 }
 
 async fn mount_shared_volume_owned(

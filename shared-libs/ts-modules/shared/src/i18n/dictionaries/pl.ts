@@ -1119,4 +1119,7 @@ export default {
   1325: 'To połączenie zostało podpisane dla innego punktu końcowego',
   1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  1328: 'Wymuś zatrzymanie',
+  1329: 'Wymuszanie zatrzymania',
+  1330: 'Wymuszenie zatrzymania może spowodować utratę danych lub pozostawić serwis w nieprawidłowym stanie. Czy na pewno chcesz wymusić zatrzymanie?',
 } satisfies i18n

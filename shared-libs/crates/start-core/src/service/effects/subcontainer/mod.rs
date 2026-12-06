@@ -41,51 +41,62 @@ pub async fn destroy_subcontainer_fs(
     DestroySubcontainerFsParams { guid }: DestroySubcontainerFsParams,
 ) -> Result<(), Error> {
     let context = context.deref()?;
-    let subcontainer = context
+    let mut shared_volumes = context
         .seed
         .persistent_container
-        .subcontainers
+        .shared_volumes
         .lock()
-        .await
-        .remove(&guid);
-    if let Some(subcontainer) = subcontainer {
-        #[cfg(target_os = "linux")]
-        let subcontainer = {
-            let container_init = context
-                .seed
-                .persistent_container
-                .lxc_container
-                .get()
-                .or_not_found("lxc container")?
-                .pid()
-                .await?;
-            tokio::task::spawn_blocking(move || {
-                let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
-                    .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
-                sync::kill_init(
-                    std::os::fd::AsFd::as_fd(&owner),
-                    subcontainer.attached.path(),
-                )?;
-                Ok::<_, Error>(subcontainer)
-            })
-            .await
-            .with_kind(ErrorKind::Unknown)??
-        };
-        context
-            .seed
-            .persistent_container
-            .shared_volumes
-            .lock()
-            .await
-            .remove_subcontainer(&guid)
-            .await?;
-        subcontainer.unmount().await?;
+        .await;
+    let mut subcontainers = context.seed.persistent_container.subcontainers.lock().await;
+    if let Some(subcontainer) = subcontainers.get(&guid) {
+        kill_subcontainer(&context.seed.persistent_container, subcontainer).await?;
+        shared_volumes.remove_subcontainer(&guid).await?;
+        subcontainers.remove(&guid).unwrap().unmount().await?;
     } else {
         tracing::warn!(
             "Could not find a subcontainer fs to destroy; assumming that it already is destroyed and will be skipping"
         );
     }
     Ok(())
+}
+
+async fn kill_subcontainer(
+    container: &crate::service::persistent_container::PersistentContainer,
+    subcontainer: &Subcontainer,
+) -> Result<(), Error> {
+    #[cfg(target_os = "linux")]
+    {
+        let attached_path = subcontainer.attached.path().to_owned();
+        let cleanup = container.subcontainer_cleanup.clone().lock_owned().await;
+        let container_init = container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .pid()
+            .await?;
+        tokio::task::spawn_blocking(move || {
+            let _cleanup = cleanup;
+            let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
+                .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
+            sync::kill_init(std::os::fd::AsFd::as_fd(&owner), &attached_path)
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)??;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (container, subcontainer);
+    Ok(())
+}
+
+pub(in crate::service) async fn kill_all(
+    container: &crate::service::persistent_container::PersistentContainer,
+) -> Result<(), Error> {
+    let subcontainers = container.subcontainers.lock().await;
+    let mut errors = ErrorCollection::new();
+    for subcontainer in subcontainers.values() {
+        errors.handle(kill_subcontainer(container, subcontainer).await);
+    }
+    errors.into_result()
 }
 
 /// Writes the subcontainer's root, `etc`, hostname and hosts as service-owned entries.
@@ -121,6 +132,17 @@ pub async fn create_subcontainer_fs(
     CreateSubcontainerFsParams { image_id, name }: CreateSubcontainerFsParams,
 ) -> Result<(PathBuf, Guid), Error> {
     let context = context.deref()?;
+    let mut subcontainers = context.seed.persistent_container.subcontainers.lock().await;
+    ensure_code!(
+        !context
+            .seed
+            .persistent_container
+            .forcing_stop
+            .load(std::sync::atomic::Ordering::SeqCst),
+        ErrorKind::InvalidRequest,
+        "{}",
+        t!("control.force-stop-in-progress")
+    );
     if let Some(image) = context
         .seed
         .persistent_container
@@ -200,13 +222,7 @@ pub async fn create_subcontainer_fs(
             image_id: image_id.clone(),
         };
         tracing::info!("Mounted overlay {guid} for {image_id}");
-        context
-            .seed
-            .persistent_container
-            .subcontainers
-            .lock()
-            .await
-            .insert(guid.clone(), subcontainer_wrapper);
+        subcontainers.insert(guid.clone(), subcontainer_wrapper);
         Ok((container_mountpoint, guid))
     } else {
         Err(Error::new(

@@ -1119,4 +1119,7 @@ export default {
   1325: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  1328: 'Stopp erzwingen',
+  1329: 'Stopp wird erzwungen',
+  1330: 'Ein erzwungener Stopp kann zu Datenverlust führen oder den Dienst in einem fehlerhaften Zustand hinterlassen. Möchten Sie den Stopp wirklich erzwingen?',
 } satisfies i18n
