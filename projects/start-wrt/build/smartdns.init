@@ -1,0 +1,28 @@
+#!/bin/sh /etc/rc.common
+# The package's init script generates its own config from UCI.
+START=19
+STOP=82
+USE_PROCD=1
+
+CONF=/etc/smartdns/smartdns.conf
+
+start_service() {
+    # Without bind directives, SmartDNS takes port 53 from dnsmasq.
+    [ -f "$CONF" ] || return 0
+    procd_open_instance
+    # Blocking start_service on loopback stalls boot before netifd starts.
+    procd_set_param command /bin/sh -c '
+        remaining=10
+        until ip -4 addr show dev lo up | grep -q "inet 127\.0\.0\.1/"; do
+            if [ "$remaining" -eq 0 ]; then
+                logger -t smartdns -p daemon.warning "Timed out waiting for 127.0.0.1 on lo; starting anyway"
+                break
+            fi
+            sleep 1
+            remaining=$((remaining - 1))
+        done
+        exec "$@"
+    ' smartdns /usr/sbin/smartdns -f -c "$CONF"
+    procd_set_param respawn
+    procd_close_instance
+}
