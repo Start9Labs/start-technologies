@@ -35,6 +35,7 @@ export {
   SubContainerEager,
   SubContainerLazy,
 } from './util/SubContainer'
+export type { SubContainerImage, VolumeLayer } from './util/SubContainer'
 export { StartSdk } from './StartSdk'
 export { Dependency, Dependencies } from './dependencies'
 export { setupManifest, buildManifest } from './manifest/setupManifest'

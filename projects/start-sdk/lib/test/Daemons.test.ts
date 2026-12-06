@@ -160,6 +160,26 @@ describe('configHash', () => {
     expect(configHash(a)).not.toEqual(configHash(b))
   })
 
+  it('changes when layers or persist change', () => {
+    const e = fakeEffects()
+    const make = (image: Parameters<typeof SubContainer.of<Manifest>>[1]) =>
+      Daemons.of<Manifest>({ effects: e }).addDaemon('a', {
+        subcontainer: SubContainer.of<Manifest>(e, image, null, 'reg-sub'),
+        exec: { command: ['cmd'] },
+        ready: baseReady,
+        requires: [],
+      }).entries[0]
+    const layer = { volume: 'main', subpath: 'drivers' } as const
+    const plain = configHash(make({ imageId: 'reg' }))
+    expect(configHash(make({ imageId: 'reg', layers: [] }))).toEqual(plain)
+    expect(configHash(make({ imageId: 'reg', layers: [layer] }))).not.toEqual(
+      plain,
+    )
+    expect(configHash(make({ imageId: 'reg', persist: layer }))).not.toEqual(
+      plain,
+    )
+  })
+
   it('changes when uses changes', () => {
     const e = fakeEffects()
     const make = (uses: unknown) =>

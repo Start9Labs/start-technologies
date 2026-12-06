@@ -90,12 +90,40 @@ await sdk.SubContainer.withTemp(effects, { imageId: 'my-app' }, mounts, 'temp-ta
 
 The second argument to `SubContainer.of()` and `SubContainer.withTemp()` accepts:
 
-| Option      | Type    | Default | Description                                                    |
-| ----------- | ------- | ------- | -------------------------------------------------------------- |
-| `imageId`   | string  | —       | Required. The Docker image ID from the manifest `images` field |
-| `sharedRun` | boolean | `false` | Bind-mount the host's `/run` directory into the subcontainer   |
+| Option      | Type                                     | Default | Description                                                             |
+| ----------- | ---------------------------------------- | ------- | ----------------------------------------------------------------------- |
+| `imageId`   | string                                   | —       | Required. The Docker image ID from the manifest `images` field          |
+| `sharedRun` | boolean                                  | `false` | Bind-mount the host's `/run` directory into the subcontainer            |
+| `layers`    | `{ volume, subpath }[]`                  | `[]`    | Read-only [volume layers](#volume-layers) over the image, topmost first |
+| `persist`   | <code>{ volume, subpath } \| null</code> | `null`  | Writable top layer kept in a volume after the subcontainer is destroyed |
 
 By default, subcontainers share `/dev` and `/sys` with the host. Setting `sharedRun: true` additionally shares `/run`, giving access to host runtime sockets (D-Bus, systemd, PID files). Most services do not need this -- only use it when the container must communicate with host system services.
+
+### Volume Layers
+
+Volume layers require StartOS 0.4.3 or later. Keep the SDK's default OS version or declare at least `0.4.3` in the manifest.
+
+A subcontainer's root is an overlay of its image. Writes normally land in a temporary layer that is discarded when the subcontainer is destroyed. `persist` keeps that writable layer in a directory of one of your volumes instead, and `layers` stacks such directories, read-only, over the image of later subcontainers. Together they let a package extend an image at runtime — installing libraries or drivers with the image's own package manager — and reuse the result:
+
+```typescript
+const driversLayer = { volume: 'layers', subpath: 'drivers' } as const
+
+// Build the layer: everything this subcontainer writes stays in layers/drivers.
+await sdk.SubContainer.withTemp(effects, { imageId: 'my-app', persist: driversLayer }, null, 'build-drivers', async sub => {
+  const asRoot = { user: 'root', timeout: null }
+  await sub.execFail(['apt-get', 'update'], asRoot)
+  await sub.execFail(['apt-get', 'install', '-y', 'my-driver'], asRoot)
+})
+
+// Use it: the daemon sees the image with the installed packages on top.
+const appSub = sdk.SubContainer.of(effects, { imageId: 'my-app', layers: [driversLayer] }, mounts, 'my-app-sub')
+```
+
+- **The package owns the layer.** StartOS never rebuilds or invalidates it. A layer built against one image can break on top of another (stale libraries or package databases), so record what it was built against — the package version, say — and delete and rebuild the directory when that changes. The retained directory is accessible at `/media/startos/volumes/<volume>/<subpath>`.
+- **One writer per directory tree.** StartOS refuses overlapping layer directories when either is writable, even within a single request. Read-only layers may overlap. The check covers StartOS-managed overlays, including backup containers. Edit, replace, or delete backing directories only after every subcontainer using them is destroyed and any independent mounts or handles are closed.
+- **`persist` creates its directory**; a `layers` entry must already exist. Paths must stay on the volume mount without traversing symlinks. A persisted path must be a subdirectory. StartOS reserves `.startos-overlay-work` at the volume root for overlay bookkeeping.
+- **Rebuild layers after restore.** Keep rebuildable layers in a dedicated volume outside `sdk.setupBackups`. A raw overlay layer can store deletions as whiteouts and use privileged overlay xattrs; ordinary package backups do not preserve that format.
+- `layers` and `persist` are part of a daemon's `configHash`, so changing them restarts the daemon.
 
 ### Convention: Inline SubContainer.of()
 
