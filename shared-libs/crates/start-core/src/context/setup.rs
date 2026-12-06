@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 use tokio::sync::broadcast::Sender;
 use tracing::instrument;
 
-use crate::MAIN_DATA;
+use crate::MAIN_DB;
 use crate::context::RpcContext;
 use crate::context::config::ServerConfig;
 use crate::context::startup::StartupRpc;
@@ -56,6 +56,12 @@ rpc_toolkit::ts_export!(SetupResult, namespaces = [""]);
 
 type SetupTask = Shared<BoxFuture<'static, Result<(), Arc<tokio::task::JoinError>>>>;
 
+#[derive(Default)]
+struct SetupExecution {
+    task: Option<SetupTask>,
+    shutting_down: bool,
+}
+
 pub struct SetupContextSeed {
     pub(crate) startup_rpc: StartupRpc,
     pub(crate) dns: Arc<crate::net::dns::DnsController>,
@@ -63,7 +69,7 @@ pub struct SetupContextSeed {
     pub config: SyncMutex<ServerConfig>,
     pub disable_encryption: bool,
     pub progress: FullProgressTracker,
-    task: SyncMutex<Option<SetupTask>>,
+    execution: SyncMutex<SetupExecution>,
     pub result: OnceCell<Result<(SetupResult, RpcContext), Error>>,
     pub disk_guid: OnceCell<InternedString>,
     pub shutdown: Sender<Option<Shutdown>>,
@@ -125,7 +131,7 @@ impl SetupContext {
                 disable_encryption: config.disable_encryption.unwrap_or(false),
                 config: SyncMutex::new(config),
                 progress,
-                task: SyncMutex::new(None),
+                execution: SyncMutex::new(SetupExecution::default()),
                 result: OnceCell::new(),
                 disk_guid: OnceCell::new(),
                 shutdown,
@@ -140,7 +146,7 @@ impl SetupContext {
     }
     #[instrument(skip_all)]
     pub async fn db(&self) -> Result<PatchDb, Error> {
-        let db_path = Path::new(MAIN_DATA).join("embassy.db");
+        let db_path = Path::new(MAIN_DB);
         let db = PatchDb::open(&db_path)
             .await
             .with_ctx(|_| (crate::ErrorKind::Filesystem, db_path.display().to_string()))?;
@@ -148,7 +154,33 @@ impl SetupContext {
     }
 
     pub(crate) fn setup_started(&self) -> bool {
-        self.task.peek(Option::is_some)
+        self.execution.peek(|execution| execution.task.is_some())
+    }
+
+    fn setup_running(&self, execution: &SetupExecution) -> bool {
+        execution.task.is_some() && !self.result.initialized()
+    }
+
+    /// Reserves setup exit against new work without interrupting running work.
+    pub(crate) fn try_prepare_exit(&self) -> bool {
+        self.execution.mutate(|execution| {
+            if self.setup_running(execution) {
+                return false;
+            }
+            execution.shutting_down = true;
+            true
+        })
+    }
+
+    /// Closes setup admission. Drops the volume export while setup runs.
+    pub(crate) fn prepare_shutdown(&self, shutdown: &mut Shutdown) {
+        let running = self.execution.mutate(|execution| {
+            execution.shutting_down = true;
+            self.setup_running(execution)
+        });
+        if running && shutdown.disk_guid.take().is_some() {
+            tracing::warn!("Leaving data volume teardown to systemd: setup is still running");
+        }
     }
 
     /// Reserves execution before starting work; observation never owns the task.
@@ -157,8 +189,14 @@ impl SetupContext {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<(SetupResult, RpcContext), Error>> + Send,
     {
-        self.task.mutate(|slot| {
-            if slot.is_some() {
+        self.execution.mutate(|execution| {
+            if execution.shutting_down {
+                return Err(Error::new(
+                    eyre!("{}", t!("error.cancelled")),
+                    ErrorKind::Cancelled,
+                ));
+            }
+            if execution.task.is_some() {
                 return Err(if self.result.initialized() {
                     Error::new(
                         eyre!("{}", t!("context.setup.setup-already-complete")),
@@ -194,7 +232,7 @@ impl SetupContext {
                 }
             })
             .into();
-            *slot = Some(task.map(|result| result.map_err(Arc::new)).boxed().shared());
+            execution.task = Some(task.map(|result| result.map_err(Arc::new)).boxed().shared());
             Ok(())
         })
     }
@@ -203,7 +241,9 @@ impl SetupContext {
         &self,
     ) -> impl futures::Stream<Item = Result<crate::progress::FullProgress, Error>> + Send + 'static
     {
-        let task = self.task.peek(|task| task.as_ref().unwrap().clone());
+        let task = self
+            .execution
+            .peek(|execution| execution.task.clone().unwrap());
         let owner = Arc::downgrade(&self.0);
         crate::progress::progress_until_complete(self.progress.clone(), async move {
             task.await.with_kind(ErrorKind::Unknown)?;

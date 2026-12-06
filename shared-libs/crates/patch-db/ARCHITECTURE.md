@@ -237,6 +237,9 @@ is a sequence of CBOR values:
 - Every 4096 revisions, the file is compacted: a fresh snapshot is written atomically via a `.bak` temp file
 - A `.failed` file logs patches that couldn't be applied (data recovery aid)
 
+`PatchDb::close_storage_at(path)` closes the file of whichever store has it open.
+Handles to that store keep serving reads; later writes fail.
+
 ## Concurrency model
 
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer

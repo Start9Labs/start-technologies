@@ -20,6 +20,7 @@ pub fn best_locale<'a>(
 
 pub const DATA_DIR: &str = "/media/startos/data";
 pub const MAIN_DATA: &str = formatcp!("{DATA_DIR}/main");
+pub const MAIN_DB: &str = formatcp!("{MAIN_DATA}/embassy.db");
 pub const PACKAGE_DATA: &str = formatcp!("{DATA_DIR}/package-data");
 pub const HOST_IP: [u8; 4] = [10, 0, 3, 1];
 pub use std::env::consts::ARCH;
