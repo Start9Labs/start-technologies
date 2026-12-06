@@ -127,7 +127,6 @@ export default {
   128: 'Das Ändern der Router-IP macht alle vorhandenen VPN-Client-Konfigurationen ungültig. Der eingehende VPN-Server und seine Peers werden entfernt und müssen neu erstellt werden.',
   129: 'Verbindung',
   130: 'Anmeldedaten',
-  131: 'Daten',
   132: 'Datennutzung',
   133: ' (Standard)',
   135: 'VPN löschen & fortfahren',
@@ -609,4 +608,5 @@ export default {
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  662: 'Daten (MB)',
 } satisfies i18n

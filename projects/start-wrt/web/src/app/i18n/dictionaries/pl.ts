@@ -127,7 +127,6 @@ export default {
   128: 'Zmiana adresu IP routera unieważni wszystkie istniejące konfiguracje klientów VPN. Przychodzący serwer VPN i jego węzły zostaną usunięte i muszą zostać utworzone ponownie.',
   129: 'Połączenie',
   130: 'Dane logowania',
-  131: 'Dane',
   132: 'Zużycie danych',
   133: ' (domyślnie)',
   135: 'Usuń VPN i kontynuuj',
@@ -609,4 +608,5 @@ export default {
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  662: 'Dane (MB)',
 } satisfies i18n

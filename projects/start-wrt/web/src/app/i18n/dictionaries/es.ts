@@ -127,7 +127,6 @@ export default {
   128: 'Cambiar la IP del router invalidará todas las configuraciones existentes de clientes VPN. El servidor VPN entrante y sus pares se eliminarán y deberán volver a crearse.',
   129: 'Conexión',
   130: 'Credenciales',
-  131: 'Datos',
   132: 'Uso de datos',
   133: ' (predeterminado)',
   135: 'Eliminar VPN y continuar',
@@ -609,4 +608,5 @@ export default {
   659: 'Esta conexión se firmó para otro punto de conexión',
   660: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   661: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  662: 'Datos (MB)',
 } satisfies i18n

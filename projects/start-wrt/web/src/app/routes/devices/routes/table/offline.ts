@@ -2,8 +2,9 @@ import { Component, inject, input } from '@angular/core'
 import { RouterLink } from '@angular/router'
 import { TuiTable, TuiTableDirective } from '@taiga-ui/addon-table'
 import { TuiButton, TuiLink } from '@taiga-ui/core'
-import { TuiChip, TuiFormatNumberPipe } from '@taiga-ui/kit'
+import { TuiChip } from '@taiga-ui/kit'
 import { Placeholder } from 'src/app/components/placeholder'
+import { DataUsageMbPipe } from 'src/app/routes/devices/data-usage.pipe'
 import { DevicesService } from 'src/app/routes/devices/service'
 import { DEVICE_SORTERS, DeviceTableItem } from 'src/app/routes/devices/utils'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
@@ -19,7 +20,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
         <th tuiTh [sorter]="sorters.name">{{ 'Name' | i18n }}</th>
         <th tuiTh [sorter]="sorters.mac">{{ 'MAC' | i18n }}</th>
         <th tuiTh [sorter]="sorters.ip">{{ 'IP' | i18n }}</th>
-        <th tuiTh [sorter]="sorters.data">{{ 'Data' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.data">{{ 'Data (MB)' | i18n }}</th>
         <th tuiTh></th>
       </tr>
     </thead>
@@ -56,8 +57,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             }
           </td>
           <td tuiTd>
-            {{ item.dataUsage ?? 0 | tuiFormatNumber }}
-            <small class="g-secondary">GB</small>
+            @if (item.dataUsage | dataUsageMb; as formatted) {
+              {{ formatted }}
+            } @else {
+              <span class="g-secondary">—</span>
+            }
           </td>
           <td tuiTd class="actions">
             @if (item.mac) {
@@ -96,10 +100,10 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     RouterLink,
     TuiTable,
     TuiButton,
-    TuiFormatNumberPipe,
     TuiChip,
     TuiLink,
     Placeholder,
+    DataUsageMbPipe,
     i18nPipe,
   ],
   host: { class: 'g-table' },

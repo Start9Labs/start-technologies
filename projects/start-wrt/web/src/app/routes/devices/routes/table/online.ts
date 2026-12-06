@@ -4,6 +4,7 @@ import { TuiTable, TuiTableDirective } from '@taiga-ui/addon-table'
 import { TuiLink } from '@taiga-ui/core'
 import { TuiChip, TuiFormatNumberPipe } from '@taiga-ui/kit'
 import { Placeholder } from 'src/app/components/placeholder'
+import { DataUsageMbPipe } from 'src/app/routes/devices/data-usage.pipe'
 import { DEVICE_SORTERS, DeviceTableItem } from 'src/app/routes/devices/utils'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
@@ -25,7 +26,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
         <th tuiTh [sorter]="sorters.mac">{{ 'MAC' | i18n }}</th>
         <th tuiTh [sorter]="sorters.ip">{{ 'IP' | i18n }}</th>
         <th tuiTh [sorter]="sorters.data" [style.min-width.rem]="6">
-          {{ 'Data' | i18n }}
+          {{ 'Data (MB)' | i18n }}
         </th>
         <th tuiTh [style.min-width.rem]="9">{{ 'Speed' | i18n }}</th>
         <th tuiTh></th>
@@ -78,8 +79,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             }
           </td>
           <td tuiTd class="number">
-            {{ item.dataUsage ?? 0 | tuiFormatNumber: dataFormat }}
-            <small class="g-secondary">GB</small>
+            @if (item.dataUsage | dataUsageMb; as formatted) {
+              {{ formatted }}
+            } @else {
+              <span class="g-secondary">—</span>
+            }
           </td>
           <td tuiTd class="number">
             @if (item.speed?.up != null) {
@@ -125,6 +129,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     TuiChip,
     TuiLink,
     Placeholder,
+    DataUsageMbPipe,
     i18nPipe,
   ],
   host: { class: 'g-table' },
@@ -132,10 +137,6 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 })
 export class DevicesOnline {
   protected readonly sorters = DEVICE_SORTERS
-  protected readonly dataFormat = {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  }
   protected readonly speedFormat = {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
