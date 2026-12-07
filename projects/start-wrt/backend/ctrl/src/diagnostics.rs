@@ -212,7 +212,7 @@ async fn header() -> String {
             .split(['.', ' '])
             .next()
             .unwrap_or_default(),
-        read_trimmed("/proc/sys/kernel/random/boot_id").await,
+        crate::boot::id().await.unwrap_or_else(|_| "unknown".into()),
     );
     for (disk, wear) in storage_wear().await {
         header.push_str(&format!("Storage {disk}: {wear}\n"));

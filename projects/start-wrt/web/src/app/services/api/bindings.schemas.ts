@@ -907,8 +907,7 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
   label: z.ZodString
   target: z.ZodString
   /**
-   * Desired interface MTU. `None` (or absent) restores the default: the
-   * chain MTU for a VPN connecting through another, else the kernel's.
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
    */
   mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
@@ -920,8 +919,7 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
   label: z.string(),
   target: z.string(),
   /**
-   * Desired interface MTU. `None` (or absent) restores the default: the
-   * chain MTU for a VPN connecting through another, else the kernel's.
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
    */
   mtu: z
     .int()
@@ -929,7 +927,7 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
     .default(() => null)
     .meta({
       description:
-        "Desired interface MTU. `None` (or absent) restores the default: the\nchain MTU for a VPN connecting through another, else the kernel's.",
+        "The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.",
     }),
   /**
    * Replaces the resolvers reached through the tunnel. Absent keeps them.
@@ -1933,8 +1931,9 @@ export const Device: z.ZodObject<{
    */
   profile_network: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
-   * Whether this device may auto-create port forwards via PCP/UPnP
-   * (default off; set via `devices set-auto-forward`).
+   * Whether this device may auto-create port forwards via PCP/UPnP on the
+   * profile it is on (default off; set via `devices set-auto-forward`).
+   * False on a profile whose WAN Access is None.
    */
   allow_auto_port_forward: z.ZodBoolean
   /**
@@ -1944,8 +1943,8 @@ export const Device: z.ZodObject<{
   auto_port_forward_requests: z.ZodArray<z.ZodString>
   /**
    * Whether this device may publish DNS records into the router's resolver
-   * (`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a
-   * VPN peer).
+   * from the profile it is on (`devices set-dns-injection`;
+   * `vpn-server peer-set-dns-injection` for a VPN peer).
    */
   allow_dns_injection: z.ZodBoolean
   /**
@@ -1955,8 +1954,8 @@ export const Device: z.ZodObject<{
   dns_injection_requested: z.ZodBoolean
   /**
    * Whether the router forwards this device's IPv6 router advertisements
-   * to the rest of the LAN (`devices set-router-advertisements`). Always
-   * false for a VPN peer.
+   * to the rest of the profile it is on (`devices set-router-advertisements`).
+   * Always false for a VPN peer.
    */
   allow_router_advertisements: z.ZodBoolean
   security_profile: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -2042,12 +2041,13 @@ export const Device: z.ZodObject<{
         "The router's address on the device's profile, with its prefix length.",
     }),
   /**
-   * Whether this device may auto-create port forwards via PCP/UPnP
-   * (default off; set via `devices set-auto-forward`).
+   * Whether this device may auto-create port forwards via PCP/UPnP on the
+   * profile it is on (default off; set via `devices set-auto-forward`).
+   * False on a profile whose WAN Access is None.
    */
   allow_auto_port_forward: z.boolean().meta({
     description:
-      'Whether this device may auto-create port forwards via PCP/UPnP\n(default off; set via `devices set-auto-forward`).',
+      'Whether this device may auto-create port forwards via PCP/UPnP on the\nprofile it is on (default off; set via `devices set-auto-forward`).\nFalse on a profile whose WAN Access is None.',
   }),
   /**
    * External ports or ranges (`443`, `5000-5009`) the router refused to
@@ -2059,12 +2059,12 @@ export const Device: z.ZodObject<{
   }),
   /**
    * Whether this device may publish DNS records into the router's resolver
-   * (`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a
-   * VPN peer).
+   * from the profile it is on (`devices set-dns-injection`;
+   * `vpn-server peer-set-dns-injection` for a VPN peer).
    */
   allow_dns_injection: z.boolean().meta({
     description:
-      "Whether this device may publish DNS records into the router's resolver\n(`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a\nVPN peer).",
+      "Whether this device may publish DNS records into the router's resolver\nfrom the profile it is on (`devices set-dns-injection`;\n`vpn-server peer-set-dns-injection` for a VPN peer).",
   }),
   /**
    * Whether the router refused this device's DNS records for lack of that
@@ -2076,12 +2076,12 @@ export const Device: z.ZodObject<{
   }),
   /**
    * Whether the router forwards this device's IPv6 router advertisements
-   * to the rest of the LAN (`devices set-router-advertisements`). Always
-   * false for a VPN peer.
+   * to the rest of the profile it is on (`devices set-router-advertisements`).
+   * Always false for a VPN peer.
    */
   allow_router_advertisements: z.boolean().meta({
     description:
-      "Whether the router forwards this device's IPv6 router advertisements\nto the rest of the LAN (`devices set-router-advertisements`). Always\nfalse for a VPN peer.",
+      "Whether the router forwards this device's IPv6 router advertisements\nto the rest of the profile it is on (`devices set-router-advertisements`).\nAlways false for a VPN peer.",
   }),
   security_profile: z
     .string()
@@ -2342,17 +2342,16 @@ export const OutboundVpn: z.ZodObject<{
    */
   supports_ipv6: z.ZodBoolean
   /**
-   * Interface MTU, if explicitly set. `None` means the kernel default
-   * (1420 on a clean path) is in effect. Editable via `update`.
+   * The MTU the user set. `None` uses `default_mtu`.
    */
   mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
-   * The server is named by hostname; only `Internet` is a valid target.
+   * The largest MTU whose packets fit through what this VPN connects via.
    */
-  hostname_endpoint: z.ZodBoolean
+  default_mtu: z.ZodInt
   /**
    * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on the ISP's outside the tunnel.
+   * this VPN on the system DNS servers, or on 1.1.1.1.
    */
   dns: z.ZodArray<z.ZodString>
   status: typeof OutboundVpnStatus
@@ -2377,31 +2376,29 @@ export const OutboundVpn: z.ZodObject<{
       "True when the VPN's WireGuard interface has at least one IPv6 address;\nfalse means profiles routed through this VPN will have IPv6 disabled\n(per `outbound_supports_ipv6` in profiles.rs).",
   }),
   /**
-   * Interface MTU, if explicitly set. `None` means the kernel default
-   * (1420 on a clean path) is in effect. Editable via `update`.
+   * The MTU the user set. `None` uses `default_mtu`.
    */
   mtu: z
     .int()
     .nullable()
     .default(() => null)
     .meta({
-      description:
-        'Interface MTU, if explicitly set. `None` means the kernel default\n(1420 on a clean path) is in effect. Editable via `update`.',
+      description: 'The MTU the user set. `None` uses `default_mtu`.',
     }),
   /**
-   * The server is named by hostname; only `Internet` is a valid target.
+   * The largest MTU whose packets fit through what this VPN connects via.
    */
-  hostname_endpoint: z.boolean().meta({
+  default_mtu: z.int().meta({
     description:
-      'The server is named by hostname; only `Internet` is a valid target.',
+      'The largest MTU whose packets fit through what this VPN connects via.',
   }),
   /**
    * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on the ISP's outside the tunnel.
+   * this VPN on the system DNS servers, or on 1.1.1.1.
    */
   dns: z.array(z.string()).meta({
     description:
-      "Resolvers reached through the tunnel. Empty leaves profiles routed through\nthis VPN on the system DNS servers, or on the ISP's outside the tunnel.",
+      'Resolvers reached through the tunnel. Empty leaves profiles routed through\nthis VPN on the system DNS servers, or on 1.1.1.1.',
   }),
   status: OutboundVpnStatus,
   /**

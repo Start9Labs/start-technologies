@@ -19,6 +19,11 @@ docs/guides — or their support team — are the authority: confirm whether IPv
 must be enabled, the exact block you get, and how it is delivered. A
 **/64 per subnet** is the natural fit.
 
+> [!WARNING]
+> Assign a non-overlapping IPv6 prefix to each subnet. When subnets use the
+> same `/64`, a PCP reply can come from the wrong gateway address. Devices
+> discard those replies and cannot confirm their automatic IPv6 port mappings.
+
 ## Requirements
 
 Delegating a prefix only works if the server can actually route it:
@@ -82,6 +87,10 @@ When it doesn't:
 - **A device has no IPv6 address, or a test site shows its native address** —
   the device is still running a config generated before the prefix was set.
   Re-import it and reconnect.
+- **External pings to the subnet gateway's tunnel IPv6 address get no reply** —
+  expected with an on-link prefix. StartTunnel proxies Neighbor Discovery on the
+  WAN for device addresses only. The firewall drops unsolicited pings to devices.
+  Use the outbound IPv6 check above to verify routing.
 - **Outbound IPv6 works, but the device can't be reached from outside** — by
   design: unsolicited inbound needs a published port (a pinhole on the device's
   address). See [Published Ports](./published-ports.md).
@@ -130,5 +139,5 @@ subnet is routed).
 Devices keep using the tunnel's IPv4 DNS resolver (the resolver also listens
 on the tunnel's IPv6, but only the IPv4 resolver is advertised — one is enough),
 which serves `AAAA` records too. A device that is allowed to inject DNS records
-can publish an `AAAA` record for its global address, so other devices on the
-tunnel can reach it by name. See [DNS Records](dns-records.md).
+can publish an `AAAA` record for its global address, so other devices on its
+subnet can reach it by name. See [DNS Records](dns-records.md).
