@@ -570,7 +570,7 @@ async fn configure(
     state_dir: &Path,
     opts: Options,
     mut reload_marker: Option<&Path>,
-    finish: &dyn Fn(&mut AdoptReport),
+    finish: &(dyn Fn(&mut AdoptReport) + Sync),
 ) -> Result<AdoptReport, Error> {
     let install = read_install(uci_root).await?;
     let mut report = AdoptReport {
@@ -1742,7 +1742,7 @@ mod tests {
                 1,
             )
         });
-        let error = configure(&uci_root, &state, RESOLVE, Some(&marker), &[])
+        let error = configure(&uci_root, &state, RESOLVE, Some(&marker), &|_| ())
             .await
             .unwrap_err();
         assert!(error
