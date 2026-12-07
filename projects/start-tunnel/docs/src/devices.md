@@ -5,6 +5,9 @@ Every device on a StartTunnel subnet gets its own WireGuard configuration. Devic
 - **Servers** — a StartOS server that may configure the gateway on its own behalf: injecting DNS records for its private domains and auto-publishing ports (via PCP/UPnP). Both capabilities are on by default for a Server.
 - **Clients** — a plain peer such as a phone or laptop that uses the tunnel for connectivity only, with no gateway-configuration abilities.
 
+> [!NOTE]
+> Adding or removing a device restarts the tunnel's WireGuard interface and temporarily interrupts traffic for all devices that remain configured.
+
 ## Adding a Device
 
 1. In StartTunnel, navigate to `Devices` and click **Add** — on the **Servers** table for a StartOS box, or on the **Clients** table for a phone or laptop. Which button you click sets the device's kind (there is no kind selector in the form).
@@ -89,6 +92,16 @@ mappings or a dedicated public address.
 
 If a device's subnet carries an [IPv6 prefix](/start-tunnel/ipv6.html), the device gets its own stable, globally-routable IPv6 address, shown in the **IPv6** column of the Servers and Clients tables. The address is computed from the prefix and the device's tunnel IP, so it never changes. It is the address to use when opening a pinhole from the CLI or adding a manual **AAAA** record on the [DNS Records](/start-tunnel/dns-records.html) page.
 
+## Rotating a device's keys
+
+To replace a device's WireGuard keys, use the device's actions menu and choose **Rotate keys**, or run `start-tunnel device rotate-keys <SUBNET> <IP>`. StartTunnel returns the new configuration after applying the change. It keeps the device's name, IP addresses, published ports, and pinholes. Automatic mappings still expire on their usual schedule if the device stops renewing them.
+
+All peers briefly disconnect while StartTunnel reloads WireGuard. Use a management connection that does not depend on the tunnel. The selected device's old configuration stops working once the change is applied. On a StartOS server, use [Update config](/start-os/gateways.html#updating-a-gateways-config) on the existing gateway. On other devices, replace the existing configuration using the WireGuard app.
+
+If you lose the response, use **View Config** or `start-tunnel device show-config` to retrieve the saved configuration. If StartTunnel reports that it saved the change but could not apply it, restart the StartTunnel service before relying on the replacement keys.
+
 ## Removing a Device
 
 1. Navigate to `Devices`, select the device, and click "Remove".
+
+The removed device's WireGuard configuration no longer works.

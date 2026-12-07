@@ -74,7 +74,7 @@ export type Ready = {
    *
    * The SDK ships several built-in helpers on `sdk.healthCheck`:
    * - `checkPortListening` — checks whether a TCP port is listening or a UDP port is bound
-   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response
+   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response, or on those its `accept` option allows
    * - `runHealthScript` — runs a command in a subcontainer and succeeds on exit 0
    *
    * @example

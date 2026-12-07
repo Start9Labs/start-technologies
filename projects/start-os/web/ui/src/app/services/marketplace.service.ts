@@ -465,6 +465,7 @@ export class MarketplaceService extends AbstractMarketplaceService {
       acceptSigners: packageSignerPolicy(pkg, keys, trust),
       id: pkg.id,
       version: pkg.version,
+      sighash: pkg.s9pks[0]?.[1].commitment.rootSighash ?? null,
       registry: url,
       trust,
     })

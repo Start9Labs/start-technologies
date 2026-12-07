@@ -29,7 +29,7 @@ Run `start-registry info set-trust-signers` without IDs to clear the selection. 
 ## Private packages
 
 A private s9pk is hosted encrypted. The registry stores its AES-256-CTR keystream and shows the
-s9pk, keystream included, only to admins, the package's authorized publishers, and the reader keys
+s9pk, keystream included, only to admins, signers authorized for its version, and the reader keys
 it lists. Versions and packages with no s9pk a requester can see are hidden from them. Admins keep
 a labeled directory of reader keys, typically StartOS server keys:
 
@@ -125,9 +125,10 @@ Server state lives in `<datadir>/registry.db` (PatchDB) plus a SQLite metrics da
 
 > [!NOTE]
 > **Non-StartOS deployments only:** A separately managed reverse proxy must forward `/`, `/rpc/`,
-> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header and set
-> `X-Forwarded-Proto` to the public scheme (`http` or `https`) for the root redirect. The WebSocket routes also need HTTP/1.1 upgrade forwarding and a
-> long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
+> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header. Set
+> `X-Forwarded-Proto: https` when terminating TLS for `.onion` or local registry addresses. Chrome requires Local Network Access
+> permission to browse a plain-HTTP LAN registry from the marketplace. The WebSocket routes also need HTTP/1.1 upgrade forwarding
+> and a long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
 > `protocol: 'http'` interface automatically.
 
 ## Where things are

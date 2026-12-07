@@ -19,7 +19,6 @@ use rpc_toolkit::HandlerArgs;
 use serde::{Deserialize, Serialize};
 use service_actor::ServiceActor;
 use termion::raw::IntoRawMode;
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use url::Url;
 
@@ -1141,31 +1140,24 @@ pub async fn attach(
     Ok(guid)
 }
 
-async fn get_passwd_command(etc_passwd_path: PathBuf, user: &str) -> RootCommand {
+/// The user's shell from the passwd file beneath the root, or `/bin/sh`.
+async fn get_passwd_command(root: confined_fs::Dir, passwd: PathBuf, user: &str) -> RootCommand {
     async {
-        let mut file = tokio::fs::File::open(etc_passwd_path).await?;
-
-        let mut contents = vec![];
-        file.read_to_end(&mut contents).await?;
-
+        let contents =
+            crate::util::io::blocking_fs(move || root.read_limited(passwd, crate::CAP_1_MiB))
+                .await?;
         let contents = String::from_utf8_lossy(&contents);
 
-        for line in contents.split('\n') {
-            let line_information = line.split(':').collect::<Vec<_>>();
-            if let (Some(&u), Some(shell)) = (line_information.first(), line_information.last())
-                && u == user
+        for line in contents.lines() {
+            let mut fields = line.split(':');
+            if fields.next() == Some(user)
+                && let Some(shell) = fields.nth(5).filter(|shell| !shell.is_empty())
             {
-                return Ok(shell.to_string());
+                return Ok(shell.to_owned());
             }
         }
         Err(Error::new(
-            eyre!(
-                "{}",
-                t!(
-                    "service.mod.could-not-parse-etc-passwd",
-                    contents = contents
-                )
-            ),
+            eyre!("{}", t!("service.mod.could-not-parse-etc-passwd")),
             ErrorKind::Filesystem,
         ))
     }

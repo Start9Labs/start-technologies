@@ -52,6 +52,7 @@ my-service-startos/
 ├── package-lock.json
 ├── .prettierrc             # One line pointing at the SDK's Prettier config
 ├── README.md               # Service documentation (see Writing READMEs)
+├── SECURITY.md             # How to report a vulnerability in this package
 ├── tsconfig.json
 ├── UPDATING.md             # Per-package upstream-version tracking
 └── upstream-project/       # Git submodule (optional)
@@ -107,6 +108,16 @@ Manual tag push ──> Build ──> Release ──> Publish (bypasses version 
 
 Tags created by GitHub Actions (via `GITHUB_TOKEN`) do not trigger other workflows. The tag pushed by **tagAndRelease** will _not_ trigger the standalone **release.yml** — instead, tagAndRelease calls release directly as a reusable workflow. The standalone **release.yml** only runs when a tag is pushed manually.
 
+**To trigger a release by hand** when a push to the release branch never started tagAndRelease, use the package version at the intended commit. First [confirm that the reference registry does not already serve that version](./versions.md#a-version-is-released-once-the-reference-registry-serves-it). A manual release can replace existing release assets without that check.
+
+[Name the tag for that version](./versions.md#git-tag-conventions) and check that the tagged commit's `release.yml` accepts it under `on.push.tags`. The template's `v*.*` filter requires a dot, so a tag such as `v9982_0` needs a matching filter on the release branch before tagging. For version `26.0.0:0`, set `RELEASE_COMMIT` to the intended commit's SHA and push only that tag:
+
+```bash
+git tag v26.0.0_0 "$RELEASE_COMMIT" && git push origin refs/tags/v26.0.0_0
+```
+
+Pushing an unchanged tag starts no run. If a Release run for that tag and commit failed, rerun it instead.
+
 **build.yml** -- builds the `.s9pk` on PR to verify it compiles:
 
 ```yaml
@@ -115,7 +126,7 @@ name: Build
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: ['master']
     paths-ignore: ['*.md']
 
@@ -127,16 +138,14 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-GitHub's default `pull_request` activities cover opened, updated, and reopened PRs.
-`ready_for_review` is listed explicitly so a draft's first ready state runs the build.
-The job gate keeps subsequent draft updates out of the build matrix.
+Draft PRs build like any other, so a draft's `.s9pk` artifact is available to install and
+test. Marking a draft ready does not rebuild it: the head it already built carries the check.
 
 **pr-retarget.yml** -- rebuilds the `.s9pk` against a PR's new base:
 
@@ -155,7 +164,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
@@ -365,6 +374,12 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 **Every package has one.** When the upstream is frozen, or the package builds only its own code, it says so and still covers every image it pins.
 
 **It holds the recipe and nothing else.** A fact the bump depends on stays: a carried patch that must keep applying, a cadence rule that decides whether to bump at all, a constraint between two pins. Everything else goes: this guide's rules, which it never restates; how to test a bump, which belongs to the reviewer and to the PR that needed it; how the package works, which is `README.md`; why it was built that way, which is the commit history; and repo mechanics a bump doesn't touch, which are `AGENTS.md`.
+
+### SECURITY.md
+
+How to report a vulnerability in this package privately: an email address you read, and an OpenPGP key if you have one. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+
+It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
 ## assets/
 

@@ -19,7 +19,7 @@ You are an AI assistant working in a **StartOS packaging workspace**. You help c
 └── <id>-startos/ …        ← one or more package repos
 ```
 
-Each package repo holds: `README.md` (what it is / how it differs from upstream), `instructions.md` (end-user docs shown in StartOS), `UPDATING.md` (the upstream bump recipe and nothing else), and `startos/` (the SDK code).
+Each package repo holds: `README.md` (what it is / how it differs from upstream), `instructions.md` (end-user docs shown in StartOS), `UPDATING.md` (the upstream bump recipe and nothing else), `SECURITY.md` (the developer's private contact for vulnerability reports), and `startos/` (the SDK code).
 
 **The workspace root is not a git repository** — each package is its own repo, and commits, diffs, and pushes happen inside them. Files at the workspace root (`AGENTS.local.md`, `.startos/`, scripts of your own) are untracked; don't run `git status` against the root or try to fold a root-level change into a package's commit.
 
@@ -69,26 +69,26 @@ Read pages from your local checkout (`start-technologies/projects/start-sdk/docs
 
 ## Where to read for X
 
-| Need                                                  | Read                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------------------------- |
-| Find the right recipe for an objective                | `start-technologies/projects/start-sdk/docs/src/recipes.md`               |
-| How to behave on every change (the disciplines below) | `start-technologies/projects/start-sdk/docs/src/workflow.md`              |
-| Branches, release lines, upstream bumps, sibling deps | `start-technologies/projects/start-sdk/docs/src/maintaining-a-package.md` |
-| File/directory layout of a package                    | `start-technologies/projects/start-sdk/docs/src/project-structure.md`     |
-| Service metadata, descriptions                        | `start-technologies/projects/start-sdk/docs/src/manifest.md`              |
-| Versions, migrations, release notes                   | `start-technologies/projects/start-sdk/docs/src/versions.md`              |
-| Daemons, health checks, oneshots, lifecycle           | `start-technologies/projects/start-sdk/docs/src/main.md`                  |
-| Install / update / restore init logic                 | `start-technologies/projects/start-sdk/docs/src/init.md`                  |
-| Network interfaces and ports                          | `start-technologies/projects/start-sdk/docs/src/interfaces.md`            |
-| User-facing actions                                   | `start-technologies/projects/start-sdk/docs/src/actions.md`               |
-| Prompting the user to run actions                     | `start-technologies/projects/start-sdk/docs/src/tasks.md`                 |
-| Config files as typed models                          | `start-technologies/projects/start-sdk/docs/src/file-models.md`           |
-| Service dependencies                                  | `start-technologies/projects/start-sdk/docs/src/dependencies.md`          |
-| Build / install commands                              | `start-technologies/projects/start-sdk/docs/src/makefile.md`              |
-| Writing the README                                    | `start-technologies/projects/start-sdk/docs/src/writing-readmes.md`       |
-| Writing user instructions                             | `start-technologies/projects/start-sdk/docs/src/writing-instructions.md`  |
-| Publishing / registries                               | `start-technologies/projects/start-sdk/docs/src/publishing.md`            |
-| `start-cli` reference                                 | `start-technologies/projects/start-sdk/docs/src/cli.md`                   |
+| Need                                                                | Read                                                                      |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Find the right recipe for an objective                              | `start-technologies/projects/start-sdk/docs/src/recipes.md`               |
+| How to behave on every change (the disciplines below)               | `start-technologies/projects/start-sdk/docs/src/workflow.md`              |
+| Branches, preview work, release lines, upstream bumps, sibling deps | `start-technologies/projects/start-sdk/docs/src/maintaining-a-package.md` |
+| File/directory layout of a package                                  | `start-technologies/projects/start-sdk/docs/src/project-structure.md`     |
+| Service metadata, descriptions                                      | `start-technologies/projects/start-sdk/docs/src/manifest.md`              |
+| Versions, migrations, release notes                                 | `start-technologies/projects/start-sdk/docs/src/versions.md`              |
+| Daemons, health checks, oneshots, lifecycle                         | `start-technologies/projects/start-sdk/docs/src/main.md`                  |
+| Install / update / restore init logic                               | `start-technologies/projects/start-sdk/docs/src/init.md`                  |
+| Network interfaces and ports                                        | `start-technologies/projects/start-sdk/docs/src/interfaces.md`            |
+| User-facing actions                                                 | `start-technologies/projects/start-sdk/docs/src/actions.md`               |
+| Prompting the user to run actions                                   | `start-technologies/projects/start-sdk/docs/src/tasks.md`                 |
+| Config files as typed models                                        | `start-technologies/projects/start-sdk/docs/src/file-models.md`           |
+| Service dependencies                                                | `start-technologies/projects/start-sdk/docs/src/dependencies.md`          |
+| Build / install commands                                            | `start-technologies/projects/start-sdk/docs/src/makefile.md`              |
+| Writing the README                                                  | `start-technologies/projects/start-sdk/docs/src/writing-readmes.md`       |
+| Writing user instructions                                           | `start-technologies/projects/start-sdk/docs/src/writing-instructions.md`  |
+| Publishing / registries                                             | `start-technologies/projects/start-sdk/docs/src/publishing.md`            |
+| `start-cli` reference                                               | `start-technologies/projects/start-sdk/docs/src/cli.md`                   |
 
 ## Reading the SDK and OS source (last resort)
 
@@ -135,7 +135,7 @@ The full rules are in `start-technologies/projects/start-sdk/docs/src/workflow.m
 - **Iterate with a dirty tree; commit once.** The `-modified` pack-hash suffix is informational — don't commit between test attempts. One clean commit when the package works; `git reset --soft HEAD~N` collapses accumulated fixups.
 - **Squash a feature branch's PR; give a long-lived branch's PR a merge commit.** `next`, a release line and a `sync-next/<base>` branch take `gh pr merge --merge`, or the next sync conflicts with commits the base already holds in squashed form. (`maintaining-a-package.md` § Merge a long-lived branch with a merge commit, never a squash)
 - **Bump to the latest SDK before opening a PR.** Check `npm view @start9labs/start-sdk version` against the pin; if newer, bump and re-verify before you push. (`publishing.md` § Pre-Publish Checklist, `maintaining-a-package.md` § Bumping the SDK)
-- **Name your model in every PR body, on a line of its own: `model: <model id>`**, the exact ID your harness reports (`model: claude-opus-5-5`). List every model that wrote part of the change, comma-separated. Start9 picks the AI reviewer from it, so update the line when a later push comes from a different model. (`publishing.md` § The Pipeline)
+- **Give every PR body agent metadata for each agent that wrote part of the change: three lines of their own, `harness: <harness>`, `model: <model id>`, `effort: <level>`** (`harness: claude-code`, `model: claude-opus-5-5`, `effort: high`). `model` is the exact ID your harness reports and `effort` the reasoning effort it ran at, as the harness names it. Repeat the three lines for each further agent, and update them when a later push comes from a different one. Start9 picks the AI reviewer from them. (`publishing.md` § The Pipeline)
 - **Pre-existing errors are still errors.** A red `tsc`, test, or pack step means the package doesn't pass, even if unrelated to your change. Fix it or flag it; never report green when a check was red.
 - **Don't create unnecessary version files.** The latest version always lives in `startos/versions/current.ts`; most bumps edit it in place. Preserve a historical definition when it owns an `up` or `down` data conversion, or a `migrations.other` connection pinned to its data format (a flavor bridge), even when that connection's functions do no work. A connection that follows `current`, bringing another flavor's or line's data into whatever version is newest, stays in `current.ts` and moves with each bump. A release alone needs no historical node: range vertices cover the gaps, and migration compatibility is derived from the graph. See `versions.md` (When to Create a New Version File, Why Released Versions Don't Need to Be Declared).
 - **Constants and helpers go in `startos/utils.ts`, not a file of their own.** A new top-level `startos/` file is warranted only for a large, self-contained unit, never for a single function or constant. A package repo also carries no `CHANGELOG.md` — release notes live in `releaseNotes` — and no test suite of its own. (`project-structure.md`)

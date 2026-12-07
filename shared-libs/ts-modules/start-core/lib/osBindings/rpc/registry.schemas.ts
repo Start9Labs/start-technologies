@@ -495,9 +495,6 @@ export const PreDownloadAlertWhen: z.ZodObject<{ sourceVersion: z.ZodString }> =
   /* @__PURE__ */ object({ sourceVersion: z.string() }).meta({
     id: 'PreDownloadAlertWhen',
   })
-export const ReaderParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ReaderParams',
-})
 
 /**
  * A registry asset with a caller-selected commitment representation.
@@ -598,6 +595,9 @@ export const ReplaceOperation: z.ZodObject<{
 }).meta({
   id: 'ReplaceOperation',
   description: "JSON Patch 'replace' operation representation",
+})
+export const RequesterParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'RequesterParams',
 })
 
 /**
@@ -958,9 +958,9 @@ export const EditVersionParams: z.ZodObject<{
 })
 export const ExportPackageVersionParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId; version: typeof Version }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId, version: Version }), ReaderParams)
+  .intersection(object({ id: PackageId, version: Version }), RequesterParams)
   .meta({
     id: 'ExportPackageVersionParams',
   })
@@ -976,7 +976,7 @@ export const GetPackageParams: z.ZodIntersection<
     otherVersions: z.ZodDefault<z.ZodNullable<typeof PackageDetailLevel>>
     allRevisions: z.ZodDefault<z.ZodBoolean>
   }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
@@ -998,7 +998,7 @@ export const GetPackageParams: z.ZodIntersection<
       otherVersions: PackageDetailLevel.nullable().default(() => null),
       allRevisions: z.boolean().default(() => false),
     }),
-    ReaderParams,
+    RequesterParams,
   )
   .meta({
     id: 'GetPackageParams',
@@ -1022,9 +1022,9 @@ export const HardwareRequirements: z.ZodObject<{
 })
 export const ListPackageSignersParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId }), ReaderParams)
+  .intersection(object({ id: PackageId }), RequesterParams)
   .meta({
     id: 'ListPackageSignersParams',
   })
@@ -1469,7 +1469,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
      */
     since: z.ZodDefault<z.ZodNullable<typeof DbCursor>>
   }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
@@ -1509,7 +1509,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
             "The subscriber's last revision; resumes only within the epoch of the view that reported it.",
         }),
     }),
-    ReaderParams,
+    RequesterParams,
   )
   .meta({
     id: 'SubscribeIndexParams',
@@ -1859,7 +1859,7 @@ export const PackageInfo: z.ZodObject<{
 export const PackageVersionExport: z.ZodObject<{
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: typeof PackageVersionInfo
   /**
@@ -1872,11 +1872,11 @@ export const PackageVersionExport: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: PackageVersionInfo.meta({
     description:
-      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe package's publishers.",
+      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe version's publishers.",
   }),
   /**
    * The reader directory entries the s9pks list. Null for requesters who cannot see reader
@@ -2160,7 +2160,7 @@ export const Api = {
           object({ format: IoFormat.nullable().default(() => null) }),
           empty,
         ),
-        ReaderParams,
+        RequesterParams,
       ),
       _RETURN: /* @__PURE__ */ FullIndex,
       _ITEM: /* @__PURE__ */ z.never(),
@@ -2532,7 +2532,7 @@ export const Api = {
               object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
-            ReaderParams,
+            RequesterParams,
           ),
           _RETURN: /* @__PURE__ */ PackageIndex,
           _ITEM: /* @__PURE__ */ z.never(),

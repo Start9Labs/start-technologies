@@ -187,6 +187,8 @@ Keep a declared historical node when a migration path needs its data conversion,
 
 The manifest's `canMigrateFrom` / `canMigrateTo` fields are **computed from the graph** — a reverse/forward search from `current`, which `setupManifest` serializes into the manifest at pack time. They include versions reachable through multiple edges, including explicit cross-flavor connections. With `other: []`, an allowed `up` already accepts every lower version of the same flavor through the range vertex above. Add historical nodes to preserve the steps and connections a path needs, rather than to enumerate releases.
 
+A registry publishes each version's `canMigrateFrom` as its source range, but that range does not decide a flavor switch: StartOS decides at install from both manifests ([below](#how-startos-runs-a-migration-path)), so a version whose range omits another flavor is still reachable when that flavor's `canMigrateTo` covers it.
+
 ### Upstream Update
 
 When the upstream project releases a new version:
@@ -206,7 +208,15 @@ When making changes to the StartOS wrapper without upstream changes:
 
 ### A version is released once the reference registry serves it
 
-`tagAndRelease` re-releases a version in place on every push until the registry named by `REFERENCE_REGISTRY` serves it ([Project Structure — .github/workflows/](./project-structure.md#githubworkflows)), so only that registry makes a version permanent. A follow-up to a version it does not serve yet ships under that same version, its notes added to the ones already there. Check before you bump: `start-cli -r <reference-registry> registry package get <id> short --format json`. Release notes likewise cover every change since the version the reference registry last served; the notes of a version that never reached it carry forward into the next.
+`tagAndRelease` can re-release a version in place until the registry named by `REFERENCE_REGISTRY` serves it ([Project Structure — .github/workflows/](./project-structure.md#githubworkflows)). Keep the same version for follow-up changes before it ships. Its release notes cover every change since the last version that registry served.
+
+To check whether a version has shipped, set `REFERENCE_REGISTRY` to the registry URL used by `tagAndRelease`, `PACKAGE_ID` to the manifest ID, and `VERSION` to the full ExVer, including any flavor. For a private package, query with a key that can read it.
+
+```bash
+start-cli -r "$REFERENCE_REGISTRY" registry package get "$PACKAGE_ID" --target-version "=$VERSION" --format json
+```
+
+Reuse the version only when the query succeeds and returns an empty `best` object.
 
 **Before you claim a version, check the package's open pull requests for one that already claims it.** Two branches on one version ship different bytes under the same string. Whether to fold one into the other or move one to the next revision is for the people who own both to decide, not for either branch to settle alone.
 
@@ -447,14 +457,15 @@ export const taskDisableRegistrations = sdk.setupOnInit(async (effects, kind) =>
 Releases are published via git tags. The StartOS tag format is:
 
 ```
-v{upstream_version}[-upstream-prerelease]_{wrapper_revision}
+v{upstream_version}[-upstream-prerelease]_{wrapper_revision}[-flavor]
 ```
 
-| Package version | Git tag          |
-| --------------- | ---------------- |
-| `26.0.0:0`      | `v26.0.0_0`      |
-| `26.0.0-rc.1:0` | `v26.0.0-rc.1_0` |
-| `0.13.5:2`      | `v0.13.5_2`      |
+| Package version   | Git tag           |
+| ----------------- | ----------------- |
+| `26.0.0:0`        | `v26.0.0_0`       |
+| `26.0.0-rc.1:0`   | `v26.0.0-rc.1_0`  |
+| `0.13.5:2`        | `v0.13.5_2`       |
+| `#libre:26.0.0:0` | `v26.0.0_0-libre` |
 
 Conventions:
 
