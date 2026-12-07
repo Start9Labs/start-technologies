@@ -17,7 +17,6 @@ export async function validateS9pk(
       ...s9pk.manifest,
       dependencyMetadata: await s9pk.dependencyMetadata(),
       icon: await s9pk.icon(),
-      canMigrateFrom: s9pk.manifest.canMigrateFrom,
       flavor: ExtendedVersion.parse(s9pk.manifest.version).flavor,
       fullLicense: await s9pk.license(),
       s9pks: [],

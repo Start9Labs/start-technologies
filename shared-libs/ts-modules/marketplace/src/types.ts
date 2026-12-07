@@ -3,6 +3,22 @@ import { RPC, T } from '@start9labs/start-core'
 type PackageParams = RPC.RpcParamType<RPC.Registry, 'package.get'>
 type PackageResult = RPC.RpcReturnType<RPC.Registry, 'package.get'>
 
+type RegistryVersion = Omit<T.PackageVersionInfo, 'canMigrateFrom'> &
+  Pick<T.PackageVersionInfoInput, 'canMigrateFrom' | 'sourceVersion'>
+
+/** A release with the manifest's migration field name, including older registry replies. */
+export function normalizePackageVersion({
+  canMigrateFrom,
+  sourceVersion,
+  ...release
+}: RegistryVersion): T.PackageVersionInfo {
+  return {
+    ...release,
+    canMigrateFrom:
+      canMigrateFrom === undefined ? (sourceVersion ?? null) : canMigrateFrom,
+  }
+}
+
 export type GetPackageReq = PackageParams & {
   id: string
   otherVersions: 'short'
@@ -35,7 +51,13 @@ function shortPackage(
   result: T.GetPackageResponse | T.GetPackageResponseFull,
 ): GetPackageRes {
   if (!result.otherVersions) throw new Error('Invalid package response')
-  return { ...result, otherVersions: result.otherVersions }
+  const best = Object.fromEntries(
+    Object.entries(result.best).map(([version, info]) => [
+      version,
+      normalizePackageVersion(info),
+    ]),
+  )
+  return { ...result, best, otherVersions: result.otherVersions }
 }
 
 export function packageResponse(result: PackageResult): GetPackageRes {

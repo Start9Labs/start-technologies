@@ -44,6 +44,7 @@ const { compatibleVersions } =
   await import('../src/util/compatible-versions.ts')
 const { canMigrateFrom, pendingReleases, requiresOsUpdate } =
   await import('../src/util/releases.ts')
+const { packageResponse } = await import('../src/types.ts')
 
 const exver = new Exver()
 const otherVersions = {
@@ -132,6 +133,18 @@ test('a release accepts an installed version within its source range, and any ve
     false,
   )
   assert.equal(canMigrateFrom(exver, { canMigrateFrom: null }, '0.1.0:0'), true)
+})
+
+test('a listing from a legacy registry retains its migration restriction', () => {
+  const { best } = packageResponse({
+    categories: [],
+    best: { '2.0.0:0': { sourceVersion: '>=1.5.0' } },
+    otherVersions: {},
+  })
+  const release = best['2.0.0:0']
+  assert.equal(release.canMigrateFrom, '>=1.5.0')
+  assert.equal(canMigrateFrom(exver, release, '1.0.0:0'), false)
+  assert.equal(canMigrateFrom(exver, release, '1.6.0:0'), true)
 })
 
 test('a release built for a StartOS beyond the compatibility range requires an OS update', () => {

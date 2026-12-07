@@ -86,12 +86,12 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
         &mirrors,
         &fixture.main,
         None,
-        IndexView::default(),
+        WireCompatibility::for_index_subscription(None).unwrap().into(),
         fixture.dir.path(),
     )
     .await
     .unwrap();
-    assert!(Arc::ptr_eq(&current, &unversioned));
+    assert!(!Arc::ptr_eq(&current, &unversioned));
     assert!(!Arc::ptr_eq(&old, &current));
     let headline = index_mirror(
         &mirrors,
@@ -144,7 +144,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     .unwrap();
     assert!(!Arc::ptr_eq(&old, &middle));
     assert!(!Arc::ptr_eq(&current, &middle));
-    assert_eq!(mirrors.lock().await.len(), 6);
+    assert_eq!(mirrors.lock().await.len(), 7);
 
     let pointer: JsonPointer = "/index".parse().unwrap();
     let (old_dump, mut old_sub) = old.db.dump_and_sub(pointer.clone()).await;
@@ -156,19 +156,17 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     let middle_view = middle.db.dump(&pointer).await.value;
     let headline_view = headline.db.dump(&pointer).await.value;
     let source_version_view = source_version.db.dump(&pointer).await.value;
-    let listed = |view: &Value| {
-        let info = view["package"]["packages"]["public"]["versions"]["1.0.0:0"]
-            .as_object()
-            .unwrap()
-            .clone();
-        (
-            info.contains_key("sourceVersion"),
-            info.contains_key("canMigrateFrom"),
-        )
-    };
-    assert_eq!(listed(&source_version_view), (true, false));
-    assert_eq!(listed(&headline_view), (false, true));
-    assert_eq!(listed(&new_view), (false, true));
+    let unversioned_view = unversioned.db.dump(&pointer).await.value;
+    for (view, expected, absent) in [
+        (&source_version_view, "sourceVersion", "canMigrateFrom"),
+        (&unversioned_view, "sourceVersion", "canMigrateFrom"),
+        (&headline_view, "canMigrateFrom", "sourceVersion"),
+        (&new_view, "canMigrateFrom", "sourceVersion"),
+    ] {
+        let info = &view["package"]["packages"]["public"]["versions"]["1.0.0:0"];
+        assert_eq!(info[expected], json!(">=0.9.0:0"));
+        assert!(info.get(absent).is_none());
+    }
     assert_eq!(
         headline_view["os"]["versions"]["0.4.0.6"]["headline"],
         json!("v0.4.0.6")

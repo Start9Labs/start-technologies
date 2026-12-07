@@ -248,6 +248,17 @@ impl WireCompatibility {
         Self::for_client(false, Some(version))
     }
 
+    /// Unversioned subscriptions preserve the migration key used by registry mirrors.
+    pub(super) fn for_index_subscription(version: Option<&Version>) -> Result<Self, Error> {
+        match version {
+            Some(version) => Self::for_startos(version),
+            None => Ok(Self {
+                legacy_source_version: true,
+                ..Self::default()
+            }),
+        }
+    }
+
     fn for_client(startwrt: bool, version: Option<&Version>) -> Result<Self, Error> {
         let mut wire = Self {
             legacy_signatures: startwrt,
@@ -276,7 +287,9 @@ impl WireCompatibility {
             inline_icons(dir, method, params, res).await?;
         }
         if self.legacy_source_version {
-            project_legacy_source_version(method, params, res);
+            for info in package_version_infos(method, params, res) {
+                Model::<PackageVersionInfo>::value_as_mut(info).project_legacy_migration_source();
+            }
         }
         if self.legacy_os_notes {
             project_legacy_os_notes(method, res)?;
@@ -435,17 +448,6 @@ fn package_version_infos<'a>(
         "package.index" => package_index_versions(res),
         "index" => package_index_versions(&mut res["package"]),
         _ => Vec::new(),
-    }
-}
-
-fn project_legacy_source_version(method: &str, params: &Value, res: &mut Value) {
-    for info in package_version_infos(method, params, res)
-        .into_iter()
-        .filter_map(|i| i.as_object_mut())
-    {
-        if let Some(range) = info.remove("canMigrateFrom") {
-            info.insert("sourceVersion".into(), range);
-        }
     }
 }
 

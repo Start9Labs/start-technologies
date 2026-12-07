@@ -224,14 +224,10 @@ fn get_matching_models(
                         .as_ref()
                         .map_or(true, |tv| version.satisfies(tv))
                         && source_version.as_ref().map_or(Ok(true), |source_version| {
-                            Ok::<_, Error>(
-                                source_version.satisfies(
-                                    &info
-                                        .as_can_migrate_from()
-                                        .de()?
-                                        .unwrap_or(VersionRange::any()),
-                                ),
-                            )
+                            let range = info
+                                .migration_source_range()?
+                                .unwrap_or(VersionRange::any());
+                            Ok::<_, Error>(source_version.satisfies(&range))
                         })?
                     {
                         let mut info = info.clone();

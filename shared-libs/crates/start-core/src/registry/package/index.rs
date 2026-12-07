@@ -459,6 +459,10 @@ pub struct PackageVersionInfo {
 
 rpc_toolkit::reflect_ts!(PackageVersionInfo);
 rpc_toolkit::ts_export!(PackageVersionInfo, namespaces = [""]);
+
+const CAN_MIGRATE_FROM_KEY: &str = "canMigrateFrom";
+const LEGACY_CAN_MIGRATE_FROM_KEY: &str = "sourceVersion";
+
 impl PackageVersionInfo {
     pub async fn from_s9pk<S: FileSource + Clone>(
         s9pk: &S9pk<S>,
@@ -612,6 +616,26 @@ impl PackageVersionInfo {
     }
 }
 impl Model<PackageVersionInfo> {
+    /// Reads either wire name without changing the subscription's patch baseline.
+    pub(super) fn migration_source_range(&self) -> Result<Option<VersionRange>, Error> {
+        let fields = self.as_value();
+        Ok(from_value(
+            fields
+                .get(CAN_MIGRATE_FROM_KEY)
+                .or_else(|| fields.get(LEGACY_CAN_MIGRATE_FROM_KEY))
+                .cloned()
+                .unwrap_or_default(),
+        )?)
+    }
+
+    pub(in crate::registry) fn project_legacy_migration_source(&mut self) {
+        if let Some(fields) = self.as_value_mut().as_object_mut()
+            && let Some(range) = fields.remove(CAN_MIGRATE_FROM_KEY)
+        {
+            fields.insert(LEGACY_CAN_MIGRATE_FROM_KEY.into(), range);
+        }
+    }
+
     /// Filters this package version for compatibility with the given device.
     /// Returns false if the package is incompatible (should be removed).
     /// Modifies s9pks in place to only include compatible variants.

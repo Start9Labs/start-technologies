@@ -472,6 +472,40 @@ fn synced_package_queries_keep_target_and_source_selection_while_offline() {
 }
 
 #[test]
+fn package_selection_honors_a_legacy_range_in_dumps_and_revisions() {
+    use connection::{SubscriptionEvent, SubscriptionStart};
+
+    let mut db = database();
+    let device = device();
+    let view = RegistryView::new(&device);
+    let mut snapshot = to_value(&index()).unwrap();
+    let fields = snapshot["package"]["packages"]["test"]["versions"]["2.0.0:0"]
+        .as_object_mut()
+        .unwrap();
+    let range = fields.remove("canMigrateFrom").unwrap();
+    fields.insert("sourceVersion".into(), range);
+    let start = SubscriptionEvent::Start(SubscriptionStart {
+        epoch: Some("legacy".into()),
+        id: 1,
+        value: snapshot,
+        revisions: None,
+    });
+    ingest_event(&mut db, &url(), &view, &start, &device).unwrap();
+    let params = json!({"id": "test", "sourceVersion": "1.0.0:0"});
+    assert!(select(&db, &url(), params.clone()).unwrap()["best"]["1.0.0:0"].is_object());
+
+    let updated = SubscriptionEvent::Revision(revision(
+        2,
+        json!([{
+            "op": "replace", "path": "/package/packages/test/versions/2.0.0:0/sourceVersion",
+            "value": ">=1.0.0",
+        }]),
+    ));
+    ingest_event(&mut db, &url(), &view, &updated, &device).unwrap();
+    assert!(select(&db, &url(), params).unwrap()["best"]["2.0.0:0"].is_object());
+}
+
+#[test]
 fn connecting_registries_select_nothing_and_first_failures_are_unreachable() {
     let mut db = database();
     for subscription in [Subscription::Index(url()), Subscription::Os(url())] {
