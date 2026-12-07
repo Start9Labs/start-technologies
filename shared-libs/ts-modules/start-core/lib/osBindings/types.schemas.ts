@@ -1768,6 +1768,19 @@ export const SharedVolumeId: z.ZodString = /* @__PURE__ */ z.string().meta({
   id: 'SharedVolumeId',
   description: 'A 32-character uppercase base32 volume identity.',
 })
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export const SharedVolumeKind: z.ZodEnum<{
+  local: 'local'
+  disk: 'disk'
+  cifs: 'cifs'
+}> = /* @__PURE__ */ z.enum(['local', 'disk', 'cifs']).meta({
+  id: 'SharedVolumeKind',
+  description:
+    "A source's kind without its location or credentials, safe to show a granted service.",
+})
 export const SharedVolumeUnavailableReason: z.ZodEnum<{
   sourceUnavailable: 'sourceUnavailable'
   timeout: 'timeout'
@@ -3252,11 +3265,13 @@ export const GrantedSharedVolume: z.ZodObject<{
   name: z.ZodString
   readonly: z.ZodBoolean
   availability: typeof SharedVolumeAvailability
+  kind: typeof SharedVolumeKind
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   name: z.string(),
   readonly: z.boolean(),
   availability: SharedVolumeAvailability,
+  kind: SharedVolumeKind,
 }).meta({
   id: 'GrantedSharedVolume',
 })
