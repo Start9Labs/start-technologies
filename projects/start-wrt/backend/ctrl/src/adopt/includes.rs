@@ -78,6 +78,7 @@ pub(super) fn plan(staged: &Path, live: &Path, report: &mut AdoptReport) -> Resu
     let mut links = Vec::new();
     let mut stale = Vec::new();
     files(staged, Path::new(""), &mut includes)?;
+    includes.sort_unstable();
     for include in includes {
         let source = staged.join(&include);
         let target = live.join(&include);

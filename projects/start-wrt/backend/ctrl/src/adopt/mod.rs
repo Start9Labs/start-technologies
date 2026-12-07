@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rpc_toolkit::{from_fn_async, from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uciedit::{Arena, TypedSection};
 
 use crate::prelude::*;
@@ -100,7 +101,7 @@ pub struct Options {
     /// The user's confirmation; never defaulted on.
     pub resolve: bool,
     pub scope: Scope,
-    /// The previewed plan the user confirmed; a different plan writes nothing.
+    /// The preflight the user confirmed; a different plan cannot apply UCI edits.
     pub plan: Option<PlanId>,
 }
 
@@ -116,18 +117,29 @@ impl Options {
 
 pub type PlanId = [u8; 32];
 
-/// Identifies what a preview shows: every change, warning and conflict.
-pub fn plan_id(report: &AdoptReport) -> PlanId {
-    use sha2::Digest;
-    let plan = serde_json::to_vec(&(
+/// Consent binds to the configuration read by preflight, not just its display text.
+fn plan_id(mut inputs: Sha256, report: &AdoptReport, smartdns: Option<&str>) -> PlanId {
+    let summary = serde_json::to_vec(&(
+        smartdns,
         report.current_lan,
         report.lan,
         &report.changes,
         &report.warnings,
         &report.conflicts,
     ))
-    .expect("an adopt report serializes");
-    sha2::Sha256::digest(plan).into()
+    .expect("adopt preflight serializes");
+    inputs.update(summary);
+    inputs.finalize().into()
+}
+
+fn plan_changed() -> Error {
+    Error::new(
+        eyre!(
+            "the router's configuration changed since the changes were reviewed; review \
+             them again, then confirm"
+        ),
+        ErrorKind::InvalidRequest,
+    )
 }
 
 fn plan_hex(plan: &PlanId) -> String {
@@ -271,6 +283,7 @@ pub struct AdoptReport {
     pub warnings: Vec<String>,
     pub conflicts: Vec<Conflict>,
     pub reload: ReloadSet,
+    plan: PlanId,
 }
 
 impl AdoptReport {
@@ -312,7 +325,6 @@ impl AdoptReport {
 
 /// Anything unreadable reads as unstamped and not adopted.
 pub async fn read_install(uci_root: &Path) -> Result<UciInstall, Error> {
-    // An `Arena` held across an await makes RPC callers non-Send.
     let Ok(bytes) = uciedit::read_all(uci_root, &[STARTWRT_CONFIG]).await else {
         return Ok(UciInstall::default());
     };
@@ -320,8 +332,12 @@ pub async fn read_install(uci_root: &Path) -> Result<UciInstall, Error> {
     let Ok(cfgs) = bytes.parse(&arena) else {
         return Ok(UciInstall::default());
     };
+    read_install_config(&cfgs[STARTWRT_CONFIG])
+}
+
+fn read_install_config(config: &uciedit::Config<'_>) -> Result<UciInstall, Error> {
     let mut install = UciInstall::default();
-    cfgs[STARTWRT_CONFIG].try_each(|name, i: UciInstall| {
+    config.try_each(|name, i: UciInstall| {
         if name == Some(INSTALL_SECTION) {
             install = i;
         }
@@ -332,9 +348,7 @@ pub async fn read_install(uci_root: &Path) -> Result<UciInstall, Error> {
 
 /// A package install under this filesystem root the user has not adopted, stamped or not.
 pub async fn awaits_adoption(root: &Path) -> Result<bool, Error> {
-    Ok(!image_install_under(root)
-        && root.join(PACKAGE_FILES).exists()
-        && !read_install(&root.join("etc/config")).await?.adopted)
+    Ok(package_install_under(root) && !read_install(&root.join("etc/config")).await?.adopted)
 }
 
 /// The board name every Start9 firmware image is indexed under.
@@ -572,23 +586,7 @@ async fn configure(
     mut reload_marker: Option<&Path>,
     finish: &(dyn Fn(&mut AdoptReport) + Sync),
 ) -> Result<AdoptReport, Error> {
-    let install = read_install(uci_root).await?;
-    let mut report = AdoptReport {
-        first_adopt: !install.adopted,
-        ..Default::default()
-    };
-    // The daemon blocks the LAN behind its setup screen until root has a password.
-    let needs_password = opts.scope == Scope::Full
-        && report.first_adopt
-        && !crate::captive::admin_password_set_at(&shadow_beside(uci_root))?;
-    // The daemon generates this file and deletes one it did not write.
     let smartdns_conf = smartdns_conf_beside(uci_root);
-    let own_smartdns_conf = opts.scope == Scope::Full
-        && report.first_adopt
-        && tokio::fs::read_to_string(&smartdns_conf)
-            .await
-            .is_ok_and(|conf| !crate::dns::is_generated(&conf));
-
     let written_past = state_dir
         .join(STOCK_CONFIG_DIR)
         .join(STOCK_ADOPTED)
@@ -596,11 +594,19 @@ async fn configure(
 
     let mut retries = 4;
     let mut owed = ReloadSet::default();
-    loop {
+    let mut report = loop {
         let bytes = uciedit::read_all(uci_root, assert::ASSERTED).await?;
-        let frozen = {
+        let inputs = Sha256::new_with_prefix(
+            serde_json::to_vec(&bytes.contents().collect::<Vec<_>>())
+                .expect("UCI snapshot serializes"),
+        );
+        let (mut report, frozen) = {
             let arena = Arena::new();
             let mut cfgs = bytes.parse(&arena)?;
+            let mut report = AdoptReport {
+                first_adopt: !read_install_config(&cfgs[STARTWRT_CONFIG])?.adopted,
+                ..Default::default()
+            };
             match opts.scope {
                 Scope::Full => assert::assert_all(
                     &mut cfgs,
@@ -616,17 +622,25 @@ async fn configure(
                     cfgs.remove(name);
                 }
             }
-            cfgs.freeze()
+            (report, cfgs.freeze())
         };
-        if needs_password {
-            report.conflict(
-                PASSWORD_AREA,
-                "the root account has no password".into(),
-                "a root password, which is also StartWRT's login",
-                None,
-            );
-        }
-        if own_smartdns_conf {
+        let own_smartdns_conf = if opts.scope == Scope::Full && report.first_adopt {
+            // The daemon blocks the LAN behind setup until root has a password.
+            if !crate::captive::admin_password_set_at(&shadow_beside(uci_root))? {
+                report.conflict(
+                    PASSWORD_AREA,
+                    "the root account has no password".into(),
+                    "a root password, which is also StartWRT's login",
+                    None,
+                );
+            }
+            startos::util::io::maybe_read_file_to_string(&smartdns_conf)
+                .await?
+                .filter(|conf| !crate::dns::is_generated(conf))
+        } else {
+            None
+        };
+        if own_smartdns_conf.is_some() {
             report.conflict(
                 SMARTDNS_AREA,
                 format!(
@@ -642,20 +656,15 @@ async fn configure(
             );
         }
         finish(&mut report);
+        report.plan = plan_id(inputs, &report, own_smartdns_conf.as_deref());
         if opts.dry_run {
             return Ok(report);
         }
-        if opts.plan.is_some_and(|plan| plan != plan_id(&report)) {
-            return Err(Error::new(
-                eyre!(
-                    "the router's configuration changed since the changes were reviewed; review \
-                     them again, then confirm"
-                ),
-                ErrorKind::InvalidRequest,
-            ));
-        }
         if let Some(refusal) = refusal(&report, opts.resolve) {
             return Err(Error::new(eyre!("{refusal}"), ErrorKind::InvalidRequest));
+        }
+        if opts.plan.is_some_and(|plan| plan != report.plan) {
+            return Err(plan_changed());
         }
         if report.first_adopt {
             save_stock_configs(uci_root, state_dir).await?;
@@ -663,11 +672,14 @@ async fn configure(
                 refresh_stock_configs(uci_root, state_dir).await?;
             }
         }
-        if own_smartdns_conf {
+        if let Some(contents) = own_smartdns_conf {
             let saved = state_dir.join(STOCK_CONFIG_DIR).join(STOCK_SMARTDNS_CONF);
             tokio::fs::copy(&smartdns_conf, &saved).await.map_err(|e| {
                 Error::new(eyre!("adopt: saving {saved:?}: {e}"), ErrorKind::Filesystem)
             })?;
+            if tokio::fs::read_to_string(&saved).await? != contents {
+                return Err(plan_changed());
+            }
         }
         if let Some(marker) = reload_marker.take() {
             owed = begin_writes(marker, opts.scope).await?;
@@ -677,21 +689,11 @@ async fn configure(
             mark_snapshot_adopted(state_dir).await?;
         }
         match uciedit::write_all(uci_root, frozen).await {
-            Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
-                retries -= 1;
-                // Assertions re-run from scratch on the retry.
-                report.changes.clear();
-                report.warnings.clear();
-                report.conflicts.clear();
-                report.reload = ReloadSet::default();
-                report.current_lan = None;
-                report.lan = None;
-                continue;
-            }
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(err) => return Err(err.into()),
-            Ok(()) => break,
+            Ok(()) => break report,
         }
-    }
+    };
 
     if opts.scope == Scope::Guest {
         write_install(uci_root, false, MODE_APK).await?;
@@ -1035,7 +1037,7 @@ pub async fn run_adopt(dry_run: bool, resolve: bool) -> Result<(), Error> {
         return Err(Error::new(eyre!("{refusal}"), ErrorKind::InvalidRequest));
     }
     let report = apply(Options {
-        plan: Some(plan_id(&preview)),
+        plan: Some(preview.plan),
         ..opts
     })
     .await?;
@@ -1105,7 +1107,7 @@ async fn status_impl<C: CtrlContext>(ctx: C) -> Result<AdoptStatusRes, Error> {
     let install = read_install(&uci_root).await?;
     let report = apply(Options::PREVIEW).await?;
     let blocked = report.blockers().next().is_some();
-    let plan = plan_hex(&plan_id(&report));
+    let plan = plan_hex(&report.plan);
     Ok(AdoptStatusRes {
         mode: install.mode,
         adopted: install.adopted,
@@ -1755,11 +1757,8 @@ mod tests {
     #[tokio::test]
     async fn confirming_applies_only_the_reviewed_plan() {
         let (_tmp, uci_root, state) = setup();
-        let preview = Options {
-            dry_run: true,
-            ..RESOLVE
-        };
-        let reviewed = plan_id(&adopt_configs(&uci_root, &state, preview).await.unwrap());
+        let preview = Options::PREVIEW;
+        let reviewed = adopt_configs(&uci_root, &state, preview).await.unwrap().plan;
         append_cfg(
             &uci_root,
             "firewall",
@@ -1777,16 +1776,40 @@ mod tests {
         assert!(error.to_string().contains("changed since"), "{error}");
         assert_eq!(read(&uci_root, "firewall"), edited);
 
-        let reviewed = plan_id(&adopt_configs(&uci_root, &state, preview).await.unwrap());
+        let reviewed = adopt_configs(&uci_root, &state, preview).await.unwrap().plan;
         adopt_configs(&uci_root, &state, confirm(reviewed))
             .await
             .unwrap();
         assert!(!read(&uci_root, "firewall").contains("luci-wan"));
     }
 
+    #[tokio::test]
+    async fn an_edit_that_leaves_the_preview_description_unchanged_still_needs_consent() {
+        let (_tmp, uci_root, state) = setup();
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        let uhttpd = read(&uci_root, "uhttpd").replace("/etc/uhttpd.crt", "/etc/luci.crt");
+        std::fs::write(uci_root.join("uhttpd"), &uhttpd).unwrap();
+
+        let error = adopt_configs(
+            &uci_root,
+            &state,
+            Options {
+                plan: Some(preview.plan),
+                ..RESOLVE
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("changed since"), "{error}");
+        assert_eq!(read(&uci_root, "uhttpd"), uhttpd);
+        assert!(!state.exists());
+    }
+
     #[test]
     fn a_plan_id_round_trips() {
-        let plan = plan_id(&AdoptReport::default());
+        let plan = [0xa7; 32];
         assert_eq!(parse_plan(&plan_hex(&plan)), Some(plan));
         assert_eq!(parse_plan("00"), None);
         assert_eq!(parse_plan(&"zz".repeat(32)), None);
@@ -1828,7 +1851,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generates_a_ula_when_the_router_has_none() {
+    async fn confirmation_generates_a_ula_when_the_router_has_none() {
         let (_tmp, uci_root, state) = setup();
         let (_, stock_net) = STOCK.iter().find(|(n, _)| *n == "network").unwrap();
         std::fs::write(
@@ -1837,7 +1860,19 @@ mod tests {
         )
         .unwrap();
 
-        adopt(&uci_root, &state).await;
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        adopt_configs(
+            &uci_root,
+            &state,
+            Options {
+                plan: Some(preview.plan),
+                ..APPLY
+            },
+        )
+        .await
+        .unwrap();
         let network = read(&uci_root, "network");
         let prefix = network
             .lines()
@@ -2524,11 +2559,28 @@ mod tests {
         assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
         assert!(!state.exists(), "a refused adopt saved something");
 
-        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        let changed = "bind [::]:6053\nserver 1.1.1.1\n";
+        std::fs::write(&conf, changed).unwrap();
+        let confirm = |plan| Options {
+            plan: Some(plan),
+            ..RESOLVE
+        };
+        let error = adopt_configs(&uci_root, &state, confirm(preview.plan))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("changed since"), "{error}");
+        assert!(!state.exists());
+
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        adopt_configs(&uci_root, &state, confirm(preview.plan))
+            .await
+            .unwrap();
         record_adopted(&uci_root).await.unwrap();
         assert_eq!(
             read(&state.join(STOCK_CONFIG_DIR), STOCK_SMARTDNS_CONF),
-            "bind [::]:6053\nserver 9.9.9.9\n"
+            changed
         );
         let repair = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
         assert!(repair.conflicts.is_empty(), "{:?}", repair.conflicts);

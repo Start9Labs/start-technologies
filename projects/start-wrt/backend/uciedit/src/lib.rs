@@ -444,6 +444,13 @@ pub struct ConfigBytes {
 }
 
 impl ConfigBytes {
+    /// Raw contents in read order. Missing files have empty contents.
+    pub fn contents(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(name, _, text)| (name.as_str(), text.as_str()))
+    }
+
     /// Parse the raw bytes into typed `Configs` using the given arena.
     /// This step is purely in-memory (no I/O) and thus sync.
     pub fn parse<'a>(self, arena: &'a Arena) -> Result<Configs<'a>, Error> {

@@ -15,7 +15,15 @@ use crate::prelude::*;
 
 /// Configs the assertions read; indexing an unread name panics.
 pub const ASSERTED: &[&str] = &[
-    "network", "dhcp", "firewall", "uhttpd", "luci", "nlbwmon", "upnpd", "wireless",
+    "network",
+    "dhcp",
+    "firewall",
+    "uhttpd",
+    "luci",
+    "nlbwmon",
+    "upnpd",
+    "wireless",
+    super::STARTWRT_CONFIG,
 ];
 
 /// RFC1918 blocks nlbwmon must count as local rather than as WAN usage.
@@ -415,7 +423,7 @@ fn assert_ula<'a>(
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]
     );
     let globals = NetworkGlobals {
-        ula_prefix: Some(prefix.clone()),
+        ula_prefix: Some(prefix),
     };
     match idx {
         Some(i) => cfg.sections[i].set(&globals)?,
@@ -426,7 +434,7 @@ fn assert_ula<'a>(
             cfg.sections.push(section);
         }
     }
-    report.note("network", format!("globals: ula_prefix {prefix}"));
+    report.note("network", "globals: generate an IPv6 ULA prefix");
     report.reload.network = true;
     Ok(())
 }

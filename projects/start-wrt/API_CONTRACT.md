@@ -2623,7 +2623,7 @@ struct AdoptStatusRes {
     conflicts: Vec<Conflict>,
     /// A conflict has no `remedy`: `apply` refuses even with `resolveConflicts`.
     blocked: bool,
-    plan: String,              // names this preview: a hash of lan, currentLan, changes, warnings and conflicts
+    plan: String,              // binds the preview to its UCI inputs and any SmartDNS file it would replace
 }
 
 #[derive(Serialize)]
@@ -2677,7 +2677,8 @@ struct AdoptApplyRes {
 // Errors: InvalidRequest listing the unresolved conflicts (resolveConflicts
 // false, or a conflict with no remedy); InvalidRequest when the plan apply
 // computes, on every write attempt, differs from `plan` — the client previews
-// again. Nothing is written in either case.
+// again. A different preflight input invalidates the plan even if the change
+// descriptions are the same. A refused preflight applies no configuration edits.
 ```
 
 ---
