@@ -61,6 +61,17 @@ failed_router_probe() {
 	cmd_preflight
 }
 
+virtual_preflight_ignores_proxy_stderr() {
+	preflight_fixture
+	WRT_RIG=fixture-rig
+	rig() {
+		[ "$*" = status ] || return 1
+		echo 'warning: fixture SSH proxy diagnostic' >&2
+		echo 'running: fixture'
+	}
+	cmd_preflight
+}
+
 smoke_vlan_client() {
 	cmd_lan_client() {
 		case $1 in
@@ -140,9 +151,108 @@ assert.deepEqual(req.params, {})
 JS
 }
 
+rpc_remote_authorization_retry() {
+	local bin=$TEST_DIR/bin
+	mkdir -p "$bin"
+	cat >"$bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+count=$(<"$BENCH_TEST_DIR/curl-count")
+count=$((count + 1))
+printf '%s\n' "$count" >"$BENCH_TEST_DIR/curl-count"
+printf '%s\n' "$@" >"$BENCH_TEST_DIR/curl-$count"
+if [ "$count" = 1 ] && [ "$BENCH_TEST_AUTH" = 1 ]; then
+	printf '{"error":{"code":34}}\n'
+else
+	printf '{"result":"fixture-output"}\n'
+fi
+SH
+	chmod +x "$bin/curl"
+	export PATH=$bin:$PATH BENCH_TEST_DIR=$TEST_DIR BENCH_TEST_AUTH=1
+	BENCH_STATE_DIR=$TEST_DIR/remote-state
+	SNAPSHOT_DIR=$BENCH_STATE_DIR/snapshots
+	UI_KEY=$BENCH_STATE_DIR/ui-key.pem
+	wrt() {
+		if [ "$1" = 'uci -q get network.lan.ipaddr' ]; then echo 192.0.2.1/24; else bash -c "$1"; fi
+	}
+	printf '0\n' >"$TEST_DIR/curl-count"
+	[ "$(ui_rpc fixture.method '{"value":"request"}')" = '{"result":"fixture-output"}' ]
+	node - "$TEST_DIR" "$BENCH_PASSWORD_FILE" <<'JS'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const [dir, passwordFile] = process.argv.slice(2)
+const methods = ['fixture.method', 'auth.login', 'fixture.method']
+for (let i = 1; i <= 3; i++) {
+	const args = fs.readFileSync(`${dir}/curl-${i}`, 'utf8').trimEnd().split('\n')
+	assert.deepEqual(args.slice(0, 6), ['-sk', '-m', '60', 'https://192.0.2.1/rpc/v1', '-H', 'Content-Type: application/json'])
+	assert.equal(args[6], '-H')
+	assert.match(args[7], /^X-Start-Auth-Sig: commitment=request&/)
+	assert.equal(args[8], '--data-binary')
+	const body = JSON.parse(args[9])
+	assert.equal(body.method, methods[i - 1])
+	if (i === 2) assert.equal(body.params.password, fs.readFileSync(passwordFile, 'utf8').trimEnd())
+	else assert.deepEqual(body.params, { value: 'request' })
+}
+JS
+	[ "$(<"$TEST_DIR/curl-count")" = 3 ]
+	export BENCH_TEST_AUTH=0
+	printf '0\n' >"$TEST_DIR/curl-count"
+	[ "$(ui_rpc fixture.method)" = '{"result":"fixture-output"}' ]
+	[ "$(<"$TEST_DIR/curl-count")" = 1 ]
+}
+
 invalid_rpc_json() {
 	wrt() { echo 'unexpected SSH call' >&2; return 99; }
 	ui_rpc fixture.method '{invalid'
+}
+
+# A rig whose console answers the login prompt and runs commands; records every rig argv.
+rig_fixture() {
+	WRT_RIG=fixture-rig
+	RIG_LOG=$TEST_DIR/rig-console.log
+	printf 'StartWRT login: ' >"$RIG_LOG"
+	: >"$TEST_DIR/rig-args"
+	rig() {
+		printf '%s\n' "$*" >>"$TEST_DIR/rig-args"
+		case $1:${2:-} in
+		console:size) stat -c %s "$RIG_LOG" ;;
+		console:since) tail -c +"$(($3 + 1))" "$RIG_LOG" ;;
+		console:type)
+			local line tag
+			IFS= read -r line
+			if [[ $(tail -n 1 "$RIG_LOG") == *'Password: ' ]]; then
+				[ "$line" = "$(router_password)" ] || return 1
+				printf '\r\nroot@StartWRT:~# ' >>"$RIG_LOG"
+				return
+			fi
+			printf '%s\r\n' "$line" >>"$RIG_LOG"
+			case $line in
+			'') printf 'StartWRT login: ' >>"$RIG_LOG" ;;
+			root) printf 'Password: ' >>"$RIG_LOG" ;;
+			*__BENCH_*)
+				tag=$(grep -Eo '__BENCH_"[0-9]+"__' <<<"$line" | tr -d '"')
+				printf 'fixture output\r\n%s3\r\nroot@StartWRT:~# ' "$tag" >>"$RIG_LOG"
+				;;
+			*) printf 'root@StartWRT:~# ' >>"$RIG_LOG" ;;
+			esac
+			;;
+		*) return 1 ;;
+		esac
+	}
+}
+
+rig_console_login_keeps_password_off_argv() {
+	rig_fixture
+	cmd_console login
+	! grep -qF "$(router_password)" "$TEST_DIR/rig-args" "$RIG_LOG"
+}
+
+rig_console_run_reports_status() {
+	rig_fixture
+	local out status=0
+	out=$(cmd_console run 'false') || status=$?
+	[ "$status" = 3 ]
+	[ "$out" = 'fixture output' ]
 }
 
 FAILURES=0
@@ -165,7 +275,11 @@ check 0 optional_os_alias
 check 1 required_os_alias
 check 1 missing_veth
 check 1 failed_router_probe
+check 0 virtual_preflight_ignores_proxy_stderr
 check 0 smoke_vlan_client
 check 0 rpc_json_encoding
+check 0 rpc_remote_authorization_retry
 check 1 invalid_rpc_json
+check 0 rig_console_login_keeps_password_off_argv
+check 0 rig_console_run_reports_status
 [ "$FAILURES" = 0 ]

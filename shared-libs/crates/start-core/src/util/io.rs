@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
+use std::ffi::{CString, OsStr};
 use std::future::Future;
 use std::io::Cursor;
 use std::mem::MaybeUninit;
+use std::os::fd::BorrowedFd;
 use std::os::unix::prelude::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -1081,6 +1083,16 @@ pub async fn read_file_to_string(path: impl AsRef<Path>) -> Result<String, Error
         .or_not_found(path.as_ref().display())
 }
 
+/// Runs blocking filesystem work, such as `confined_fs::Dir` calls, off the async runtime.
+pub async fn blocking_fs<T: Send + 'static>(
+    f: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .with_kind(ErrorKind::Unknown)?
+        .with_kind(ErrorKind::Filesystem)
+}
+
 #[instrument(skip_all)]
 pub async fn create_file(path: impl AsRef<Path>) -> Result<File, Error> {
     let path = path.as_ref();
@@ -1110,6 +1122,52 @@ pub async fn create_file_mod(path: impl AsRef<Path>, mode: u32) -> Result<File, 
         .open(path)
         .await
         .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create {path:?}")))
+}
+
+/// Creates a directory beneath an open parent, ignoring the process umask.
+/// Requires a single normal path component. The filesystem still applies inheritance.
+/// An existing entry is unchanged; the caller validates its type.
+pub fn create_dir_mod(parent: BorrowedFd<'_>, name: &OsStr, mode: u32) -> Result<(), Error> {
+    use std::os::unix::ffi::OsStrExt;
+
+    use nix::errno::Errno;
+    use nix::sys::stat::{Mode, mkdirat, umask};
+    use nix::sys::wait::{WaitStatus, waitpid};
+    use nix::unistd::{ForkResult, fork};
+
+    if Path::new(name).file_name() != Some(name) {
+        return Err(Error::new(Errno::EINVAL, ErrorKind::InvalidRequest));
+    }
+    let name = CString::new(name.as_bytes()).with_kind(ErrorKind::InvalidRequest)?;
+    let mode = Mode::from_bits_truncate(mode as nix::libc::mode_t);
+    // The child calls only async-signal-safe functions.
+    let child = match unsafe { fork() }.with_kind(ErrorKind::Filesystem)? {
+        ForkResult::Child => {
+            umask(Mode::empty());
+            let code = match mkdirat(parent, name.as_c_str(), mode) {
+                Ok(()) => 0,
+                Err(error) => error as i32,
+            };
+            unsafe { nix::libc::_exit(code) }
+        }
+        ForkResult::Parent { child } => child,
+    };
+    let status = loop {
+        match waitpid(child, None) {
+            Err(Errno::EINTR) => continue,
+            result => break result.with_kind(ErrorKind::Filesystem)?,
+        }
+    };
+    match status {
+        WaitStatus::Exited(_, code) if code == 0 || code == Errno::EEXIST as i32 => Ok(()),
+        WaitStatus::Exited(_, code) => {
+            Err(Error::new(Errno::from_raw(code), ErrorKind::Filesystem))
+        }
+        status => Err(Error::new(
+            eyre!("mkdir child ended with {status:?}"),
+            ErrorKind::Filesystem,
+        )),
+    }
 }
 
 #[instrument(skip_all)]
@@ -1835,6 +1893,50 @@ pub fn to_tmp_path(path: impl AsRef<Path>) -> Result<PathBuf, Error> {
     }
 }
 
+pub(crate) fn paths_overlap(source: &Path, destination: &Path) -> bool {
+    source.starts_with(destination) || destination.starts_with(source)
+}
+
+/// Conservative case-insensitive components for configured-source comparisons.
+pub(crate) fn case_folded(path: &Path) -> PathBuf {
+    path.components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) async fn file_identity(path: impl AsRef<Path>) -> Result<(u64, u64), Error> {
+    let path = path.as_ref();
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .with_ctx(|_| (ErrorKind::Filesystem, path.display().to_string()))?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Detects overlapping directory identities across symlinks and mount aliases.
+pub(crate) async fn directories_overlap(left: &Path, right: &Path) -> Result<bool, Error> {
+    let left_id = file_identity(left).await?;
+    let right_id = file_identity(right).await?;
+    for (path, sought) in [(left, right_id), (right, left_id)] {
+        let mut path = path.to_owned();
+        let mut previous = file_identity(&path).await?;
+        loop {
+            if previous == sought {
+                return Ok(true);
+            }
+            path.push("..");
+            let parent = file_identity(&path).await?;
+            if parent == previous {
+                break;
+            }
+            previous = parent;
+        }
+    }
+    Ok(false)
+}
+
 pub async fn canonicalize(
     path: impl AsRef<Path> + Send + Sync,
     create_parent: bool,
@@ -1923,14 +2025,38 @@ impl AtomicFile {
         Ok(())
     }
 
-    pub async fn save(mut self) -> Result<(), Error> {
-        use tokio::io::AsyncWriteExt;
+    async fn finish_writes(&mut self) -> Result<(), Error> {
         if let Some(file) = self.file.as_mut() {
             file.flush().await?;
             file.shutdown().await?;
             file.sync_all().await?;
         }
-        drop(self.file.take());
+        Ok(())
+    }
+
+    /// Publishes complete contents without replacing an existing destination.
+    /// Returns false if the destination already exists.
+    /// Temporary files must differ from the destination and concurrent writers, on the same filesystem.
+    pub async fn save_no_replace(mut self) -> Result<bool, Error> {
+        self.finish_writes().await?;
+        let published = match tokio::fs::hard_link(&self.tmp_path, &self.path).await {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => {
+                return Err(error).with_ctx(|_| {
+                    (
+                        ErrorKind::Filesystem,
+                        format!("link {:?} -> {:?}", self.tmp_path, self.path),
+                    )
+                });
+            }
+        };
+        self.rollback().await?;
+        Ok(published)
+    }
+
+    pub async fn save(mut self) -> Result<(), Error> {
+        self.finish_writes().await?;
         tokio::fs::rename(&self.tmp_path, &self.path)
             .await
             .with_ctx(|_| {
@@ -1939,6 +2065,7 @@ impl AtomicFile {
                     format!("mv {} -> {}", self.tmp_path.display(), self.path.display()),
                 )
             })?;
+        drop(self.file.take());
         Ok(())
     }
 }
@@ -1966,6 +2093,23 @@ impl Drop for AtomicFile {
 #[cfg(test)]
 mod test {
     #[tokio::test]
+    async fn atomic_publication_does_not_replace_existing_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("identity");
+        let candidate = temp.path().join("candidate");
+        super::write_file_private_atomic(&path, b"original")
+            .await
+            .unwrap();
+        let mut file = super::AtomicFile::new(&path, Some(&candidate))
+            .await
+            .unwrap();
+        file.write_all(b"replacement").await.unwrap();
+        assert!(!file.save_no_replace().await.unwrap());
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
+        assert!(!candidate.exists());
+    }
+
+    #[tokio::test]
     async fn write_file_private_atomic_replaces_a_readable_file() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1988,6 +2132,20 @@ mod test {
     use std::task::Context;
 
     use super::*;
+
+    #[test]
+    fn create_dir_mod_requires_one_name() {
+        use std::os::fd::AsFd;
+
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("nested")).unwrap();
+        let parent = std::fs::File::open(temp.path()).unwrap();
+        for name in ["", ".", "nested/leaf"] {
+            let error = create_dir_mod(parent.as_fd(), OsStr::new(name), 0o700).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        }
+        assert!(!temp.path().join("nested/leaf").exists());
+    }
 
     #[derive(Default)]
     struct ScriptedWriter {
@@ -2256,6 +2414,22 @@ mod test {
         }
 
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn directory_overlap_follows_aliases_and_distinguishes_sibling_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("photos");
+        let nested = source.join("backup/crypt");
+        let sibling = root.path().join("photos-old");
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+        tokio::fs::create_dir(&sibling).await.unwrap();
+        let alias = root.path().join("alias");
+        tokio::fs::symlink(&source, &alias).await.unwrap();
+        assert!(directories_overlap(&source, &source).await.unwrap());
+        assert!(directories_overlap(&alias, &nested).await.unwrap());
+        assert!(directories_overlap(&nested, &alias).await.unwrap());
+        assert!(!directories_overlap(&alias, &sibling).await.unwrap());
     }
 
     #[tokio::test]

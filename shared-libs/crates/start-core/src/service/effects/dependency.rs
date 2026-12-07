@@ -7,15 +7,16 @@ use exver::VersionRange;
 use patch_db::ModelExt;
 use rust_i18n::t;
 
+use crate::db::model::DatabaseModel;
 use crate::db::model::package::{
     CurrentDependencies, CurrentDependencyInfo, CurrentDependencyKind, ManifestPreference,
     TaskEntry,
 };
 use crate::dependencies::DepInfo;
 use crate::disk::mount::filesystem::bind::{Bind, FileType};
-use crate::disk::mount::filesystem::idmapped::{IdMap, IdMapped};
-use crate::disk::mount::filesystem::{FileSystem, MountType};
-use crate::disk::mount::util::{is_mountpoint, unmount};
+use crate::disk::mount::filesystem::idmapped::IdMap;
+use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
+use crate::lxc::service_idmap;
 use crate::s9pk::S9pk;
 use crate::s9pk::manifest::Manifest;
 use crate::service::effects::callbacks::CallbackHandler;
@@ -43,95 +44,6 @@ pub struct MountTarget {
 rpc_toolkit::reflect_ts!(MountTarget);
 rpc_toolkit::ts_export!(MountTarget, namespaces = [""]);
 
-/// The LXC base idmap every subcontainer mount carries: container ids 0..65535
-/// map to host ids 100000..165535.
-const BASE_IDMAP: IdMap = IdMap {
-    from_id: 0,
-    to_id: 100000,
-    range: 65536,
-};
-
-/// The idmap to apply, host-side, for a pointer mount.
-///
-/// The SDK idmap is layered *on top of* the LXC base map (the SDK docs: "the
-/// base LXC mapping is applied automatically"), and a list of idmaps composes
-/// in sequence — each entry remaps the output of the entries before it. We
-/// can't stack the layers as separate mounts (re-idmapping an already-idmapped
-/// mount *replaces* the mapping, it doesn't compose — verified on a 6.15+
-/// kernel), so the whole stack is collapsed into one equivalent idmap here.
-///
-/// Computed pointwise: for each on-disk id, start from its base mapping
-/// (`k -> base + k`) and fold the idmaps in order (each is identity outside its
-/// `from_id` range). The composition can be non-injective — overriding
-/// `0 -> 1000` leaves both on-disk 0 and on-disk 1000 wanting target 1000 — and
-/// a uid_map can't map two on-disk ids to one target, so colliding ids are
-/// dropped to `nobody`, preferring an explicitly-remapped id over a passthrough.
-/// See the proptest in the test module for the exact equivalence to composition.
-fn pointer_idmap(custom: &[IdMap]) -> Vec<IdMap> {
-    let base = BASE_IDMAP;
-    if custom.is_empty() {
-        return vec![base];
-    }
-    let len = base.range as usize;
-
-    // Per on-disk id: its composed host target, and whether an idmap touched it.
-    let mut host = vec![0u32; len];
-    let mut explicit = vec![false; len];
-    for d in 0..base.range {
-        // base maps on-disk d -> container d (base.from_id is 0)
-        let mut c = d;
-        let mut touched = false;
-        for m in custom {
-            if c >= m.from_id && c - m.from_id < m.range {
-                c = m.to_id.saturating_add(c - m.from_id);
-                touched = true;
-            }
-        }
-        host[d as usize] = base.to_id.saturating_add(c);
-        explicit[d as usize] = touched;
-    }
-
-    // A uid_map target must be unique. On a collision, an explicit remap wins
-    // over a passthrough; otherwise the lowest on-disk id wins.
-    let mut owner: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-    for d in 0..base.range {
-        match owner.get(&host[d as usize]) {
-            None => {
-                owner.insert(host[d as usize], d);
-            }
-            Some(&prev) if explicit[d as usize] && !explicit[prev as usize] => {
-                owner.insert(host[d as usize], d);
-            }
-            Some(_) => {}
-        }
-    }
-    let mut keep = vec![None; len];
-    for (h, d) in owner {
-        keep[d as usize] = Some(h);
-    }
-
-    // Coalesce contiguous survivors into extents.
-    let mut out = Vec::new();
-    let mut d = 0u32;
-    while (d as usize) < len {
-        if let Some(h0) = keep[d as usize] {
-            let mut n = 1u32;
-            while ((d + n) as usize) < len && keep[(d + n) as usize] == Some(h0.saturating_add(n)) {
-                n += 1;
-            }
-            out.push(IdMap {
-                from_id: d,
-                to_id: h0,
-                range: n,
-            });
-            d += n;
-        } else {
-            d += 1;
-        }
-    }
-    out
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct MountParams {
@@ -153,16 +65,118 @@ fn relative_components(path: &Path) -> PathBuf {
     out
 }
 
-async fn confined_join(base: &Path, rel: &Path) -> Result<PathBuf, Error> {
-    let base = crate::util::io::canonicalize(base, false).await?;
-    let joined = crate::util::io::canonicalize(base.join(relative_components(rel)), false).await?;
-    if !joined.starts_with(&base) {
-        return Err(Error::new(
-            eyre!("mount paths must stay within their base directory"),
-            ErrorKind::InvalidRequest,
-        ));
+#[cfg(target_os = "linux")]
+fn missing(error: &Error) -> bool {
+    error
+        .source
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.raw_os_error() == Some(libc::ENOENT))
+}
+
+#[cfg(target_os = "linux")]
+fn is_directory(fd: &std::os::fd::OwnedFd) -> Result<bool, Error> {
+    let stat = nix::sys::stat::fstat(fd).with_kind(ErrorKind::Filesystem)?;
+    Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+#[cfg(target_os = "linux")]
+fn invalid_mount_location() -> Error {
+    Error::new(
+        eyre!(
+            "{}",
+            t!("service.effects.dependency.invalid-mount-location")
+        ),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+/// A mount target must resolve strictly below the container root.
+#[cfg(target_os = "linux")]
+fn require_descendant(
+    root: std::os::fd::BorrowedFd,
+    target: std::os::fd::BorrowedFd,
+) -> Result<(), Error> {
+    use crate::disk::mount::filesystem::syscall::same_mount;
+
+    let root_stat = nix::sys::stat::fstat(root).with_kind(ErrorKind::Filesystem)?;
+    let target_stat = nix::sys::stat::fstat(target).with_kind(ErrorKind::Filesystem)?;
+    if (root_stat.st_dev, root_stat.st_ino) == (target_stat.st_dev, target_stat.st_ino)
+        && same_mount(root, target)?
+    {
+        return Err(invalid_mount_location());
     }
-    Ok(joined)
+    Ok(())
+}
+
+/// Binds a pinned volume entry onto a pinned location below the container root.
+#[cfg(target_os = "linux")]
+fn bind_beneath(
+    volume: &Path,
+    subpath: &Path,
+    rootfs: &Path,
+    location: &Path,
+    filetype: FileType,
+    readonly: bool,
+    userns: std::os::fd::BorrowedFd,
+) -> Result<(), Error> {
+    use std::os::fd::AsFd;
+
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+
+    use crate::disk::mount::filesystem::syscall::{
+        DetachedMount, create_beneath, open_beneath, open_beneath_dir, open_beneath_entry,
+        open_tree_attr_idmap_fd, unmount_fd,
+    };
+
+    let subpath = relative_components(subpath);
+    let location = relative_components(location);
+    let name = location.file_name().ok_or_else(invalid_mount_location)?;
+    let volume = open_beneath(volume, Path::new(""))?;
+    let rootfs = open_beneath(rootfs, Path::new(""))?;
+    let source = match open_beneath_entry(volume.as_fd(), &subpath) {
+        Err(e) if missing(&e) && !readonly => create_beneath(
+            volume.as_fd(),
+            &subpath,
+            !matches!(filetype, FileType::File),
+        )?,
+        source => source?,
+    };
+    let directory = match filetype {
+        FileType::File => false,
+        FileType::Directory => true,
+        FileType::Infer => is_directory(&source)?,
+    };
+    let target = match open_beneath_entry(rootfs.as_fd(), &location) {
+        Ok(existing) => {
+            require_descendant(rootfs.as_fd(), existing.as_fd())?;
+            unmount_fd(existing.as_fd())?;
+            let uncovered = open_beneath_entry(rootfs.as_fd(), &location)?;
+            if is_directory(&uncovered)? == directory {
+                uncovered
+            } else {
+                let parent =
+                    open_beneath_dir(rootfs.as_fd(), location.parent().unwrap_or(Path::new("")))?;
+                unlinkat(
+                    &parent,
+                    name,
+                    if directory {
+                        UnlinkatFlags::NoRemoveDir
+                    } else {
+                        UnlinkatFlags::RemoveDir
+                    },
+                )
+                .with_kind(ErrorKind::Filesystem)?;
+                create_beneath(rootfs.as_fd(), &location, directory)?
+            }
+        }
+        Err(e) if missing(&e) => create_beneath(rootfs.as_fd(), &location, directory)?,
+        Err(e) => return Err(e),
+    };
+    require_descendant(rootfs.as_fd(), target.as_fd())?;
+    let detached = DetachedMount::from_fd(open_tree_attr_idmap_fd(source.as_fd(), userns, true)?);
+    detached.configure_bind(readonly)?;
+    detached.attach_to_fd(target.as_fd())?;
+    Ok(())
 }
 
 pub async fn mount(
@@ -195,7 +209,6 @@ pub async fn mount(
             ErrorKind::NotFound,
         ));
     }
-    let source = confined_join(&volume, subpath.as_deref().unwrap_or(Path::new(""))).await?;
     let rootfs = context
         .seed
         .persistent_container
@@ -204,27 +217,27 @@ pub async fn mount(
         .or_not_found("lxc container")?
         .rootfs_dir()
         .to_owned();
-    let mountpoint = confined_join(&rootfs, &location).await?;
-
-    if is_mountpoint(&mountpoint).await? {
-        unmount(&mountpoint, true).await?;
-    }
-
-    IdMapped::new(
-        Bind::new(source).with_type(filetype).recursive(true),
-        pointer_idmap(&idmap),
-    )
-    .mount(
-        mountpoint,
-        if readonly {
-            MountType::ReadOnly
-        } else {
-            MountType::ReadWrite
-        },
-    )
-    .await?;
-
-    Ok(())
+    let userns = userns_fd_from_idmap(&service_idmap(&idmap)).await?;
+    let subpath = subpath.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        return bind_beneath(
+            &volume,
+            &subpath,
+            &rootfs,
+            &location,
+            filetype,
+            readonly,
+            std::os::fd::AsFd::as_fd(&userns),
+        );
+        #[cfg(not(target_os = "linux"))]
+        return Err::<(), _>(Error::new(
+            eyre!("mounts require Linux"),
+            ErrorKind::Filesystem,
+        ));
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 pub async fn get_installed_packages(context: EffectContext) -> Result<BTreeSet<PackageId>, Error> {
@@ -518,11 +531,27 @@ pub async fn check_dependencies(
 ) -> Result<Vec<CheckDependenciesResult>, Error> {
     let context = context.deref()?;
     let db = context.seed.ctx.db.peek().await;
+    let manifest = context.seed.persistent_container.s9pk.as_manifest();
+    dependency_statuses(
+        &db,
+        &context.seed.id,
+        manifest.metadata.default_locale.as_deref(),
+        package_ids,
+    )
+}
+
+/// Titles use the declaring package's default locale.
+fn dependency_statuses(
+    db: &DatabaseModel,
+    package_id: &PackageId,
+    default_locale: Option<&str>,
+    package_ids: Option<Vec<PackageId>>,
+) -> Result<Vec<CheckDependenciesResult>, Error> {
     let pde = db
         .as_public()
         .as_package_data()
-        .as_idx(&context.seed.id)
-        .or_not_found(&context.seed.id)?;
+        .as_idx(package_id)
+        .or_not_found(package_id)?;
     let current_dependencies = pde.as_current_dependencies().de()?;
     let tasks = pde.as_tasks().de()?;
     let package_dependency_info: Vec<_> = package_ids
@@ -536,16 +565,19 @@ pub async fn check_dependencies(
     let mut results = Vec::with_capacity(package_dependency_info.len());
 
     for (package_id, dependency_info) in package_dependency_info {
-        let title = dependency_info.title.clone();
+        let title = dependency_info
+            .title
+            .clone()
+            .map(|title| title.localized(default_locale));
+        let tasks = tasks
+            .iter()
+            .filter(|(_, v)| v.task.package_id == package_id)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let Some(package) = db.as_public().as_package_data().as_idx(&package_id) else {
-            let tasks = tasks
-                .iter()
-                .filter(|(_, v)| v.task.package_id == package_id)
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
             results.push(CheckDependenciesResult {
                 package_id,
-                title: title.map(|t| t.localized()),
+                title,
                 installed_version: None,
                 satisfies: BTreeSet::new(),
                 is_running: false,
@@ -564,14 +596,9 @@ pub async fn check_dependencies(
             .transpose_ref()
             .is_some();
         let health_checks = package.as_status_info().as_health().de()?;
-        let tasks = tasks
-            .iter()
-            .filter(|(_, v)| v.task.package_id == package_id)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
         results.push(CheckDependenciesResult {
             package_id,
-            title: title.map(|t| t.localized()),
+            title,
             installed_version,
             satisfies,
             is_running,
@@ -633,6 +660,46 @@ pub async fn get_service_manifest(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn dependency_titles_use_the_declaring_package_default_with_or_without_the_dependency() {
+        let db = Model::from_value(imbl_value::json!({
+            "public": { "packageData": {
+                "caller": {
+                    "currentDependencies": {
+                        "installed": {
+                            "title": { "de_DE": "Deutsch", "pl_PL": "Polski" },
+                            "kind": "exists", "versionRange": "*",
+                        },
+                        "missing": {
+                            "title": { "de_DE": "Deutsch", "pl_PL": "Polski" },
+                            "kind": "exists", "versionRange": "*",
+                        },
+                    },
+                    "tasks": {},
+                },
+                "installed": {
+                    "stateInfo": {
+                        "state": "installed",
+                        "manifest": {
+                            "version": "1.0.0:0", "satisfies": [], "defaultLocale": "pl_PL",
+                        },
+                    },
+                    "statusInfo": { "started": null, "health": {} },
+                },
+            }},
+        }));
+        let caller = "caller".parse().unwrap();
+        let results = dependency_statuses(&db, &caller, Some("de_DE"), None).unwrap();
+        assert_eq!(results.len(), 2);
+        for result in results {
+            assert_eq!(result.title.as_deref(), Some("Deutsch"));
+            assert_eq!(
+                result.installed_version.is_some(),
+                &*result.package_id == "installed"
+            );
+        }
+    }
 
     #[test]
     fn required_manifest_requirement_is_the_static_fallback() {
@@ -706,55 +773,67 @@ mod test {
         );
     }
 
-    #[tokio::test]
-    async fn confined_join_keeps_paths_under_the_base() {
-        let tmp = PathBuf::from(format!("/tmp/confined-join-test-{}", std::process::id()));
-        let base = tmp.join("base");
-        tokio::fs::create_dir_all(base.join("inner")).await.unwrap();
-        tokio::fs::create_dir_all(tmp.join("outside"))
-            .await
-            .unwrap();
-        #[cfg(unix)]
-        tokio::fs::symlink(tmp.join("outside"), base.join("link"))
-            .await
-            .unwrap();
-        let canonical_base = tokio::fs::canonicalize(&base).await.unwrap();
-
-        assert_eq!(
-            confined_join(&base, Path::new("inner")).await.unwrap(),
-            canonical_base.join("inner")
-        );
-        // a tail that does not exist yet is fine, as long as it is plain names
-        assert_eq!(
-            confined_join(&base, Path::new("inner/new/dir"))
-                .await
-                .unwrap(),
-            canonical_base.join("inner/new/dir")
-        );
-        assert_eq!(
-            confined_join(&base, Path::new("")).await.unwrap(),
-            canonical_base
-        );
-        // a `..` that resolves back inside is fine
-        assert_eq!(
-            confined_join(&base, Path::new("inner/../inner"))
-                .await
-                .unwrap(),
-            canonical_base.join("inner")
-        );
-        assert!(confined_join(&base, Path::new("../outside")).await.is_err());
-        assert!(
-            confined_join(&base, Path::new("missing/../../outside"))
-                .await
-                .is_err()
-        );
-        #[cfg(unix)]
-        {
-            assert!(confined_join(&base, Path::new("link")).await.is_err());
-            assert!(confined_join(&base, Path::new("link/sub")).await.is_err());
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bind_beneath_refuses_paths_that_leave_their_base() {
+        use std::os::fd::AsFd;
+        let tmp = tempfile::tempdir().unwrap();
+        let volume = tmp.path().join("volume");
+        let rootfs = tmp.path().join("rootfs");
+        let outside = tmp.path().join("outside");
+        for dir in [&volume, &rootfs, &outside] {
+            std::fs::create_dir(dir).unwrap();
         }
+        std::fs::write(volume.join("data"), b"data").unwrap();
+        std::os::unix::fs::symlink(&outside, rootfs.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, volume.join("link")).unwrap();
+        let userns = std::fs::File::open("/dev/null").unwrap();
+        for (subpath, location) in [
+            ("data", "link/mnt"),
+            ("link", "mnt"),
+            ("../outside", "mnt"),
+            ("data", "../outside/mnt"),
+            ("data", ""),
+        ] {
+            assert!(
+                bind_beneath(
+                    &volume,
+                    Path::new(subpath),
+                    &rootfs,
+                    Path::new(location),
+                    FileType::Infer,
+                    false,
+                    userns.as_fd(),
+                )
+                .is_err(),
+                "{subpath} -> {location}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(!rootfs.join("mnt").exists());
+    }
 
-        tokio::fs::remove_dir_all(&tmp).await.ok();
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_locations_must_resolve_strictly_below_the_root() {
+        use std::os::fd::AsFd;
+
+        use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("child")).unwrap();
+        std::os::unix::fs::symlink("child", tmp.path().join("child-name")).unwrap();
+        std::os::unix::fs::symlink(".", tmp.path().join("root-name")).unwrap();
+        let root = open_beneath(tmp.path(), Path::new("")).unwrap();
+        let child = open_beneath_entry(root.as_fd(), Path::new("child-name")).unwrap();
+        require_descendant(root.as_fd(), child.as_fd()).unwrap();
+        let same = open_beneath_entry(root.as_fd(), Path::new("root-name")).unwrap();
+        assert_eq!(
+            require_descendant(root.as_fd(), same.as_fd())
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
     }
 
     fn idmap(from_id: u32, to_id: u32, range: u32) -> IdMap {
@@ -765,133 +844,14 @@ mod test {
         }
     }
 
-    #[test]
-    fn empty_custom_is_just_the_base_map() {
-        assert_eq!(pointer_idmap(&[]), vec![BASE_IDMAP]);
-    }
-
-    #[test]
-    fn override_is_layered_on_top_of_the_base_map() {
-        // mostro: on-disk 0 -> container 1000 (host 101000); every other id keeps
-        // its base mapping (k -> 100000 + k), except on-disk 1000, whose base
-        // target collides with the override and so is dropped (-> nobody).
-        assert_eq!(
-            pointer_idmap(&[idmap(0, 1000, 1)]),
-            vec![
-                idmap(0, 101000, 1),        // override: on-disk 0 -> container 1000
-                idmap(1, 100001, 999),      // base: on-disk 1..999 -> container 1..999
-                idmap(1001, 101001, 64535), // base: on-disk 1001..65535 (1000 dropped)
-            ],
-        );
-    }
-
-    #[test]
-    fn chaining_idmaps_compose_sequentially() {
-        // idmap 1 maps the OUTPUT range of idmap 0 (0->1000, then 1000->2000),
-        // so they compose: on-disk 0 -> 1000 -> 2000 (host 102000), not 101000.
-        let custom = [idmap(0, 1000, 1), idmap(1000, 2000, 1)];
-        let flat = pointer_idmap(&custom);
-        assert_eq!(
-            apply(&flat, 0),
-            Some(102000),
-            "0 composes through both layers"
-        );
-        // an untouched id keeps its base mapping
-        assert_eq!(apply(&flat, 5), Some(100005));
-        // on-disk 1000 ALSO composes to 102000 (passthrough idmap 0, then 1000->2000),
-        // colliding with on-disk 0 — a single uid_map can't hold both, so it drops.
-        assert_eq!(compose_ref(&custom, 1000), Some(102000));
-        assert_eq!(apply(&flat, 1000), None);
-    }
-
-    // Reference: the intended (possibly non-injective) composition — base, then
-    // each idmap applied in sequence to the running value (identity out of range).
-    fn compose_ref(custom: &[IdMap], on_disk: u32) -> Option<u32> {
-        let base = BASE_IDMAP;
-        if on_disk >= base.range {
-            return None;
-        }
-        let mut c = on_disk;
-        for m in custom {
-            if c >= m.from_id && c - m.from_id < m.range {
-                c = m.to_id.saturating_add(c - m.from_id);
-            }
-        }
-        Some(base.to_id.saturating_add(c))
-    }
-
-    // Apply a flat uid_map to an on-disk id (None == nobody / unmapped).
-    fn apply(map: &[IdMap], on_disk: u32) -> Option<u32> {
-        map.iter().find_map(|m| {
-            (on_disk >= m.from_id && on_disk - m.from_id < m.range)
-                .then(|| m.to_id.saturating_add(on_disk - m.from_id))
-        })
-    }
-
-    // A valid uid_map: non-overlapping source ranges AND non-overlapping target
-    // ranges (an idmapped mount is a bijection between the two).
-    fn is_valid_uid_map(map: &[IdMap]) -> bool {
-        let overlaps = |mut v: Vec<(u32, u32)>| {
-            v.sort();
-            v.windows(2).any(|w| w[0].1 > w[1].0)
-        };
-        let froms: Vec<(u32, u32)> = map
-            .iter()
-            .map(|m| (m.from_id, m.from_id + m.range))
-            .collect();
-        let tos: Vec<(u32, u32)> = map.iter().map(|m| (m.to_id, m.to_id + m.range)).collect();
-        !overlaps(froms) && !overlaps(tos)
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config { cases: 48, ..proptest::test_runner::Config::default() })]
-
-        /// `pointer_idmap` is exactly the injective restriction of the layered
-        /// composition: it is a valid uid_map, never maps an on-disk id to
-        /// anything other than what composition would, and preserves every
-        /// target composition reaches uniquely — only genuine collisions (which
-        /// a single uid_map cannot represent) drop to nobody.
-        #[test]
-        fn flatten_is_the_injective_restriction_of_composition(
-            custom in proptest::collection::vec((0u32..60_000, 0u32..60_000, 1u32..2_000), 0..4usize),
-        ) {
-            let custom: Vec<IdMap> = custom.into_iter().map(|(f, t, r)| idmap(f, t, r)).collect();
-            let flat = pointer_idmap(&custom);
-
-            proptest::prop_assert!(is_valid_uid_map(&flat), "invalid uid_map: {flat:?}");
-
-            let comp: Vec<Option<u32>> =
-                (0..BASE_IDMAP.range).map(|d| compose_ref(&custom, d)).collect();
-            let mut hits: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
-            for c in comp.iter().flatten() {
-                *hits.entry(*c).or_default() += 1;
-            }
-
-            for d in 0..BASE_IDMAP.range {
-                let f = apply(&flat, d);
-                let c = comp[d as usize];
-                // never wrong: flatten agrees with composition or drops to nobody
-                proptest::prop_assert!(f.is_none() || f == c, "d={d}: flat={f:?} compose={c:?}");
-                // lossless where representable: a uniquely-reached target is kept
-                if let Some(h) = c {
-                    if hits[&h] == 1 {
-                        proptest::prop_assert_eq!(f, Some(h), "d={} dropped a unique target", d);
-                    }
-                }
-            }
-        }
-    }
-
-    /// End-to-end check of the host-side mechanism the `mount-pointer` RPC
-    /// effect runs: build the composed idmap and apply it with `IdMapped`
-    /// (startd, init_user_ns), then read uids back through the mount. Requires
-    /// root + a 6.15+ kernel, so it is ignored by default. Run with:
-    ///   sudo <test-bin> --ignored --exact \
-    ///     service::effects::dependency::test::idmap_host_side_remaps_uids --nocapture
     #[tokio::test]
     #[ignore = "requires root + mount privileges"]
     async fn idmap_host_side_remaps_uids() {
         use std::os::unix::fs::MetadataExt;
+
+        use crate::disk::mount::filesystem::{FileSystem, MountType};
+        use crate::disk::mount::util::unmount;
+        use crate::lxc::service_filesystem;
 
         tokio::fs::create_dir_all(crate::disk::mount::guard::TMP_MOUNTPOINT)
             .await
@@ -920,12 +880,11 @@ mod test {
             std::os::unix::fs::chown(src.join(name), Some(uid), Some(uid)).unwrap();
         }
 
-        // exactly what mount() runs for a pointer mount with idmap [{0->1000}]
-        IdMapped::new(
+        service_filesystem(
             Bind::new(&src)
                 .with_type(FileType::Directory)
                 .recursive(true),
-            pointer_idmap(&[idmap(0, 1000, 1)]),
+            &[idmap(0, 1000, 1)],
         )
         .mount(&target, MountType::ReadWrite)
         .await

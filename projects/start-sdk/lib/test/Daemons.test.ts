@@ -23,6 +23,7 @@ const fakeEffects = (): T.Effects =>
     child: () => fakeEffects(),
     isInContext: true,
     onLeaveContext: () => {},
+    getSharedVolumes: async () => [],
     subcontainer: {
       // never invoked in these tests — laziness means createFs is deferred
       createFs: async () => ['', ''] as any,
@@ -37,6 +38,7 @@ const bareEager = (destroyFs: () => Promise<null>) =>
     destroyRequested: false,
     holdCount: 0,
     teardown: null,
+    releaseContextCleanup: () => {},
     fileMounts: new FileMounts(),
     leaderExited: true,
     guid: 'guid',

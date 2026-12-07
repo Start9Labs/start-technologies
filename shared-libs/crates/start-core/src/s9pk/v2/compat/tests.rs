@@ -155,51 +155,26 @@ async fn pack_legacy(
 }
 
 #[tokio::test]
-async fn legacy_sideload_checks_original_signer_before_resigning() {
+async fn legacy_archive_is_rejected_outside_migration() {
     use crate::sign::AnyVerifyingKey;
 
     let source = Arc::<[u8]>::from(legacy_package(&asset_tar(), Some(SCRIPT)).await);
     let original = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let host = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
-    assert!(
-        crate::s9pk::load_for_sideload(
-            source.clone(),
-            || panic!("untrusted legacy archive must not reach conversion"),
-            None,
-            &Default::default(),
-            crate::trusted_keys::signer_policy(Some(vec![AnyVerifyingKey::Ed25519(
-                host.verifying_key()
-            )])),
-        )
-        .await
-        .is_err()
-    );
-    use crate::registry::signer::AcceptSigners;
-    assert!(
-        crate::s9pk::load_for_sideload(
-            source.clone(),
-            || panic!("conversion key cannot satisfy request pins"),
-            None,
-            &Default::default(),
-            Some(AcceptSigners::All(vec![
-                AcceptSigners::Signer(AnyVerifyingKey::Ed25519(original.verifying_key())),
-                AcceptSigners::Signer(AnyVerifyingKey::Ed25519(host.verifying_key()))
-            ]))
-        )
-        .await
-        .is_err()
-    );
-    let converted = crate::s9pk::load_for_sideload(
-        source,
-        || Ok(host.clone()),
-        None,
+    let unsupported = t!("s9pk.v1-unsupported").to_string();
+    let sideloaded = crate::s9pk::load_for_sideload(
+        source.clone(),
         &Default::default(),
         crate::trusted_keys::signer_policy(Some(vec![AnyVerifyingKey::Ed25519(
             original.verifying_key(),
         )])),
     )
-    .await
-    .unwrap();
+    .await;
+    assert!(sideloaded.err().unwrap().to_string().contains(&unsupported));
+    let loaded = crate::s9pk::load(source.clone()).await;
+    assert!(loaded.err().unwrap().to_string().contains(&unsupported));
+
+    let host = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
+    let converted = crate::s9pk::convert_v1(source, host.clone()).await.unwrap();
     assert_eq!(converted.as_archive().signer(), host.verifying_key());
 }
 

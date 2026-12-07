@@ -67,9 +67,9 @@ nothing may import it. When in doubt: the official MCP
 ```
 
 - **Tokens** (override at any DOM level; this _is_ branding): backgrounds
-  (`--tui-background-base|-neutral-1…|-accent-1…|-elevation-1/2/3`), text (`--tui-text-primary|
--secondary|-tertiary|-action|-primary-on-accent-1`), status (`--tui-status-negative|-positive|
--warning|-info` + `-pale` variants), borders (`--tui-border-normal|-hover|-focus`), shadows
+  (`--tui-background-base`, `-neutral-1…`, `-accent-1…`, `-elevation-1/2/3`), text
+  (`--tui-text-primary`, `-secondary`, `-tertiary`, `-action`, `-primary-on-accent-1`),
+  status (`--tui-status-negative`, `-positive`, `-warning`, `-info` and their `-pale` variants), borders (`--tui-border-normal|-hover|-focus`), shadows
   (`--tui-shadow-small|-medium|-popup`), sizing (`--tui-height-l/m/s/xs`, `--tui-padding-*`,
   `--tui-radius-l/m/s/xs`), typography composites (`font: var(--tui-typography-body-s)`,
   families `--tui-typography-family-display/-text`), charts `--tui-chart-categorical-00…22`.
@@ -83,18 +83,17 @@ nothing may import it. When in doubt: the official MCP
   line-shaped placeholders, since on a block it paints the whole box; `tuiFade` /
   `tui-line-clamp` for truncation, and `tuiFade="vertical"` on a scroll container fades the
   edges its content overflows; `<tui-scrollbar>` for themed scrollbars
-  (`provideTaiga({ scrollbars: 'native' })` opts out — the fleet's embedded UIs do).
+  (`provideTaiga({ scrollbars: 'native' })` opts out).
 
 ### Overlay facts
 
-- `tuiDialog(Component, options)` factory (typed data/result inference) is valid v5 API — the
-  fleet standardizes on `TuiResponsiveDialogService`/shared `DialogService` instead; don't mix
-  per app. `TuiDialogOptions`: `label`, `size: 's'|'m'|'l'`, `data`, `closable`, `dismissible`,
+- `tuiDialog(Component, options)` is valid v5 API that the fleet doesn't use (overlays.md).
+  `TuiDialogOptions`: `label`, `size: 's'|'m'|'l'`, `data`, `closable`, `dismissible`,
   `required`, `appearance` (`'fullscreen'` for mobile-style takeover).
 - Declarative twins exist for all three: `[(tuiDialog)]`, `[(tuiNotification)]`, `[(tuiToast)]`
   on `ng-template`, each with an `[…Options]` input — pair with a `signal(false)`.
 - `TuiConfirmService.withConfirm(options)` + `markAsDirty()/markAsPristine()` is the
-  unsaved-changes guard behind `FormDialogService`.
+  unsaved-changes guard for a form dialog.
 - Dropdown flavors: `tuiDropdownHover`, `tuiDropdownContext` (right-click), `tuiDropdownManual`,
   `[(tuiDropdownOpen)]`, `tuiDropdownAuto`; nested menus via kit's `TuiDataListDropdownManager`.
 - Hints: `tuiHintDescribe` (a11y, keyboard-triggered), `tuiHintManual`, `tuiHintPointer`,
@@ -112,12 +111,13 @@ renders the selected value, `[filler]` ghost-texts. Dropdown content attaches wi
 `*tuiDropdown` **inside the textfield**; `tui-data-list-wrapper` takes `[items]` (`null` =
 loading state), `[itemContent]`, `[emptyContent]`; filter with `| tuiFilterByInput`;
 `[stringify]`/`[identityMatcher]` come from `TuiItemsHandlers`. `tuiChevron` adds the arrow.
+A `textarea[tuiTextarea]` grows between `[minRows]` and `[maxRows]`; its `[min]`/`[max]` are
+deprecated aliases.
 
 A date input opens a calendar only when its textfield holds one:
 `<tui-calendar *tuiDropdown />` beside `input[tuiInputDate]` (`TuiCalendar` arrives with the
 `TuiInputDate` bundle). Without it the calendar icon does nothing. A size-`s` textfield draws
-its `tuiLabel` outside the box, so in a navigation header the label goes beside the field as
-plain text, `<label>As of <tui-textfield>…</tui-textfield></label>`.
+its `tuiLabel` outside the box.
 
 ### Polymorpheus (`@taiga-ui/polymorpheus`)
 
@@ -149,10 +149,9 @@ Handles paste/drop/autofill/predictive keyboards; SSR-safe. Never keydown-regex 
 `WA_SESSION_STORAGE`, `WA_USER_AGENT`, `WA_ANIMATION_FRAME`, `WA_PAGE_VISIBILITY`,
 `WA_PERFORMANCE`, `WA_CRYPTO`, `WA_MEDIA_DEVICES`, `WA_SCREEN`. `platform`: `WA_IS_MOBILE`,
 `WA_IS_IOS`, `WA_IS_ANDROID`, `WA_IS_WEBKIT`, `WA_REDUCED_MOTION`. `universal`:
-`provideUniversal()` — server-safe mocks for SSR (what start9-store uses; never hand-roll
-`matchMedia` stubs). Plus observer packages (`intersection-observer`, `resize-observer`,
-`mutation-observer` — `WaIntersectionObserver`, `WaMutationObserver` directives as used in
-`LogsWindowComponent`), `storage`, `geolocation`, `speech`, `view-transition`, `workers`.
+`provideUniversal()` — server-safe mocks for SSR (never hand-roll `matchMedia` stubs). Plus
+observer packages (`intersection-observer`, `resize-observer`, `mutation-observer` —
+`WaIntersectionObserver`, `WaMutationObserver` directives), `storage`, `geolocation`, `speech`, `view-transition`, `workers`.
 
 ### Need → wrong instinct → right primitive
 
@@ -185,6 +184,7 @@ Handles paste/drop/autofill/predictive keyboards; SSR-safe. Never keydown-regex 
 | Radio group                                     | `tuiGroup` of `tuiRadio` rows           | `tui-radio-list` + `[items]` + `[itemContent]`                                                                  |
 | Full-width row in a dialog/card/list            | `inline-size: 100%` + padding CSS       | `tuiCell` + `tuiCellStretch`; its gutter is in styling.md                                                       |
 | Copy button, rating, pagination, PIN, carousel… | write it                                | it's in kit — check the docs first                                                                              |
+| Wrapping row of chips/badges                    | `display: flex; flex-wrap: wrap; gap`   | `<div tuiItemGroup>` (layout)                                                                                   |
 | Pill, tag or labelled chip                      | padded span + border-radius CSS         | `tuiChip` / `tuiBadge` with `iconStart`/`iconEnd`; `iconStart="@img.<url>"` for a picture                       |
 | Inline code                                     | global `code { padding; background }`   | `<code tuiChip size="xs">`                                                                                      |
 | Icon in a tinted circle, logo tile              | sized div + `place-items: center`       | `tuiAvatar="@tui.x" appearance="negative"`; `<span tuiAvatar [round]="false"><img …></span>`                    |

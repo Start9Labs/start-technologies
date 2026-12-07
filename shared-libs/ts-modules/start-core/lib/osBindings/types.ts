@@ -34,7 +34,15 @@ export type AnyVerifyingKey = z.output<typeof schemas.AnyVerifyingKey>
 export type AnyVerifyingKeyInput = z.input<typeof schemas.AnyVerifyingKey>
 export type ApiState = z.output<typeof schemas.ApiState>
 export type ApiStateInput = z.input<typeof schemas.ApiState>
+
+/**
+ * A registered-target identity; migrated CIFS targets retain their existing IDs.
+ */
 export type BackupTargetId = z.output<typeof schemas.BackupTargetId>
+
+/**
+ * A registered-target identity; migrated CIFS targets retain their existing IDs.
+ */
 export type BackupTargetIdInput = z.input<typeof schemas.BackupTargetId>
 export type Base64 = z.output<typeof schemas.Base64>
 export type Base64Input = z.input<typeof schemas.Base64>
@@ -188,6 +196,20 @@ export type ImageId = z.output<typeof schemas.ImageId>
 export type ImageIdInput = z.input<typeof schemas.ImageId>
 export type ImageMetadata = z.output<typeof schemas.ImageMetadata>
 export type ImageMetadataInput = z.input<typeof schemas.ImageMetadata>
+
+/**
+ * An AES-256-CTR keystream with a 128-bit big-endian counter starting at `iv`.
+ *
+ * Ciphertext has the plaintext's length, and any byte range decrypts on its own.
+ */
+export type KeyStreamInfo = z.output<typeof schemas.KeyStreamInfo>
+
+/**
+ * An AES-256-CTR keystream with a 128-bit big-endian counter starting at `iv`.
+ *
+ * Ciphertext has the plaintext's length, and any byte range decrypts on its own.
+ */
+export type KeyStreamInfoInput = z.input<typeof schemas.KeyStreamInfo>
 export type KeyboardOptions = z.output<typeof schemas.KeyboardOptions>
 export type KeyboardOptionsInput = z.input<typeof schemas.KeyboardOptions>
 export type LegacyHealthCheckResultKind = z.output<
@@ -202,12 +224,24 @@ export type ListNotificationParams = z.output<
 export type ListNotificationParamsInput = z.input<
   typeof schemas.ListNotificationParams
 >
+
+/**
+ * Address of the NUT server to list UPS devices from.
+ */
+export type ListNutUpsParams = z.output<typeof schemas.ListNutUpsParams>
+
+/**
+ * Address of the NUT server to list UPS devices from.
+ */
+export type ListNutUpsParamsInput = z.input<typeof schemas.ListNutUpsParams>
 export type ListVersionSignersParams = z.output<
   typeof schemas.ListVersionSignersParams
 >
 export type ListVersionSignersParamsInput = z.input<
   typeof schemas.ListVersionSignersParams
 >
+export type ListedVersion = z.output<typeof schemas.ListedVersion>
+export type ListedVersionInput = z.input<typeof schemas.ListedVersion>
 export type LocaleString = z.output<typeof schemas.LocaleString>
 export type LocaleStringInput = z.input<typeof schemas.LocaleString>
 export type LogEntry = z.output<typeof schemas.LogEntry>
@@ -258,6 +292,36 @@ export type NotificationLevel = z.output<typeof schemas.NotificationLevel>
 export type NotificationLevelInput = z.input<typeof schemas.NotificationLevel>
 
 /**
+ * A UPS detected on USB, with the driver settings that address it.
+ */
+export type NutDevice = z.output<typeof schemas.NutDevice>
+
+/**
+ * A UPS detected on USB, with the driver settings that address it.
+ */
+export type NutDeviceInput = z.input<typeof schemas.NutDevice>
+
+/**
+ * A UPS served by a NUT server, as `LIST UPS` reports it.
+ */
+export type NutRemoteUps = z.output<typeof schemas.NutRemoteUps>
+
+/**
+ * A UPS served by a NUT server, as `LIST UPS` reports it.
+ */
+export type NutRemoteUpsInput = z.input<typeof schemas.NutRemoteUps>
+
+/**
+ * Current variables reported by the configured UPS.
+ */
+export type NutStatus = z.output<typeof schemas.NutStatus>
+
+/**
+ * Current variables reported by the configured UPS.
+ */
+export type NutStatusInput = z.input<typeof schemas.NutStatus>
+
+/**
  * An OS update available for review.
  */
 export type OsUpdateAvailable = z.output<typeof schemas.OsUpdateAvailable>
@@ -288,6 +352,8 @@ export type PackageVersionCount = z.output<typeof schemas.PackageVersionCount>
 export type PackageVersionCountInput = z.input<
   typeof schemas.PackageVersionCount
 >
+export type PartitionTable = z.output<typeof schemas.PartitionTable>
+export type PartitionTableInput = z.input<typeof schemas.PartitionTable>
 export type PathOrUrl = z.output<typeof schemas.PathOrUrl>
 export type PathOrUrlInput = z.input<typeof schemas.PathOrUrl>
 export type Pem = z.output<typeof schemas.Pem>
@@ -366,6 +432,8 @@ export type RegistryKeyDropped = z.output<typeof schemas.RegistryKeyDropped>
  * A key a connected registry stopped offering; its trust is unchanged.
  */
 export type RegistryKeyDroppedInput = z.input<typeof schemas.RegistryKeyDropped>
+export type RegistryStatus = z.output<typeof schemas.RegistryStatus>
+export type RegistryStatusInput = z.input<typeof schemas.RegistryStatus>
 export type RemoveAssetParams = z.output<typeof schemas.RemoveAssetParams>
 export type RemoveAssetParamsInput = z.input<typeof schemas.RemoveAssetParams>
 export type RemoveCategoryParams = z.output<typeof schemas.RemoveCategoryParams>
@@ -374,6 +442,8 @@ export type RemoveCategoryParamsInput = z.input<
 >
 export type RemoveDomainParams = z.output<typeof schemas.RemoveDomainParams>
 export type RemoveDomainParamsInput = z.input<typeof schemas.RemoveDomainParams>
+export type RemoveTokensParams = z.output<typeof schemas.RemoveTokensParams>
+export type RemoveTokensParamsInput = z.input<typeof schemas.RemoveTokensParams>
 export type RemoveVersionParams = z.output<typeof schemas.RemoveVersionParams>
 export type RemoveVersionParamsInput = z.input<
   typeof schemas.RemoveVersionParams
@@ -382,10 +452,14 @@ export type ReplayId = z.output<typeof schemas.ReplayId>
 export type ReplayIdInput = z.input<typeof schemas.ReplayId>
 export type RequestCommitment = z.output<typeof schemas.RequestCommitment>
 export type RequestCommitmentInput = z.input<typeof schemas.RequestCommitment>
+export type RequesterParams = z.output<typeof schemas.RequesterParams>
+export type RequesterParamsInput = z.input<typeof schemas.RequesterParams>
 export type RestartReason = z.output<typeof schemas.RestartReason>
 export type RestartReasonInput = z.input<typeof schemas.RestartReason>
 export type Security = z.output<typeof schemas.Security>
 export type SecurityInput = z.input<typeof schemas.Security>
+export type SensorKind = z.output<typeof schemas.SensorKind>
+export type SensorKindInput = z.input<typeof schemas.SensorKind>
 export type ServerBackupReport = z.output<typeof schemas.ServerBackupReport>
 export type ServerBackupReportInput = z.input<typeof schemas.ServerBackupReport>
 export type ServerHostname = z.output<typeof schemas.ServerHostname>
@@ -405,6 +479,12 @@ export type SetCountryParamsInput = z.input<typeof schemas.SetCountryParams>
 export type SetDataVersionParams = z.output<typeof schemas.SetDataVersionParams>
 export type SetDataVersionParamsInput = z.input<
   typeof schemas.SetDataVersionParams
+>
+export type SetDefaultLocaleParams = z.output<
+  typeof schemas.SetDefaultLocaleParams
+>
+export type SetDefaultLocaleParamsInput = z.input<
+  typeof schemas.SetDefaultLocaleParams
 >
 export type SetLanguageParams = z.output<typeof schemas.SetLanguageParams>
 export type SetLanguageParamsInput = z.input<typeof schemas.SetLanguageParams>
@@ -426,6 +506,38 @@ export type SetWifiEnabledParamsInput = z.input<
 >
 export type SetupInfo = z.output<typeof schemas.SetupInfo>
 export type SetupInfoInput = z.input<typeof schemas.SetupInfo>
+export type SharedVolumeAvailability = z.output<
+  typeof schemas.SharedVolumeAvailability
+>
+export type SharedVolumeAvailabilityInput = z.input<
+  typeof schemas.SharedVolumeAvailability
+>
+export type SharedVolumeBackupInfo = z.output<
+  typeof schemas.SharedVolumeBackupInfo
+>
+export type SharedVolumeBackupInfoInput = z.input<
+  typeof schemas.SharedVolumeBackupInfo
+>
+export type SharedVolumeDrive = z.output<typeof schemas.SharedVolumeDrive>
+export type SharedVolumeDriveInput = z.input<typeof schemas.SharedVolumeDrive>
+export type SharedVolumeGrant = z.output<typeof schemas.SharedVolumeGrant>
+export type SharedVolumeGrantInput = z.input<typeof schemas.SharedVolumeGrant>
+
+/**
+ * A 32-character uppercase base32 volume identity.
+ */
+export type SharedVolumeId = z.output<typeof schemas.SharedVolumeId>
+
+/**
+ * A 32-character uppercase base32 volume identity.
+ */
+export type SharedVolumeIdInput = z.input<typeof schemas.SharedVolumeId>
+export type SharedVolumeUnavailableReason = z.output<
+  typeof schemas.SharedVolumeUnavailableReason
+>
+export type SharedVolumeUnavailableReasonInput = z.input<
+  typeof schemas.SharedVolumeUnavailableReason
+>
 export type ShutdownParams = z.output<typeof schemas.ShutdownParams>
 export type ShutdownParamsInput = z.input<typeof schemas.ShutdownParams>
 
@@ -458,6 +570,16 @@ export type Ssid = z.output<typeof schemas.Ssid>
 export type SsidInput = z.input<typeof schemas.Ssid>
 export type StartStop = z.output<typeof schemas.StartStop>
 export type StartStopInput = z.input<typeof schemas.StartStop>
+
+/**
+ * RPC reply metadata for live database synchronization.
+ */
+export type SyncDbMetadata = z.output<typeof schemas.SyncDbMetadata>
+
+/**
+ * RPC reply metadata for live database synchronization.
+ */
+export type SyncDbMetadataInput = z.input<typeof schemas.SyncDbMetadata>
 export type TaskCondition = z.output<typeof schemas.TaskCondition>
 export type TaskConditionInput = z.input<typeof schemas.TaskCondition>
 export type TaskInputRepr = z.output<typeof schemas.TaskInputRepr>
@@ -466,14 +588,10 @@ export type TaskSeverity = z.output<typeof schemas.TaskSeverity>
 export type TaskSeverityInput = z.input<typeof schemas.TaskSeverity>
 export type TimeInfo = z.output<typeof schemas.TimeInfo>
 export type TimeInfoInput = z.input<typeof schemas.TimeInfo>
+export type TransportProtocol = z.output<typeof schemas.TransportProtocol>
+export type TransportProtocolInput = z.input<typeof schemas.TransportProtocol>
 export type TrustContext = z.output<typeof schemas.TrustContext>
 export type TrustContextInput = z.input<typeof schemas.TrustContext>
-export type TrustedOsUpdateSigner = z.output<
-  typeof schemas.TrustedOsUpdateSigner
->
-export type TrustedOsUpdateSignerInput = z.input<
-  typeof schemas.TrustedOsUpdateSigner
->
 export type UploadLimits = z.output<typeof schemas.UploadLimits>
 export type UploadLimitsInput = z.input<typeof schemas.UploadLimits>
 
@@ -520,6 +638,8 @@ export type AddAssetParams = z.output<typeof schemas.AddAssetParams>
 export type AddAssetParamsInput = z.input<typeof schemas.AddAssetParams>
 export type AddCategoryParams = z.output<typeof schemas.AddCategoryParams>
 export type AddCategoryParamsInput = z.input<typeof schemas.AddCategoryParams>
+export type AddKeyParams = z.output<typeof schemas.AddKeyParams>
+export type AddKeyParamsInput = z.input<typeof schemas.AddKeyParams>
 export type AddMirrorParams = z.output<typeof schemas.AddMirrorParams>
 export type AddMirrorParamsInput = z.input<typeof schemas.AddMirrorParams>
 export type AddPackageParams = z.output<typeof schemas.AddPackageParams>
@@ -548,6 +668,8 @@ export type AddPublicDomainParams = z.output<
 export type AddPublicDomainParamsInput = z.input<
   typeof schemas.AddPublicDomainParams
 >
+export type AddReaderParams = z.output<typeof schemas.AddReaderParams>
+export type AddReaderParamsInput = z.input<typeof schemas.AddReaderParams>
 export type AddTunnelParams = z.output<typeof schemas.AddTunnelParams>
 export type AddTunnelParamsInput = z.input<typeof schemas.AddTunnelParams>
 export type AddVersionParams = z.output<typeof schemas.AddVersionParams>
@@ -564,8 +686,6 @@ export type AlpnInfo = z.output<typeof schemas.AlpnInfo>
  * The protocols a binding answers with, carried on the wire as the list itself.
  */
 export type AlpnInfoInput = z.input<typeof schemas.AlpnInfo>
-export type AttachParams = z.output<typeof schemas.AttachParams>
-export type AttachParamsInput = z.input<typeof schemas.AttachParams>
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
@@ -576,14 +696,12 @@ export type AuthKeys = z.output<typeof schemas.AuthKeys>
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeysInput = z.input<typeof schemas.AuthKeys>
-export type BackupReport = z.output<typeof schemas.BackupReport>
-export type BackupReportInput = z.input<typeof schemas.BackupReport>
+export type BackupInitParams = z.output<typeof schemas.BackupInitParams>
+export type BackupInitParamsInput = z.input<typeof schemas.BackupInitParams>
 export type BackupTargetFS = z.output<typeof schemas.BackupTargetFS>
 export type BackupTargetFSInput = z.input<typeof schemas.BackupTargetFS>
 export type BindId = z.output<typeof schemas.BindId>
 export type BindIdInput = z.input<typeof schemas.BindId>
-export type BindRangeParams = z.output<typeof schemas.BindRangeParams>
-export type BindRangeParamsInput = z.input<typeof schemas.BindRangeParams>
 export type CancelInstallParams = z.output<typeof schemas.CancelInstallParams>
 export type CancelInstallParamsInput = z.input<
   typeof schemas.CancelInstallParams
@@ -700,13 +818,31 @@ export type DownloadsResponse = z.output<typeof schemas.DownloadsResponse>
 export type DownloadsResponseInput = z.input<typeof schemas.DownloadsResponse>
 export type EditGatewayParams = z.output<typeof schemas.EditGatewayParams>
 export type EditGatewayParamsInput = z.input<typeof schemas.EditGatewayParams>
+export type EditReaderParams = z.output<typeof schemas.EditReaderParams>
+export type EditReaderParamsInput = z.input<typeof schemas.EditReaderParams>
 export type EditSignerParams = z.output<typeof schemas.EditSignerParams>
 export type EditSignerParamsInput = z.input<typeof schemas.EditSignerParams>
+
+/**
+ * Edits an existing release; omitted fields, assets and authorized signers remain unchanged.
+ */
+export type EditVersionParams = z.output<typeof schemas.EditVersionParams>
+
+/**
+ * Edits an existing release; omitted fields, assets and authorized signers remain unchanged.
+ */
+export type EditVersionParamsInput = z.input<typeof schemas.EditVersionParams>
 export type EffectsRunActionParams = z.output<
   typeof schemas.EffectsRunActionParams
 >
 export type EffectsRunActionParamsInput = z.input<
   typeof schemas.EffectsRunActionParams
+>
+export type ExportPackageVersionParams = z.output<
+  typeof schemas.ExportPackageVersionParams
+>
+export type ExportPackageVersionParamsInput = z.input<
+  typeof schemas.ExportPackageVersionParams
 >
 export type ExportRangeServiceInterfaceParams = z.output<
   typeof schemas.ExportRangeServiceInterfaceParams
@@ -794,6 +930,10 @@ export type GetSystemSmtpParams = z.output<typeof schemas.GetSystemSmtpParams>
 export type GetSystemSmtpParamsInput = z.input<
   typeof schemas.GetSystemSmtpParams
 >
+export type GrantedSharedVolume = z.output<typeof schemas.GrantedSharedVolume>
+export type GrantedSharedVolumeInput = z.input<
+  typeof schemas.GrantedSharedVolume
+>
 export type HardwareRequirements = z.output<typeof schemas.HardwareRequirements>
 export type HardwareRequirementsInput = z.input<
   typeof schemas.HardwareRequirements
@@ -814,8 +954,6 @@ export type InstalledVersionParamsInput = z.input<
 >
 export type IpInfo = z.output<typeof schemas.IpInfo>
 export type IpInfoInput = z.input<typeof schemas.IpInfo>
-export type KillParams = z.output<typeof schemas.KillParams>
-export type KillParamsInput = z.input<typeof schemas.KillParams>
 export type LegacyAlpnInfo = z.output<typeof schemas.LegacyAlpnInfo>
 export type LegacyAlpnInfoInput = z.input<typeof schemas.LegacyAlpnInfo>
 export type ListPackageSignersParams = z.output<
@@ -844,16 +982,30 @@ export type MetricsCpu = z.output<typeof schemas.MetricsCpu>
 export type MetricsCpuInput = z.input<typeof schemas.MetricsCpu>
 export type MetricsDisk = z.output<typeof schemas.MetricsDisk>
 export type MetricsDiskInput = z.input<typeof schemas.MetricsDisk>
-export type MetricsGeneral = z.output<typeof schemas.MetricsGeneral>
-export type MetricsGeneralInput = z.input<typeof schemas.MetricsGeneral>
 export type MetricsMemory = z.output<typeof schemas.MetricsMemory>
 export type MetricsMemoryInput = z.input<typeof schemas.MetricsMemory>
 export type MetricsSummary = z.output<typeof schemas.MetricsSummary>
 export type MetricsSummaryInput = z.input<typeof schemas.MetricsSummary>
+export type MountSharedVolumeParams = z.output<
+  typeof schemas.MountSharedVolumeParams
+>
+export type MountSharedVolumeParamsInput = z.input<
+  typeof schemas.MountSharedVolumeParams
+>
 export type MountTarget = z.output<typeof schemas.MountTarget>
 export type MountTargetInput = z.input<typeof schemas.MountTarget>
 export type Notification = z.output<typeof schemas.Notification>
 export type NotificationInput = z.input<typeof schemas.Notification>
+
+/**
+ * Directly connected UPS server settings or remote NUT client settings.
+ */
+export type NutSettings = z.output<typeof schemas.NutSettings>
+
+/**
+ * Directly connected UPS server settings or remote NUT client settings.
+ */
+export type NutSettingsInput = z.input<typeof schemas.NutSettings>
 export type OsVersionInfo = z.output<typeof schemas.OsVersionInfo>
 export type OsVersionInfoInput = z.input<typeof schemas.OsVersionInfo>
 export type PackageBackupInfo = z.output<typeof schemas.PackageBackupInfo>
@@ -870,6 +1022,16 @@ export type PackageIcon = z.output<typeof schemas.PackageIcon>
 export type PackageIconInput = z.input<typeof schemas.PackageIcon>
 export type PackageInfoShort = z.output<typeof schemas.PackageInfoShort>
 export type PackageInfoShortInput = z.input<typeof schemas.PackageInfoShort>
+
+/**
+ * A package's releases this server can run, by version; release data stays in the saved index.
+ */
+export type PackageSelection = z.output<typeof schemas.PackageSelection>
+
+/**
+ * A package's releases this server can run, by version; release data stays in the saved index.
+ */
+export type PackageSelectionInput = z.input<typeof schemas.PackageSelection>
 export type PassthroughInfo = z.output<typeof schemas.PassthroughInfo>
 export type PassthroughInfoInput = z.input<typeof schemas.PassthroughInfo>
 export type PasswordType = z.output<typeof schemas.PasswordType>
@@ -942,6 +1104,16 @@ export type RangeServiceInterface = z.output<
 export type RangeServiceInterfaceInput = z.input<
   typeof schemas.RangeServiceInterface
 >
+
+/**
+ * A key allowed to read the private s9pks that list it.
+ */
+export type ReaderKey = z.output<typeof schemas.ReaderKey>
+
+/**
+ * A key allowed to read the private s9pks that list it.
+ */
+export type ReaderKeyInput = z.input<typeof schemas.ReaderKey>
 export type RebuildParams = z.output<typeof schemas.RebuildParams>
 export type RebuildParamsInput = z.input<typeof schemas.RebuildParams>
 export type RegistryIdentity = z.output<typeof schemas.RegistryIdentity>
@@ -950,6 +1122,8 @@ export type RemoveAcmeParams = z.output<typeof schemas.RemoveAcmeParams>
 export type RemoveAcmeParamsInput = z.input<typeof schemas.RemoveAcmeParams>
 export type RemoveAdminParams = z.output<typeof schemas.RemoveAdminParams>
 export type RemoveAdminParamsInput = z.input<typeof schemas.RemoveAdminParams>
+export type RemoveKeyParams = z.output<typeof schemas.RemoveKeyParams>
+export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
 export type RemoveMirrorParams = z.output<typeof schemas.RemoveMirrorParams>
 export type RemoveMirrorParamsInput = z.input<typeof schemas.RemoveMirrorParams>
 export type RemovePackageFromCategoryParams = z.output<
@@ -968,6 +1142,8 @@ export type RemovePackageSignerParams = z.output<
 export type RemovePackageSignerParamsInput = z.input<
   typeof schemas.RemovePackageSignerParams
 >
+export type RemoveReaderParams = z.output<typeof schemas.RemoveReaderParams>
+export type RemoveReaderParamsInput = z.input<typeof schemas.RemoveReaderParams>
 export type RemoveSignerParams = z.output<typeof schemas.RemoveSignerParams>
 export type RemoveSignerParamsInput = z.input<typeof schemas.RemoveSignerParams>
 export type RemoveTunnelParams = z.output<typeof schemas.RemoveTunnelParams>
@@ -979,6 +1155,14 @@ export type RenameGatewayParamsInput = z.input<
 export type RestorePackageParams = z.output<typeof schemas.RestorePackageParams>
 export type RestorePackageParamsInput = z.input<
   typeof schemas.RestorePackageParams
+>
+export type RestoreVolumeParams = z.output<typeof schemas.RestoreVolumeParams>
+export type RestoreVolumeParamsInput = z.input<
+  typeof schemas.RestoreVolumeParams
+>
+export type RestoreVolumeResult = z.output<typeof schemas.RestoreVolumeResult>
+export type RestoreVolumeResultInput = z.input<
+  typeof schemas.RestoreVolumeResult
 >
 export type RetireBindingParams = z.output<typeof schemas.RetireBindingParams>
 export type RetireBindingParamsInput = z.input<
@@ -1022,10 +1206,22 @@ export type SetOutboundGatewayParamsInput = z.input<
 >
 export type SetStaticDnsParams = z.output<typeof schemas.SetStaticDnsParams>
 export type SetStaticDnsParamsInput = z.input<typeof schemas.SetStaticDnsParams>
-export type SetupExecuteParams = z.output<typeof schemas.SetupExecuteParams>
-export type SetupExecuteParamsInput = z.input<typeof schemas.SetupExecuteParams>
 export type SetupResult = z.output<typeof schemas.SetupResult>
 export type SetupResultInput = z.input<typeof schemas.SetupResult>
+export type SharedVolumeInspection = z.output<
+  typeof schemas.SharedVolumeInspection
+>
+export type SharedVolumeInspectionInput = z.input<
+  typeof schemas.SharedVolumeInspection
+>
+export type SharedVolumeMountResult = z.output<
+  typeof schemas.SharedVolumeMountResult
+>
+export type SharedVolumeMountResultInput = z.input<
+  typeof schemas.SharedVolumeMountResult
+>
+export type SharedVolumeSource = z.output<typeof schemas.SharedVolumeSource>
+export type SharedVolumeSourceInput = z.input<typeof schemas.SharedVolumeSource>
 export type SideloadResponse = z.output<typeof schemas.SideloadResponse>
 export type SideloadResponseInput = z.input<typeof schemas.SideloadResponse>
 export type SignAssetParams = z.output<typeof schemas.SignAssetParams>
@@ -1038,6 +1234,16 @@ export type SmtpValue = z.output<typeof schemas.SmtpValue>
 export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
 export type SshAddParams = z.output<typeof schemas.SshAddParams>
 export type SshAddParamsInput = z.input<typeof schemas.SshAddParams>
+
+/**
+ * Authorized-key intent shared by SSH mutations and subscribed clients.
+ */
+export type SshKeys = z.output<typeof schemas.SshKeys>
+
+/**
+ * Authorized-key intent shared by SSH mutations and subscribed clients.
+ */
+export type SshKeysInput = z.input<typeof schemas.SshKeys>
 
 /**
  * The public view of a backup found on a target: enough to identify it, and none of
@@ -1056,8 +1262,20 @@ export type TaskInput = z.output<typeof schemas.TaskInput>
 export type TaskInputInput = z.input<typeof schemas.TaskInput>
 export type TaskTrigger = z.output<typeof schemas.TaskTrigger>
 export type TaskTriggerInput = z.input<typeof schemas.TaskTrigger>
+
+/**
+ * One part's representative reading, with the limits it is judged against.
+ */
+export type TemperatureSensor = z.output<typeof schemas.TemperatureSensor>
+
+/**
+ * One part's representative reading, with the limits it is judged against.
+ */
+export type TemperatureSensorInput = z.input<typeof schemas.TemperatureSensor>
 export type TestSmtpParams = z.output<typeof schemas.TestSmtpParams>
 export type TestSmtpParamsInput = z.input<typeof schemas.TestSmtpParams>
+export type TransportWire = z.output<typeof schemas.TransportWire>
+export type TransportWireInput = z.input<typeof schemas.TransportWire>
 export type UmountParams = z.output<typeof schemas.UmountParams>
 export type UmountParamsInput = z.input<typeof schemas.UmountParams>
 export type UninstallParams = z.output<typeof schemas.UninstallParams>
@@ -1086,12 +1304,12 @@ export type UrlPluginRegistration = z.output<
 export type UrlPluginRegistrationInput = z.input<
   typeof schemas.UrlPluginRegistration
 >
-export type VerifyCifsParams = z.output<typeof schemas.VerifyCifsParams>
-export type VerifyCifsParamsInput = z.input<typeof schemas.VerifyCifsParams>
 export type VersionSignerParams = z.output<typeof schemas.VersionSignerParams>
 export type VersionSignerParamsInput = z.input<
   typeof schemas.VersionSignerParams
 >
+export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
+export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
 export type WifiInfo = z.output<typeof schemas.WifiInfo>
 export type WifiInfoInput = z.input<typeof schemas.WifiInfo>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>
@@ -1102,12 +1320,24 @@ export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
 export type ActionResultV1Input = z.input<typeof schemas.ActionResultV1>
 export type AddPublicDomainRes = z.output<typeof schemas.AddPublicDomainRes>
 export type AddPublicDomainResInput = z.input<typeof schemas.AddPublicDomainRes>
+export type AttachParams = z.output<typeof schemas.AttachParams>
+export type AttachParamsInput = z.input<typeof schemas.AttachParams>
 export type BackupInfo = z.output<typeof schemas.BackupInfo>
 export type BackupInfoInput = z.input<typeof schemas.BackupInfo>
 export type BackupParams = z.output<typeof schemas.BackupParams>
 export type BackupParamsInput = z.input<typeof schemas.BackupParams>
-export type CifsBackupTarget = z.output<typeof schemas.CifsBackupTarget>
-export type CifsBackupTargetInput = z.input<typeof schemas.CifsBackupTarget>
+export type BackupReport = z.output<typeof schemas.BackupReport>
+export type BackupReportInput = z.input<typeof schemas.BackupReport>
+
+/**
+ * A registered backup destination and its last source observation.
+ */
+export type BackupTarget = z.output<typeof schemas.BackupTarget>
+
+/**
+ * A registered backup destination and its last source observation.
+ */
+export type BackupTargetInput = z.input<typeof schemas.BackupTarget>
 export type ClearBindingsParams = z.output<typeof schemas.ClearBindingsParams>
 export type ClearBindingsParamsInput = z.input<
   typeof schemas.ClearBindingsParams
@@ -1148,10 +1378,20 @@ export type InitProgressRes = z.output<typeof schemas.InitProgressRes>
 export type InitProgressResInput = z.input<typeof schemas.InitProgressRes>
 export type InstallParams = z.output<typeof schemas.InstallParams>
 export type InstallParamsInput = z.input<typeof schemas.InstallParams>
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export type KeyList = z.output<typeof schemas.KeyList>
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export type KeyListInput = z.input<typeof schemas.KeyList>
 export type MetadataSrc = z.output<typeof schemas.MetadataSrc>
 export type MetadataSrcInput = z.input<typeof schemas.MetadataSrc>
-export type Metrics = z.output<typeof schemas.Metrics>
-export type MetricsInput = z.input<typeof schemas.Metrics>
+export type MetricsGeneral = z.output<typeof schemas.MetricsGeneral>
+export type MetricsGeneralInput = z.input<typeof schemas.MetricsGeneral>
 export type MountParams = z.output<typeof schemas.MountParams>
 export type MountParamsInput = z.input<typeof schemas.MountParams>
 export type NamedHealthCheckResult = z.output<
@@ -1166,6 +1406,26 @@ export type NetworkInterfaceInfoInput = z.input<
 >
 export type NotificationWithId = z.output<typeof schemas.NotificationWithId>
 export type NotificationWithIdInput = z.input<typeof schemas.NotificationWithId>
+
+/**
+ * Stored NUT configuration and its independent enabled state.
+ */
+export type NutConfig = z.output<typeof schemas.NutConfig>
+
+/**
+ * Stored NUT configuration and its independent enabled state.
+ */
+export type NutConfigInput = z.input<typeof schemas.NutConfig>
+
+/**
+ * Compatible releases from the selected StartOS update source.
+ */
+export type OsUpdateCache = z.output<typeof schemas.OsUpdateCache>
+
+/**
+ * Compatible releases from the selected StartOS update source.
+ */
+export type OsUpdateCacheInput = z.input<typeof schemas.OsUpdateCache>
 export type OsVersionInfoMap = z.output<typeof schemas.OsVersionInfoMap>
 export type OsVersionInfoMapInput = z.input<typeof schemas.OsVersionInfoMap>
 export type PackageMetadata = z.output<typeof schemas.PackageMetadata>
@@ -1202,12 +1462,28 @@ export type SetDependenciesParams = z.output<
 export type SetDependenciesParamsInput = z.input<
   typeof schemas.SetDependenciesParams
 >
+export type SetupExecuteParams = z.output<typeof schemas.SetupExecuteParams>
+export type SetupExecuteParamsInput = z.input<typeof schemas.SetupExecuteParams>
 export type SetupProgress = z.output<typeof schemas.SetupProgress>
 export type SetupProgressInput = z.input<typeof schemas.SetupProgress>
+export type SharedVolume = z.output<typeof schemas.SharedVolume>
+export type SharedVolumeInput = z.input<typeof schemas.SharedVolume>
 export type SideloadParams = z.output<typeof schemas.SideloadParams>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
 export type Task = z.output<typeof schemas.Task>
 export type TaskParams = z.input<typeof schemas.Task>
+
+/**
+ * Non-empty selected transports, serialized as a sorted, deduplicated array.
+ * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
+ */
+export type Transport = z.output<typeof schemas.Transport>
+
+/**
+ * Non-empty selected transports, serialized as a sorted, deduplicated array.
+ * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
+ */
+export type TransportInput = z.input<typeof schemas.Transport>
 
 /**
  * Signing-key material and independent package and OS-update trust.
@@ -1232,14 +1508,26 @@ export type UrlPluginExportUrlParams = z.output<
 export type UrlPluginExportUrlParamsInput = z.input<
   typeof schemas.UrlPluginExportUrlParams
 >
+export type VerifyCifsParams = z.output<typeof schemas.VerifyCifsParams>
+export type VerifyCifsParamsInput = z.input<typeof schemas.VerifyCifsParams>
 export type WifiListInfo = z.output<typeof schemas.WifiListInfo>
 export type WifiListInfoInput = z.input<typeof schemas.WifiListInfo>
 export type ActionResult = z.output<typeof schemas.ActionResult>
 export type ActionResultInput = z.input<typeof schemas.ActionResult>
 export type AddSslOptions = z.output<typeof schemas.AddSslOptions>
 export type AddSslOptionsInput = z.input<typeof schemas.AddSslOptions>
-export type BackupTarget = z.output<typeof schemas.BackupTarget>
-export type BackupTargetInput = z.input<typeof schemas.BackupTarget>
+
+/**
+ * A completed background backup with its original target name and final report.
+ */
+export type BackupRun = z.output<typeof schemas.BackupRun>
+
+/**
+ * A completed background backup with its original target name and final report.
+ */
+export type BackupRunInput = z.input<typeof schemas.BackupRun>
+export type BindRangeParams = z.output<typeof schemas.BindRangeParams>
+export type BindRangeParamsInput = z.input<typeof schemas.BindRangeParams>
 export type BindingSetAddressEnabledParams = z.output<
   typeof schemas.BindingSetAddressEnabledParams
 >
@@ -1262,30 +1550,46 @@ export type DepInfo = z.output<typeof schemas.DepInfo>
 export type DepInfoInput = z.input<typeof schemas.DepInfo>
 export type DerivedAddressInfo = z.output<typeof schemas.DerivedAddressInfo>
 export type DerivedAddressInfoInput = z.input<typeof schemas.DerivedAddressInfo>
+export type DiskInfo = z.output<typeof schemas.DiskInfo>
+export type DiskInfoInput = z.input<typeof schemas.DiskInfo>
 export type ImageConfig = z.output<typeof schemas.ImageConfig>
 export type ImageConfigInput = z.input<typeof schemas.ImageConfig>
-export type MetricsFollowResponse = z.output<
-  typeof schemas.MetricsFollowResponse
->
-export type MetricsFollowResponseInput = z.input<
-  typeof schemas.MetricsFollowResponse
->
+export type Metrics = z.output<typeof schemas.Metrics>
+export type MetricsInput = z.input<typeof schemas.Metrics>
 export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 export type NetworkGatewayInfoInput = z.input<typeof schemas.NetworkGatewayInfo>
 export type OsIndex = z.output<typeof schemas.OsIndex>
 export type OsIndexInput = z.input<typeof schemas.OsIndex>
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
 export type PackageVersionInfoInput = z.input<typeof schemas.PackageVersionInfo>
+
+/**
+ * A saved registry's synchronization state and what this server can run from its index.
+ */
+export type RegistryCache = z.output<typeof schemas.RegistryCache>
+
+/**
+ * A saved registry's synchronization state and what this server can run from its index.
+ */
+export type RegistryCacheInput = z.input<typeof schemas.RegistryCache>
 export type ServerStatus = z.output<typeof schemas.ServerStatus>
 export type ServerStatusInput = z.input<typeof schemas.ServerStatus>
-export type SessionList = z.output<typeof schemas.SessionList>
-export type SessionListInput = z.input<typeof schemas.SessionList>
 export type SetBackupProgress = z.output<typeof schemas.SetBackupProgress>
 export type SetBackupProgressInput = z.input<typeof schemas.SetBackupProgress>
 export type SetHealth = z.output<typeof schemas.SetHealth>
 export type SetHealthInput = z.input<typeof schemas.SetHealth>
 export type SetInitProgress = z.output<typeof schemas.SetInitProgress>
 export type SetInitProgressInput = z.input<typeof schemas.SetInitProgress>
+
+/**
+ * Parameters for replacing the stored NUT configuration.
+ */
+export type SetNutParams = z.output<typeof schemas.SetNutParams>
+
+/**
+ * Parameters for replacing the stored NUT configuration.
+ */
+export type SetNutParamsInput = z.input<typeof schemas.SetNutParams>
 export type SetupStatusRes = z.output<typeof schemas.SetupStatusRes>
 export type SetupStatusResInput = z.input<typeof schemas.SetupStatusRes>
 export type StatusInfo = z.output<typeof schemas.StatusInfo>
@@ -1324,26 +1628,36 @@ export type LegacyProxySslOptions = z.output<
 export type LegacyProxySslOptionsInput = z.input<
   typeof schemas.LegacyProxySslOptions
 >
+export type MetricsFollowResponse = z.output<
+  typeof schemas.MetricsFollowResponse
+>
+export type MetricsFollowResponseInput = z.input<
+  typeof schemas.MetricsFollowResponse
+>
 export type PackageInfo = z.output<typeof schemas.PackageInfo>
 export type PackageInfoInput = z.input<typeof schemas.PackageInfo>
 
 /**
- * Contiguous port-range binding (e.g. WebRTC/STUN/TURN RTP ranges).
- *
- * Keyed by `internal_start_port` in [`BindingRanges`]. The range covers
- * `internal_start_port..(internal_start_port + number_of_ports)` and is
- * forwarded through a single iptables rule per protocol per gateway,
- * preserving the destination port number.
+ * A package version as the requester sees it, for promotion to another registry.
+ */
+export type PackageVersionExport = z.output<typeof schemas.PackageVersionExport>
+
+/**
+ * A package version as the requester sees it, for promotion to another registry.
+ */
+export type PackageVersionExportInput = z.input<
+  typeof schemas.PackageVersionExport
+>
+
+/**
+ * A contiguous binding keyed by its internal start port in [`BindingRanges`].
+ * External ports map to internal ports by offset.
  */
 export type RangeBindInfo = z.output<typeof schemas.RangeBindInfo>
 
 /**
- * Contiguous port-range binding (e.g. WebRTC/STUN/TURN RTP ranges).
- *
- * Keyed by `internal_start_port` in [`BindingRanges`]. The range covers
- * `internal_start_port..(internal_start_port + number_of_ports)` and is
- * forwarded through a single iptables rule per protocol per gateway,
- * preserving the destination port number.
+ * A contiguous binding keyed by its internal start port in [`BindingRanges`].
+ * External ports map to internal ports by offset.
  */
 export type RangeBindInfoInput = z.input<typeof schemas.RangeBindInfo>
 export type BindingRanges = z.output<typeof schemas.BindingRanges>

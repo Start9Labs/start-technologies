@@ -17,29 +17,28 @@ use tracing::instrument;
 use crate::db::model::Database;
 use crate::db::model::public::NetworkInterfaceInfo;
 use crate::hostname::ServerHostname;
+use crate::net::acme::AcmeIssuance;
 use crate::net::dns::DnsController;
 use crate::net::dns_update::{DnsUpdateController, spawn_server_mdns_injection};
 use crate::net::forward::{
     ForwardRequirements, InterfacePortForwardController, START9_BRIDGE_IFACE, nft_rule, nft_rule_v6,
 };
 use crate::net::gateway::{NetworkInterfaceController, WildcardListener};
-use crate::net::host::binding::{AddSslOptions, BindId, BindOptions, UpstreamCertValidation};
+use crate::net::host::binding::{BindId, BindOptions, UpstreamCertValidation};
 use crate::net::host::{Host, Hosts, host_for, host_for_existing};
 use crate::net::port_map::{PortMapController, candidate_gateways};
 use crate::net::service_interface::{
     AddressInfo, HostnameInfo, HostnameMetadata, ServiceInterface, ServiceInterfaceType,
 };
 use crate::net::socks::SocksController;
-use crate::net::vhost::{
-    AlpnInfo, DynVHostTarget, PlainHttpProxy, ProxyTarget, VHostController, VHostKey,
-};
+use crate::net::transport::Transport;
+use crate::net::vhost::{DynVHostTarget, PlainHttpProxy, ProxyTarget, VHostController, VHostKey};
 use crate::net::web_server::WebServerAcceptorSetter;
 use crate::net::{SERVICE_OUTBOUND_REJECT_RULE_PRIORITY, SERVICE_OUTBOUND_RULE_PRIORITY};
 use crate::prelude::*;
 use crate::service::effects::callbacks::ServiceCallbacks;
 use crate::util::Invoke;
 use crate::util::future::NonDetachingJoinHandle;
-use crate::util::serde::MaybeUtf8String;
 use crate::util::sync::{SyncMutex, Watch};
 use crate::{GatewayId, HOST_IP, HostId, Id, OptionExt, PackageId, ServiceInterfaceId};
 
@@ -247,23 +246,7 @@ impl NetController {
         })?;
         service.clear_bindings(Default::default()).await?;
         service
-            .bind(
-                HostId::admin(),
-                80,
-                BindOptions {
-                    preferred_external_port: 80,
-                    add_ssl: Some(AddSslOptions {
-                        preferred_external_port: 443,
-                        alpn: Some(AlpnInfo(vec![
-                            MaybeUtf8String("h2".into()),
-                            MaybeUtf8String("http/1.1".into()),
-                        ])),
-                        upstream_cert_validation: Default::default(),
-                    }),
-                    secure: None,
-                    proxy: None,
-                },
-            )
+            .bind(HostId::admin(), 80, BindOptions::server_ui())
             .await?;
 
         // Sync the OS's own UI as a service interface (idempotent — the OS's
@@ -466,10 +449,7 @@ fn plaintext_http_target(
             continue;
         }
         for gateway in address.metadata.gateways() {
-            let Some(info) = interfaces
-                .get(gateway)
-                .filter(|i| requirements.allows_gateway(i))
-            else {
+            let Some(info) = interfaces.get(gateway) else {
                 continue;
             };
             let public = address.public && requirements.public_on(gateway);
@@ -526,8 +506,8 @@ fn retired_hosts<'a>(held: impl Iterator<Item = &'a HostId>, current: &Hosts) ->
 
 #[derive(Debug)]
 enum ProxyHandle {
-    Tls { _owner: Arc<()> },
-    Plaintext { _server: PlainHttpProxy },
+    Tls { owner: Arc<()> },
+    Plaintext { server: PlainHttpProxy },
 }
 
 #[derive(Default, Debug)]
@@ -542,7 +522,7 @@ struct HostBinds {
     /// internal port, LAN source filter)`. A GUA on a port no listener of ours
     /// answers is DNAT'd to the container (see `forward6`); tracked so a stale
     /// forward is torn down when the GUA's exposure or target changes.
-    gua_forwards: BTreeMap<(Ipv6Addr, u16), (Ipv6Addr, u16, Option<IpNet>)>,
+    gua_forwards: BTreeMap<(Ipv6Addr, u16), (Ipv6Addr, u16, Option<IpNet>, Transport)>,
 }
 
 pub struct NetServiceData {
@@ -573,7 +553,7 @@ impl NetServiceData {
         // Non-SSL v6 DNAT forwards to the container — net_controller's concern (no
         // vhost owns them), but the forward controller opens their upstream pinhole
         // together with the DNAT (see the reconcile below).
-        let mut gua_forwards: BTreeMap<(Ipv6Addr, u16), (Ipv6Addr, u16, Option<IpNet>)> =
+        let mut gua_forwards: BTreeMap<(Ipv6Addr, u16), (Ipv6Addr, u16, Option<IpNet>, Transport)> =
             BTreeMap::new();
         let binds = self.binds.entry(id.clone()).or_default();
 
@@ -699,7 +679,12 @@ impl NetServiceData {
                                 .iter()
                                 .find(|a| a.address == addr_info.hostname)
                                 .and_then(|a| a.public.as_ref())
-                                .and_then(|p| p.acme.clone())
+                                .and_then(|p| {
+                                    Some(AcmeIssuance {
+                                        provider: p.acme.clone()?,
+                                        gateway: p.gateway.clone(),
+                                    })
+                                })
                         },
                         ..target.clone()
                     },
@@ -738,6 +723,7 @@ impl NetServiceData {
                     public_gateways: fwd_public,
                     private_ips: fwd_private,
                     secure: bind.options.secure.is_some(),
+                    transport: bind.options.transport.clone(),
                 };
                 if bind.options.proxy.is_some() {
                     http_ports.insert(external);
@@ -780,16 +766,6 @@ impl NetServiceData {
                         let src_filter = if a.public && secure_exposure {
                             None
                         } else {
-                            // LAN: insecure reaches it only over a secure gateway (IPv4 parity).
-                            if !secure_exposure
-                                && !a
-                                    .metadata
-                                    .gateways()
-                                    .filter_map(|gw| net_ifaces.get(gw))
-                                    .any(|info| requirements.allows_gateway(info))
-                            {
-                                continue;
-                            }
                             match a
                                 .metadata
                                 .gateways()
@@ -807,8 +783,15 @@ impl NetServiceData {
                         // container — no vhost owns a non-TLS port. The forward
                         // controller opens its upstream pinhole together with the
                         // DNAT (see the reconcile below).
-                        gua_forwards
-                            .insert((*gua.ip(), gua.port()), (container_v6, *port, src_filter));
+                        gua_forwards.insert(
+                            (*gua.ip(), gua.port()),
+                            (
+                                container_v6,
+                                *port,
+                                src_filter,
+                                bind.options.transport.clone(),
+                            ),
+                        );
                     }
                 }
             }
@@ -821,10 +804,7 @@ impl NetServiceData {
         // gateways never get range addresses synthesized, so they never appear
         // here. Private domains register their resolver entries like single-port.
         //
-        // `secure: true` is intentional: ranges carry no Security option (no
-        // SSL/vhost), so without it the forward.rs security gate
-        // (`!reqs.secure && !info.secure()`) would drop every range on a gateway
-        // the operator has not marked secure.
+        // Ranges are eligible for public exposure through their address opt-ins.
         for (&internal_start, range) in host.binding_ranges.iter() {
             if !range.enabled {
                 continue;
@@ -872,6 +852,7 @@ impl NetServiceData {
                         public_gateways,
                         private_ips,
                         secure: true,
+                        transport: range.transport.clone(),
                     },
                 ),
             );
@@ -891,7 +872,7 @@ impl NetServiceData {
         for (key, spec) in &binds.gua_forwards {
             if gua_forwards.get(key) != Some(spec) {
                 let &(gua, ext) = key;
-                let &(tgt, int, ref src) = spec;
+                let (tgt, int, src, transport) = spec.clone();
                 if let Err(e) = ctrl
                     .forward
                     .unforward6(
@@ -899,6 +880,7 @@ impl NetServiceData {
                         SocketAddrV6::new(tgt, int, 0, 0),
                         64,
                         src.clone(),
+                        transport,
                     )
                     .await
                 {
@@ -910,7 +892,7 @@ impl NetServiceData {
         for (key, spec) in &gua_forwards {
             if binds.gua_forwards.get(key) != Some(spec) {
                 let &(gua, ext) = key;
-                let &(tgt, int, ref src) = spec;
+                let (tgt, int, src, transport) = spec.clone();
                 // PCP candidates for the pinhole (only used for a WAN forward).
                 let gateways: Vec<(IpAddr, Option<u32>)> = if src.is_none() {
                     net_ifaces
@@ -939,6 +921,7 @@ impl NetServiceData {
                         64,
                         src.clone(),
                         gateways,
+                        transport,
                     )
                     .await
                 {
@@ -1011,32 +994,43 @@ impl NetServiceData {
             .cloned()
             .collect::<BTreeSet<_>>();
         for key in all {
-            let mut prev = binds.vhosts.remove(&key);
+            let prev = binds.vhosts.remove(&key);
             if let Some(target) = vhosts.remove(&key) {
-                prev = prev.filter(|(t, _)| t == &target);
-                binds.vhosts.insert(
-                    key.clone(),
-                    if let Some(prev) = prev {
-                        prev
-                    } else {
-                        (
-                            target.clone(),
-                            if http_ports.contains(&key.1) {
-                                ProxyHandle::Plaintext {
-                                    _server: ctrl.vhost.plaintext_proxy(key.1, target),
-                                }
-                            } else {
-                                ProxyHandle::Tls {
-                                    _owner: ctrl.vhost.add(
-                                        key.0,
-                                        key.1,
-                                        DynVHostTarget::new(target),
-                                    )?,
-                                }
-                            },
-                        )
+                let plaintext = http_ports.contains(&key.1);
+                let handle = match prev {
+                    Some((prev, handle)) if prev == target => handle,
+                    Some((prev, ProxyHandle::Tls { owner })) if !plaintext => ProxyHandle::Tls {
+                        owner: ctrl.vhost.replace(
+                            key.0.clone(),
+                            key.1,
+                            &DynVHostTarget::new(prev),
+                            owner,
+                            DynVHostTarget::new(target.clone()),
+                        )?,
                     },
-                );
+                    Some((_, ProxyHandle::Plaintext { server }))
+                        if plaintext && server.retarget(&target) =>
+                    {
+                        ProxyHandle::Plaintext { server }
+                    }
+                    prev => {
+                        drop(prev);
+                        if plaintext {
+                            ProxyHandle::Plaintext {
+                                server: ctrl.vhost.plaintext_proxy(key.1, target.clone()),
+                            }
+                        } else {
+                            ProxyHandle::Tls {
+                                owner: ctrl.vhost.add(
+                                    key.0.clone(),
+                                    key.1,
+                                    DynVHostTarget::new(target.clone()),
+                                )?,
+                            }
+                        }
+                    }
+                };
+                binds.vhosts.insert(key, (target, handle));
             } else {
                 if let Some((_, handle)) = prev {
                     let tls = matches!(handle, ProxyHandle::Tls { .. });
@@ -1454,6 +1448,7 @@ impl NetService {
         internal_start_port: u16,
         external_start_port: u16,
         number_of_ports: u16,
+        transport: Transport,
     ) -> Result<(), Error> {
         let (ctrl, pkg_id) = {
             let data = self.data.lock().await;
@@ -1484,6 +1479,7 @@ impl NetService {
                     external_start_port,
                     number_of_ports,
                     privileged,
+                    transport,
                 )?;
                 host.update_addresses(&hostname, &gateways, &ports)?;
                 // Isolate a newly-bound range from any pre-existing public domain
@@ -1739,7 +1735,9 @@ mod tests {
 
     use super::*;
     use crate::db::model::public::IpInfo;
-    use crate::net::host::binding::Security;
+    use crate::net::host::binding::{AddSslOptions, Security};
+    use crate::net::vhost::AlpnInfo;
+    use crate::util::serde::MaybeUtf8String;
 
     fn bind_options(
         add_ssl: bool,
@@ -1747,6 +1745,7 @@ mod tests {
         alpn: Option<AlpnInfo>,
     ) -> BindOptions {
         BindOptions {
+            transport: Default::default(),
             preferred_external_port: 443,
             add_ssl: add_ssl.then(|| AddSslOptions {
                 preferred_external_port: 443,
@@ -1756,6 +1755,54 @@ mod tests {
             secure: secure_ssl.map(|ssl| Security { ssl }),
             proxy: None,
         }
+    }
+
+    #[test]
+    fn plaintext_http_proxy_accepts_selected_insecure_private_addresses_only() {
+        let interfaces: OrdMap<GatewayId, NetworkInterfaceInfo> = OrdMap::from_iter([(
+            gw("eth0"),
+            NetworkInterfaceInfo {
+                ip_info: Some(Arc::new(IpInfo {
+                    subnets: ["192.0.2.10/24", "192.0.2.11/24", "2001:db8::10/64"]
+                        .into_iter()
+                        .map(|s| s.parse::<IpNet>().unwrap())
+                        .collect(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )]);
+        assert!(!interfaces[&gw("eth0")].secure());
+        let selected = [
+            lan_ip("192.0.2.10", false, 8080, "eth0"),
+            lan_ip("2001:db8::10", false, 8080, "eth0"),
+        ];
+        let addresses = selected.iter().collect();
+        let requirements = ForwardRequirements {
+            public_gateways: BTreeSet::new(),
+            private_ips: forwarded_lan_ips(selected.iter(), &interfaces),
+            secure: false,
+            transport: Default::default(),
+        };
+        let target = || {
+            binding_proxy_target(
+                &bind_options(true, None, None),
+                "127.0.0.1:8096".parse().unwrap(),
+                None,
+                None,
+            )
+        };
+        let selected_target =
+            plaintext_http_target(target(), 8080, &addresses, &interfaces, &requirements);
+        assert_eq!(
+            selected_target.private,
+            BTreeSet::from([ip("192.0.2.10"), ip("2001:db8::10")])
+        );
+        assert!(selected_target.public_v4.is_empty());
+        assert!(selected_target.public_v6.is_empty());
+        let disabled_target =
+            plaintext_http_target(target(), 8080, &BTreeSet::new(), &interfaces, &requirements);
+        assert!(disabled_target.private.is_empty());
     }
 
     #[test]
@@ -1949,6 +1996,49 @@ mod tests {
             ssl_vhost_private_ips(enabled.iter().copied()),
             BTreeSet::from([ip("10.0.3.1")]),
         );
+    }
+
+    fn bridge_name(gateways: &[&str]) -> HostnameInfo {
+        HostnameInfo {
+            ssl: true,
+            public: false,
+            hostname: InternedString::intern(crate::net::forward::START9_BRIDGE_HOSTNAME),
+            port: Some(8443),
+            metadata: HostnameMetadata::PrivateDomain {
+                gateways: gateways.iter().map(|g| gw(g)).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_bridge_name_routes_bridge_and_loopback_traffic_by_sni() {
+        let ifaces = OrdMap::from_iter([(
+            gw("lxcbr0"),
+            NetworkInterfaceInfo {
+                ip_info: Some(Arc::new(IpInfo {
+                    subnets: ["10.0.3.1/24".parse::<IpNet>().unwrap()]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )]);
+        let name = bridge_name(&["lxcbr0"]);
+        let bridge = lan_ip("10.0.3.1", true, 8443, "lxcbr0");
+        let loopback = lan_ip("127.0.0.1", true, 8443, "lo");
+        let enabled = BTreeSet::from([&name, &bridge, &loopback]);
+        let mut vhosts = BTreeMap::new();
+        add_named_vhosts(&mut vhosts, &enabled, 8443, &ifaces, |_, _| {
+            proxy_target(&[])
+        });
+        let target = &vhosts[&(Some(name.hostname.clone()), 8443, false)];
+        assert_eq!(
+            target.private,
+            BTreeSet::from([ip("10.0.3.1"), ip("127.0.0.1")]),
+        );
+        assert!(target.public_v4.is_empty());
+        assert!(target.public_v6.is_empty());
     }
 
     #[test]
@@ -2183,6 +2273,9 @@ mod tests {
         assert!(lan_ip("fd00:3::1", true, 443, "lxcbr0").is_internal());
         assert!(lan_ip("127.0.0.1", true, 443, "lo").is_internal());
         assert!(lan_ip("::1", true, 443, "lo").is_internal());
+        assert!(bridge_name(&["lxcbr0"]).is_internal());
+        assert!(!bridge_name(&["lxcbr0", "eth0"]).is_internal());
+        assert!(!bridge_name(&[]).is_internal());
 
         assert!(!lan_ip("192.168.1.5", true, 443, "eth0").is_internal());
         assert!(

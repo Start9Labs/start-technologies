@@ -2,6 +2,7 @@
 members = [
   "shared-libs/crates/start-core",
   "shared-libs/crates/backup-fs-protocol",
+  "shared-libs/crates/confined-fs",
   "shared-libs/crates/exver",
   "shared-libs/crates/imbl-value",
   "shared-libs/crates/yasi",
@@ -38,8 +39,18 @@ opt-level = 3
 
 [profile.generated]
 debug = 0
+incremental = false
 inherits = "dev"
 opt-level = 1
+
+[profile.unit-test]
+debug = 0
+incremental = false
+inherits = "dev"
+opt-level = 0
+
+[profile.unit-test.package."*"]
+opt-level = 3
 
 [profile.bindings]
 debug = 0

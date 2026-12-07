@@ -6,8 +6,13 @@ use gpt::disk::LogicalBlockSize;
 use gpt::partition_types::LINUX_FS;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use uuid::Uuid;
 
 use crate::context::RpcContext;
+use crate::disk::mount::filesystem::block_dev::BlockDev;
+use crate::disk::mount::filesystem::{FileSystem, ReadWrite};
+use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TMP_MOUNTPOINT};
+use crate::disk::mount::util::sync_directory;
 use crate::disk::util::{
     get_capacity, get_logical_block_size, get_mount_source, get_type, is_startos_pool_guid, pvscan,
 };
@@ -18,6 +23,8 @@ use crate::os_install::gpt::{
 use crate::os_install::partition_for;
 use crate::os_install::quiesce::{list_partitions, update_partition_table};
 use crate::prelude::*;
+use crate::rpc_continuations::Guid;
+use crate::shared_volumes::source::set_volume_root_permissions;
 use crate::util::Invoke;
 use crate::util::io::read_file_to_string;
 use crate::util::serde::{WithIoFormat, display_serializable};
@@ -43,6 +50,7 @@ pub struct FormatDiskParams {
 rpc_toolkit::reflect_ts!(FormatDiskParams);
 
 /// Erases a whole drive into one Btrfs partition and returns that partition's node.
+/// The formatted root is writable by every service with Read/write access.
 pub async fn format(
     ctx: RpcContext,
     FormatDiskParams { disk, label }: FormatDiskParams,
@@ -53,18 +61,17 @@ pub async fn format(
     refuse_protected(&ctx.os_partitions, &disk).await?;
     let capacity = get_capacity(&disk).await?;
     check_capacity(&disk, capacity)?;
-    let sector_size = get_logical_block_size(&disk).await?;
-    let block_size = LogicalBlockSize::try_from(sector_size).map_err(|_| {
-        refused(t!(
-            "disk.format.unsupported-sector-size",
-            size = sector_size
-        ))
-    })?;
+    let block_size = supported_block_size(&disk).await?;
 
     // Detached from the request: a dropped connection does not stop it mid-way.
-    tokio::spawn(erase_and_partition(disk, capacity, block_size, label))
-        .await
-        .with_kind(ErrorKind::Unknown)?
+    let disk_updates = ctx.disk_updates.clone();
+    tokio::spawn(async move {
+        let result = erase_and_partition(disk, capacity, block_size, label).await;
+        disk_updates.send_replace(());
+        result
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 async fn erase_and_partition(
@@ -99,24 +106,41 @@ async fn erase_and_partition(
         .arg(&partition)
         .invoke(ErrorKind::DiskManagement)
         .await?;
-    create_backup_filesystem(&partition, &label).await?;
+    let uuid = create_backup_filesystem(&partition, &label).await?;
     Command::new("udevadm")
         .arg("settle")
         .invoke(ErrorKind::DiskManagement)
         .await?;
+    initialize_volume_root(&BlockDev::by_uuid(uuid)).await?;
     Ok(partition)
 }
 
-async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<(), Error> {
+async fn create_backup_filesystem(partition: &Path, label: &str) -> Result<Uuid, Error> {
+    let uuid = Uuid::new_v4();
     Command::new("mkfs.btrfs")
         .arg("-q")
         .arg("-f")
         .arg("-L")
         .arg(label)
+        .arg("-U")
+        .arg(uuid.to_string())
         .arg(partition)
         .invoke(ErrorKind::DiskManagement)
         .await?;
-    Ok(())
+    Ok(uuid)
+}
+
+async fn initialize_volume_root(filesystem: &impl FileSystem) -> Result<(), Error> {
+    let mountpoint = Path::new(TMP_MOUNTPOINT).join(Guid::new().to_string());
+    let mount = MountGuard::mount(filesystem, mountpoint, ReadWrite).await?;
+    let initialized = async {
+        set_volume_root_permissions(mount.path()).await?;
+        sync_directory(mount.path()).await
+    }
+    .await;
+    let unmounted = mount.unmount(true).await;
+    initialized?;
+    unmounted
 }
 
 pub fn display_formatted(
@@ -144,6 +168,16 @@ pub(crate) fn write_single_partition(
     gpt.add_partition(name, size, LINUX_FS, 0, Some(PARTITION_ALIGNMENT_LBA))?;
     gpt.write()?;
     Ok(())
+}
+
+pub(crate) async fn supported_block_size(disk: &Path) -> Result<LogicalBlockSize, Error> {
+    let sector_size = get_logical_block_size(disk).await?;
+    LogicalBlockSize::try_from(sector_size).map_err(|_| {
+        refused(t!(
+            "disk.format.unsupported-sector-size",
+            size = sector_size
+        ))
+    })
 }
 
 fn validate_label(label: &str) -> Result<(), Error> {
@@ -192,9 +226,54 @@ async fn canonical(path: &Path) -> PathBuf {
 }
 
 async fn refuse_protected(os: &OsPartitionInfo, disk: &Path) -> Result<(), Error> {
+    let devices = drive_devices(disk).await?;
+    refuse_system(os, disk, &devices).await?;
+    if let Some(by) = in_use(&devices).await? {
+        return Err(refused(t!(
+            "disk.format.in-use",
+            disk = disk.display(),
+            by = by
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses the drive holding the OS, its data, or the boot medium.
+pub(crate) async fn refuse_system_drive(os: &OsPartitionInfo, disk: &Path) -> Result<(), Error> {
+    refuse_system(os, disk, &drive_devices(disk).await?).await
+}
+
+/// The drive a partition belongs to; a whole drive is its own.
+pub(crate) async fn parent_drive(device: &Path) -> Result<PathBuf, Error> {
+    let device = canonical(device).await;
+    let name = device.file_name().ok_or_else(|| {
+        Error::new(
+            eyre!("invalid device path: {}", device.display()),
+            ErrorKind::BlockDevice,
+        )
+    })?;
+    let sys = tokio::fs::canonicalize(Path::new("/sys/class/block").join(name))
+        .await
+        .with_ctx(|_| (ErrorKind::BlockDevice, device.display().to_string()))?;
+    if tokio::fs::try_exists(sys.join("partition")).await? {
+        if let Some(parent) = sys.parent().and_then(Path::file_name) {
+            return Ok(Path::new("/dev").join(parent));
+        }
+    }
+    Ok(device)
+}
+
+async fn drive_devices(disk: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut devices = vec![disk.to_owned()];
     devices.extend(list_partitions(disk).await?);
+    Ok(devices)
+}
 
+async fn refuse_system(
+    os: &OsPartitionInfo,
+    disk: &Path,
+    devices: &[PathBuf],
+) -> Result<(), Error> {
     if devices
         .iter()
         .any(|d| os.contains(d) || os.data.as_deref() == Some(d))
@@ -221,13 +300,6 @@ async fn refuse_protected(os: &OsPartitionInfo, disk: &Path) -> Result<(), Error
                 disk = disk.display()
             )));
         }
-    }
-    if let Some(by) = in_use(&devices).await? {
-        return Err(refused(t!(
-            "disk.format.in-use",
-            disk = disk.display(),
-            by = by
-        )));
     }
     Ok(())
 }
@@ -338,6 +410,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8(actual_label).unwrap().trim(), label);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires root and loop mounts"]
+    async fn formatted_root_permissions_survive_remount() {
+        use std::os::unix::fs::MetadataExt;
+
+        use crate::disk::mount::filesystem::ReadOnly;
+        use crate::disk::mount::filesystem::loop_dev::LoopDev;
+        use crate::disk::mount::guard::TmpMountGuard;
+
+        let image = tempfile::NamedTempFile::new().unwrap();
+        let size = 256 * 1024 * 1024;
+        image.as_file().set_len(size).unwrap();
+        create_backup_filesystem(image.path(), DEFAULT_LABEL)
+            .await
+            .unwrap();
+        let device = LoopDev::new(image.path(), 0, size);
+        initialize_volume_root(&device).await.unwrap();
+        let volume = TmpMountGuard::mount(&device, ReadOnly).await.unwrap();
+        let root = std::fs::metadata(volume.path()).unwrap();
+        assert_eq!(
+            (root.uid(), root.gid(), root.mode() & 0o7777),
+            (0, 0, 0o777)
+        );
+        volume.unmount().await.unwrap();
     }
 
     #[test]

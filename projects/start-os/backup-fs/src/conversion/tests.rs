@@ -83,7 +83,11 @@ fn conversion_progress_stops_on_interruption_and_completes_after_durable_resumpt
     let mut resumed = Vec::new();
     BackupFS::convert_with_progress(options(data.path()), |event| {
         if event.phase == ConversionPhase::Complete {
-            let sb = Superblock::load(&data.path().join("superblock"), "password", true)?;
+            let sb = Superblock::load(
+                &confined_fs::Dir::open(data.path()).unwrap(),
+                "password",
+                true,
+            )?;
             assert!(!sb.migration_pending);
             assert_eq!(sb.format_version, crate::superblock::FORMAT_VERSION);
             assert!(!data.path().join(super::PENDING_HINT).exists());
@@ -134,4 +138,95 @@ fn a_stale_discovery_hint_does_not_authorize_migration_or_block_a_current_store(
     BackupFS::convert(options(data.path())).unwrap();
     assert_eq!(super::inspect(data.path()).unwrap(), FormatStatus::Current);
     assert_eq!(std::fs::read(anchor).unwrap(), before);
+}
+
+/// Regular files beneath a directory, read without following links.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            files.extend(tree(&entry.path()));
+        } else if kind.is_file() {
+            files.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+        }
+    }
+    files.sort();
+    files
+}
+
+struct Hostile {
+    _root: tempfile::TempDir,
+    data: std::path::PathBuf,
+    outside: std::path::PathBuf,
+}
+
+fn hostile() -> Hostile {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("store");
+    let outside = root.path().join("outside");
+    crate::legacy::fixture(&data);
+    std::fs::create_dir_all(outside.join("nested")).unwrap();
+    std::fs::write(outside.join("secret"), b"server secret material").unwrap();
+    std::fs::write(outside.join("nested/secret"), b"nested secret material").unwrap();
+    Hostile {
+        _root: root,
+        data,
+        outside,
+    }
+}
+
+#[test]
+fn conversion_never_removes_through_a_linked_object_root() {
+    let store = hostile();
+    let before = tree(&store.outside);
+    std::fs::remove_dir_all(store.data.join("contents")).unwrap();
+    std::os::unix::fs::symlink(&store.outside, store.data.join("contents")).unwrap();
+    let _ = BackupFS::convert(options(&store.data));
+    assert_eq!(tree(&store.outside), before);
+}
+
+#[test]
+fn conversion_never_reads_a_linked_legacy_object() {
+    let store = hostile();
+    let key = Superblock::load(
+        &confined_fs::Dir::open(&store.data).unwrap(),
+        "password",
+        true,
+    )
+    .unwrap()
+    .key;
+    let object = store
+        .data
+        .join(crate::legacy::object_path(&key, crate::seglog::RecordKey::Block(4, 0)).unwrap());
+    std::fs::remove_file(&object).unwrap();
+    std::os::unix::fs::symlink(store.outside.join("secret"), &object).unwrap();
+    BackupFS::convert(options(&store.data)).unwrap();
+    let fs = BackupFS::new(options(&store.data)).unwrap();
+    let ctrl = fs.handler.lock().unwrap().ctrl().clone();
+    let mut contents = crate::contents::Contents::open(ctrl, crate::inode::Inode(4)).unwrap();
+    let mut bytes = vec![0; contents.inode.attrs.size as usize];
+    assert!(contents.read_exact_at(&mut bytes, 0).is_err());
+    drop(contents);
+    drop(fs);
+    let secret = b"server secret material";
+    for (path, bytes) in tree(&store.data) {
+        assert!(
+            !bytes.windows(secret.len()).any(|window| window == secret),
+            "{path:?} holds the linked file's bytes"
+        );
+    }
+}
+
+#[test]
+fn a_linked_segments_directory_is_refused() {
+    let store = hostile();
+    let segments = store.outside.join("segments");
+    std::fs::rename(store.data.join("segments"), &segments).unwrap();
+    std::os::unix::fs::symlink(&segments, store.data.join("segments")).unwrap();
+    let before = tree(&store.outside);
+    assert!(BackupFS::new(options(&store.data)).is_err());
+    assert!(BackupFS::convert(options(&store.data)).is_err());
+    assert_eq!(tree(&store.outside), before);
 }

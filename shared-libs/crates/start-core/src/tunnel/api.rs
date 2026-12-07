@@ -13,9 +13,11 @@ use crate::db::model::public::NetworkInterfaceType;
 use crate::net::dns_update::rfc2136::InjectedRecord;
 use crate::net::forward::nft_rule;
 use crate::net::port_map::server::GatewayBackend;
+use crate::net::transport::Transport;
 use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
 use crate::tunnel::db::{DnsRecordEntry, PortForward, TunnelDatabase};
+use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::pinhole;
 use crate::tunnel::wg::{
     DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig,
@@ -284,6 +286,13 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
+            "rotate-keys",
+            from_fn_async(rotate_keys)
+                .with_metadata("sync_db", Value::Bool(true))
+                .with_about("about.rotate-device-wireguard-keys")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
             "set-dns-injection",
             from_fn_async(set_dns_injection)
                 .with_metadata("sync_db", Value::Bool(true))
@@ -331,7 +340,8 @@ rpc_toolkit::reflect_ts!(SetDnsInjectionParams);
 rpc_toolkit::ts_export!(SetDnsInjectionParams, namespaces = ["tunnel"]);
 
 /// Allow/deny a device to inject DNS records via RFC 2136. Off by default: an
-/// allowed device can add records the whole tunnel resolves, so trust only.
+/// allowed device can add records its whole subnet resolves, so trust only.
+/// Denying drops the records the device injected.
 pub async fn set_dns_injection(
     ctx: TunnelContext,
     SetDnsInjectionParams {
@@ -340,28 +350,18 @@ pub async fn set_dns_injection(
         enabled,
     }: SetDnsInjectionParams,
 ) -> Result<(), Error> {
-    ctx.db
-        .mutate(|db| {
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_dns_injection_mut()
-                .ser(&enabled)
-        })
-        .await
-        .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if enabled {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
-    Ok(())
+    ctx.update_dns_injectors(|db| {
+        db.as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?
+            .as_clients_mut()
+            .as_idx_mut(&ip)
+            .or_not_found(&ip)?
+            .as_allow_dns_injection_mut()
+            .ser(&enabled)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -430,46 +430,21 @@ pub async fn set_device_kind(
     ctx: TunnelContext,
     SetDeviceKindParams { subnet, ip, kind }: SetDeviceKindParams,
 ) -> Result<(), Error> {
-    let autoconfig = matches!(kind, WgClientKind::Server);
-    ctx.db
-        .mutate(|db| {
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_kind_mut()
-                .ser(&kind)?;
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_dns_injection_mut()
-                .ser(&autoconfig)?;
-            db.as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?
-                .as_clients_mut()
-                .as_idx_mut(&ip)
-                .or_not_found(&ip)?
-                .as_allow_auto_port_forward_mut()
-                .ser(&autoconfig)
-        })
-        .await
-        .result?;
-    ctx.dns_allowed.mutate(|s| {
-        if autoconfig {
-            s.insert(IpAddr::V4(ip));
-        } else {
-            s.remove(&IpAddr::V4(ip));
-        }
-    });
+    let autoconfig = kind.defaults_to_autoconfig();
+    ctx.update_dns_injectors(|db| {
+        let client = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?
+            .as_clients_mut()
+            .as_idx_mut(&ip)
+            .or_not_found(&ip)?;
+        client.as_kind_mut().ser(&kind)?;
+        client.as_allow_dns_injection_mut().ser(&autoconfig)?;
+        client.as_allow_auto_port_forward_mut().ser(&autoconfig)
+    })
+    .await?;
     // A device demoted to client no longer hosts anything, so drop every forward
     // it held (manual included), not just the automatic ones.
     if !autoconfig {
@@ -505,21 +480,26 @@ pub fn dns_api<C: Context>() -> ParentHandler<C> {
         )
 }
 
-pub async fn list_dns_records(ctx: TunnelContext) -> Result<Vec<DnsRecordEntry>, Error> {
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDnsRecordsParams {
+    subnet: Ipv4Net,
+}
+
+rpc_toolkit::reflect_ts!(ListDnsRecordsParams);
+rpc_toolkit::ts_export!(ListDnsRecordsParams, namespaces = ["tunnel"]);
+
+pub async fn list_dns_records(
+    ctx: TunnelContext,
+    ListDnsRecordsParams { subnet }: ListDnsRecordsParams,
+) -> Result<Vec<DnsRecordEntry>, Error> {
     Ok(ctx
-        .dns_injector
+        .dns_proxy
+        .catalog(subnet)?
         .list()
         .iter()
-        .map(|r| {
-            let (name, rtype, value, ttl, source) = r.to_parts();
-            DnsRecordEntry {
-                name,
-                rtype,
-                value,
-                ttl,
-                source: source.map(|s| s.to_string()),
-            }
-        })
+        .map(DnsRecordEntry::from)
         .collect())
 }
 
@@ -527,6 +507,7 @@ pub async fn list_dns_records(ctx: TunnelContext) -> Result<Vec<DnsRecordEntry>,
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDnsRecordParams {
+    subnet: Ipv4Net,
     name: String,
     #[serde(rename = "type")]
     #[arg(long = "type")]
@@ -542,6 +523,7 @@ rpc_toolkit::ts_export!(AddDnsRecordParams, namespaces = ["tunnel"]);
 pub async fn add_dns_record(
     ctx: TunnelContext,
     AddDnsRecordParams {
+        subnet,
         name,
         rtype,
         value,
@@ -555,7 +537,7 @@ pub async fn add_dns_record(
         ttl.unwrap_or(300),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     )?;
-    ctx.dns_injector.upsert(record);
+    ctx.dns_proxy.catalog(subnet)?.upsert(record);
     Ok(())
 }
 
@@ -563,6 +545,7 @@ pub async fn add_dns_record(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveDnsRecordParams {
+    subnet: Ipv4Net,
     name: String,
     #[serde(rename = "type")]
     #[arg(long = "type")]
@@ -574,7 +557,11 @@ rpc_toolkit::ts_export!(RemoveDnsRecordParams, namespaces = ["tunnel"]);
 
 pub async fn remove_dns_record(
     ctx: TunnelContext,
-    RemoveDnsRecordParams { name, rtype }: RemoveDnsRecordParams,
+    RemoveDnsRecordParams {
+        subnet,
+        name,
+        rtype,
+    }: RemoveDnsRecordParams,
 ) -> Result<(), Error> {
     let mut fqdn = Name::from_utf8(&name).with_kind(ErrorKind::ParseUrl)?;
     fqdn.set_fqdn(true);
@@ -583,7 +570,7 @@ pub async fn remove_dns_record(
         .map(|s| RecordType::from_str(&s.to_ascii_uppercase()))
         .transpose()
         .with_kind(ErrorKind::InvalidRequest)?;
-    ctx.dns_injector.delete(&fqdn, rtype);
+    ctx.dns_proxy.catalog(subnet)?.delete(&fqdn, rtype);
     Ok(())
 }
 
@@ -597,11 +584,28 @@ pub struct AddSubnetParams {
 rpc_toolkit::reflect_ts!(AddSubnetParams);
 rpc_toolkit::ts_export!(AddSubnetParams, namespaces = ["tunnel"]);
 
+const MAX_NAME_LEN: usize = 64;
+
+/// A device name becomes a comment line in its WireGuard config.
+fn validate_name(name: &str) -> Result<(), Error> {
+    if name.trim().is_empty()
+        || name.chars().any(char::is_control)
+        || name.chars().count() > MAX_NAME_LEN
+    {
+        return Err(Error::new(
+            eyre!(t!("tunnel.api.invalid-name", max = MAX_NAME_LEN)),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
 pub async fn add_subnet(
     ctx: TunnelContext,
     AddSubnetParams { name }: AddSubnetParams,
     SubnetParams { mut subnet }: SubnetParams,
 ) -> Result<(), Error> {
+    validate_name(&name)?;
     if subnet.prefix_len() > 24 {
         return Err(Error::new(
             eyre!("invalid subnet"),
@@ -613,33 +617,25 @@ pub async fn add_subnet(
         .next()
         .ok_or_else(|| Error::new(eyre!("invalid subnet"), ErrorKind::InvalidRequest))?;
     subnet = Ipv4Net::new_assert(addr, subnet.prefix_len());
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let map = db.as_wg_mut().as_subnets_mut();
-            if let Some(s) = map
-                .keys()?
-                .into_iter()
-                .find(|s| s != &subnet && (s.contains(&subnet) || subnet.contains(s)))
-            {
-                return Err(Error::new(
-                    eyre!("{subnet} overlaps with existing subnet {s}"),
-                    ErrorKind::InvalidRequest,
-                ));
-            }
-            map.upsert(&subnet, || {
-                Ok(WgSubnetConfig::new(InternedString::default()))
-            })?
-            .as_name_mut()
-            .ser(&name)?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-    // sync_network → resync_egress installs this subnet's postrouting rule.
-    ctx.sync_network(&server).await?;
-
-    Ok(())
+    ctx.update_wireguard(move |db| {
+        let map = db.as_wg_mut().as_subnets_mut();
+        if let Some(s) = map
+            .keys()?
+            .into_iter()
+            .find(|s| s != &subnet && (s.contains(&subnet) || subnet.contains(s)))
+        {
+            return Err(Error::new(
+                eyre!("{subnet} overlaps with existing subnet {s}"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        map.upsert(&subnet, || {
+            Ok(WgSubnetConfig::new(InternedString::default()))
+        })?
+        .as_name_mut()
+        .ser(&name)
+    })
+    .await
 }
 
 pub async fn remove_subnet(
@@ -647,15 +643,12 @@ pub async fn remove_subnet(
     _: Empty,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
-    let (server, gc) = ctx
-        .db
-        .mutate(|db| {
+    let gc = ctx
+        .update_wireguard(move |db| {
             db.as_wg_mut().as_subnets_mut().remove(&subnet)?;
-            Ok((db.as_wg().de()?, db.gc_forwards()?))
+            db.gc_forwards()
         })
-        .await
-        .result?;
-    ctx.sync_network(&server).await?;
+        .await?;
     ctx.gc_forwards(&gc.keep_sources, &gc.dropped_sni, &gc.dropped_fallbacks)
         .await?;
 
@@ -762,31 +755,23 @@ pub async fn set_subnet_dns(
         }
     };
 
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            if let DnsConfig::Device { ip } = &dns {
-                if subnet_model.as_clients().as_idx(ip).is_none() {
-                    return Err(Error::new(
-                        eyre!("no device with ip {ip} on subnet {subnet}"),
-                        ErrorKind::InvalidRequest,
-                    ));
-                }
+    ctx.update_dns_proxies(|db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        if let DnsConfig::Device { ip } = &dns {
+            if subnet_model.as_clients().as_idx(ip).is_none() {
+                return Err(Error::new(
+                    eyre!("no device with ip {ip} on subnet {subnet}"),
+                    ErrorKind::InvalidRequest,
+                ));
             }
-            subnet_model.as_dns_mut().ser(&dns)?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-
-    // Client configs always point DNS at the subnet's `.1`, so a mode switch
-    // only changes the proxy's upstreams — no `server.sync()` / wg-quick bounce.
-    ctx.dns_proxy.sync(&server, ctx.dns_injector.clone()).await
+        }
+        subnet_model.as_dns_mut().ser(&dns)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -914,35 +899,27 @@ pub async fn set_subnet_ipv6(
         }
     }
 
-    ctx.db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            // Reject a prefix too small to give every host on the subnet (the
-            // server `.1` and each device) a distinct IPv6 — inside the mutate so
-            // a concurrent add can't slip a colliding device in between the check
-            // and the write.
-            if let Some(net) = prefix {
-                let clients = subnet_model.as_clients().de()?;
-                let hosts = std::iter::once(subnet.addr()).chain(clients.0.into_keys());
-                if let Some((a, b, addr)) = wg6::first_v6_collision(net, hosts) {
-                    return Err(Error::new(
-                        eyre!(
-                            "prefix {net} is too small: {a} and {b} would both get IPv6 {addr}; give them IPs whose low bits differ, or use a larger prefix"
-                        ),
-                        ErrorKind::InvalidRequest,
-                    ));
-                }
+    ctx.update_wireguard(move |db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        if let Some(net) = prefix {
+            let clients = subnet_model.as_clients().de()?;
+            let hosts = std::iter::once(subnet.addr()).chain(clients.0.into_keys());
+            if let Some((a, b, addr)) = wg6::first_v6_collision(net, hosts) {
+                return Err(Error::new(
+                    eyre!(
+                        "prefix {net} is too small: {a} and {b} would both get IPv6 {addr}; give them IPs whose low bits differ, or use a larger prefix"
+                    ),
+                    ErrorKind::InvalidRequest,
+                ));
             }
-            subnet_model.as_ipv6_mut().ser(&prefix)
-        })
-        .await
-        .result?;
-    let server = ctx.db.peek().await.as_wg().de()?;
-    ctx.sync_network(&server).await
+        }
+        subnet_model.as_ipv6_mut().ser(&prefix)
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1007,92 +984,80 @@ pub async fn add_device(
         kind,
     }: AddDeviceParams,
 ) -> Result<(), Error> {
-    let server = ctx
-        .db
-        .mutate(|db| {
-            let subnet_model = db
-                .as_wg_mut()
-                .as_subnets_mut()
-                .as_idx_mut(&subnet)
-                .or_not_found(&subnet)?;
-            // The subnet's IPv6 prefix (if any) — every host gets a /128 out of
-            // it, so a new device must not map to one already taken.
-            let prefix = subnet_model.as_ipv6().de()?;
-            subnet_model
-                .as_clients_mut()
-                .mutate(|WgSubnetClients(clients)| {
-                    let server_v4 = subnet.addr();
-                    let ip = if let Some(ip) = ip {
-                        ip
-                    } else {
-                        // Auto-assign the first free IP that also has a free IPv6
-                        // (a small prefix can exhaust IPv6 before IPv4).
-                        subnet
-                            .hosts()
-                            .find(|ip| {
-                                !clients.contains_key(ip)
-                                    && *ip != server_v4
-                                    && prefix.map_or(true, |p| {
-                                        wg6::v6_conflict(
-                                            p,
-                                            *ip,
-                                            std::iter::once(server_v4)
-                                                .chain(clients.keys().copied()),
-                                        )
-                                        .is_none()
-                                    })
-                            })
-                            .ok_or_else(|| {
-                                Error::new(
-                                    eyre!("no available ips in subnet"),
-                                    ErrorKind::InvalidRequest,
-                                )
-                            })?
-                    };
+    validate_name(&name)?;
+    ctx.update_wireguard(move |db| {
+        let subnet_model = db
+            .as_wg_mut()
+            .as_subnets_mut()
+            .as_idx_mut(&subnet)
+            .or_not_found(&subnet)?;
+        let prefix = subnet_model.as_ipv6().de()?;
+        subnet_model
+            .as_clients_mut()
+            .mutate(|WgSubnetClients(clients)| {
+                let server_v4 = subnet.addr();
+                let ip = if let Some(ip) = ip {
+                    ip
+                } else {
+                    // The IPv6 pool can be exhausted before IPv4.
+                    subnet
+                        .hosts()
+                        .find(|ip| {
+                            !clients.contains_key(ip)
+                                && *ip != server_v4
+                                && prefix.map_or(true, |p| {
+                                    wg6::v6_conflict(
+                                        p,
+                                        *ip,
+                                        std::iter::once(server_v4).chain(clients.keys().copied()),
+                                    )
+                                    .is_none()
+                                })
+                        })
+                        .ok_or_else(|| {
+                            Error::new(
+                                eyre!("no available ips in subnet"),
+                                ErrorKind::InvalidRequest,
+                            )
+                        })?
+                };
 
-                    if ip.octets()[3] == 0 || ip.octets()[3] == 255 {
-                        return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
-                    }
-                    if ip == server_v4 {
-                        return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
-                    }
-                    if !subnet.contains(&ip) {
+                if ip.octets()[3] == 0 || ip.octets()[3] == 255 {
+                    return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
+                }
+                if ip == server_v4 {
+                    return Err(Error::new(eyre!("invalid ip"), ErrorKind::InvalidRequest));
+                }
+                if !subnet.contains(&ip) {
+                    return Err(Error::new(eyre!("ip not in subnet"), ErrorKind::InvalidRequest));
+                }
+                if let Some(p) = prefix {
+                    let existing = std::iter::once(server_v4)
+                        .chain(clients.keys().copied().filter(|c| *c != ip));
+                    if let Some(conflict) = wg6::v6_conflict(p, ip, existing) {
+                        let addr = wg6::host_v6(p, ip);
+                        let with = if conflict == server_v4 {
+                            "the tunnel itself".to_string()
+                        } else {
+                            format!("device {conflict}")
+                        };
                         return Err(Error::new(
-                            eyre!("ip not in subnet"),
+                            eyre!(
+                                "device {ip} would take IPv6 {addr}, which collides with {with}; choose an IP whose low bits differ, or use a larger IPv6 prefix"
+                            ),
                             ErrorKind::InvalidRequest,
                         ));
                     }
-                    // No two hosts may share an IPv6 address.
-                    if let Some(p) = prefix {
-                        let existing = std::iter::once(server_v4)
-                            .chain(clients.keys().copied().filter(|c| *c != ip));
-                        if let Some(conflict) = wg6::v6_conflict(p, ip, existing) {
-                            let addr = wg6::host_v6(p, ip);
-                            let with = if conflict == server_v4 {
-                                "the tunnel itself".to_string()
-                            } else {
-                                format!("device {conflict}")
-                            };
-                            return Err(Error::new(
-                                eyre!(
-                                    "device {ip} would take IPv6 {addr}, which collides with {with}; choose an IP whose low bits differ, or use a larger IPv6 prefix"
-                                ),
-                                ErrorKind::InvalidRequest,
-                            ));
-                        }
-                    }
-                    let client = clients
-                        .entry(ip)
-                        .or_insert_with(|| WgConfig::generate(name.clone(), kind));
-                    client.name = name;
+                }
+                let client = clients
+                    .entry(ip)
+                    .or_insert_with(|| WgConfig::generate(name.clone(), kind));
+                client.name = name;
 
-                    Ok(())
-                })?;
-            db.as_wg().de()
-        })
-        .await
-        .result?;
-    ctx.sync_network(&server).await
+                Ok(())
+            })
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1114,9 +1079,8 @@ pub async fn remove_device(
     // their leases) before it's gone. `gc_forwards` below reclaims v4/SNI for any
     // departed client, but not v6 pinholes, so clear them here.
     crate::tunnel::forward::clear_for_peer(&ctx, ip, false).await?;
-    let (server, gc) = ctx
-        .db
-        .mutate(|db| {
+    let gc = ctx
+        .update_wireguard(move |db| {
             db.as_wg_mut()
                 .as_subnets_mut()
                 .as_idx_mut(&subnet)
@@ -1124,11 +1088,9 @@ pub async fn remove_device(
                 .as_clients_mut()
                 .remove(&ip)?
                 .or_not_found(&ip)?;
-            Ok((db.as_wg().de()?, db.gc_forwards()?))
+            db.gc_forwards()
         })
-        .await
-        .result?;
-    ctx.sync_network(&server).await?;
+        .await?;
     ctx.gc_forwards(&gc.keep_sources, &gc.dropped_sni, &gc.dropped_fallbacks)
         .await
 }
@@ -1184,22 +1146,51 @@ pub struct ShowConfigParams {
 rpc_toolkit::reflect_ts!(ShowConfigParams);
 rpc_toolkit::ts_export!(ShowConfigParams, namespaces = ["tunnel"]);
 
-pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
-    let peek = ctx.db.peek().await;
-    render_device_config(&peek, params, || {
-        ctx.net_iface.peek(|i| {
-            i.iter().find_map(|(_, info)| {
-                info.ip_info
-                    .as_ref()
-                    .and_then(|ip_info| ip_info.wan_ip)
-                    .map(IpAddr::from)
-            })
+fn interface_wan(ctx: &TunnelContext) -> Option<IpAddr> {
+    ctx.net_iface.peek(|i| {
+        i.iter().find_map(|(_, info)| {
+            info.ip_info
+                .as_ref()
+                .and_then(|ip_info| ip_info.wan_ip)
+                .map(IpAddr::from)
         })
     })
 }
 
+pub async fn show_config(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let peek = ctx.db.peek().await;
+    render_device_config(&peek, params, || interface_wan(&ctx))
+}
+
+/// Replaces a device's credentials without changing its addresses or forwarding rules.
+/// A render error leaves the saved credentials unchanged. Success confirms live activation.
+pub async fn rotate_keys(ctx: TunnelContext, params: ShowConfigParams) -> Result<String, Error> {
+    let wan = interface_wan(&ctx);
+    ctx.update_wireguard(move |db| rotate_device_config(db, params, wan))
+        .await
+}
+
+fn rotate_device_config(
+    db: &mut Model<TunnelDatabase>,
+    params: ShowConfigParams,
+    wan: Option<IpAddr>,
+) -> Result<String, Error> {
+    db.as_wg_mut()
+        .as_subnets_mut()
+        .as_idx_mut(&params.subnet)
+        .or_not_found(&params.subnet)?
+        .as_clients_mut()
+        .as_idx_mut(&params.ip)
+        .or_not_found(&params.ip)?
+        .mutate(|client| {
+            client.rotate_credentials();
+            Ok(())
+        })?;
+    render_device_config(db, params, || wan)
+}
+
 fn render_device_config(
-    peek: &Model<super::db::TunnelDatabase>,
+    peek: &Model<TunnelDatabase>,
     ShowConfigParams {
         subnet,
         ip,
@@ -1313,7 +1304,7 @@ pub async fn add_forward(
             ErrorKind::Network,
         )
     })?;
-    let source = SocketAddrV4::new(external_ip, external_port);
+    let source = ForwardAddress::from(SocketAddrV4::new(external_ip, external_port));
 
     let covers_80 =
         external_port <= 80 && 80 <= external_port.saturating_add(count.saturating_sub(1));
@@ -1338,14 +1329,8 @@ pub async fn add_forward(
                 ErrorKind::InvalidRequest,
             ));
         }
-        ctx.persist_sni_forward(source, target, &sni, None, false, label)
-            .await
-            .map_err(|code| {
-                Error::new(
-                    eyre!("SNI registration failed (code {code})"),
-                    ErrorKind::InvalidRequest,
-                )
-            })?;
+        ctx.persist_sni_forward(source.address, target, &sni, None, false, label)
+            .await?;
         return Ok(());
     }
 
@@ -1363,9 +1348,9 @@ pub async fn add_forward(
 
     ctx.db
         .mutate(|db| {
-            db.as_webserver().de()?.check_plain_forward(source, count)?;
+            db.as_webserver().de()?.check_plain_forward(source.address, count)?;
             db.as_port_forwards_mut().mutate(|pf| {
-                if let Some(conflict) = pf.overlapping(source, count) {
+                if let Some(conflict) = pf.overlapping(source.clone(), count) {
                     return Err(Error::new(
                         eyre!(
                             "external ports {external_port}-{} overlap an existing forward at {conflict}",
@@ -1377,7 +1362,7 @@ pub async fn add_forward(
                 if pf
                     .0
                     .insert(
-                        source,
+                        source.clone(),
                         PortForward::Dnat {
                             target,
                             label: label.clone(),
@@ -1403,7 +1388,14 @@ pub async fn add_forward(
     let prefix = crate::tunnel::forward::igd::prefix_for(&ctx, target.ip()).await;
     let rc = match ctx
         .forward
-        .add_forward_range(source, target, count, prefix, None)
+        .add_forward_range(
+            source.address,
+            target,
+            count,
+            prefix,
+            None,
+            source.transport.clone(),
+        )
         .await
     {
         Ok(rc) => rc,
@@ -1432,7 +1424,7 @@ pub async fn add_forward(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovePortForwardParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     /// Remove a single SNI route on `source`; omit to remove the whole forward.
     #[arg(long)]
     #[serde(default)]
@@ -1445,6 +1437,24 @@ rpc_toolkit::ts_export!(RemovePortForwardParams, namespaces = ["tunnel"]);
 pub async fn remove_forward(
     ctx: TunnelContext,
     RemovePortForwardParams { source, hostname }: RemovePortForwardParams,
+) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        remove_forward_at(&ctx, source, hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn remove_forward_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    hostname: Option<String>,
 ) -> Result<(), Error> {
     let entry = ctx
         .db
@@ -1465,13 +1475,13 @@ pub async fn remove_forward(
                 None => routes.iter().map(|(h, r)| (h.clone(), r.target)).collect(),
             };
             for (h, route_target) in to_remove {
-                ctx.remove_sni_routes(source, route_target, &[h], false)
+                ctx.remove_sni_routes(source.address, route_target, &[h], false)
                     .await;
             }
             // Removing the whole forward (no hostname) also drops its fallback.
             if hostname.is_none() {
                 if let Some(f) = fallback {
-                    ctx.remove_sni_fallback(source, f.target).await;
+                    ctx.remove_sni_fallback(source.address, f.target).await;
                 }
             }
             Ok(())
@@ -1495,7 +1505,7 @@ pub async fn remove_forward(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePortForwardLabelParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     label: Option<String>,
     /// Label a single SNI route on `source`; omit to label the DNAT forward.
     #[arg(long)]
@@ -1514,6 +1524,26 @@ pub async fn update_forward_label(
         hostname,
     }: UpdatePortForwardLabelParams,
 ) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        update_forward_label_at(&ctx, source, label.clone(), hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn update_forward_label_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    label: Option<String>,
+    hostname: Option<String>,
+) -> Result<(), Error> {
+    let _guard = ctx.forward_write_lock.lock().await;
     ctx.db
         .mutate(|db| {
             db.as_port_forwards_mut().mutate(|pf| {
@@ -1555,7 +1585,7 @@ pub async fn update_forward_label(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct SetPortForwardEnabledParams {
-    source: SocketAddrV4,
+    source: ForwardAddress,
     #[arg(long)]
     enabled: bool,
     /// Toggle a single SNI route on `source`; omit for a DNAT forward.
@@ -1580,7 +1610,7 @@ enum ForwardToggle {
 
 fn update_forward_enabled(
     db: &mut Model<TunnelDatabase>,
-    source: SocketAddrV4,
+    source: ForwardAddress,
     enabled: bool,
     hostname: Option<&str>,
 ) -> Result<ForwardToggle, Error> {
@@ -1599,8 +1629,8 @@ fn update_forward_enabled(
                 count,
                 ..
             } => {
-                if enabled {
-                    web.check_plain_forward(source, *count)?;
+                if enabled && source.transport != Transport::udp() {
+                    web.check_plain_forward(source.address, *count)?;
                 }
                 *e = enabled;
                 Ok(ForwardToggle::Dnat {
@@ -1639,10 +1669,82 @@ pub async fn set_forward_enabled(
         hostname,
     }: SetPortForwardEnabledParams,
 ) -> Result<(), Error> {
+    let sources = ctx
+        .db
+        .peek()
+        .await
+        .as_port_forwards()
+        .de()?
+        .operation_keys(source);
+    for source in sources {
+        set_forward_enabled_at(&ctx, source, enabled, hostname.clone()).await?;
+    }
+    Ok(())
+}
+
+async fn set_forward_enabled_at(
+    ctx: &TunnelContext,
+    source: ForwardAddress,
+    enabled: bool,
+    hostname: Option<String>,
+) -> Result<(), Error> {
     let _guard = ctx.forward_write_lock.lock().await;
+    if enabled {
+        let sni_target = match ctx.db.peek().await.as_port_forwards().de()?.0.get(&source) {
+            Some(PortForward::Sni { routes, .. }) => {
+                let hostname = hostname.as_deref().ok_or_else(|| {
+                    Error::new(
+                        eyre!("--hostname is required to toggle an SNI route"),
+                        ErrorKind::InvalidRequest,
+                    )
+                })?;
+                let route = routes.get(hostname).ok_or_else(|| {
+                    Error::new(
+                        eyre!("No SNI route for {hostname} on {source}"),
+                        ErrorKind::NotFound,
+                    )
+                })?;
+                Some((hostname.to_owned(), route.target))
+            }
+            _ => None,
+        };
+        if let Some((hostname, target)) = sni_target {
+            ctx.sni
+                .prepare()
+                .await
+                .map_err(crate::tunnel::forward::pcp::sni_prepare_error)?;
+            let reg = ctx
+                .sni
+                .register_transaction(
+                    *source.ip(),
+                    source.port(),
+                    &[hostname.clone()],
+                    target,
+                    None,
+                )
+                .map_err(|code| {
+                    crate::tunnel::forward::pcp::sni_demux_error(
+                        source.address,
+                        Some(&hostname),
+                        code,
+                    )
+                })?;
+            if let Err(err) = ctx
+                .db
+                .mutate(|db| update_forward_enabled(db, source.clone(), true, Some(&hostname)))
+                .await
+                .result
+            {
+                ctx.sni.rollback(reg);
+                return Err(err);
+            }
+            return Ok(());
+        }
+    }
+
     let toggle = ctx
         .db
-        .mutate(|db| update_forward_enabled(db, source, enabled, hostname.as_deref()))
+        .mutate(|db| update_forward_enabled(db, source.clone(), enabled, hostname.as_deref()))
         .await
         .result?;
 
@@ -1652,7 +1754,14 @@ pub async fn set_forward_enabled(
                 let prefix = crate::tunnel::forward::igd::prefix_for(&ctx, target.ip()).await;
                 let rc = ctx
                     .forward
-                    .add_forward_range(source, target, count, prefix, None)
+                    .add_forward_range(
+                        source.address,
+                        target,
+                        count,
+                        prefix,
+                        None,
+                        source.transport.clone(),
+                    )
                     .await?;
                 ctx.active_forwards.mutate(|m| {
                     m.insert(source, rc);
@@ -1663,22 +1772,7 @@ pub async fn set_forward_enabled(
             }
         }
         ForwardToggle::Sni { hostname, target } => {
-            if enabled {
-                ctx.sni.prepare().await.map_err(|code| {
-                    Error::new(
-                        eyre!("SNI diversion setup failed (code {code})"),
-                        ErrorKind::Network,
-                    )
-                })?;
-                ctx.sni
-                    .register(*source.ip(), source.port(), &[hostname], target, None)
-                    .map_err(|code| {
-                        Error::new(
-                            eyre!("SNI registration failed (code {code})"),
-                            ErrorKind::InvalidRequest,
-                        )
-                    })?;
-            } else {
+            if !enabled {
                 ctx.sni
                     .unregister(*source.ip(), source.port(), &[hostname], target);
             }
@@ -1749,7 +1843,17 @@ pub async fn add_pinhole(
             ErrorKind::InvalidRequest,
         ));
     }
-    pinhole::add_pinhole(&ctx, gua, external_port, internal, count, label, false).await
+    pinhole::add_pinhole(
+        &ctx,
+        gua,
+        external_port,
+        internal,
+        count,
+        label,
+        false,
+        Transport::default(),
+    )
+    .await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1758,6 +1862,9 @@ pub async fn add_pinhole(
 pub struct RemovePinholeParams {
     gua: Ipv6Addr,
     external_port: u16,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(RemovePinholeParams);
@@ -1765,9 +1872,13 @@ rpc_toolkit::ts_export!(RemovePinholeParams, namespaces = ["tunnel"]);
 
 pub async fn remove_pinhole(
     ctx: TunnelContext,
-    RemovePinholeParams { gua, external_port }: RemovePinholeParams,
+    RemovePinholeParams {
+        gua,
+        external_port,
+        transport,
+    }: RemovePinholeParams,
 ) -> Result<(), Error> {
-    pinhole::remove_pinhole(&ctx, gua, external_port, false).await;
+    pinhole::remove_pinhole(&ctx, gua, external_port, false, transport).await;
     Ok(())
 }
 
@@ -1778,6 +1889,9 @@ pub struct UpdatePinholeLabelParams {
     gua: Ipv6Addr,
     external_port: u16,
     label: Option<String>,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(UpdatePinholeLabelParams);
@@ -1789,9 +1903,10 @@ pub async fn update_pinhole_label(
         gua,
         external_port,
         label,
+        transport,
     }: UpdatePinholeLabelParams,
 ) -> Result<(), Error> {
-    pinhole::set_pinhole_label(&ctx, gua, external_port, label).await
+    pinhole::set_pinhole_label(&ctx, gua, external_port, label, transport).await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1802,6 +1917,9 @@ pub struct SetPinholeEnabledParams {
     external_port: u16,
     #[arg(long)]
     enabled: bool,
+    #[arg(skip)]
+    #[serde(default)]
+    transport: Transport,
 }
 
 rpc_toolkit::reflect_ts!(SetPinholeEnabledParams);
@@ -1813,9 +1931,10 @@ pub async fn set_pinhole_enabled(
         gua,
         external_port,
         enabled,
+        transport,
     }: SetPinholeEnabledParams,
 ) -> Result<(), Error> {
-    pinhole::set_pinhole_enabled(&ctx, gua, external_port, enabled).await
+    pinhole::set_pinhole_enabled(&ctx, gua, external_port, enabled, transport).await
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1901,6 +2020,29 @@ pub async fn list_http_redirects(ctx: TunnelContext) -> Result<Vec<HttpRedirectS
 mod tests {
     use super::*;
 
+    #[test]
+    fn names_reject_control_characters_blanks_and_overlong_input() {
+        for name in [
+            "Phone",
+            "My Phone",
+            "Téléphone",
+            "x".repeat(MAX_NAME_LEN).as_str(),
+        ] {
+            assert!(validate_name(name).is_ok(), "{name:?}");
+        }
+        for name in [
+            "",
+            "   ",
+            "Phone\nPostUp = id",
+            "Phone\rPostUp = id",
+            "Phone\u{0}",
+            "Phone\u{85}",
+            "x".repeat(MAX_NAME_LEN + 1).as_str(),
+        ] {
+            assert!(validate_name(name).is_err(), "{name:?}");
+        }
+    }
+
     fn config_fixture(
         device_wan: Option<&str>,
         subnet_wan: Option<&str>,
@@ -1930,6 +2072,89 @@ mod tests {
             endpoint: endpoint.map(str::to_owned),
             local_addr: local.map(|addr| addr.parse().unwrap()),
         }
+    }
+
+    #[tokio::test]
+    async fn rotation_replaces_only_the_selected_devices_credentials() {
+        let mut initial = config_fixture(Some("9.9.9.9"), None);
+        let endpoint = Some("vpn.example.com");
+        let params = config_params(endpoint, None);
+        let (subnet, ip) = (params.subnet, params.ip);
+        let clients = &mut initial.wg.subnets.0.get_mut(&subnet).unwrap().clients.0;
+        let client = clients.get_mut(&ip).unwrap();
+        client.kind = WgClientKind::Server;
+        client.allow_dns_injection = true;
+        clients.insert(
+            "10.59.0.3".parse().unwrap(),
+            WgConfig::generate("Other device".into(), WgClientKind::Client),
+        );
+        initial.port_forwards.0.insert(
+            "9.9.9.9:443".parse().unwrap(),
+            PortForward::Dnat {
+                target: SocketAddrV4::new(ip, 8443),
+                label: None,
+                enabled: true,
+                count: 1,
+                auto: false,
+            },
+        );
+        initial.pinholes6.0.insert(
+            "[2001:db8:abcd::a3b:2]:443".parse().unwrap(),
+            super::super::db::Pinhole {
+                label: None,
+                enabled: true,
+                count: 1,
+                internal_port: None,
+                auto: false,
+            },
+        );
+        let (_temp, ctx) = TunnelContext::for_test(initial).await;
+        let mut expected = ctx.db.peek().await.de().unwrap();
+        let config = ctx
+            .db
+            .mutate(|db| rotate_device_config(db, params, None))
+            .await
+            .result
+            .unwrap();
+        let saved = ctx.db.peek().await.de().unwrap();
+        let rotated = &saved.wg.subnets.0[&subnet].clients.0[&ip];
+        let old = expected
+            .wg
+            .subnets
+            .0
+            .get_mut(&subnet)
+            .unwrap()
+            .clients
+            .0
+            .get_mut(&ip)
+            .unwrap();
+        assert!(old.key.verifying_key().as_bytes() != rotated.key.verifying_key().as_bytes());
+        assert!(old.psk.0 != rotated.psk.0);
+        old.key = rotated.key.clone();
+        old.psk = rotated.psk;
+        assert!(serde_json::to_value(expected).unwrap() == serde_json::to_value(saved).unwrap());
+        let retrieved = show_config(ctx, config_params(endpoint, None))
+            .await
+            .unwrap();
+        assert!(config == retrieved);
+    }
+
+    #[tokio::test]
+    async fn rotation_with_an_unusable_endpoint_leaves_the_database_unchanged() {
+        let (_temp, ctx) = TunnelContext::for_test(config_fixture(Some("192.168.1.2"), None)).await;
+        let before = ctx.db.dump(&patch_db::json_ptr::ROOT).await;
+        for endpoint in [None, Some("http://vpn.example.com")] {
+            let error = ctx
+                .db
+                .mutate(|db| rotate_device_config(db, config_params(endpoint, None), None))
+                .await
+                .result
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        }
+        let after = ctx.db.dump(&patch_db::json_ptr::ROOT).await;
+        assert_eq!(before.id, after.id);
+        assert!(before.value == after.value);
     }
 
     #[test]
@@ -2131,7 +2356,7 @@ mod tests {
         use crate::tunnel::db::PortForwards;
         use crate::tunnel::web::WebserverInfo;
 
-        let source = "203.0.113.4:442".parse().unwrap();
+        let source: ForwardAddress = "203.0.113.4:442".parse().unwrap();
         let target = "10.0.0.2:8442".parse().unwrap();
         let mut db = Model::new(&TunnelDatabase::default()).unwrap();
         db.as_webserver_mut()
@@ -2143,7 +2368,7 @@ mod tests {
             .unwrap();
         db.as_port_forwards_mut()
             .ser(&PortForwards(BTreeMap::from([(
-                source,
+                source.clone(),
                 PortForward::Dnat {
                     target,
                     label: None,
@@ -2153,7 +2378,7 @@ mod tests {
                 },
             )])))
             .unwrap();
-        let error = update_forward_enabled(&mut db, source, true, None)
+        let error = update_forward_enabled(&mut db, source.clone(), true, None)
             .err()
             .unwrap();
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
@@ -2161,9 +2386,9 @@ mod tests {
             db.as_port_forwards().de().unwrap().0[&source],
             PortForward::Dnat { enabled: false, .. }
         ));
-        update_forward_enabled(&mut db, source, false, None).unwrap();
+        update_forward_enabled(&mut db, source.clone(), false, None).unwrap();
         db.as_webserver_mut().as_enabled_mut().ser(&false).unwrap();
-        let toggle = update_forward_enabled(&mut db, source, true, None).unwrap();
+        let toggle = update_forward_enabled(&mut db, source.clone(), true, None).unwrap();
         assert!(matches!(toggle, ForwardToggle::Dnat { target: t, count: 3 } if t == target));
         assert!(matches!(
             db.as_port_forwards().de().unwrap().0[&source],
@@ -2182,7 +2407,7 @@ mod tests {
         use crate::tunnel::db::{PortForwards, SniRoute};
         use crate::tunnel::web::WebserverInfo;
 
-        let source = "203.0.113.4:443".parse().unwrap();
+        let source: ForwardAddress = "203.0.113.4:443".parse().unwrap();
         let target = "10.0.0.2:443".parse().unwrap();
         let mut db = Model::new(&TunnelDatabase::default()).unwrap();
         db.as_webserver_mut()
@@ -2194,7 +2419,7 @@ mod tests {
             .unwrap();
         db.as_port_forwards_mut()
             .ser(&PortForwards(BTreeMap::from([(
-                source,
+                source.clone(),
                 PortForward::Sni {
                     routes: BTreeMap::from([(
                         "service.example.com".to_owned(),
@@ -2210,7 +2435,7 @@ mod tests {
             )])))
             .unwrap();
         assert!(matches!(
-            update_forward_enabled(&mut db, source, true, Some("service.example.com")).unwrap(),
+            update_forward_enabled(&mut db, source.clone(), true, Some("service.example.com")).unwrap(),
             ForwardToggle::Sni { target: t, .. } if t == target
         ));
     }
@@ -2244,5 +2469,241 @@ mod tests {
         assert!(parse_dns_server("not-an-ip").is_err());
         assert!(parse_dns_server("1.1.1.1:99999").is_err());
         assert!(parse_dns_server("").is_err());
+    }
+
+    #[tokio::test]
+    async fn add_forward_sni_surfaces_actual_conflict_errors() {
+        let mut db = TunnelDatabase::default();
+        let mut subnet = WgSubnetConfig::default();
+        subnet.wan_ip = Some(Ipv4Addr::LOCALHOST);
+        subnet.clients.0.insert(
+            "10.59.0.2".parse().unwrap(),
+            WgConfig::generate("Server A".into(), WgClientKind::Server),
+        );
+        subnet.clients.0.insert(
+            "10.59.0.3".parse().unwrap(),
+            WgConfig::generate("Server B".into(), WgClientKind::Server),
+        );
+        db.wg
+            .subnets
+            .0
+            .insert("10.59.0.1/24".parse().unwrap(), subnet);
+        let auto_src: SocketAddrV4 = "127.0.0.1:443".parse().unwrap();
+        db.port_forwards.0.insert(
+            ForwardAddress::new(auto_src, Transport::tcp()),
+            PortForward::Dnat {
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: Some("PCP".to_string()),
+                enabled: true,
+                count: 1,
+                auto: true,
+            },
+        );
+        db.port_forwards.0.insert(
+            "127.0.0.1:5000".parse::<SocketAddrV4>().unwrap().into(),
+            PortForward::Dnat {
+                target: "10.59.0.2:5000".parse().unwrap(),
+                label: None,
+                enabled: true,
+                count: 3,
+                auto: false,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 443,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["b.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:443 is already an automatic DNAT forward for another client"
+        );
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 5001,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["overlap.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:5001 overlaps an existing forward at 127.0.0.1:5000"
+        );
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: 5000,
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: None,
+                sni: vec!["range.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            "127.0.0.1:5000 is already a DNAT range forward"
+        );
+
+        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let free_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: free_port,
+                target: "10.59.0.2:443".parse().unwrap(),
+                label: Some("App A".to_string()),
+                sni: vec!["app.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let err = add_forward(
+            ctx.clone(),
+            AddPortForwardParams {
+                external_port: free_port,
+                target: "10.59.0.3:443".parse().unwrap(),
+                label: None,
+                sni: vec!["app.example.com".to_string()],
+                count: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            err.source.to_string(),
+            format!(
+                "SNI hostname app.example.com on 127.0.0.1:{free_port} is held by another client"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn update_forward_label_serializes_with_staged_sni_changes() {
+        let source: ForwardAddress = "127.0.0.1:443".parse::<SocketAddrV4>().unwrap().into();
+        let hostname = "app.example.com";
+        let mut db = TunnelDatabase::default();
+        db.port_forwards.0.insert(
+            source.clone(),
+            PortForward::Sni {
+                routes: std::collections::BTreeMap::from([(
+                    hostname.to_owned(),
+                    crate::tunnel::db::SniRoute {
+                        target: "10.59.0.2:443".parse().unwrap(),
+                        label: Some("original".to_owned()),
+                        enabled: true,
+                        auto: false,
+                    },
+                )]),
+                fallback: None,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+        let guard = ctx.forward_write_lock.lock().await;
+        let ctx_bg = ctx.clone();
+        let label_source = source.clone();
+        let mut update = tokio::spawn(async move {
+            update_forward_label(
+                ctx_bg,
+                UpdatePortForwardLabelParams {
+                    source: label_source,
+                    label: Some("edited".to_owned()),
+                    hostname: Some(hostname.to_owned()),
+                },
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut update)
+                .await
+                .is_err()
+        );
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&source),
+            Some(PortForward::Sni { routes, .. })
+                if routes[hostname].label.as_deref() == Some("original")
+        ));
+        drop(guard);
+        update.await.unwrap().unwrap();
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&source),
+            Some(PortForward::Sni { routes, .. })
+                if routes[hostname].label.as_deref() == Some("edited")
+        ));
+    }
+
+    #[tokio::test]
+    async fn set_forward_enabled_sni_bind_failure_leaves_db_disabled_and_demux_empty() {
+        let blocked = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked_src = match blocked.local_addr().unwrap() {
+            std::net::SocketAddr::V4(addr) => addr,
+            std::net::SocketAddr::V6(_) => unreachable!(),
+        };
+        let mut db = TunnelDatabase::default();
+        db.port_forwards.0.insert(
+            blocked_src.into(),
+            PortForward::Sni {
+                routes: std::collections::BTreeMap::from([(
+                    "app.example.com".to_string(),
+                    crate::tunnel::db::SniRoute {
+                        target: "10.59.0.2:443".parse().unwrap(),
+                        label: Some("App".to_string()),
+                        enabled: false,
+                        auto: false,
+                    },
+                )]),
+                fallback: None,
+            },
+        );
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+
+        let err = set_forward_enabled(
+            ctx.clone(),
+            SetPortForwardEnabledParams {
+                source: blocked_src.into(),
+                enabled: true,
+                hostname: Some("app.example.com".to_string()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Network);
+        assert_eq!(
+            err.source.to_string(),
+            format!("SNI listener on {blocked_src} could not bind")
+        );
+        let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert!(matches!(
+            pf.0.get(&blocked_src.into()),
+            Some(PortForward::Sni { routes, .. })
+                if routes.get("app.example.com").is_some_and(|r| !r.enabled)
+        ));
+        assert!(ctx.sni.snapshot().is_empty());
     }
 }

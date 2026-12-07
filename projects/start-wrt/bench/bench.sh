@@ -6,6 +6,8 @@ WRT_HOST=${WRT_HOST:-wrt-bench}
 OS_HOST=${OS_HOST:-os-bench}
 WRT_CONSOLE=${WRT_CONSOLE:-/dev/wrt-console}
 WRT_CONSOLE_BAUD=${WRT_CONSOLE_BAUD:-115200}
+WRT_RIG=${WRT_RIG:-}
+RIG_CMD=${RIG_CMD:-startwrt-rig}
 MGMT_PORT=${MGMT_PORT:-2222}
 BENCH_STATE_DIR=${BENCH_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/startwrt-bench}
 BENCH_PASSWORD_FILE=${BENCH_PASSWORD_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/startwrt-bench/root-password}
@@ -15,6 +17,7 @@ CONSOLE_LOG=$BENCH_STATE_DIR/console.log
 SNAPSHOT_DIR=$BENCH_STATE_DIR/snapshots
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+source "$REPO_ROOT/build/rust-build-profile.sh"
 
 usage() {
 	cat <<'EOF'
@@ -49,8 +52,11 @@ Usage: bench.sh <command> [args]
   lan-client down <name>|--all
   lan-client list
 
-Environment: WRT_HOST, OS_HOST, WRT_CONSOLE, WRT_CONSOLE_BAUD, MGMT_PORT, BENCH_STATE_DIR,
-             BENCH_PASSWORD_FILE, PROFILE
+With WRT_RIG set to the SSH alias of a virtual bench's rig (virt/README.md), the console
+commands use the rig's console log and input instead of WRT_CONSOLE.
+
+Environment: WRT_HOST, OS_HOST, WRT_CONSOLE, WRT_CONSOLE_BAUD, WRT_RIG, RIG_CMD, MGMT_PORT,
+             BENCH_STATE_DIR, BENCH_PASSWORD_FILE, PROFILE
 EOF
 }
 
@@ -62,6 +68,15 @@ die() {
 wrt() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" "$@"; }
 wrt22() { ssh -p 22 -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" "$@"; }
 os() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$OS_HOST" "$@"; }
+rig() { wan_side "$RIG_CMD" "$@"; }
+# Runs a command on the router's WAN side: the rig of a virtual bench, else this machine.
+wan_side() {
+	if [ -n "$WRT_RIG" ]; then
+		ssh -o BatchMode=yes -o ConnectTimeout=5 "$WRT_RIG" "$(printf '%q ' "$@")"
+	else
+		"$@"
+	fi
+}
 
 state_dir() {
 	mkdir -p "$SNAPSHOT_DIR"
@@ -90,7 +105,9 @@ cmd_preflight() {
 	[ "$need_os" = 1 ] || os_bad=note
 	PREFLIGHT_FAILED=0
 	echo "local"
-	for tool in ssh tmux stty awk node; do
+	local tools="ssh awk node"
+	[ -n "$WRT_RIG" ] || tools+=" tmux stty"
+	for tool in $tools; do
 		command -v "$tool" >/dev/null && ok "$tool" || bad "$tool not installed"
 	done
 	for host in "$WRT_HOST" "$OS_HOST"; do
@@ -143,15 +160,29 @@ EOF
 		$os_bad "ssh $OS_HOST unreachable"
 	fi
 
-	echo "console ($WRT_CONSOLE)"
-	if [ -r "$WRT_CONSOLE" ] && [ -w "$WRT_CONSOLE" ]; then
-		ok "device read/write"
-	elif [ -e "$WRT_CONSOLE" ]; then
-		bad "no read/write access to $WRT_CONSOLE (see the udev rule in AGENTS.md)"
+	if [ -n "$WRT_RIG" ]; then
+		echo "console (rig $WRT_RIG)"
+		local status err
+		err=$(mktemp)
+		# An SSH ProxyCommand may warn on stderr; only stdout is the rig's status.
+		if status=$(rig status 2>"$err"); then
+			status=${status//$'\n'/, }
+			grep -q '^running' <<<"$status" && ok "$status" || bad "router $status (startwrt-rig start)"
+		else
+			bad "rig unreachable: $(tail -n 1 "$err")"
+		fi
+		rm -f "$err"
 	else
-		bad "$WRT_CONSOLE missing (adapter unplugged, or udev rule not installed)"
+		echo "console ($WRT_CONSOLE)"
+		if [ -r "$WRT_CONSOLE" ] && [ -w "$WRT_CONSOLE" ]; then
+			ok "device read/write"
+		elif [ -e "$WRT_CONSOLE" ]; then
+			bad "no read/write access to $WRT_CONSOLE (see the udev rule in AGENTS.md)"
+		else
+			bad "$WRT_CONSOLE missing (adapter unplugged, or udev rule not installed)"
+		fi
+		console_running && ok "reader running, log $CONSOLE_LOG" || note "reader stopped (bench.sh console start)"
 	fi
-	console_running && ok "reader running, log $CONSOLE_LOG" || note "reader stopped (bench.sh console start)"
 
 	echo "router password ($BENCH_PASSWORD_FILE)"
 	if (router_password >/dev/null) 2>/dev/null; then
@@ -169,7 +200,8 @@ EOF
 }
 
 cmd_deployed() {
-	local bin=$REPO_ROOT/target/riscv64gc-unknown-linux-musl/${PROFILE:-release}/startwrt
+	set_build_profile
+	local bin=$REPO_ROOT/target/riscv64gc-unknown-linux-musl/$PROFILE/startwrt
 	[ -f "$bin" ] || die "no local build at $bin"
 	local here there
 	here=$(sha256sum "$bin" | cut -d' ' -f1)
@@ -191,11 +223,16 @@ cmd_wait_ssh() {
 	echo "router SSH up after $((SECONDS - start))s"
 }
 
-console_running() { tmux has-session -t "$CONSOLE_SESSION" 2>/dev/null; }
+# A rig logs its console from boot; no local reader runs.
+console_running() { [ -n "$WRT_RIG" ] || tmux has-session -t "$CONSOLE_SESSION" 2>/dev/null; }
 
-console_size() { stat -c %s "$CONSOLE_LOG" 2>/dev/null || echo 0; }
+console_size() {
+	if [ -n "$WRT_RIG" ]; then rig console size; else stat -c %s "$CONSOLE_LOG" 2>/dev/null || echo 0; fi
+}
 
-console_since() { tail -c +"$(($1 + 1))" "$CONSOLE_LOG" | tr -d '\r'; }
+console_since() {
+	if [ -n "$WRT_RIG" ]; then rig console since "$1"; else tail -c +"$(($1 + 1))" "$CONSOLE_LOG"; fi | tr -d '\r'
+}
 
 console_expect() {
 	local from=$1 regex=$2 timeout=$3 out start=$SECONDS
@@ -210,6 +247,10 @@ console_expect() {
 }
 
 console_write() {
+	if [ -n "$WRT_RIG" ]; then
+		printf '%s\n' "$1" | rig console type
+		return
+	fi
 	console_running || die "console reader not running (bench.sh console start)"
 	[ -w "$WRT_CONSOLE" ] || die "no write access to $WRT_CONSOLE"
 	printf '%s\r' "$1" >"$WRT_CONSOLE"
@@ -224,6 +265,18 @@ router_password() {
 cmd_console() {
 	local sub=${1:-status}
 	shift || true
+	if [ -n "$WRT_RIG" ]; then
+		case $sub in
+		start | stop | status)
+			echo "the rig $WRT_RIG logs the console; nothing to $sub"
+			return
+			;;
+		log)
+			rig console log "${1:-100}"
+			return
+			;;
+		esac
+	fi
 	case $sub in
 	start)
 		console_running && {
@@ -456,27 +509,8 @@ cmd_mgmt() {
 	case ${1:-status} in
 	install)
 		local me
-		me=$(wrt22 'echo "${SSH_CLIENT%% *}"') || die "install needs SSH on port 22, which Remote Access opens"
-		wrt22 "set -e
-uci -q delete dropbear.bench || true
-uci set dropbear.bench=dropbear
-uci set dropbear.bench.enable=1
-uci set dropbear.bench.Port=$MGMT_PORT
-uci set dropbear.bench.PasswordAuth=off
-uci set dropbear.bench.RootPasswordAuth=off
-uci commit dropbear
-uci -q delete firewall.bench_mgmt || true
-uci set firewall.bench_mgmt=rule
-uci set firewall.bench_mgmt.name=bench_mgmt_ssh
-uci set firewall.bench_mgmt.src=wan
-uci set firewall.bench_mgmt.family=ipv4
-uci set firewall.bench_mgmt.src_ip=$me
-uci set firewall.bench_mgmt.proto=tcp
-uci set firewall.bench_mgmt.dest_port=$MGMT_PORT
-uci set firewall.bench_mgmt.target=ACCEPT
-uci commit firewall
-/etc/init.d/dropbear reload
-/etc/init.d/firewall reload >/dev/null 2>&1"
+		me=$(wrt22 "sh -s $MGMT_PORT" <"$REPO_ROOT/projects/start-wrt/bench/mgmt-install.sh") ||
+			die "install needs SSH on port 22, which Remote Access opens"
 		sleep 2
 		ssh -p "$MGMT_PORT" -o BatchMode=yes -o ConnectTimeout=5 "$WRT_HOST" true ||
 			die "management port $MGMT_PORT does not answer"
@@ -520,13 +554,12 @@ echo "$out"
 EOF
 )
 
-# Signs as the web UI does: start-core's X-Start-Auth-Sig over the exact request body.
 UI_SIGN=$(
 	cat <<'EOF'
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const [repoRoot, keyFile, ip, method, params] = process.argv.slice(1)
-const { blake3 } = require(require.resolve('@noble/hashes/blake3', { paths: [repoRoot] }))
+const { auth } = require(require('node:path').join(repoRoot, 'shared-libs/ts-modules/start-core/dist'))
 const password = fs.readFileSync(0, 'utf8').replace(/\n$/, '')
 
 let key
@@ -536,43 +569,20 @@ try {
 	key = crypto.generateKeyPairSync('ed25519').privateKey
 	fs.writeFileSync(keyFile, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
 }
-const spki = crypto.createPublicKey(key).export({ type: 'spki', format: 'der' })
-const pem = `-----BEGIN PUBLIC KEY-----\n${spki.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----\n`
-const b64url = bytes => Buffer.from(bytes).toString('base64url')
+const pem = crypto.createPublicKey(key).export({ type: 'spki', format: 'pem' })
 
-function sign(body) {
-	const bytes = Buffer.from(body)
-	const timestamp = BigInt(Math.floor(Date.now() / 1000))
-	const nonce = crypto.randomBytes(8).readBigUInt64BE()
-	const hash = blake3(bytes)
-	const context = Buffer.from(ip)
-	const commitment = Buffer.alloc(24)
-	commitment.writeBigInt64BE(timestamp, 0)
-	commitment.writeBigUInt64BE(nonce, 8)
-	commitment.writeBigUInt64BE(BigInt(bytes.length), 16)
-	const message = Buffer.concat([
-		Buffer.from('Start-Auth-Sig v2\0'),
-		Buffer.from([context.length]),
-		context,
-		Buffer.from([3]),
-		commitment,
-		hash,
-	])
-	const signature = crypto.sign(null, message, key)
-	return new URLSearchParams({
-		commitment: 'request',
-		timestamp: timestamp.toString(),
-		nonce: nonce.toString(),
-		size: bytes.length.toString(),
-		blake3: b64url(hash),
-		signer: b64url(spki),
-		signature: b64url(Buffer.concat([Buffer.from('3049300506032b65700440', 'hex'), signature])),
-	}).toString()
+async function main() {
+	const privateKey = await crypto.webcrypto.subtle.importKey(
+		'pkcs8', key.export({ type: 'pkcs8', format: 'der' }), 'Ed25519', false, ['sign'],
+	)
+	const identity = { privateKey, pubkeyPem: pem }
+	const login = JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'auth.login', params: { password, pubkey: pem } })
+	const req = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: JSON.parse(params) })
+	const sign = body => auth.signRequest(identity, ip, Buffer.from(body))
+	const [loginSig, reqSig, retrySig] = await Promise.all([sign(login), sign(req), sign(req)])
+	console.log([ip, login, loginSig, req, reqSig, retrySig].join('\n'))
 }
-
-const login = JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'auth.login', params: { password, pubkey: pem } })
-const req = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: JSON.parse(params) })
-console.log([ip, login, sign(login), req, sign(req), sign(req)].join('\n'))
+main()
 EOF
 )
 
@@ -631,16 +641,16 @@ cmd_smoke() {
 	fi
 	cmd_lan_client down "$name" >/dev/null
 
-	echo "WAN (this machine)"
+	echo "WAN (${WRT_RIG:-this machine})"
 	local mode expect ui ssh22
 	wan=$(ssh_option "$WRT_HOST" hostname)
-	mode=$(wrt 'uci -q get startwrt.preferences.remote_access' || echo default)
+	mode=$(wrt 'uci -q get startwrt.preferences.remote_access' || echo never)
 	case $mode in
 	always) expect=open ;;
-	never) expect=closed ;;
-	*) is_rfc1918 "$wan" && expect=open || expect=closed ;;
+	behind-nat | default) is_rfc1918 "$wan" && expect=open || expect=closed ;;
+	*) expect=closed ;;
 	esac
-	ui=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' "https://$wan/" || true)
+	ui=$(wan_side curl -sk -o /dev/null -m 10 -w '%{http_code}' "https://$wan/" || true)
 	wrt22 true 2>/dev/null && ssh22=open || ssh22=closed
 	[ "$ui" = 200 ] && ui=open || ui=closed
 	if [ "$ui" = "$expect" ] && [ "$ssh22" = "$expect" ]; then

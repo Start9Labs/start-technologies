@@ -26,11 +26,51 @@ start-registry info set-trust-signers <SIGNER_ID> [SIGNER_ID...]
 
 Run `start-registry info set-trust-signers` without IDs to clear the selection. Registries start with no proposed signers. `registry.info` exposes the selected signer IDs and their complete signer records as `trustSigners`, including public keys and preserved GPG exports. Connecting a registry in StartOS trusts the offered keys it does not already have for packages. Keys added later are imported untrusted when StartOS next fetches packages or OS updates from the registry, with a notification for each that offers to trust it. Choosing the registry for StartOS updates trusts its offered keys for StartOS updates.
 
+## Private packages
+
+A private s9pk is hosted encrypted. The registry stores its AES-256-CTR keystream and shows the
+s9pk, keystream included, only to admins, signers authorized for its version, and the reader keys
+it lists. Versions and packages with no s9pk a requester can see are hidden from them. Admins keep
+a labeled directory of reader keys, typically StartOS server keys:
+
+```bash
+start-registry admin reader add <LABEL> <KEY>
+start-registry admin reader list
+start-registry admin reader edit <ID> --label <LABEL>
+start-registry admin reader remove <ID>
+```
+
+Publishers mark an s9pk private when indexing it, listing each reader key:
+
+```bash
+start-cli s9pk publish <FILE> --private --reader <KEY>...
+start-cli s9pk encrypt <FILE>
+start-cli registry package add <FILE> --url <URL> --private --reader <KEY>...
+```
+
+`s9pk publish --private` uploads ciphertext to S3. `s9pk encrypt` writes the ciphertext for hosting
+elsewhere, and `registry package add --private` indexes it. The keystream is derived from the
+publisher's key and the archive, so both commands agree. Clients decrypt as they download and
+verify the archive's commitment. Readers authenticate through encrypted sessions or signed
+requests; revocations update active subscriptions. A subscriber using the public mirror must
+reconnect after receiving a private access grant.
+
 ## Package endorsements
 
 Package add and add-mirror import the hosted archive's embedded signature and a submitted `signatures` map. The CLI reads verified endorsements from its local v2 S9PK and submits that map separately from the authenticated uploader's signature. Promotion forwards the existing indexed map. Every submitted endorsement must verify against the exact indexed Merkle root, signed bound, and `s9pk` context; an invalid entry rejects the request atomically. Hosted URLs can serve the base archive alone. Source URLs and bytes remain unchanged.
 
 Supplemental keys enter the asset's signature map, not the registry signer directory or trust proposal. Publishing authorization still belongs to the registered uploader. Operators can prepare an endorsed file with `start-cli s9pk sign <file.s9pk>` and pass it to `registry package add` or `add-mirror`.
+
+## OS release metadata
+
+Administrators can update an existing release without re-publishing its images:
+
+```bash
+start-registry os version edit 0.4.0.5 --security false
+start-cli registry os version edit 0.4.0.5 --release-notes '{"en_US":"Updated notes","pl_PL":"Zaktualizowane informacje"}'
+```
+
+Optional flags are `--release-notes`, `--source-version`, `--git-hash`, and `--security true|false`. Omitted fields remain unchanged, including image assets and authorized signers. Release notes accept plain text or a locale map and replace the complete existing value. The version must already exist. Use `--expected-git-hash <commit>` to reject the edit if the indexed image commit has changed. Mirrors reject this command; edit the upstream registry instead.
 
 ## Binary layout
 
@@ -60,29 +100,32 @@ cargo build -p start-registry --bin registrybox
 
 Configuration is read from CLI flags and a config file (`-c <path>`; default search includes the standard StartOS config path). Key flags:
 
-| Flag                       | Purpose                                         |
-| -------------------------- | ----------------------------------------------- |
-| `-l, --listen <addr>`      | listen address (default `127.0.0.1:5959`)       |
-| `-H, --hostname <host>`    | public hostname(s) used in generated asset URLs |
-| `-p, --tor-proxy <url>`    | SOCKS proxy for outbound (e.g. Tor) requests    |
-| `-d, --datadir <path>`     | data directory (default `/var/lib/startos`)     |
-| `-c, --config <path>`      | config file                                     |
-| `--security-notifications` | enable the OS security feed (default: false)    |
+| Flag                    | Purpose                                                 |
+| ----------------------- | ------------------------------------------------------- |
+| `-l, --listen <addr>`   | listen address (default `127.0.0.1:5959`)               |
+| `-H, --hostname <host>` | public hostname(s) for asset URLs and authenticated RPC |
+| `-p, --tor-proxy <url>` | SOCKS proxy for outbound (e.g. Tor) requests            |
+| `-d, --datadir <path>`  | data directory (default `/var/lib/startos`)             |
+| `-c, --config <path>`   | config file                                             |
+| `--mirror-of <url>`     | mirror another registry's index (read-only index)       |
 
-Security notifications are disabled by default. To opt in, set this in that registry's config file and restart the daemon:
+Clients synchronize registry metadata through `db.subscribe`: `rpcstream` opt-in uses the shared `/rpc/v2` socket, while ordinary requests retain the deprecated GUID WebSocket continuation, redeemed encrypted at `/rpc/v2/<guid>` or in plaintext at `/ws/rpc/<guid>`. StartOS authenticates and encrypts this shared connection through signed ephemeral DH. Streaming requires encrypted admission and `rpcstream`, with the client's selected URL host configured on the registry. A legacy HTTP 200 response without upgrading, or HTTP 404/405/501, selects signed HTTP polling every 15 minutes; each cycle retries upgrade support. Polls retrieve full package versions/revisions, registry info and the selected OS index through the same cache/trust owners. Authorization, transport and failed encrypted admission errors never downgrade. A subscription's optional `osVersion` selects a lazily shared backward-compatible index view, and its optional `language` a lazily shared view with every translated field resolved to that locale; omitting them retains the canonical format. StartOS maintains package, signer, and OS-update caches independently of open browser sessions. OS releases marked `security` generate notifications on compatible StartOS servers using that registry for updates.
 
-```yaml
-registry-hostname: [registry.example.com]
-security-notifications: true
-```
+## Mirroring another registry
 
-Disabled registries refuse `/os/security` upgrades with HTTP 403 and create no security mirror or subscription task. Clients retry with backoff. Leave alpha at the default to suppress its announcements. Release metadata and promotion retain the security flag; previously issued OS notifications are not deleted.
+A registry started with `--mirror-of <url>` (or `mirror-of: <url>` in its config file) keeps a synchronized copy of the upstream index visible to its identity. It follows the upstream's `/index` subscription and copies the package icons that index refers to. Index changes appear on the mirror as the upstream publishes them. The upstream must support encrypted `db.subscribe` streaming. Package and OS files stay at the URLs the index lists.
+
+The mirror subscribes with its own server identity, logged as `key` when mirroring starts. It receives what the upstream shows that identity: public packages to an unknown identity, private packages it may read once the upstream adds it as a signer and reader, and reader lists only when that signer is an upstream admin. Restart a public-only mirror after granting its identity private-package access or upstream admin status. For failover with private-package reader lists intact, make the mirror an upstream admin.
+
+While mirroring, the registry rejects every call that writes the index: publishing, signers, categories, access, registry info and `db apply`. Its admins, metrics and identity stay its own. To promote a mirror, remove `mirror-of` and restart it. It keeps the last synchronized index and accepts writes again. Admins refer to signer IDs, so add the upstream's admins on the mirror with `start-registry admin add <signer-id>` before promotion.
+
+Ordinary RPC requests have a 1 MiB encoded-body limit, including JSON and base64 overhead. This also bounds inline registry icons sent by `registry info set-icon`; use a smaller image when its encoded request exceeds that budget. Large index responses and asset downloads retain their separate limits.
 
 Server state lives in `<datadir>/registry.db` (PatchDB) plus a SQLite metrics database and hosted asset files.
 
 > [!NOTE]
 > **Non-StartOS deployments only:** A separately managed reverse proxy must forward `/`, `/rpc/`,
-> `/ws/rpc/`, `/rest/rpc/`, `/icons/`, and `/os/security`. Preserve the public `Host` header and set
+> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header and set
 > `X-Forwarded-Proto` to the public scheme (`http` or `https`) for the root redirect. The WebSocket routes also need HTTP/1.1 upgrade forwarding and a
 > long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
 > `protocol: 'http'` interface automatically.

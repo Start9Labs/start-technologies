@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core'
 import { RPC, RpcClient } from '@start9labs/start-core'
-import { Dump } from 'patch-db-client'
+import { DatabaseUpdate } from '@start9labs/shared'
 import { Observable } from 'rxjs'
 import { TunnelData } from '../patch-db/data-model'
 
@@ -20,9 +20,8 @@ export abstract class ApiService {
   /** The server's RPC methods, as generated from its bindings. */
   abstract readonly rpc: ApiClient
 
-  abstract openWebsocket$<T>(guid: string): Observable<T>
-}
+  abstract watchDb$(): Observable<DatabaseUpdate<TunnelData>>
 
-export type SubscribeRes = Omit<Result<'db.subscribe'>, 'dump'> & {
-  dump: Dump<TunnelData>
+  /** Rejects while this browser's key is not enrolled, without signing out. */
+  abstract checkEnrollment(): Promise<unknown>
 }

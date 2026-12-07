@@ -52,21 +52,35 @@ Reset the master password. Must be run locally (via SSH or physical access).
 
 Retrieve the server's public key.
 
-### `start-cli auth session list`
+### `start-cli auth key add <KEY> [--name <NAME>] [--user-agent <USER_AGENT>]`
 
-List all enrolled device keys and bearer tokens.
+Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in.
+
+### `start-cli auth key list`
+
+List enrolled device keys, including the web interface's and `start-cli`'s. The key making the request is highlighted.
 
 - `--format` — Output format
 
-### `start-cli auth session kill [--pubkey <KEY>]... [--token <ID>]...`
+### `start-cli auth key remove <KEY>...`
 
-End one or more sessions. `--pubkey` removes an enrolled device key; `--token` revokes a bearer token by the ID `auth session list` shows.
+Remove one or more enrolled device keys, ending their sessions.
 
 ### `start-cli auth token create --name <NAME>`
 
-Create a bearer token for an API client that cannot sign requests. The token is printed once and is not stored; the client sends it as `Authorization: Bearer <token>`. It appears in `auth session list` under its name and is revoked with `auth session kill --token` or after 30 days unused.
+Create a bearer token for an API client that cannot sign requests. The token is printed once and is not stored; the client sends it as `Authorization: Bearer <token>`. It appears in `auth token list` under its name and is revoked with `auth token remove` or after 30 days unused.
 
 An MCP client authenticates with the same token to use the server's API as tools at `https://<server-address>/mcp`, over the streamable HTTP transport.
+
+### `start-cli auth token list`
+
+List bearer tokens by ID and name.
+
+- `--format` — Output format
+
+### `start-cli auth token remove <ID>...`
+
+Revoke one or more bearer tokens by the ID `auth token list` shows.
 
 ## Server
 
@@ -82,7 +96,7 @@ Shut down the server.
 
 ### `start-cli server update`
 
-Check the supplied registry for OS updates and apply if available. See [Trusted Keys](trusted-keys.md) for signer requirements.
+Apply the newest available OS update from the selected update registry. Pass a registry URL to check that registry once instead. See [Trusted Keys](trusted-keys.md) for signer requirements.
 
 - `--trust` — Explicitly accept an untrusted signer while retaining signature and integrity checks
 
@@ -292,12 +306,21 @@ List network bindings for the server host.
 
 - `--format` — Output format
 
+### `start-cli server host binding reassign-port <INTERNAL_PORT> <EXTERNAL_PORT>`
+
+Change the server binding's assigned external port, preserving its address enable/disable settings. The chosen port must be available and not reserved for a host daemon. The server UI's SSL port is fixed at 443; `--ssl` accepts 443 to retain or restore that assignment.
+
+- `--ssl` — Change the assigned SSL port instead of the non-SSL port
+
+Preferred ports stay unchanged. TLS domains continue to use the preferred port when a shared TLS listener serves it; otherwise they use the assigned SSL port. Update any router forwarding rules for addresses whose port changes.
+
 ### `start-cli server host binding set-address-enabled <INTERNAL_PORT>`
 
 Enable or disable a specific address binding.
 
 - `--address <ADDRESS>` — Address to modify (required)
 - `--enabled <true|false>` — Enable or disable
+- `--allow-insecure` — Accept readable and alterable plaintext traffic, including passwords; required to enable a [plain-HTTP private address](interfaces.md#plain-http-private-addresses) on an insecure gateway
 
 ## Services
 
@@ -403,9 +426,11 @@ Clear a pending service task.
 
 - `--force` — Force clear even if running
 
-### `start-cli package backup restore <TARGET_ID> <PASSWORD> [IDS...]`
+### `start-cli package backup restore <TARGET_ID> [IDS...]`
 
 Restore one or more packages from a backup.
+
+- `--server-id <ID>` — Server identifier
 
 ### Service Host Management
 
@@ -441,23 +466,43 @@ List network bindings for a service host.
 
 - `--format` — Output format
 
+### `start-cli package host <PACKAGE> binding <HOST> reassign-port <INTERNAL_PORT> <EXTERNAL_PORT>`
+
+Change a service binding's assigned external port, preserving its address enable/disable settings. The chosen port must be available, above 1024, and not reserved for a host daemon. The assignment survives service restarts.
+
+- `--ssl` — Change the assigned SSL port instead of the non-SSL port
+
+Preferred ports stay unchanged, with the same shared-TLS behavior as [server bindings](#start-cli-server-host-binding-reassign-port-internal_port-external_port).
+
 ### `start-cli package host binding set-address-enabled <INTERNAL_PORT>`
 
 Enable or disable a specific address binding for a service.
 
 - `--address <ADDRESS>` — Address to modify (required)
 - `--enabled <true|false>` — Enable or disable
+- `--allow-insecure` — Accept readable and alterable plaintext traffic, including passwords; required to enable a [plain-HTTP private address](interfaces.md#plain-http-private-addresses) on an insecure gateway
 
 ## Backups
 
-Create backups and manage backup targets (network shares).
+Create backups and manage registered local-folder, drive-folder and network-share targets. Register local and drive targets in **System → Backup Targets**, then obtain their IDs with `start-cli backup target list`. Direct `disk-<logicalname>` IDs are replaced by registered IDs; existing `cifs-N` IDs remain valid.
+
+Target info/mount and package restore read the backup password from `BACKUP_PASSWORD` or prompt for it. CIFS add/update read `CIFS_PASSWORD` or prompt; an empty password selects guest access.
 
 ### `start-cli backup create <TARGET_ID> <PASSWORD>`
 
-Create a backup of all or selected packages.
+Create a backup of all or selected packages. The backup continues in the background; `start-cli backup history list` reports its result.
 
 - `--old-password <PASS>` — Previous backup password (for re-encryption)
 - `--package-ids <IDS>` — Limit to specific packages
+- `--shared-volume-ids <IDS>` — Limit to specific shared volumes
+
+### `start-cli backup history list`
+
+List past backups and their reports, newest first.
+
+- `--offset <N>` — Number of most recent backups to skip (default `0`)
+- `--limit <N>` — Maximum number of backups to return (default `10`)
+- `--format` — Output format
 
 ### `start-cli backup target list`
 
@@ -465,13 +510,13 @@ List configured backup targets.
 
 - `--format` — Output format
 
-### `start-cli backup target info <TARGET_ID> <SERVER_ID> <PASSWORD>`
+### `start-cli backup target info <TARGET_ID> <SERVER_ID>`
 
 Display backup information for a target.
 
 - `--format` — Output format
 
-### `start-cli backup target mount <TARGET_ID> <PASSWORD>`
+### `start-cli backup target mount <TARGET_ID>`
 
 Mount a backup target.
 
@@ -488,11 +533,11 @@ Delete this server's legacy (V1) backup from a target. The backup is removed
 immediately; its space is reclaimed in the background, with a notification
 when it finishes.
 
-### `start-cli backup target cifs add <HOSTNAME> <PATH> <USERNAME> [PASSWORD]`
+### `start-cli backup target cifs add <HOSTNAME> <PATH> <USERNAME>`
 
 Add a new CIFS/SMB network share as a backup target.
 
-### `start-cli backup target cifs update <ID> <HOSTNAME> <PATH> <USERNAME> [PASSWORD]`
+### `start-cli backup target cifs update <ID> <HOSTNAME> <PATH> <USERNAME>`
 
 Update an existing CIFS backup target.
 
@@ -644,7 +689,11 @@ Manage authorized SSH keys for server access.
 
 ### `start-cli ssh add <KEY>`
 
-Add an SSH public key.
+Add an SSH public key. Pass the key's text, not its path, as a single quoted argument:
+
+```sh
+start-cli ssh add "$(cat ~/.ssh/id_ed25519.pub)"
+```
 
 ### `start-cli ssh list`
 
@@ -652,9 +701,9 @@ List authorized SSH keys.
 
 - `--format` — Output format
 
-### `start-cli ssh remove <KEY>`
+### `start-cli ssh remove <FINGERPRINT>`
 
-Remove an SSH key.
+Remove an SSH key by the fingerprint `start-cli ssh list` shows for it.
 
 ## WiFi
 
@@ -756,14 +805,7 @@ Disable kiosk mode.
 
 ## Disks
 
-List, repair, and format storage devices.
-
-### `start-cli disk list`
-
-List all disks and partitions. Unmountable partitions and EFI system
-partitions are omitted.
-
-- `--format` — Output format
+Repair and format storage devices.
 
 ### `start-cli disk repair`
 
@@ -801,6 +843,8 @@ Restart the server from diagnostic mode.
 
 Rebuild all containers from diagnostic mode.
 
+Off the server, prompts for the server password once one is set.
+
 ### `start-cli diagnostic disk forget <GUID>`
 
 Forget a disk so the system no longer expects it.
@@ -813,12 +857,16 @@ Repair a disk from diagnostic mode.
 
 Low-level access to the system database.
 
-### `start-cli db dump [-p <POINTER>] [PATH]`
+### `start-cli db dump [-p] [PATH]`
 
-Dump database contents, optionally filtered by JSON pointer.
+Dump the server's public database.
 
-- `-p, --pointer <PTR>` — JSON pointer to a specific value
+- `-p, --include-private` — Include the private database, which holds secrets such as keys and password hashes
 - `--format` — Output format
+- `PATH` — Read a database file directly instead of the running server. The whole file is dumped, private data included.
+
+> [!WARNING]
+> Never share a dump made with `-p` or `PATH`. Both contain secrets.
 
 ### `start-cli db apply <EXPR> [PATH]`
 
@@ -951,6 +999,14 @@ Set the registry's description (markdown), shown above its services in the marke
 - `--clear` — Remove the registry's description
 
 Over RPC, pass `null` in the setter's `description` field to clear it; a value sets it.
+
+### `start-cli registry info set-default-locale [DEFAULT_LOCALE] [--clear]`
+
+Set the locale, such as `en_US`, that the registry's own description, category names and OS release notes fall back to when a reader's language is missing. Supply either `DEFAULT_LOCALE` or `--clear`, but not both.
+
+- `--clear` — Remove the registry's default locale
+
+Over RPC, pass `null` in the setter's `defaultLocale` field to clear it; a value sets it.
 
 ### `start-cli registry info set-trust-signers [SIGNER...]`
 
@@ -1115,7 +1171,7 @@ List all OS versions.
 
 - `--format` — Output format
 
-### `start-cli registry os version add <VERSION> <HEADLINE> <RELEASE_NOTES> <SOURCE_VERSION>`
+### `start-cli registry os version add <VERSION> <RELEASE_NOTES> <SOURCE_VERSION>`
 
 Register a new OS version.
 

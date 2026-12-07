@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use crate::net::gateway::WIREGUARD_DEFAULT_MTU;
 use crate::prelude::*;
 use crate::tunnel::wg6;
 use crate::util::Invoke;
@@ -124,6 +125,9 @@ pub struct WgSubnetConfig {
     /// tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
     #[serde(default)]
     pub ipv6: Option<Ipv6Net>,
+    /// The DNS records this subnet's devices resolve.
+    #[serde(default)]
+    pub dns_records: crate::tunnel::db::DnsRecords,
 }
 
 rpc_toolkit::reflect_ts!(WgSubnetConfig);
@@ -211,6 +215,11 @@ pub enum WgClientKind {
 }
 
 rpc_toolkit::reflect_ts!(WgClientKind);
+impl WgClientKind {
+    pub(super) fn defaults_to_autoconfig(self) -> bool {
+        self == Self::Server
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -223,9 +232,8 @@ pub struct WgConfig {
     /// migration from the capability flags.
     #[serde(default)]
     pub kind: WgClientKind,
-    /// Whether this device may inject DNS records via RFC 2136. Off by default
-    /// — only enable for devices you trust (it lets the device add records to
-    /// the tunnel's DNS for every peer to resolve).
+    /// Whether this device may inject DNS records via RFC 2136 into its
+    /// subnet's catalog. Off by default.
     #[serde(default)]
     pub allow_dns_injection: bool,
     /// Whether this device may auto-create port forwards via PCP/IGD. Off by
@@ -242,19 +250,29 @@ pub struct WgConfig {
 
 rpc_toolkit::reflect_ts!(WgConfig);
 impl WgConfig {
+    fn generate_credentials() -> (Base64<WgKey>, Base64<[u8; 32]>) {
+        (Base64(WgKey::generate()), Base64(rand::random()))
+    }
+
     pub fn generate(name: InternedString, kind: WgClientKind) -> Self {
-        // A Server gets gateway-autoconfig on by default; a Client gets nothing.
-        let autoconfig = matches!(kind, WgClientKind::Server);
+        let (key, psk) = Self::generate_credentials();
+        let autoconfig = kind.defaults_to_autoconfig();
         Self {
             name,
-            key: Base64(WgKey::generate()),
-            psk: Base64(rand::random()),
+            key,
+            psk,
             kind,
             allow_dns_injection: autoconfig,
             allow_auto_port_forward: autoconfig,
             wan_ip: None,
         }
     }
+
+    /// The preshared key also backs the device's DNS update credential.
+    pub(super) fn rotate_credentials(&mut self) {
+        (self.key, self.psk) = Self::generate_credentials();
+    }
+
     pub fn server_peer_config<'a>(
         &'a self,
         addr: Ipv4Addr,
@@ -365,6 +383,7 @@ impl std::fmt::Display for ClientConfig {
             allowed = allowed,
             server_pubkey = self.server_pubkey.to_padded_string(),
             server_addr = self.server_addr,
+            mtu = WIREGUARD_DEFAULT_MTU,
         )
     }
 }
@@ -394,6 +413,7 @@ mod tests {
         assert!(cfg.contains("Address = 10.59.0.2/24"));
         assert!(cfg.contains("DNS = 10.59.0.1"));
         assert!(cfg.contains("AllowedIPs = 10.59.0.0/24"));
+        assert!(cfg.contains("MTU = 1280"));
         assert!(!cfg.contains("::"));
     }
 
@@ -444,6 +464,7 @@ mod tests {
         let rendered = server.server_config().to_string();
         // Server's own /128 (subnet .1) on its interface, at the prefix length.
         assert!(rendered.contains("2001:db8:abcd::a3b:1/64"));
+        assert!(rendered.contains("MTU = 1280"));
         assert!(rendered.contains("AllowedIPs = 10.59.0.2/32, 2001:db8:abcd::a3b:2/128"));
     }
 }
@@ -468,6 +489,7 @@ impl<'a> std::fmt::Display for ServerConfig<'a> {
             subnets = addresses.join(", "),
             server_port = server.port,
             server_privkey = server.key.to_padded_string(),
+            mtu = WIREGUARD_DEFAULT_MTU,
         )?;
         for cfg in server.subnets.0.values() {
             for (client_addr, peer) in &cfg.clients.0 {

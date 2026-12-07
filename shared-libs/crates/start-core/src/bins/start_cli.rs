@@ -13,7 +13,7 @@ use crate::util::logger::LOGGER;
 #[cfg(test)]
 mod tests;
 
-fn app() -> CliApp<CliContext, ClientConfig> {
+pub(crate) fn app() -> CliApp<CliContext, ClientConfig> {
     CliApp::new(
         |cfg: ClientConfig| Ok(CliContext::init(cfg.load()?)?),
         crate::main_api(),
@@ -125,6 +125,39 @@ fn diagnostic_update_accepts_trust_without_an_ignored_registry_argument() {
             .subcommand_matches("update")
             .unwrap()
             .get_flag("trust")
+    );
+}
+
+#[test]
+fn backup_history_cli_defaults_and_pagination() {
+    for (args, offset, limit) in [
+        (vec![], 0, 10),
+        (vec!["--offset", "10", "--limit", "5"], 10, 5),
+        (vec!["--limit", "0"], 0, 0),
+    ] {
+        let matches = app()
+            .into_command()
+            .try_get_matches_from(
+                ["start-cli", "backup", "history", "list"]
+                    .into_iter()
+                    .chain(args),
+            )
+            .unwrap();
+        let params = matches
+            .subcommand_matches("backup")
+            .unwrap()
+            .subcommand_matches("history")
+            .unwrap()
+            .subcommand_matches("list")
+            .unwrap();
+        assert_eq!(params.get_one::<usize>("offset"), Some(&offset));
+        assert_eq!(params.get_one::<usize>("limit"), Some(&limit));
+    }
+    assert!(
+        app()
+            .into_command()
+            .try_get_matches_from(["start-cli", "backup", "history", "list", "--limit", "-1"])
+            .is_err()
     );
 }
 

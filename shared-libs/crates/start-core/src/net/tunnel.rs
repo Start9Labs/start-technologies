@@ -12,6 +12,7 @@ use crate::db::model::Database;
 use crate::db::model::public::{
     GatewayType, IpInfo, NetworkInfo, NetworkInterfaceInfo, NetworkInterfaceType,
 };
+use crate::mcp::{EFFECT, Effect};
 use crate::net::host::all_hosts;
 use crate::prelude::*;
 
@@ -22,12 +23,14 @@ pub fn tunnel_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "add",
             from_fn_async(add_tunnel)
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .with_about("about.add-new-tunnel")
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
             "remove",
             from_fn_async(remove_tunnel)
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .no_display()
                 .with_about("about.remove-tunnel")
                 .with_call_remote::<CliContext>(),
@@ -35,6 +38,7 @@ pub fn tunnel_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "update",
             from_fn_async(update_tunnel)
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .no_display()
                 .with_about("about.update-tunnel")
                 .with_call_remote::<CliContext>(),
@@ -369,11 +373,8 @@ pub struct UpdateTunnelParams {
 rpc_toolkit::reflect_ts!(UpdateTunnelParams);
 rpc_toolkit::ts_export!(UpdateTunnelParams, namespaces = [""]);
 
-/// Replace the WireGuard config behind an existing gateway interface in place,
-/// keeping the gateway id and everything keyed to it (forwards, private/public
-/// domains). Used to re-issue a config — e.g. one that now carries a `DNS =`
-/// line. Applied via D-Bus Update2 + Device.Reapply, so the wg device is never
-/// torn down and the gateway (and the request riding its tunnel) survives.
+/// Preserves the gateway id, port forwards, and domains across config updates.
+/// MTU changes reconnect the gateway; other changes keep its connection active.
 pub async fn update_tunnel(
     ctx: RpcContext,
     UpdateTunnelParams { id, config }: UpdateTunnelParams,
@@ -402,7 +403,6 @@ pub async fn update_tunnel(
         ));
     }
 
-    // Reapply keeps the device carrying this RPC alive.
     crate::net::gateway::update_wireguard_config(id.as_str(), &config).await
 }
 

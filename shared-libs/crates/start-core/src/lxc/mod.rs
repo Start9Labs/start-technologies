@@ -8,40 +8,56 @@ use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::yajrc::RpcError;
-use rpc_toolkit::{RpcRequest, RpcResponse};
 use serde::{Deserialize, Serialize};
 use tokio::fs::ReadDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
-use crate::disk::mount::filesystem::idmapped::{IdMap, IdMapped};
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::{MountType, ReadOnly, ReadWrite};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
+use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
-use crate::rpc_continuations::{Guid, RpcContinuation};
 use crate::service::ServiceStats;
-use crate::util::io::{open_file, write_file_owned_atomic};
+use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
+
+mod filesystem;
+
+pub(crate) use filesystem::{BASE_IDMAP, service_filesystem, service_idmap, unshifted_filesystem};
+
+fn config_text(guid: &str, lang: &str) -> String {
+    format!(
+        include_str!("./config.template"),
+        guid = guid,
+        lang = lang,
+        id_from = BASE_IDMAP.from_id,
+        id_to = BASE_IDMAP.to_id,
+        id_count = BASE_IDMAP.range
+    )
+}
 
 const LXC_CONTAINER_DIR: &str = "/var/lib/lxc";
 const RPC_DIR: &str = "media/startos/rpc"; // must not be absolute path
 pub const CONTAINER_RPC_SERVER_SOCKET: &str = "service.sock"; // must not be absolute path
 pub const HOST_RPC_SERVER_SOCKET: &str = "host.sock"; // must not be absolute path
 const CONTAINER_DHCP_TIMEOUT: Duration = Duration::from_secs(30);
+const CRASH_LOG_CAP: u64 = 64 * crate::CAP_1_KiB as u64;
 const HARDWARE_ACCELERATION_PATHS: &[&str] = &["/dev/dri", "/dev/nvidia*", "/dev/kfd"];
 const USERSPACE_FILESYSTEM_PATHS: &[&str] = &["/dev/fuse"];
 const VIRTUAL_NETWORKING_PATHS: &[&str] = &["/dev/net/tun"];
 const HARDWARE_VIRTUALIZATION_PATHS: &[&str] = &["/dev/kvm"];
+
+#[cfg(all(test, target_os = "linux"))]
+mod gc_tests;
 
 /// Patterns that can still match at or beneath `path`.
 #[cfg(target_os = "linux")]
@@ -135,56 +151,85 @@ impl LxcManager {
         Ok(container)
     }
 
+    /// Kills and destroys untracked LXC containers.
+    ///
+    /// Fails when an untracked container may still be running; destroy failures are only logged.
+    /// Startup requires success before volume maintenance or service initialization.
     pub async fn gc(&self) -> Result<(), Error> {
+        let containers = self.containers.lock().await;
         let expected = BTreeSet::from_iter(
-            self.containers
-                .lock()
-                .await
+            containers
                 .iter()
                 .filter_map(|g| g.upgrade())
                 .map(|g| (*g).clone()),
         );
-        for container in String::from_utf8(
-            Command::new("lxc-ls")
-                .arg("-1")
-                .invoke(ErrorKind::Lxc)
-                .await?,
-        )?
-        .lines()
-        .map(|s| s.trim())
-        {
-            if !expected.contains(&ContainerId::try_from(container)?) {
-                let rootfs_path = Path::new(LXC_CONTAINER_DIR).join(container).join("rootfs");
-                if tokio::fs::metadata(&rootfs_path).await.is_ok() {
-                    unmount(
-                        Path::new(LXC_CONTAINER_DIR).join(container).join("rootfs"),
-                        true,
-                    )
-                    .await
-                    .log_err();
-                    if tokio_stream::wrappers::ReadDirStream::new(
-                        tokio::fs::read_dir(&rootfs_path).await?,
-                    )
-                    .count()
-                    .await
-                        > 0
-                    {
-                        return Err(Error::new(
-                            eyre!("{}", t!("lxc.mod.rootfs-not-empty")),
-                            ErrorKind::InvalidRequest,
-                        ));
-                    }
+        let running = lxc_ls(&["--running"]).await?;
+        let listed = lxc_ls(&[]).await?;
+        let mut errs = ErrorCollection::new();
+        for res in futures::future::join_all(listed.difference(&expected).map(|container| {
+            let running = running.contains(container);
+            async move {
+                if running {
+                    Command::new("lxc-stop")
+                        .arg("--kill")
+                        .arg("--name")
+                        .arg(&**container)
+                        .invoke(ErrorKind::Lxc)
+                        .await?;
                 }
-                Command::new("lxc-destroy")
-                    .arg("--force")
-                    .arg("--name")
-                    .arg(container)
-                    .invoke(ErrorKind::Lxc)
-                    .await?;
+                destroy_stopped(container).await.log_err();
+                Ok::<_, Error>(())
             }
+        }))
+        .await
+        {
+            errs.handle(res);
         }
-        Ok(())
+        drop(containers);
+        errs.into_result()
     }
+}
+
+async fn lxc_ls(filter: &[&str]) -> Result<BTreeSet<ContainerId>, Error> {
+    String::from_utf8(
+        Command::new("lxc-ls")
+            .arg("-1")
+            .args(filter)
+            .invoke(ErrorKind::Lxc)
+            .await?,
+    )?
+    .lines()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|s| Ok(ContainerId::try_from(s)?))
+    .collect()
+}
+
+/// Refuses to destroy a container whose rootfs still holds files after unmounting.
+async fn destroy_stopped(container: &ContainerId) -> Result<(), Error> {
+    let rootfs_path = Path::new(LXC_CONTAINER_DIR)
+        .join(&**container)
+        .join("rootfs");
+    if tokio::fs::metadata(&rootfs_path).await.is_ok() {
+        unmount(&rootfs_path, true).await.log_err();
+        if tokio_stream::wrappers::ReadDirStream::new(tokio::fs::read_dir(&rootfs_path).await?)
+            .count()
+            .await
+            > 0
+        {
+            return Err(Error::new(
+                eyre!("{}", t!("lxc.mod.rootfs-not-empty")),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    }
+    Command::new("lxc-destroy")
+        .arg("--force")
+        .arg("--name")
+        .arg(&**container)
+        .invoke(ErrorKind::Lxc)
+        .await?;
+    Ok(())
 }
 
 pub struct LxcContainer {
@@ -192,7 +237,7 @@ pub struct LxcContainer {
     rootfs: OverlayGuard<TmpMountGuard>,
     pub guid: Arc<ContainerId>,
     rpc_bind: TmpMountGuard,
-    log_mount: Option<MountGuard>,
+    log_mount: Option<ConfinedMount>,
     config: LxcConfig,
     exited: bool,
 }
@@ -207,22 +252,14 @@ impl LxcContainer {
         let machine_id = hex::encode(rand::random::<[u8; 16]>());
         let container_dir = Path::new(LXC_CONTAINER_DIR).join(&*guid);
         tokio::fs::create_dir_all(&container_dir).await?;
-        let config_str = format!(
-            include_str!("./config.template"),
-            guid = &*guid,
-            lang = &lang,
-        );
+        let config_str = config_text(&guid, &lang);
         tokio::fs::write(container_dir.join("config"), config_str).await?;
         let rootfs_dir = container_dir.join("rootfs");
         let rootfs = OverlayGuard::mount(
             TmpMountGuard::mount(
-                &IdMapped::new(
+                &service_filesystem(
                     BlockDev::new("/usr/lib/startos/container-runtime/rootfs.squashfs"),
-                    vec![IdMap {
-                        from_id: 0,
-                        to_id: 100000,
-                        range: 65536,
-                    }],
+                    &[],
                 ),
                 ReadOnly,
             )
@@ -231,29 +268,29 @@ impl LxcContainer {
         )
         .await?;
         Command::new("chown")
-            .arg("100000:100000")
+            .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
             .arg(&rootfs_dir)
             .invoke(ErrorKind::Filesystem)
             .await?;
         write_file_owned_atomic(
             rootfs_dir.join("etc/machine-id"),
             format!("{machine_id}\n"),
-            100000,
-            100000,
+            BASE_IDMAP.to_id,
+            BASE_IDMAP.to_id,
         )
         .await?;
         write_file_owned_atomic(
             rootfs_dir.join("etc/hostname"),
             format!("{guid}\n"),
-            100000,
-            100000,
+            BASE_IDMAP.to_id,
+            BASE_IDMAP.to_id,
         )
         .await?;
         write_file_owned_atomic(
             rootfs_dir.join("etc/default/locale"),
             format!("LANG={lang}\n"),
-            100000,
-            100000,
+            BASE_IDMAP.to_id,
+            BASE_IDMAP.to_id,
         )
         .await?;
         Command::new("sed")
@@ -272,17 +309,22 @@ impl LxcContainer {
         let rpc_bind = TmpMountGuard::mount(&Bind::new(rpc_dir), ReadWrite).await?;
         Command::new("chown")
             .arg("-R")
-            .arg("100000:100000")
+            .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
             .arg(rpc_bind.path())
             .invoke(ErrorKind::Filesystem)
             .await?;
         let log_mount = if let Some(path) = log_mount {
-            let log_mount_point = rootfs_dir.join("var/log/journal").join(machine_id);
-            let log_mount =
-                MountGuard::mount(&Bind::new(path), &log_mount_point, MountType::ReadWrite).await?;
+            let log_mount = ConfinedMount::mount(
+                &Bind::new(path),
+                &confined_fs::Dir::open(&rootfs_dir)?,
+                &Path::new("var/log/journal").join(&machine_id),
+                MountType::ReadWrite,
+            )
+            .await?;
+            let log_mount_point = log_mount.path().to_owned();
             Command::new("chown")
-                // This was needed as 100999 because the group id of journald
-                .arg("100000:100999")
+                // systemd-journal's container GID is 999.
+                .arg(format!("{}:{}", BASE_IDMAP.to_id, BASE_IDMAP.to_id + 999))
                 .arg(&log_mount_point)
                 .invoke(crate::ErrorKind::Filesystem)
                 .await?;
@@ -385,18 +427,29 @@ impl LxcContainer {
         self.rootfs.path()
     }
 
+    async fn info(&self, field: &str) -> Result<String, Error> {
+        Ok(String::from_utf8(
+            Command::new("lxc-info")
+                .arg("--name")
+                .arg(&**self.guid)
+                .arg(field)
+                .invoke(ErrorKind::Lxc)
+                .await?,
+        )?)
+    }
+
+    pub(crate) async fn pid(&self) -> Result<u32, Error> {
+        self.info("-pH")
+            .await?
+            .trim()
+            .parse::<u32>()
+            .with_kind(ErrorKind::Lxc)
+    }
+
     pub async fn ip(&self) -> Result<Ipv4Addr, Error> {
         let start = Instant::now();
-        let guid: &str = &self.guid;
         loop {
-            let output = String::from_utf8(
-                Command::new("lxc-info")
-                    .arg("--name")
-                    .arg(guid)
-                    .arg("-iH")
-                    .invoke(ErrorKind::Docker)
-                    .await?,
-            )?;
+            let output = self.info("-iH").await?;
             for line in output.lines() {
                 if let Ok(ip) = line.trim().parse() {
                     return Ok(ip);
@@ -430,14 +483,7 @@ impl LxcContainer {
         let start = Instant::now();
         let guid: &str = &self.guid;
         loop {
-            let output = String::from_utf8(
-                Command::new("lxc-info")
-                    .arg("--name")
-                    .arg(guid)
-                    .arg("-iH")
-                    .invoke(ErrorKind::Docker)
-                    .await?,
-            )?;
+            let output = self.info("-iH").await?;
             if let Some(ula) = output.lines().find_map(|line| {
                 line.trim()
                     .parse::<Ipv6Addr>()
@@ -499,24 +545,7 @@ impl LxcContainer {
             log_mount.unmount(false).await?;
         }
         self.rootfs.take().unmount(true).await?;
-        let rootfs_path = self.rootfs_dir();
-        if tokio::fs::metadata(&rootfs_path).await.is_ok()
-            && tokio_stream::wrappers::ReadDirStream::new(tokio::fs::read_dir(&rootfs_path).await?)
-                .count()
-                .await
-                > 0
-        {
-            return Err(Error::new(
-                eyre!("{}", t!("lxc.mod.rootfs-not-empty")),
-                ErrorKind::InvalidRequest,
-            ));
-        }
-        Command::new("lxc-destroy")
-            .arg("--force")
-            .arg("--name")
-            .arg(&**self.guid)
-            .invoke(ErrorKind::Lxc)
-            .await?;
+        destroy_stopped(&self.guid).await?;
 
         #[allow(unused_assignments)]
         {
@@ -583,7 +612,7 @@ impl LxcContainer {
                     .with_ctx(|_| (ErrorKind::Filesystem, format!("mkdir -p {p:?}")))?;
                 for p in parent.ancestors() {
                     Command::new("chown")
-                        .arg("100000:100000")
+                        .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
                         .arg(media_dev.join(p))
                         .invoke(ErrorKind::Filesystem)
                         .await?;
@@ -599,7 +628,7 @@ impl LxcContainer {
                 .invoke(ErrorKind::Filesystem)
                 .await?;
             Command::new("chown")
-                .arg("100000:100000")
+                .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
                 .arg(&target_path)
                 .invoke(ErrorKind::Filesystem)
                 .await?;
@@ -646,7 +675,7 @@ impl LxcContainer {
                 .invoke(ErrorKind::Filesystem)
                 .await?;
             Command::new("chown")
-                .arg("100000:100000")
+                .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
                 .arg(&target_path)
                 .invoke(ErrorKind::Filesystem)
                 .await?;
@@ -669,9 +698,17 @@ impl Drop for LxcContainer {
             if let Some(manager) = self.manager.upgrade() {
                 tokio::spawn(async move {
                     if let Err(e) = async {
-                        let err_path = rootfs.path().join("var/log/containerRuntime.err");
-                        if tokio::fs::metadata(&err_path).await.is_ok() {
-                            let mut lines = BufReader::new(open_file(&err_path).await?).lines();
+                        let root = confined_fs::Dir::open(rootfs.path())?;
+                        let log = crate::util::io::blocking_fs(move || {
+                            match root.open_file("var/log/containerRuntime.err") {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                                file => file.map(Some),
+                            }
+                        })
+                        .await?;
+                        if let Some(log) = log {
+                            let log = tokio::fs::File::from_std(log).take(CRASH_LOG_CAP);
+                            let mut lines = BufReader::new(log).lines();
                             while let Some(line) = lines.next_line().await? {
                                 let container = &**guid;
                                 tracing::error!(container, "{}", line);
@@ -728,63 +765,6 @@ impl LxcConfig {
     }
 }
 
-pub async fn connect(ctx: &RpcContext, container: &LxcContainer) -> Result<Guid, Error> {
-    use axum::extract::ws::Message;
-
-    let rpc = container.connect_rpc(Some(Duration::from_secs(30))).await?;
-    let guid = Guid::new();
-    ctx.rpc_continuations
-        .add(
-            guid.clone(),
-            RpcContinuation::ws(
-                |mut ws| async move {
-                    if let Err(e) = async {
-                        loop {
-                            match ws.recv().await {
-                                None => break,
-                                Some(Ok(Message::Text(txt))) => {
-                                    let mut id = None;
-                                    let result = async {
-                                        let req: RpcRequest =
-                                            serde_json::from_str(&txt).map_err(|e| RpcError {
-                                                data: Some(serde_json::Value::String(
-                                                    e.to_string(),
-                                                )),
-                                                ..rpc_toolkit::yajrc::PARSE_ERROR
-                                            })?;
-                                        id = req.id;
-                                        rpc.request(req.method, req.params).await
-                                    }
-                                    .await;
-                                    ws.send(Message::Text(
-                                        serde_json::to_string(&RpcResponse { id, result })
-                                            .with_kind(ErrorKind::Serialization)?
-                                            .into(),
-                                    ))
-                                    .await
-                                    .with_kind(ErrorKind::Network)?;
-                                }
-                                Some(Ok(_)) => (),
-                                Some(Err(e)) => {
-                                    return Err(Error::new(e, ErrorKind::Network));
-                                }
-                            }
-                        }
-                        Ok::<_, Error>(())
-                    }
-                    .await
-                    {
-                        tracing::error!("{e}");
-                        tracing::debug!("{e:?}");
-                    }
-                },
-                Duration::from_secs(30),
-            ),
-        )
-        .await;
-    Ok(guid)
-}
-
 pub async fn stats(ctx: RpcContext) -> Result<BTreeMap<PackageId, Option<ServiceStats>>, Error> {
     let ids = ctx.db.peek().await.as_public().as_package_data().keys()?;
 
@@ -810,6 +790,22 @@ mod test {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn config_renders_the_base_namespace_mapping() {
+        let config = config_text("test-container", "C.UTF-8");
+        assert!(
+            config
+                .lines()
+                .any(|line| line == "lxc.idmap = u 0 100000 65536")
+        );
+        assert!(
+            config
+                .lines()
+                .any(|line| line == "lxc.idmap = g 0 100000 65536")
+        );
+        assert!(config.contains("test-container"));
+    }
 
     const DEV: &[&str] = &[
         "/dev/dri/card0",

@@ -16,9 +16,9 @@ Because Android never performs mDNS on a VPN. A `.local` name is an mDNS name: n
 
 Every config StartTunnel generates (since 1.1.0) includes a `DNS =` line pointing at the tunnel's resolver. With that line in place, all name resolution moves to the tunnel while it's up: the `.local` query arrives at StartTunnel as ordinary DNS, StartTunnel has no record for it, and the upstream resolver answers NXDOMAIN. A config imported to your phone before then has no `DNS =` line, so its name resolution stays on Wi-Fi and `.local` keeps working — until you re-scan or re-import a freshly generated config. Only name resolution is affected either way; routing is untouched, which is why the device's LAN IP still works.
 
-A connected StartOS server (0.4.0-beta.10 or later) fixes this automatically: it injects a DNS record for its own `.local` name into StartTunnel over the tunnel, so the name resolves through the tunnel's resolver — from anywhere the tunnel reaches, not just at home. This happens whenever the server's device has **DNS injection** enabled, which is the default for a Server (see [DNS Records](dns-records.md)); you normally don't need to do anything.
+A connected StartOS server (0.4.0-beta.10 or later) fixes this automatically: it injects a DNS record for its own `.local` name into StartTunnel over the tunnel, so the name resolves through the tunnel's resolver for the devices on the server's subnet — from anywhere the tunnel reaches, not just at home. This happens whenever the server's device has **DNS injection** enabled, which is the default for a Server (see [DNS Records](dns-records.md)); you normally don't need to do anything.
 
-If DNS injection is turned off for that server, or the `.local` device isn't a StartOS server, add the record by hand instead. On the [DNS Records](dns-records.md) page, add an **A** record mapping the `.local` hostname to the device's LAN IP; this restores the pre-`DNS =` behavior, with traffic flowing directly over your local network while you're on it. A private domain is another option — like `.local`, its records are injected automatically and resolve from anywhere the tunnel does.
+If DNS injection is turned off for that server, or the `.local` device isn't a StartOS server, add the record by hand instead. On the [DNS Records](dns-records.md) page, add an **A** record on the device's subnet mapping the `.local` hostname to the device's LAN IP; this restores the pre-`DNS =` behavior, with traffic flowing directly over your local network while you're on it. A private domain is another option — like `.local`, its records are injected automatically and resolve from anywhere the tunnel does.
 
 ## Can I run other services on the same VPS?
 
@@ -35,6 +35,10 @@ SSH into your VPS and, as `root`, run:
 ```
 start-tunnel auth reset-password
 ```
+
+## Login says there have been too many attempts
+
+StartTunnel limits password attempts, and someone guessing your password can use them all up. Select **Sign in from the command line** under the error. Run the command it shows on your VPS as `root`, then select **Continue**. The command enrolls this browser without a password, so the UI works normally even while the guessing continues.
 
 ## What if Start9 goes away?
 

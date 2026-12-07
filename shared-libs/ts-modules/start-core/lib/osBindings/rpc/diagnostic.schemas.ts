@@ -16,70 +16,46 @@ export const CapabilityVerdict: z.ZodObject<{
   /**
    * `None` = never probed.
    */
-  supported: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodBoolean>>,
-    z.ZodNullable<z.ZodBoolean>
-  >
-  at: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  supported: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
+  at: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * `None` = never probed.
    */
-  supported: wire(
-    z.boolean().nullable().optional(),
-    z.boolean().nullable(),
-  ).meta({
-    description: '`None` = never probed.',
-  }),
-  at: wire(z.string().nullable().optional(), z.string().nullable()),
+  supported: z
+    .boolean()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: '`None` = never probed.',
+    }),
+  at: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'CapabilityVerdict',
 })
-export const DiagnosticUpdateSystemParams: z.ZodCodec<
-  z.ZodObject<{
-    /**
-     * Accepts an untrusted signer without skipping signature or integrity verification.
-     */
-    trust: z.ZodOptional<z.ZodBoolean>
-    targetVersion: z.ZodOptional<z.ZodNullable<z.ZodString>>
-    progress: z.ZodOptional<z.ZodBoolean>
-  }>,
-  z.ZodObject<{
-    /**
-     * Accepts an untrusted signer without skipping signature or integrity verification.
-     */
-    trust: z.ZodBoolean
-    targetVersion: z.ZodNullable<z.ZodString>
-    progress: z.ZodBoolean
-  }>
-> = /* @__PURE__ */ wire(
-  object({
-    /**
-     * Accepts an untrusted signer without skipping signature or integrity verification.
-     */
-    trust: z.boolean().optional().meta({
-      description:
-        'Accepts an untrusted signer without skipping signature or integrity verification.',
-    }),
-    targetVersion: z.string().nullable().optional(),
-    progress: z.boolean().optional(),
+
+/**
+ * Credential for a diagnostic command that changes the server.
+ */
+export const DiagnosticPasswordParams: z.ZodObject<{
+  /**
+   * The server password. Unnecessary on the server itself, or before a password is set.
+   */
+  password: z.ZodOptional<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  /**
+   * The server password. Unnecessary on the server itself, or before a password is set.
+   */
+  password: z.string().nullable().optional().meta({
+    description:
+      'The server password. Unnecessary on the server itself, or before a password is set.',
   }),
-  object({
-    /**
-     * Accepts an untrusted signer without skipping signature or integrity verification.
-     */
-    trust: z.boolean().meta({
-      description:
-        'Accepts an untrusted signer without skipping signature or integrity verification.',
-    }),
-    targetVersion: z.string().nullable(),
-    progress: z.boolean(),
-  }),
-).meta({
-  id: 'DiagnosticUpdateSystemParams',
+}).meta({
+  id: 'DiagnosticPasswordParams',
+  description: 'Credential for a diagnostic command that changes the server.',
 })
 export const DnsSource: z.ZodEnum<{
   gateway: 'gateway'
@@ -126,6 +102,17 @@ export const LogEntry: z.ZodObject<{
 }).meta({
   id: 'LogEntry',
 })
+export const NamedProgress: z.ZodObject<{
+  name: z.ZodString
+  progress: typeof Progress
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  get progress(): typeof Progress {
+    return Progress
+  },
+}).meta({
+  id: 'NamedProgress',
+})
 export const NetworkInterfaceType: z.ZodEnum<{
   ethernet: 'ethernet'
   wireless: 'wireless'
@@ -140,6 +127,10 @@ export const NetworkInterfaceType: z.ZodEnum<{
 export const PackageId: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
   id: 'PackageId',
 })
+export const ProgressUnits: z.ZodEnum<{ bytes: 'bytes'; steps: 'steps' }> =
+  /* @__PURE__ */ z.enum(['bytes', 'steps']).meta({
+    id: 'ProgressUnits',
+  })
 export const QueryDnsParams: z.ZodObject<{ fqdn: z.ZodString }> =
   /* @__PURE__ */ object({ fqdn: z.string() }).meta({
     id: 'QueryDnsParams',
@@ -151,21 +142,76 @@ export const QueryDnsParams: z.ZodObject<{ fqdn: z.ZodString }> =
  * IPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.
  */
 export const QueryDnsRes: z.ZodObject<{
-  ipv4: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ipv6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ipv4: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  ipv4: wire(z.string().nullable().optional(), z.string().nullable()),
-  ipv6: wire(z.string().nullable().optional(), z.string().nullable()),
+  ipv4: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ipv6: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'QueryDnsRes',
   description:
     "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.",
+})
+export const DiagnosticUpdateSystemParams: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      /**
+       * Accepts an untrusted signer without skipping signature or integrity verification.
+       */
+      trust: z.ZodOptional<z.ZodBoolean>
+      targetVersion: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      progress: z.ZodOptional<z.ZodBoolean>
+    }>,
+    typeof DiagnosticPasswordParams
+  >,
+  z.ZodIntersection<
+    z.ZodObject<{
+      /**
+       * Accepts an untrusted signer without skipping signature or integrity verification.
+       */
+      trust: z.ZodBoolean
+      targetVersion: z.ZodNullable<z.ZodString>
+      progress: z.ZodBoolean
+    }>,
+    typeof DiagnosticPasswordParams
+  >
+> = /* @__PURE__ */ wire(
+  z.intersection(
+    object({
+      /**
+       * Accepts an untrusted signer without skipping signature or integrity verification.
+       */
+      trust: z.boolean().optional().meta({
+        description:
+          'Accepts an untrusted signer without skipping signature or integrity verification.',
+      }),
+      targetVersion: z.string().nullable().optional(),
+      progress: z.boolean().optional(),
+    }),
+    DiagnosticPasswordParams,
+  ),
+  z.intersection(
+    object({
+      /**
+       * Accepts an untrusted signer without skipping signature or integrity verification.
+       */
+      trust: z.boolean().meta({
+        description:
+          'Accepts an untrusted signer without skipping signature or integrity verification.',
+      }),
+      targetVersion: z.string().nullable(),
+      progress: z.boolean(),
+    }),
+    DiagnosticPasswordParams,
+  ),
+).meta({
+  id: 'DiagnosticUpdateSystemParams',
 })
 
 /**
@@ -174,23 +220,31 @@ export const QueryDnsRes: z.ZodObject<{
  * Without an override or gateway-provided resolvers, the public fallback is used.
  */
 export const DnsSettings: z.ZodObject<{
-  staticServers: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>,
-    z.ZodNullable<z.ZodArray<z.ZodString>>
-  >
+  staticServers: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
   servers: z.ZodArray<z.ZodString>
   source: typeof DnsSource
 }> = /* @__PURE__ */ object({
-  staticServers: wire(
-    z.array(z.string()).nullable().optional(),
-    z.array(z.string()).nullable(),
-  ),
+  staticServers: z
+    .array(z.string())
+    .nullable()
+    .default(() => null),
   servers: z.array(z.string()),
   source: DnsSource,
 }).meta({
   id: 'DnsSettings',
   description:
     'Per-gateway DNS intent and effective upstreams. `static_servers` is the persisted\noverride; `servers` and `source` are derived from it and the link configuration.\nWithout an override or gateway-provided resolvers, the public fallback is used.',
+})
+export const FullProgress: z.ZodObject<{
+  overall: typeof Progress
+  phases: z.ZodArray<typeof NamedProgress>
+}> = /* @__PURE__ */ object({
+  get overall(): typeof Progress {
+    return Progress
+  },
+  phases: z.array(NamedProgress),
+}).meta({
+  id: 'FullProgress',
 })
 
 /**
@@ -229,87 +283,94 @@ export const GatewayPortMapCapabilities: z.ZodObject<{
 export const IpInfo: z.ZodObject<{
   name: z.ZodString
   scopeId: z.ZodInt
-  deviceType: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<typeof NetworkInterfaceType>>,
-    z.ZodNullable<typeof NetworkInterfaceType>
-  >
+  deviceType: z.ZodDefault<z.ZodNullable<typeof NetworkInterfaceType>>
   subnets: z.ZodArray<z.ZodString>
   lanIp: z.ZodArray<z.ZodString>
-  wanIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
   ntpServers: z.ZodArray<z.ZodString>
   dnsServers: z.ZodArray<z.ZodString>
   /**
    * Lowest IPv4 default-route metric in `main`, or `None` when absent.
    */
-  defaultRouteV4: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  defaultRouteV4: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
    * Lowest IPv6 default-route metric in `main`, or `None` when absent.
    */
-  defaultRouteV6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  defaultRouteV6: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   scopeId: z.int(),
-  deviceType: wire(
-    NetworkInterfaceType.nullable().optional(),
-    NetworkInterfaceType.nullable(),
-  ),
+  deviceType: NetworkInterfaceType.nullable().default(() => null),
   subnets: z.array(z.string()),
   lanIp: z.array(z.string()),
-  wanIp: wire(z.string().nullable().optional(), z.string().nullable()),
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null),
   ntpServers: z.array(z.string()),
   dnsServers: z.array(z.string()),
   /**
    * Lowest IPv4 default-route metric in `main`, or `None` when absent.
    */
-  defaultRouteV4: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Lowest IPv4 default-route metric in `main`, or `None` when absent.',
-  }),
+  defaultRouteV4: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Lowest IPv4 default-route metric in `main`, or `None` when absent.',
+    }),
   /**
    * Lowest IPv6 default-route metric in `main`, or `None` when absent.
    */
-  defaultRouteV6: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Lowest IPv6 default-route metric in `main`, or `None` when absent.',
-  }),
+  defaultRouteV6: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Lowest IPv6 default-route metric in `main`, or `None` when absent.',
+    }),
 }).meta({
   id: 'IpInfo',
 })
 export const LogFollowResponse: z.ZodObject<{
-  startCursor: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  guid: typeof Guid
+  startCursor: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Present for ordinary replies; typed observations use same-ID events.
+   */
+  guid: z.ZodDefault<z.ZodNullable<typeof Guid>>
 }> = /* @__PURE__ */ object({
-  startCursor: wire(z.string().nullable().optional(), z.string().nullable()),
-  guid: Guid,
+  startCursor: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Present for ordinary replies; typed observations use same-ID events.
+   */
+  guid: Guid.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Present for ordinary replies; typed observations use same-ID events.',
+    }),
 }).meta({
   id: 'LogFollowResponse',
 })
 export const LogResponse: z.ZodObject<{
   entries: z.ZodArray<typeof LogEntry>
-  startCursor: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  endCursor: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  startCursor: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  endCursor: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   entries: z.array(LogEntry),
-  startCursor: wire(z.string().nullable().optional(), z.string().nullable()),
-  endCursor: wire(z.string().nullable().optional(), z.string().nullable()),
+  startCursor: z
+    .string()
+    .nullable()
+    .default(() => null),
+  endCursor: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'LogResponse',
 })
@@ -322,17 +383,25 @@ export const RequiresPackageId: z.ZodObject<{ package: typeof PackageId }> =
     id: 'RequiresPackageId',
   })
 export const UpdateSystemRes: z.ZodObject<{
-  target: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  progress: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<typeof Guid>>,
-    z.ZodNullable<typeof Guid>
-  >
+  target: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Legacy progress continuation, absent for rpcstream observers.
+   */
+  progress: z.ZodDefault<z.ZodNullable<typeof Guid>>
 }> = /* @__PURE__ */ object({
-  target: wire(z.string().nullable().optional(), z.string().nullable()),
-  progress: wire(Guid.nullable().optional(), Guid.nullable()),
+  target: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Legacy progress continuation, absent for rpcstream observers.
+   */
+  progress: Guid.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Legacy progress continuation, absent for rpcstream observers.',
+    }),
 }).meta({
   id: 'UpdateSystemRes',
 })
@@ -429,6 +498,37 @@ export const NetworkInterfaceInfo: z.ZodCodec<
 ).meta({
   id: 'NetworkInterfaceInfo',
 })
+export const Progress: z.ZodUnion<
+  readonly [
+    z.ZodNull,
+    z.ZodBoolean,
+    z.ZodObject<{
+      done: z.ZodInt
+      total: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+      units: z.ZodDefault<z.ZodNullable<typeof ProgressUnits>>
+    }>,
+    typeof FullProgress,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    z.null(),
+    z.boolean(),
+    object({
+      done: z.int(),
+      total: z
+        .int()
+        .nullable()
+        .default(() => null),
+      units: ProgressUnits.nullable().default(() => null),
+    }),
+    FullProgress.meta({
+      description:
+        'A sub-tree of progress. Used by `NamedProgress.progress` so a phase\ncan carry its own `FullProgress` with sub-phases. Producers are\nexpected to keep `FullProgress.overall` scalar (not nested again).',
+    }),
+  ])
+  .meta({
+    id: 'Progress',
+  })
 export const NetworkGatewayInfo: z.ZodObject<{
   id: typeof GatewayId
   info: typeof NetworkInterfaceInfo
@@ -449,10 +549,7 @@ export const DnsStatus: z.ZodObject<{
   /**
    * Present only before stored network policy takes authority.
    */
-  gateway: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<typeof NetworkGatewayInfo>>,
-    z.ZodNullable<typeof NetworkGatewayInfo>
-  >
+  gateway: z.ZodDefault<z.ZodNullable<typeof NetworkGatewayInfo>>
 }> = /* @__PURE__ */ object({
   /**
    * True until stored network policy takes authority.
@@ -463,12 +560,11 @@ export const DnsStatus: z.ZodObject<{
   /**
    * Present only before stored network policy takes authority.
    */
-  gateway: wire(
-    NetworkGatewayInfo.nullable().optional(),
-    NetworkGatewayInfo.nullable(),
-  ).meta({
-    description: 'Present only before stored network policy takes authority.',
-  }),
+  gateway: NetworkGatewayInfo.nullable()
+    .default(() => null)
+    .meta({
+      description: 'Present only before stored network policy takes authority.',
+    }),
 }).meta({
   id: 'DnsStatus',
   description: 'Active DNS authority and its bootstrap gateway.',
@@ -479,24 +575,29 @@ export const Api = {
     auth: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
-        session: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+        key: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
         token: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
       },
     },
     backup: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
+        history: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
         target: {
           _PARAMS: /* @__PURE__ */ empty,
           _CHILDREN: {
             cifs: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
           },
         },
+        volume: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
       },
     },
     db: {
       _PARAMS: /* @__PURE__ */ empty,
-      _CHILDREN: { put: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} } },
+      _CHILDREN: {
+        put: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+        subscription: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+      },
     },
     diagnostic: {
       _PARAMS: /* @__PURE__ */ empty,
@@ -505,12 +606,16 @@ export const Api = {
           _PARAMS: /* @__PURE__ */ empty,
           _CHILDREN: {
             forget: {
-              _PARAMS: /* @__PURE__ */ empty,
+              _PARAMS: /* @__PURE__ */ DiagnosticPasswordParams,
               _RETURN: /* @__PURE__ */ z.null(),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
             repair: {
-              _PARAMS: /* @__PURE__ */ empty,
+              _PARAMS: /* @__PURE__ */ DiagnosticPasswordParams,
               _RETURN: /* @__PURE__ */ z.null(),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
           },
         },
@@ -521,115 +626,143 @@ export const Api = {
             message: z.string(),
             data: z.unknown().optional(),
           }),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'kernel-logs': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             object({
-              limit: wire(z.int().nullable().optional(), z.int().nullable()),
-              cursor: wire(
-                z.string().nullable().optional(),
-                z.string().nullable(),
-              ),
-              boot: wire(
-                z.union([z.number(), z.string()]).nullable().optional(),
-                z.union([z.number(), z.string()]).nullable(),
-              ),
-              before: wire(z.boolean().optional(), z.boolean()),
+              limit: z
+                .int()
+                .nullable()
+                .default(() => null),
+              cursor: z
+                .string()
+                .nullable()
+                .default(() => null),
+              boot: z
+                .union([
+                  z.number().int().min(-2147483648).max(2147483647),
+                  z.string(),
+                ])
+                .nullable()
+                .default(() => null),
+              before: z.boolean().default(() => false),
             }),
             empty,
           ),
           _RETURN: /* @__PURE__ */ LogResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
           _CHILDREN: {
             follow: {
               _PARAMS: /* @__PURE__ */ z.intersection(
                 object({
-                  limit: wire(
-                    z.int().nullable().optional(),
-                    z.int().nullable(),
-                  ),
-                  cursor: wire(
-                    z.string().nullable().optional(),
-                    z.string().nullable(),
-                  ),
-                  boot: wire(
-                    z.union([z.number(), z.string()]).nullable().optional(),
-                    z.union([z.number(), z.string()]).nullable(),
-                  ),
-                  before: wire(z.boolean().optional(), z.boolean()),
+                  limit: z
+                    .int()
+                    .nullable()
+                    .default(() => null),
+                  cursor: z
+                    .string()
+                    .nullable()
+                    .default(() => null),
+                  boot: z
+                    .union([
+                      z.number().int().min(-2147483648).max(2147483647),
+                      z.string(),
+                    ])
+                    .nullable()
+                    .default(() => null),
+                  before: z.boolean().default(() => false),
                 }),
                 empty,
               ),
               _RETURN: /* @__PURE__ */ LogFollowResponse,
+              _ITEM: /* @__PURE__ */ LogEntry,
+              _FINAL: /* @__PURE__ */ z.null(),
             },
           },
         },
         logs: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             object({
-              limit: wire(z.int().nullable().optional(), z.int().nullable()),
-              cursor: wire(
-                z.string().nullable().optional(),
-                z.string().nullable(),
-              ),
-              boot: wire(
-                z.union([z.number(), z.string()]).nullable().optional(),
-                z.union([z.number(), z.string()]).nullable(),
-              ),
-              before: wire(z.boolean().optional(), z.boolean()),
+              limit: z
+                .int()
+                .nullable()
+                .default(() => null),
+              cursor: z
+                .string()
+                .nullable()
+                .default(() => null),
+              boot: z
+                .union([
+                  z.number().int().min(-2147483648).max(2147483647),
+                  z.string(),
+                ])
+                .nullable()
+                .default(() => null),
+              before: z.boolean().default(() => false),
             }),
             empty,
           ),
           _RETURN: /* @__PURE__ */ LogResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
           _CHILDREN: {
             follow: {
               _PARAMS: /* @__PURE__ */ z.intersection(
                 object({
-                  limit: wire(
-                    z.int().nullable().optional(),
-                    z.int().nullable(),
-                  ),
-                  cursor: wire(
-                    z.string().nullable().optional(),
-                    z.string().nullable(),
-                  ),
-                  boot: wire(
-                    z.union([z.number(), z.string()]).nullable().optional(),
-                    z.union([z.number(), z.string()]).nullable(),
-                  ),
-                  before: wire(z.boolean().optional(), z.boolean()),
+                  limit: z
+                    .int()
+                    .nullable()
+                    .default(() => null),
+                  cursor: z
+                    .string()
+                    .nullable()
+                    .default(() => null),
+                  boot: z
+                    .union([
+                      z.number().int().min(-2147483648).max(2147483647),
+                      z.string(),
+                    ])
+                    .nullable()
+                    .default(() => null),
+                  before: z.boolean().default(() => false),
                 }),
                 empty,
               ),
               _RETURN: /* @__PURE__ */ LogFollowResponse,
+              _ITEM: /* @__PURE__ */ LogEntry,
+              _FINAL: /* @__PURE__ */ z.null(),
             },
           },
         },
         rebuild: {
-          _PARAMS: /* @__PURE__ */ empty,
+          _PARAMS: /* @__PURE__ */ DiagnosticPasswordParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         restart: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         update: {
           _PARAMS: /* @__PURE__ */ DiagnosticUpdateSystemParams,
           _RETURN: /* @__PURE__ */ UpdateSystemRes,
+          _ITEM: /* @__PURE__ */ FullProgress,
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
-    disk: {
-      _PARAMS: /* @__PURE__ */ empty,
-      _CHILDREN: {
-        repair: {
-          _PARAMS: /* @__PURE__ */ empty,
-          _RETURN: /* @__PURE__ */ z.null(),
-        },
-      },
-    },
+    disk: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     'git-info': {
       _PARAMS: /* @__PURE__ */ empty,
       _RETURN: /* @__PURE__ */ z.string(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
     },
     init: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     kiosk: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
@@ -643,21 +776,20 @@ export const Api = {
             query: {
               _PARAMS: /* @__PURE__ */ z.intersection(
                 z.intersection(
-                  object({
-                    format: wire(
-                      IoFormat.nullable().optional(),
-                      IoFormat.nullable(),
-                    ),
-                  }),
+                  object({ format: IoFormat.nullable().default(() => null) }),
                   empty,
                 ),
                 QueryDnsParams,
               ),
               _RETURN: /* @__PURE__ */ QueryDnsRes,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
             status: {
               _PARAMS: /* @__PURE__ */ empty,
               _RETURN: /* @__PURE__ */ DnsStatus,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
           },
         },
@@ -726,9 +858,7 @@ export const Api = {
       _CHILDREN: {
         'device-info': {
           _PARAMS: /* @__PURE__ */ z.intersection(
-            object({
-              format: wire(IoFormat.nullable().optional(), IoFormat.nullable()),
-            }),
+            object({ format: IoFormat.nullable().default(() => null) }),
             empty,
           ),
           _CHILDREN: {},
@@ -754,9 +884,7 @@ export const Api = {
         },
         metrics: {
           _PARAMS: /* @__PURE__ */ z.intersection(
-            object({
-              format: wire(IoFormat.nullable().optional(), IoFormat.nullable()),
-            }),
+            object({ format: IoFormat.nullable().default(() => null) }),
             empty,
           ),
           _CHILDREN: {},
@@ -776,8 +904,11 @@ export const Api = {
     state: {
       _PARAMS: /* @__PURE__ */ empty,
       _RETURN: /* @__PURE__ */ ApiState,
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
     },
     util: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+    volumes: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     wifi: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {

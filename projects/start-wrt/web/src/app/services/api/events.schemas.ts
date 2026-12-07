@@ -1,11 +1,18 @@
 import { z } from 'zod'
-const wire = <A extends z.ZodType, B extends z.ZodType>(input: A, output: B) =>
-  z.codec(input, output, { decode: v => v as never, encode: v => v as never })
 const object = <Shape extends z.core.$ZodLooseShape>(shape: Shape) =>
   z.object(shape).meta({ additionalProperties: true })
 export const EncryptedWire: z.ZodObject<{ encrypted: z.ZodUnknown }> =
   /* @__PURE__ */ object({ encrypted: z.unknown() }).meta({
     id: 'EncryptedWire',
+  })
+
+/**
+ * Firmware build identity attached to each RPC reply.
+ */
+export const FirmwareMetadata: z.ZodObject<{ gitHash: z.ZodString }> =
+  /* @__PURE__ */ object({ gitHash: z.string() }).meta({
+    id: 'FirmwareMetadata',
+    description: 'Firmware build identity attached to each RPC reply.',
   })
 export const FlashMode: z.ZodEnum<{
   update: 'update'
@@ -19,7 +26,7 @@ export const ProgressUnits: z.ZodEnum<{ bytes: 'bytes'; steps: 'steps' }> =
   })
 
 /**
- * Streaming event sent to the frontend during flash.
+ * Legacy NDJSON adds Complete/Error; typed RPC carries completion in its terminal.
  */
 export const SetupEvent: z.ZodUnion<
   readonly [
@@ -69,38 +76,13 @@ export const SetupEvent: z.ZodUnion<
   ])
   .meta({
     id: 'SetupEvent',
-    description: 'Streaming event sent to the frontend during flash.',
-  })
-export const FlashParams: z.ZodObject<{
-  mode: typeof FlashMode
-  /**
-   * Encrypted to the key from `setup.get-pubkey`.
-   */
-  password: typeof EncryptedWire
-  /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
-   */
-  timezone: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-}> = /* @__PURE__ */ object({
-  mode: FlashMode,
-  /**
-   * Encrypted to the key from `setup.get-pubkey`.
-   */
-  password: EncryptedWire.meta({
-    description: 'Encrypted to the key from `setup.get-pubkey`.',
-  }),
-  /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
-   */
-  timezone: wire(z.string().nullable().optional(), z.string().nullable()).meta({
     description:
-      'IANA timezone name, e.g. "America/New_York". An unknown name is skipped.',
-  }),
-}).meta({
-  id: 'FlashParams',
+      'Legacy NDJSON adds Complete/Error; typed RPC carries completion in its terminal.',
+  })
+export const PasswordType: z.ZodUnion<
+  readonly [typeof EncryptedWire, z.ZodString]
+> = /* @__PURE__ */ z.union([EncryptedWire, z.string()]).meta({
+  id: 'PasswordType',
 })
 
 /**
@@ -113,14 +95,8 @@ export const Progress: z.ZodUnion<
     z.ZodBoolean,
     z.ZodObject<{
       done: z.ZodInt
-      total: z.ZodCodec<
-        z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-        z.ZodNullable<z.ZodInt>
-      >
-      units: z.ZodCodec<
-        z.ZodOptional<z.ZodNullable<typeof ProgressUnits>>,
-        z.ZodNullable<typeof ProgressUnits>
-      >
+      total: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+      units: z.ZodDefault<z.ZodNullable<typeof ProgressUnits>>
     }>,
   ]
 > = /* @__PURE__ */ z
@@ -134,11 +110,11 @@ export const Progress: z.ZodUnion<
     }),
     object({
       done: z.int(),
-      total: wire(z.int().nullable().optional(), z.int().nullable()),
-      units: wire(
-        ProgressUnits.nullable().optional(),
-        ProgressUnits.nullable(),
-      ),
+      total: z
+        .int()
+        .nullable()
+        .default(() => null),
+      units: ProgressUnits.nullable().default(() => null),
     }).meta({
       description: 'In progress',
     }),
@@ -148,6 +124,30 @@ export const Progress: z.ZodUnion<
     description:
       "Progress state for a single phase or overall operation.\nWire-compatible with start-os's `Progress` (serialized as untagged).",
   })
+export const FlashParams: z.ZodObject<{
+  mode: typeof FlashMode
+  password: typeof PasswordType
+  /**
+   * IANA timezone name. An unknown name leaves the default unchanged.
+   */
+  timezone: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  mode: FlashMode,
+  password: PasswordType,
+  /**
+   * IANA timezone name. An unknown name leaves the default unchanged.
+   */
+  timezone: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'IANA timezone name. An unknown name leaves the default unchanged.',
+    }),
+}).meta({
+  id: 'FlashParams',
+})
 export const NamedProgress: z.ZodObject<{
   name: z.ZodString
   progress: typeof Progress

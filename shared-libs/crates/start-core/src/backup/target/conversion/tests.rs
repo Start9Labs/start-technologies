@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,7 +9,7 @@ use super::*;
 use crate::util::Invoke;
 
 fn target(id: u32) -> BackupTargetId {
-    BackupTargetId::Cifs { id }
+    format!("cifs-{id}").parse().unwrap()
 }
 
 #[test]
@@ -74,6 +74,7 @@ fn failed_and_completed_attempts_allow_an_explicit_retry() {
 #[derive(Debug)]
 struct TestMount {
     path: PathBuf,
+    store_path: PathBuf,
     unmounted: Arc<AtomicBool>,
     fail: bool,
 }
@@ -84,6 +85,12 @@ impl GenericMountGuard for TestMount {
     }
 
     async fn unmount(self) -> Result<(), Error> {
+        use crate::util::io::file_identity;
+
+        assert_ne!(
+            file_identity(&self.store_path).await.ok(),
+            Some(file_identity(&self.path).await?)
+        );
         assert!(!self.unmounted.swap(true, Ordering::SeqCst));
         if self.fail {
             Err(Error::new(
@@ -132,17 +139,20 @@ async fn worker_fixture(
     .await
     .result
     .unwrap();
+    let data = StoreDir::new(confined_fs::Dir::open(temp.path()).unwrap());
+    let guard = TestMount {
+        path: temp.path().to_owned(),
+        store_path: data.as_ref().to_owned(),
+        unmounted: Arc::new(AtomicBool::new(false)),
+        fail: fail_unmount,
+    };
     let conversion = PreparedConversion {
         target_id: target(1),
         server_id: "server-a".into(),
         label: "Backup Drive".into(),
-        data: temp.path().to_owned(),
+        data,
         key: Zeroizing::new("test-key".into()),
-        guard: TestMount {
-            path: temp.path().to_owned(),
-            unmounted: Arc::new(AtomicBool::new(false)),
-            fail: fail_unmount,
-        },
+        guard,
     };
     (temp, db, conversion)
 }
@@ -168,6 +178,7 @@ async fn worker_publishes_result_after_cleanup_for_success_and_failures() {
                 db.clone(),
                 backupfs::ConversionProgressSink::new(),
                 receiver,
+                watch::Sender::new(()),
             )
             .await
             .unwrap();
@@ -250,6 +261,7 @@ async fn worker_streams_progress_and_cancels_on_shutdown() {
         db.clone(),
         backupfs::ConversionProgressSink::new(),
         receiver,
+        watch::Sender::new(()),
     ));
     live_progress(&db).await;
     let pid = helper_pid(&temp);
@@ -287,6 +299,7 @@ async fn worker_progress_and_completion_are_scoped_to_one_backup() {
         db.clone(),
         backupfs::ConversionProgressSink::new(),
         receiver,
+        watch::Sender::new(()),
     ));
     live_progress(&db).await;
     nix::sys::signal::kill(helper_pid(&temp), nix::sys::signal::Signal::SIGUSR2).unwrap();
@@ -331,6 +344,7 @@ async fn real_helper_converts_the_frozen_backup_through_the_background_worker() 
             db.clone(),
             backupfs::ConversionProgressSink::new(),
             receiver,
+            watch::Sender::new(()),
         )
         .await
         .unwrap();

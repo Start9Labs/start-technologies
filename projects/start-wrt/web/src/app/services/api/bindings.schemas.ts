@@ -29,17 +29,17 @@ export const ActivityEntry: z.ZodObject<{
   id: 'ActivityEntry',
 })
 export const ActivityListParams: z.ZodObject<{
-  offset: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
-  limit: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  offset: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  limit: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
-  offset: wire(z.int().nullable().optional(), z.int().nullable()),
-  limit: wire(z.int().nullable().optional(), z.int().nullable()),
+  offset: z
+    .int()
+    .nullable()
+    .default(() => null),
+  limit: z
+    .int()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'ActivityListParams',
 })
@@ -79,17 +79,11 @@ export const AutomaticPortUse: z.ZodObject<{
    */
   kind: z.ZodString
   device_mac: z.ZodString
-  device_name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  device_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Forward target address on the LAN.
    */
-  internal_ip: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  internal_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Internal port (or range).
    */
@@ -102,17 +96,11 @@ export const AutomaticPortUse: z.ZodObject<{
    * Seconds until the lease expires if not renewed (None when the daemon
    * isn't tracking it yet, e.g. right after boot).
    */
-  expires_secs: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  expires_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
    * Hostname for an SNI route; absent for plain forwards.
    */
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * UCI section name (`apf_<mac>_<extport>`).
@@ -127,16 +115,20 @@ export const AutomaticPortUse: z.ZodObject<{
     description: 'Which mechanism created it ("PCP", "UPnP", or "SNI").',
   }),
   device_mac: z.string(),
-  device_name: wire(z.string().nullable().optional(), z.string().nullable()),
+  device_name: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Forward target address on the LAN.
    */
-  internal_ip: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description: 'Forward target address on the LAN.',
-  }),
+  internal_ip: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Forward target address on the LAN.',
+    }),
   /**
    * Internal port (or range).
    */
@@ -153,16 +145,24 @@ export const AutomaticPortUse: z.ZodObject<{
    * Seconds until the lease expires if not renewed (None when the daemon
    * isn't tracking it yet, e.g. right after boot).
    */
-  expires_secs: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      "Seconds until the lease expires if not renewed (None when the daemon\nisn't tracking it yet, e.g. right after boot).",
-  }),
+  expires_secs: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Seconds until the lease expires if not renewed (None when the daemon\nisn't tracking it yet, e.g. right after boot).",
+    }),
   /**
    * Hostname for an SNI route; absent for plain forwards.
    */
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: 'Hostname for an SNI route; absent for plain forwards.',
-  }),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Hostname for an SNI route; absent for plain forwards.',
+    }),
 }).meta({
   id: 'AutomaticPortUse',
   description: 'One automatic port use for the published-ports UI.',
@@ -172,12 +172,12 @@ export const BackupCreateParams: z.ZodObject<{ password: z.ZodString }> =
     id: 'BackupCreateParams',
   })
 export const BackupRestoreParams: z.ZodObject<{
-  password: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  password: wire(z.string().nullable().optional(), z.string().nullable()),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'BackupRestoreParams',
 })
@@ -340,29 +340,29 @@ export const DeletedPublishedPort: z.ZodObject<{
   id: z.ZodString
   label: z.ZodString
   mac: z.ZodString
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
   mac: z.string(),
-  name: wire(z.string().nullable().optional(), z.string().nullable()),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'DeletedPublishedPort',
   description: 'A published port deleted with the profile it forwards into.',
 })
 export const DeletedReservation: z.ZodObject<{
   mac: z.ZodString
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   ipv4: z.ZodString
 }> = /* @__PURE__ */ object({
   mac: z.string(),
-  name: wire(z.string().nullable().optional(), z.string().nullable()),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
   ipv4: z.string(),
 }).meta({
   id: 'DeletedReservation',
@@ -374,14 +374,14 @@ export const DeletedReservation: z.ZodObject<{
  */
 export const DeviceLeavingProfile: z.ZodObject<{
   mac: z.ZodString
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   profile: z.ZodString
 }> = /* @__PURE__ */ object({
   mac: z.string(),
-  name: wire(z.string().nullable().optional(), z.string().nullable()),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
   profile: z.string(),
 }).meta({
   id: 'DeviceLeavingProfile',
@@ -402,10 +402,7 @@ export const DeviceUpdateReq: z.ZodObject<{
    * Absent leaves the assigned name untouched; empty clears it. Otherwise
    * it must pass [`validate_device_name`].
    */
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * On: `ipv4` becomes the reservation in the profile whose subnet holds it.
    * Off: the reservation `ipv4` names is deleted; with `ipv4` empty, the one
@@ -416,20 +413,21 @@ export const DeviceUpdateReq: z.ZodObject<{
   /**
    * Reservations to delete, by address.
    */
-  remove_ipv4_reservations: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<z.ZodString>>,
-    z.ZodArray<z.ZodString>
-  >
+  remove_ipv4_reservations: z.ZodDefault<z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   mac: z.string(),
   /**
    * Absent leaves the assigned name untouched; empty clears it. Otherwise
    * it must pass [`validate_device_name`].
    */
-  name: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Absent leaves the assigned name untouched; empty clears it. Otherwise\nit must pass [`validate_device_name`].',
-  }),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Absent leaves the assigned name untouched; empty clears it. Otherwise\nit must pass [`validate_device_name`].',
+    }),
   /**
    * On: `ipv4` becomes the reservation in the profile whose subnet holds it.
    * Off: the reservation `ipv4` names is deleted; with `ipv4` empty, the one
@@ -443,12 +441,12 @@ export const DeviceUpdateReq: z.ZodObject<{
   /**
    * Reservations to delete, by address.
    */
-  remove_ipv4_reservations: wire(
-    z.array(z.string()).optional(),
-    z.array(z.string()),
-  ).meta({
-    description: 'Reservations to delete, by address.',
-  }),
+  remove_ipv4_reservations: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description: 'Reservations to delete, by address.',
+    }),
 }).meta({
   id: 'DeviceUpdateReq',
 })
@@ -563,6 +561,12 @@ export const FileType: z.ZodEnum<{
   .meta({
     id: 'FileType',
   })
+export const FlashMode: z.ZodEnum<{
+  update: 'update'
+  'fresh-start': 'fresh-start'
+}> = /* @__PURE__ */ z.enum(['update', 'fresh-start']).meta({
+  id: 'FlashMode',
+})
 export const FollowLogsParams: typeof empty = /* @__PURE__ */ empty.meta({
   id: 'FollowLogsParams',
 })
@@ -581,13 +585,13 @@ export const Guid: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
 /**
  * Proof that a set of auth keys was unenrolled — removed from the persisted
  * and ephemeral signer stores with any continuations they opened killed.
- * Obtained via [`SignatureAuthContext::unenroll`], or [`Self::unenroll`]
+ * Obtained via [`SignatureAuthorizationContext::unenroll`], or [`Self::unenroll`]
  * from inside a db transaction.
  */
 export const HasUnenrolledKeys: z.ZodNull = /* @__PURE__ */ z.null().meta({
   id: 'HasUnenrolledKeys',
   description:
-    'Proof that a set of auth keys was unenrolled — removed from the persisted\nand ephemeral signer stores with any continuations they opened killed.\nObtained via [`SignatureAuthContext::unenroll`], or [`Self::unenroll`]\nfrom inside a db transaction.',
+    'Proof that a set of auth keys was unenrolled — removed from the persisted\nand ephemeral signer stores with any continuations they opened killed.\nObtained via [`SignatureAuthorizationContext::unenroll`], or [`Self::unenroll`]\nfrom inside a db transaction.',
 })
 export const InjectedDnsRecord: z.ZodObject<{
   name: z.ZodString
@@ -597,38 +601,23 @@ export const InjectedDnsRecord: z.ZodObject<{
   /**
    * The injecting device's address, when known.
    */
-  source: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  source: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Owning LAN device MAC (uppercase); absent for a WireGuard peer.
    */
-  owner_mac: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  owner_mac: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Owning inbound-VPN peer public key; absent for a LAN device.
    */
-  owner_peer: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  owner_peer: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Display name of the owning LAN device, when one is known.
    */
-  device_name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  device_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Profile interface whose subnet the record was injected from.
    */
-  profile: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  profile: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   rtype: z.string(),
@@ -637,42 +626,56 @@ export const InjectedDnsRecord: z.ZodObject<{
   /**
    * The injecting device's address, when known.
    */
-  source: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: "The injecting device's address, when known.",
-  }),
+  source: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "The injecting device's address, when known.",
+    }),
   /**
    * Owning LAN device MAC (uppercase); absent for a WireGuard peer.
    */
-  owner_mac: wire(z.string().nullable().optional(), z.string().nullable()).meta(
-    {
+  owner_mac: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
       description:
         'Owning LAN device MAC (uppercase); absent for a WireGuard peer.',
-    },
-  ),
+    }),
   /**
    * Owning inbound-VPN peer public key; absent for a LAN device.
    */
-  owner_peer: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description: 'Owning inbound-VPN peer public key; absent for a LAN device.',
-  }),
+  owner_peer: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Owning inbound-VPN peer public key; absent for a LAN device.',
+    }),
   /**
    * Display name of the owning LAN device, when one is known.
    */
-  device_name: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description: 'Display name of the owning LAN device, when one is known.',
-  }),
+  device_name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Display name of the owning LAN device, when one is known.',
+    }),
   /**
    * Profile interface whose subnet the record was injected from.
    */
-  profile: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: 'Profile interface whose subnet the record was injected from.',
-  }),
+  profile: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Profile interface whose subnet the record was injected from.',
+    }),
 }).meta({
   id: 'InjectedDnsRecord',
 })
@@ -693,10 +696,7 @@ export const Ipv4Reservation: z.ZodObject<{
   /**
    * The profile whose subnet holds it; `None` when no profile's does.
    */
-  profile: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  profile: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * DHCP gives it to the device on the profile it is on.
    */
@@ -706,10 +706,14 @@ export const Ipv4Reservation: z.ZodObject<{
   /**
    * The profile whose subnet holds it; `None` when no profile's does.
    */
-  profile: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      "The profile whose subnet holds it; `None` when no profile's does.",
-  }),
+  profile: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The profile whose subnet holds it; `None` when no profile's does.",
+    }),
   /**
    * DHCP gives it to the device on the profile it is on.
    */
@@ -730,16 +734,19 @@ export const LanIpv4SetRequest: z.ZodObject<{
   /**
    * When true, forcibly delete VPN peers that would break due to block change.
    */
-  force: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  force: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   address: z.string(),
   /**
    * When true, forcibly delete VPN peers that would break due to block change.
    */
-  force: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      'When true, forcibly delete VPN peers that would break due to block change.',
-  }),
+  force: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'When true, forcibly delete VPN peers that would break due to block change.',
+    }),
 }).meta({
   id: 'LanIpv4SetRequest',
 })
@@ -754,17 +761,11 @@ export const LanIpv6Response: z.ZodObject<{
   /**
    * Current IPv6 address (if assigned)
    */
-  ip6addr: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ip6addr: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Length of the global prefix the ISP delegated; null without one.
    */
-  delegated_prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  delegated_prefix: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   slaac: z.boolean(),
   dhcpv6: z.boolean(),
@@ -779,19 +780,24 @@ export const LanIpv6Response: z.ZodObject<{
   /**
    * Current IPv6 address (if assigned)
    */
-  ip6addr: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: 'Current IPv6 address (if assigned)',
-  }),
+  ip6addr: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Current IPv6 address (if assigned)',
+    }),
   /**
    * Length of the global prefix the ISP delegated; null without one.
    */
-  delegated_prefix: wire(
-    z.int().nullable().optional(),
-    z.int().nullable(),
-  ).meta({
-    description:
-      'Length of the global prefix the ISP delegated; null without one.',
-  }),
+  delegated_prefix: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Length of the global prefix the ISP delegated; null without one.',
+    }),
 }).meta({
   id: 'LanIpv6Response',
 })
@@ -801,24 +807,25 @@ export const LanIpv6SetRequest: z.ZodObject<{
   /**
    * Absent keeps the configured prefix length.
    */
-  prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  prefix: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   slaac: z.boolean(),
   dhcpv6: z.boolean(),
   /**
    * Absent keeps the configured prefix length.
    */
-  prefix: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description: 'Absent keeps the configured prefix length.',
-  }),
+  prefix: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Absent keeps the configured prefix length.',
+    }),
 }).meta({
   id: 'LanIpv6SetRequest',
 })
-export const ListParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ListParams',
+export const ListKeysParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'ListKeysParams',
 })
 export const LogEntry: z.ZodObject<{
   timestamp: z.ZodString
@@ -846,10 +853,7 @@ export const OutboundVpnCreateRequest: z.ZodObject<{
   /**
    * Replaces the config's `DNS =` servers. Absent keeps them.
    */
-  dns: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>,
-    z.ZodNullable<z.ZodArray<z.ZodString>>
-  >
+  dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
 }> = /* @__PURE__ */ object({
   label: z.string(),
   target: z.string(),
@@ -862,12 +866,13 @@ export const OutboundVpnCreateRequest: z.ZodObject<{
   /**
    * Replaces the config's `DNS =` servers. Absent keeps them.
    */
-  dns: wire(
-    z.array(z.string()).nullable().optional(),
-    z.array(z.string()).nullable(),
-  ).meta({
-    description: "Replaces the config's `DNS =` servers. Absent keeps them.",
-  }),
+  dns: z
+    .array(z.string())
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "Replaces the config's `DNS =` servers. Absent keeps them.",
+    }),
 }).meta({
   id: 'OutboundVpnCreateRequest',
 })
@@ -900,42 +905,39 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
   label: z.ZodString
   target: z.ZodString
   /**
-   * Desired interface MTU. `None` (or absent) restores the default: the
-   * chain MTU for a VPN connecting through another, else the kernel's.
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
    */
-  mtu: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
    * Replaces the resolvers reached through the tunnel. Absent keeps them.
    */
-  dns: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>,
-    z.ZodNullable<z.ZodArray<z.ZodString>>
-  >
+  dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
   target: z.string(),
   /**
-   * Desired interface MTU. `None` (or absent) restores the default: the
-   * chain MTU for a VPN connecting through another, else the kernel's.
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
    */
-  mtu: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      "Desired interface MTU. `None` (or absent) restores the default: the\nchain MTU for a VPN connecting through another, else the kernel's.",
-  }),
+  mtu: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.",
+    }),
   /**
    * Replaces the resolvers reached through the tunnel. Absent keeps them.
    */
-  dns: wire(
-    z.array(z.string()).nullable().optional(),
-    z.array(z.string()).nullable(),
-  ).meta({
-    description:
-      'Replaces the resolvers reached through the tunnel. Absent keeps them.',
-  }),
+  dns: z
+    .array(z.string())
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Replaces the resolvers reached through the tunnel. Absent keeps them.',
+    }),
 }).meta({
   id: 'OutboundVpnUpdateRequest',
 })
@@ -1087,25 +1089,29 @@ export const ProfileId: z.ZodObject<{
   id: 'ProfileId',
 })
 export const ProfileIdOpt: z.ZodObject<{
-  fullname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  interface: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  vlan_tag: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  fullname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  interface: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  vlan_tag: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
-  fullname: wire(z.string().nullable().optional(), z.string().nullable()),
-  interface: wire(z.string().nullable().optional(), z.string().nullable()),
-  vlan_tag: wire(z.int().nullable().optional(), z.int().nullable()),
+  fullname: z
+    .string()
+    .nullable()
+    .default(() => null),
+  interface: z
+    .string()
+    .nullable()
+    .default(() => null),
+  vlan_tag: z
+    .int()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'ProfileIdOpt',
 })
+export const ProgressUnits: z.ZodEnum<{ bytes: 'bytes'; steps: 'steps' }> =
+  /* @__PURE__ */ z.enum(['bytes', 'steps']).meta({
+    id: 'ProgressUnits',
+  })
 export const Protocol: z.ZodEnum<{
   tcp: 'tcp'
   udp: 'udp'
@@ -1185,15 +1191,15 @@ export const ScheduleWindow: z.ZodObject<{
 })
 export const Section: z.ZodObject<{
   ty: z.ZodString
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   options: z.ZodRecord<z.ZodString, z.ZodString>
   lists: z.ZodRecord<z.ZodString, z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   ty: z.string(),
-  name: wire(z.string().nullable().optional(), z.string().nullable()),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
   options: z.record(z.string(), z.string()),
   lists: z.record(z.string(), z.array(z.string())),
 }).meta({
@@ -1204,28 +1210,29 @@ export const Session: z.ZodObject<{
    * A friendly name for the key, if one was assigned at enrollment (e.g.
    * tunnel device keys). UI-enrolled keys are unnamed.
    */
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   loggedIn: z.ZodCodec<z.ZodOptional<z.ZodString>, z.ZodString>
   lastActive: z.ZodCodec<z.ZodOptional<z.ZodString>, z.ZodString>
-  userAgent: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  userAgent: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * A friendly name for the key, if one was assigned at enrollment (e.g.
    * tunnel device keys). UI-enrolled keys are unnamed.
    */
-  name: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'A friendly name for the key, if one was assigned at enrollment (e.g.\ntunnel device keys). UI-enrolled keys are unnamed.',
-  }),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'A friendly name for the key, if one was assigned at enrollment (e.g.\ntunnel device keys). UI-enrolled keys are unnamed.',
+    }),
   loggedIn: wire(z.string().optional(), z.string()),
   lastActive: wire(z.string().optional(), z.string()),
-  userAgent: wire(z.string().nullable().optional(), z.string().nullable()),
+  userAgent: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'Session',
 })
@@ -1244,34 +1251,34 @@ export const SetDnsInjectionReq: z.ZodObject<{
 export const SetFileArgs: z.ZodObject<{
   path: z.ZodString
   contents: z.ZodString
-  modified: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  modified: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   path: z.string(),
   contents: z.string(),
-  modified: wire(z.string().nullable().optional(), z.string().nullable()),
+  modified: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'SetFileArgs',
 })
 export const SetPreferencesReq: z.ZodObject<{
-  language: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  theme: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  remoteAccess: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  language: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  theme: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  remoteAccess: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  language: wire(z.string().nullable().optional(), z.string().nullable()),
-  theme: wire(z.string().nullable().optional(), z.string().nullable()),
-  remoteAccess: wire(z.string().nullable().optional(), z.string().nullable()),
+  language: z
+    .string()
+    .nullable()
+    .default(() => null),
+  theme: z
+    .string()
+    .nullable()
+    .default(() => null),
+  remoteAccess: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'SetPreferencesReq',
 })
@@ -1296,6 +1303,61 @@ export const SetTimezoneParams: z.ZodObject<{
 }).meta({
   id: 'SetTimezoneParams',
 })
+
+/**
+ * Legacy NDJSON adds Complete/Error; typed RPC carries completion in its terminal.
+ */
+export const SetupEvent: z.ZodUnion<
+  readonly [
+    z.ZodIntersection<
+      z.ZodObject<{ phase: z.ZodLiteral<'copying'> }>,
+      z.ZodObject<{
+        copied: z.ZodInt
+        total: z.ZodInt
+        step: z.ZodInt
+        totalSteps: z.ZodInt
+      }>
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{ phase: z.ZodLiteral<'status'> }>,
+      z.ZodObject<{
+        message: z.ZodString
+        step: z.ZodInt
+        totalSteps: z.ZodInt
+      }>
+    >,
+    z.ZodObject<{ phase: z.ZodLiteral<'complete'> }>,
+    z.ZodIntersection<
+      z.ZodObject<{ phase: z.ZodLiteral<'error'> }>,
+      z.ZodObject<{ message: z.ZodString }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    z.intersection(
+      object({ phase: z.literal('copying') }),
+      object({
+        copied: z.int(),
+        total: z.int(),
+        step: z.int(),
+        totalSteps: z.int(),
+      }),
+    ),
+    z.intersection(
+      object({ phase: z.literal('status') }),
+      object({ message: z.string(), step: z.int(), totalSteps: z.int() }),
+    ),
+    object({ phase: z.literal('complete') }),
+    z.intersection(
+      object({ phase: z.literal('error') }),
+      object({ message: z.string() }),
+    ),
+  ])
+  .meta({
+    id: 'SetupEvent',
+    description:
+      'Legacy NDJSON adds Complete/Error; typed RPC carries completion in its terminal.',
+  })
 export const SniPortUse: z.ZodObject<{
   ports: z.ZodString
   hostnames: z.ZodArray<z.ZodString>
@@ -1355,32 +1417,32 @@ export const SystemInfoResponse: z.ZodObject<{
   id: 'SystemInfoResponse',
 })
 export const UpdateSystemParams: z.ZodObject<{
-  registry: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  targetVersion: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  registry: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  targetVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  registry: wire(z.string().nullable().optional(), z.string().nullable()),
-  targetVersion: wire(z.string().nullable().optional(), z.string().nullable()),
+  registry: z
+    .string()
+    .nullable()
+    .default(() => null),
+  targetVersion: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'UpdateSystemParams',
 })
 export const UpdateSystemRes: z.ZodObject<{
-  target: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  progress: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  target: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  progress: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  target: wire(z.string().nullable().optional(), z.string().nullable()),
-  progress: wire(z.string().nullable().optional(), z.string().nullable()),
+  target: z
+    .string()
+    .nullable()
+    .default(() => null),
+  progress: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'UpdateSystemRes',
 })
@@ -1592,6 +1654,19 @@ export const WanIpv6Mode: z.ZodEnum<{
   .meta({
     id: 'WanIpv6Mode',
   })
+export const WanOverlap: z.ZodObject<{
+  profile: z.ZodString
+  interface: z.ZodString
+  subnet: z.ZodString
+  wanNetwork: z.ZodString
+}> = /* @__PURE__ */ object({
+  profile: z.string(),
+  interface: z.string(),
+  subnet: z.string(),
+  wanNetwork: z.string(),
+}).meta({
+  id: 'WanOverlap',
+})
 export const WifiRadio: z.ZodObject<{
   band: z.ZodString
   channel: z.ZodString
@@ -1599,10 +1674,7 @@ export const WifiRadio: z.ZodObject<{
    * Channel width in MHz. Null when the radio's mode sets none; null on
    * `set` keeps the current width.
    */
-  width: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  width: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   enabled: z.ZodBoolean
   broadcast: z.ZodBoolean
 }> = /* @__PURE__ */ object({
@@ -1612,10 +1684,14 @@ export const WifiRadio: z.ZodObject<{
    * Channel width in MHz. Null when the radio's mode sets none; null on
    * `set` keeps the current width.
    */
-  width: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
-  }),
+  width: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
+    }),
   enabled: z.boolean(),
   broadcast: z.boolean(),
 }).meta({
@@ -1629,6 +1705,23 @@ export const ActivityListResponse: z.ZodObject<{
   total: z.int(),
 }).meta({
   id: 'ActivityListResponse',
+})
+export const AddKeyParams: z.ZodObject<{
+  key: typeof AnyVerifyingKey
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  userAgent: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  key: AnyVerifyingKey,
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  userAgent: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'AddKeyParams',
 })
 
 /**
@@ -1684,26 +1777,11 @@ export const ConfigFinding: z.ZodObject<{
   /**
    * One-based.
    */
-  line: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
-  section: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  sectionType: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  option: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  found: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  line: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  section: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  sectionType: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  option: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  found: z.ZodDefault<z.ZodNullable<z.ZodString>>
   problem: typeof ConfigProblem
   /**
    * Shown beside the page's settings rather than in their place.
@@ -1712,10 +1790,7 @@ export const ConfigFinding: z.ZodObject<{
   /**
    * The parser's explanation, in English.
    */
-  detail: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  detail: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * Pages that cannot represent it.
@@ -1732,13 +1807,29 @@ export const ConfigFinding: z.ZodObject<{
   /**
    * One-based.
    */
-  line: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description: 'One-based.',
-  }),
-  section: wire(z.string().nullable().optional(), z.string().nullable()),
-  sectionType: wire(z.string().nullable().optional(), z.string().nullable()),
-  option: wire(z.string().nullable().optional(), z.string().nullable()),
-  found: wire(z.string().nullable().optional(), z.string().nullable()),
+  line: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'One-based.',
+    }),
+  section: z
+    .string()
+    .nullable()
+    .default(() => null),
+  sectionType: z
+    .string()
+    .nullable()
+    .default(() => null),
+  option: z
+    .string()
+    .nullable()
+    .default(() => null),
+  found: z
+    .string()
+    .nullable()
+    .default(() => null),
   problem: ConfigProblem,
   /**
    * Shown beside the page's settings rather than in their place.
@@ -1749,9 +1840,13 @@ export const ConfigFinding: z.ZodObject<{
   /**
    * The parser's explanation, in English.
    */
-  detail: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: "The parser's explanation, in English.",
-  }),
+  detail: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "The parser's explanation, in English.",
+    }),
 }).meta({
   id: 'ConfigFinding',
 })
@@ -1762,10 +1857,7 @@ export const DataUsageReq: z.ZodObject<{
   id: 'DataUsageReq',
 })
 export const Device: z.ZodObject<{
-  mac: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  mac: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Fully-resolved display name: UCI static name → live DHCP hostname →
    * remembered hostname (cache) → `device-<mac>` placeholder.
@@ -1775,33 +1867,18 @@ export const Device: z.ZodObject<{
    * The UCI static name; `None` when `name` is resolved from elsewhere.
    * What the rename form edits.
    */
-  custom_name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  custom_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Raw DHCP lease hostname (may be "*").
    */
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
   status: typeof DeviceStatus
-  connection: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  connection: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * The reservation DHCP applies, otherwise the live address.
    */
-  ipv4: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ipv6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ipv4: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * `ipv4` is a reservation DHCP applies.
    */
@@ -1813,13 +1890,11 @@ export const Device: z.ZodObject<{
   /**
    * The router's address on the device's profile, with its prefix length.
    */
-  profile_network: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  profile_network: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
-   * Whether this device may auto-create port forwards via PCP/UPnP
-   * (default off; set via `devices set-auto-forward`).
+   * Whether this device may auto-create port forwards via PCP/UPnP on the
+   * profile it is on (default off; set via `devices set-auto-forward`).
+   * False on a profile whose WAN Access is None.
    */
   allow_auto_port_forward: z.ZodBoolean
   /**
@@ -1829,8 +1904,8 @@ export const Device: z.ZodObject<{
   auto_port_forward_requests: z.ZodArray<z.ZodString>
   /**
    * Whether this device may publish DNS records into the router's resolver
-   * (`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a
-   * VPN peer).
+   * from the profile it is on (`devices set-dns-injection`;
+   * `vpn-server peer-set-dns-injection` for a VPN peer).
    */
   allow_dns_injection: z.ZodBoolean
   /**
@@ -1840,26 +1915,20 @@ export const Device: z.ZodObject<{
   dns_injection_requested: z.ZodBoolean
   /**
    * Whether the router forwards this device's IPv6 router advertisements
-   * to the rest of the LAN (`devices set-router-advertisements`). Always
-   * false for a VPN peer.
+   * to the rest of the profile it is on (`devices set-router-advertisements`).
+   * Always false for a VPN peer.
    */
   allow_router_advertisements: z.ZodBoolean
-  security_profile: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  speed: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<typeof SpeedData>>,
-    z.ZodNullable<typeof SpeedData>
-  >
-  data_usage: z.ZodCodec<
-    z.ZodOptional<
-      z.ZodNullable<z.ZodCodec<z.ZodNumber, z.ZodNullable<z.ZodNumber>>>
-    >,
+  security_profile: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  speed: z.ZodDefault<z.ZodNullable<typeof SpeedData>>
+  data_usage: z.ZodDefault<
     z.ZodNullable<z.ZodCodec<z.ZodNumber, z.ZodNullable<z.ZodNumber>>>
   >
 }> = /* @__PURE__ */ object({
-  mac: wire(z.string().nullable().optional(), z.string().nullable()),
+  mac: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Fully-resolved display name: UCI static name → live DHCP hostname →
    * remembered hostname (cache) → `device-<mac>` placeholder.
@@ -1872,28 +1941,43 @@ export const Device: z.ZodObject<{
    * The UCI static name; `None` when `name` is resolved from elsewhere.
    * What the rename form edits.
    */
-  custom_name: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description:
-      'The UCI static name; `None` when `name` is resolved from elsewhere.\nWhat the rename form edits.',
-  }),
+  custom_name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The UCI static name; `None` when `name` is resolved from elsewhere.\nWhat the rename form edits.',
+    }),
   /**
    * Raw DHCP lease hostname (may be "*").
    */
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: 'Raw DHCP lease hostname (may be "*").',
-  }),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Raw DHCP lease hostname (may be "*").',
+    }),
   status: DeviceStatus,
-  connection: wire(z.string().nullable().optional(), z.string().nullable()),
+  connection: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * The reservation DHCP applies, otherwise the live address.
    */
-  ipv4: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description: 'The reservation DHCP applies, otherwise the live address.',
-  }),
-  ipv6: wire(z.string().nullable().optional(), z.string().nullable()),
+  ipv4: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The reservation DHCP applies, otherwise the live address.',
+    }),
+  ipv6: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * `ipv4` is a reservation DHCP applies.
    */
@@ -1909,20 +1993,22 @@ export const Device: z.ZodObject<{
   /**
    * The router's address on the device's profile, with its prefix length.
    */
-  profile_network: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description:
-      "The router's address on the device's profile, with its prefix length.",
-  }),
+  profile_network: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The router's address on the device's profile, with its prefix length.",
+    }),
   /**
-   * Whether this device may auto-create port forwards via PCP/UPnP
-   * (default off; set via `devices set-auto-forward`).
+   * Whether this device may auto-create port forwards via PCP/UPnP on the
+   * profile it is on (default off; set via `devices set-auto-forward`).
+   * False on a profile whose WAN Access is None.
    */
   allow_auto_port_forward: z.boolean().meta({
     description:
-      'Whether this device may auto-create port forwards via PCP/UPnP\n(default off; set via `devices set-auto-forward`).',
+      'Whether this device may auto-create port forwards via PCP/UPnP on the\nprofile it is on (default off; set via `devices set-auto-forward`).\nFalse on a profile whose WAN Access is None.',
   }),
   /**
    * External ports or ranges (`443`, `5000-5009`) the router refused to
@@ -1934,12 +2020,12 @@ export const Device: z.ZodObject<{
   }),
   /**
    * Whether this device may publish DNS records into the router's resolver
-   * (`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a
-   * VPN peer).
+   * from the profile it is on (`devices set-dns-injection`;
+   * `vpn-server peer-set-dns-injection` for a VPN peer).
    */
   allow_dns_injection: z.boolean().meta({
     description:
-      "Whether this device may publish DNS records into the router's resolver\n(`devices set-dns-injection`; `vpn-server peer-set-dns-injection` for a\nVPN peer).",
+      "Whether this device may publish DNS records into the router's resolver\nfrom the profile it is on (`devices set-dns-injection`;\n`vpn-server peer-set-dns-injection` for a VPN peer).",
   }),
   /**
    * Whether the router refused this device's DNS records for lack of that
@@ -1951,22 +2037,21 @@ export const Device: z.ZodObject<{
   }),
   /**
    * Whether the router forwards this device's IPv6 router advertisements
-   * to the rest of the LAN (`devices set-router-advertisements`). Always
-   * false for a VPN peer.
+   * to the rest of the profile it is on (`devices set-router-advertisements`).
+   * Always false for a VPN peer.
    */
   allow_router_advertisements: z.boolean().meta({
     description:
-      "Whether the router forwards this device's IPv6 router advertisements\nto the rest of the LAN (`devices set-router-advertisements`). Always\nfalse for a VPN peer.",
+      "Whether the router forwards this device's IPv6 router advertisements\nto the rest of the profile it is on (`devices set-router-advertisements`).\nAlways false for a VPN peer.",
   }),
-  security_profile: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ),
-  speed: wire(SpeedData.nullable().optional(), SpeedData.nullable()),
-  data_usage: wire(
-    wire(z.number(), z.number().nullable()).nullable().optional(),
-    wire(z.number(), z.number().nullable()).nullable(),
-  ),
+  security_profile: z
+    .string()
+    .nullable()
+    .default(() => null),
+  speed: SpeedData.nullable().default(() => null),
+  data_usage: wire(z.number(), z.number().nullable())
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'Device',
 })
@@ -2024,17 +2109,15 @@ export const EthernetInfo: z.ZodIntersection<
   }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
-    wan_port: z.ZodCodec<
-      z.ZodOptional<z.ZodNullable<z.ZodString>>,
-      z.ZodNullable<z.ZodString>
-    >
+    wan_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
     ports: z.ZodRecord<
       z.ZodString,
       z.ZodObject<{
-        profile: z.ZodCodec<
-          z.ZodOptional<z.ZodNullable<typeof ProfileId>>,
-          z.ZodNullable<typeof ProfileId>
-        >
+        profile: z.ZodDefault<z.ZodNullable<typeof ProfileId>>
+        /**
+         * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+         */
+        trunk: z.ZodDefault<z.ZodBoolean>
       }>
     >
   }>
@@ -2050,11 +2133,24 @@ export const EthernetInfo: z.ZodIntersection<
     }),
     object({
       wan_ipv6: z.boolean(),
-      wan_port: wire(z.string().nullable().optional(), z.string().nullable()),
+      wan_port: z
+        .string()
+        .nullable()
+        .default(() => null),
       ports: z.record(
         z.string(),
         object({
-          profile: wire(ProfileId.nullable().optional(), ProfileId.nullable()),
+          profile: ProfileId.nullable().default(() => null),
+          /**
+           * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+           */
+          trunk: z
+            .boolean()
+            .default(() => false)
+            .meta({
+              description:
+                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+            }),
         }),
       ),
     }),
@@ -2069,38 +2165,44 @@ export const EthernetInfo: z.ZodIntersection<
  * a reassigned port leaves.
  */
 export const EthernetSetRequest: z.ZodIntersection<
-  z.ZodObject<{
-    preview: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
-  }>,
+  z.ZodObject<{ preview: z.ZodDefault<z.ZodBoolean> }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
-    wan_port: z.ZodCodec<
-      z.ZodOptional<z.ZodNullable<z.ZodString>>,
-      z.ZodNullable<z.ZodString>
-    >
+    wan_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
     ports: z.ZodRecord<
       z.ZodString,
       z.ZodObject<{
-        profile: z.ZodCodec<
-          z.ZodOptional<z.ZodNullable<typeof ProfileIdOpt>>,
-          z.ZodNullable<typeof ProfileIdOpt>
-        >
+        profile: z.ZodDefault<z.ZodNullable<typeof ProfileIdOpt>>
+        /**
+         * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+         */
+        trunk: z.ZodDefault<z.ZodBoolean>
       }>
     >
   }>
 > = /* @__PURE__ */ z
   .intersection(
-    object({ preview: wire(z.boolean().optional(), z.boolean()) }),
+    object({ preview: z.boolean().default(() => false) }),
     object({
       wan_ipv6: z.boolean(),
-      wan_port: wire(z.string().nullable().optional(), z.string().nullable()),
+      wan_port: z
+        .string()
+        .nullable()
+        .default(() => null),
       ports: z.record(
         z.string(),
         object({
-          profile: wire(
-            ProfileIdOpt.nullable().optional(),
-            ProfileIdOpt.nullable(),
-          ),
+          profile: ProfileIdOpt.nullable().default(() => null),
+          /**
+           * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+           */
+          trunk: z
+            .boolean()
+            .default(() => false)
+            .meta({
+              description:
+                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+            }),
         }),
       ),
     }),
@@ -2127,33 +2229,23 @@ export const EthernetSetResult: z.ZodObject<{
 })
 export const FollowLogsRes: z.ZodObject<{
   /**
-   * Streams each new [`LogEntry`] as JSON from `/ws/rpc/{guid}`.
+   * Streams each new [`LogEntry`] as JSON from `/rpc/v2/{guid}`.
+   * Null when the entries arrive on the request's response stream.
    */
-  guid: typeof Guid
+  guid: z.ZodDefault<z.ZodNullable<typeof Guid>>
 }> = /* @__PURE__ */ object({
   /**
-   * Streams each new [`LogEntry`] as JSON from `/ws/rpc/{guid}`.
+   * Streams each new [`LogEntry`] as JSON from `/rpc/v2/{guid}`.
+   * Null when the entries arrive on the request's response stream.
    */
-  guid: Guid.meta({
-    description: 'Streams each new [`LogEntry`] as JSON from `/ws/rpc/{guid}`.',
-  }),
+  guid: Guid.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Streams each new [`LogEntry`] as JSON from `/rpc/v2/{guid}`.\nNull when the entries arrive on the request's response stream.",
+    }),
 }).meta({
   id: 'FollowLogsRes',
-})
-export const KillParams: z.ZodObject<{
-  pubkeys: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<typeof AnyVerifyingKey>>,
-    z.ZodArray<typeof AnyVerifyingKey>
-  >
-  tokens: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<z.ZodString>>,
-    z.ZodArray<z.ZodString>
-  >
-}> = /* @__PURE__ */ object({
-  pubkeys: wire(z.array(AnyVerifyingKey).optional(), z.array(AnyVerifyingKey)),
-  tokens: wire(z.array(z.string()).optional(), z.array(z.string())),
-}).meta({
-  id: 'KillParams',
 })
 export const LoginParams: z.ZodObject<{
   password: z.ZodString
@@ -2167,7 +2259,7 @@ export const LoginParams: z.ZodObject<{
    * Enroll in memory only, never persisted (kiosk mode, which re-enrolls
    * on every browser restart and would otherwise accumulate keys).
    */
-  ephemeral: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  ephemeral: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   password: z.string(),
   /**
@@ -2183,10 +2275,13 @@ export const LoginParams: z.ZodObject<{
    * Enroll in memory only, never persisted (kiosk mode, which re-enrolls
    * on every browser restart and would otherwise accumulate keys).
    */
-  ephemeral: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      'Enroll in memory only, never persisted (kiosk mode, which re-enrolls\non every browser restart and would otherwise accumulate keys).',
-  }),
+  ephemeral: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Enroll in memory only, never persisted (kiosk mode, which re-enrolls\non every browser restart and would otherwise accumulate keys).',
+    }),
 }).meta({
   id: 'LoginParams',
 })
@@ -2208,20 +2303,16 @@ export const OutboundVpn: z.ZodObject<{
    */
   supports_ipv6: z.ZodBoolean
   /**
-   * Interface MTU, if explicitly set. `None` means the kernel default
-   * (1420 on a clean path) is in effect. Editable via `update`.
+   * The MTU the user set. `None` uses `default_mtu`.
    */
-  mtu: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
-   * The server is named by hostname; only `Internet` is a valid target.
+   * The largest MTU whose packets fit through what this VPN connects via.
    */
-  hostname_endpoint: z.ZodBoolean
+  default_mtu: z.ZodInt
   /**
    * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on the ISP's outside the tunnel.
+   * this VPN on the system DNS servers, or on 1.1.1.1.
    */
   dns: z.ZodArray<z.ZodString>
   status: typeof OutboundVpnStatus
@@ -2229,10 +2320,7 @@ export const OutboundVpn: z.ZodObject<{
    * Seconds since the tunnel's latest handshake, measured on the router.
    * `None` when it has never completed one.
    */
-  last_handshake_secs: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  last_handshake_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
@@ -2249,42 +2337,50 @@ export const OutboundVpn: z.ZodObject<{
       "True when the VPN's WireGuard interface has at least one IPv6 address;\nfalse means profiles routed through this VPN will have IPv6 disabled\n(per `outbound_supports_ipv6` in profiles.rs).",
   }),
   /**
-   * Interface MTU, if explicitly set. `None` means the kernel default
-   * (1420 on a clean path) is in effect. Editable via `update`.
+   * The MTU the user set. `None` uses `default_mtu`.
    */
-  mtu: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Interface MTU, if explicitly set. `None` means the kernel default\n(1420 on a clean path) is in effect. Editable via `update`.',
-  }),
+  mtu: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The MTU the user set. `None` uses `default_mtu`.',
+    }),
   /**
-   * The server is named by hostname; only `Internet` is a valid target.
+   * The largest MTU whose packets fit through what this VPN connects via.
    */
-  hostname_endpoint: z.boolean().meta({
+  default_mtu: z.int().meta({
     description:
-      'The server is named by hostname; only `Internet` is a valid target.',
+      'The largest MTU whose packets fit through what this VPN connects via.',
   }),
   /**
    * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on the ISP's outside the tunnel.
+   * this VPN on the system DNS servers, or on 1.1.1.1.
    */
   dns: z.array(z.string()).meta({
     description:
-      "Resolvers reached through the tunnel. Empty leaves profiles routed through\nthis VPN on the system DNS servers, or on the ISP's outside the tunnel.",
+      'Resolvers reached through the tunnel. Empty leaves profiles routed through\nthis VPN on the system DNS servers, or on 1.1.1.1.',
   }),
   status: OutboundVpnStatus,
   /**
    * Seconds since the tunnel's latest handshake, measured on the router.
    * `None` when it has never completed one.
    */
-  last_handshake_secs: wire(
-    z.int().nullable().optional(),
-    z.int().nullable(),
-  ).meta({
-    description:
-      "Seconds since the tunnel's latest handshake, measured on the router.\n`None` when it has never completed one.",
-  }),
+  last_handshake_secs: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Seconds since the tunnel's latest handshake, measured on the router.\n`None` when it has never completed one.",
+    }),
 }).meta({
   id: 'OutboundVpn',
+})
+export const PasswordType: z.ZodUnion<
+  readonly [typeof EncryptedWire, z.ZodString]
+> = /* @__PURE__ */ z.union([EncryptedWire, z.string()]).meta({
+  id: 'PasswordType',
 })
 export const PeerAddArgs: z.ZodObject<{
   /**
@@ -2316,13 +2412,11 @@ export const PeerAddArgs: z.ZodObject<{
  * `profiles.delete` request. With `preview`, nothing is deleted.
  */
 export const ProfileDeleteRequest: z.ZodIntersection<
-  z.ZodObject<{
-    preview: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
-  }>,
+  z.ZodObject<{ preview: z.ZodDefault<z.ZodBoolean> }>,
   typeof ProfileIdOpt
 > = /* @__PURE__ */ z
   .intersection(
-    object({ preview: wire(z.boolean().optional(), z.boolean()) }),
+    object({ preview: z.boolean().default(() => false) }),
     ProfileIdOpt,
   )
   .meta({
@@ -2345,7 +2439,7 @@ export const ProfileDeleteResult: z.ZodObject<{
   description: 'The reservations and published ports deleted with the profile.',
 })
 export const ProfileSetRequest: z.ZodIntersection<
-  z.ZodObject<{ force: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean> }>,
+  z.ZodObject<{ force: z.ZodDefault<z.ZodBoolean> }>,
   z.ZodIntersection<
     z.ZodObject<{
       gateway_ip: z.ZodString
@@ -2358,11 +2452,8 @@ export const ProfileSetRequest: z.ZodIntersection<
         ]
       >
       wan_access: typeof WanAccess
-      dns_override: z.ZodCodec<
-        z.ZodOptional<z.ZodArray<typeof DnsServer>>,
-        z.ZodArray<typeof DnsServer>
-      >
-      dns_source: z.ZodCodec<z.ZodOptional<z.ZodString>, z.ZodString>
+      dns_override: z.ZodDefault<z.ZodArray<typeof DnsServer>>
+      dns_source: z.ZodDefault<z.ZodString>
       access_to_new_profiles: z.ZodBoolean
       owns_lan: z.ZodBoolean
     }>,
@@ -2370,7 +2461,7 @@ export const ProfileSetRequest: z.ZodIntersection<
   >
 > = /* @__PURE__ */ z
   .intersection(
-    object({ force: wire(z.boolean().optional(), z.boolean()) }),
+    object({ force: z.boolean().default(() => false) }),
     z.intersection(
       object({
         gateway_ip: z.string(),
@@ -2381,8 +2472,8 @@ export const ProfileSetRequest: z.ZodIntersection<
           object({ other_profiles: z.array(ProfileIdOpt) }),
         ]),
         wan_access: WanAccess,
-        dns_override: wire(z.array(DnsServer).optional(), z.array(DnsServer)),
-        dns_source: wire(z.string().optional(), z.string()),
+        dns_override: z.array(DnsServer).default(() => []),
+        dns_source: z.string().default(() => ''),
         access_to_new_profiles: z.boolean(),
         owns_lan: z.boolean(),
       }),
@@ -2391,6 +2482,46 @@ export const ProfileSetRequest: z.ZodIntersection<
   )
   .meta({
     id: 'ProfileSetRequest',
+  })
+
+/**
+ * Progress state for a single phase or overall operation.
+ * Wire-compatible with start-os's `Progress` (serialized as untagged).
+ */
+export const Progress: z.ZodUnion<
+  readonly [
+    z.ZodNull,
+    z.ZodBoolean,
+    z.ZodObject<{
+      done: z.ZodInt
+      total: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+      units: z.ZodDefault<z.ZodNullable<typeof ProgressUnits>>
+    }>,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    z.null().meta({
+      description: 'Not started yet — serializes as `null`',
+    }),
+    z.boolean().meta({
+      description:
+        'Complete — serializes as `true` (success) or `false` (failure)',
+    }),
+    object({
+      done: z.int(),
+      total: z
+        .int()
+        .nullable()
+        .default(() => null),
+      units: ProgressUnits.nullable().default(() => null),
+    }).meta({
+      description: 'In progress',
+    }),
+  ])
+  .meta({
+    id: 'Progress',
+    description:
+      "Progress state for a single phase or overall operation.\nWire-compatible with start-os's `Progress` (serialized as untagged).",
   })
 export const PublishedPort: z.ZodObject<{
   id: z.ZodString
@@ -2401,32 +2532,17 @@ export const PublishedPort: z.ZodObject<{
   protocol: typeof Protocol
   ipv4: z.ZodBoolean
   ipv6: z.ZodBoolean
-  ipv4_public_port: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ipv4_public_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
   source: z.ZodString
   /**
    * Whether WAN collision confirmation remains active.
    */
   override_wan_ports: z.ZodBoolean
   status: typeof PublishedPortStatus
-  status_reason: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  device_name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  device_ipv4: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  device_ipv6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  status_reason: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  device_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  device_ipv4: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  device_ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   enabled: z.boolean(),
@@ -2436,10 +2552,10 @@ export const PublishedPort: z.ZodObject<{
   protocol: Protocol,
   ipv4: z.boolean(),
   ipv6: z.boolean(),
-  ipv4_public_port: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ),
+  ipv4_public_port: z
+    .string()
+    .nullable()
+    .default(() => null),
   source: z.string(),
   /**
    * Whether WAN collision confirmation remains active.
@@ -2448,10 +2564,22 @@ export const PublishedPort: z.ZodObject<{
     description: 'Whether WAN collision confirmation remains active.',
   }),
   status: PublishedPortStatus,
-  status_reason: wire(z.string().nullable().optional(), z.string().nullable()),
-  device_name: wire(z.string().nullable().optional(), z.string().nullable()),
-  device_ipv4: wire(z.string().nullable().optional(), z.string().nullable()),
-  device_ipv6: wire(z.string().nullable().optional(), z.string().nullable()),
+  status_reason: z
+    .string()
+    .nullable()
+    .default(() => null),
+  device_name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  device_ipv4: z
+    .string()
+    .nullable()
+    .default(() => null),
+  device_ipv6: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'PublishedPort',
 })
@@ -2464,15 +2592,12 @@ export const PublishedPortInput: z.ZodObject<{
   protocol: typeof Protocol
   ipv4: z.ZodBoolean
   ipv6: z.ZodBoolean
-  ipv4_public_port: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ipv4_public_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
   source: z.ZodString
   /**
    * Confirms an enabled IPv4 WAN collision.
    */
-  override_wan_ports: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  override_wan_ports: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   enabled: z.boolean(),
@@ -2482,19 +2607,27 @@ export const PublishedPortInput: z.ZodObject<{
   protocol: Protocol,
   ipv4: z.boolean(),
   ipv6: z.boolean(),
-  ipv4_public_port: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ),
+  ipv4_public_port: z
+    .string()
+    .nullable()
+    .default(() => null),
   source: z.string(),
   /**
    * Confirms an enabled IPv4 WAN collision.
    */
-  override_wan_ports: wire(z.boolean().optional(), z.boolean()).meta({
-    description: 'Confirms an enabled IPv4 WAN collision.',
-  }),
+  override_wan_ports: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description: 'Confirms an enabled IPv4 WAN collision.',
+    }),
 }).meta({
   id: 'PublishedPortInput',
+})
+export const RemoveKeyParams: z.ZodObject<{
+  keys: z.ZodArray<typeof AnyVerifyingKey>
+}> = /* @__PURE__ */ object({ keys: z.array(AnyVerifyingKey) }).meta({
+  id: 'RemoveKeyParams',
 })
 export const ScheduleWindows: z.ZodObject<{
   interface: z.ZodString
@@ -2530,35 +2663,6 @@ export const SetArgs: z.ZodObject<{
 }).meta({
   id: 'SetArgs',
 })
-export const SetInitialPasswordParams: z.ZodObject<{
-  /**
-   * Encrypted to the key from `setup.get-pubkey`.
-   */
-  password: typeof EncryptedWire
-  /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
-   */
-  timezone: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-}> = /* @__PURE__ */ object({
-  /**
-   * Encrypted to the key from `setup.get-pubkey`.
-   */
-  password: EncryptedWire.meta({
-    description: 'Encrypted to the key from `setup.get-pubkey`.',
-  }),
-  /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
-   */
-  timezone: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'IANA timezone name, e.g. "America/New_York". An unknown name is skipped.',
-  }),
-}).meta({
-  id: 'SetInitialPasswordParams',
-})
 export const SetupStatusRes: z.ZodObject<{
   setupMode: z.ZodBoolean
   disk: typeof DiskState
@@ -2567,13 +2671,13 @@ export const SetupStatusRes: z.ZodObject<{
 })
 export const UciFile: z.ZodObject<{
   sections: z.ZodArray<typeof Section>
-  modified: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  modified: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   sections: z.array(Section),
-  modified: wire(z.string().nullable().optional(), z.string().nullable()),
+  modified: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'UciFile',
 })
@@ -2673,68 +2777,68 @@ export const VpnServer: z.ZodObject<{
 export const WanDdnsResponse: z.ZodObject<{
   enabled: z.ZodBoolean
   provider: typeof DdnsProvider
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  username: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  password: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  token: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  zone: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  token: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  zone: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   enabled: z.boolean(),
   provider: DdnsProvider,
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()),
-  username: wire(z.string().nullable().optional(), z.string().nullable()),
-  password: wire(z.string().nullable().optional(), z.string().nullable()),
-  token: wire(z.string().nullable().optional(), z.string().nullable()),
-  zone: wire(z.string().nullable().optional(), z.string().nullable()),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null),
+  username: z
+    .string()
+    .nullable()
+    .default(() => null),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
+  token: z
+    .string()
+    .nullable()
+    .default(() => null),
+  zone: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanDdnsResponse',
 })
 export const WanDdnsSetRequest: z.ZodObject<{
   enabled: z.ZodBoolean
   provider: typeof DdnsProvider
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  username: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  password: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  token: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  zone: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  token: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  zone: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   enabled: z.boolean(),
   provider: DdnsProvider,
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()),
-  username: wire(z.string().nullable().optional(), z.string().nullable()),
-  password: wire(z.string().nullable().optional(), z.string().nullable()),
-  token: wire(z.string().nullable().optional(), z.string().nullable()),
-  zone: wire(z.string().nullable().optional(), z.string().nullable()),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null),
+  username: z
+    .string()
+    .nullable()
+    .default(() => null),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
+  token: z
+    .string()
+    .nullable()
+    .default(() => null),
+  zone: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanDdnsSetRequest',
 })
@@ -2749,228 +2853,221 @@ export const WanDnsResponse: z.ZodObject<{
 })
 export const WanDnsSetRequest: z.ZodObject<{
   mode: typeof DnsMode
-  servers: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodArray<typeof DnsServer>>>,
-    z.ZodNullable<z.ZodArray<typeof DnsServer>>
-  >
+  servers: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof DnsServer>>>
 }> = /* @__PURE__ */ object({
   mode: DnsMode,
-  servers: wire(
-    z.array(DnsServer).nullable().optional(),
-    z.array(DnsServer).nullable(),
-  ),
+  servers: z
+    .array(DnsServer)
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanDnsSetRequest',
 })
 export const WanIpv4Response: z.ZodObject<{
   mode: typeof WanIpv4Mode
-  assigned_ip: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  assigned_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Whether the WAN port has link. A failed read reports link.
    */
   carrier: z.ZodBoolean
-  address: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  netmask: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  gateway: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  username: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  password: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  device: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  netmask: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  device: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   mode: WanIpv4Mode,
-  assigned_ip: wire(z.string().nullable().optional(), z.string().nullable()),
+  assigned_ip: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Whether the WAN port has link. A failed read reports link.
    */
   carrier: z.boolean().meta({
     description: 'Whether the WAN port has link. A failed read reports link.',
   }),
-  address: wire(z.string().nullable().optional(), z.string().nullable()),
-  netmask: wire(z.string().nullable().optional(), z.string().nullable()),
-  gateway: wire(z.string().nullable().optional(), z.string().nullable()),
-  username: wire(z.string().nullable().optional(), z.string().nullable()),
-  password: wire(z.string().nullable().optional(), z.string().nullable()),
-  device: wire(z.string().nullable().optional(), z.string().nullable()),
+  address: z
+    .string()
+    .nullable()
+    .default(() => null),
+  netmask: z
+    .string()
+    .nullable()
+    .default(() => null),
+  gateway: z
+    .string()
+    .nullable()
+    .default(() => null),
+  username: z
+    .string()
+    .nullable()
+    .default(() => null),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
+  device: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanIpv4Response',
 })
 export const WanIpv4SetRequest: z.ZodObject<{
   mode: typeof WanIpv4Mode
-  address: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  netmask: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  gateway: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  username: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  password: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  device: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  netmask: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  device: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   mode: WanIpv4Mode,
-  address: wire(z.string().nullable().optional(), z.string().nullable()),
-  netmask: wire(z.string().nullable().optional(), z.string().nullable()),
-  gateway: wire(z.string().nullable().optional(), z.string().nullable()),
-  username: wire(z.string().nullable().optional(), z.string().nullable()),
-  password: wire(z.string().nullable().optional(), z.string().nullable()),
-  device: wire(z.string().nullable().optional(), z.string().nullable()),
+  address: z
+    .string()
+    .nullable()
+    .default(() => null),
+  netmask: z
+    .string()
+    .nullable()
+    .default(() => null),
+  gateway: z
+    .string()
+    .nullable()
+    .default(() => null),
+  username: z
+    .string()
+    .nullable()
+    .default(() => null),
+  password: z
+    .string()
+    .nullable()
+    .default(() => null),
+  device: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanIpv4SetRequest',
 })
 export const WanIpv6Response: z.ZodObject<{
   mode: typeof WanIpv6Mode
-  address: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  gateway: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip6prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip6prefixlen: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip4prefixlen: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  border_relay: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  assigned_ipv6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip6prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip6prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip4prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  border_relay: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  assigned_ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  lan_prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   mode: WanIpv6Mode,
-  address: wire(z.string().nullable().optional(), z.string().nullable()),
-  prefix: wire(z.string().nullable().optional(), z.string().nullable()),
-  gateway: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip6prefix: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip6prefixlen: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip4prefixlen: wire(z.string().nullable().optional(), z.string().nullable()),
-  border_relay: wire(z.string().nullable().optional(), z.string().nullable()),
-  assigned_ipv6: wire(z.string().nullable().optional(), z.string().nullable()),
+  address: z
+    .string()
+    .nullable()
+    .default(() => null),
+  prefix: z
+    .string()
+    .nullable()
+    .default(() => null),
+  gateway: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip6prefix: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip6prefixlen: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip4prefixlen: z
+    .string()
+    .nullable()
+    .default(() => null),
+  border_relay: z
+    .string()
+    .nullable()
+    .default(() => null),
+  assigned_ipv6: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description:
-      'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
-  }),
+  lan_prefix: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
+    }),
 }).meta({
   id: 'WanIpv6Response',
 })
 export const WanIpv6SetRequest: z.ZodObject<{
   mode: typeof WanIpv6Mode
-  address: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  gateway: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip6prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip6prefixlen: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  ip4prefixlen: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  border_relay: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip6prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip6prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ip4prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  border_relay: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  lan_prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   mode: WanIpv6Mode,
-  address: wire(z.string().nullable().optional(), z.string().nullable()),
-  prefix: wire(z.string().nullable().optional(), z.string().nullable()),
-  gateway: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip6prefix: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip6prefixlen: wire(z.string().nullable().optional(), z.string().nullable()),
-  ip4prefixlen: wire(z.string().nullable().optional(), z.string().nullable()),
-  border_relay: wire(z.string().nullable().optional(), z.string().nullable()),
+  address: z
+    .string()
+    .nullable()
+    .default(() => null),
+  prefix: z
+    .string()
+    .nullable()
+    .default(() => null),
+  gateway: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip6prefix: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip6prefixlen: z
+    .string()
+    .nullable()
+    .default(() => null),
+  ip4prefixlen: z
+    .string()
+    .nullable()
+    .default(() => null),
+  border_relay: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: wire(
-    z.string().nullable().optional(),
-    z.string().nullable(),
-  ).meta({
-    description:
-      'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
-  }),
+  lan_prefix: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
+    }),
 }).meta({
   id: 'WanIpv6SetRequest',
 })
@@ -2987,13 +3084,13 @@ export const WanMacResponse: z.ZodObject<{
 })
 export const WanMacSetRequest: z.ZodObject<{
   strategy: typeof MacStrategy
-  mac: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  mac: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   strategy: MacStrategy,
-  mac: wire(z.string().nullable().optional(), z.string().nullable()),
+  mac: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'WanMacSetRequest',
 })
@@ -3023,54 +3120,44 @@ export const WanPortCollision: z.ZodObject<{
  * profile losing its last password.
  */
 export const WifiSetRequest: z.ZodIntersection<
-  z.ZodObject<{
-    preview: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
-  }>,
+  z.ZodObject<{ preview: z.ZodDefault<z.ZodBoolean> }>,
   z.ZodObject<{
     ssid: z.ZodString
     broadcastSeparately: z.ZodBoolean
     /**
      * Unset runs the world regulatory domain.
      */
-    country: z.ZodCodec<
-      z.ZodOptional<z.ZodNullable<z.ZodString>>,
-      z.ZodNullable<z.ZodString>
-    >
+    country: z.ZodDefault<z.ZodNullable<z.ZodString>>
     radios: z.ZodRecord<z.ZodString, typeof WifiRadio>
     passwords: z.ZodArray<
       z.ZodObject<{
         label: z.ZodString
-        profile: z.ZodCodec<
-          z.ZodOptional<z.ZodNullable<typeof ProfileIdOpt>>,
-          z.ZodNullable<typeof ProfileIdOpt>
-        >
+        profile: z.ZodDefault<z.ZodNullable<typeof ProfileIdOpt>>
         password: z.ZodString
       }>
     >
   }>
 > = /* @__PURE__ */ z
   .intersection(
-    object({ preview: wire(z.boolean().optional(), z.boolean()) }),
+    object({ preview: z.boolean().default(() => false) }),
     object({
       ssid: z.string(),
       broadcastSeparately: z.boolean(),
       /**
        * Unset runs the world regulatory domain.
        */
-      country: wire(
-        z.string().nullable().optional(),
-        z.string().nullable(),
-      ).meta({
-        description: 'Unset runs the world regulatory domain.',
-      }),
+      country: z
+        .string()
+        .nullable()
+        .default(() => null)
+        .meta({
+          description: 'Unset runs the world regulatory domain.',
+        }),
       radios: z.record(z.string(), WifiRadio),
       passwords: z.array(
         object({
           label: z.string(),
-          profile: wire(
-            ProfileIdOpt.nullable().optional(),
-            ProfileIdOpt.nullable(),
-          ),
+          profile: ProfileIdOpt.nullable().default(() => null),
           password: z.string(),
         }),
       ),
@@ -3105,18 +3192,11 @@ export const WifiSetResult: z.ZodObject<{
  * with the flag true it saves the windows and applies them at once.
  */
 export const BlackoutSetRequest: z.ZodIntersection<
-  z.ZodObject<{
-    confirmImmediateBlackout: z.ZodCodec<
-      z.ZodOptional<z.ZodBoolean>,
-      z.ZodBoolean
-    >
-  }>,
+  z.ZodObject<{ confirmImmediateBlackout: z.ZodDefault<z.ZodBoolean> }>,
   typeof BlackoutWindows
 > = /* @__PURE__ */ z
   .intersection(
-    object({
-      confirmImmediateBlackout: wire(z.boolean().optional(), z.boolean()),
-    }),
+    object({ confirmImmediateBlackout: z.boolean().default(() => false) }),
     BlackoutWindows,
   )
   .meta({
@@ -3128,6 +3208,53 @@ export const ConfigCheck: z.ZodObject<{
   findings: z.ZodArray<typeof ConfigFinding>
 }> = /* @__PURE__ */ object({ findings: z.array(ConfigFinding) }).meta({
   id: 'ConfigCheck',
+})
+export const FlashParams: z.ZodObject<{
+  mode: typeof FlashMode
+  password: typeof PasswordType
+  /**
+   * IANA timezone name. An unknown name leaves the default unchanged.
+   */
+  timezone: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  mode: FlashMode,
+  password: PasswordType,
+  /**
+   * IANA timezone name. An unknown name leaves the default unchanged.
+   */
+  timezone: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'IANA timezone name. An unknown name leaves the default unchanged.',
+    }),
+}).meta({
+  id: 'FlashParams',
+})
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export const KeyList: z.ZodObject<{
+  current: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  keys: typeof AuthKeys
+}> = /* @__PURE__ */ object({
+  current: z
+    .string()
+    .nullable()
+    .default(() => null),
+  keys: AuthKeys,
+}).meta({
+  id: 'KeyList',
+  description: "Enrolled keys, including ephemeral ones, and the caller's own.",
+})
+export const NamedProgress: z.ZodObject<{
+  name: z.ZodString
+  progress: typeof Progress
+}> = /* @__PURE__ */ object({ name: z.string(), progress: Progress }).meta({
+  id: 'NamedProgress',
 })
 export const PublishedPortsSetRequest: z.ZodObject<{
   ports: z.ZodArray<typeof PublishedPortInput>
@@ -3148,19 +3275,27 @@ export const PublishedPortsSetResult: z.ZodObject<{
   description:
     '[`set`] response. A non-empty collision list means nothing was applied —\nthe caller confirms and re-saves; empty means the request was applied.',
 })
-
-/**
- * The server's sessions, by credential type.
- */
-export const Sessions: z.ZodObject<{
-  pubkeys: typeof AuthKeys
-  tokens: z.ZodRecord<z.ZodString, typeof Session>
+export const SetInitialPasswordParams: z.ZodObject<{
+  password: typeof PasswordType
+  /**
+   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+   */
+  timezone: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  pubkeys: AuthKeys,
-  tokens: z.record(z.string(), Session),
+  password: PasswordType,
+  /**
+   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+   */
+  timezone: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'IANA timezone name, e.g. "America/New_York". An unknown name is skipped.',
+    }),
 }).meta({
-  id: 'Sessions',
-  description: "The server's sessions, by credential type.",
+  id: 'SetInitialPasswordParams',
 })
 
 /**
@@ -3198,17 +3333,19 @@ export const WifiRegulatory: z.ZodObject<{
 }).meta({
   id: 'WifiRegulatory',
 })
-export const SessionList: z.ZodObject<{
-  current: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  sessions: typeof Sessions
+
+/**
+ * Snapshot of overall + per-phase progress, sent over WebSocket.
+ */
+export const FullProgress: z.ZodObject<{
+  overall: typeof Progress
+  phases: z.ZodArray<typeof NamedProgress>
 }> = /* @__PURE__ */ object({
-  current: wire(z.string().nullable().optional(), z.string().nullable()),
-  sessions: Sessions,
+  overall: Progress,
+  phases: z.array(NamedProgress),
 }).meta({
-  id: 'SessionList',
+  id: 'FullProgress',
+  description: 'Snapshot of overall + per-phase progress, sent over WebSocket.',
 })
 export const Api = {
   _PARAMS: /* @__PURE__ */ empty,
@@ -3219,25 +3356,26 @@ export const Api = {
         clear: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         delete: {
           _PARAMS: /* @__PURE__ */ ActivityDeleteParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ActivityListParams,
           ),
           _RETURN: /* @__PURE__ */ ActivityListResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3247,50 +3385,67 @@ export const Api = {
         'check-initialized': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ CheckInitializedRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
-        login: {
-          _PARAMS: /* @__PURE__ */ LoginParams,
-          _RETURN: /* @__PURE__ */ z.null(),
-        },
-        logout: {
-          _PARAMS: /* @__PURE__ */ LogoutParams,
-          _RETURN: /* @__PURE__ */ HasUnenrolledKeys.nullable(),
-        },
-        session: {
+        key: {
           _PARAMS: /* @__PURE__ */ empty,
           _CHILDREN: {
-            kill: {
-              _PARAMS: /* @__PURE__ */ KillParams,
+            add: {
+              _PARAMS: /* @__PURE__ */ AddKeyParams,
               _RETURN: /* @__PURE__ */ z.null(),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
             list: {
               _PARAMS: /* @__PURE__ */ z.intersection(
                 z.intersection(
-                  object({
-                    format: wire(
-                      IoFormat.nullable().optional(),
-                      IoFormat.nullable(),
-                    ),
-                  }),
+                  object({ format: IoFormat.nullable().default(() => null) }),
                   empty,
                 ),
-                ListParams,
+                ListKeysParams,
               ),
-              _RETURN: /* @__PURE__ */ SessionList,
+              _RETURN: /* @__PURE__ */ KeyList,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
+            remove: {
+              _PARAMS: /* @__PURE__ */ RemoveKeyParams,
+              _RETURN: /* @__PURE__ */ z.null(),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
             },
           },
+        },
+        login: {
+          _PARAMS: /* @__PURE__ */ LoginParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        logout: {
+          _PARAMS: /* @__PURE__ */ LogoutParams,
+          _RETURN: /* @__PURE__ */ HasUnenrolledKeys.nullable(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-initial-password': {
           _PARAMS: /* @__PURE__ */ SetInitialPasswordParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-password': {
           _PARAMS: /* @__PURE__ */ ResetPasswordParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'verify-password': {
           _PARAMS: /* @__PURE__ */ VerifyPasswordParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3300,10 +3455,14 @@ export const Api = {
         create: {
           _PARAMS: /* @__PURE__ */ BackupCreateParams,
           _RETURN: /* @__PURE__ */ BackupCreateRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         restore: {
           _PARAMS: /* @__PURE__ */ BackupRestoreParams,
           _RETURN: /* @__PURE__ */ BackupRestoreRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3313,17 +3472,14 @@ export const Api = {
         check: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ ConfigCheck,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3333,12 +3489,7 @@ export const Api = {
         'data-usage': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             DataUsageReq.meta({
@@ -3347,6 +3498,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.array(DataUsagePoint),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         forget: {
           _PARAMS: /* @__PURE__ */ DeviceMacReq.meta({
@@ -3354,21 +3507,20 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(Device),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-auto-forward': {
           _PARAMS: /* @__PURE__ */ SetAutoForwardRequest.meta({
@@ -3376,6 +3528,8 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-dns-injection': {
           _PARAMS: /* @__PURE__ */ SetDnsInjectionReq.meta({
@@ -3383,6 +3537,8 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-router-advertisements': {
           _PARAMS: /* @__PURE__ */ SetRouterAdvertisementsReq.meta({
@@ -3390,6 +3546,8 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         update: {
           _PARAMS: /* @__PURE__ */ DeviceUpdateReq.meta({
@@ -3397,6 +3555,8 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3406,6 +3566,8 @@ export const Api = {
         create: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ DiagnosticsCreateRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3415,17 +3577,14 @@ export const Api = {
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             DirGetArgs,
           ),
           _RETURN: /* @__PURE__ */ z.array(DirEntry),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3435,17 +3594,14 @@ export const Api = {
         'injected-list': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(InjectedDnsRecord),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3455,32 +3611,26 @@ export const Api = {
         edit: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ EthernetInfo,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'remove-usb-port': {
           _PARAMS: /* @__PURE__ */ RemoveUsbPortRequest.meta({
@@ -3488,16 +3638,13 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             EthernetSetRequest.meta({
@@ -3506,20 +3653,22 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ EthernetSetResult,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
     exec: {
       _PARAMS: /* @__PURE__ */ z.intersection(
         z.intersection(
-          object({
-            format: wire(IoFormat.nullable().optional(), IoFormat.nullable()),
-          }),
+          object({ format: IoFormat.nullable().default(() => null) }),
           empty,
         ),
         ExecReq,
       ),
       _RETURN: /* @__PURE__ */ ExecRes,
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
     },
     file: {
       _PARAMS: /* @__PURE__ */ empty,
@@ -3527,32 +3676,26 @@ export const Api = {
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             GetFileArgs,
           ),
           _RETURN: /* @__PURE__ */ FileContents,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             SetFileArgs,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3562,27 +3705,19 @@ export const Api = {
         'ipv4-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ LanIpv4Response,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv4-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             LanIpv4SetRequest.meta({
@@ -3591,31 +3726,25 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv6-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ LanIpv6Response,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv6-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             LanIpv6SetRequest.meta({
@@ -3624,6 +3753,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3633,12 +3764,7 @@ export const Api = {
         create: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             z
@@ -3652,11 +3778,8 @@ export const Api = {
                     object({ other_profiles: z.array(ProfileIdOpt) }),
                   ]),
                   wan_access: WanAccess,
-                  dns_override: wire(
-                    z.array(DnsServer).optional(),
-                    z.array(DnsServer),
-                  ),
-                  dns_source: wire(z.string().optional(), z.string()),
+                  dns_override: z.array(DnsServer).default(() => []),
+                  dns_source: z.string().default(() => ''),
                   access_to_new_profiles: z.boolean(),
                   owns_lan: z.boolean(),
                 }),
@@ -3668,46 +3791,37 @@ export const Api = {
               }),
           ),
           _RETURN: /* @__PURE__ */ ProfileId,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         delete: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ProfileDeleteRequest,
           ),
           _RETURN: /* @__PURE__ */ ProfileDeleteResult,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         edit: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             EditArgs,
           ),
           _RETURN: /* @__PURE__ */ ProfileId,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ProfileIdOpt,
@@ -3722,41 +3836,32 @@ export const Api = {
                 object({ other_profiles: z.array(ProfileId) }),
               ]),
               wan_access: WanAccess,
-              dns_override: wire(
-                z.array(DnsServer).optional(),
-                z.array(DnsServer),
-              ),
-              dns_source: wire(z.string().optional(), z.string()),
+              dns_override: z.array(DnsServer).default(() => []),
+              dns_source: z.string().default(() => ''),
               access_to_new_profiles: z.boolean(),
               owns_lan: z.boolean(),
             }),
             ProfileId,
           ),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(ProfileId),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'schedule-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ScheduleGetParams.meta({
@@ -3765,6 +3870,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.array(ScheduleWindow),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'schedule-set': {
           _PARAMS: /* @__PURE__ */ ScheduleWindows.meta({
@@ -3772,16 +3879,13 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ProfileSetRequest.meta({
@@ -3790,6 +3894,20 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ ProfileId,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'wan-overlaps': {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ z.array(WanOverlap),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3799,36 +3917,32 @@ export const Api = {
         'auto-list': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(AutomaticPortUse),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(PublishedPort),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         reconcile: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.unknown(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ PublishedPortsSetRequest.meta({
@@ -3836,27 +3950,43 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ PublishedPortsSetResult,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'sync-hairpin': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.unknown(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'wan-changed': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.unknown(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
     setup: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
+        flash: {
+          _PARAMS: /* @__PURE__ */ FlashParams,
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ SetupEvent,
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
         'get-pubkey': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.record(z.string(), z.unknown()),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         status: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ SetupStatusRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3866,36 +3996,32 @@ export const Api = {
         add: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             SshKeyAddParams,
           ),
           _RETURN: /* @__PURE__ */ SshKeyResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         delete: {
           _PARAMS: /* @__PURE__ */ SshKeyDeleteParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(SshKeyResponse),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -3905,88 +4031,79 @@ export const Api = {
         'apply-remote-access': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.unknown(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'factory-reset': {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'get-timezones': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(z.string()),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         info: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ SystemInfoResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         logs: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ LogsResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'logs-follow': {
           _PARAMS: /* @__PURE__ */ FollowLogsParams,
           _RETURN: /* @__PURE__ */ FollowLogsRes,
+          _ITEM: /* @__PURE__ */ LogEntry,
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'newer-versions': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(VersionInfo),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         restart: {
           _PARAMS: /* @__PURE__ */ empty,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-preferences': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             SetPreferencesReq.meta({
@@ -3995,6 +4112,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.unknown(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-timezone': {
           _PARAMS: /* @__PURE__ */ SetTimezoneParams.meta({
@@ -4002,21 +4121,14 @@ export const Api = {
               'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
           }),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         update: {
-          _PARAMS: /* @__PURE__ */ z.intersection(
-            z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
-              empty,
-            ),
-            UpdateSystemParams,
-          ),
+          _PARAMS: /* @__PURE__ */ UpdateSystemParams,
           _RETURN: /* @__PURE__ */ UpdateSystemRes,
+          _ITEM: /* @__PURE__ */ FullProgress,
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -4026,42 +4138,31 @@ export const Api = {
         edit: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             GetArgs,
           ),
           _RETURN: /* @__PURE__ */ z.record(z.string(), z.string()),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             GetArgs,
           ),
           _RETURN: /* @__PURE__ */ z.record(z.string(), UciFile),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             z.record(z.string(), UciFile).meta({
@@ -4070,6 +4171,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.record(z.string(), z.string()),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -4079,12 +4182,7 @@ export const Api = {
         create: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             OutboundVpnCreateRequest.meta({
@@ -4093,46 +4191,37 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ OutboundVpnCreateResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         delete: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             OutboundVpnDeleteRequest,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(OutboundVpn),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'set-enabled': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             OutboundVpnSetEnabledRequest.meta({
@@ -4141,16 +4230,13 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         update: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             OutboundVpnUpdateRequest.meta({
@@ -4159,6 +4245,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -4168,42 +4256,31 @@ export const Api = {
         delete: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             DeleteArgs,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ VpnServers,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'peer-add': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             PeerAddArgs.meta({
@@ -4212,50 +4289,43 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ PeerAddResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'peer-delete': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             PeerDeleteArgs,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'peer-rename': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             PeerRenameArgs,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'peer-set-dns-injection': {
           _PARAMS: /* @__PURE__ */ PeerSetDnsInjectionArgs,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             SetArgs.meta({
@@ -4264,6 +4334,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -4273,27 +4345,19 @@ export const Api = {
         'ddns-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WanDdnsResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ddns-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WanDdnsSetRequest.meta({
@@ -4302,31 +4366,25 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'dns-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WanDnsResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'dns-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WanDnsSetRequest.meta({
@@ -4335,31 +4393,25 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv4-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WanIpv4Response,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv4-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WanIpv4SetRequest.meta({
@@ -4368,31 +4420,25 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv6-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WanIpv6Response,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'ipv6-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WanIpv6SetRequest.meta({
@@ -4401,31 +4447,25 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'mac-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WanMacResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'mac-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WanMacSetRequest.meta({
@@ -4434,6 +4474,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },
@@ -4448,27 +4490,19 @@ export const Api = {
         'blackout-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.array(BlackoutWindow),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'blackout-set': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             BlackoutSetRequest.meta({
@@ -4477,46 +4511,37 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ BlackoutSetResult,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         edit: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         'generate-password': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ z.string(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -4527,49 +4552,41 @@ export const Api = {
             /**
              * Unset runs the world regulatory domain.
              */
-            country: wire(
-              z.string().nullable().optional(),
-              z.string().nullable(),
-            ).meta({
-              description: 'Unset runs the world regulatory domain.',
-            }),
+            country: z
+              .string()
+              .nullable()
+              .default(() => null)
+              .meta({
+                description: 'Unset runs the world regulatory domain.',
+              }),
             radios: z.record(z.string(), WifiRadio),
             passwords: z.array(
               object({
                 label: z.string(),
-                profile: wire(
-                  ProfileId.nullable().optional(),
-                  ProfileId.nullable(),
-                ),
+                profile: ProfileId.nullable().default(() => null),
                 password: z.string(),
               }),
             ),
           }),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         regulatory: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
           ),
           _RETURN: /* @__PURE__ */ WifiRegulatory,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
         set: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             WifiSetRequest.meta({
@@ -4578,6 +4595,8 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ WifiSetResult,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
         },
       },
     },

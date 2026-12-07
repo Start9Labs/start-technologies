@@ -70,8 +70,8 @@ A component that **is** a control (button, link, badge, row, card, shell chrome)
 **Stamp the host directive's own attribute** (`host: { tuiButton: '' }`) — Taiga's CSS is keyed
 on `[tuiButton]`, `[tuiChip]`, `[tuiBadge]`, and a host directive does not add its selector to
 the element. Skip it and the directive runs with none of its styling, silently: no chrome, no
-`iconStart`. `TuiCell`, `TuiCardLarge` and `TuiAvatar` stamp theirs; `TuiButton`, `TuiChip`,
-`TuiBadge` don't.
+`iconStart`. `TuiCell`, `TuiCardLarge`, `TuiAvatar` and `TuiStatus` stamp theirs; `TuiButton`,
+`TuiChip`, `TuiBadge` don't.
 
 **A component that dresses up one Taiga primitive becomes it.** An avatar wrapper is
 `hostDirectives: [{ directive: TuiAvatar, inputs: ['size'] }]` with the picture or
@@ -79,14 +79,18 @@ the element. Skip it and the directive runs with none of its styling, silently: 
 `<span tuiAvatar [size]="size()">`. Forward the primitive's inputs through `inputs: [...]` rather
 than redeclaring them, and drive the rest from signals in the class:
 `tuiAppearance(computed(() => …))`, `tuiIconStart(computed(() => …))` (`@taiga-ui/core`).
+A primitive without a ready binding takes `tuiDirectiveBinding` (`@taiga-ui/cdk`): a status
+label is `hostDirectives: [TuiStatus]` with
+`tuiDirectiveBinding(TuiStatus, 'tuiStatus', computed(() => COLORS[this.status()]))` and its
+words as content, not a host around an inner `<span [tuiStatus]>`.
 
-Real fleet examples: `header[appHeader]`, `footer[appFooter]`, `button[marketplaceTile]`
+Examples: `header[appHeader]`, `footer[appFooter]`, `button[marketplaceTile]`
 (+`TuiCardLarge`), `button[server]` (+`TuiCell`), `table[appTable]`
 (+`{ directive: TuiTableDirective, inputs: ['sorter'] }`), `img[storeIcon]`,
 `tr[appService]`, `ng-template[title]`. Element selectors are for true leaf widgets
 (`check-icon`, `app-placeholder`); nobody enforces a prefix — clarity wins.
 
-`hostDirectives` is also the **composition** mechanism — the purest exemplar (start-wrt):
+`hostDirectives` is also the **composition** mechanism — the purest exemplar:
 
 ```ts
 @Directive({
@@ -97,11 +101,10 @@ Real fleet examples: `header[appHeader]`, `footer[appFooter]`, `button[marketpla
 export class Form {}
 ```
 
-One attribute = Taiga form + card + skeleton-on-loading, input forwarded. Twelve start-wrt
-dialogs attach contextual help the same way: `hostDirectives: [ModalHelp]`. A side effect that
-runs exactly while one component lives — support-server's paging sounds behind the staff rail —
-is a `@Directive()` in that component's `hostDirectives`, not a root service it injects only to
-start.
+One attribute = Taiga form + card + skeleton-on-loading, input forwarded. Dialogs attach
+contextual help the same way: `hostDirectives: [ModalHelp]`. A side effect that runs exactly
+while one component lives — paging sounds behind a staff rail — is a `@Directive()` in that
+component's `hostDirectives`, not a root service it injects only to start.
 
 ### `host: {}` carries all host concerns
 
@@ -116,14 +119,15 @@ host: {
 }
 ```
 
-`@HostBinding`/`@HostListener`: zero occurrences in target-style code. A static style is
-`:host` CSS, not a `host: { style: '…' }` string.
+`@HostBinding`/`@HostListener`: zero occurrences in target-style code. A component's static
+style is `:host` CSS, not a `host: { style: '…' }` string; only a directive, which has no
+stylesheet, carries one (`formLoading` above).
 
 **A component that is a card takes `hostDirectives: [TuiCardLarge]`** plus
 `tuiCardOptionsProvider({ space: 'compact', appearance: 'outline-grayscale' })`, and a caller
-restyles it from outside (`<business-hire appearance="floating">`) or projects extra content
-into an `<ng-content />` slot. A second page that wants the same card reuses the component
-rather than copying its markup.
+restyles it from outside (`<business-hire tuiTheme="dark">`, `appearance="…"`) or projects
+extra content into an `<ng-content />` slot. A second page that wants the same card reuses the
+component rather than copying its markup.
 
 ### Signal APIs
 
@@ -153,6 +157,11 @@ readonly error = linkedSignal<string, i18nKey | null>({
 })
 ```
 
+- A query that drives a fetch debounces as a signal, `q = debounced(this.query, 300)` from
+  `@angular/core`, read as `q.value()` in a `resource`'s `params` or an `effect`; the page
+  it resets is `linkedSignal({ source: () => this.q.value(), computation: () => 0 })`. A
+  `(input.debounce~300ms)` handler that sets the query by hand is the rewrite target.
+
 - `effect()` is for **genuine external side effects** (syncing backend-stored theme/language to
   `TUI_DARK_MODE`, imperative DOM), never for deriving state — that's `computed`/`linkedSignal`.
 
@@ -163,15 +172,15 @@ Work happens in field initializers. Fetch kickoff is a bare constructor statemen
 `afterNextRender`; long-lived streams are **class-field subscriptions**:
 
 ```ts
-readonly subscription = merge(inject(PatchDataService), inject(PatchMonitorService))
+readonly subscription = merge(inject(DataSyncService), inject(MonitorService))
   .pipe(takeUntilDestroyed())
   .subscribe()
 ```
 
 `takeUntilDestroyed()` is called bare in field initializers (injection context — no `DestroyRef`
 argument). `ngOnDestroy` survives only for cleaning up manually created refs. An `ngOnInit`
-doing form-patching is _known debt_, not style (`// TODO @Alex refactor this to declarative
-validation`).
+that patches a form is debt to replace with declarative validation (forms.md), not a pattern to
+copy.
 
 ## Templates
 
@@ -197,10 +206,11 @@ validation`).
 - **The URL is component state** for anything shareable: drawers open when query params match
   (`?id=…&flavor=…`), pagination writes `queryParams` and reads them back as route-bound inputs
   (routing.md); search/registry/category selections live in query params (linkable + SSR-safe).
-- i18n (monorepo apps): **every** user-facing literal goes through `| i18n` (or
+- i18n (apps with i18n): **every** user-facing literal goes through `| i18n` (or
   `inject(i18nPipe).transform(...)` in TS); backend `LocaleString`s through `| localize`.
 - Rendered markdown is always the triple: `[innerHTML]="text | markdown | dompurify"` plus the
-  `safeLinks` directive (forces `target="_blank" rel="noreferrer"` on external links).
+  `safeLinks` directive (forces `target="_blank" rel="noopener noreferrer"` on cross-origin links
+  and stops link clicks from bubbling to enclosing controls).
 - Text stacks use `tuiTitle`/`tuiSubtitle` with `<b>` for the title — never custom
   heading/caption CSS: `<span tuiTitle><b>{{ title }}</b><span tuiSubtitle>{{ sub }}</span></span>`.
   A standalone `tuiTitle` leaves `tuiSubtitle` in the inherited text colour. Add
@@ -215,7 +225,7 @@ validation`).
 ### Sticky page headers
 
 A scrolling page puts its header **inside** the `tui-scrollbar`, as its first child, made
-sticky and translucent by a global utility (support-server's `g-header`: sticky, padded,
+sticky and translucent by a global utility (a `g-header`: sticky, padded,
 `backdrop-filter` over a `color-mix()` of the page background). A header in a flex column above
 the scrollbar, wrapped in a `.page`/`.chat` div, gets rewritten. When a child component owns the
 scrollbar, it renders the `<header tuiHeader class="g-header"><ng-content /></header>` and the

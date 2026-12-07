@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use futures::Future;
 use futures::future::ready;
+use futures::{Future, FutureExt};
 use imbl::{Vector, vector};
 use imbl_value::InternedString;
 use rpc_toolkit::{Empty, Server, ShutdownHandle};
@@ -14,13 +14,13 @@ use tokio::sync::{Mutex, OnceCell, oneshot, watch};
 use tracing::instrument;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
-use crate::disk::mount::filesystem::idmapped::{IdMap, IdMapped};
 use crate::disk::mount::filesystem::loop_dev::LoopDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::{MountType, ReadOnly};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
-use crate::lxc::{HOST_RPC_SERVER_SOCKET, LxcConfig, LxcContainer};
+use crate::disk::mount::guard::GenericMountGuard;
+use crate::lxc::{BASE_IDMAP, HOST_RPC_SERVER_SOCKET, LxcConfig, LxcContainer, service_filesystem};
 use crate::net::net_controller::NetService;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
@@ -75,9 +75,7 @@ async fn shutdown_rpc_server<ExitFuture, ExitError, Shutdown, ServerFuture>(
 
 #[derive(Debug)]
 pub struct ServiceState {
-    // indicates whether the service container runtime has been initialized yet
     pub(super) rt_initialized: bool,
-    // This tracks references to callbacks registered by the running service:
     pub(super) callbacks: BTreeSet<Arc<CallbackId>>,
 }
 
@@ -90,36 +88,74 @@ impl ServiceState {
     }
 }
 
-/// Want to have a wrapper for uses like the inject where we are going to be finding the subcontainer and doing some filtering on it.
-/// As well, the imageName is also used for things like env.
 pub struct Subcontainer {
     pub(super) name: InternedString,
     pub(super) image_id: ImageId,
-    pub(super) overlay: OverlayGuard<Arc<MountGuard>>,
+    /// Detaches before the backing overlay is released.
+    pub(super) attached: ConfinedMount,
+    pub(super) overlay: OverlayGuard<Arc<ConfinedMount>>,
+    /// The attached mountpoint relative to the container rootfs.
+    pub(super) rel: std::path::PathBuf,
 }
 
-// @DRB On top of this we need to also have  the procedures to have the effects and get the results back for them, maybe lock them to the running instance?
-/// This contains the LXC container running the javascript init system
-/// that can be used via a JSON RPC Client connected to a unix domain
-/// socket served by the container
+impl Subcontainer {
+    pub(super) async fn unmount(self) -> Result<(), Error> {
+        let attached = self.attached.unmount(true).await;
+        self.overlay.unmount(true).await?;
+        attached
+    }
+}
+
+/// Service filesystem and JavaScript runtime resources.
 pub struct PersistentContainer {
     pub(super) s9pk: S9pk,
     pub(super) lxc_container: OnceCell<LxcContainer>,
     pub(super) rpc_client: UnixRpcClient,
     pub(super) rpc_server: watch::Sender<Option<(NonDetachingJoinHandle<()>, ShutdownHandle)>>,
-    js_mount: MountGuard,
-    volumes: BTreeMap<VolumeId, MountGuard>,
-    assets: Vec<MountGuard>,
-    pub(super) images: BTreeMap<ImageId, Arc<MountGuard>>,
+    js_mount: Option<ConfinedMount>,
+    volumes: BTreeMap<VolumeId, ConfinedMount>,
+    assets: Vec<ConfinedMount>,
+    pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
+    pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
-    pub(super) net_service: NetService,
+    net_service: Option<NetService>,
     destroyed: bool,
 }
 
 impl PersistentContainer {
     #[instrument(skip_all)]
     pub async fn new(ctx: &RpcContext, s9pk: S9pk) -> Result<Self, Error> {
+        let mut container = Self::new_filesystem(ctx, s9pk).await?;
+        let lxc_container = container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?;
+        let ip = lxc_container.ip().await?;
+        let ipv6 = lxc_container.ipv6().await?;
+        container.net_service = Some(
+            ctx.net_controller
+                .create_service(container.s9pk.as_manifest().id.clone(), ip, ipv6)
+                .await?,
+        );
+        if let Some(callbacks) = ctx
+            .callbacks
+            .get_container_ip(&container.s9pk.as_manifest().id)
+        {
+            callbacks
+                .call(vector![Value::String(Arc::new(ip.to_string()))])
+                .await?;
+        }
+        Ok(container)
+    }
+
+    pub async fn new_backup(ctx: &RpcContext, s9pk: S9pk) -> Result<Self, Error> {
+        let container = Self::new_filesystem(ctx, s9pk).await?;
+        container.shared_volumes.lock().await.block();
+        Ok(container)
+    }
+
+    async fn new_filesystem(ctx: &RpcContext, s9pk: S9pk) -> Result<Self, Error> {
         let lxc_container = ctx
             .lxc_manager
             .create(
@@ -136,8 +172,21 @@ impl PersistentContainer {
                 },
             )
             .await?;
+        let shared_volumes = if s9pk.as_manifest().shared_volumes {
+            crate::shared_volumes::mounts::SharedVolumeMounts::new(lxc_container.rootfs_dir())
+                .boxed()
+                .await?
+        } else {
+            Default::default()
+        };
+        let shared_volumes = Arc::new(Mutex::new(shared_volumes));
+        if s9pk.as_manifest().shared_volumes {
+            ctx.shared_volume_access
+                .register(&s9pk.as_manifest().id, &shared_volumes);
+        }
         let rpc_client = lxc_container.connect_rpc(Some(RPC_CONNECT_TIMEOUT)).await?;
-        let js_mount = MountGuard::mount(
+        let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
+        let js_mount = ConfinedMount::mount(
             &LoopDev::from(
                 &**s9pk
                     .as_archive()
@@ -146,7 +195,8 @@ impl PersistentContainer {
                     .and_then(|f| f.as_file())
                     .or_not_found("javascript")?,
             ),
-            lxc_container.rootfs_dir().join("usr/lib/startos/package"),
+            &rootfs,
+            Path::new("usr/lib/startos/package"),
             ReadOnly,
         )
         .await?;
@@ -156,34 +206,26 @@ impl PersistentContainer {
 
         let mut volumes = BTreeMap::new();
 
-        // TODO: remove once packages are reconverted
         let added = if is_compat {
             ["embassy".parse().unwrap()].into_iter().collect()
         } else {
             BTreeSet::default()
         };
         for volume in s9pk.as_manifest().volumes.union(&added) {
-            let mountpoint = lxc_container
-                .rootfs_dir()
-                .join("media/startos/volumes")
-                .join(volume);
-            let mount = MountGuard::mount(
-                &IdMapped::new(
+            let mount = ConfinedMount::mount(
+                &service_filesystem(
                     Bind::new(data_dir(DATA_DIR, &s9pk.as_manifest().id, volume)),
-                    vec![IdMap {
-                        from_id: 0,
-                        to_id: 100000,
-                        range: 65536,
-                    }],
+                    &[],
                 ),
-                mountpoint,
+                &rootfs,
+                &Path::new("media/startos/volumes").join(volume),
                 MountType::ReadWrite,
             )
             .await?;
             volumes.insert(volume.clone(), mount);
         }
 
-        let mountpoint = lxc_container.rootfs_dir().join("media/startos/assets");
+        let assets_rel = Path::new("media/startos/assets");
         let assets = if let Some(sqfs) = s9pk
             .as_archive()
             .contents()
@@ -191,16 +233,10 @@ impl PersistentContainer {
             .and_then(|e| e.as_file())
         {
             vec![
-                MountGuard::mount(
-                    &IdMapped::new(
-                        LoopDev::from(&**sqfs),
-                        vec![IdMap {
-                            from_id: 0,
-                            to_id: 100000,
-                            range: 65536,
-                        }],
-                    ),
-                    mountpoint,
+                ConfinedMount::mount(
+                    &service_filesystem(LoopDev::from(&**sqfs), &[]),
+                    &rootfs,
+                    assets_rel,
                     MountType::ReadWrite,
                 )
                 .await?,
@@ -211,27 +247,18 @@ impl PersistentContainer {
             .get_path("assets")
             .and_then(|e| e.as_directory())
         {
-            // backwards compatibility for alpha s9pks - remove eventually
+            // Per-asset squashfs archives use the legacy layout.
             let mut assets = Vec::new();
             for (asset, entry) in &**dir {
-                let mountpoint = lxc_container
-                    .rootfs_dir()
-                    .join("media/startos/assets")
-                    .join(Path::new(asset).with_extension(""));
+                let mountpoint = assets_rel.join(Path::new(asset).with_extension(""));
                 let Some(sqfs) = entry.as_file() else {
                     continue;
                 };
                 assets.push(
-                    MountGuard::mount(
-                        &IdMapped::new(
-                            LoopDev::from(&**sqfs),
-                            vec![IdMap {
-                                from_id: 0,
-                                to_id: 100000,
-                                range: 65536,
-                            }],
-                        ),
-                        mountpoint,
+                    ConfinedMount::mount(
+                        &service_filesystem(LoopDev::from(&**sqfs), &[]),
+                        &rootfs,
+                        &mountpoint,
                         MountType::ReadWrite,
                     )
                     .await?,
@@ -259,20 +286,13 @@ impl PersistentContainer {
                 .get_path(&sqfs_path)
                 .and_then(|e| e.as_file())
                 .or_not_found(sqfs_path.display())?;
-            let mountpoint = image_path.join(image);
             images.insert(
                 image.clone(),
                 Arc::new(
-                    MountGuard::mount(
-                        &IdMapped::new(
-                            LoopDev::from(&**sqfs),
-                            vec![IdMap {
-                                from_id: 0,
-                                to_id: 100000,
-                                range: 65536,
-                            }],
-                        ),
-                        &mountpoint,
+                    ConfinedMount::mount(
+                        &service_filesystem(LoopDev::from(&**sqfs), &[]),
+                        &rootfs,
+                        &Path::new("media/startos/images").join(image),
                         ReadOnly,
                     )
                     .await?,
@@ -299,30 +319,20 @@ impl PersistentContainer {
                     .await?;
             }
         }
-        let ip = lxc_container.ip().await?;
-        let ipv6 = lxc_container.ipv6().await?;
-        let net_service = ctx
-            .net_controller
-            .create_service(s9pk.as_manifest().id.clone(), ip, ipv6)
-            .await?;
-        if let Some(callbacks) = ctx.callbacks.get_container_ip(&s9pk.as_manifest().id) {
-            callbacks
-                .call(vector![Value::String(Arc::new(ip.to_string()))])
-                .await?;
-        }
         Ok(Self {
             s9pk,
             lxc_container: OnceCell::new_with(Some(lxc_container)),
             rpc_client,
             rpc_server: watch::channel(None).0,
             // procedures: Default::default(),
-            js_mount,
+            js_mount: Some(js_mount),
             volumes,
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
+            shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
-            net_service,
+            net_service: None,
             destroyed: false,
         })
     }
@@ -332,43 +342,32 @@ impl PersistentContainer {
         &self,
         backup_path: impl AsRef<Path>,
         mount_type: MountType,
-    ) -> Result<MountGuard, Error> {
+    ) -> Result<ConfinedMount, Error> {
         let backup_path = backup_path.as_ref();
-        let mountpoint = self
-            .lxc_container
-            .get()
-            .ok_or_else(|| {
-                Error::new(
-                    eyre!("{}", t!("service.persistent-container.container-destroyed")),
-                    ErrorKind::Incoherent,
-                )
-            })?
-            .rootfs_dir()
-            .join("media/startos/backup");
-        tokio::fs::create_dir_all(&mountpoint).await?;
+        let rootfs = confined_fs::Dir::open(
+            self.lxc_container
+                .get()
+                .ok_or_else(|| {
+                    Error::new(
+                        eyre!("{}", t!("service.persistent-container.container-destroyed")),
+                        ErrorKind::Incoherent,
+                    )
+                })?
+                .rootfs_dir(),
+        )?;
         tokio::fs::create_dir_all(backup_path).await?;
-        // Idmap the container's backup bind like a volume (on-disk 0-based
-        // <-> container userns 100000+), so backup-fs stores container-space
-        // ids and the container-root owns its backup tree. Replaces the old
-        // chown-to-100000 + backup-fs's FUSE-internal idmapped-root.
-        let bind = IdMapped::new(
-            Bind::new(backup_path),
-            vec![IdMap {
-                from_id: 0,
-                to_id: 100000,
-                range: 65536,
-            }],
-        );
-        MountGuard::mount(&bind, &mountpoint, mount_type).await
+        let bind = service_filesystem(Bind::new(backup_path), &[]);
+        ConfinedMount::mount(
+            &bind,
+            &rootfs,
+            Path::new("media/startos/backup"),
+            mount_type,
+        )
+        .await
     }
 
     #[instrument(skip_all)]
-    pub async fn init(
-        &self,
-        seed: Weak<Service>,
-        event_id: Guid,
-        kind: Option<InitKind>,
-    ) -> Result<(), Error> {
+    async fn serve_effects(&self, seed: Weak<Service>) -> Result<(), Error> {
         let socket_server_context = EffectContext::new(seed);
         let server = Server::new(move || ready(Ok(socket_server_context.clone())), handler());
         let path = self
@@ -396,7 +395,7 @@ impl PersistentContainer {
                     )
                 })?;
                 Command::new("chown")
-                    .arg("100000:100000")
+                    .arg(format!("{0}:{0}", BASE_IDMAP.to_id))
                     .arg(&path)
                     .invoke(ErrorKind::Filesystem)
                     .await?;
@@ -433,12 +432,27 @@ impl PersistentContainer {
             ));
         }
 
+        Ok(())
+    }
+
+    pub async fn init(
+        &self,
+        seed: Weak<Service>,
+        event_id: Guid,
+        kind: Option<InitKind>,
+    ) -> Result<(), Error> {
+        self.serve_effects(seed).await?;
         self.rpc_client
             .request(rpc::Init, InitParams { id: event_id, kind })
             .await?;
+        Ok(())
+    }
 
-        self.state.send_modify(|s| s.rt_initialized = true);
-
+    pub async fn init_backup(&self, seed: Weak<Service>, event_id: Guid) -> Result<(), Error> {
+        self.serve_effects(seed).await?;
+        self.rpc_client
+            .request(rpc::InitBackup, rpc::BackupInitParams { id: event_id })
+            .await?;
         Ok(())
     }
 
@@ -459,8 +473,9 @@ impl PersistentContainer {
         let assets = std::mem::take(&mut self.assets);
         let images = std::mem::take(&mut self.images);
         let subcontainers = self.subcontainers.clone();
+        let shared_volumes = self.shared_volumes.clone();
         let lxc_container = self.lxc_container.take();
-        let net_service = std::mem::replace(&mut self.net_service, NetService::dummy());
+        let net_service = self.net_service.take();
         self.destroyed = true;
         Some(async move {
             let mut errs = ErrorCollection::new();
@@ -477,20 +492,25 @@ impl PersistentContainer {
                 )
                 .await;
             }
-            net_service.remove_all().await.log_err();
+            errs.handle(shared_volumes.lock().await.clear().await);
+            if let Some(net_service) = net_service {
+                net_service.remove_all().await.log_err();
+            }
             for (_, volume) in volumes {
                 errs.handle(volume.unmount(true).await);
             }
             for assets in assets {
                 errs.handle(assets.unmount(true).await);
             }
-            for (_, overlay) in std::mem::take(&mut *subcontainers.lock().await) {
-                errs.handle(overlay.overlay.unmount(true).await);
+            for (_, subcontainer) in std::mem::take(&mut *subcontainers.lock().await) {
+                errs.handle(subcontainer.unmount().await);
             }
             for (_, images) in images {
                 errs.handle(images.unmount().await);
             }
-            errs.handle(js_mount.unmount(true).await);
+            if let Some(js_mount) = js_mount {
+                errs.handle(js_mount.unmount(true).await);
+            }
             if let Some(lxc_container) = lxc_container {
                 errs.handle(lxc_container.exit().await);
             }
@@ -512,6 +532,10 @@ impl PersistentContainer {
         );
 
         Ok(())
+    }
+
+    pub(super) fn net_service(&self) -> Result<&NetService, Error> {
+        self.net_service.as_ref().or_not_found("network service")
     }
 
     #[instrument(skip_all)]
