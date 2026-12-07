@@ -197,6 +197,7 @@ pub enum GetPackageResult {
 
 rpc_toolkit::reflect_ts!(GetPackageResult);
 
+/// Without `provides`, version filters match physical release versions.
 fn get_matching_models(
     db: &Model<PackageIndex>,
     GetPackageParams {
@@ -223,13 +224,15 @@ fn get_matching_models(
             .as_entries()?
             .into_iter()
             .map(|(version, info)| {
-                let metadata = info.as_metadata().de()?;
-                let versions = crate::dependencies::providers::provided_versions(
-                    &metadata,
-                    k,
-                    &version,
-                    provides.as_ref().unwrap_or(k),
-                );
+                let versions = match provides {
+                    Some(dependency) => crate::dependencies::providers::provided_versions(
+                        &info.as_metadata().de()?,
+                        k,
+                        &version,
+                        dependency,
+                    ),
+                    None => BTreeSet::from([version.clone()]),
+                };
                 Ok::<_, Error>(
                     if !versions.is_empty()
                         && target_version.as_ref().map_or(true, |range| {
@@ -1110,6 +1113,7 @@ mod tests {
             "provider": { "versions": {
                 "1:0": info(json!({"target":["2.1:0"]}), json!(["#alias:9:0"])),
                 "2:0": info(json!({}), json!([])),
+                "3:0": info(json!({}), json!(["2:0"])),
             } },
             "unrelated": { "versions": { "2.1:0": info(json!({}), json!([])) } }
         } })
@@ -1122,9 +1126,19 @@ mod tests {
         assert_eq!(found[0].1, "1:0".parse().unwrap());
         let params: GetPackageParams =
             from_value(json!({"id":"provider", "targetVersion":"=#alias:9:0"})).unwrap();
+        assert!(get_matching_models(&db, &params).unwrap().is_empty());
+        let params: GetPackageParams = from_value(
+            json!({"id":"provider", "provides":"provider", "targetVersion":"=#alias:9:0"}),
+        )
+        .unwrap();
         let found = get_matching_models(&db, &params).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1, "1:0".parse().unwrap());
+        let params: GetPackageParams =
+            from_value(json!({"id":"provider", "targetVersion":"=2:0"})).unwrap();
+        let found = get_matching_models(&db, &params).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, "2:0".parse().unwrap());
     }
 
     #[test]

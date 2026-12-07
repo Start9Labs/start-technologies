@@ -25,9 +25,7 @@ use crate::progress::{
 use crate::registry::asset::RegistryAsset;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfo;
-use crate::registry::package::get::{
-    GetPackageParams, GetPackageResponse, GetPackageResponseFull, PackageDetailLevel,
-};
+use crate::registry::package::get::{GetPackageParams, GetPackageResponse};
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::s9pk::manifest::{HardwareRequirements, PackageId};
 use crate::s9pk::v2::SIG_CONTEXT;
@@ -160,7 +158,7 @@ fn registry_asset(
     sighash: Option<&Base64<[u8; 32]>>,
     device: DeviceInfo,
 ) -> Result<RegistryAsset<MerkleArchiveCommitment>, Error> {
-    let package: GetPackageResponseFull = from_value(crate::registry::sync::synced_packages(
+    let package: GetPackageResponse = from_value(crate::registry::sync::synced_packages(
         db,
         registry,
         &GetPackageParams {
@@ -169,8 +167,8 @@ fn registry_asset(
             provides: None,
             source_version: None,
             device_info: Some(device),
-            other_versions: Some(PackageDetailLevel::Full),
-            all_revisions: true,
+            other_versions: None,
+            all_revisions: false,
             requester: Default::default(),
         },
     )?)?;
@@ -178,7 +176,6 @@ fn registry_asset(
     package
         .best
         .get(version)
-        .or_else(|| package.other_versions.get(version))
         .and_then(|info| requested_asset(&info.s9pks, sighash))
         .cloned()
         .ok_or_else(|| match sighash {
