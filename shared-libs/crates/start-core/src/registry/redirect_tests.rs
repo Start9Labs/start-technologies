@@ -48,10 +48,64 @@ async fn registry_root_redirect_uses_the_requested_origin() {
             "http%3A%2F%2F%5B%3A%3A1%5D%3A5959%2F",
         ),
         (
-            "https://registry.example.com/",
+            "https://localhost:5959/",
             None,
+            None,
+            "https%3A%2F%2Flocalhost%3A5959%2F",
+        ),
+        (
+            "/",
+            Some("registry.example.com"),
             None,
             "https%3A%2F%2Fregistry.example.com%2F",
+        ),
+        (
+            "/",
+            Some("registry.example.com"),
+            Some("http"),
+            "https%3A%2F%2Fregistry.example.com%2F",
+        ),
+        (
+            "/",
+            Some("192.168.1.10:5959"),
+            None,
+            "http%3A%2F%2F192.168.1.10%3A5959%2F",
+        ),
+        (
+            "/",
+            Some("192.168.1.10:5959"),
+            Some("https"),
+            "https%3A%2F%2F192.168.1.10%3A5959%2F",
+        ),
+        (
+            "/",
+            Some("registry.local:5959"),
+            None,
+            "http%3A%2F%2Fregistry.local%3A5959%2F",
+        ),
+        (
+            "/",
+            Some("registry.localhost.:5959"),
+            None,
+            "http%3A%2F%2Fregistry.localhost.%3A5959%2F",
+        ),
+        (
+            "/",
+            Some("registry.onion"),
+            None,
+            "http%3A%2F%2Fregistry.onion%2F",
+        ),
+        (
+            "/",
+            Some("registry.onion"),
+            Some("https"),
+            "https%3A%2F%2Fregistry.onion%2F",
+        ),
+        (
+            "/",
+            Some("127.0.0.1:5959"),
+            None,
+            "http%3A%2F%2F127.0.0.1%3A5959%2F",
         ),
     ] {
         let mut request = Request::builder().uri(uri);
