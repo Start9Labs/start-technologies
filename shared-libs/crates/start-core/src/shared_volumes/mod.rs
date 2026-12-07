@@ -107,6 +107,27 @@ pub enum SharedVolumeSource {
 
 rpc_toolkit::reflect_ts!(SharedVolumeSource);
 
+impl SharedVolumeSource {
+    pub fn kind(&self) -> SharedVolumeKind {
+        match self {
+            Self::Local => SharedVolumeKind::Local,
+            Self::Disk { .. } => SharedVolumeKind::Disk,
+            Self::Cifs { .. } => SharedVolumeKind::Cifs,
+        }
+    }
+}
+
+/// A source's kind without its location or credentials, safe to show a granted service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedVolumeKind {
+    Local,
+    Disk,
+    Cifs,
+}
+
+rpc_toolkit::reflect_ts!(SharedVolumeKind);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedVolumeDrive {
