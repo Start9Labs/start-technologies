@@ -1183,6 +1183,20 @@ system.governor-not-available:
   fr_FR: "Le gouverneur %{governor} n'est pas disponible"
   pl_PL: "Governor %{governor} nie jest dostępny"
 
+system.invalid-keyboard-setting:
+  en_US: "Invalid keyboard setting"
+  de_DE: "Ungültige Tastatureinstellung"
+  es_ES: "Configuración de teclado no válida"
+  fr_FR: "Paramètre de clavier non valide"
+  pl_PL: "Nieprawidłowe ustawienie klawiatury"
+
+system.unsupported-language:
+  en_US: "Unsupported language %{language}"
+  de_DE: "Nicht unterstützte Sprache %{language}"
+  es_ES: "Idioma no compatible: %{language}"
+  fr_FR: "Langue non prise en charge : %{language}"
+  pl_PL: "Nieobsługiwany język %{language}"
+
 system.could-not-get-initial-temperature:
   en_US: "Could not get initial temperature: %{error}"
   de_DE: "Anfangstemperatur konnte nicht abgerufen werden: %{error}"
@@ -5227,6 +5241,13 @@ tunnel.api.invalid-name:
   es_ES: 'Los nombres no pueden estar vacíos ni contener solo espacios, no deben contener caracteres de control y deben tener como máximo %{max} caracteres'
   fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
   pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
+
+tunnel.api.wireguard-apply-failed:
+  en_US: 'The change was saved but could not be fully applied. Restart the StartTunnel service to apply the saved configuration.'
+  de_DE: 'Die Änderung wurde gespeichert, konnte aber nicht vollständig angewendet werden. Starten Sie den StartTunnel-Dienst neu, um die gespeicherte Konfiguration anzuwenden.'
+  es_ES: 'Se guardó el cambio, pero no se pudo aplicar por completo. Reinicie el servicio StartTunnel para aplicar la configuración guardada.'
+  fr_FR: 'La modification a été enregistrée, mais son application est incomplète. Redémarrez le service StartTunnel pour appliquer la configuration enregistrée.'
+  pl_PL: 'Zmiana została zapisana, ale nie udało się jej w pełni zastosować. Uruchom ponownie usługę StartTunnel, aby zastosować zapisaną konfigurację.'
 
 tunnel.forward.pcp.already-auto-dnat-other-client:
   en_US: '%{source} is already an automatic DNAT forward for another client'
@@ -9446,6 +9467,13 @@ about.restore-volumes-from-backup:
   es_ES: "Restaurar volúmenes como nuevas copias locales"
   fr_FR: "Restaurer les volumes sous forme de nouvelles copies locales"
   pl_PL: "Przywróć woluminy jako nowe kopie lokalne"
+
+about.rotate-device-wireguard-keys:
+  en_US: "Generate new WireGuard keys for a device and display its new configuration"
+  de_DE: "Neue WireGuard-Schlüssel für ein Gerät erzeugen und seine neue Konfiguration anzeigen"
+  es_ES: "Generar nuevas claves WireGuard para un dispositivo y mostrar su nueva configuración"
+  fr_FR: "Générer de nouvelles clés WireGuard pour un appareil et afficher sa nouvelle configuration"
+  pl_PL: "Wygeneruj nowe klucze WireGuard dla urządzenia i wyświetl jego nową konfigurację"
 
 about.run-service-action:
   en_US: "Run a service action"
