@@ -6,18 +6,20 @@ const object = <Shape extends z.core.$ZodLooseShape>(shape: Shape) =>
 const empty: z.ZodType<{}, {}> = /* @__PURE__ */ object({})
 const literal_0 = /* @__PURE__ */ z.string()
 export const AddDnsRecordParams: z.ZodObject<{
+  subnet: z.ZodString
   name: z.ZodString
   type: z.ZodString
   value: z.ZodString
-  ttl: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  ttl: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
+  subnet: z.string(),
   name: z.string(),
   type: z.string(),
   value: z.string(),
-  ttl: wire(z.int().nullable().optional(), z.int().nullable()),
+  ttl: z
+    .int()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'AddDnsRecordParams',
 })
@@ -68,21 +70,12 @@ export const AddPinholeParams: z.ZodObject<{
    * Destination port on the GUA. Omit for a pure pinhole (no NAT, internal ==
    * external); set a different value for a port remap (e.g. 80 -> 443).
    */
-  internalPort: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
-  label: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  internalPort: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Number of contiguous ports, counting up from external/internal. Default 1.
    */
-  count: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  count: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   /**
    * The client's global IPv6 (GUA) to expose. Must be an address this tunnel
@@ -102,18 +95,29 @@ export const AddPinholeParams: z.ZodObject<{
    * Destination port on the GUA. Omit for a pure pinhole (no NAT, internal ==
    * external); set a different value for a port remap (e.g. 80 -> 443).
    */
-  internalPort: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Destination port on the GUA. Omit for a pure pinhole (no NAT, internal ==\nexternal); set a different value for a port remap (e.g. 80 -> 443).',
-  }),
-  label: wire(z.string().nullable().optional(), z.string().nullable()),
+  internalPort: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Destination port on the GUA. Omit for a pure pinhole (no NAT, internal ==\nexternal); set a different value for a port remap (e.g. 80 -> 443).',
+    }),
+  label: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Number of contiguous ports, counting up from external/internal. Default 1.
    */
-  count: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Number of contiguous ports, counting up from external/internal. Default 1.',
-  }),
+  count: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Number of contiguous ports, counting up from external/internal. Default 1.',
+    }),
 }).meta({
   id: 'AddPinholeParams',
 })
@@ -124,26 +128,17 @@ export const AddPortForwardParams: z.ZodObject<{
    */
   externalPort: z.ZodInt
   target: z.ZodString
-  label: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Hostnames to SNI-demux on the shared external port. Empty = normal DNAT.
    */
-  sni: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<z.ZodString>>,
-    z.ZodArray<z.ZodString>
-  >
+  sni: z.ZodDefault<z.ZodArray<z.ZodString>>
   /**
    * Number of contiguous ports to forward (a PCP PORT_SET range), counting up
    * from both `external_port` and the target port. Defaults to 1. Not valid
    * together with SNI demux.
    */
-  count: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodInt>>,
-    z.ZodNullable<z.ZodInt>
-  >
+  count: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
   /**
    * External (WAN) port to forward. The external IP is fixed to the target's
@@ -154,23 +149,33 @@ export const AddPortForwardParams: z.ZodObject<{
       "External (WAN) port to forward. The external IP is fixed to the target's\nWAN so return traffic stays symmetric.",
   }),
   target: z.string(),
-  label: wire(z.string().nullable().optional(), z.string().nullable()),
+  label: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Hostnames to SNI-demux on the shared external port. Empty = normal DNAT.
    */
-  sni: wire(z.array(z.string()).optional(), z.array(z.string())).meta({
-    description:
-      'Hostnames to SNI-demux on the shared external port. Empty = normal DNAT.',
-  }),
+  sni: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description:
+        'Hostnames to SNI-demux on the shared external port. Empty = normal DNAT.',
+    }),
   /**
    * Number of contiguous ports to forward (a PCP PORT_SET range), counting up
    * from both `external_port` and the target port. Defaults to 1. Not valid
    * together with SNI demux.
    */
-  count: wire(z.int().nullable().optional(), z.int().nullable()).meta({
-    description:
-      'Number of contiguous ports to forward (a PCP PORT_SET range), counting up\nfrom both `external_port` and the target port. Defaults to 1. Not valid\ntogether with SNI demux.',
-  }),
+  count: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Number of contiguous ports to forward (a PCP PORT_SET range), counting up\nfrom both `external_port` and the target port. Defaults to 1. Not valid\ntogether with SNI demux.',
+    }),
 }).meta({
   id: 'AddPortForwardParams',
 })
@@ -327,10 +332,7 @@ export const DnsRecordEntry: z.ZodObject<{
   /**
    * The device IP that injected this, or `null` for a manual record.
    */
-  source: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  source: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   type: z.string(),
@@ -339,10 +341,14 @@ export const DnsRecordEntry: z.ZodObject<{
   /**
    * The device IP that injected this, or `null` for a manual record.
    */
-  source: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'The device IP that injected this, or `null` for a manual record.',
-  }),
+  source: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The device IP that injected this, or `null` for a manual record.',
+    }),
 }).meta({
   id: 'DnsRecordEntry',
   description:
@@ -352,16 +358,6 @@ export const Dump: z.ZodObject<{ id: z.ZodInt; value: z.ZodUnknown }> =
   /* @__PURE__ */ object({ id: z.int(), value: z.unknown() }).meta({
     id: 'Dump',
   })
-export const DumpParams: z.ZodObject<{
-  pointer: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-}> = /* @__PURE__ */ object({
-  pointer: wire(z.string().nullable().optional(), z.string().nullable()),
-}).meta({
-  id: 'DumpParams',
-})
 
 /**
  * Transport-qualified keys use `tcp@socket` or `udp@socket`; socket-only keys retain both.
@@ -437,8 +433,12 @@ export const ListDevicesParams: z.ZodObject<{ subnet: z.ZodString }> =
   /* @__PURE__ */ object({ subnet: z.string() }).meta({
     id: 'ListDevicesParams',
   })
-export const ListParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ListParams',
+export const ListDnsRecordsParams: z.ZodObject<{ subnet: z.ZodString }> =
+  /* @__PURE__ */ object({ subnet: z.string() }).meta({
+    id: 'ListDnsRecordsParams',
+  })
+export const ListKeysParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'ListKeysParams',
 })
 export const LogoutParams: typeof empty = /* @__PURE__ */ empty.meta({
   id: 'LogoutParams',
@@ -486,14 +486,16 @@ export const RemoveDeviceParams: z.ZodObject<{
   id: 'RemoveDeviceParams',
 })
 export const RemoveDnsRecordParams: z.ZodObject<{
+  subnet: z.ZodString
   name: z.ZodString
-  type: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  type: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
+  subnet: z.string(),
   name: z.string(),
-  type: wire(z.string().nullable().optional(), z.string().nullable()),
+  type: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'RemoveDnsRecordParams',
 })
@@ -553,33 +555,51 @@ export const ReplaceOperation: z.ZodObject<{
   id: 'ReplaceOperation',
   description: "JSON Patch 'replace' operation representation",
 })
+
+/**
+ * One subtree kept, with patterns and depth relative to the dumped or subscribed subtree.
+ */
+export const SelectorParams: z.ZodObject<{
+  include: z.ZodString
+  exclude: z.ZodOptional<z.ZodArray<z.ZodString>>
+  depth: z.ZodOptional<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  include: z.string(),
+  exclude: z.array(z.string()).optional(),
+  depth: z.int().nullable().optional(),
+}).meta({
+  id: 'SelectorParams',
+  description:
+    'One subtree kept, with patterns and depth relative to the dumped or subscribed subtree.',
+})
 export const Session: z.ZodObject<{
   /**
    * A friendly name for the key, if one was assigned at enrollment (e.g.
    * tunnel device keys). UI-enrolled keys are unnamed.
    */
-  name: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   loggedIn: z.ZodCodec<z.ZodOptional<z.ZodString>, z.ZodString>
   lastActive: z.ZodCodec<z.ZodOptional<z.ZodString>, z.ZodString>
-  userAgent: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  userAgent: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * A friendly name for the key, if one was assigned at enrollment (e.g.
    * tunnel device keys). UI-enrolled keys are unnamed.
    */
-  name: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'A friendly name for the key, if one was assigned at enrollment (e.g.\ntunnel device keys). UI-enrolled keys are unnamed.',
-  }),
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'A friendly name for the key, if one was assigned at enrollment (e.g.\ntunnel device keys). UI-enrolled keys are unnamed.',
+    }),
   loggedIn: wire(z.string().optional(), z.string()),
   lastActive: wire(z.string().optional(), z.string()),
-  userAgent: wire(z.string().nullable().optional(), z.string().nullable()),
+  userAgent: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'Session',
 })
@@ -597,14 +617,14 @@ export const SetAutoPortForwardParams: z.ZodObject<{
 export const SetDeviceWanParams: z.ZodObject<{
   subnet: z.ZodString
   ip: z.ZodString
-  wanIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   subnet: z.string(),
   ip: z.string(),
-  wanIp: wire(z.string().nullable().optional(), z.string().nullable()),
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'SetDeviceWanParams',
 })
@@ -650,29 +670,30 @@ export const SetSubnetIpv6Params: z.ZodObject<{
    * The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
    * a /56 from Linode). `null` disables IPv6 on the subnet.
    */
-  prefix: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
    * The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
    * a /56 from Linode). `null` disables IPv6 on the subnet.
    */
-  prefix: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,\na /56 from Linode). `null` disables IPv6 on the subnet.',
-  }),
+  prefix: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,\na /56 from Linode). `null` disables IPv6 on the subnet.',
+    }),
 }).meta({
   id: 'SetSubnetIpv6Params',
 })
 export const SetSubnetWanParams: z.ZodObject<{
-  wanIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
-  wanIp: wire(z.string().nullable().optional(), z.string().nullable()),
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null),
 }).meta({
   id: 'SetSubnetWanParams',
 })
@@ -682,20 +703,21 @@ export const ShowConfigParams: z.ZodObject<{
   /**
    * Overrides the generated WireGuard endpoint without changing the WAN assignment.
    */
-  endpoint: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  endpoint: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   subnet: z.string(),
   ip: z.string(),
   /**
    * Overrides the generated WireGuard endpoint without changing the WAN assignment.
    */
-  endpoint: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Overrides the generated WireGuard endpoint without changing the WAN assignment.',
-  }),
+  endpoint: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Overrides the generated WireGuard endpoint without changing the WAN assignment.',
+    }),
 }).meta({
   id: 'ShowConfigParams',
 })
@@ -803,10 +825,7 @@ export const WgClientKind: z.ZodEnum<{ client: 'client'; server: 'server' }> =
 export const AddDeviceParams: z.ZodObject<{
   subnet: z.ZodString
   name: z.ZodString
-  ip: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Client (no autoconfig) or Server (gateway-autoconfig on by default).
    */
@@ -814,7 +833,10 @@ export const AddDeviceParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   subnet: z.string(),
   name: z.string(),
-  ip: wire(z.string().nullable().optional(), z.string().nullable()),
+  ip: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Client (no autoconfig) or Server (gateway-autoconfig on by default).
    */
@@ -826,23 +848,32 @@ export const AddDeviceParams: z.ZodObject<{
   id: 'AddDeviceParams',
 })
 export const AddKeyParams: z.ZodObject<{
-  name: z.ZodString
   key: typeof AnyVerifyingKey
-}> = /* @__PURE__ */ object({ name: z.string(), key: AnyVerifyingKey }).meta({
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  userAgent: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  key: AnyVerifyingKey,
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  userAgent: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
   id: 'AddKeyParams',
 })
 export const ApplyWithPathParams: z.ZodIntersection<
-  z.ZodObject<{
-    path: z.ZodCodec<
-      z.ZodOptional<z.ZodNullable<z.ZodString>>,
-      z.ZodNullable<z.ZodString>
-    >
-  }>,
+  z.ZodObject<{ path: z.ZodDefault<z.ZodNullable<z.ZodString>> }>,
   typeof ApplyParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
-      path: wire(z.string().nullable().optional(), z.string().nullable()),
+      path: z
+        .string()
+        .nullable()
+        .default(() => null),
     }),
     ApplyParams,
   )
@@ -858,21 +889,11 @@ export const AuthKeys: z.ZodRecord<z.ZodString, typeof Session> =
     id: 'AuthKeys',
     description: 'Enrolled sign-ins indexed by canonical DER64 SPKI.',
   })
-export const KillParams: z.ZodObject<{
-  pubkeys: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<typeof AnyVerifyingKey>>,
-    z.ZodArray<typeof AnyVerifyingKey>
-  >
-  tokens: z.ZodCodec<
-    z.ZodOptional<z.ZodArray<z.ZodString>>,
-    z.ZodArray<z.ZodString>
-  >
-}> = /* @__PURE__ */ object({
-  pubkeys: wire(z.array(AnyVerifyingKey).optional(), z.array(AnyVerifyingKey)),
-  tokens: wire(z.array(z.string()).optional(), z.array(z.string())),
-}).meta({
-  id: 'KillParams',
-})
+export const DnsRecords: z.ZodArray<typeof DnsRecordEntry> = /* @__PURE__ */ z
+  .array(DnsRecordEntry)
+  .meta({
+    id: 'DnsRecords',
+  })
 export const LoginParams: z.ZodObject<{
   password: z.ZodString
   /**
@@ -885,7 +906,7 @@ export const LoginParams: z.ZodObject<{
    * Enroll in memory only, never persisted (kiosk mode, which re-enrolls
    * on every browser restart and would otherwise accumulate keys).
    */
-  ephemeral: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  ephemeral: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   password: z.string(),
   /**
@@ -901,10 +922,13 @@ export const LoginParams: z.ZodObject<{
    * Enroll in memory only, never persisted (kiosk mode, which re-enrolls
    * on every browser restart and would otherwise accumulate keys).
    */
-  ephemeral: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      'Enroll in memory only, never persisted (kiosk mode, which re-enrolls\non every browser restart and would otherwise accumulate keys).',
-  }),
+  ephemeral: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Enroll in memory only, never persisted (kiosk mode, which re-enrolls\non every browser restart and would otherwise accumulate keys).',
+    }),
 }).meta({
   id: 'LoginParams',
 })
@@ -1042,28 +1066,89 @@ export const PatchOperation: z.ZodUnion<
     id: 'PatchOperation',
     description: 'JSON Patch single patch operation',
   })
-export const RemoveKeyParams: z.ZodObject<{ key: typeof AnyVerifyingKey }> =
-  /* @__PURE__ */ object({ key: AnyVerifyingKey }).meta({
-    id: 'RemoveKeyParams',
-  })
+
+/**
+ * Narrows a dumped or subscribed subtree; omitted fields narrow nothing.
+ */
+export const ProjectionParams: z.ZodObject<{
+  /**
+   * Levels kept below the pointer; deeper objects and arrays become empty.
+   */
+  depth: z.ZodOptional<z.ZodNullable<z.ZodInt>>
+  /**
+   * Subtrees kept, as pointers relative to the subtree where `*` matches any one key or index.
+   * Empty keeps everything. A numeric segment matches that key or array position.
+   */
+  include: z.ZodOptional<z.ZodArray<z.ZodString>>
+  /**
+   * Subtrees removed from what `include` keeps, in the same form.
+   */
+  exclude: z.ZodOptional<z.ZodArray<z.ZodString>>
+  /**
+   * More subtrees, each with its own exclusions and depth, kept alongside the above.
+   * An explicit root inclusion in the simple form keeps the entire subtree.
+   */
+  selectors: z.ZodOptional<z.ZodArray<typeof SelectorParams>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Levels kept below the pointer; deeper objects and arrays become empty.
+   */
+  depth: z.int().nullable().optional().meta({
+    description:
+      'Levels kept below the pointer; deeper objects and arrays become empty.',
+  }),
+  /**
+   * Subtrees kept, as pointers relative to the subtree where `*` matches any one key or index.
+   * Empty keeps everything. A numeric segment matches that key or array position.
+   */
+  include: z.array(z.string()).optional().meta({
+    description:
+      'Subtrees kept, as pointers relative to the subtree where `*` matches any one key or index.\nEmpty keeps everything. A numeric segment matches that key or array position.',
+  }),
+  /**
+   * Subtrees removed from what `include` keeps, in the same form.
+   */
+  exclude: z.array(z.string()).optional().meta({
+    description:
+      'Subtrees removed from what `include` keeps, in the same form.',
+  }),
+  /**
+   * More subtrees, each with its own exclusions and depth, kept alongside the above.
+   * An explicit root inclusion in the simple form keeps the entire subtree.
+   */
+  selectors: z.array(SelectorParams).optional().meta({
+    description:
+      'More subtrees, each with its own exclusions and depth, kept alongside the above.\nAn explicit root inclusion in the simple form keeps the entire subtree.',
+  }),
+}).meta({
+  id: 'ProjectionParams',
+  description:
+    'Narrows a dumped or subscribed subtree; omitted fields narrow nothing.',
+})
+export const RemoveKeyParams: z.ZodObject<{
+  keys: z.ZodArray<typeof AnyVerifyingKey>
+}> = /* @__PURE__ */ object({ keys: z.array(AnyVerifyingKey) }).meta({
+  id: 'RemoveKeyParams',
+})
 export const RemovePortForwardParams: z.ZodObject<{
   source: typeof ForwardAddress
   /**
    * Remove a single SNI route on `source`; omit to remove the whole forward.
    */
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   /**
    * Remove a single SNI route on `source`; omit to remove the whole forward.
    */
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Remove a single SNI route on `source`; omit to remove the whole forward.',
-  }),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Remove a single SNI route on `source`; omit to remove the whole forward.',
+    }),
 }).meta({
   id: 'RemovePortForwardParams',
 })
@@ -1084,20 +1169,21 @@ export const SetPortForwardEnabledParams: z.ZodObject<{
   /**
    * Toggle a single SNI route on `source`; omit for a DNAT forward.
    */
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   enabled: z.boolean(),
   /**
    * Toggle a single SNI route on `source`; omit for a DNAT forward.
    */
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Toggle a single SNI route on `source`; omit for a DNAT forward.',
-  }),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Toggle a single SNI route on `source`; omit for a DNAT forward.',
+    }),
 }).meta({
   id: 'SetPortForwardEnabledParams',
 })
@@ -1106,10 +1192,7 @@ export const SetSubnetDnsParams: z.ZodObject<{
   /**
    * The selected device's WireGuard IP; required when `mode` is `device`.
    */
-  deviceIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  deviceIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Up to 3 upstream servers (bare IP or `ip:port`); used when `mode` is `custom`.
    */
@@ -1119,10 +1202,14 @@ export const SetSubnetDnsParams: z.ZodObject<{
   /**
    * The selected device's WireGuard IP; required when `mode` is `device`.
    */
-  deviceIp: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      "The selected device's WireGuard IP; required when `mode` is `device`.",
-  }),
+  deviceIp: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The selected device's WireGuard IP; required when `mode` is `device`.",
+    }),
   /**
    * Up to 3 upstream servers (bare IP or `ip:port`); used when `mode` is `custom`.
    */
@@ -1132,30 +1219,6 @@ export const SetSubnetDnsParams: z.ZodObject<{
   }),
 }).meta({
   id: 'SetSubnetDnsParams',
-})
-export const SubscribeParams: z.ZodObject<{
-  pointer: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  /**
-   * The subscriber's last revision; resumes only within the epoch that reported it.
-   */
-  since: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<typeof DbCursor>>,
-    z.ZodNullable<typeof DbCursor>
-  >
-}> = /* @__PURE__ */ object({
-  pointer: wire(z.string().nullable().optional(), z.string().nullable()),
-  /**
-   * The subscriber's last revision; resumes only within the epoch that reported it.
-   */
-  since: wire(DbCursor.nullable().optional(), DbCursor.nullable()).meta({
-    description:
-      "The subscriber's last revision; resumes only within the epoch that reported it.",
-  }),
-}).meta({
-  id: 'SubscribeParams',
 })
 export const SubscribeRes: z.ZodObject<{
   dump: typeof Dump
@@ -1172,27 +1235,28 @@ export const TransportWire: z.ZodUnion<
   })
 export const UpdatePortForwardLabelParams: z.ZodObject<{
   source: typeof ForwardAddress
-  label: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
-  hostname: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
-  label: wire(z.string().nullable().optional(), z.string().nullable()),
+  label: z
+    .string()
+    .nullable()
+    .default(() => null),
   /**
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
-  hostname: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Label a single SNI route on `source`; omit to label the DNAT forward.',
-  }),
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Label a single SNI route on `source`; omit to label the DNAT forward.',
+    }),
 }).meta({
   id: 'UpdatePortForwardLabelParams',
 })
@@ -1206,26 +1270,22 @@ export const WgConfig: z.ZodObject<{
    */
   kind: z.ZodCodec<z.ZodOptional<typeof WgClientKind>, typeof WgClientKind>
   /**
-   * Whether this device may inject DNS records via RFC 2136. Off by default
-   * — only enable for devices you trust (it lets the device add records to
-   * the tunnel's DNS for every peer to resolve).
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
    */
-  allowDnsInjection: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  allowDnsInjection: z.ZodDefault<z.ZodBoolean>
   /**
    * Whether this device may auto-create port forwards via PCP/IGD. Off by
    * default — paired with `allow_dns_injection` under one "Gateway
    * Autoconfiguration" toggle, but tracked separately so each capability is
    * gated on its own.
    */
-  allowAutoPortForward: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  allowAutoPortForward: z.ZodDefault<z.ZodBoolean>
   /**
    * SNAT this device's egress to this WAN IP, overriding the subnet's
    * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
    */
-  wanIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   key: literal_0,
@@ -1239,34 +1299,76 @@ export const WgConfig: z.ZodObject<{
       'Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the\nmigration from the capability flags.',
   }),
   /**
-   * Whether this device may inject DNS records via RFC 2136. Off by default
-   * — only enable for devices you trust (it lets the device add records to
-   * the tunnel's DNS for every peer to resolve).
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
    */
-  allowDnsInjection: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      "Whether this device may inject DNS records via RFC 2136. Off by default\n— only enable for devices you trust (it lets the device add records to\nthe tunnel's DNS for every peer to resolve).",
-  }),
+  allowDnsInjection: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Whether this device may inject DNS records via RFC 2136 into its\nsubnet's catalog. Off by default.",
+    }),
   /**
    * Whether this device may auto-create port forwards via PCP/IGD. Off by
    * default — paired with `allow_dns_injection` under one "Gateway
    * Autoconfiguration" toggle, but tracked separately so each capability is
    * gated on its own.
    */
-  allowAutoPortForward: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      'Whether this device may auto-create port forwards via PCP/IGD. Off by\ndefault — paired with `allow_dns_injection` under one "Gateway\nAutoconfiguration" toggle, but tracked separately so each capability is\ngated on its own.',
-  }),
+  allowAutoPortForward: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Whether this device may auto-create port forwards via PCP/IGD. Off by\ndefault — paired with `allow_dns_injection` under one "Gateway\nAutoconfiguration" toggle, but tracked separately so each capability is\ngated on its own.',
+    }),
   /**
    * SNAT this device's egress to this WAN IP, overriding the subnet's
    * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
    */
-  wanIp: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      "SNAT this device's egress to this WAN IP, overriding the subnet's\n`wan_ip` / the default masquerade. `None` falls back to the subnet rule.",
-  }),
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "SNAT this device's egress to this WAN IP, overriding the subnet's\n`wan_ip` / the default masquerade. `None` falls back to the subnet rule.",
+    }),
 }).meta({
   id: 'WgConfig',
+})
+export const DumpParams: z.ZodIntersection<
+  z.ZodObject<{ pointer: z.ZodDefault<z.ZodNullable<z.ZodString>> }>,
+  typeof ProjectionParams
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      pointer: z
+        .string()
+        .nullable()
+        .default(() => null),
+    }),
+    ProjectionParams,
+  )
+  .meta({
+    id: 'DumpParams',
+  })
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export const KeyList: z.ZodObject<{
+  current: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  keys: typeof AuthKeys
+}> = /* @__PURE__ */ object({
+  current: z
+    .string()
+    .nullable()
+    .default(() => null),
+  keys: AuthKeys,
+}).meta({
+  id: 'KeyList',
+  description: "Enrolled keys, including ephemeral ones, and the caller's own.",
 })
 
 /**
@@ -1278,20 +1380,37 @@ export const Patch: z.ZodArray<typeof PatchOperation> = /* @__PURE__ */ z
     id: 'Patch',
     description: 'Representation of JSON Patch (list of patch operations)',
   })
-
-/**
- * The server's sessions, by credential type.
- */
-export const Sessions: z.ZodObject<{
-  pubkeys: typeof AuthKeys
-  tokens: z.ZodRecord<z.ZodString, typeof Session>
-}> = /* @__PURE__ */ object({
-  pubkeys: AuthKeys,
-  tokens: z.record(z.string(), Session),
-}).meta({
-  id: 'Sessions',
-  description: "The server's sessions, by credential type.",
-})
+export const SubscribeParams: z.ZodIntersection<
+  z.ZodObject<{
+    pointer: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    /**
+     * The subscriber's last revision; resumes only within the epoch that reported it.
+     */
+    since: z.ZodDefault<z.ZodNullable<typeof DbCursor>>
+  }>,
+  typeof ProjectionParams
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      pointer: z
+        .string()
+        .nullable()
+        .default(() => null),
+      /**
+       * The subscriber's last revision; resumes only within the epoch that reported it.
+       */
+      since: DbCursor.nullable()
+        .default(() => null)
+        .meta({
+          description:
+            "The subscriber's last revision; resumes only within the epoch that reported it.",
+        }),
+    }),
+    ProjectionParams,
+  )
+  .meta({
+    id: 'SubscribeParams',
+  })
 
 /**
  * Non-empty selected transports, serialized as a sorted, deduplicated array.
@@ -1329,18 +1448,6 @@ export const RemovePinholeParams: z.ZodObject<{
 }).meta({
   id: 'RemovePinholeParams',
 })
-export const SessionList: z.ZodObject<{
-  current: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
-  sessions: typeof Sessions
-}> = /* @__PURE__ */ object({
-  current: wire(z.string().nullable().optional(), z.string().nullable()),
-  sessions: Sessions,
-}).meta({
-  id: 'SessionList',
-})
 export const SetPinholeEnabledParams: z.ZodObject<{
   gua: z.ZodString
   externalPort: z.ZodInt
@@ -1357,15 +1464,15 @@ export const SetPinholeEnabledParams: z.ZodObject<{
 export const UpdatePinholeLabelParams: z.ZodObject<{
   gua: z.ZodString
   externalPort: z.ZodInt
-  label: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
   transport: z.ZodCodec<z.ZodOptional<typeof Transport>, typeof Transport>
 }> = /* @__PURE__ */ object({
   gua: z.string(),
   externalPort: z.int(),
-  label: wire(z.string().nullable().optional(), z.string().nullable()),
+  label: z
+    .string()
+    .nullable()
+    .default(() => null),
   transport: wire(Transport.optional(), Transport),
 }).meta({
   id: 'UpdatePinholeLabelParams',
@@ -1378,19 +1485,17 @@ export const WgSubnetConfig: z.ZodObject<{
    * SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`
    * keeps the default masquerade; a per-device `wan_ip` overrides this.
    */
-  wanIp: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
    * Routed IPv6 prefix delegated to this subnet, if any. Each host on the
    * subnet (the server and every client) gets one `/128` out of it with its
    * tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
    */
-  ipv6: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodString>>,
-    z.ZodNullable<z.ZodString>
-  >
+  ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * The DNS records this subnet's devices resolve.
+   */
+  dnsRecords: z.ZodCodec<z.ZodOptional<typeof DnsRecords>, typeof DnsRecords>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   clients: WgSubnetClients,
@@ -1399,18 +1504,32 @@ export const WgSubnetConfig: z.ZodObject<{
    * SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`
    * keeps the default masquerade; a per-device `wan_ip` overrides this.
    */
-  wanIp: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      "SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`\nkeeps the default masquerade; a per-device `wan_ip` overrides this.",
-  }),
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`\nkeeps the default masquerade; a per-device `wan_ip` overrides this.",
+    }),
   /**
    * Routed IPv6 prefix delegated to this subnet, if any. Each host on the
    * subnet (the server and every client) gets one `/128` out of it with its
    * tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
    */
-  ipv6: wire(z.string().nullable().optional(), z.string().nullable()).meta({
-    description:
-      'Routed IPv6 prefix delegated to this subnet, if any. Each host on the\nsubnet (the server and every client) gets one `/128` out of it with its\ntunnel IPv4 embedded — see [`crate::tunnel::wg6`].',
+  ipv6: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Routed IPv6 prefix delegated to this subnet, if any. Each host on the\nsubnet (the server and every client) gets one `/128` out of it with its\ntunnel IPv4 embedded — see [`crate::tunnel::wg6`].',
+    }),
+  /**
+   * The DNS records this subnet's devices resolve.
+   */
+  dnsRecords: wire(DnsRecords.optional(), DnsRecords).meta({
+    description: "The DNS records this subnet's devices resolve.",
   }),
 }).meta({
   id: 'WgSubnetConfig',
@@ -1426,22 +1545,30 @@ export const Revision: z.ZodObject<{ id: z.ZodInt; patch: typeof DiffPatch }> =
 export const SubscribeStart: z.ZodObject<{
   epoch: z.ZodString
   id: z.ZodInt
-  value: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodUnknown>>,
-    z.ZodNullable<z.ZodUnknown>
-  >
-  revisions: z.ZodCodec<
-    z.ZodOptional<z.ZodNullable<z.ZodArray<typeof Revision>>>,
-    z.ZodNullable<z.ZodArray<typeof Revision>>
-  >
+  value: z.ZodDefault<z.ZodNullable<z.ZodUnknown>>
+  revisions: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof Revision>>>
+  /**
+   * Names the stream to `db.subscription.update`; absent where its projection is fixed.
+   */
+  subscription: z.ZodOptional<z.ZodNullable<typeof Guid>>
 }> = /* @__PURE__ */ object({
   epoch: z.string(),
   id: z.int(),
-  value: wire(z.unknown().nullable().optional(), z.unknown().nullable()),
-  revisions: wire(
-    z.array(Revision).nullable().optional(),
-    z.array(Revision).nullable(),
-  ),
+  value: z
+    .unknown()
+    .nullable()
+    .default(() => null),
+  revisions: z
+    .array(Revision)
+    .nullable()
+    .default(() => null),
+  /**
+   * Names the stream to `db.subscription.update`; absent where its projection is fixed.
+   */
+  subscription: Guid.nullable().optional().meta({
+    description:
+      'Names the stream to `db.subscription.update`; absent where its projection is fixed.',
+  }),
 }).meta({
   id: 'SubscribeStart',
   description:
@@ -1476,17 +1603,12 @@ export const Api = {
             list: {
               _PARAMS: /* @__PURE__ */ z.intersection(
                 z.intersection(
-                  object({
-                    format: wire(
-                      IoFormat.nullable().optional(),
-                      IoFormat.nullable(),
-                    ),
-                  }),
+                  object({ format: IoFormat.nullable().default(() => null) }),
                   empty,
                 ),
-                empty,
+                ListKeysParams,
               ),
-              _RETURN: /* @__PURE__ */ AuthKeys,
+              _RETURN: /* @__PURE__ */ KeyList,
               _ITEM: /* @__PURE__ */ z.never(),
               _FINAL: /* @__PURE__ */ z.null(),
             },
@@ -1509,34 +1631,6 @@ export const Api = {
           _RETURN: /* @__PURE__ */ HasUnenrolledKeys.nullable(),
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
-        },
-        session: {
-          _PARAMS: /* @__PURE__ */ empty,
-          _CHILDREN: {
-            kill: {
-              _PARAMS: /* @__PURE__ */ KillParams,
-              _RETURN: /* @__PURE__ */ z.null(),
-              _ITEM: /* @__PURE__ */ z.never(),
-              _FINAL: /* @__PURE__ */ z.null(),
-            },
-            list: {
-              _PARAMS: /* @__PURE__ */ z.intersection(
-                z.intersection(
-                  object({
-                    format: wire(
-                      IoFormat.nullable().optional(),
-                      IoFormat.nullable(),
-                    ),
-                  }),
-                  empty,
-                ),
-                ListParams,
-              ),
-              _RETURN: /* @__PURE__ */ SessionList,
-              _ITEM: /* @__PURE__ */ z.never(),
-              _FINAL: /* @__PURE__ */ z.null(),
-            },
-          },
         },
         'set-password': {
           _PARAMS: /* @__PURE__ */ SetPasswordParams,
@@ -1581,12 +1675,7 @@ export const Api = {
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             ListDevicesParams,
@@ -1598,6 +1687,12 @@ export const Api = {
         remove: {
           _PARAMS: /* @__PURE__ */ RemoveDeviceParams,
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'rotate-keys': {
+          _PARAMS: /* @__PURE__ */ ShowConfigParams,
+          _RETURN: /* @__PURE__ */ z.string(),
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
@@ -1645,15 +1740,10 @@ export const Api = {
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
-            empty,
+            ListDnsRecordsParams,
           ),
           _RETURN: /* @__PURE__ */ z.array(DnsRecordEntry),
           _ITEM: /* @__PURE__ */ z.never(),
@@ -1673,12 +1763,7 @@ export const Api = {
         list: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -1812,12 +1897,7 @@ export const Api = {
         apply: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -1829,12 +1909,7 @@ export const Api = {
         check: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -1869,12 +1944,7 @@ export const Api = {
         'get-available-ips': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -1886,12 +1956,7 @@ export const Api = {
         'get-certificate': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,
@@ -1903,12 +1968,7 @@ export const Api = {
         'get-listen': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(
-              object({
-                format: wire(
-                  IoFormat.nullable().optional(),
-                  IoFormat.nullable(),
-                ),
-              }),
+              object({ format: IoFormat.nullable().default(() => null) }),
               empty,
             ),
             empty,

@@ -352,7 +352,12 @@ fn signing_identities(
     crate::ssl::ROUTER_NAMES
         .into_iter()
         .map(InternedString::intern)
-        .chain(addresses.into_iter().map(url_host_str))
+        .chain(
+            addresses
+                .into_iter()
+                .filter(|ip| *ip != IpAddr::V4(crate::dns_inject::DNS_UPDATE_ADDR))
+                .map(url_host_str),
+        )
         .chain(ddns)
         .collect()
 }
@@ -827,7 +832,12 @@ mod tests {
     #[test]
     fn signing_identities_cover_router_name_addresses_and_ddns() {
         let identities = signing_identities(
-            ["192.168.0.1".parse().unwrap(), "fd00::1".parse().unwrap()],
+            [
+                "192.168.0.1".parse().unwrap(),
+                "fd00::1".parse().unwrap(),
+                "169.254.1.1".parse().unwrap(),
+                crate::dns_inject::DNS_UPDATE_ADDR.into(),
+            ],
             Some("home.example.com".into()),
         );
         let expected: BTreeSet<InternedString> = [
@@ -835,6 +845,7 @@ mod tests {
             "router.local",
             "192.168.0.1",
             "[fd00::1]",
+            "169.254.1.1",
             "home.example.com",
         ]
         .into_iter()
@@ -1071,15 +1082,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_kill_accepts_pem_and_der64_keys() {
+    async fn key_remove_accepts_pem_and_der64_keys() {
         let ctx = ServerContext::default();
         enroll_named_keys(&ctx, &["pem", "der64"]).await;
         let pem = key_id("pem")
             .parse::<AnyVerifyingKey>()
             .unwrap()
             .to_string();
-        let params = imbl_value::from_value(json!({ "pubkeys": [pem, key_id("der64")] })).unwrap();
-        startos::auth::kill(ctx.clone(), params).await.unwrap();
+        let params = imbl_value::from_value(json!({ "keys": [pem, key_id("der64")] })).unwrap();
+        startos::auth::remove_key(ctx.clone(), params)
+            .await
+            .unwrap();
         assert!(enrolled(&ctx).await.is_empty());
     }
 

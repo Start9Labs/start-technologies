@@ -1,10 +1,5 @@
 import { Injectable } from '@angular/core'
-import {
-  DiskInfo,
-  pauseFor,
-  StartOSDiskInfo,
-  withAbortSignal,
-} from '@start9labs/shared'
+import { DiskInfo, pauseFor, StartOSDiskInfo } from '@start9labs/shared'
 import {
   createRpcClient,
   createRpcStreamClient,
@@ -13,7 +8,6 @@ import {
   T,
   tableTransport,
 } from '@start9labs/start-core'
-import { from, Observable } from 'rxjs'
 import { InstallOsParams, InstallOsRes } from '../types'
 import { Api, ApiClient, ApiService, Params, Result } from './api.service'
 
@@ -240,16 +234,6 @@ export class MockApiService extends ApiService {
     signal?.throwIfAborted()
     this.statusIndex = 4
     return null
-  }
-
-  openWebsocket$<T>(guid: string): Observable<T> {
-    if (guid === 'logs-guid') {
-      return withAbortSignal(signal => this.logEntries(signal)) as Observable<T>
-    } else if (guid === 'progress-guid') {
-      return from(this.setupProgress()) as Observable<T>
-    } else {
-      throw new Error('invalid guid type')
-    }
   }
 
   async echo(params: Params<'echo'>, url: string): Promise<string> {

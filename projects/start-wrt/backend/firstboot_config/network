@@ -5,6 +5,11 @@ config interface 'loopback'
 	option ipaddr '127.0.0.1'
 	option netmask '255.0.0.0'
 
+config interface 'startwrt_dns'
+	option device '@loopback'
+	option proto 'static'
+	option ipaddr '169.254.53.53/32'
+
 config globals 'globals'
 	# 'auto' lets /etc/uci-defaults/12_network-generate-ula generate a unique
 	# random /48 per device at first boot (RFC 4193). A hardcoded prefix makes
@@ -28,6 +33,7 @@ config interface 'lan'
 config interface 'wan'
 	option device 'eth1'
 	option proto 'dhcp'
+	option metric '10'
 
 config interface 'wan6'
 	option device '@wan'

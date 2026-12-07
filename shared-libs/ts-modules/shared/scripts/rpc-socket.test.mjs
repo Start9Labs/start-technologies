@@ -17,6 +17,8 @@ const { RPC_CONSOLE_LOG_GLOBAL, RpcConsoleLog } =
   await import('../src/services/rpc-console-log.ts')
 const { ServerIdentityService } =
   await import('../src/services/server-identity.service.ts')
+const { SessionRejectedError } =
+  await import('../src/services/session-websocket.ts')
 
 for (const name of ['CloseEvent', 'ErrorEvent'])
   globalThis[name] ??= class extends Event {
@@ -159,8 +161,8 @@ class LogicalSocket {
     this.readyState = 3
     this.onclose?.({ wasClean: true })
   }
-  fail() {
-    this.onerror?.(new ErrorEvent('error', { error: Error('transport') }))
+  fail(error = Error('transport')) {
+    this.onerror?.(new ErrorEvent('error', { error }))
   }
 }
 
@@ -582,6 +584,19 @@ test('transport loss cancels two established streams, pending initialization and
   assert.equal((await fresh).name, 'AbortError')
 })
 
+test("a server's rejection names its reason instead of the transport", async context => {
+  const { service, lease } = await streamFixture(context)
+  const call = service.message(body, {}, lease).catch(error => error)
+  const other = service.message(body, {}, lease).catch(error => error)
+  await tick()
+  const rejected = new SessionRejectedError({ code: 'invalidSignature' })
+  LogicalSocket.instances[0].fail(rejected)
+  const failure = await call
+  network(failure)
+  assert.equal(failure.message, rejected.message)
+  network(await other)
+})
+
 test('an unread burst survives while its sibling completes', async context => {
   const { service, lease } = await streamFixture(context)
   const pending = service.stream(body, lease)
@@ -724,21 +739,5 @@ test(
     service.disconnect()
     network(await sibling)
     assert.ok(socket.closed)
-  },
-)
-
-test(
-  'DOM continuation sockets retain caller event handlers and close ownership',
-  { timeout: 3000 },
-  async context => {
-    const { service } = await fixture(context)
-    const socket = service.openSocket('continuation')
-    const closed = Promise.withResolvers()
-    socket.onclose = event => closed.resolve(event)
-    const native = await Socket.created.promise
-    assert.match(native.url, /\/rpc\/v2\/continuation$/)
-    socket.close()
-    await closed.promise
-    assert.ok(native.closed)
   },
 )

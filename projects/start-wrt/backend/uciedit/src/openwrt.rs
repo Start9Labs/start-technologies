@@ -274,6 +274,9 @@ pub struct NetworkInterface {
     pub ip4prefixlen: Option<String>,
     #[uci(default)]
     pub proxy_arp: Option<String>,
+    /// netifd also applies it to the interface's connected routes.
+    #[uci(default)]
+    pub metric: Option<u32>,
 }
 
 impl NetworkInterface {
@@ -487,9 +490,14 @@ pub struct NetworkRoute6 {
 pub struct NetworkRule {
     #[uci(default)]
     pub src: Option<String>,
-    pub lookup: u32,
+    #[uci(default)]
+    pub lookup: Option<u32>,
     #[uci(default)]
     pub mark: Option<String>,
+    #[uci(default)]
+    pub invert: Option<bool>,
+    #[uci(default)]
+    pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
 }
@@ -506,9 +514,14 @@ pub struct NetworkRule6 {
     pub src: Option<String>,
     #[uci(default)]
     pub dest: Option<String>,
-    pub lookup: u32,
+    #[uci(default)]
+    pub lookup: Option<u32>,
     #[uci(default)]
     pub mark: Option<String>,
+    #[uci(default)]
+    pub invert: Option<bool>,
+    #[uci(default)]
+    pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
     /// `FRA_SUPPRESS_PREFIXLEN`: suppress matches whose prefix length is ≤ this value.
@@ -606,6 +619,15 @@ pub struct ProfileDnsmasq {
 }
 
 #[derive(Debug, TypedSection, Default)]
+#[uci(ty = "odhcpd")]
+pub struct Odhcpd {
+    /// Where odhcpd writes a hosts file of each interface's lease names.
+    /// Unset writes none.
+    #[uci(default)]
+    pub hostsdir: Option<String>,
+}
+
+#[derive(Debug, TypedSection, Default)]
 #[uci(ty = "host")]
 pub struct DhcpHost {
     /// LuCI writes a static lease's address as a `list`.
@@ -619,17 +641,19 @@ pub struct DhcpHost {
     pub hostid: Option<String>,
     #[uci(default)]
     pub dns: Option<String>,
-    /// "1" when this device may create its own port forwards via PCP/UPnP
-    /// (startwrt metadata; dnsmasq ignores unknown options). Absent = denied.
+    /// The interface of the Security Profile this device may create its own
+    /// port forwards on via PCP/UPnP (startwrt metadata; dnsmasq ignores
+    /// unknown options). Absent = denied.
     #[uci(default)]
     pub _allow_pcp: Option<String>,
-    /// "1" when this device may publish DNS records into the router's
-    /// resolver (startwrt metadata; dnsmasq ignores unknown options). Absent =
+    /// The interface of the Security Profile this device may publish DNS
+    /// records into the router's resolver from (startwrt metadata). Absent =
     /// denied.
     #[uci(default)]
     pub _allow_dns_inject: Option<String>,
-    /// "1" when the LAN guard forwards this device's IPv6 router
-    /// advertisements between bridge ports. Absent = dropped.
+    /// The interface of the Security Profile on which the LAN guard forwards
+    /// this device's IPv6 router advertisements between bridge ports. Absent =
+    /// dropped.
     #[uci(default)]
     pub _allow_ra: Option<String>,
 }

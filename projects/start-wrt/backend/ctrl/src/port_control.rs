@@ -4,8 +4,9 @@
 //! protocol cores in start-core's `net::port_map::server`): a LAN device whose
 //! per-device toggle is on may create port forwards *to itself* via PCP or UPnP
 //! IGD, instead of the user configuring a published port by hand. Authorization
-//! is default-off and per-device: `is_known_client` requires a `_allow_pcp`-
-//! flagged DHCP host entry for the requesting MAC.
+//! is default-off and per-device: `is_known_client` requires the requesting
+//! MAC's `_allow_pcp` grant to name the profile the request arrives on, and that
+//! profile to have WAN Access. A MAC identifies a device only within a profile.
 //!
 //! Forwards are ordinary UCI `redirect` DNAT sections tagged with
 //! `_apf_label`/`_apf_mac` (options fw4 ignores), named `apf_<mac>_<extport>`
@@ -106,13 +107,14 @@ use startos::net::port_map::server::igd::{
 };
 use startos::net::port_map::server::{handle, GatewayBackend, MappingEntry, PCP_PORT};
 use startos::net::transport::{Transport, TransportProtocol};
-use startos::tunnel::forward::sni::{FallbackSource, SniDemux, SniRoute};
+use startos::tunnel::forward::sni::{FallbackSource, LocalHandoff, LocalSink, SniDemux, SniRoute};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
 use uciedit::openwrt::{DhcpHost, FirewallRedirect, FirewallRule, FirewallTarget};
 use uciedit::{dump_all, parse_all, Arena};
 
 use crate::invoke::Invoke;
+use crate::permissions::{self, Permission};
 use crate::prelude::*;
 use crate::recent::Recent;
 use crate::utils::DeserializeStdin;
@@ -160,13 +162,16 @@ pub struct PortControl {
     leases: Mutex<HashMap<String, Instant>>,
     wan_cache: Mutex<Option<(Instant, Option<Ipv4Addr>)>>,
     lan_cache: Mutex<Option<(Instant, Arc<Vec<LanAddr>>)>>,
-    /// Requesting IP → its neighbor entry and whether that device holds the
-    /// permission (None = no neighbor entry).
-    client_cache: Mutex<HashMap<Ipv4Addr, (Instant, Option<(Client, bool)>)>>,
+    /// Requesting IP → its neighbor entry and what that device may do there
+    /// (None = no neighbor entry).
+    client_cache: Mutex<HashMap<Ipv4Addr, (Instant, Option<(Client, Standing)>)>>,
     /// Uppercase MAC → port ranges it asked to open without the permission,
     /// each range stamped on its own.
     requests: Mutex<Recent<String, Recent<(u16, u16), (), MAX_REQUESTED_RANGES>>>,
     sni: Arc<SniDemux>,
+    /// Hands unmatched WAN 443 connections to the HTTPS listener.
+    ui: LocalSink,
+    ui_handoff: Mutex<Option<LocalHandoff>>,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +180,82 @@ struct Client {
     mac: String,
     /// Neighbor-table interface (e.g. "br-lan.101"), for zone resolution.
     iface: String,
+}
+
+/// What a device may do on the profile it asks from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Authorized,
+    /// It holds no permission naming the profile.
+    NotGranted,
+    /// The profile's WAN Access is None.
+    WanBlocked,
+}
+
+/// Who may open forwards, read from one UCI pass.
+struct PortPolicy {
+    grants: HashMap<String, String>,
+    networks: Vec<crate::reservations::ProfileNetwork>,
+    wan_blocked: std::collections::HashSet<String>,
+}
+
+impl PortPolicy {
+    /// `cfgs` must contain "dhcp", "network" and "startwrt".
+    fn read(cfgs: &uciedit::Configs) -> Result<Self, Error> {
+        let lookup = crate::profiles::Lookup::parse(crate::ServerContext::default(), cfgs)?;
+        Ok(Self {
+            grants: permissions::grants(&cfgs["dhcp"], Permission::AutoForward),
+            networks: crate::reservations::profile_networks(cfgs, &lookup),
+            wan_blocked: crate::profiles::without_wan_access(&cfgs["startwrt"]),
+        })
+    }
+
+    /// The interface of the profile whose L3 device is `device`.
+    fn profile_on(&self, device: &str) -> Option<&str> {
+        self.networks
+            .iter()
+            .find(|p| p.device == device)
+            .map(|p| p.interface.as_str())
+    }
+
+    /// The interface of the profile whose subnet holds `ip`.
+    fn profile_of(&self, ip: Ipv4Addr) -> Option<&str> {
+        crate::reservations::profile_of(&self.networks, ip).map(|p| p.interface.as_str())
+    }
+
+    /// The profile whose bridge is `device` and whose subnet holds `ip`. A
+    /// neighbor entry elsewhere was learned from a forged source address.
+    fn profile_holding(&self, device: &str, ip: Ipv4Addr) -> Option<&str> {
+        self.profile_on(device)
+            .filter(|profile| self.profile_of(ip) == Some(*profile))
+    }
+
+    /// The device the neighbor table places at `ip` on its own profile's
+    /// bridge, and what it may do there. Neighbors are `(MAC, L3 device)`.
+    fn client_at(
+        &self,
+        ip: Ipv4Addr,
+        neighbors: Vec<(String, String)>,
+    ) -> Option<(Client, Standing)> {
+        neighbors.into_iter().find_map(|(mac, iface)| {
+            let profile = self.profile_holding(&iface, ip)?;
+            let standing = self.standing(&mac, Some(profile));
+            Some((Client { mac, iface }, standing))
+        })
+    }
+
+    fn standing(&self, mac: &str, profile: Option<&str>) -> Standing {
+        let Some(profile) = profile else {
+            return Standing::NotGranted;
+        };
+        if self.wan_blocked.contains(profile) {
+            Standing::WanBlocked
+        } else if self.grants.get(&mac.to_uppercase()).map(String::as_str) == Some(profile) {
+            Standing::Authorized
+        } else {
+            Standing::NotGranted
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +267,7 @@ struct LanAddr {
 impl PortControl {
     /// Requires a tokio runtime: the demux's constructor spawns its prune task.
     pub fn new(uci_root: PathBuf) -> Arc<Self> {
+        let (ui, ui_handoff) = LocalHandoff::channel();
         Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
             let hairpin_weak = weak.clone();
             let weak = weak.clone();
@@ -198,6 +280,8 @@ impl PortControl {
                 lan_cache: Mutex::new(None),
                 client_cache: Mutex::new(HashMap::new()),
                 requests: Mutex::new(Recent::default()),
+                ui,
+                ui_handoff: Mutex::new(Some(ui_handoff)),
                 // Reconcile all live ports because callbacks may arrive out of order.
                 sni: SniDemux::with_on_change(
                     move |port, active| {
@@ -269,17 +353,17 @@ impl PortControl {
     }
 
     /// Resolve the requesting IP to an authorized device: a neighbor-table
-    /// entry on a LAN bridge, whose MAC has an `_allow_pcp`-flagged DHCP host
-    /// entry. `None` = unknown or not authorized.
+    /// entry on a LAN bridge, whose MAC holds the permission on that bridge's
+    /// profile. `None` = unknown or not authorized.
     async fn authorized_client(&self, peer: Ipv4Addr) -> Option<Client> {
-        let (client, allowed) = self.client(peer).await?;
-        allowed.then_some(client)
+        let (client, standing) = self.client(peer).await?;
+        (standing == Standing::Authorized).then_some(client)
     }
 
-    /// The requesting IP's neighbor entry, and whether its MAC holds the
-    /// permission. Both outcomes are cached briefly (PCP clients probe several
-    /// times per handshake).
-    async fn client(&self, peer: Ipv4Addr) -> Option<(Client, bool)> {
+    /// The requesting IP's neighbor entry, and what its device may do there.
+    /// Both outcomes are cached briefly (PCP clients probe several times per
+    /// handshake).
+    async fn client(&self, peer: Ipv4Addr) -> Option<(Client, Standing)> {
         {
             let cache = self.client_cache.lock().unwrap();
             if let Some((at, client)) = cache.get(&peer) {
@@ -334,24 +418,25 @@ impl PortControl {
         self.requests.lock().unwrap().forget(&mac.to_uppercase());
     }
 
-    async fn resolve_client(&self, peer: Ipv4Addr) -> Option<(Client, bool)> {
+    async fn resolve_client(&self, peer: Ipv4Addr) -> Option<(Client, Standing)> {
         let neigh = tokio::process::Command::new("ip")
             .args(["neigh", "show"])
             .invoke(ErrorKind::Network.into())
             .await
             .ok()
             .and_then(|out| String::from_utf8(out).ok())?;
-        let (mac, iface) = parse_neigh(&neigh, peer)?;
+        let neighbors = neighbors_of(&neigh, peer);
+        if neighbors.is_empty() {
+            return None;
+        }
         let uci_root = self.uci_root.clone();
-        let allowed = uci_task(move || async move {
+        uci_task(move || async move {
             let arena = Arena::new();
-            let cfgs = parse_all(&uci_root, &arena, &["dhcp"]).await?;
-            Ok(pcp_allowed_macs(&cfgs["dhcp"])?)
+            let cfgs = parse_all(&uci_root, &arena, &["dhcp", "network", "startwrt"]).await?;
+            Ok(PortPolicy::read(&cfgs)?.client_at(peer, neighbors))
         })
         .await
-        .map(|allowed| allowed.contains(&mac))
-        .unwrap_or(false);
-        Some((Client { mac, iface }, allowed))
+        .unwrap_or(None)
     }
 
     /// Drops hostname routes attributed to unauthorized devices.
@@ -364,33 +449,28 @@ impl PortControl {
         let uci_root = self.uci_root.clone();
         let lookup = uci_task(move || async move {
             let arena = Arena::new();
-            let cfgs = parse_all(&uci_root, &arena, &["dhcp"]).await?;
+            let cfgs = parse_all(&uci_root, &arena, &["dhcp", "network", "startwrt"]).await?;
             let ip_to_mac = ip_to_mac_map(&cfgs["dhcp"]).await?;
-            Ok((ip_to_mac, pcp_allowed_macs(&cfgs["dhcp"])?))
+            Ok((ip_to_mac, PortPolicy::read(&cfgs)?))
         })
         .await;
-        let (mut ip_to_mac, allowed) = match lookup {
+        let (ip_to_mac, policy) = match lookup {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("port-control: SNI route ownership lookup failed: {e}");
                 return;
             }
         };
-        // Live neighbors override DHCP records.
-        if let Some(neigh) = tokio::process::Command::new("ip")
+        let neighbors = tokio::process::Command::new("ip")
             .args(["neigh", "show"])
             .invoke(ErrorKind::Network.into())
             .await
             .ok()
             .and_then(|out| String::from_utf8(out).ok())
-        {
-            for e in crate::devices::parse_neigh_output(&neigh) {
-                if e.interface.starts_with("br-") {
-                    ip_to_mac.insert(e.ip, e.mac);
-                }
-            }
-        }
-        let doomed = unauthorized_sni_routes(routes, &ip_to_mac, &allowed);
+            .map(|neigh| crate::devices::parse_neigh_output(&neigh))
+            .unwrap_or_default();
+        let owners = route_owners(ip_to_mac, neighbors, &policy);
+        let doomed = unauthorized_sni_routes(routes, &owners, &policy);
         if doomed.is_empty() {
             return;
         }
@@ -558,7 +638,7 @@ impl PortControl {
         let Some(client) = self.authorized_client(peer).await else {
             return;
         };
-        self.remove_client_forwards(&client.mac, move |r| {
+        self.remove_client_forwards(&client.mac, Some(client.iface), move |r| {
             if !uci_protocols(&r.proto).contains(&transport) {
                 return false;
             }
@@ -582,7 +662,7 @@ impl PortControl {
             return false;
         };
         let external_port = source.port();
-        self.remove_client_forwards(&client.mac, move |r| {
+        self.remove_client_forwards(&client.mac, Some(client.iface), move |r| {
             if !uci_protocols(&r.proto).contains(&transport) {
                 return false;
             }
@@ -596,10 +676,13 @@ impl PortControl {
     }
 
     /// Remove the auto-forward sections owned by `mac` whose redirect matches
-    /// `matches`, dropping their leases. Returns how many were removed.
+    /// `matches`, dropping their leases. With a requesting device's L3 device,
+    /// only its own profile's sections; an unresolvable one removes none.
+    /// Returns how many were removed.
     async fn remove_client_forwards(
         &self,
         mac: &str,
+        on: Option<String>,
         matches: impl Fn(&FirewallRedirect) -> bool + Send + 'static,
     ) -> usize {
         let _serial = self.write_serial.lock().await;
@@ -607,7 +690,14 @@ impl PortControl {
         let mac = mac.to_string();
         let removed: Vec<String> = uci_task(move || async move {
             let arena = Arena::new();
-            let cfgs = parse_all(&uci_root, &arena, &["firewall"]).await?;
+            let cfgs = parse_all(&uci_root, &arena, &["firewall", "startwrt"]).await?;
+            let zone = match on {
+                Some(device) => match crate::published_ports::zone_for_arp_iface(&cfgs, &device) {
+                    Some(zone) => Some(zone),
+                    None => return Ok(Vec::new()),
+                },
+                None => None,
+            };
             let names: Vec<String> = cfgs["firewall"]
                 .sections
                 .iter()
@@ -618,6 +708,12 @@ impl PortControl {
                         ._apf_mac
                         .as_deref()
                         .is_some_and(|m| m.eq_ignore_ascii_case(&mac))
+                    {
+                        return None;
+                    }
+                    if zone
+                        .as_ref()
+                        .is_some_and(|zone| r.dest.as_ref() != Some(zone))
                     {
                         return None;
                     }
@@ -726,9 +822,14 @@ impl PortControl {
     async fn sweep(&self) -> Result<(), Error> {
         let _serial = self.write_serial.lock().await;
         let uci_root = self.uci_root.clone();
-        let (sections, reserved) = uci_task(move || async move {
+        let (sections, reserved, policy) = uci_task(move || async move {
             let arena = Arena::new();
-            let cfgs = parse_all(&uci_root, &arena, &["firewall", "dhcp"]).await?;
+            let cfgs = parse_all(
+                &uci_root,
+                &arena,
+                &["firewall", "dhcp", "network", "startwrt"],
+            )
+            .await?;
             let sections: Vec<AutoSection> = cfgs["firewall"]
                 .sections
                 .iter()
@@ -749,7 +850,12 @@ impl PortControl {
                     .into_iter()
                     .map(|(mac, ips)| (mac, ips.iter().map(|ip| ip.to_string()).collect()))
                     .collect();
-            Ok((sections, reserved))
+            let policy = PortPolicy::read(&cfgs)
+                .inspect_err(|e| {
+                    tracing::warn!("port-control: reading forward permissions failed: {e}")
+                })
+                .ok();
+            Ok((sections, reserved, policy))
         })
         .await?;
 
@@ -777,13 +883,16 @@ impl PortControl {
         // requirement to drop mappings when an internal address is released.
         // Without lease files we can't tell "no lease" from "unreadable", so we
         // leave every forward alone rather than guess.
-        let unbound = match crate::devices::current_lease_ips().await {
-            Some(leases) => unbound_sections(&sections, &reserved, &leases)
-                .into_iter()
-                .filter(|name| !expired.contains(name))
-                .collect(),
-            None => Vec::new(),
-        };
+        let mut unbound: Vec<String> = Vec::new();
+        if let Some(policy) = &policy {
+            if let Some(leases) = crate::devices::current_leases().await {
+                unbound = unbound_sections(&sections, &reserved, &leases, &policy.networks);
+            }
+            unbound.extend(unauthorized_sections(&sections, policy));
+        }
+        unbound.sort();
+        unbound.dedup();
+        unbound.retain(|name| !expired.contains(name));
 
         if expired.is_empty() && unbound.is_empty() {
             return Ok(());
@@ -794,7 +903,7 @@ impl PortControl {
         if !unbound.is_empty() {
             tracing::info!(
                 "port-control: removing auto forward(s) whose device no longer holds the \
-                 address they point at: {unbound:?}"
+                 address or the permission on that address's profile: {unbound:?}"
             );
         }
 
@@ -955,6 +1064,11 @@ impl PortControl {
         }
     }
 
+    /// The receiving end of the Remote Access fallback; yields it once.
+    pub fn take_ui_handoff(&self) -> Option<LocalHandoff> {
+        self.ui_handoff.lock().unwrap().take()
+    }
+
     /// Mirrors Remote Access source policy for unknown SNI on port 443.
     pub(crate) async fn sync_sni_fallback(&self, wan: Ipv4Addr) {
         let has_443 = self
@@ -971,7 +1085,6 @@ impl PortControl {
             })
             .await
         };
-        let ui = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443);
         let source = match mode.as_ref() {
             Ok(mode) => remote_access_fallback_source(Ok(mode), wan),
             Err(e) => {
@@ -981,11 +1094,14 @@ impl PortControl {
         };
         match (has_443, source) {
             (true, Some(source)) => {
-                if let Err(code) = self.sni.register_local_fallback(wan, 443, ui, source) {
+                if let Err(code) =
+                    self.sni
+                        .register_local_fallback(wan, 443, self.ui.clone(), source)
+                {
                     tracing::warn!("port-control: remote-access fallback on 443 refused ({code})");
                 }
             }
-            _ => self.sni.unregister_fallback(wan, 443, ui),
+            _ => self.sni.unregister_local_fallback(wan, 443, &self.ui),
         }
     }
 
@@ -1196,11 +1312,11 @@ impl GatewayBackend for Via {
     }
 
     async fn refused_mapping(&self, peer: Ipv4Addr, external_port: u16, count: u16) {
-        let Some((client, allowed)) = self.pc.client(peer).await else {
+        let Some((client, standing)) = self.pc.client(peer).await else {
             return;
         };
         // A PCP request from off the device's segment is forged.
-        if allowed || !arrival_matches(self.arrival, &client.iface) {
+        if standing != Standing::NotGranted || !arrival_matches(self.arrival, &client.iface) {
             return;
         }
         let last = external_port.saturating_add(count.max(1) - 1);
@@ -1358,12 +1474,14 @@ struct AutoSection {
 }
 
 /// Sections whose tagged owner no longer holds the destination address: its
-/// newest lease, or without one, any of its reservations. Untagged sections
-/// are ignored.
+/// newest lease on the profile of that address, or without one, any of its
+/// reservations. A lease on another profile says nothing about this one.
+/// Untagged sections are ignored.
 fn unbound_sections(
     sections: &[AutoSection],
     reserved: &HashMap<String, Vec<String>>,
-    leases: &HashMap<String, String>,
+    leases: &[crate::devices::DhcpLease],
+    networks: &[crate::reservations::ProfileNetwork],
 ) -> Vec<String> {
     sections
         .iter()
@@ -1371,10 +1489,41 @@ fn unbound_sections(
             let (Some(mac), Some(dest_ip)) = (&section.mac, &section.dest_ip) else {
                 return false;
             };
-            match leases.get(mac) {
-                Some(ip) => ip != dest_ip,
+            let Ok(dest) = dest_ip.parse::<Ipv4Addr>() else {
+                return true;
+            };
+            let newest = leases
+                .iter()
+                .filter(|l| l.mac.eq_ignore_ascii_case(mac))
+                .filter(|l| {
+                    l.ip.parse()
+                        .is_ok_and(|ip| crate::reservations::same_profile(networks, ip, dest))
+                })
+                .max_by_key(|l| crate::devices::lease_rank(l));
+            match newest {
+                Some(lease) => lease.ip != *dest_ip,
                 None => !reserved.get(mac).is_some_and(|ips| ips.contains(dest_ip)),
             }
+        })
+        .map(|section| section.name.clone())
+        .collect()
+}
+
+/// Sections whose tagged owner no longer holds the permission on the profile
+/// of the destination address. Untagged sections are ignored.
+fn unauthorized_sections(sections: &[AutoSection], policy: &PortPolicy) -> Vec<String> {
+    sections
+        .iter()
+        .filter(|section| {
+            let Some(mac) = &section.mac else {
+                return false;
+            };
+            let profile = section
+                .dest_ip
+                .as_deref()
+                .and_then(|ip| ip.parse().ok())
+                .and_then(|ip| policy.profile_of(ip));
+            policy.standing(mac, profile) != Standing::Authorized
         })
         .map(|section| section.name.clone())
         .collect()
@@ -1555,6 +1704,10 @@ async fn apply_forward_uci(
             return Ok(ApplyOutcome::Conflict);
         }
         if let Some(ours) = &ours {
+            // The same device's forward on another profile is not its to take.
+            if ours.dest != desired.dest {
+                return Ok(ApplyOutcome::Conflict);
+            }
             if redirect_matches(ours, &desired) {
                 return Ok(ApplyOutcome::Unchanged);
             }
@@ -1822,42 +1975,51 @@ fn prefix_mask(prefix: u8) -> u32 {
     }
 }
 
-/// `ip neigh show` entry for `peer` on a LAN bridge, as `(MAC, iface)`.
-/// FAILED/INCOMPLETE entries have no lladdr and are skipped by the parser; a
-/// non-`br-*` interface (e.g. the WAN uplink) never authorizes.
-fn parse_neigh(neigh: &str, peer: Ipv4Addr) -> Option<(String, String)> {
+/// `(MAC, L3 device)` of every bridge neighbor entry for `peer`.
+fn neighbors_of(neigh: &str, peer: Ipv4Addr) -> Vec<(String, String)> {
     let peer = peer.to_string();
     crate::devices::parse_neigh_output(neigh)
         .into_iter()
-        .find(|e| e.ip == peer && e.interface.starts_with("br-"))
+        .filter(|e| e.ip == peer && e.interface.starts_with("br-"))
         .map(|e| (e.mac, e.interface))
+        .collect()
 }
 
-fn pcp_allowed_macs(
-    dhcp: &uciedit::Config<'_>,
-) -> Result<std::collections::HashSet<String>, Error> {
-    let mut allowed = std::collections::HashSet::new();
-    dhcp.each::<DhcpHost, Error>(|_, host| {
-        if host._allow_pcp.as_deref() == Some("1") {
-            allowed.insert(host.mac.to_uppercase());
+/// Address → uppercase MAC of its device: a neighbor entry on the bridge of the
+/// profile holding the address, else a lease or reservation.
+fn route_owners(
+    ip_to_mac: HashMap<String, String>,
+    neighbors: Vec<crate::devices::ArpEntry>,
+    policy: &PortPolicy,
+) -> HashMap<String, String> {
+    let mut owners = ip_to_mac;
+    for e in neighbors {
+        let placed =
+            e.ip.parse()
+                .is_ok_and(|ip| policy.profile_holding(&e.interface, ip).is_some());
+        if placed {
+            owners.insert(e.ip, e.mac);
         }
-    })?;
-    Ok(allowed)
+    }
+    owners
 }
 
-/// Unauthorized routes with identifiable owners.
-/// Unattributed routes are retained.
+/// Unauthorized routes with identifiable owners, judged on the profile of the
+/// target's subnet. Unattributed routes are retained.
 fn unauthorized_sni_routes(
     routes: Vec<SniRoute>,
-    ip_to_mac: &HashMap<String, String>,
-    allowed: &std::collections::HashSet<String>,
+    owners: &HashMap<String, String>,
+    policy: &PortPolicy,
 ) -> Vec<SniRoute> {
     routes
         .into_iter()
         .filter(|route| {
-            ip_to_mac
+            owners
                 .get(&route.target.ip().to_string())
-                .is_some_and(|mac| !allowed.contains(&mac.to_uppercase()))
+                .is_some_and(|mac| {
+                    let profile = policy.profile_of(*route.target.ip());
+                    policy.standing(mac, profile) != Standing::Authorized
+                })
         })
         .collect()
 }
@@ -2223,10 +2385,8 @@ pub(crate) async fn ip_to_mac_map(
     dhcp: &uciedit::Config<'_>,
 ) -> Result<HashMap<String, String>, Error> {
     let mut ip_to_mac: HashMap<String, String> = HashMap::new();
-    if let Some(leases) = crate::devices::current_lease_ips().await {
-        for (mac, ip) in leases {
-            ip_to_mac.insert(ip, mac);
-        }
+    for lease in crate::devices::current_leases().await.unwrap_or_default() {
+        ip_to_mac.insert(lease.ip, lease.mac);
     }
     dhcp.each::<DhcpHost, Error>(|_, host| {
         if let Some(ip) = host.ip.clone().filter(|ip| !ip.is_empty()) {
@@ -2346,25 +2506,10 @@ pub async fn set_auto_forward<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<SetAutoForwardRequest>,
 ) -> Result<(), Error> {
-    // Reject malformed UCI host identifiers.
-    if !crate::published_ports::validate_mac(&req.mac) {
-        return Err(Error::new(
-            eyre!("invalid mac: {}", req.mac),
-            ErrorKind::InvalidValue,
-        ));
-    }
     let mac_upper = req.mac.to_uppercase();
-    let allow = req.allow;
-    let written =
-        crate::devices::upsert_dhcp_host(&ctx.uci_root(), &req.mac, move |host, existed| {
-            if !existed && !allow {
-                return false;
-            }
-            host._allow_pcp = allow.then(|| "1".to_string());
-            true
-        })
+    let outcome = permissions::set(&ctx, &req.mac, Permission::AutoForward, req.allow)
         .await
-        .map_err(|err| {
+        .inspect_err(|err| {
             crate::activity::log(
                 "device",
                 "auto-forward",
@@ -2372,27 +2517,25 @@ pub async fn set_auto_forward<C: CtrlContext>(
                 &format!("Failed to update automatic port forwarding for {mac_upper}"),
                 Some(&err.to_string()),
             );
-            err
         })?;
-    if written {
-        crate::activity::log(
-            "device",
-            "auto-forward",
-            true,
-            &format!(
-                "{} automatic port forwarding for {mac_upper}",
-                if req.allow { "Enabled" } else { "Disabled" }
-            ),
-            None,
-        );
-        // The write may create a host section that dnsmasq must reload.
-        if ctx.effectful() {
-            crate::devices::reload_dnsmasq();
+    let summary = match &outcome {
+        permissions::Outcome::Unchanged => return Ok(()),
+        permissions::Outcome::Granted(profile) => {
+            format!("Enabled automatic port forwarding for {mac_upper} on {profile}")
         }
-        if !allow {
-            close_device_forwards(&req.mac, &[]).await;
-        } else if let Some(pc) = PORT_CONTROL.get() {
-            pc.invalidate_clients();
+        permissions::Outcome::Revoked => {
+            format!("Disabled automatic port forwarding for {mac_upper}")
+        }
+    };
+    crate::activity::log("device", "auto-forward", true, &summary, None);
+    // The write may create a host section that dnsmasq must reload.
+    if ctx.effectful() {
+        crate::devices::reload_dnsmasq();
+    }
+    // Forwards opened on a profile the permission no longer names close.
+    close_device_forwards(&req.mac, &[]).await;
+    if matches!(outcome, permissions::Outcome::Granted(_)) {
+        if let Some(pc) = PORT_CONTROL.get() {
             pc.forget_requests(&mac_upper);
         }
     }
@@ -2406,7 +2549,7 @@ pub(crate) async fn close_device_forwards(mac: &str, known_ips: &[String]) {
         return;
     };
     pc.invalidate_clients();
-    pc.remove_client_forwards(mac, |_| true).await;
+    pc.remove_client_forwards(mac, None, |_| true).await;
     pc.remove_sni_routes_for_ips(known_ips).await;
     pc.reap_unauthorized_sni_routes().await;
 }
@@ -2464,7 +2607,7 @@ mod tests {
         pc.bump_lease(tcp_key.clone(), Duration::from_secs(60));
         assert_eq!(pc.leases.lock().unwrap()[&udp_key], udp_expiry);
         let removed = pc
-            .remove_client_forwards(mac, |r| {
+            .remove_client_forwards(mac, None, |r| {
                 uci_protocols(&r.proto).contains(&TransportProtocol::Tcp)
             })
             .await;
@@ -2806,6 +2949,190 @@ mod tests {
         dir
     }
 
+    /// Admin on `br-lan.1` (192.168.1.0/24), Guest on `br-lan.20`
+    /// (192.168.20.0/24) and IoT on `br-lan.30` (192.168.30.0/24) without
+    /// WAN Access, each in its own zone.
+    fn profile_root(firewall: &str, dhcp: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zones = String::new();
+        let mut network = String::new();
+        let mut startwrt = String::new();
+        for (iface, zone, vlan, device, wan) in [
+            ("lan", "lan", 1, "br-lan.1", "all"),
+            ("guest", "vlan_guest", 20, "br-lan.20", "all"),
+            ("iot", "vlan_iot", 30, "br-lan.30", "none"),
+        ] {
+            let net = if vlan == 1 { 1 } else { vlan };
+            zones.push_str(&format!(
+                "config zone\n\toption name '{zone}'\n\toption input 'ACCEPT'\n\toption output \
+                 'ACCEPT'\n\toption forward 'ACCEPT'\n\tlist network '{iface}'\n\n"
+            ));
+            network.push_str(&format!(
+                "config interface '{iface}'\n\toption device '{device}'\n\toption proto \
+                 'static'\n\toption ipaddr '192.168.{net}.1'\n\toption netmask \
+                 '255.255.255.0'\n\n"
+            ));
+            startwrt.push_str(&format!(
+                "config profile '{iface}'\n\toption fullname '{iface}'\n\toption interface \
+                 '{iface}'\n\toption vlan_tag '{vlan}'\n\toption wan_access '{wan}'\n\n"
+            ));
+        }
+        std::fs::write(dir.path().join("firewall"), format!("{zones}{firewall}")).unwrap();
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+        std::fs::write(dir.path().join("dhcp"), dhcp).unwrap();
+        dir
+    }
+
+    async fn policy_of(dir: &Path) -> PortPolicy {
+        let arena = Arena::new();
+        let cfgs = parse_all(dir, &arena, &["dhcp", "network", "startwrt"])
+            .await
+            .unwrap();
+        PortPolicy::read(&cfgs).unwrap()
+    }
+
+    const GRANTS: &str = "\
+config host
+\toption mac 'AA:AA:AA:AA:AA:AA'
+\toption _allow_pcp 'lan'
+
+config host
+\toption mac 'BB:BB:BB:BB:BB:BB'
+\toption _allow_pcp 'iot'
+
+config host
+\toption mac 'CC:CC:CC:CC:CC:CC'
+\toption _allow_pcp '1'
+";
+
+    #[tokio::test]
+    async fn a_grant_authorizes_only_on_its_profile() {
+        let dir = profile_root("", GRANTS);
+        let policy = policy_of(dir.path()).await;
+        let standing = |mac: &str, device: &str| policy.standing(mac, policy.profile_on(device));
+        assert_eq!(
+            standing("aa:aa:aa:aa:aa:aa", "br-lan.1"),
+            Standing::Authorized
+        );
+        // The same MAC presented from another profile's bridge.
+        assert_eq!(
+            standing("AA:AA:AA:AA:AA:AA", "br-lan.20"),
+            Standing::NotGranted
+        );
+        assert_eq!(
+            standing("AA:AA:AA:AA:AA:AA", "br-lan.99"),
+            Standing::NotGranted
+        );
+        // A profile without WAN Access refuses even a device granted there.
+        assert_eq!(
+            standing("BB:BB:BB:BB:BB:BB", "br-lan.30"),
+            Standing::WanBlocked
+        );
+        assert_eq!(
+            standing("CC:CC:CC:CC:CC:CC", "br-lan.1"),
+            Standing::NotGranted
+        );
+        assert_eq!(
+            standing("DD:DD:DD:DD:DD:DD", "br-lan.1"),
+            Standing::NotGranted
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_cannot_take_its_forward_on_another_profile() {
+        let dir = profile_root("", GRANTS);
+        let section = section_name("AA:AA:AA:AA:AA:AA", 8443, Transport::default());
+        let source = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 8443);
+        let apply = |device: &'static str, target: [u8; 4]| {
+            let dir = dir.path().to_path_buf();
+            let section = section.clone();
+            async move {
+                apply_forward_uci(
+                    &dir,
+                    &section,
+                    KIND_PCP,
+                    "AA:AA:AA:AA:AA:AA",
+                    Some(device),
+                    source,
+                    SocketAddrV4::new(Ipv4Addr::from(target), 8443),
+                    1,
+                    Transport::default(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert!(matches!(
+            apply("br-lan.1", [192, 168, 1, 50]).await,
+            ApplyOutcome::Written
+        ));
+        let before = std::fs::read_to_string(dir.path().join("firewall")).unwrap();
+        assert!(matches!(
+            apply("br-lan.20", [192, 168, 20, 50]).await,
+            ApplyOutcome::Conflict
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("firewall")).unwrap(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_removes_only_its_own_profiles_forwards() {
+        let dir = profile_root("", GRANTS);
+        apply_forward_uci(
+            dir.path(),
+            &section_name("AA:AA:AA:AA:AA:AA", 8443, Transport::default()),
+            KIND_PCP,
+            "AA:AA:AA:AA:AA:AA",
+            Some("br-lan.1"),
+            SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 8443),
+            SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 8443),
+            1,
+            Transport::default(),
+        )
+        .await
+        .unwrap();
+        let pc = PortControl::new(dir.path().to_path_buf());
+        for device in ["br-lan.20", "br-lan.99"] {
+            let removed = pc
+                .remove_client_forwards("AA:AA:AA:AA:AA:AA", Some(device.into()), |_| true)
+                .await;
+            assert_eq!(removed, 0, "{device}");
+        }
+        let removed = pc
+            .remove_client_forwards("AA:AA:AA:AA:AA:AA", Some("br-lan.1".into()), |_| true)
+            .await;
+        assert_eq!(removed, 1);
+    }
+
+    #[tokio::test]
+    async fn forwards_follow_the_permission_on_their_profile() {
+        let dir = profile_root("", GRANTS);
+        let policy = policy_of(dir.path()).await;
+        let section = |name: &str, mac: &str, ip: &str| AutoSection {
+            name: name.into(),
+            mac: Some(mac.into()),
+            dest_ip: Some(ip.into()),
+        };
+        let sections = vec![
+            section("granted", "AA:AA:AA:AA:AA:AA", "192.168.1.50"),
+            section("elsewhere", "AA:AA:AA:AA:AA:AA", "192.168.20.50"),
+            section("no_wan", "BB:BB:BB:BB:BB:BB", "192.168.30.50"),
+            section("unbound", "CC:CC:CC:CC:CC:CC", "192.168.1.52"),
+            section("revoked", "DD:DD:DD:DD:DD:DD", "192.168.1.53"),
+            AutoSection {
+                name: "untagged".into(),
+                mac: None,
+                dest_ip: Some("192.168.1.54".into()),
+            },
+        ];
+        let mut doomed = unauthorized_sections(&sections, &policy);
+        doomed.sort();
+        assert_eq!(doomed, vec!["elsewhere", "no_wan", "revoked", "unbound"]);
+    }
+
     const MANUAL_FW: &str = "\
 config redirect 'pp_a'
 \toption name 'NAS'
@@ -2853,17 +3180,47 @@ config redirect 'pp_a'
 192.168.1.66 dev br-lan  FAILED
 ";
         assert_eq!(
-            parse_neigh(neigh, Ipv4Addr::new(192, 168, 1, 50)),
-            Some(("AA:BB:CC:DD:EE:FF".into(), "br-lan".into()))
+            neighbors_of(neigh, Ipv4Addr::new(192, 168, 1, 50)),
+            vec![("AA:BB:CC:DD:EE:FF".into(), "br-lan".into())]
         );
         assert_eq!(
-            parse_neigh(neigh, Ipv4Addr::new(192, 168, 2, 7)),
-            Some(("11:22:33:44:55:66".into(), "br-lan.101".into()))
+            neighbors_of(neigh, Ipv4Addr::new(192, 168, 2, 7)),
+            vec![("11:22:33:44:55:66".into(), "br-lan.101".into())]
         );
         // WAN-side neighbor: never authorized.
-        assert_eq!(parse_neigh(neigh, Ipv4Addr::new(203, 0, 113, 1)), None);
+        assert!(neighbors_of(neigh, Ipv4Addr::new(203, 0, 113, 1)).is_empty());
         // FAILED entry has no lladdr.
-        assert_eq!(parse_neigh(neigh, Ipv4Addr::new(192, 168, 1, 66)), None);
+        assert!(neighbors_of(neigh, Ipv4Addr::new(192, 168, 1, 66)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_forged_source_address_places_no_client() {
+        let guest_grant = "\
+config host
+\toption mac 'DD:DD:DD:DD:DD:DD'
+\toption _allow_pcp 'guest'
+";
+        let dir = profile_root("", &format!("{GRANTS}\n{guest_grant}"));
+        let policy = policy_of(dir.path()).await;
+        let admin_ip = Ipv4Addr::new(192, 168, 1, 50);
+        // The Guest device answering for an Admin address.
+        let forged = ("DD:DD:DD:DD:DD:DD".to_string(), "br-lan.20".to_string());
+        let real = ("AA:AA:AA:AA:AA:AA".to_string(), "br-lan.1".to_string());
+        assert!(policy.client_at(admin_ip, vec![forged.clone()]).is_none());
+        let (client, standing) = policy
+            .client_at(admin_ip, vec![forged.clone(), real])
+            .unwrap();
+        assert_eq!(
+            (client.mac.as_str(), client.iface.as_str(), standing),
+            ("AA:AA:AA:AA:AA:AA", "br-lan.1", Standing::Authorized)
+        );
+        let (client, standing) = policy
+            .client_at(Ipv4Addr::new(192, 168, 20, 9), vec![forged])
+            .unwrap();
+        assert_eq!(
+            (client.mac.as_str(), standing),
+            ("DD:DD:DD:DD:DD:DD", Standing::Authorized)
+        );
     }
 
     #[test]
@@ -3163,20 +3520,35 @@ config rule 'wan_to_lan'
             section("no_lease", "CC:CC:CC:CC:CC:CC", "192.168.1.70"),
             section("reserved", "DD:DD:DD:DD:DD:DD", "192.168.1.80"),
             section("moved", "EE:EE:EE:EE:EE:EE", "192.168.1.90"),
+            section("spoofed", "FF:FF:FF:FF:FF:FF", "192.168.1.95"),
+            section("left", "99:99:99:99:99:99", "192.168.1.97"),
             AutoSection {
                 name: "untagged".into(),
                 mac: None,
                 dest_ip: Some("192.168.1.90".into()),
             },
         ];
-        let leases = HashMap::from([
-            ("AA:AA:AA:AA:AA:AA".to_string(), "192.168.1.50".to_string()),
+        let lease = |mac: &str, ip: &str, expires: u64| crate::devices::DhcpLease {
+            mac: mac.into(),
+            ip: ip.into(),
+            hostname: "*".into(),
+            expires,
+            instance: None,
+        };
+        let leases = vec![
+            lease("AA:AA:AA:AA:AA:AA", "192.168.1.50", 100),
             // The device is still on the network, but at a different address —
             // the forward now points at whoever holds .60.
-            ("BB:BB:BB:BB:BB:BB".to_string(), "192.168.1.61".to_string()),
-            // On another profile now, away from its reservation.
-            ("EE:EE:EE:EE:EE:EE".to_string(), "192.168.20.90".to_string()),
-        ]);
+            lease("BB:BB:BB:BB:BB:BB", "192.168.1.61", 100),
+            // Renumbered on its own profile, and also on another one since.
+            lease("EE:EE:EE:EE:EE:EE", "192.168.1.91", 100),
+            lease("EE:EE:EE:EE:EE:EE", "192.168.20.90", 200),
+            // A device on another profile presenting this one's MAC.
+            lease("FF:FF:FF:FF:FF:FF", "192.168.1.95", 100),
+            lease("FF:FF:FF:FF:FF:FF", "192.168.20.95", 200),
+            // Gone from this profile; only another one's lease remains.
+            lease("99:99:99:99:99:99", "192.168.20.97", 200),
+        ];
         // A static reservation survives having no lease on file.
         let reserved = HashMap::from([
             (
@@ -3189,9 +3561,22 @@ config rule 'wan_to_lan'
             ),
         ]);
 
-        let mut unbound = unbound_sections(&sections, &reserved, &leases);
+        let networks = [
+            ("lan", 1, "br-lan", "192.168.1.1/24"),
+            ("guest", 20, "br-lan.20", "192.168.20.1/24"),
+        ]
+        .map(
+            |(interface, vlan, device, address)| crate::reservations::ProfileNetwork {
+                vlan,
+                interface: interface.into(),
+                device: device.into(),
+                name: interface.into(),
+                address: Some(address.parse().unwrap()),
+            },
+        );
+        let mut unbound = unbound_sections(&sections, &reserved, &leases, &networks);
         unbound.sort();
-        assert_eq!(unbound, vec!["moved", "no_lease", "renumbered"]);
+        assert_eq!(unbound, vec!["left", "moved", "no_lease", "renumbered"]);
     }
 
     #[tokio::test]
@@ -3383,7 +3768,7 @@ config redirect 'dns_override_lan'
         let pc = PortControl::new(dir.path().to_path_buf());
         pc.bump_lease("apf_aabbccddeeff_8443".to_string(), MAX_LEASE);
         let removed = pc
-            .remove_client_forwards("AA:BB:CC:DD:EE:FF", |_| true)
+            .remove_client_forwards("AA:BB:CC:DD:EE:FF", None, |_| true)
             .await;
 
         assert_eq!(removed, 1);
@@ -3430,7 +3815,7 @@ config redirect 'dns_override_lan'
         assert!(!arrival_matches(Arrival::Indeterminate, "lo"));
     }
 
-    fn known_neighbor(pc: &PortControl, peer: Ipv4Addr, mac: &str, allowed: bool) {
+    fn known_neighbor(pc: &PortControl, peer: Ipv4Addr, mac: &str, standing: Standing) {
         let client = Client {
             mac: mac.into(),
             iface: "lo".into(),
@@ -3438,7 +3823,7 @@ config redirect 'dns_override_lan'
         pc.client_cache
             .lock()
             .unwrap()
-            .insert(peer, (Instant::now(), Some((client, allowed))));
+            .insert(peer, (Instant::now(), Some((client, standing))));
     }
 
     #[tokio::test]
@@ -3453,8 +3838,10 @@ config redirect 'dns_override_lan'
         };
         let refused = Ipv4Addr::new(192, 168, 1, 50);
         let permitted = Ipv4Addr::new(192, 168, 1, 51);
-        known_neighbor(&pc, refused, "AA:00:00:00:00:50", false);
-        known_neighbor(&pc, permitted, "AA:00:00:00:00:51", true);
+        let blocked = Ipv4Addr::new(192, 168, 1, 53);
+        known_neighbor(&pc, refused, "AA:00:00:00:00:50", Standing::NotGranted);
+        known_neighbor(&pc, permitted, "AA:00:00:00:00:51", Standing::Authorized);
+        known_neighbor(&pc, blocked, "AA:00:00:00:00:53", Standing::WanBlocked);
 
         via(Arrival::On(lo.wrapping_add(9999)))
             .refused_mapping(refused, 443, 1)
@@ -3479,6 +3866,8 @@ config redirect 'dns_override_lan'
         via(Arrival::On(lo))
             .refused_mapping(Ipv4Addr::new(192, 168, 1, 52), 22, 1)
             .await;
+        // Granting cannot help a device whose profile has no WAN Access.
+        via(Arrival::On(lo)).refused_mapping(blocked, 80, 1).await;
         assert_eq!(
             pc.requested_ports(Instant::now()),
             HashMap::from([(
@@ -3576,22 +3965,20 @@ config redirect 'dns_override_lan'
 
     #[tokio::test]
     async fn sni_routes_follow_the_permission() {
-        let dir = temp_root("");
-        std::fs::write(
-            dir.path().join("dhcp"),
+        let dir = profile_root(
+            "",
             "\
 config host
 \toption mac 'AA:AA:AA:AA:AA:AA'
 \toption ip '192.168.1.50'
-\toption _allow_pcp '1'
+\toption _allow_pcp 'lan'
 
 config host
 \toption mac 'BB:BB:BB:BB:BB:BB'
 \toption ip '192.168.1.51'
-\toption _allow_pcp '1'
+\toption _allow_pcp 'lan'
 ",
-        )
-        .unwrap();
+        );
         let pc = PortControl::new(dir.path().to_path_buf());
         let source = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 8443);
         let a = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 443);
@@ -3621,7 +4008,7 @@ config host
 config host
 \toption mac 'BB:BB:BB:BB:BB:BB'
 \toption ip '192.168.1.51'
-\toption _allow_pcp '1'
+\toption _allow_pcp 'lan'
 ",
         )
         .unwrap();
@@ -3646,8 +4033,8 @@ config host
         assert_eq!(left, vec!["b.example.com", "c.example.com"]);
     }
 
-    #[test]
-    fn unauthorized_routes_need_a_resolved_owner() {
+    #[tokio::test]
+    async fn unauthorized_routes_need_a_resolved_owner() {
         let route = |ip: [u8; 4], host: &str| SniRoute {
             ext_ip: Ipv4Addr::new(203, 0, 113, 7),
             ext_port: 443,
@@ -3655,23 +4042,53 @@ config host
             target: SocketAddrV4::new(Ipv4Addr::from(ip), 443),
             remaining_secs: Some(60),
         };
+        let dir = profile_root(
+            "",
+            "\
+config host
+\toption mac 'BB:BB:BB:BB:BB:BB'
+\toption _allow_pcp 'lan'
+",
+        );
+        let policy = policy_of(dir.path()).await;
+        let neighbor = |ip: &str, mac: &str, interface: &str| crate::devices::ArpEntry {
+            ip: ip.into(),
+            mac: mac.into(),
+            interface: interface.into(),
+            state: "REACHABLE".into(),
+        };
+        let leased = HashMap::from([
+            ("192.168.1.50".to_string(), "AA:AA:AA:AA:AA:AA".to_string()),
+            ("192.168.1.51".to_string(), "BB:BB:BB:BB:BB:BB".to_string()),
+            ("192.168.1.53".to_string(), "BB:BB:BB:BB:BB:BB".to_string()),
+            ("192.168.20.54".to_string(), "BB:BB:BB:BB:BB:BB".to_string()),
+        ]);
+        let owners = route_owners(
+            leased,
+            vec![
+                // Learned from a forged source on another profile's bridge.
+                neighbor("192.168.1.51", "CC:CC:CC:CC:CC:CC", "br-lan.20"),
+                neighbor("192.168.1.55", "CC:CC:CC:CC:CC:CC", "br-lan.20"),
+                // A live neighbor overrides the lease.
+                neighbor("192.168.1.53", "CC:CC:CC:CC:CC:CC", "br-lan.1"),
+            ],
+            &policy,
+        );
+        assert_eq!(owners["192.168.1.51"], "BB:BB:BB:BB:BB:BB");
+        assert!(!owners.contains_key("192.168.1.55"));
         let routes = vec![
             route([192, 168, 1, 50], "revoked"),
             route([192, 168, 1, 51], "kept"),
             route([192, 168, 1, 52], "unknown"),
+            route([192, 168, 1, 53], "live neighbor"),
+            route([192, 168, 1, 55], "forged neighbor"),
+            route([192, 168, 20, 54], "other subnet"),
         ];
-        let ip_to_mac: HashMap<String, String> = [
-            ("192.168.1.50".to_string(), "aa:aa:aa:aa:aa:aa".to_string()),
-            ("192.168.1.51".to_string(), "BB:BB:BB:BB:BB:BB".to_string()),
-        ]
-        .into_iter()
-        .collect();
-        let allowed = std::collections::HashSet::from(["BB:BB:BB:BB:BB:BB".to_string()]);
-        let doomed: Vec<String> = unauthorized_sni_routes(routes, &ip_to_mac, &allowed)
+        let doomed: Vec<String> = unauthorized_sni_routes(routes, &owners, &policy)
             .into_iter()
             .map(|r| r.hostname)
             .collect();
-        assert_eq!(doomed, vec!["revoked"]);
+        assert_eq!(doomed, vec!["revoked", "live neighbor", "other subnet"]);
     }
 
     #[tokio::test]

@@ -11,17 +11,14 @@ import {
   TuiNotification,
   TuiTitle,
 } from '@taiga-ui/core'
+import { TuiSkeleton } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { switchMap } from 'rxjs'
 
 import { DataModel } from 'src/app/services/patch-db/data-model'
 import { getCurrentManifest } from 'src/app/utils/get-package-data'
 import { VolumeGrant } from '../../../system/routes/volumes/grant'
-import {
-  VOLUME_TYPES,
-  volumeName,
-  volumePath,
-} from '../../../system/routes/volumes/types'
+import { VOLUME_TYPES, volumePath } from '../../../system/routes/volumes/types'
 
 @Component({
   template: `
@@ -48,7 +45,7 @@ import {
       @for (entry of volumeList; track entry.key) {
         <div tuiCell>
           <span tuiTitle>
-            {{ name(entry.value) }}
+            {{ entry.value.name }}
             <span tuiSubtitle class="location">
               <tui-icon
                 [icon]="types[entry.value.source.kind].icon"
@@ -61,18 +58,24 @@ import {
           <volume-grant
             [volumeId]="entry.key"
             [packageId]="pkgId()"
-            [label]="name(entry.value)"
+            [label]="entry.value.name"
             [grant]="entry.value.grants[pkgId()]"
             [disabled]="!enabled()"
           />
         </div>
       } @empty {
-        <p>{{ 'No shared volumes' | i18n }}</p>
-        <footer>
-          <a tuiButton size="s" routerLink="/system/volumes">
-            {{ 'Manage shared volumes' | i18n }}
-          </a>
-        </footer>
+        @if (volumes()) {
+          <p>{{ 'No shared volumes' | i18n }}</p>
+          <footer>
+            <a tuiButton size="s" routerLink="/system/volumes">
+              {{ 'Manage shared volumes' | i18n }}
+            </a>
+          </footer>
+        } @else {
+          <div tuiCell>
+            <span tuiTitle [tuiSkeleton]="true">{{ 'Loading' | i18n }}</span>
+          </div>
+        }
       }
     </section>
   `,
@@ -106,6 +109,7 @@ import {
     TuiIcon,
     KeyValuePipe,
     TuiNotification,
+    TuiSkeleton,
     TuiTitle,
     VolumeGrant,
   ],
@@ -114,13 +118,12 @@ export default class ServiceVolumes {
   private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
 
   protected readonly types = VOLUME_TYPES
-  protected readonly name = volumeName
   protected readonly path = volumePath
 
   public readonly pkgId = input.required<string>()
 
   protected readonly volumes = toSignal(this.patch.watch$('sharedVolumes'), {
-    initialValue: {},
+    initialValue: null,
   })
   protected readonly pkg = toSignal(
     toObservable(this.pkgId).pipe(

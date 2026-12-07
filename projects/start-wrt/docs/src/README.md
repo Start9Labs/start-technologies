@@ -2,7 +2,7 @@
 
 StartWRT is a router operating system designed specifically for home-based self-hosting. Built on OpenWrt, it pairs a hardened networking backend with a modern web interface that makes advanced features — VPN chaining, per-device security profiles, scheduled Wi-Fi and per-profile Internet blackouts, dynamic DNS, automatic port forwarding for StartOS servers and other UPnP/PCP devices — accessible to everyone. Firmware updates are delivered over the air, directly in the app, and the interface is available in English, Spanish, German, French, and Polish.
 
-## US Customers
+## Wi-Fi Module
 
 - [Installing the Wi-Fi Module](wifi-module.md)
 
@@ -33,6 +33,7 @@ StartWRT is a router operating system designed specifically for home-based self-
 ## Points of Entry
 
 - [Ethernet](ethernet.md)
+- [Connecting a Managed Switch](managed-switch.md)
 - [Wi-Fi](wifi.md)
 - [Wi-Fi Blackout](wifi-schedules.md)
 - [Inbound VPNs](inbound-vpn.md)
@@ -49,4 +50,5 @@ StartWRT is a router operating system designed specifically for home-based self-
 - [CGNAT](cgnat.md)
 - [Architecture](architecture.md)
 - [Hardware](hardware.md)
+- [Managed Switch Notes: TP-Link Easy Smart](managed-switch-tp-link.md)
 - [FAQ](faq.md)

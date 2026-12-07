@@ -93,13 +93,11 @@ import {
   BackupCreateRes,
   BackupRestoreRes,
   DiagnosticsCreateRes,
+  WanOverlap,
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
-import {
-  configDnsServers,
-  hasHostnameEndpoint,
-} from 'src/app/routes/outbound/utils'
+import { configDnsServers } from 'src/app/routes/outbound/utils'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
 import {
@@ -138,6 +136,11 @@ export class MockApiService extends ApiService {
   async login(params: LoginReq): Promise<RpcReturnType<Api, 'auth.login'>> {
     await pauseFor(250)
 
+    return null
+  }
+
+  async checkEnrollment(): Promise<unknown> {
+    await pauseFor(1000)
     return null
   }
 
@@ -295,6 +298,11 @@ export class MockApiService extends ApiService {
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
     await pauseFor(250)
     return { ...this.mockSystemInfo, date: new Date().toISOString() }
+  }
+
+  async profilesWanOverlaps(): Promise<WanOverlap[]> {
+    await pauseFor(100)
+    return []
   }
 
   async configCheck(): Promise<ConfigCheck> {
@@ -762,16 +770,21 @@ export class MockApiService extends ApiService {
 
   async wifiRegulatory(): Promise<WifiRegulatory> {
     await pauseFor(100)
-    const world = this.mockWifi.country === null
-    const channels24 = world
-      ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    const channels5 = world
-      ? [36, 40, 44, 48]
-      : [
-          36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
-          128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
-        ]
+    const { country } = this.mockWifi
+    const channels24 =
+      country === null || country === 'US'
+        ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    // The AW7916-NPD's FCC grant leaves out 52-144.
+    const channels5 =
+      country === null
+        ? [36, 40, 44, 48]
+        : country === 'US'
+          ? [36, 40, 44, 48, 149, 153, 157, 161, 165]
+          : [
+              36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
+              128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
+            ]
     return {
       countries: ['CA', 'CR', 'DE', 'FR', 'GB', 'MX', 'US'],
       bands: {
@@ -1007,7 +1020,7 @@ export class MockApiService extends ApiService {
     if (outbound === 'wan') return 'system'
     return this.mockVpnClients.find(c => c.id === outbound)?.dns.length
       ? 'vpn'
-      : 'system-outside-vpn'
+      : 'fallback'
   }
 
   private guardVpnPeers(
@@ -1094,6 +1107,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === params.interface
                   ? { ...port.profile, fullname: newFullname }
@@ -1165,6 +1179,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === deleted.interface
                   ? null
@@ -2090,7 +2105,7 @@ export class MockApiService extends ApiService {
 
   // --- Outbound VPN (WireGuard Client) smart endpoint mocks ---
 
-  private mockVpnClients: OutboundVpn[] = [
+  private mockVpnClients: Omit<OutboundVpn, 'default_mtu'>[] = [
     {
       id: 'wg_proton',
       label: 'Proton',
@@ -2099,7 +2114,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: true,
       mtu: null,
-      hostname_endpoint: false,
       dns: ['10.2.0.1'],
       status: 'connected',
       last_handshake_secs: 42,
@@ -2112,7 +2126,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: false,
       mtu: 1280,
-      hostname_endpoint: false,
       dns: ['10.64.0.1'],
       status: 'connected',
       last_handshake_secs: 17,
@@ -2129,7 +2142,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: false,
       mtu: null,
-      hostname_endpoint: false,
       dns: [],
       status: 'not-responding',
       last_handshake_secs: null,
@@ -2141,6 +2153,7 @@ export class MockApiService extends ApiService {
     return structuredClone(
       this.mockVpnClients.map(c => ({
         ...c,
+        default_mtu: this.mockDefaultMtu(c.target),
         ...(c.enabled
           ? {}
           : { status: 'disabled' as const, last_handshake_secs: null }),
@@ -2151,11 +2164,22 @@ export class MockApiService extends ApiService {
     )
   }
 
+  /** Mock servers all have IPv4 addresses, behind a 1500-byte WAN. */
+  private mockDefaultMtu(target: string): number {
+    const via = this.mockVpnClients.find(c => c.label === target)
+    const outer = via ? (via.mtu ?? this.mockDefaultMtu(via.target)) : 1500
+    return Math.max(outer - 60, 1280)
+  }
+
   async vpnClientCreate(
     params: OutboundVpnCreateRequest,
   ): Promise<OutboundVpnCreateResponse> {
     await pauseFor(250)
     const id = `wg_${params.label.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+    // A commented `#MTU=` is ignored.
+    const configMtu = Number(
+      /(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2],
+    )
     this.mockVpnClients = [
       ...this.mockVpnClients,
       {
@@ -2165,10 +2189,7 @@ export class MockApiService extends ApiService {
         enabled: true,
         used_by: [],
         supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
-        // Honor an uncommented MTU line; a commented `#MTU=` is ignored.
-        mtu:
-          Number(/(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2]) || null,
-        hostname_endpoint: hasHostnameEndpoint(params.config),
+        mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
         dns: params.dns ?? configDnsServers(params.config),
         status: 'idle',
         last_handshake_secs: null,
@@ -2261,20 +2282,24 @@ export class MockApiService extends ApiService {
     wan_ipv6: true,
     wan_port: 'eth0',
     ports: {
-      eth0: { profile: null },
+      eth0: { profile: null, trunk: false },
       eth1: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth2: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth3: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
       usb_eth0: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
-      usb_eth1: { profile: null },
+      usb_eth1: { profile: null, trunk: false },
     },
     usb_ports: {
       usb_eth0: { present: true, active: true },
@@ -2313,6 +2338,7 @@ export class MockApiService extends ApiService {
         Object.entries(params.ports).map(([name, port]) => [
           name,
           {
+            trunk: port.trunk ?? false,
             profile: port.profile
               ? (this.mockProfiles.find(
                   p =>

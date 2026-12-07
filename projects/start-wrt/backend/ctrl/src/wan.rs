@@ -10,7 +10,7 @@ use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::{get_wan_ipv6s, has_global_ipv6};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::{profiles, CtrlContext};
+use crate::{profiles, vpn_client, CtrlContext};
 
 /// Returns the serde-serialized string representation of an enum variant (e.g. "dhcp", "6rd").
 fn serde_name(v: &impl Serialize) -> String {
@@ -21,6 +21,9 @@ fn serde_name(v: &impl Serialize) -> String {
 }
 
 pub const WAN_INTERFACE: &str = "wan";
+/// Ranks equal-prefix WAN routes behind profile routes.
+/// More-specific WAN routes retain precedence. Explicit WAN metrics are preserved.
+pub const WAN_ROUTE_METRIC: u32 = 10;
 pub const WAN6_INTERFACE: &str = "wan6";
 /// netifd alias for the `wan` interface's layer-3 device.
 pub const WAN6_DEVICE: &str = "@wan";
@@ -394,7 +397,8 @@ pub async fn ipv4_set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
+        let below_min = vpn_client::vpns_below_min_mtu(&cfgs);
 
         let mut found = false;
         for section in &mut cfgs["network"].sections {
@@ -453,6 +457,8 @@ pub async fn ipv4_set<C: CtrlContext>(
             ));
         }
 
+        vpn_client::guard_mtus_fit(&cfgs, &below_min)?;
+        vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -628,7 +634,8 @@ pub async fn ipv6_set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
+        let below_min = vpn_client::vpns_below_min_mtu(&cfgs);
 
         let wan6_idx = cfgs["network"]
             .sections
@@ -715,6 +722,8 @@ pub async fn ipv6_set<C: CtrlContext>(
             }
         }
 
+        vpn_client::guard_mtus_fit(&cfgs, &below_min)?;
+        vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1231,6 +1240,43 @@ mod tests {
         }
         fn effectful(&self) -> bool {
             false
+        }
+    }
+
+    #[tokio::test]
+    async fn every_wan_mode_keeps_the_factory_route_metric() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../firstboot_config/network"),
+            dir.path().join("network"),
+        )
+        .unwrap();
+        let ctx = TestContext(dir.path().into());
+        for mode in [WanIpv4Mode::Static, WanIpv4Mode::Pppoe, WanIpv4Mode::Dhcp] {
+            ipv4_set(
+                ctx.clone(),
+                DeserializeStdin(WanIpv4SetRequest {
+                    mode,
+                    address: Some("203.0.113.9".into()),
+                    netmask: Some("255.255.255.0".into()),
+                    gateway: Some("203.0.113.1".into()),
+                    username: Some("user".into()),
+                    password: Some("pass".into()),
+                    device: None,
+                }),
+            )
+            .await
+            .unwrap();
+            let arena = Arena::new();
+            let cfgs = parse_all(dir.path(), &arena, &["network"]).await.unwrap();
+            let wan = cfgs["network"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(WAN_INTERFACE))
+                .unwrap()
+                .get::<NetworkInterface>()
+                .unwrap();
+            assert_eq!(wan.metric, Some(WAN_ROUTE_METRIC));
         }
     }
 

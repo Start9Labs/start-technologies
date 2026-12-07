@@ -35,12 +35,6 @@ export class LiveApiService extends ApiService {
       }),
   })
 
-  openWebsocket$<T>(guid: string): Observable<T> {
-    return this.sockets.open<T>(guid, {
-      openObserver: this.identity.openObserver,
-    })
-  }
-
   override watchDb$(): Observable<DatabaseUpdate<TunnelData>> {
     return databaseSubscription<TunnelData>(
       this.sockets,
@@ -49,7 +43,15 @@ export class LiveApiService extends ApiService {
     ).pipe(catchError(error => this.raiseError(error)))
   }
 
+  checkEnrollment(): Promise<unknown> {
+    return this.request({ method: 'auth.key.list', params: {} })
+  }
+
   private rpcRequest<T>(options: RPCOptions): Promise<T> {
+    return this.request<T>(options).catch(error => this.raiseError(error))
+  }
+
+  private request<T>(options: RPCOptions): Promise<T> {
     return localRpcRequest<T>(
       this.http,
       this.sockets,
@@ -57,7 +59,7 @@ export class LiveApiService extends ApiService {
       this.identity,
       this.cache$,
       options,
-    ).catch(error => this.raiseError(error))
+    )
   }
 
   private raiseError(error: unknown): never {
