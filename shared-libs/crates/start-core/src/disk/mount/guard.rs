@@ -10,6 +10,7 @@ use lazy_static::lazy_static;
 use tokio::sync::Mutex;
 use tracing::instrument;
 
+use super::filesystem::syscall::DetachedMount;
 use super::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
 use super::util::{is_mountpoint, unmount, unmount_tree};
 use crate::prelude::{eyre, t};
@@ -54,6 +55,16 @@ where
 
 type MountSlot = Arc<Mutex<(MountType, Weak<MountGuard>)>>;
 
+/// Retains backing resources through retirement of a managed mount.
+pub(crate) type MountLease = Arc<dyn std::fmt::Debug + Send + Sync>;
+
+pub(super) fn finish_retirement(result: Result<(), Error>, lease: Option<MountLease>) {
+    if result.log_err().is_none() {
+        // A failed detach can leave the backing in use.
+        std::mem::forget(lease);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DeviceIdentity {
     path: PathBuf,
@@ -92,6 +103,7 @@ pub struct MountGuard {
     mount_tree: bool,
     device: Option<DeviceIdentity>,
     slot: Option<MountSlot>,
+    lease: Option<MountLease>,
 }
 impl MountGuard {
     pub async fn mount(
@@ -102,17 +114,32 @@ impl MountGuard {
         let mountpoint = mountpoint.as_ref().to_owned();
         let device = capture_device(filesystem).await?;
         filesystem.mount(&mountpoint, mount_type).await?;
-        let guard = MountGuard {
-            mountpoint,
-            mounted: AtomicBool::new(true),
-            strict_unmount: false,
-            mount_tree: filesystem.is_mount_tree(),
-            device,
-            slot: None,
-        };
+        let guard = Self::mounted(mountpoint, device, filesystem.is_mount_tree());
         guard.check_device().await?;
         filesystem.check_mount(guard.path()).await?;
         Ok(guard)
+    }
+    pub(super) async fn attach_detached(
+        pending: (DetachedMount, MountLease),
+        mountpoint: &Path,
+    ) -> Result<Self, Error> {
+        tokio::fs::create_dir_all(mountpoint).await?;
+        let mountpoint = mountpoint.to_owned();
+        pending.0.attach(&mountpoint)?;
+        let mut guard = Self::mounted(mountpoint, None, false);
+        guard.lease = Some(pending.1);
+        Ok(guard)
+    }
+    fn mounted(mountpoint: PathBuf, device: Option<DeviceIdentity>, mount_tree: bool) -> Self {
+        Self {
+            mountpoint,
+            mounted: AtomicBool::new(true),
+            strict_unmount: false,
+            mount_tree,
+            device,
+            slot: None,
+            lease: None,
+        }
     }
     /// Rejects busy references during explicit and drop teardown.
     pub(crate) fn with_strict_unmount(mut self) -> Self {
@@ -132,6 +159,7 @@ impl MountGuard {
             mount_tree: self.mount_tree,
             device: self.device.clone(),
             slot: self.slot.clone(),
+            lease: None,
         }
     }
     pub fn take(&mut self) -> Self {
@@ -245,10 +273,12 @@ impl Drop for MountGuard {
             let slot = self.slot.take();
             let lazy = !self.strict_unmount;
             let mount_tree = self.mount_tree;
+            let lease = self.lease.take();
             tokio::spawn(async move {
-                unmount_slot(&slot, &mountpoint, lazy, false, mount_tree)
-                    .await
-                    .log_err()
+                finish_retirement(
+                    unmount_slot(&slot, &mountpoint, lazy, false, mount_tree).await,
+                    lease,
+                );
             });
         }
     }
@@ -332,6 +362,7 @@ impl TmpMountGuard {
             mount_tree: filesystem.is_mount_tree(),
             device,
             slot: Some(slot_handle.clone()),
+            lease: None,
         };
         filesystem.mount(&mountpoint, mount_type).await?;
         mount_guard.check_device().await?;
@@ -502,21 +533,34 @@ mod tests {
     #[test]
     fn persist_transfers_teardown_without_scheduling_work() {
         let path = PathBuf::from("/owned-mount");
-        let mut guard = MountGuard {
-            mountpoint: path.clone(),
-            mounted: AtomicBool::new(true),
-            strict_unmount: false,
-            mount_tree: true,
-            device: None,
-            slot: None,
-        }
-        .with_strict_unmount();
+        let mut guard = MountGuard::mounted(path.clone(), None, true).with_strict_unmount();
         let owned = guard.take();
         assert!(guard.strict_unmount);
         assert!(owned.strict_unmount);
         assert!(owned.mount_tree);
         assert!(!guard.is_mounted());
         assert_eq!(owned.persist(), path);
+    }
+
+    #[test]
+    fn take_retains_backing_lease_and_mount_policy() {
+        let lease = Arc::new(());
+        let mut guard =
+            MountGuard::mounted(PathBuf::from("/owned-mount"), None, true).with_strict_unmount();
+        guard.lease = Some(lease.clone());
+        let owned = guard.take();
+        assert!(!guard.is_mounted());
+        assert!(guard.lease.is_none());
+        assert!(owned.is_mounted());
+        assert!(owned.strict_unmount);
+        assert!(owned.mount_tree);
+        assert_eq!(Arc::strong_count(&lease), 2);
+        owned.mounted.store(false, Ordering::Release);
+        drop(owned);
+        assert_eq!(Arc::strong_count(&lease), 1);
+        let detached_overlay = MountGuard::mounted(PathBuf::from("/overlay"), None, false);
+        assert!(!detached_overlay.mount_tree);
+        detached_overlay.mounted.store(false, Ordering::Release);
     }
 
     struct UnmountedFilesystem {
@@ -575,6 +619,7 @@ mod tests {
             mount_tree: false,
             device: None,
             slot: Some(slot.clone()),
+            lease: None,
         });
         slot.lock().await.1 = Arc::downgrade(&guard);
         assert!(TmpMountGuard::mount(&filesystem, ReadWrite).await.is_err());
@@ -635,6 +680,7 @@ mod tests {
                 mount_tree: false,
                 device: None,
                 slot: Some(slot.clone()),
+                lease: None,
             });
             slot.lock().await.1 = Arc::downgrade(&guard);
             guards.push(guard);
@@ -760,6 +806,7 @@ mod tests {
             mount_tree: false,
             device: Some(DeviceIdentity::capture(node.clone()).await.unwrap()),
             slot: Some(slot.clone()),
+            lease: None,
         });
         slot.lock().await.1 = Arc::downgrade(&old);
         tokio::fs::rename(&node, directory.path().join("old-node"))

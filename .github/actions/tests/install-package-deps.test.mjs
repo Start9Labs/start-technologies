@@ -115,10 +115,17 @@ function fixture(
       `${lookup}\n`,
     { mode: 0o755 },
   )
-  const packages = pin
-    ? { 'node_modules/@start9labs/start-sdk': { version: pin, integrity } }
-    : {}
+  const packages = {}
   const dependencies = {}
+  if (pin) {
+    const sdkPath = 'node_modules/@start9labs/start-sdk'
+    dependencies['@start9labs/start-sdk'] = pin
+    packages[sdkPath] = { version: pin, integrity }
+    packages[`${sdkPath}/node_modules/@start9labs/start-core`] = {
+      version: '0.0.0',
+      inBundle: true,
+    }
+  }
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
     const ref = sibling.ref ?? 'next'
@@ -149,6 +156,7 @@ function fixture(
     `import { appendFileSync, copyFileSync, mkdirSync } from 'node:fs'\n` +
       `appendFileSync(process.env.CMD_LOG, 'overlay ' + process.argv.slice(2).join(' ') + '\\n')\n` +
       `copyFileSync('package.json', process.env.CMD_LOG + '.manifest')\n` +
+      `if (process.argv.includes('--package-lock-only')) copyFileSync('package-lock.json', process.env.CMD_LOG + '.resolving')\n` +
       `if (!process.argv.includes('--package-lock-only')) mkdirSync('node_modules', { recursive: true })\n`,
   )
   git(source, 'init', '-q', '-b', 'master')
@@ -168,10 +176,14 @@ function fixture(
   const manifest = existsSync(`${log}.manifest`)
     ? JSON.parse(readFileSync(`${log}.manifest`, 'utf8'))
     : undefined
+  const resolvingLock = existsSync(`${log}.resolving`)
+    ? JSON.parse(readFileSync(`${log}.resolving`, 'utf8'))
+    : undefined
   return {
     ...result,
     commands,
     manifest,
+    resolvingLock,
     outputs: existsSync(output) ? readFileSync(output, 'utf8') : '',
     restored: Object.entries(original).every(
       ([file, data]) => readFileSync(join(pkg, file), 'utf8') === data,
@@ -223,12 +235,18 @@ test('an unpublished SDK pin installs master’s build through the overlay', t =
     masterVersion: '5.0.0',
   })
   assert.equal(run.status, 0, run.stderr)
-  assert.equal(run.commands.length, 2)
+  assert.equal(run.commands.length, 3)
   assert.equal(run.commands[0], 'npm view @start9labs/start-sdk@5.0.0 version')
   assert.match(
     run.commands[1],
-    /^overlay \S+\/start-technologies\/projects\/start-sdk\/start-sdk\.tgz npm ci$/,
+    /^overlay \S+\/start-technologies\/projects\/start-sdk\/start-sdk\.tgz npm install --package-lock-only --ignore-scripts --no-audit --no-fund$/,
   )
+  assert.match(
+    run.commands[2],
+    /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
+  )
+  assert.deepEqual(run.resolvingLock.packages, {})
+  assert.ok(run.restored)
 })
 
 test('an unpublished pin that master does not build fails before installing', t => {
@@ -394,6 +412,9 @@ test('a retargeted preview build installs an unpublished SDK through the overlay
     /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
   )
   assert.match(run.manifest.dependencies['sibling-startos'], /#[0-9a-f]{40}$/)
+  assert.deepEqual(Object.keys(run.resolvingLock.packages), [
+    'node_modules/sibling-startos',
+  ])
   assert.ok(run.restored)
   assert.ok(run.installedLast)
   assert.equal(run.outputs, 'start-cli-channel=alpha\n')

@@ -67,6 +67,20 @@ export class Volume<Id extends string = string> implements PathBase {
   }
 }
 
+/** A path within one of the package's own volumes, such as `{ volume: sdk.volumes.main, subpath: 'drivers' }`. */
+export type VolumePath<Manifest extends T.SDKManifest> = {
+  volume: Volume<Manifest['volumes'][number]>
+  /** Relative to the volume root. `null` for the whole volume. */
+  subpath: string | null
+}
+
+/** The volume ID and subpath the OS takes for a volume path. */
+export function volumePathParams<Manifest extends T.SDKManifest>(
+  path: VolumePath<Manifest>,
+): { volumeId: Manifest['volumes'][number]; subpath: string | null } {
+  return { volumeId: path.volume.id, subpath: path.subpath }
+}
+
 /**
  * Type-safe volumes object that provides Volume instances for each volume defined in the manifest
  */
