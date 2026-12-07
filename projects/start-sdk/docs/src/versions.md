@@ -16,7 +16,7 @@ StartOS uses Extended Versioning (ExVer) to manage package versions, allowing do
 | `downstream`          | StartOS wrapper revision             | `0`, `1`, `2` |
 
 > [!NOTE]
-> ExVer allows a prerelease suffix on the downstream revision too (e.g. `:0-beta.0`), but Start9 packages don't use it — the downstream revision is always a plain integer. Prerelease suffixes appear only on the upstream side, when wrapping an upstream alpha/beta/rc.
+> ExVer allows a prerelease suffix on the downstream revision too (e.g. `:0-beta.0`), but committed Start9 package versions keep the downstream revision a plain integer. Prerelease suffixes in source appear only on the upstream side, when wrapping an upstream alpha/beta/rc; builds from `preview` or `preview/<base>` branches automatically append `-pre` to the built `.s9pk`'s downstream version.
 
 ### Preserve the upstream version
 

@@ -1,4 +1,10 @@
-import { ExtendedVersion, VersionRange } from '@start9labs/start-core/exver'
+import * as fs from 'node:fs'
+import { join } from 'node:path'
+import {
+  ExtendedVersion,
+  ValidateExVer,
+  VersionRange,
+} from '@start9labs/start-core/exver'
 import * as T from '@start9labs/start-core/types'
 import {
   InitFn,
@@ -81,6 +87,39 @@ export function overlaps(
   )
 }
 
+const PREVIEW_MARKER = '.startos-preview'
+
+function isPreviewBundle(): boolean {
+  return (
+    typeof __dirname === 'string' &&
+    fs.existsSync(join(__dirname, PREVIEW_MARKER))
+  )
+}
+
+function appendPreviewSuffix(version: string): string {
+  const parsed = ExtendedVersion.parse(version)
+  if (parsed.downstream.toString().endsWith('-pre')) return version
+  return `${version}-pre`
+}
+
+function withPreviewVersion<Version extends string>(
+  info: VersionInfo<Version>,
+): VersionInfo<Version> {
+  const currentVersion: string = info.options.version
+  const version = appendPreviewSuffix(currentVersion)
+  if (version === currentVersion) return info
+  return {
+    _version: info._version,
+    options: {
+      ...info.options,
+      version: version as unknown as Version & ValidateExVer<Version>,
+    },
+    satisfies(alias) {
+      return withPreviewVersion(info.satisfies(alias))
+    },
+  }
+}
+
 /**
  * A directed graph of service versions and their migration paths.
  *
@@ -104,10 +143,16 @@ export class VersionGraph<CurrentVersion extends string>
   dump(): string {
     return this.graph().dump(metadata => metadata?.toString())
   }
+  readonly current: VersionInfo<CurrentVersion>
   private constructor(
-    readonly current: VersionInfo<CurrentVersion>,
+    current: VersionInfo<CurrentVersion>,
     versions: Array<VersionInfo<any>>,
   ) {
+    // Rewriting current here keeps manifest.version, migration ranges, and dataVersion aligned.
+    const resolvedCurrent = isPreviewBundle()
+      ? withPreviewVersion(current)
+      : current
+    this.current = resolvedCurrent
     this.graph = once(() => {
       const graph = new Graph<
         ExtendedVersion | VersionRange,
@@ -124,7 +169,7 @@ export class VersionGraph<CurrentVersion extends string>
           >,
         ][]
       > = {}
-      for (let version of [current, ...versions]) {
+      for (let version of [resolvedCurrent, ...versions]) {
         const v = ExtendedVersion.parse(version.options.version)
         const vertex = graph.addVertex(v, [], [])
         const flavor = v.flavor || ''

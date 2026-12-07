@@ -36,7 +36,7 @@ function fixture(t) {
   writeFileSync(join(root, 'package-lock.json'), '{}')
   const sdk = join(root, 'node_modules/@start9labs/start-sdk')
   mkdirSync(sdk, { recursive: true })
-  for (const script of ['check-cli.mjs', 'pack.mjs'])
+  for (const script of ['check-cli.mjs', 'pack.mjs', 'preview-branch.mjs'])
     symlinkSync(join(dirname(source), script), join(sdk, script))
   writeFileSync(
     join(root, 'Makefile'),
@@ -86,6 +86,7 @@ if (args.join(' ') === 's9pk list-ingredients') {
       arch: args.find(arg => arg.startsWith('--arch='))?.slice(7),
       variant: process.env.VARIANT || '',
       bundle: readBundle().source,
+      preview: fs.existsSync('javascript/.startos-preview'),
     }))
   }
 } else if (args[0] === 's9pk' && args[1] === 'sign') {
@@ -159,6 +160,7 @@ for (const arch of ['x86_64', 'aarch64', 'riscv64']) {
       arch,
       variant: '',
       bundle: 'original source',
+      preview: false,
     })
     assert.deepEqual(
       readdirSync(f.root).filter(name => name.endsWith('.s9pk')),
@@ -267,6 +269,7 @@ for (const variantSource of ['default', 'environment', 'command line']) {
       arch: 'aarch64',
       variant: variantSource === 'default' ? '' : 'gpu',
       bundle: 'original source',
+      preview: false,
     })
     assert.deepEqual(f.calls().at(-1), [
       'package',
@@ -463,3 +466,41 @@ for (const target of ['x86', 'universal']) {
     assert.equal(f.calls().filter(args => args[1] === 'pack').length, packs)
   })
 }
+
+test('switching between master and preview branches repacks and toggles the preview marker', t => {
+  const f = fixture(t)
+  const git = (...args) => {
+    const res = spawnSync('git', args, { cwd: f.root, encoding: 'utf8' })
+    assert.equal(res.status, 0, res.stderr)
+  }
+  git('init', '-q', '-b', 'master')
+  git('config', 'user.email', 'test@example.com')
+  git('config', 'user.name', 'Test')
+  git('add', 'startos/manifest/index.ts')
+  git('commit', '-qm', 'init')
+
+  succeeds(f.make({}, ['x86']))
+  assert.equal(
+    JSON.parse(readFileSync(join(f.root, 'example_x86_64.s9pk'), 'utf8'))
+      .preview,
+    false,
+  )
+
+  f.stale('example_x86_64.s9pk')
+  git('switch', '-qc', 'preview')
+  succeeds(f.make({}, ['x86']))
+  assert.equal(
+    JSON.parse(readFileSync(join(f.root, 'example_x86_64.s9pk'), 'utf8'))
+      .preview,
+    true,
+  )
+
+  f.stale('example_x86_64.s9pk')
+  git('switch', '-q', 'master')
+  succeeds(f.make({}, ['x86']))
+  assert.equal(
+    JSON.parse(readFileSync(join(f.root, 'example_x86_64.s9pk'), 'utf8'))
+      .preview,
+    false,
+  )
+})

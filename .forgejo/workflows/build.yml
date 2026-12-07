@@ -83,6 +83,7 @@ jobs:
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/build-s9pk@master
         with:
           target: ${{ matrix.target }}
+          branch: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}
       - name: Upload s9pks
         uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:

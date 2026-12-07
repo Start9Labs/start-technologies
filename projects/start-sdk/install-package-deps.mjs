@@ -21,6 +21,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import {
+  currentBranch,
+  isPreviewBranch,
+  previewBranch,
+} from './preview-branch.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -32,9 +37,7 @@ const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
 const sdkLockPath = `node_modules/${sdkName}`
-const previewBranch = 'preview'
-const preview =
-  branch === previewBranch || branch.startsWith(`${previewBranch}/`)
+const preview = isPreviewBranch(branch)
 const dependencyFields = [
   'dependencies',
   'devDependencies',
@@ -49,15 +52,6 @@ let runningChild
 let interrupted
 
 class Failure extends Error {}
-
-function currentBranch() {
-  const { status, stdout } = spawnSync(
-    'git',
-    ['symbolic-ref', '--quiet', 'HEAD'],
-    { encoding: 'utf8' },
-  )
-  return status === 0 ? stdout.trim().replace(/^refs\/heads\//, '') : ''
-}
 
 function interrupt(signal) {
   interrupted ??= signal

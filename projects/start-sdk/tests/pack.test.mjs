@@ -85,3 +85,89 @@ if(args[1]==='inspect') {
       assert.match(result.stderr, /did not preserve sharedVolumes/)
   })
 }
+
+function git(cwd, ...args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+}
+
+function previewFixture(t, branch) {
+  const directory = mkdtempSync(join(tmpdir(), 'sdk-pack-preview-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  mkdirSync(join(directory, 'javascript'))
+  mkdirSync(join(directory, 'bin'))
+  writeFileSync(
+    join(directory, 'javascript/index.js'),
+    'exports.manifest={sharedVolumes:false}',
+  )
+  writeFileSync(
+    join(directory, 'bin/start-cli'),
+    `#!${process.execPath}
+const fs=require('node:fs')
+const args=process.argv.slice(2)
+if(args[1]==='pack') {
+  const output=args[args.indexOf('-o')+1]
+  fs.writeFileSync(output, JSON.stringify({ preview: fs.existsSync('javascript/.startos-preview') }))
+  process.exit(0)
+}
+process.exit(1)
+`,
+    { mode: 0o755 },
+  )
+  git(directory, 'init', '-q', '-b', branch)
+  return {
+    directory,
+    pack(env = {}) {
+      const mergedEnv = {
+        ...process.env,
+        PATH: `${join(directory, 'bin')}:${process.env.PATH}`,
+        ...env,
+      }
+      if (!Object.hasOwn(env, 'STARTOS_BUILD_BRANCH'))
+        delete mergedEnv.STARTOS_BUILD_BRANCH
+      const result = spawnSync(process.execPath, [packer, 'pkg.s9pk'], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: mergedEnv,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      return JSON.parse(readFileSync(join(directory, 'pkg.s9pk'), 'utf8'))
+    },
+  }
+}
+
+for (const [branch, expected] of [
+  ['preview', true],
+  ['preview/28.x', true],
+  ['master', false],
+  ['next', false],
+  ['next/28.x', false],
+  ['preview-other', false],
+]) {
+  test(`pack syncs preview marker on branch ${branch} -> ${expected}`, t => {
+    const f = previewFixture(t, branch)
+    if (!expected)
+      writeFileSync(join(f.directory, 'javascript/.startos-preview'), '')
+    assert.deepEqual(f.pack(), { preview: expected })
+    assert.equal(
+      existsSync(join(f.directory, 'javascript/.startos-preview')),
+      expected,
+    )
+  })
+}
+
+test('STARTOS_BUILD_BRANCH overrides the git checkout branch in CI', t => {
+  const f = previewFixture(t, 'master')
+  assert.deepEqual(f.pack({ STARTOS_BUILD_BRANCH: 'preview' }), {
+    preview: true,
+  })
+  assert.deepEqual(f.pack({ STARTOS_BUILD_BRANCH: 'preview/29.x' }), {
+    preview: true,
+  })
+  assert.deepEqual(f.pack({ STARTOS_BUILD_BRANCH: '' }), { preview: false })
+
+  const previewRepo = previewFixture(t, 'preview')
+  assert.deepEqual(previewRepo.pack({ STARTOS_BUILD_BRANCH: '' }), {
+    preview: false,
+  })
+})
