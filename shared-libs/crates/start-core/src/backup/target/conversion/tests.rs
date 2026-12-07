@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -74,6 +74,7 @@ fn failed_and_completed_attempts_allow_an_explicit_retry() {
 #[derive(Debug)]
 struct TestMount {
     path: PathBuf,
+    store_path: PathBuf,
     unmounted: Arc<AtomicBool>,
     fail: bool,
 }
@@ -84,6 +85,12 @@ impl GenericMountGuard for TestMount {
     }
 
     async fn unmount(self) -> Result<(), Error> {
+        use crate::util::io::file_identity;
+
+        assert_ne!(
+            file_identity(&self.store_path).await.ok(),
+            Some(file_identity(&self.path).await?)
+        );
         assert!(!self.unmounted.swap(true, Ordering::SeqCst));
         if self.fail {
             Err(Error::new(
@@ -132,17 +139,20 @@ async fn worker_fixture(
     .await
     .result
     .unwrap();
+    let data = StoreDir::new(confined_fs::Dir::open(temp.path()).unwrap());
+    let guard = TestMount {
+        path: temp.path().to_owned(),
+        store_path: data.as_ref().to_owned(),
+        unmounted: Arc::new(AtomicBool::new(false)),
+        fail: fail_unmount,
+    };
     let conversion = PreparedConversion {
         target_id: target(1),
         server_id: "server-a".into(),
         label: "Backup Drive".into(),
-        data: temp.path().to_owned(),
+        data,
         key: Zeroizing::new("test-key".into()),
-        guard: TestMount {
-            path: temp.path().to_owned(),
-            unmounted: Arc::new(AtomicBool::new(false)),
-            fail: fail_unmount,
-        },
+        guard,
     };
     (temp, db, conversion)
 }
