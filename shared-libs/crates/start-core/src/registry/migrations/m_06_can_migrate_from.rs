@@ -1,29 +1,20 @@
 use std::path::Path;
 
+use patch_db::ModelExt;
+
 use super::RegistryMigration;
 use crate::prelude::*;
+use crate::registry::package::index::PackageIndex;
 
 /// Renames each package version's `sourceVersion` to `canMigrateFrom`.
 pub struct CanMigrateFrom;
 impl RegistryMigration for CanMigrateFrom {
     fn action(&self, db: &mut Value, _: &Path) -> Result<(), Error> {
-        let Some(packages) = db["index"]["package"]["packages"].as_object_mut() else {
+        let index = &mut db["index"]["package"];
+        if !index["packages"].is_object() {
             return Ok(());
-        };
-        for (_, package) in packages.iter_mut() {
-            let Some(versions) = package["versions"].as_object_mut() else {
-                continue;
-            };
-            for (_, info) in versions.iter_mut() {
-                let Some(info) = info.as_object_mut() else {
-                    continue;
-                };
-                if let Some(range) = info.remove("sourceVersion") {
-                    info.insert("canMigrateFrom".into(), range);
-                }
-            }
         }
-        Ok(())
+        Model::<PackageIndex>::value_as_mut(index).adopt_legacy_migration_sources(None)
     }
 }
 

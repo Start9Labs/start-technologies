@@ -1444,7 +1444,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
   z.ZodObject<{
     pointer: z.ZodDefault<z.ZodNullable<z.ZodString>>
     /**
-     * Client StartOS version. Omission preserves the canonical index format.
+     * Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
      */
     osVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
     /**
@@ -1465,7 +1465,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
         .nullable()
         .default(() => null),
       /**
-       * Client StartOS version. Omission preserves the canonical index format.
+       * Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
        */
       osVersion: z
         .string()
@@ -1473,7 +1473,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
         .default(() => null)
         .meta({
           description:
-            'Client StartOS version. Omission preserves the canonical index format.',
+            'Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.',
         }),
       /**
        * Locale to resolve localized text to; one the index lacks gets the fallback. Omission keeps every translation.

@@ -503,6 +503,13 @@ fn package_selection_honors_a_legacy_range_in_dumps_and_revisions() {
     ));
     ingest_event(&mut db, &url(), &view, &updated, &device).unwrap();
     assert!(select(&db, &url(), params).unwrap()["best"]["2.0.0:0"].is_object());
+    let stored = &db
+        .as_public()
+        .as_registry_indexes()
+        .as_idx(&url())
+        .unwrap()
+        .as_value()["package"]["packages"]["test"]["versions"]["2.0.0:0"];
+    assert!(stored.get("sourceVersion").is_none());
 }
 
 #[test]

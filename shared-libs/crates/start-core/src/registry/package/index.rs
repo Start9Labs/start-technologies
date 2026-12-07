@@ -255,6 +255,23 @@ impl Model<PackageInfo> {
 }
 
 impl Model<PackageIndex> {
+    /// Renames a registry's legacy `sourceVersion` to `canMigrateFrom` in the named packages'
+    /// versions, or in every package's without names.
+    pub(in crate::registry) fn adopt_legacy_migration_sources(
+        &mut self,
+        ids: Option<&BTreeSet<PackageId>>,
+    ) -> Result<(), Error> {
+        for (id, package) in self.as_packages_mut().as_entries_mut()? {
+            if ids.is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            for (_, info) in package.as_versions_mut().as_entries_mut()? {
+                info.adopt_legacy_migration_source();
+            }
+        }
+        Ok(())
+    }
+
     /// The requester's tier over a version of a package, or over the whole package without one,
     /// before s9pk reader lists.
     pub fn tier(
@@ -616,23 +633,20 @@ impl PackageVersionInfo {
     }
 }
 impl Model<PackageVersionInfo> {
-    /// Reads either wire name without changing the subscription's patch baseline.
-    pub(super) fn migration_source_range(&self) -> Result<Option<VersionRange>, Error> {
-        let fields = self.as_value();
-        Ok(from_value(
-            fields
-                .get(CAN_MIGRATE_FROM_KEY)
-                .or_else(|| fields.get(LEGACY_CAN_MIGRATE_FROM_KEY))
-                .cloned()
-                .unwrap_or_default(),
-        )?)
-    }
-
     pub(in crate::registry) fn project_legacy_migration_source(&mut self) {
         if let Some(fields) = self.as_value_mut().as_object_mut()
             && let Some(range) = fields.remove(CAN_MIGRATE_FROM_KEY)
         {
             fields.insert(LEGACY_CAN_MIGRATE_FROM_KEY.into(), range);
+        }
+    }
+
+    /// A legacy `sourceVersion` replaces any `canMigrateFrom` beside it.
+    fn adopt_legacy_migration_source(&mut self) {
+        if let Some(fields) = self.as_value_mut().as_object_mut()
+            && let Some(range) = fields.remove(LEGACY_CAN_MIGRATE_FROM_KEY)
+        {
+            fields.insert(CAN_MIGRATE_FROM_KEY.into(), range);
         }
     }
 

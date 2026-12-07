@@ -225,7 +225,8 @@ fn get_matching_models(
                         .map_or(true, |tv| version.satisfies(tv))
                         && source_version.as_ref().map_or(Ok(true), |source_version| {
                             let range = info
-                                .migration_source_range()?
+                                .as_can_migrate_from()
+                                .de()?
                                 .unwrap_or(VersionRange::any());
                             Ok::<_, Error>(source_version.satisfies(&range))
                         })?

@@ -86,7 +86,9 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
         &mirrors,
         &fixture.main,
         None,
-        WireCompatibility::for_index_subscription(None).unwrap().into(),
+        WireCompatibility::for_index_subscription(None)
+            .unwrap()
+            .into(),
         fixture.dir.path(),
     )
     .await
