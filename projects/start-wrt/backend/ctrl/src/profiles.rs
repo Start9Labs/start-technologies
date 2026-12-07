@@ -664,7 +664,7 @@ fn router_service_rules(
     use startos::net::port_map::server::igd::{IGD_HTTP_PORT, SSDP_PORT};
     use startos::net::port_map::server::PCP_PORT;
 
-    use crate::dns_inject::{DNS_UPDATE_PORT_LAN, DNS_UPDATE_PORT_WG};
+    use crate::dns_inject::DNS_UPDATE_PORT;
 
     let fullname = fullname.replace(" ", "-");
     [
@@ -673,9 +673,7 @@ fn router_service_rules(
             FirewallRule {
                 name: format!("Allow-DHCP-DNS-{fullname}"),
                 src: zone.to_string(),
-                dest_port: Some(format!(
-                    "53 67 68 547 5353 {DNS_UPDATE_PORT_LAN} {DNS_UPDATE_PORT_WG}"
-                )),
+                dest_port: Some(format!("53 67 68 547 5353 {DNS_UPDATE_PORT}")),
                 proto: vec!["tcp".into(), "udp".into(), "icmp".into()],
                 target: FirewallTarget::ACCEPT,
                 ..Default::default()
@@ -8311,7 +8309,7 @@ config dhcp 'guest'
         assert_eq!(dhcp_dns.src, "vlan_third");
         assert_eq!(
             dhcp_dns.dest_port.as_deref(),
-            Some("53 67 68 547 5353 9553 9554")
+            Some("53 67 68 547 5353 9553")
         );
         let port_control = rule_named(&cfgs, "profile_third_port_control").unwrap();
         assert_eq!(port_control.name, "Allow-Port-Control-Third-Floor");
@@ -8368,7 +8366,7 @@ config profile lab
             assert_eq!(dhcp_dns.src, zone);
             assert_eq!(
                 dhcp_dns.dest_port.as_deref(),
-                Some("53 67 68 547 5353 9553 9554")
+                Some("53 67 68 547 5353 9553")
             );
             let port_control =
                 rule_named(&cfgs, &format!("profile_{interface}_port_control")).unwrap();
