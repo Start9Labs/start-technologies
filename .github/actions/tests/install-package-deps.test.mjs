@@ -115,10 +115,17 @@ function fixture(
       `${lookup}\n`,
     { mode: 0o755 },
   )
-  const packages = pin
-    ? { 'node_modules/@start9labs/start-sdk': { version: pin, integrity } }
-    : {}
+  const packages = {}
   const dependencies = {}
+  if (pin) {
+    const sdkPath = 'node_modules/@start9labs/start-sdk'
+    dependencies['@start9labs/start-sdk'] = pin
+    packages[sdkPath] = { version: pin, integrity }
+    packages[`${sdkPath}/node_modules/@start9labs/start-core`] = {
+      version: '0.0.0',
+      inBundle: true,
+    }
+  }
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
     const ref = sibling.ref ?? 'next'
@@ -238,10 +245,7 @@ test('an unpublished SDK pin installs master’s build through the overlay', t =
     run.commands[2],
     /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
   )
-  assert.equal(
-    run.resolvingLock.packages['node_modules/@start9labs/start-sdk'],
-    undefined,
-  )
+  assert.deepEqual(run.resolvingLock.packages, {})
   assert.ok(run.restored)
 })
 
@@ -408,6 +412,9 @@ test('a retargeted preview build installs an unpublished SDK through the overlay
     /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
   )
   assert.match(run.manifest.dependencies['sibling-startos'], /#[0-9a-f]{40}$/)
+  assert.deepEqual(Object.keys(run.resolvingLock.packages), [
+    'node_modules/sibling-startos',
+  ])
   assert.ok(run.restored)
   assert.ok(run.installedLast)
   assert.equal(run.outputs, 'start-cli-channel=alpha\n')

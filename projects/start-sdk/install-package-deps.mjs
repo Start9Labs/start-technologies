@@ -31,6 +31,7 @@ const { values } = parseArgs({
 const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
 const sdkName = '@start9labs/start-sdk'
+const sdkLockPath = `node_modules/${sdkName}`
 const previewBranch = 'preview'
 const preview =
   branch === previewBranch || branch.startsWith(`${previewBranch}/`)
@@ -321,48 +322,47 @@ function preparePreviewInstall(lock) {
   if (retarget(lock)) return { pkg, retarget }
 }
 
-// Drops the locked SDK so npm re-resolves it, with the dependencies of the
-// tarball being served.
-function forgetSdk(lock) {
-  const path = `node_modules/${sdkName}`
-  for (const key of Object.keys(lock.packages ?? {}))
-    if (key === path || key.startsWith(`${path}/`)) delete lock.packages[key]
+function forgetSdk(packages) {
+  for (const path of Object.keys(packages))
+    if (path === sdkLockPath || path.startsWith(`${sdkLockPath}/`))
+      delete packages[path]
 }
 
-// Resolves the lockfile without running scripts, then installs it with npm ci.
-async function installResolved(runNpm, lock, { pkg, retarget }) {
-  await withRestoredPackageFiles(async () => {
-    for (let pass = 0; pass < maxRetargetPasses; pass++) {
-      writeJson(manifestPath, pkg)
-      writeJson(lockPath, lock)
-      await runNpm(
-        'install',
-        '--package-lock-only',
-        '--ignore-scripts',
-        '--no-audit',
-        '--no-fund',
-      )
-      lock = readJson(lockPath)
-      if (!retarget(lock)) return runNpm('ci', '--no-audit', '--no-fund')
-    }
-    throw new Failure(
-      `Preview retargeting found new siblings after ${maxRetargetPasses} lockfile resolutions`,
-    )
-  })
+async function resolveLockfile(runNpm, lock) {
+  writeJson(lockPath, lock)
+  await runNpm(
+    'install',
+    '--package-lock-only',
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund',
+  )
+}
+
+async function resolvePreviewLockfile(runNpm, lock, { pkg, retarget }) {
+  for (let pass = 0; pass < maxRetargetPasses; pass++) {
+    writeJson(manifestPath, pkg)
+    await resolveLockfile(runNpm, lock)
+    lock = readJson(lockPath)
+    if (!retarget(lock)) return
+  }
+  throw new Failure(
+    `Preview retargeting found new siblings after ${maxRetargetPasses} lockfile resolutions`,
+  )
 }
 
 async function main() {
   const lock = readJson(lockPath)
-  const sdkEntry = lock.packages?.[`node_modules/${sdkName}`]
+  const sdkEntry = lock.packages?.[sdkLockPath]
   const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
-  let plan = preview ? preparePreviewInstall(lock) : undefined
+  const previewPlan = preview ? preparePreviewInstall(lock) : undefined
   let scratch
   try {
+    const unpublished = pin && !isPublished(pin)
     let npm = ['npm']
-    if (pin && !isPublished(pin)) {
-      // The lock records the dependencies of whichever master build wrote it.
-      forgetSdk(lock)
-      plan ??= { pkg: readJson(manifestPath), retarget: () => false }
+    if (unpublished) {
+      // Unpublished SDK dependencies can change at the same version.
+      forgetSdk(lock.packages)
       if (sdkSource)
         scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
       const sdk = await buildSdk(pin, scratch)
@@ -374,7 +374,15 @@ async function main() {
       ]
     }
     const runNpm = (...args) => run(npm[0], [...npm.slice(1), ...args])
-    const install = plan ? installResolved(runNpm, lock, plan) : runNpm('ci')
+    const install =
+      previewPlan || unpublished
+        ? withRestoredPackageFiles(async () => {
+            if (previewPlan)
+              await resolvePreviewLockfile(runNpm, lock, previewPlan)
+            else await resolveLockfile(runNpm, lock)
+            await runNpm('ci', '--no-audit', '--no-fund')
+          })
+        : runNpm('ci')
     await install.catch(error => {
       setInstalledTime(0)
       throw error
