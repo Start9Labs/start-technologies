@@ -540,6 +540,16 @@ export type SharedVolumeId = z.output<typeof schemas.SharedVolumeId>
  * A 32-character uppercase base32 volume identity.
  */
 export type SharedVolumeIdInput = z.input<typeof schemas.SharedVolumeId>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKind = z.output<typeof schemas.SharedVolumeKind>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKindInput = z.input<typeof schemas.SharedVolumeKind>
 export type SharedVolumeUnavailableReason = z.output<
   typeof schemas.SharedVolumeUnavailableReason
 >

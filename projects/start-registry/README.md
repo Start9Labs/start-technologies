@@ -125,9 +125,10 @@ Server state lives in `<datadir>/registry.db` (PatchDB), a SQLite metrics databa
 
 > [!NOTE]
 > **Non-StartOS deployments only:** A separately managed reverse proxy must forward `/`, `/rpc/`,
-> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header and set
-> `X-Forwarded-Proto` to the public scheme (`http` or `https`) for the root redirect. The WebSocket routes also need HTTP/1.1 upgrade forwarding and a
-> long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
+> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header. Set
+> `X-Forwarded-Proto: https` when terminating TLS for `.onion` or local registry addresses. Chrome requires Local Network Access
+> permission to browse a plain-HTTP LAN registry from the marketplace. The WebSocket routes also need HTTP/1.1 upgrade forwarding
+> and a long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
 > `protocol: 'http'` interface automatically.
 
 ## Publishing BitTorrent sources
