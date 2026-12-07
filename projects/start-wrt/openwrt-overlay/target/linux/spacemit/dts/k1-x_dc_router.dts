@@ -1,0 +1,100 @@
+#include "k1-x_deb1.dts"
+
+/* Keeps the root compatible: board_name is the registry's update platform. */
+/ {
+	model = "spacemit k1-x dc_router board";
+
+	/* U-Boot writes ethNaddr into each aliased node. */
+	aliases {
+		ethernet2 = &lan_b;
+		ethernet3 = &lan_c;
+		ethernet4 = &lan_d;
+	};
+};
+
+/*
+ * Linux stops swizzling INTx at the nearest PCI node, so each node below the
+ * root port names its standard-swizzled line.
+ */
+&pcie1_rc {
+	pci@0,0 {
+		reg = <0x000000 0 0 0 0>;
+		bus-range = <0x01 0x06>;
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		pci@0,0 {
+			reg = <0x010000 0 0 0 0>;
+			bus-range = <0x02 0x06>;
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+
+			pci@1,0 {
+				reg = <0x020800 0 0 0 0>;
+				bus-range = <0x03 0x03>;
+				device_type = "pci";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+				interrupts-extended = <&pcie1_intc 2>;
+
+				lan_b: ethernet@0,0 {
+					compatible = "pci10ec,8168";
+					reg = <0x030000 0 0 0 0>;
+					interrupts-extended = <&pcie1_intc 2>;
+				};
+			};
+
+			pci@3,0 {
+				reg = <0x021800 0 0 0 0>;
+				bus-range = <0x04 0x04>;
+				device_type = "pci";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+				interrupts-extended = <&pcie1_intc 4>;
+			};
+
+			pci@5,0 {
+				reg = <0x022800 0 0 0 0>;
+				bus-range = <0x05 0x05>;
+				device_type = "pci";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+				interrupts-extended = <&pcie1_intc 2>;
+
+				lan_c: ethernet@0,0 {
+					compatible = "pci10ec,8168";
+					reg = <0x050000 0 0 0 0>;
+					interrupts-extended = <&pcie1_intc 2>;
+				};
+			};
+
+			pci@7,0 {
+				reg = <0x023800 0 0 0 0>;
+				bus-range = <0x06 0x06>;
+				device_type = "pci";
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+				interrupts-extended = <&pcie1_intc 4>;
+
+				lan_d: ethernet@0,0 {
+					compatible = "pci10ec,8168";
+					reg = <0x060000 0 0 0 0>;
+					interrupts-extended = <&pcie1_intc 4>;
+				};
+			};
+		};
+	};
+};
+
+/* A reg here claims devfn 0 ahead of the root port. */
+&pcie1_intc {
+	/delete-property/ reg;
+};

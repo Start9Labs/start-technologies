@@ -1,49 +1,48 @@
-use std::fs::{File, OpenOptions};
+use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+use confined_fs::Dir;
 
 use crate::error::BkfsResult;
 
 pub struct AtomicFile {
-    tmp_path: PathBuf,
-    path: PathBuf,
+    dir: Dir,
+    tmp_name: OsString,
+    name: OsString,
     file: Option<File>,
 }
 impl AtomicFile {
-    pub fn new(path: PathBuf, opt: &OpenOptions) -> BkfsResult<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.exists() {
-                std::fs::create_dir_all(parent)?;
-            }
+    /// Creates missing parent directories of the destination.
+    pub fn create_buffered(dir: &Dir, path: impl AsRef<Path>) -> BkfsResult<Self> {
+        let path = path.as_ref();
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+            .to_owned();
+        let dir = dir.create_dir_all(path.parent().unwrap_or(Path::new("")))?;
+        let tmp_name = Path::new(&name).with_extension("tmp").into_os_string();
+        match dir.remove_file(&tmp_name) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
         }
-        let tmp_path = path.with_extension("tmp");
-        let file = opt.open(&tmp_path)?;
+        let file = dir.create_new(&tmp_name, 0)?;
         Ok(Self {
-            tmp_path,
-            path,
+            dir,
+            tmp_name,
+            name,
             file: Some(file),
         })
-    }
-
-    pub fn create_buffered(path: PathBuf) -> BkfsResult<Self> {
-        Self::new(
-            path,
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .truncate(true)
-                .create(true)
-                .custom_flags(libc::O_NOFOLLOW),
-        )
     }
 
     #[allow(dead_code)]
     pub fn rollback(mut self) -> BkfsResult<()> {
         drop(self.file.take());
-        std::fs::remove_file(&self.tmp_path)?;
+        self.dir.remove_file(&self.tmp_name)?;
         Ok(())
     }
 
@@ -53,7 +52,7 @@ impl AtomicFile {
             file.sync_all()?;
         }
         drop(self.file.take());
-        std::fs::rename(&self.tmp_path, &self.path)?;
+        self.dir.rename(&self.tmp_name, &self.name)?;
         Ok(())
     }
 
@@ -63,20 +62,15 @@ impl AtomicFile {
             file.flush()?;
         }
         drop(self.file.take());
-        std::fs::rename(&self.tmp_path, &self.path)?;
+        self.dir.rename(&self.tmp_name, &self.name)?;
         Ok(())
     }
 
     /// Synchronizes file content and the containing directory.
     pub fn save_durable(self) -> BkfsResult<()> {
-        let directory = File::open(self.path.parent().unwrap())?;
-        self.save_with_directory_sync(&directory)
-    }
-
-    /// The directory must contain the destination.
-    pub(crate) fn save_with_directory_sync(self, directory: &File) -> BkfsResult<()> {
+        let dir = self.dir.try_clone()?;
         self.save()?;
-        directory.sync_all()?;
+        dir.sync()?;
         Ok(())
     }
 }
@@ -95,8 +89,7 @@ impl Drop for AtomicFile {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
             drop(file);
-            let path = std::mem::take(&mut self.tmp_path);
-            if let Err(e) = std::fs::remove_file(path) {
+            if let Err(e) = self.dir.remove_file(&self.tmp_name) {
                 log::error!("failed to clean up tmp file: {e}");
             }
         }
@@ -140,11 +133,30 @@ mod tests {
     fn temporary_symlinks_cannot_truncate_their_targets() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let destination = dir.path().join("destination");
         std::fs::write(&target, b"untouched").unwrap();
-        std::os::unix::fs::symlink(&target, destination.with_extension("tmp")).unwrap();
-        assert!(AtomicFile::create_buffered(destination.clone()).is_err());
+        std::os::unix::fs::symlink(&target, dir.path().join("destination.tmp")).unwrap();
+        let root = Dir::open(dir.path()).unwrap();
+        let mut file = AtomicFile::create_buffered(&root, "destination").unwrap();
+        file.write_all(b"written").unwrap();
+        file.save().unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::read(dir.path().join("destination")).unwrap(),
+            b"written"
+        );
+    }
+
+    #[test]
+    fn linked_parents_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        let root = Dir::open(&root).unwrap();
+        assert!(AtomicFile::create_buffered(&root, "linked/destination").is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }
 

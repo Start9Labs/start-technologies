@@ -11,7 +11,7 @@ use openssl::x509::X509;
 use startos::net::ssl::reissue_root_cert;
 use startos::util::io::{delete_file, maybe_read_file_to_string};
 use tokio::io::AsyncWriteExt;
-use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface};
+use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd};
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
 use crate::prelude::*;
@@ -19,6 +19,9 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
+const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
+/// odhcpd's `hostsdir`, read by no dnsmasq instance.
+const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -46,6 +49,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
     Migration::RankWanBehindProfiles,
+    Migration::BindDevicePermissionsToProfiles,
+    Migration::ConfigureDnsListenerAddress,
+    Migration::StoreVpnClientMtus,
+    Migration::RouteVpnChainsByParent,
+    Migration::ScopeIpv6Names,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +96,15 @@ enum Migration {
     SplitAutomaticForwardTransports,
     /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
     RankWanBehindProfiles,
+    /// Earlier releases granted a device's permissions on every profile.
+    BindDevicePermissionsToProfiles,
+    ConfigureDnsListenerAddress,
+    /// Earlier releases stored only the MTU each outbound VPN's interface used.
+    StoreVpnClientMtus,
+    RouteVpnChainsByParent,
+    /// Earlier images had odhcpd write its DHCPv6 names where every profile's
+    /// dnsmasq instance reads them.
+    ScopeIpv6Names,
 }
 
 impl Migration {
@@ -115,6 +132,13 @@ impl Migration {
                     .map(|_| ())
             }
             Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::BindDevicePermissionsToProfiles => {
+                bind_device_permissions_to_profiles(root).await
+            }
+            Migration::ConfigureDnsListenerAddress => configure_dns_listener_address(root).await,
+            Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
+            Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
+            Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
         }
     }
 
@@ -156,6 +180,17 @@ impl Migration {
             Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
             Migration::RankWanBehindProfiles => {
                 "keep devices able to reach the router when a profile shares the upstream network"
+            }
+            Migration::BindDevicePermissionsToProfiles => {
+                "limit each device's permissions to the Security Profile they were granted on"
+            }
+            Migration::ConfigureDnsListenerAddress => "keep the DNS publishing listener local",
+            Migration::StoreVpnClientMtus => {
+                "size each outbound VPN's MTU to fit what it connects via"
+            }
+            Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
+            Migration::ScopeIpv6Names => {
+                "serve each device's IPv6 name only to profiles that can reach it"
             }
         }
     }
@@ -576,10 +611,95 @@ async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(
+        uci_root(root),
+        &arena,
+        &["dhcp", "firewall", "network", "startwrt"],
+    )
+    .await?;
+    if crate::permissions::bind_unbound(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let uci_root = uci_root(root);
+    let mut cfgs = parse_all(&uci_root, &arena, &["network"]).await?;
+    let is_listener = |section: &uciedit::Section<'_>| {
+        section.ty() == NetworkInterface::TY
+            && section.name().as_deref() == Some(DNS_LISTENER_INTERFACE)
+    };
+    if cfgs["network"].sections.iter().any(is_listener) {
+        return Ok(());
+    }
+    let defaults =
+        uciedit::Config::parse_str(&arena, include_str!("../../firstboot_config/network"))?;
+    let listener = defaults
+        .sections
+        .into_iter()
+        .find(is_listener)
+        .expect("factory network config must include the DNS listener");
+    cfgs["network"].sections.push(listener);
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
+/// A directory other than the shared one is a later choice and stays.
+async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["dhcp"]).await?;
+    let mut changed = false;
+    for section in &mut cfgs["dhcp"].sections {
+        if let Some(mut odhcpd) = section.get_typed::<Odhcpd>()? {
+            let shared = odhcpd
+                .hostsdir
+                .as_deref()
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+                .map_or(true, |dir| {
+                    Path::new(dir) == Path::new(crate::devices::DNSMASQ_HOSTS_DIR)
+                });
+            if shared {
+                odhcpd.hostsdir = Some(ODHCPD_HOSTS_DIR.to_string());
+                section.set(&odhcpd)?;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
     if crate::profiles::name_profile_firewall_sections(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn store_vpn_client_mtus(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::vpn_client::adopt_interface_mtus(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn route_vpn_chains_by_parent(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let before = [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()];
+    crate::vpn_client::rewrite_vpn_chain_routes(&mut cfgs, &crate::boot::id().await?)?;
+    if [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()] != before {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -808,6 +928,11 @@ config dhcp 'guest'
 \toption leasetime '12h'
 \toption force '0'
 
+config odhcpd 'odhcpd'
+\toption maindhcp '0'
+\toption leasefile '/tmp/odhcpd.leases'
+\toption hostsdir '/tmp/hosts'
+
 config host 'host_aabbccddeeff'
 \toption mac 'AA:BB:CC:DD:EE:FF'
 \toption name 'nas'
@@ -954,6 +1079,38 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn upgrade_installs_the_factory_dns_listener_on_loopback() {
+        let migration = Migration::ConfigureDnsListenerAddress;
+        let dir = router(Some(&pending(migration)), true);
+        let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+
+        let once = read(&dir, "etc/config/network");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &once).unwrap();
+        let mut listeners = cfg
+            .sections
+            .iter()
+            .filter(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE));
+        let listener = listeners.next().unwrap().get::<NetworkInterface>().unwrap();
+        assert!(listeners.next().is_none());
+        assert_eq!(listener.device, "@loopback");
+        assert_eq!(listener.proto, InterfaceProto::STATIC);
+        let addr = listener.ipaddr.unwrap();
+        assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+        assert_eq!(addr.prefix, Some(32));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
     async fn pre_runner_install_runs_every_migration() {
         let dir = router(None, true);
         write(&dir, "etc/config/network", PPPOE_WAN);
@@ -1017,6 +1174,76 @@ config forwarding
         assert!(migrated[2].contains("option lan_access 'all'"));
         assert!(migrated[2].contains("option lan_access 'same_profile'"));
         assert!(migrated[5].contains("list listen_http '127.0.0.1:8080'"));
+    }
+
+    #[tokio::test]
+    async fn pending_chain_migration_replaces_old_routes_before_network_start() {
+        let migration = Migration::RouteVpnChainsByParent;
+        let dir = router(Some(&pending(migration)), true);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "\
+config vpn_client 'wg_parent'
+\toption interface 'wg_parent'
+\toption label 'Parent'
+\toption target 'Internet'
+
+config vpn_client 'wg_child'
+\toption interface 'wg_child'
+\toption label 'Child'
+\toption target 'Parent'
+",
+        );
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config interface 'wg_parent'
+\toption proto 'wireguard'
+\toption private_key 'parent-key'
+\tlist addresses '10.0.0.2/32'
+
+config interface 'wg_child'
+\toption proto 'wireguard'
+\toption private_key 'child-key'
+\toption nohostroute '1'
+
+config route 'vcr_wg_child'
+\toption interface 'wg_parent'
+\toption target '192.0.2.1/32'
+
+config route 'vcrb_wg_child'
+\toption interface 'loopback'
+\toption target '192.0.2.1/32'
+\toption type 'unreachable'
+",
+        );
+
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let network = read(&dir, "etc/config/network");
+        let startwrt = read(&dir, "etc/config/startwrt");
+        let arena = Arena::new();
+        let config = uciedit::Config::parse_str(&arena, &network).unwrap();
+        let section = |name| {
+            config
+                .sections
+                .iter()
+                .find(|section| section.name().as_deref() == Some(name))
+        };
+        assert!(section("vcr_wg_child").is_none());
+        assert!(section("vcrb_wg_child").is_none());
+        assert!(section("wg_child").unwrap().lines.iter().any(|line| {
+            matches!(line, uciedit::Line::Option { option, value, .. }
+                if option.as_str() == "fwmark" && value.as_str() == "0x1000000")
+        }));
+        assert!(section("vcm_wg_parent").is_some());
+        assert!(section("vcm6_out_wg_parent").is_some());
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
+        assert_eq!(read(&dir, "etc/config/startwrt"), startwrt);
     }
 
     #[tokio::test]
@@ -1099,6 +1326,79 @@ config forwarding
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
         }
+    }
+
+    #[tokio::test]
+    async fn device_permissions_bind_to_a_profile() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n\n\
+             config interface 'guest'\n\toption device 'br-lan.101'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.101.1'\n\toption netmask '255.255.255.0'\n",
+        );
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        write(
+            &dir,
+            "etc/config/dhcp",
+            "config host 'phone'\n\toption mac 'AA:BB:CC:DD:EE:01'\n\toption ip '192.168.101.20'\n\
+             \toption _allow_pcp '1'\n\toption _allow_ra '1'\n\n\
+             config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '1'\n",
+        );
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        let once = read(&dir, "etc/config/dhcp");
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), once);
+        for bound in [
+            "option _allow_pcp 'guest'",
+            "option _allow_ra 'guest'",
+            "option _allow_dns_inject 'lan'",
+        ] {
+            assert!(once.contains(bound), "{once}");
+        }
+        assert!(!once.contains("'1'"), "{once}");
+    }
+
+    #[tokio::test]
+    async fn ipv6_names_leave_the_shared_hosts_dir() {
+        const ODHCPD: &str = "config odhcpd 'odhcpd'\n\toption maindhcp '0'\n";
+        let moved = format!("{ODHCPD}\toption hostsdir '/tmp/odhcpd-hosts'\n");
+        for (dhcp, expected) in [
+            (
+                format!("{ODHCPD}\toption hostsdir '/tmp/hosts'\n"),
+                moved.clone(),
+            ),
+            (
+                format!("{ODHCPD}\toption hostsdir '/tmp/hosts/'\n"),
+                moved.clone(),
+            ),
+            (ODHCPD.to_string(), moved.clone()),
+            (
+                format!("{ODHCPD}\toption hostsdir '/var/odhcpd'\n"),
+                format!("{ODHCPD}\toption hostsdir '/var/odhcpd'\n"),
+            ),
+        ] {
+            let dir = router(Some(&pending(Migration::ScopeIpv6Names)), true);
+            write(&dir, "etc/config/dhcp", &dhcp);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/dhcp"), expected, "{dhcp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shipped_dhcp_config_keeps_ipv6_names_scoped() {
+        let shipped = include_str!("../../firstboot_config/dhcp");
+        let dir = router(None, true);
+        write(&dir, "etc/config/dhcp", shipped);
+        scope_ipv6_names(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), shipped);
     }
 
     #[tokio::test]

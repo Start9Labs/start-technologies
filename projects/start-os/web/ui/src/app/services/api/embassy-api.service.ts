@@ -2,7 +2,7 @@ import { DatabaseCursor, DatabaseUpdate } from '@start9labs/shared'
 import type { RPC, RpcStreamClient } from '@start9labs/start-core'
 import { Observable } from 'rxjs'
 import type { Selection } from 'patch-db-client'
-import { ApiClient, Params, WebsocketConfig } from './api.types'
+import { ApiClient, Params } from './api.types'
 
 export type FileUploadOptions = {
   filename?: string
@@ -44,11 +44,6 @@ export abstract class ApiService {
   abstract getStaticObjectUrl(url: string): Promise<string>
 
   abstract downloadFileUrl(guid: string): string
-
-  abstract openWebsocket$<T>(
-    guid: string,
-    config?: WebsocketConfig<T>,
-  ): Observable<T>
 
   /** Reaches a foreign server unsigned; rejection never changes local authentication. */
   abstract echo(params: Params<'echo'>, url: string): Promise<string>
