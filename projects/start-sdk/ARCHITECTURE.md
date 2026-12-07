@@ -306,7 +306,7 @@ The unified `SubContainer<M>` interface widens `rootfs` / `guid` / `subpath()` t
 **Mounts** declares what to attach to a container:
 
 ```typescript
-sdk.Mounts.of().mountVolume({ volumeId: 'main', subpath: null, mountpoint: '/data', readonly: false }).mountAssets({ subpath: 'scripts', mountpoint: '/scripts' }).mountDependency({ dependencyId: 'bitcoind', volumeId: 'main', subpath: null, mountpoint: '/bitcoin-data', readonly: true })
+sdk.Mounts.of().mountVolume({ volume: sdk.volumes.main, subpath: null, mountpoint: '/data', readonly: false }).mountAssets({ subpath: 'scripts', mountpoint: '/scripts' }).mountDependency({ dependencyId: 'bitcoind', volumeId: 'main', subpath: null, mountpoint: '/bitcoin-data', readonly: true })
 ```
 
 `SubContainer` delegates shared volumes through one `mount-shared-volume` request, like host-owned dependency mounts. StartOS authorizes the grant, installs a permanent inaccessible read-only placeholder, attaches the mapped source and retains its mount descriptor. Read-only staging is internal to the host; the SDK receives only a mounted/unavailable outcome. Host and ordinary CLI binds reuse the common detached-mount policy. Missing source directories are never created. Per-target work shares `PathQueue` with filesystem access serialization, and in-flight mounts hold their subcontainer until completion. Grant changes detach incompatible SDK binds even in manually managed subcontainers. Independent aliases and open handles can remain usable.
@@ -504,7 +504,7 @@ The `Watchable` base class provides a consistent API for values that can change 
 
 ### Type-safe Manifest Threading
 
-The manifest type flows through the entire SDK via generics. When you call `StartSdk.of().withManifest(manifest)`, the manifest's volume names, image IDs, dependency IDs, and plugin list become available as type constraints throughout all subsequent API calls. For example, `Mounts.of().mountVolume()` only accepts volume names declared in the manifest.
+The manifest type flows through the entire SDK via generics. When you call `StartSdk.of().withManifest(manifest)`, the manifest's volume names, image IDs, dependency IDs, and plugin list become available as type constraints throughout all subsequent API calls. For example, `mountVolume` and subcontainer layers take a `Volume` (`sdk.volumes.main`) whose ID must be declared in the manifest.
 
 ## Further reading
 

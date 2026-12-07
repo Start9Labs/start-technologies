@@ -70,6 +70,7 @@ import {
   SubContainer,
   SubContainerEager,
   SubContainerLazy,
+  SubContainerImage,
 } from './util/SubContainer'
 import { createVolumes } from './util/Volume'
 import { getDataVersion, setDataVersion } from './version'
@@ -1016,10 +1017,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         of(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
         ): SubContainerLazy<Manifest, Effects> {
@@ -1042,10 +1040,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         eager(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
         ): Promise<SubContainerEager<Manifest, Effects>> {
@@ -1063,10 +1058,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         withTemp<T>(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
           fn: (
@@ -1155,7 +1147,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
  */
 export async function runCommand<Manifest extends T.SDKManifest>(
   effects: Effects,
-  image: { imageId: keyof Manifest['images'] & T.ImageId; sharedRun?: boolean },
+  image: SubContainerImage<Manifest>,
   command: T.CommandType,
   options: CommandOptions & {
     mounts: Mounts<Manifest> | null

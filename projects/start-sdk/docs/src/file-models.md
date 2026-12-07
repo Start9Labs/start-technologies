@@ -89,6 +89,8 @@ const shape = z.looseObject({
 export const configToml = FileHelper.toml({ base: sdk.volumes.main, subpath: 'config.toml' }, shape)
 ```
 
+An integer beyond `Number.MAX_SAFE_INTEGER` parses as a `bigint` and is written back exactly. `z.number()` rejects it, so its `.catch()` default replaces the value; model such a key with `z.bigint()`, or `z.union([z.number(), z.bigint()])` when it can hold either.
+
 ### XML Configuration
 
 XML support includes options for controlling array detection during parsing:
@@ -546,7 +548,7 @@ const appSub = sdk.SubContainer.of(
   effects,
   { imageId: 'my-app' },
   sdk.Mounts.of().mountVolume({
-    volumeId: 'my-data',
+    volume: sdk.volumes['my-data'],
     subpath: 'config.toml',
     mountpoint: '/etc/my-app/config.toml',
     readonly: false,

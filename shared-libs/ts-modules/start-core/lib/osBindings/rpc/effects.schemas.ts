@@ -402,6 +402,19 @@ export const SharedVolumeId: z.ZodString = /* @__PURE__ */ z.string().meta({
   id: 'SharedVolumeId',
   description: 'A 32-character uppercase base32 volume identity.',
 })
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export const SharedVolumeKind: z.ZodEnum<{
+  local: 'local'
+  disk: 'disk'
+  network: 'network'
+}> = /* @__PURE__ */ z.enum(['local', 'disk', 'network']).meta({
+  id: 'SharedVolumeKind',
+  description:
+    "A source's kind without its location or credentials, safe to show a granted service.",
+})
 export const SharedVolumeUnavailableReason: z.ZodEnum<{
   sourceUnavailable: 'sourceUnavailable'
   timeout: 'timeout'
@@ -981,18 +994,6 @@ export const CreateNotificationParams: z.ZodObject<{
 }).meta({
   id: 'CreateNotificationParams',
 })
-export const CreateSubcontainerFsParams: z.ZodObject<{
-  imageId: typeof ImageId
-  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  imageId: ImageId,
-  name: z
-    .string()
-    .nullable()
-    .default(() => null),
-}).meta({
-  id: 'CreateSubcontainerFsParams',
-})
 export const CurrentDependencyKind: z.ZodUnion<
   readonly [
     z.ZodObject<{ kind: z.ZodLiteral<'exists'> }>,
@@ -1277,11 +1278,13 @@ export const GrantedSharedVolume: z.ZodObject<{
   name: z.ZodString
   readonly: z.ZodBoolean
   availability: typeof SharedVolumeAvailability
+  kind: typeof SharedVolumeKind
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   name: z.string(),
   readonly: z.boolean(),
   availability: SharedVolumeAvailability,
+  kind: SharedVolumeKind,
 }).meta({
   id: 'GrantedSharedVolume',
 })
@@ -2038,6 +2041,32 @@ export const UrlPluginRegisterParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ tableAction: ActionId }).meta({
   id: 'UrlPluginRegisterParams',
 })
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export const VolumePath: z.ZodObject<{
+  volumeId: typeof VolumeId
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  volumeId: VolumeId,
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Relative to the volume root. None for the whole volume.',
+    }),
+}).meta({
+  id: 'VolumePath',
+  description: "A path within one of the package's own volumes.",
+})
 export const ActionResultMember: z.ZodIntersection<
   z.ZodObject<{
     /**
@@ -2131,6 +2160,44 @@ export const CompatibleAlpnInfo: z.ZodUnion<
   readonly [z.ZodArray<typeof MaybeUtf8String>, typeof LegacyAlpnInfo]
 > = /* @__PURE__ */ z.union([z.array(MaybeUtf8String), LegacyAlpnInfo]).meta({
   id: 'CompatibleAlpnInfo',
+})
+export const CreateSubcontainerFsParams: z.ZodObject<{
+  imageId: typeof ImageId
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z.ZodDefault<z.ZodArray<typeof VolumePath>>
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: z.ZodDefault<z.ZodNullable<typeof VolumePath>>
+}> = /* @__PURE__ */ object({
+  imageId: ImageId,
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z
+    .array(VolumePath)
+    .default(() => [])
+    .meta({
+      description: 'Read-only layers over the image, top to bottom.',
+    }),
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: VolumePath.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Writable top layer kept after the subcontainer is destroyed. Unset discards writes.',
+    }),
+}).meta({
+  id: 'CreateSubcontainerFsParams',
 })
 export const ExportActionParams: z.ZodObject<{
   id: typeof ActionId
