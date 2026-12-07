@@ -16,31 +16,71 @@ offloaded flow:
 
 Call neigh_event_send() as the classic output path does. It moves a
 STALE neighbour to DELAY so that it is probed, and starts resolution for
-one that is unresolved or failed. When the neighbour cannot be used yet,
-tear the flow down and drop the packet, as for the other transmit
-failures here. The classic path then queues later packets until
-resolution completes.
+one that is unresolved or failed. The event check alone does not
+serialize use of neigh->ha with a concurrent neighbour update. Snapshot
+a valid state and address together under the neighbour lock, as in
+forward path discovery. Transmit with the snapshot, not the live address.
+
+When the neighbour cannot be used yet, tear the flow down and drop the
+packet, as for the other transmit failures here. The classic path then
+queues later packets until resolution completes.
 ---
- net/netfilter/nf_flow_table_ip.c | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
+ net/netfilter/nf_flow_table_ip.c | 25 +++++++++++++++++++++----
+ 1 file changed, 21 insertions(+), 4 deletions(-)
 
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
-@@ -469,7 +469,7 @@ nf_flow_offload_ip_hook(void *priv, stru
+@@ -338,8 +338,27 @@
+ 	const void		*dest;
+ 	const void		*source;
+ 	struct net_device	*outdev;
++	u8			neigh_addr[MAX_ADDR_LEN];
+ };
+ 
++static bool nf_flow_neigh_dest(struct nf_flow_xmit *xmit,
++			       struct neighbour *neigh)
++{
++	bool valid;
++
++	if (IS_ERR(neigh) || neigh_event_send(neigh, NULL))
++		return false;
++
++	read_lock_bh(&neigh->lock);
++	valid = neigh->nud_state & NUD_VALID;
++	if (valid)
++		memcpy(xmit->neigh_addr, neigh->ha, neigh->dev->addr_len);
++	read_unlock_bh(&neigh->lock);
++
++	xmit->dest = xmit->neigh_addr;
++	return valid;
++}
++
+ static unsigned int nf_flow_queue_xmit(struct net *net, struct sk_buff *skb,
+ 				       struct nf_flow_xmit *xmit)
+ {
+@@ -469,11 +488,10 @@
  			return NF_DROP;
  		}
  		neigh = ip_neigh_gw4(rt->dst.dev, rt_nexthop(rt, flow->tuplehash[!dir].tuple.src_v4.s_addr));
 -		if (IS_ERR(neigh)) {
-+		if (IS_ERR(neigh) || neigh_event_send(neigh, NULL)) {
++		if (!nf_flow_neigh_dest(&xmit, neigh)) {
  			flow_offload_teardown(flow);
  			return NF_DROP;
  		}
-@@ -774,7 +774,7 @@ nf_flow_offload_ipv6_hook(void *priv, st
+-		xmit.dest = neigh->ha;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, &rt->dst);
+ 		break;
+@@ -774,11 +792,10 @@
  			return NF_DROP;
  		}
  		neigh = ip_neigh_gw6(rt->dst.dev, rt6_nexthop(rt, &flow->tuplehash[!dir].tuple.src_v6));
 -		if (IS_ERR(neigh)) {
-+		if (IS_ERR(neigh) || neigh_event_send(neigh, NULL)) {
++		if (!nf_flow_neigh_dest(&xmit, neigh)) {
  			flow_offload_teardown(flow);
  			return NF_DROP;
  		}
+-		xmit.dest = neigh->ha;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, &rt->dst);
+ 		break;

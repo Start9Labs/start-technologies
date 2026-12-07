@@ -106,7 +106,6 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
-    /// The previous release cleared flow offloading.
     RestoreFlowOffloading,
 }
 
@@ -491,7 +490,7 @@ struct FirewallDefaults {
     flow_offloading: Option<String>,
 }
 
-/// An explicit setting is a later choice and stays.
+/// Legacy LuCI's "None" leaves no saved value to preserve.
 async fn enable_flow_offloading(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall"]).await?;
