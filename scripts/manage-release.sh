@@ -1647,7 +1647,8 @@ cmd_create_gh_release() (
     fi
     if [ "$KIND" = wrt ]; then
         local release assets stale name digest uploads=()
-        release=$(gh release view -R "$REPO" "$TAG" --json assets)
+        # gh release view omits asset digests.
+        release=$(gh api "$(gh release view -R "$REPO" "$TAG" --json apiUrl --jq .apiUrl)")
         assets=$(jq -r '.assets[].name' <<< "$release")
         stale=$(asset_names_difference "$(wrt_filter_packages <<< "$assets")" "$expected_apks")
         while IFS= read -r name; do
