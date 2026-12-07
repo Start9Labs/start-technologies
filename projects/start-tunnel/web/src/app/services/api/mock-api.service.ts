@@ -102,16 +102,8 @@ export class MockApiService extends ApiService {
 
       return null
     },
-    'device.show-config': async params => {
-      await pauseFor(1000)
-
-      const endpoint = params.endpoint ?? '203.0.113.42'
-      const host =
-        endpoint.includes(':') && !endpoint.startsWith('[')
-          ? `[${endpoint}]`
-          : endpoint
-      return MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
-    },
+    'device.show-config': async ({ endpoint }) => mockConfig(endpoint),
+    'device.rotate-keys': async ({ endpoint }) => mockConfig(endpoint),
     'device.set-dns-injection': async params => {
       await pauseFor(1000)
 
@@ -178,7 +170,7 @@ export class MockApiService extends ApiService {
       const patch: AddOperation<T.Tunnel.DnsRecordEntry>[] = [
         {
           op: PatchOp.ADD,
-          path: `/dnsRecords/-`,
+          path: `/wg/subnets/${replaceSlashes(params.subnet)}/dnsRecords/-`,
           value: {
             name: params.name,
             type: params.type,
@@ -195,12 +187,18 @@ export class MockApiService extends ApiService {
     'dns.remove': async params => {
       await pauseFor(1000)
 
-      const index = mockTunnelData.dnsRecords.findIndex(
+      const subnet = replaceSlashes(params.subnet)
+      const index = mockTunnelData.wg.subnets[
+        params.subnet
+      ]?.dnsRecords.findIndex(
         r => r.name === params.name && (!params.type || r.type === params.type),
       )
-      if (index >= 0) {
+      if (index !== undefined && index >= 0) {
         const patch: RemoveOperation[] = [
-          { op: PatchOp.REMOVE, path: `/dnsRecords/${index}` },
+          {
+            op: PatchOp.REMOVE,
+            path: `/wg/subnets/${subnet}/dnsRecords/${index}`,
+          },
         ]
         this.mockRevision(patch)
       }
@@ -550,6 +548,7 @@ export class MockApiService extends ApiService {
           dns: { type: 'default' },
           wanIp: null,
           ipv6: null,
+          dnsRecords: [],
         },
       },
     ]
@@ -641,3 +640,14 @@ PresharedKey = 2JIBoK+Bxe7MJzX9zV+lFjqHxLTvehLp3piEROaNJjw=
 AllowedIPs = 10.59.0.0/24
 Endpoint = 203.0.113.42:51820
 PersistentKeepalive = 25`
+
+async function mockConfig(endpoint?: string | null): Promise<string> {
+  await pauseFor(1000)
+
+  endpoint ??= '203.0.113.42'
+  const host =
+    endpoint.includes(':') && !endpoint.startsWith('[')
+      ? `[${endpoint}]`
+      : endpoint
+  return MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
+}

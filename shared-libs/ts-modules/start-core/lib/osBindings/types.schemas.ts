@@ -1343,9 +1343,6 @@ export const QueryDnsRes: z.ZodObject<{
   description:
     "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.",
 })
-export const ReaderParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ReaderParams',
-})
 
 /**
  * A migration or backup recovery source with a caller-selected backup password representation.
@@ -1514,6 +1511,9 @@ export const RequestCommitment: z.ZodIntersection<
   .meta({
     id: 'RequestCommitment',
   })
+export const RequesterParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'RequesterParams',
+})
 export const RestartReason: z.ZodEnum<{
   mdns: 'mdns'
   language: 'language'
@@ -1767,6 +1767,19 @@ export const SharedVolumeGrant: z.ZodObject<{ readonly: z.ZodBoolean }> =
 export const SharedVolumeId: z.ZodString = /* @__PURE__ */ z.string().meta({
   id: 'SharedVolumeId',
   description: 'A 32-character uppercase base32 volume identity.',
+})
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export const SharedVolumeKind: z.ZodEnum<{
+  local: 'local'
+  disk: 'disk'
+  network: 'network'
+}> = /* @__PURE__ */ z.enum(['local', 'disk', 'network']).meta({
+  id: 'SharedVolumeKind',
+  description:
+    "A source's kind without its location or credentials, safe to show a granted service.",
 })
 export const SharedVolumeUnavailableReason: z.ZodEnum<{
   sourceUnavailable: 'sourceUnavailable'
@@ -3030,9 +3043,9 @@ export const EffectsRunActionParams: z.ZodObject<{
 })
 export const ExportPackageVersionParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId; version: typeof Version }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId, version: Version }), ReaderParams)
+  .intersection(object({ id: PackageId, version: Version }), RequesterParams)
   .meta({
     id: 'ExportPackageVersionParams',
   })
@@ -3162,7 +3175,7 @@ export const GetPackageParams: z.ZodIntersection<
     otherVersions: z.ZodDefault<z.ZodNullable<typeof PackageDetailLevel>>
     allRevisions: z.ZodDefault<z.ZodBoolean>
   }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
@@ -3175,7 +3188,7 @@ export const GetPackageParams: z.ZodIntersection<
       otherVersions: PackageDetailLevel.nullable().default(() => null),
       allRevisions: z.boolean().default(() => false),
     }),
-    ReaderParams,
+    RequesterParams,
   )
   .meta({
     id: 'GetPackageParams',
@@ -3252,11 +3265,13 @@ export const GrantedSharedVolume: z.ZodObject<{
   name: z.ZodString
   readonly: z.ZodBoolean
   availability: typeof SharedVolumeAvailability
+  kind: typeof SharedVolumeKind
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   name: z.string(),
   readonly: z.boolean(),
   availability: SharedVolumeAvailability,
+  kind: SharedVolumeKind,
 }).meta({
   id: 'GrantedSharedVolume',
 })
@@ -3505,9 +3520,9 @@ export const LegacyAlpnInfo: z.ZodUnion<
   })
 export const ListPackageSignersParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId }), ReaderParams)
+  .intersection(object({ id: PackageId }), RequesterParams)
   .meta({
     id: 'ListPackageSignersParams',
   })
@@ -5376,6 +5391,10 @@ export const InstallParams: z.ZodObject<{
   id: typeof PackageId
   version: typeof Version
   /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: z.ZodDefault<z.ZodNullable<typeof literal_0>>
+  /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
   trust: z.ZodDefault<z.ZodBoolean>
@@ -5384,6 +5403,16 @@ export const InstallParams: z.ZodObject<{
   registry: z.string(),
   id: PackageId,
   version: Version,
+  /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: literal_0
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Root sighash of the registry asset to install. Unset installs the asset preferred for this device.',
+    }),
   /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
@@ -7060,7 +7089,7 @@ export const PackageInfo: z.ZodObject<{
 export const PackageVersionExport: z.ZodObject<{
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: typeof PackageVersionInfo
   /**
@@ -7073,11 +7102,11 @@ export const PackageVersionExport: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: PackageVersionInfo.meta({
     description:
-      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe package's publishers.",
+      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe version's publishers.",
   }),
   /**
    * The reader directory entries the s9pks list. Null for requesters who cannot see reader
