@@ -10,7 +10,7 @@ use crate::context::CliContext;
 use crate::prelude::*;
 use crate::registry::admin::display_package_signers;
 use crate::registry::context::RegistryContext;
-use crate::registry::package::index::ReaderParams;
+use crate::registry::package::index::RequesterParams;
 use crate::registry::signer::SignerInfo;
 use crate::registry::upstream::WRITES_INDEX;
 use crate::rpc_continuations::Guid;
@@ -166,7 +166,7 @@ pub struct ListPackageSignersParams {
     pub id: PackageId,
     #[command(flatten)]
     #[serde(flatten)]
-    pub reader: ReaderParams,
+    pub requester: RequesterParams,
 }
 
 rpc_toolkit::reflect_ts!(ListPackageSignersParams);
@@ -174,13 +174,13 @@ rpc_toolkit::ts_export!(ListPackageSignersParams, namespaces = [""]);
 
 pub async fn list_package_signers(
     ctx: RegistryContext,
-    ListPackageSignersParams { id, reader }: ListPackageSignersParams,
+    ListPackageSignersParams { id, requester }: ListPackageSignersParams,
 ) -> Result<BTreeMap<Guid, (SignerInfo, VersionRange)>, Error> {
     let db = ctx.db.peek().await;
-    let reader = reader.reader(&db)?;
+    let requester = requester.requester(&db)?;
     db.as_index()
         .as_package()
-        .visible_package(&id, reader.as_ref())?
+        .visible_package(&id, requester.as_ref())?
         .or_not_found(&id)?
         .as_authorized()
         .de()?

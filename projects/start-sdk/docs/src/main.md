@@ -402,7 +402,7 @@ The `fn` returns an object with `result` and `message`:
 Available on `sdk.healthCheck`:
 
 - **`checkPortListening(effects, port, { successMessage, errorMessage })`** — checks if a TCP port has a listening socket, or a UDP port is bound, by reading `/proc/net`. A TCP connection left in `TIME_WAIT` after its process exits does not count. Lightweight, no network I/O. Preferred for daemon readiness checks.
-- **`checkWebUrl(effects, url, { successMessage, errorMessage })`** — fetches a URL, succeeds on any HTTP response.
+- **`checkWebUrl(effects, url, { accept, signal, successMessage, errorMessage })`** — fetches a URL, succeeds on any HTTP response. Pass `accept: r => r.ok` to fail on a non-2xx status, and the check's `signal` to abort the request when the check stops.
 - **`runHealthScript(command, subcontainer, { errorMessage })`** — runs a command in a subcontainer, succeeds on exit code 0.
 
 ### Gateway Consistency
@@ -523,17 +523,20 @@ sdk.Mounts.of()
 
 ### Remapping Ownership (`idmap`)
 
-Every mount (`mountVolume` / `mountAssets` / `mountDependency`) takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files stored under one uid/gid on the volume appear under the uid/gid the service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
+**`mountDependency`** takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files the dependency stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
 
 ```typescript
-sdk.Mounts.of().mountVolume({
-  volumeId: 'main',
-  subpath: null,
-  mountpoint: '/data',
-  readonly: false,
-  idmap: [{ fromId: 0, toId: 1000 }], // files owned by uid 0 on the volume appear as uid 1000 in the container
+sdk.Mounts.of().mountDependency({
+  dependencyId: 'lnd',
+  volumeId: 'public',
+  subpath: 'admin',
+  mountpoint: '/mnt/lnd',
+  readonly: true,
+  idmap: [{ fromId: 0, toId: 1000 }], // credentials LND wrote as uid 0 appear as uid 1000 in the container
 })
 ```
+
+**Leave `idmap` unset or empty on `mountVolume` and `mountAssets`.** A non-empty idmap there fails with `open_tree_attr IDMAP: Operation not permitted` and the subcontainer never starts. To give a non-root image your own volume, `chown` it in a [oneshot](#oneshots-runtime) instead; that data is yours to re-own, while a dependency's is not.
 
 ## Writing to Subcontainer Rootfs
 
@@ -545,6 +548,9 @@ import { writeFile } from 'node:fs/promises'
 // Write a generated config to subcontainer rootfs
 await writeFile(`${await appSub.rootfs}/app/config.py`, generateConfig({ secretKey, allowedHosts }))
 ```
+
+> [!WARNING]
+> A file built as a string is only as safe as its escaping. Never interpolate a user's value between bare quotes (`name = "${v}"`): a quote and a newline in it close the string and add keys of their own. Encode each value for the format — `JSON.stringify(v)` is a valid YAML double-quoted scalar and, with DEL escaped, a valid TOML basic string — and for line-based formats (torrc, nginx) refuse control characters and a trailing `\` in the field's `patterns`. A [file model](file-models.md) serializes for you; prefer one wherever the format has a `FileHelper`.
 
 > [!WARNING]
 > If the config file is managed by a FileModel, do NOT read it and write it back to rootfs. Mount it from the volume instead — the file already exists there.

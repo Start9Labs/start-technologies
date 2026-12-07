@@ -13,7 +13,7 @@ import {
 } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiButton, TuiHint, TuiIcon } from '@taiga-ui/core'
-import { TuiTooltip } from '@taiga-ui/kit'
+import { TuiSkeleton, TuiTooltip } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { filter, firstValueFrom } from 'rxjs'
 
@@ -24,13 +24,7 @@ import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { TitleDirective } from 'src/app/services/title.service'
 import { AddSourceService } from './add'
 import { VolumeManage } from './manage'
-import {
-  isStale,
-  VOLUME_STATUSES,
-  VOLUME_TYPES,
-  volumeName,
-  volumePath,
-} from './types'
+import { isStale, VOLUME_STATUSES, VOLUME_TYPES, volumePath } from './types'
 import { VOLUME_SOURCES } from './source-picker'
 
 import { DELETE_LOCAL } from './delete-local'
@@ -80,7 +74,7 @@ import { DELETE_LOCAL } from './delete-local'
           @let id = entry.key;
           @let volume = entry.value;
           <tr>
-            <td>{{ name(volume) }}</td>
+            <td>{{ volume.name }}</td>
             <td>
               <tui-icon
                 [icon]="types[volume.source.kind].icon"
@@ -96,7 +90,9 @@ import { DELETE_LOCAL } from './delete-local'
             >
               {{ statuses[volume.availability] | i18n }}
               @if (volume.error; as error) {
-                <tui-icon [tuiTooltip]="error" />
+                <tui-icon [tuiTooltip]="tooltip">
+                  <ng-template #tooltip>{{ error }}</ng-template>
+                </tui-icon>
               }
             </td>
             <td [attr.data-label]="'Free' | i18n">
@@ -119,9 +115,19 @@ import { DELETE_LOCAL } from './delete-local'
             </td>
           </tr>
         } @empty {
-          <tr>
-            <td colspan="6">{{ 'No shared volumes' | i18n }}</td>
-          </tr>
+          @if (volumes()) {
+            <tr>
+              <td colspan="6">{{ 'No shared volumes' | i18n }}</td>
+            </tr>
+          } @else {
+            @for (i of ['', '']; track $index) {
+              <tr>
+                <td colspan="6">
+                  <div [tuiSkeleton]="true">{{ 'Loading' | i18n }}</div>
+                </td>
+              </tr>
+            }
+          }
         }
       </table>
     </section>
@@ -192,6 +198,7 @@ import { DELETE_LOCAL } from './delete-local'
     TuiButton,
     TuiHint,
     TuiIcon,
+    TuiSkeleton,
     TuiTooltip,
     KeyValuePipe,
     TableComponent,
@@ -209,9 +216,8 @@ export default class Volumes {
   private readonly volumes$ =
     inject<PatchDB<DataModel>>(PatchDB).watch$('sharedVolumes')
 
-  protected readonly volumes = toSignal(this.volumes$, { initialValue: {} })
+  protected readonly volumes = toSignal(this.volumes$, { initialValue: null })
   protected readonly types = VOLUME_TYPES
-  protected readonly name = volumeName
   protected readonly path = volumePath
   protected readonly statuses = VOLUME_STATUSES
 
