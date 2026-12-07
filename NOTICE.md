@@ -37,14 +37,6 @@ The native query builder produces a separate executable with its corresponding
 modified source in `startos-source.tar.gz` beside it. It is not linked into
 StartOS's Rust binaries.
 
-### `projects/start-os/docs/src/assets/firmware/binaries/Intel_ATJSLCPX-AT0043.cap`
-
-Proprietary. Intel's final BIOS release for the NUC11ATKC4, redistributed so
-owners of the discontinued 2023 Server One can still flash it. Copyright (c)
-2000-2015 Intel Corporation, all rights reserved; governed by Intel's own
-firmware license, which permits neither decompilation nor sublicensing. Start9
-grants no rights to it.
-
 ### `projects/start-os/build/image-recipe/raspberrypi/squashfs/usr/bin/extract-ikconfig`
 
 GPL-2.0. The Linux kernel's `scripts/extract-ikconfig`, shipped unmodified in the

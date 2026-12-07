@@ -5,6 +5,41 @@ All notable changes to StartWRT are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1]
+
+### Added
+
+- **A VPN whose server is named by hostname can connect via another VPN.** The hostname is looked up through the VPN it connects via, using the DNS servers that profiles routed through that VPN use, and its IPv4 address is used when the other VPN can carry it.
+- Two VPNs can share a server address even when one connects via another.
+
+### Changed
+
+- The Devices tables sort by name by default and can be sorted by every column except Speed. The Speed and Data columns keep a steady width as values change.
+
+- A profile routed through an Outbound VPN resolves names with `1.1.1.1` (Cloudflare, by IPv4 and IPv6) through the tunnel when the profile, the VPN, and WAN Settings name no DNS servers. The profile's DNS column shows **Fallback (1.1.1.1)**.
+
+- **Outbound VPNs size their MTU to fit their connection.** Each VPN uses the largest MTU that fits through your WAN connection or the VPN it connects via, recalculated whenever either changes, and shows it in its MTU field. An MTU in an imported config file is kept only when it is smaller.
+
+### Fixed
+
+- On K1 boards with four LAN ports, the three added LAN ports keep the MAC addresses assigned at the factory instead of taking a new random one at every boot.
+
+### Security
+
+- A device's remembered `<name>.lan` name from an IPv4 lease stays on its own network while it is offline. Devices on other networks cannot take that name over IPv4 or IPv6. Reported by [tcp-raw](https://github.com/tcp-raw).
+
+- A device can no longer register the name `wpad` or `localhost`, whether it sends the name with a domain attached, such as `wpad.lan`, or requests an IPv6 address under it. A device on any Security Profile could use this to answer web proxy auto-discovery for devices on other profiles.
+- A device's IPv6 name now resolves only on Security Profiles that can reach the device, and only while its lease lasts. A device on another profile can no longer take it over.
+- A device can no longer add its address to a name the router answers for itself, such as `router.lan` or a hostname added in LuCI.
+
+- A device on one Security Profile can no longer look up names served only to another profile's network through the router's DNS publishing port; publishing still works through the router's DNS address.
+
+- Device permissions — automatic port forwarding, DNS record publishing and IPv6 router advertisements — apply only on the Security Profile the device was on when you allowed them. A device on another profile can no longer copy an allowed device's MAC address to open, take over or close its port forwards, publish or remove its DNS records, send router advertisements, or redirect its IPv6 published ports.
+- Devices on a profile whose WAN Access is None can no longer open automatic port forwards.
+- Permissions granted before this update stay on the profile where all of the device's reserved addresses and published ports are, else move to Admin. Turn them on again for a device on another profile.
+
+- Looking up a name from a profile routed through an Outbound VPN sends no traffic to the looked-up addresses outside the tunnel.
+
 ## [1.5.0]
 
 ### Added

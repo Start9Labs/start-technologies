@@ -3,16 +3,17 @@ description: |
   Installs a service package's dependencies with
   projects/start-sdk/install-package-deps.mjs. A lockfile pin of an
   @start9labs/start-sdk version without an integrity hash that npm does not
-  serve is built from start-technologies master. On the preview branch, each git
-  dependency whose repository has a preview branch installs from it, without
-  changing the committed package.json or package-lock.json.
+  serve is built from start-technologies master. On a preview or preview/<base>
+  branch, each git dependency requested at next or next/<base> installs from its
+  repository's preview or preview/<base> branch, without changing the committed
+  package.json or package-lock.json.
 inputs:
   sdk-source:
     description: 'Git URL of the start-technologies repository that builds an unpublished SDK.'
     required: false
     default: 'https://github.com/Start9Labs/start-technologies.git'
   branch:
-    description: 'Branch being built. The preview branch retargets git dependencies that have one.'
+    description: 'Branch being built. A preview or preview/<base> branch retargets git dependencies to their preview branches.'
     required: false
     default: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}
 outputs:
