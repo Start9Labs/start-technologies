@@ -35,7 +35,9 @@ Defined in `shared-libs/crates/start-core/src/bins/registry.rs`:
 
 Defined in `shared-libs/crates/start-core/src/registry/mod.rs`:
 
-- `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority and `X-Forwarded-Proto` (plain HTTP by default).
+- `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority.
+  For `.onion`, `.local`, `localhost`, `*.localhost`, and private, loopback, link-local, or shared IP literals, the registry URL
+  uses the scheme from `X-Forwarded-Proto` or the absolute request URI, defaulting to HTTP. Other hosts use HTTPS.
 - `POST /rpc/{*path}` — JSON-RPC through outer CORS and shared `Auth` (local + signature auth) and `DeviceInfoMiddleware`.
 - `GET /rpc/v2` — encrypted multiplexed JSON-RPC and opt-in `rpcstream` responses. Signed ephemeral-DH admission uses two consecutive CBOR objects per hello, without URL selectors. Valid unknown keys can call public methods; per-method authorization observes current enrollment and permissions on the same open connection. Upgrade headers cannot replace its verified peer identity.
 - `GET /rpc/v2/{*path}` — encrypted WebSocket RPC continuations, requiring a fresh signed hello for the exact `Guid` from any identity valid for the server's names.
