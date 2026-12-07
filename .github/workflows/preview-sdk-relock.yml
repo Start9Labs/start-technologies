@@ -1,0 +1,57 @@
+name: Relock the SDK on package preview branches
+
+# A package's `preview` and `preview/<base>` branches pin an @start9labs/start-sdk
+# version without an integrity hash while npm does not serve it. This keeps
+# their package-lock.json in step with the SDK master builds, and records the
+# published tarball once npm serves the version, so a preview PR merges after
+# publication with no hand relock. The nightly run is what notices publication.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'projects/start-sdk/**'
+      - 'shared-libs/ts-modules/start-core/**'
+      - '!projects/start-sdk/docs/**'
+      - '.github/workflows/preview-sdk-relock.yml'
+      - '.github/scripts/relock-previews.mjs'
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-sdk-relock
+  cancel-in-progress: false
+
+jobs:
+  relock:
+    name: Relock ${{ matrix.owner }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        owner: [Start9Labs, Start9-Community]
+    # The package bot App's key is an environment secret whose deployment
+    # policy admits only `master`. Keep that policy in step with the triggers.
+    environment: package-relock
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
+          private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.17.0'
+
+      - name: Relock preview branches
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+        run: node .github/scripts/relock-previews.mjs --owner "$OWNER"
