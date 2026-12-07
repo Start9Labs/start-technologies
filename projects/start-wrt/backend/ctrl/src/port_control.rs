@@ -93,6 +93,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use imbl_value::Value;
+use ipnet::Ipv4Net;
 use nix::net::if_::if_nametoindex;
 use nix::sys::socket::sockopt::Ipv4PacketInfo;
 use nix::sys::socket::{recvmsg, setsockopt, ControlMessageOwned, MsgFlags, SockaddrIn};
@@ -107,7 +108,6 @@ use startos::net::port_map::server::igd::{
 };
 use startos::net::port_map::server::{handle, GatewayBackend, MappingEntry, PCP_PORT};
 use startos::net::transport::{Transport, TransportProtocol};
-use startos::net::web_server::{AcceptStream, TcpMetadata};
 use startos::tunnel::forward::sni::{FallbackSource, LocalHandoff, LocalSink, SniDemux, SniRoute};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
@@ -137,7 +137,6 @@ const CLIENT_CACHE_TTL: Duration = Duration::from_secs(10);
 const MAX_REQUESTED_RANGES: usize = 8;
 const WAN_CACHE_TTL: Duration = Duration::from_secs(30);
 const LAN_CACHE_TTL: Duration = Duration::from_secs(30);
-const UI_FALLBACK_BACKLOG: usize = 128;
 pub(crate) const UCI_RETRIES: usize = 4;
 
 pub const KIND_PCP: &str = "PCP";
@@ -163,7 +162,7 @@ pub struct PortControl {
     /// Auto-forward section name → lease expiry. In-memory only; see module doc.
     leases: Mutex<HashMap<String, Instant>>,
     wan_cache: Mutex<Option<(Instant, Option<Ipv4Addr>)>>,
-    lan_cache: Mutex<Option<(Instant, Arc<Vec<LanAddr>>)>>,
+    lan_cache: Mutex<Option<(Instant, Arc<Vec<Ipv4Net>>)>>,
     /// Requesting IP → its neighbor entry and what that device may do there
     /// (None = no neighbor entry).
     client_cache: Mutex<HashMap<Ipv4Addr, (Instant, Option<(Client, Standing)>)>>,
@@ -260,57 +259,11 @@ impl PortPolicy {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LanAddr {
-    addr: Ipv4Addr,
-    prefix: u8,
-}
-
-impl LanAddr {
-    fn contains(&self, ip: Ipv4Addr) -> bool {
-        let mask = prefix_mask(self.prefix);
-        u32::from(self.addr) & mask == u32::from(ip) & mask
-    }
-}
-
-fn ui_fallback_admits(peer: Ipv4Addr, bridges: &[LanAddr], admin: Option<Ipv4Addr>) -> bool {
-    match bridges.iter().find(|bridge| bridge.contains(peer)) {
-        None => true,
-        Some(bridge) => admin == Some(bridge.addr),
-    }
-}
-
-/// Passes on the Remote Access fallback connections the web interface admits.
-async fn screen_ui_fallback(
-    pc: std::sync::Weak<PortControl>,
-    mut incoming: tokio::sync::mpsc::Receiver<(TcpMetadata, AcceptStream)>,
-    ui: LocalSink,
-) {
-    while let Some((meta, stream)) = incoming.recv().await {
-        let Some(pc) = pc.upgrade() else {
-            return;
-        };
-        let admitted = match meta.peer_addr.ip().to_canonical() {
-            IpAddr::V4(peer) => pc.admits_ui_fallback(peer).await.unwrap_or_else(|e| {
-                tracing::warn!("port-control: reading the UI fallback policy failed: {e}");
-                false
-            }),
-            IpAddr::V6(_) => true,
-        };
-        drop(pc);
-        if admitted && ui.send((meta, stream)).await.is_err() {
-            return;
-        }
-    }
-}
-
 impl PortControl {
-    /// Requires a tokio runtime: the demux's constructor spawns its prune task,
-    /// and the Remote Access fallback is screened on a task of its own.
+    /// Requires a tokio runtime: the demux's constructor spawns its prune task.
     pub fn new(uci_root: PathBuf) -> Arc<Self> {
-        let (screened, ui_handoff) = LocalHandoff::channel();
-        let (ui, fallback) = tokio::sync::mpsc::channel(UI_FALLBACK_BACKLOG);
-        let pc = Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+        let (ui, ui_handoff) = LocalHandoff::channel();
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
             let hairpin_weak = weak.clone();
             let weak = weak.clone();
             Self {
@@ -337,34 +290,7 @@ impl PortControl {
                     })),
                 ),
             }
-        });
-        tokio::spawn(screen_ui_fallback(Arc::downgrade(&pc), fallback, screened));
-        pc
-    }
-
-    /// Non-Admin profiles stay blocked while their bridges are recreated.
-    async fn admits_ui_fallback(&self, peer: Ipv4Addr) -> Result<bool, Error> {
-        let uci_root = self.uci_root.clone();
-        let (configured, admin) = uci_task(move || async move {
-            let arena = Arena::new();
-            let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
-            let lookup = crate::profiles::Lookup::parse(ServerContext::default(), &cfgs)?;
-            let bridges: Vec<_> = crate::reservations::profile_networks(&cfgs, &lookup)
-                .into_iter()
-                .filter_map(|profile| profile.address)
-                .map(|net| LanAddr {
-                    addr: net.addr(),
-                    prefix: net.prefix_len(),
-                })
-                .collect();
-            Ok((bridges, crate::profiles::get_lan_ip(&cfgs)))
         })
-        .await?;
-        if configured.iter().any(|bridge| bridge.contains(peer)) {
-            return Ok(ui_fallback_admits(peer, &configured, admin));
-        }
-        let live = read_lan_addrs().await?;
-        Ok(ui_fallback_admits(peer, &live, admin))
     }
 
     /// Seconds remaining on a section's lease, if the daemon is tracking one.
@@ -592,7 +518,7 @@ impl PortControl {
     }
 
     /// The router's own IPv4 addresses on LAN bridges (`br-*`), cached briefly.
-    async fn lan_addrs(&self) -> Arc<Vec<LanAddr>> {
+    async fn lan_addrs(&self) -> Arc<Vec<Ipv4Net>> {
         {
             let cache = self.lan_cache.lock().unwrap();
             if let Some((at, addrs)) = cache.as_ref() {
@@ -607,22 +533,20 @@ impl PortControl {
     }
 
     /// The router address on the matching bridged subnet.
-    async fn lan_addr_for(&self, ip: Ipv4Addr) -> Option<LanAddr> {
+    async fn lan_addr_for(&self, ip: Ipv4Addr) -> Option<Ipv4Net> {
         self.lan_addrs()
             .await
             .iter()
-            .find(|a| a.contains(ip))
-            .cloned()
+            .find(|net| net.contains(&ip))
+            .copied()
     }
 
-    /// The IGD address advertised to the peer.
     async fn lan_ip_for(&self, peer: Ipv4Addr) -> Option<Ipv4Addr> {
-        self.lan_addr_for(peer).await.map(|a| a.addr)
+        self.lan_addr_for(peer).await.map(|net| net.addr())
     }
 
-    /// The prefix length of the matching bridged subnet.
     async fn lan_prefix_for(&self, ip: Ipv4Addr) -> Option<u8> {
-        self.lan_addr_for(ip).await.map(|a| a.prefix)
+        self.lan_addr_for(ip).await.map(|net| net.prefix_len())
     }
 
     async fn add_forward_for_kind(
@@ -2031,14 +1955,6 @@ fn range_string(start: u16, count: u16) -> String {
     }
 }
 
-fn prefix_mask(prefix: u8) -> u32 {
-    if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - prefix.min(32) as u32)
-    }
-}
-
 /// `(MAC, L3 device)` of every bridge neighbor entry for `peer`.
 fn neighbors_of(neigh: &str, peer: Ipv4Addr) -> Vec<(String, String)> {
     let peer = peer.to_string();
@@ -2088,49 +2004,27 @@ fn unauthorized_sni_routes(
         .collect()
 }
 
-async fn read_lan_addrs() -> Result<Vec<LanAddr>, Error> {
-    let out = tokio::process::Command::new("ip")
-        .args(["-j", "addr", "show"])
-        .invoke(ErrorKind::Network.into())
-        .await?;
-    parse_lan_addrs(&String::from_utf8_lossy(&out))
-}
-
-fn parse_lan_addrs(json: &str) -> Result<Vec<LanAddr>, Error> {
-    let parsed = serde_json::from_str::<serde_json::Value>(json)
-        .map_err(|e| Error::new(e, ErrorKind::Network))?;
-    let interfaces = parsed
-        .as_array()
-        .ok_or_else(|| Error::new(eyre!("expected an interface list"), ErrorKind::Network))?;
-    let mut out = Vec::new();
-    for iface in interfaces {
-        let Some(name) = iface.get("ifname").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if !name.starts_with("br-") {
-            continue;
-        }
-        for info in iface
-            .get("addr_info")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-        {
-            if info.get("family").and_then(|v| v.as_str()) != Some("inet") {
-                continue;
-            }
-            let Some(addr) = info
-                .get("local")
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.parse().ok())
-            else {
-                continue;
-            };
-            let prefix = info.get("prefixlen").and_then(|v| v.as_u64()).unwrap_or(24) as u8;
-            out.push(LanAddr { addr, prefix });
-        }
-    }
-    Ok(out)
+pub(crate) async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
+    tokio::task::spawn_blocking(|| {
+        let addrs = nix::ifaddrs::getifaddrs().with_kind(ErrorKind::Network)?;
+        addrs
+            .filter(|iface| iface.interface_name.starts_with("br-"))
+            .filter_map(|iface| {
+                let addr = iface.address?.as_sockaddr_in()?.ip();
+                let mask = iface
+                    .netmask
+                    .and_then(|mask| mask.as_sockaddr_in().map(|mask| mask.ip()));
+                Some(match mask {
+                    Some(mask) => Ipv4Net::with_netmask(addr, mask).with_kind(ErrorKind::Network),
+                    None => Err(Error::new(
+                        eyre!("{} has an IPv4 address without a netmask", iface.interface_name),
+                        ErrorKind::Network,
+                    )),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?
 }
 
 /// Stable UPnP device UDN, derived from the router's root CA (generated once
@@ -2361,7 +2255,7 @@ async fn serve_ssdp(pc: &Arc<PortControl>) -> Result<(), Error> {
             _ = join_tick.tick() => {
                 for a in pc.lan_addrs().await.iter() {
                     // Already-joined groups error; that's fine.
-                    let _ = socket.join_multicast_v4(SSDP_MULTICAST, a.addr);
+                    let _ = socket.join_multicast_v4(SSDP_MULTICAST, a.addr());
                 }
             }
             r = socket.recv_from(&mut buf) => {
@@ -3293,27 +3187,6 @@ config host
         assert_eq!(
             (client.mac.as_str(), standing),
             ("DD:DD:DD:DD:DD:DD", Standing::Authorized)
-        );
-    }
-
-    #[test]
-    fn lan_addr_parsing_and_subnet_match() {
-        let json = r#"[
-            {"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
-            {"ifname":"br-lan","addr_info":[
-                {"family":"inet","local":"192.168.1.1","prefixlen":24},
-                {"family":"inet6","local":"fd00::1","prefixlen":64}
-            ]},
-            {"ifname":"eth1","addr_info":[{"family":"inet","local":"203.0.113.7","prefixlen":24}]}
-        ]"#;
-        let addrs = parse_lan_addrs(json).unwrap();
-        assert_eq!(addrs.len(), 1);
-        assert_eq!(addrs[0].addr, Ipv4Addr::new(192, 168, 1, 1));
-        assert_eq!(addrs[0].prefix, 24);
-        let mask = prefix_mask(24);
-        assert_eq!(
-            u32::from(Ipv4Addr::new(192, 168, 1, 50)) & mask,
-            u32::from(addrs[0].addr) & mask
         );
     }
 
@@ -4269,118 +4142,6 @@ config host
             None
         );
         assert_eq!(remote_access_fallback_source(Err(()), private_wan), None);
-    }
-
-    #[test]
-    fn ui_fallback_admits_peers_off_the_lan_and_on_admin() {
-        let bridges = [
-            LanAddr {
-                addr: Ipv4Addr::new(192, 168, 0, 1),
-                prefix: 24,
-            },
-            LanAddr {
-                addr: Ipv4Addr::new(192, 168, 1, 1),
-                prefix: 24,
-            },
-        ];
-        let admin = Some(Ipv4Addr::new(192, 168, 0, 1));
-        assert!(ui_fallback_admits(
-            Ipv4Addr::new(192, 168, 2, 20),
-            &bridges,
-            admin
-        ));
-        assert!(ui_fallback_admits(
-            Ipv4Addr::new(192, 168, 0, 50),
-            &bridges,
-            admin
-        ));
-        assert!(!ui_fallback_admits(
-            Ipv4Addr::new(192, 168, 1, 50),
-            &bridges,
-            admin
-        ));
-        assert!(!ui_fallback_admits(
-            Ipv4Addr::new(192, 168, 0, 50),
-            &bridges,
-            None
-        ));
-    }
-
-    #[tokio::test]
-    async fn ui_fallback_blocks_configured_profiles_missing_from_the_bridge_cache() {
-        let dir = temp_root("");
-        let profiles = "\
-config profile 'lan'
-\toption fullname 'Admin'
-\toption interface 'lan'
-\toption vlan_tag '1'
-";
-        let admin_network = "\
-config interface 'lan'
-\toption device 'br-lan'
-\toption proto 'static'
-\toption ipaddr '192.168.0.1'
-\toption netmask '255.255.255.0'
-";
-        std::fs::write(dir.path().join("startwrt"), profiles).unwrap();
-        std::fs::write(dir.path().join("network"), admin_network).unwrap();
-        let pc = PortControl::new(dir.path().to_path_buf());
-        *pc.lan_cache.lock().unwrap() = Some((
-            Instant::now(),
-            Arc::new(vec![LanAddr {
-                addr: Ipv4Addr::new(192, 168, 0, 1),
-                prefix: 24,
-            }]),
-        ));
-        assert!(pc
-            .admits_ui_fallback(Ipv4Addr::new(192, 168, 0, 50))
-            .await
-            .unwrap());
-
-        std::fs::write(
-            dir.path().join("startwrt"),
-            format!(
-                "{profiles}
-config profile 'guest'
-\toption fullname 'Guest'
-\toption interface 'guest'
-\toption vlan_tag '101'
-"
-            ),
-        )
-        .unwrap();
-        for subnet in [101, 102] {
-            std::fs::write(
-                dir.path().join("network"),
-                format!(
-                    "{admin_network}
-config interface 'guest'
-\toption device 'br-lan.101'
-\toption proto 'static'
-\toption ipaddr '192.168.{subnet}.1'
-\toption netmask '255.255.255.0'
-"
-                ),
-            )
-            .unwrap();
-            assert!(!pc
-                .admits_ui_fallback(Ipv4Addr::new(192, 168, subnet, 50))
-                .await
-                .unwrap());
-        }
-    }
-
-    #[tokio::test]
-    async fn ui_fallback_rejects_an_unreadable_profile_policy() {
-        let dir = temp_root("");
-        std::fs::create_dir(dir.path().join("network")).unwrap();
-        let pc = PortControl::new(dir.path().to_path_buf());
-        assert!(pc
-            .admits_ui_fallback(Ipv4Addr::new(192, 168, 101, 50))
-            .await
-            .is_err());
-        assert!(parse_lan_addrs("invalid").is_err());
-        assert!(parse_lan_addrs("{}").is_err());
     }
 
     #[tokio::test]
