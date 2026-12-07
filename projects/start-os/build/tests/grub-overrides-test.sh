@@ -223,4 +223,29 @@ grep -q 'nvme get-feature /dev/nvme2 -f 0x0c -H' "$TMP/collect-commands.log" || 
 "$TMP/isolation" collect > "$TMP/collect.log"
 grep -q 'Could not identify' "$TMP/collect.log" || fail 'missing PCIe device stopped collection'
 
-printf 'GRUB override and NVMe isolation tests passed\n'
+ln -sfn "$TMP/image-2" "$TMP/image"
+cat > "$TMP/bin/grub-mkrelpath" <<'EOF'
+#!/bin/sh
+printf '/boot\n'
+EOF
+chmod +x "$TMP/bin/grub-mkrelpath"
+sed "s| /boot/| $TMP/boot/|g; s| /vmlinuz-| $TMP/vmlinuz-|g" \
+    /etc/grub.d/10_linux > "$TMP/image/etc/grub.d/10_linux"
+awk '/^set_config\(\)/ { copying=1 } copying { print } copying && /^}/ { exit }' "$POSTINST" > "$TMP/kernel-default.sh"
+awk '/^[[:space:]]*grub_set\(\)/ { copying=1 } copying { print } copying && /^[[:space:]]*}/ { exit }' "$POSTINST" >> "$TMP/kernel-default.sh"
+grep -F 'grub_set GRUB_TOP_LEVEL' "$POSTINST" >> "$TMP/kernel-default.sh"
+sed -i "s|/etc/default/grub|$TMP/image/etc/default/grub|g; s|/boot/vmlinuz-|$TMP/boot/vmlinuz-|g" "$TMP/kernel-default.sh"
+for arch in amd64 arm64; do
+    incoming="7.3.4+deb13-$arch"
+    retained="7.3.4+deb14-$arch"
+    rm -f "$TMP/boot/"{vmlinuz,initrd.img}-*
+    touch "$TMP/boot/vmlinuz-$incoming" "$TMP/boot/initrd.img-$incoming"
+    sh "$TMP/kernel-default.sh"
+    touch "$TMP/boot/vmlinuz-$retained" "$TMP/boot/initrd.img-$retained"
+    grub_probe="$TMP/bin/grub-probe" grub_mkrelpath="$TMP/bin/grub-mkrelpath" generate
+    first_kernel=$(awk '$1 ~ /^linux(efi)?$/ { print $2; exit }' "$TMP/boot/grub/grub.cfg")
+    [ "$first_kernel" = "/boot/vmlinuz-$incoming" ] || fail "expected incoming $incoming, got $first_kernel"
+    has "/boot/vmlinuz-$retained"
+done
+
+printf 'GRUB override, kernel selection and NVMe isolation tests passed\n'
