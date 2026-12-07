@@ -6,5 +6,5 @@ release-notes: false
 - Rejected shutdown and restart during manual firmware updates, and kept accepted updates running when the caller disconnects.
 - Stopped in-flight requests and ongoing package installs, updates, removals, rebuilds, shared-volume changes, disk formatting, backups, restores, and cleanup before unmounting storage during shutdown or restart, while keeping waiting CLI/API replies connected through service teardown. Package shutdown hooks retain access to ordinary effects.
 - Left unfinished backup-trash deletion for the next sweep during shutdown, and prevented backup-lock contention from blocking cleanup.
-- Joined the formatter’s temporary mount setup/removal and interrupted overlay construction before shutdown. Kept queued volume-root permission changes on their original directory when the caller disconnects or shuts down.
+- Joined the formatter’s temporary mount setup/removal and interrupted overlay construction, including subcontainer volume layers, before shutdown. Kept queued volume-root permission changes on their original directory when the caller disconnects or shuts down.
 - Preserved ownership and permission bits for copied backup files and directories.

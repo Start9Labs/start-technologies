@@ -17,6 +17,7 @@ use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::mounts::confined_relative;
 use crate::util::FromStrParser;
+use crate::util::cleanup::run_filesystem_blocking;
 use crate::util::io::blocking_fs;
 use crate::volume::data_dir;
 use crate::{DATA_DIR, ImageId, VolumeId};
@@ -71,7 +72,7 @@ pub async fn destroy_subcontainer_fs(
                 .or_not_found("lxc container")?
                 .pid()
                 .await?;
-            tokio::task::spawn_blocking(move || {
+            run_filesystem_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
                 sync::kill_init(
@@ -405,7 +406,7 @@ pub async fn create_subcontainer_fs(
             )?;
             let attachment_lease = lease.clone();
             let context = context.clone();
-            let (layers, persist, lease) = tokio::task::spawn_blocking(move || {
+            let (layers, persist, lease) = run_filesystem_blocking(move || {
                 let (layers, persist) =
                     prepare_volume_layers(&context.seed.persistent_container, &layers, persist)?;
                 Ok::<_, Error>((layers, persist, lease))
@@ -427,7 +428,7 @@ pub async fn create_subcontainer_fs(
         let hosts = format!(
             "127.0.0.1\tlocalhost\n127.0.1.1\t{container_guid}\n::1\tlocalhost ip6-localhost ip6-loopback\n"
         );
-        let overlay = tokio::task::spawn_blocking(move || {
+        let overlay = run_filesystem_blocking(move || {
             let root = confined_fs::Dir::open(overlay.path())?;
             let id = crate::lxc::BASE_IDMAP.to_id;
             let populate = move || {

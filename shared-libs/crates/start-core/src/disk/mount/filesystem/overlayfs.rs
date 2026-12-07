@@ -159,7 +159,7 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
         .with_kind(ErrorKind::Unknown)?
     }
     /// Mounts pinned lower layers over the base and then any host layers.
-    /// The worker owns the inputs until the kernel returns a detached mount.
+    /// Construction and disposal retain backing guards and leases across caller cancellation.
     pub(crate) async fn mount_pinned_layers<P: AsRef<Path> + Sync>(
         pre: Vec<OwnedFd>,
         guard: G,
@@ -172,53 +172,61 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
             Temporary(TmpDir),
             Persistent(PersistentOverlayUpper),
         }
-        let upper = match persist {
-            Some(layer) => Upper::Persistent(layer),
-            None => Upper::Temporary(TmpDir::new().await?),
-        };
         let post = post
             .iter()
             .map(|p| p.as_ref().to_owned())
             .collect::<Vec<_>>();
-        let (pending, guard, upper) = tokio::task::spawn_blocking(move || {
-            let pin = |p: &Path| syscall::open_beneath(p, Path::new(""));
-            let base = pin(guard.path())?;
-            let post = post.iter().map(|p| pin(p)).collect::<Result<Vec<_>, _>>()?;
-            let lower = pre
-                .into_iter()
-                .chain([base])
-                .chain(post)
-                .collect::<Vec<_>>();
-            let (mount, upper) = match upper {
-                Upper::Temporary(dir) => {
-                    let (upper, work) = (dir.join("upper"), dir.join("work"));
-                    std::fs::create_dir(&upper)?;
-                    std::fs::create_dir(&work)?;
-                    let mount =
-                        syscall::create_overlay(&lower, pin(&upper)?.as_fd(), pin(&work)?.as_fd())?;
-                    (mount, Some(dir))
-                }
-                Upper::Persistent(PersistentOverlayUpper {
-                    upper,
-                    work,
-                    creator_id,
-                }) => {
-                    let mount = syscall::with_fs_ids(creator_id, creator_id, move || {
-                        syscall::create_overlay(&lower, upper.as_fd(), work.as_fd())
-                    })?;
-                    (mount, None)
-                }
+        let mountpoint = mountpoint.to_owned();
+        spawn_filesystem_cleanup(async move {
+            let upper = match persist {
+                Some(layer) => Upper::Persistent(layer),
+                None => Upper::Temporary(TmpDir::new().await?),
             };
-            Ok::<_, Error>(((mount, lease), guard, upper))
+            let (pending, guard, upper) = tokio::task::spawn_blocking(move || {
+                let pin = |p: &Path| syscall::open_beneath(p, Path::new(""));
+                let base = pin(guard.path())?;
+                let post = post.iter().map(|p| pin(p)).collect::<Result<Vec<_>, _>>()?;
+                let lower = pre
+                    .into_iter()
+                    .chain([base])
+                    .chain(post)
+                    .collect::<Vec<_>>();
+                let (mount, upper) = match upper {
+                    Upper::Temporary(dir) => {
+                        let (upper, work) = (dir.join("upper"), dir.join("work"));
+                        std::fs::create_dir(&upper)?;
+                        std::fs::create_dir(&work)?;
+                        let mount = syscall::create_overlay(
+                            &lower,
+                            pin(&upper)?.as_fd(),
+                            pin(&work)?.as_fd(),
+                        )?;
+                        (mount, Some(dir))
+                    }
+                    Upper::Persistent(PersistentOverlayUpper {
+                        upper,
+                        work,
+                        creator_id,
+                    }) => {
+                        let mount = syscall::with_fs_ids(creator_id, creator_id, move || {
+                            syscall::create_overlay(&lower, upper.as_fd(), work.as_fd())
+                        })?;
+                        (mount, None)
+                    }
+                };
+                Ok::<_, Error>(((mount, lease), guard, upper))
+            })
+            .await
+            .with_kind(ErrorKind::Unknown)??;
+            let inner_guard = MountGuard::attach_detached(pending, &mountpoint).await?;
+            Ok(Self {
+                lower: Some(guard),
+                upper,
+                inner_guard,
+            })
         })
         .await
-        .with_kind(ErrorKind::Unknown)??;
-        let inner_guard = MountGuard::attach_detached(pending, mountpoint).await?;
-        Ok(Self {
-            lower: Some(guard),
-            upper,
-            inner_guard,
-        })
+        .with_kind(ErrorKind::Unknown)?
     }
     pub async fn mount(lower: G, mountpoint: impl AsRef<Path>) -> Result<Self, Error> {
         Self::mount_layers::<&Path>(&[], lower, &[], mountpoint).await

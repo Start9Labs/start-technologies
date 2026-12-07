@@ -113,3 +113,93 @@ async fn cancelled_overlay_construction_retains_its_attempt_and_backing() {
         assert!(root.join(marker).exists(), "missing {marker}");
     }
 }
+
+#[test]
+fn cancelled_pinned_overlay_construction_joins_queued_work_and_releases_claims() {
+    #[derive(Debug)]
+    struct Directory {
+        path: PathBuf,
+        dropped: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = self.dropped.take().unwrap().send(());
+        }
+    }
+    impl GenericMountGuard for Directory {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+        async fn unmount(self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    #[derive(Debug)]
+    struct Claim(Arc<AtomicBool>);
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+        wait_for_filesystem_cleanup().await;
+        let root = tempfile::tempdir().unwrap();
+        let upper = std::fs::File::open(root.path()).unwrap();
+        let work = upper.try_clone().unwrap();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = held.recv();
+        });
+        waiting.await.unwrap();
+        let release_on_exit = GeneralBoxedGuard::new(move || drop(release));
+        let (dropped, backing_released) = tokio::sync::oneshot::channel();
+        let claim_released = Arc::new(AtomicBool::new(false));
+        let lower = Directory {
+            path: root.path().join("absent-lower"),
+            dropped: Some(dropped),
+        };
+        let lease: MountLease = Arc::new(Claim(claim_released.clone()));
+        let target = root.path().join("overlay");
+        let mut caller = Box::pin(OverlayGuard::mount_pinned_layers::<&Path>(
+            Vec::new(),
+            lower,
+            &[],
+            Some(PersistentOverlayUpper {
+                upper: upper.into(),
+                work: work.into(),
+                creator_id: 0,
+            }),
+            lease,
+            &target,
+        ));
+        assert!(futures::poll!(&mut caller).is_pending());
+        drop(caller);
+        let drain = wait_for_filesystem_cleanup();
+        tokio::pin!(drain);
+        let retained = futures::poll!(&mut drain).is_pending();
+        assert!(!claim_released.load(Ordering::SeqCst));
+        drop(release_on_exit);
+        blocker.await.unwrap();
+        if retained {
+            tokio::time::timeout(Duration::from_secs(3), &mut drain)
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(3), backing_released)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(retained, "cleanup did not join pinned overlay construction");
+        assert!(claim_released.load(Ordering::SeqCst));
+        assert!(!target.exists());
+    });
+}
