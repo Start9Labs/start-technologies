@@ -1690,6 +1690,12 @@ export const Api = {
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
+        'rotate-keys': {
+          _PARAMS: /* @__PURE__ */ ShowConfigParams,
+          _RETURN: /* @__PURE__ */ z.string(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
         'set-auto-port-forward': {
           _PARAMS: /* @__PURE__ */ SetAutoPortForwardParams,
           _RETURN: /* @__PURE__ */ z.null(),
