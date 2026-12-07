@@ -1,19 +1,11 @@
 name: Relock the SDK on package preview branches
 
 # A package's `preview` and `preview/<base>` branches pin an @start9labs/start-sdk
-# version without an integrity hash while npm does not serve it. This keeps
-# their package-lock.json in step with the SDK master builds, and records the
-# published tarball once npm serves the version, so a preview PR merges after
-# publication with no hand relock. The nightly run is what notices publication.
+# version without an integrity hash while npm does not serve it. Once npm serves
+# it, this commits the lock of the published tarball, so a preview PR merges
+# after publication with no hand relock. Dispatch it after publishing to skip
+# the wait for the nightly run.
 on:
-  push:
-    branches: [master]
-    paths:
-      - 'projects/start-sdk/**'
-      - 'shared-libs/ts-modules/start-core/**'
-      - '!projects/start-sdk/docs/**'
-      - '.github/workflows/preview-sdk-relock.yml'
-      - '.github/scripts/relock-previews.mjs'
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -51,11 +43,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.17.0'
-
-      - name: Build the unpublished SDK tarball
-        # Published pins do not depend on this build.
-        continue-on-error: true
-        run: make -C projects/start-sdk start-sdk.tgz
 
       - uses: actions/create-github-app-token@v2
         if: matrix.forge == 'github'

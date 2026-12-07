@@ -123,10 +123,6 @@ export async function buildSdk(version, { sdkSource, scratch }) {
     `${sdkName} ${version} is not published; building it from ${builder}.`,
   )
   await run('make', ['-C', sdk, 'start-sdk.tgz'])
-  return sdkFromTarball(version, sdk, builder)
-}
-
-export function sdkFromTarball(version, sdk, builder = sdk) {
   const built = JSON.parse(
     execFileSync(
       'tar',

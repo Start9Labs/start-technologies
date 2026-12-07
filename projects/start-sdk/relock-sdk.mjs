@@ -1,24 +1,21 @@
 #!/usr/bin/env node
+// Usage: node relock-sdk.mjs
+// Records the published @start9labs/start-sdk in the package-lock.json of the
+// service package in the working directory, once npm serves a version the lock
+// pins without an integrity hash.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { parseArgs } from 'node:util'
 import {
-  buildSdk,
   Failure,
   forgetSdk,
   isPublished,
   lockPath,
-  overlayNpm,
   requireSdkPin,
   run,
   runMain,
-  sdkFromTarball,
   sdkName,
   unhashedSdkPin,
   writeJson,
 } from './sdk-pin.mjs'
-
-const { values } = parseArgs({ options: { 'prebuilt-sdk': { type: 'string' } } })
-const prebuiltSdk = values['prebuilt-sdk']
 
 // npm records the SDK's bundled dependencies only after extracting it.
 const maxInstalls = 3
@@ -31,19 +28,16 @@ async function main() {
     console.log(`${lockPath} pins no unpublished ${sdkName}.`)
     return
   }
+  if (!isPublished(pin)) {
+    console.log(`npm does not serve ${sdkName} ${pin} yet.`)
+    return
+  }
   forgetSdk(lock.packages)
-  const published = isPublished(pin)
-  const npm = published
-    ? ['npm']
-    : overlayNpm(
-        prebuiltSdk ? sdkFromTarball(pin, prebuiltSdk) : await buildSdk(pin, {}),
-      )
   try {
     writeJson(lockPath, lock)
     for (let install = 0; install < maxInstalls; install++) {
       const before = readFileSync(lockPath, 'utf8')
-      await run(npm[0], [
-        ...npm.slice(1),
+      await run('npm', [
         'install',
         '--ignore-scripts',
         '--no-audit',
@@ -51,8 +45,7 @@ async function main() {
       ])
       const after = readFileSync(lockPath, 'utf8')
       if (after === before) {
-        const entry = requireSdkPin(JSON.parse(after), pin)
-        if (published && !entry.integrity)
+        if (!requireSdkPin(JSON.parse(after), pin).integrity)
           throw new Failure(
             `${lockPath} lacks integrity for published ${sdkName} ${pin}`,
           )

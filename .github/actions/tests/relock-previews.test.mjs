@@ -90,7 +90,10 @@ function createRepository(dir, name, branches, lock = true) {
       join(work, 'package-lock.json'),
       JSON.stringify({ packages: { [sdkPath]: { version: '5.0.0' } } }),
     )
-  writeFileSync(join(work, 'package.json'), JSON.stringify({ repository: name }))
+  writeFileSync(
+    join(work, 'package.json'),
+    JSON.stringify({ repository: name }),
+  )
   git(work, 'add', '.')
   git(work, 'commit', '-qm', 'init')
   for (const branch of branches) git(work, 'branch', branch)

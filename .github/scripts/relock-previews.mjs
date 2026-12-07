@@ -224,8 +224,6 @@ function resolveLock(dir) {
     `node:${process.versions.node}-bookworm`,
     'node',
     '/sdk/relock-sdk.mjs',
-    '--prebuilt-sdk',
-    '/sdk',
   ])
 }
 
