@@ -816,7 +816,7 @@ cmd_release
   )
 })
 
-test('resume requires a drafted release with notes, inline changelog and attachment', t => {
+test('resume requires uploaded notes and changelog with an inline changelog', t => {
   const { root, env, run, git, commit, nodeExecutable, write } =
     releaseFixture(t)
   git('init', '-q')
@@ -840,13 +840,24 @@ detect_progress
 printf '%s %s' "\${DONE[create-gh-release]:-draft}" "\${DONE[publish-gh-release]:-publish}"
 `
   const summary = '<summary>Full changelog</summary>'
-  const assets = [{ name: 'CHANGELOG.md' }, { name: 'release-notes.json' }]
+  const assets = ['CHANGELOG.md', 'release-notes.json'].map(name => ({
+    name,
+    state: 'uploaded',
+  }))
   for (const [metadata, expected] of [
     [null, 'draft publish'],
     [{ isDraft: false, assets: [], body: '' }, 'draft publish'],
     [{ isDraft: false, assets, body: MAIN }, 'draft publish'],
     [{ isDraft: false, assets: [], body: summary }, 'draft publish'],
     [{ isDraft: false, assets: [assets[0]], body: summary }, 'draft publish'],
+    ...assets.map(asset => [
+      {
+        isDraft: true,
+        assets: assets.map(a => (a === asset ? { ...a, state: 'starter' } : a)),
+        body: summary,
+      },
+      'draft publish',
+    ]),
     [{ isDraft: true, assets, body: summary }, '1 publish'],
     [{ isDraft: false, assets, body: summary }, '1 1'],
   ]) {
@@ -855,6 +866,23 @@ printf '%s %s' "\${DONE[create-gh-release]:-draft}" "\${DONE[publish-gh-release]
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, expected)
   }
+})
+
+test('an empty notes download does not supply a release notes bundle', t => {
+  const { run } = releaseFixture(t)
+  const result = run(
+    'bash',
+    [
+      '-c',
+      `
+source <(awk '/^SUBCOMMAND=/{exit} {print}' scripts/manage-release.sh)
+TAG=start-wrt/v1.2.3
+gh() { : > "\${@: -2:1}"; }
+download_notes_bundle release-notes.json`,
+    ],
+    { encoding: 'utf8' },
+  )
+  assert.equal(result.status, 1, result.stderr)
 })
 
 test('the notes editor is VISUAL, EDITOR, then sensible-editor', t => {
