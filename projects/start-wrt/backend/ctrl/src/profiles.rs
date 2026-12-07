@@ -544,41 +544,55 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
 }
 
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
+    let (changed, interfaces) = rewrite_dns_forwarding_at(&ctx.uci_root()).await?;
+    if changed && ctx.effectful() {
+        for interface in &interfaces {
+            crate::dns_inject::ensure_hosts_file(interface).await;
+        }
+        crate::published_ports::reload_firewall_wait().await?;
+        crate::devices::reload_dnsmasq();
+    }
+    Ok(())
+}
+
+/// Reloads the firewall and dnsmasq even when the config was already current.
+pub(crate) async fn establish_dns_forwarding(uci_root: &Path) -> Result<(), Error> {
+    let (_, interfaces) = rewrite_dns_forwarding_at(uci_root).await?;
+    for interface in &interfaces {
+        crate::dns_inject::ensure_hosts_file(interface).await;
+    }
+    crate::published_ports::reload_firewall_wait().await?;
+    crate::devices::reload_dnsmasq_checked().await
+}
+
+/// Whether the write changed anything, and every profile interface.
+async fn rewrite_dns_forwarding_at(uci_root: &Path) -> Result<(bool, Vec<String>), Error> {
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(
-            ctx.uci_root(),
+            uci_root,
             &arena,
             &["startwrt", "network", "dhcp", "firewall"],
         )
         .await?;
         let before = dns_forwarding_snapshot(&cfgs);
         rewrite_all_dns_forwarding(&mut cfgs)?;
-        if dns_forwarding_snapshot(&cfgs) == before {
-            return Ok(());
-        }
         let interfaces: Vec<String> = cfgs["startwrt"]
             .sections
             .iter()
             .filter_map(|s| s.get::<UciProfile>().ok())
             .map(|p| p.interface)
             .collect();
-        match dump_all(ctx.uci_root(), cfgs).await {
+        if dns_forwarding_snapshot(&cfgs) == before {
+            return Ok((false, interfaces));
+        }
+        match dump_all(uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
             }
             Err(err) => return Err(err.into()),
-            Ok(()) => {
-                if ctx.effectful() {
-                    for interface in &interfaces {
-                        crate::dns_inject::ensure_hosts_file(interface).await;
-                    }
-                    crate::published_ports::reload_firewall_wait().await?;
-                    crate::devices::reload_dnsmasq();
-                }
-                return Ok(());
-            }
+            Ok(()) => return Ok((true, interfaces)),
         }
     }
 }
@@ -637,7 +651,7 @@ fn reconcile_dns_redirect(
 
 /// Every firewall section a profile generates is named with this prefix; a
 /// profile save leaves sections without it in place.
-fn owned_prefix(interface: &str) -> String {
+pub(crate) fn owned_prefix(interface: &str) -> String {
     format!("profile_{interface}_")
 }
 
@@ -3263,7 +3277,8 @@ impl Lookup {
 /// not create VLANs, bridge-vlans, or modify network topology.
 ///
 /// Idempotent: returns `Ok(())` immediately if a LAN owner profile already exists.
-pub async fn bootstrap_admin_profile(uci_root: &str) -> Result<(), Error> {
+pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let uci_root = uci_root.as_ref();
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root, &arena, &["startwrt"]).await?;
 

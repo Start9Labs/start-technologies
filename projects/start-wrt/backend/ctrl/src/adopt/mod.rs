@@ -881,6 +881,7 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     }
     reload_services(&report).await?;
     migrated?;
+    establish_policy(uci_root).await?;
     if report.first_adopt {
         effects::start_services().await;
     } else {
@@ -895,6 +896,17 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
         tracing::warn!("adopt: guest portal teardown: {e}");
     }
     Ok(report)
+}
+
+/// The profile policy an adopted router reports, live before adoption is recorded.
+async fn establish_policy(uci_root: &Path) -> Result<(), Error> {
+    let uci_root = uci_root.to_owned();
+    // The writers hold a uciedit `Arena` across awaits, which RPC futures cannot.
+    crate::port_control::uci_task(move || async move {
+        crate::profiles::bootstrap_admin_profile(&uci_root).await?;
+        crate::profiles::establish_dns_forwarding(&uci_root).await
+    })
+    .await
 }
 
 async fn reload_services(report: &AdoptReport) -> Result<(), Error> {
@@ -1758,7 +1770,10 @@ mod tests {
     async fn confirming_applies_only_the_reviewed_plan() {
         let (_tmp, uci_root, state) = setup();
         let preview = Options::PREVIEW;
-        let reviewed = adopt_configs(&uci_root, &state, preview).await.unwrap().plan;
+        let reviewed = adopt_configs(&uci_root, &state, preview)
+            .await
+            .unwrap()
+            .plan;
         append_cfg(
             &uci_root,
             "firewall",
@@ -1776,7 +1791,10 @@ mod tests {
         assert!(error.to_string().contains("changed since"), "{error}");
         assert_eq!(read(&uci_root, "firewall"), edited);
 
-        let reviewed = adopt_configs(&uci_root, &state, preview).await.unwrap().plan;
+        let reviewed = adopt_configs(&uci_root, &state, preview)
+            .await
+            .unwrap()
+            .plan;
         adopt_configs(&uci_root, &state, confirm(reviewed))
             .await
             .unwrap();
@@ -2203,18 +2221,131 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repair_does_not_ask_again() {
+    async fn a_repair_refuses_wan_admin_access_remote_access_does_not_own() {
         let (_tmp, uci_root, state) = setup();
         adopt(&uci_root, &state).await;
-        let firewall = read(&uci_root, "firewall");
-        std::fs::write(
-            uci_root.join("firewall"),
-            format!("{firewall}\nconfig rule\n\toption name 'Allow-SSH-WAN'\n\toption src 'wan'\n\toption dest_port '22'\n\toption target 'ACCEPT'\n"),
-        )
-        .unwrap();
-        let report = adopt(&uci_root, &state).await;
-        assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config rule\n\toption name 'Allow-SSH-WAN'\n\toption src 'wan'\n\toption dest_port '22'\n\toption target 'ACCEPT'\n",
+        );
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        assert!(!preview.first_adopt);
+        assert_eq!(preview.conflicts.len(), 1, "{:?}", preview.conflicts);
+        assert!(preview.conflicts[0].found.contains("SSH (22)"));
+        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
         assert!(read(&uci_root, "firewall").contains("Allow-SSH-WAN"));
+
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert!(!read(&uci_root, "firewall").contains("Allow-SSH-WAN"));
+    }
+
+    fn lan_wan_forwardings(uci_root: &Path) -> Vec<Option<String>> {
+        let text = read(uci_root, "firewall");
+        let arena = Arena::new();
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        firewall
+            .sections
+            .iter()
+            .filter(|s| {
+                s.ty() == "forwarding"
+                    && s.option("src").as_deref() == Some("lan")
+                    && s.option("dest").as_deref() == Some("wan")
+            })
+            .map(|s| s.name().map(|n| n.into_owned()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_lan_wan_forwarding_the_admin_profile_cannot_own_needs_consent() {
+        let (_tmp, uci_root, state) = setup();
+        append_stock(
+            &uci_root,
+            "firewall",
+            "config forwarding\n\toption name 'lan-wan-v4'\n\toption src 'lan'\n\toption dest 'wan'\n\toption family 'ipv4'\n\n\
+             config rule\n\toption name 'lan-out'\n\toption src 'lan'\n\toption dest 'wan'\n\toption target 'ACCEPT'\n",
+        );
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        let found: Vec<&str> = preview.conflicts.iter().map(|c| c.found.as_str()).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("forwarding 'lan-wan-v4'"), "{found:?}");
+        assert!(found[1].contains("rule 'lan-out'"), "{found:?}");
+        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        record_adopted(&uci_root).await.unwrap();
+        let firewall = read(&uci_root, "firewall");
+        assert!(!firewall.contains("lan-wan-v4"), "{firewall}");
+        assert!(!firewall.contains("lan-out"), "{firewall}");
+        assert_eq!(
+            lan_wan_forwardings(&uci_root),
+            [Some("profile_lan_wan".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repair_refuses_a_forwarding_around_wan_access_none() {
+        let (_tmp, uci_root, state) = setup();
+        adopt(&uci_root, &state).await;
+        crate::profiles::bootstrap_admin_profile(&uci_root)
+            .await
+            .unwrap();
+        let startwrt = read(&uci_root, "startwrt")
+            .replace("option wan_access 'all'", "option wan_access 'none'");
+        assert!(startwrt.contains("'none'"), "{startwrt}");
+        std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
+        let firewall = read(&uci_root, "firewall");
+        let anonymous = firewall
+            .replace("forwarding 'profile_lan_wan'", "forwarding")
+            .replace("forwarding profile_lan_wan", "forwarding");
+        assert_ne!(anonymous, firewall);
+        std::fs::write(uci_root.join("firewall"), &anonymous).unwrap();
+
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        assert_eq!(preview.conflicts.len(), 1, "{:?}", preview.conflicts);
+        assert_eq!(
+            preview.conflicts[0].remedy.as_deref(),
+            Some("remove an unnamed lan → wan forwarding")
+        );
+        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+        assert_eq!(lan_wan_forwardings(&uci_root), [None]);
+
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert!(lan_wan_forwardings(&uci_root).is_empty());
+    }
+
+    #[tokio::test]
+    async fn forwarding_every_zone_by_default_needs_consent() {
+        let (_tmp, uci_root, state) = setup();
+        write_cfg(&uci_root, "firewall", |fw| {
+            fw.replacen("option forward\t\tREJECT", "option forward\t\tACCEPT", 1)
+        });
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        assert_eq!(preview.conflicts.len(), 1, "{:?}", preview.conflicts);
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        let arena = Arena::new();
+        let text = read(&uci_root, "firewall");
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        assert_eq!(
+            firewall_defaults_forward(&firewall).as_deref(),
+            Some("REJECT")
+        );
+    }
+
+    fn firewall_defaults_forward(firewall: &uciedit::Config<'_>) -> Option<String> {
+        firewall
+            .sections
+            .iter()
+            .find(|s| s.ty() == "defaults")
+            .and_then(|s| s.option("forward").map(|v| v.into_owned()))
     }
 
     fn write_cfg(uci_root: &Path, name: &str, mutate: impl FnOnce(&str) -> String) {

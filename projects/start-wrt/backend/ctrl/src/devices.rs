@@ -505,13 +505,24 @@ const DNSMASQ_STAMP_DIR: &str = "/var/run";
 /// and every instance reads the shared hosts directory, so a removed profile's
 /// gateway kept answering for the router's name.
 pub(crate) async fn reload_dnsmasq_now() {
+    if let Err(e) = reload_dnsmasq_checked().await {
+        tracing::error!("{e}");
+    }
+}
+
+pub(crate) async fn reload_dnsmasq_checked() -> Result<(), Error> {
     purge_removed_dnsmasq_instances().await;
-    if let Err(e) =
+    let status =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("reload"))
             .await
-    {
-        tracing::error!("failed to reload dnsmasq: {e}");
+            .map_err(|e| Error::new(eyre!("failed to reload dnsmasq: {e}"), ErrorKind::Network))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("dnsmasq reload failed: {status}"),
+            ErrorKind::Network,
+        ));
     }
+    Ok(())
 }
 
 async fn purge_removed_dnsmasq_instances() {

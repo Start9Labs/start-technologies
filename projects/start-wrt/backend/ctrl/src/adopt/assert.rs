@@ -43,6 +43,7 @@ pub fn assert_all<'a>(
         assert_dhcp(cfgs, arena, first_adopt, resolve, report)?;
         assert_firewall(cfgs, first_adopt, resolve, report)?;
     }
+    assert_wan_access(cfgs, resolve, report);
     assert_luci_proxy(cfgs, report);
     assert_nlbwmon(cfgs, report);
     assert_upnpd(cfgs, resolve, report);
@@ -698,6 +699,8 @@ fn assert_firewall(
     resolve: bool,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
+    let wan_none =
+        crate::profiles::without_wan_access(&cfgs[super::STARTWRT_CONFIG]).contains(LAN_INTERFACE);
     let cfg = &mut cfgs["firewall"];
     if firewall_defaults(cfg)
         .and_then(|defaults| defaults.option("auto_includes"))
@@ -786,40 +789,153 @@ fn assert_firewall(
     }
 
     if let Some(lan) = lan_zone {
-        let name = crate::profiles::wan_forwarding_name(LAN_INTERFACE);
-        let forwards = |s: &Section<'_>| {
-            s.ty() == "forwarding"
-                && s.option("src").as_deref() == Some(lan.as_str())
-                && s.option("dest").as_deref() == Some("wan")
-        };
-        let mut existing = cfg.sections.iter_mut().filter(|s| forwards(s));
-        if let Some(forward) = existing.next() {
-            if first_adopt
-                && existing.next().is_none()
-                && forward.name().is_none()
-                && ["enabled", "family", "name"]
-                    .iter()
-                    .all(|option| forward.option(option).is_none())
-            {
-                forward.set_name(&name);
-                report.note(
-                    "firewall",
-                    format!("the Admin profile manages {lan} → wan forwarding"),
-                );
-            }
-        } else if created.is_some() {
-            cfg.append(
-                &FirewallForwarding {
-                    src: lan.clone(),
-                    dest: "wan".into(),
-                },
-                Some(&name),
-            )?;
-            report.note("firewall", format!("created forwarding {lan} → wan"));
-        }
+        assert_lan_egress(
+            cfg,
+            &lan,
+            first_adopt,
+            created.is_some(),
+            wan_none,
+            resolve,
+            report,
+        )?;
     }
     if report.touched("firewall") {
         report.reload.firewall = true;
+    }
+    Ok(())
+}
+
+const EGRESS_NEEDS: &str = "LAN traffic to the WAN governed by the Admin profile's WAN Access \
+                            setting";
+
+/// The LAN reaches the WAN only through the Admin profile's forwarding and rules.
+fn assert_lan_egress(
+    cfg: &mut uciedit::Config<'_>,
+    lan: &str,
+    first_adopt: bool,
+    created_zone: bool,
+    wan_none: bool,
+    resolve: bool,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    let owned = crate::profiles::wan_forwarding_name(LAN_INTERFACE);
+    let prefix = crate::profiles::owned_prefix(LAN_INTERFACE);
+    let unowned = |s: &Section<'_>, ty: &str| {
+        s.ty() == ty
+            && !s.name().is_some_and(|n| n.starts_with(&prefix))
+            && !s.option("enabled").is_some_and(|v| fw4_disabled(&v))
+            && s.option("src").is_some_and(|src| src == lan || src == "*")
+            && s.option("dest")
+                .is_some_and(|dest| dest == "wan" || dest == "*")
+    };
+    let mut has_owned = cfg
+        .sections
+        .iter()
+        .any(|s| s.ty() == "forwarding" && s.name().as_deref() == Some(owned.as_str()));
+    let mut forwardings: Vec<usize> = (0..cfg.sections.len())
+        .filter(|i| unowned(&cfg.sections[*i], "forwarding"))
+        .collect();
+    let stock: Vec<usize> = forwardings
+        .iter()
+        .copied()
+        .filter(|i| {
+            let forward = &cfg.sections[*i];
+            forward.name().is_none()
+                && forward.option("src").as_deref() == Some(lan)
+                && forward.option("dest").as_deref() == Some("wan")
+                && ["enabled", "family", "name"]
+                    .iter()
+                    .all(|option| forward.option(option).is_none())
+        })
+        .collect();
+    if let ([one], true, false) = (stock.as_slice(), first_adopt, has_owned) {
+        cfg.sections[*one].set_name(&owned);
+        report.note(
+            "firewall",
+            format!("the Admin profile manages {lan} → wan forwarding"),
+        );
+        has_owned = true;
+        forwardings.retain(|i| i != one);
+    }
+    if forwardings.is_empty() && !has_owned && created_zone {
+        cfg.append(
+            &FirewallForwarding {
+                src: lan.into(),
+                dest: "wan".into(),
+            },
+            Some(&owned),
+        )?;
+        report.note("firewall", format!("created forwarding {lan} → wan"));
+    }
+    let replace = !forwardings.is_empty() && !has_owned && !wan_none;
+
+    let rules = (0..cfg.sections.len()).filter(|i| {
+        unowned(&cfg.sections[*i], "rule")
+            && cfg.sections[*i]
+                .option("target")
+                .is_some_and(|t| t.eq_ignore_ascii_case("ACCEPT"))
+    });
+    let mut removed: Vec<(usize, String)> = forwardings
+        .iter()
+        .map(|&index| {
+            let section = &cfg.sections[index];
+            let label = match section.option("name").or_else(|| section.name()) {
+                Some(name) => format!("forwarding '{name}'"),
+                None => format!("an unnamed {lan} → wan forwarding"),
+            };
+            (index, label)
+        })
+        .collect();
+    removed.extend(rules.map(|index| (index, rule_label(&cfg.sections[index]))));
+    for (_, label) in &removed {
+        let remedy = match replace {
+            true => format!("remove {label}; the Admin profile forwards {lan} → wan instead"),
+            false => format!("remove {label}"),
+        };
+        report.conflict(
+            "firewall",
+            format!("{label} lets {lan} traffic reach the WAN outside StartWRT's profiles"),
+            EGRESS_NEEDS,
+            Some(remedy),
+        );
+    }
+    let default_forward = firewall_defaults(cfg)
+        .and_then(|s| s.option("forward"))
+        .is_some_and(|forward| forward.eq_ignore_ascii_case("ACCEPT"));
+    if default_forward {
+        report.conflict(
+            "firewall",
+            "the firewall forwards every connection between zones by default".into(),
+            EGRESS_NEEDS,
+            Some("set the firewall's default forward policy to REJECT, OpenWrt's default".into()),
+        );
+    }
+    if !resolve {
+        return Ok(());
+    }
+    if default_forward {
+        if let Some(defaults) = cfg.sections.iter_mut().find(|s| s.ty() == "defaults") {
+            defaults.set_option("forward", "REJECT");
+            report.note("firewall", "defaults: forward REJECT");
+        }
+    }
+    removed.sort_unstable_by_key(|(index, _)| *index);
+    for (index, label) in removed.into_iter().rev() {
+        cfg.sections.remove(index);
+        report.note("firewall", format!("removed {label}"));
+    }
+    if replace {
+        cfg.append(
+            &FirewallForwarding {
+                src: lan.into(),
+                dest: "wan".into(),
+            },
+            Some(&owned),
+        )?;
+        report.note(
+            "firewall",
+            format!("the Admin profile manages {lan} → wan forwarding"),
+        );
     }
     Ok(())
 }
@@ -996,7 +1112,6 @@ fn assert_user_settings(
 ) -> Result<(), Error> {
     assert_reservation_names(cfgs, resolve, report)?;
     assert_dhcp_scripts(cfgs, resolve, report);
-    assert_wan_access(cfgs, resolve, report);
     assert_forward_rules(cfgs, report);
     Ok(())
 }
@@ -1077,7 +1192,8 @@ fn fw4_disabled(value: &str) -> bool {
     matches!(value, "0" | "off" | "false" | "no")
 }
 
-/// Every Remote Access mode closes WAN SSH sessions it does not admit.
+/// Every Remote Access mode closes WAN SSH sessions it does not admit. A
+/// repair asks again.
 fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
     const NEEDS: &str = "WAN access to the router through StartWRT's Remote Access setting, \
                          which starts at Never";
