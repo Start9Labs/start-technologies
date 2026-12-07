@@ -103,7 +103,7 @@ By default, subcontainers share `/dev` and `/sys` with the host. Setting `shared
 
 Volume layers require StartOS 0.4.3 or later. Keep the SDK's default OS version or declare at least `0.4.3` in the manifest.
 
-A `VolumePath` names a path in one of the package's volumes: `{ volume: sdk.volumes.main, subpath: 'drivers' }`. Use `subpath: null` for the whole volume with `layers` or `mountVolume`.
+A `VolumePath` names a path in one of the package's volumes: `{ volume: sdk.volumes.main, subpath: 'drivers' }`. Use `subpath: null` for the whole volume.
 
 A subcontainer's root is an overlay of its image. Writes normally land in a temporary layer that is discarded when the subcontainer is destroyed. `persist` keeps that writable layer in a directory of one of your volumes instead, and `layers` stacks such directories, read-only, over the image of later subcontainers. Together they let a package extend an image at runtime — installing libraries or drivers with the image's own package manager — and reuse the result:
 

@@ -1,7 +1,7 @@
 import * as T from '@start9labs/start-core/types'
 import { posix } from 'path'
 import { MountOptions, SharedVolumeMountOptions } from '../util/SubContainer'
-import { VolumePath, volumePathParams } from '../util/Volume'
+import { Volume } from '../util/Volume'
 
 type MountArray = { mountpoint: string; options: MountOptions }[]
 
@@ -49,10 +49,12 @@ function normalizeIdmap(
   }))
 }
 
-type VolumeOpts<Manifest extends T.SDKManifest> = VolumePath<Manifest> & {
+type VolumeOpts<Manifest extends T.SDKManifest> = {
+  /** The volume to mount, such as `sdk.volumes.main` */
+  volume: Volume<Manifest['volumes'][number]>
   /** Whether or not the resource should be readonly for this subcontainer */
   readonly: boolean
-} & Omit<SharedOptions, 'subpath'>
+} & SharedOptions
 
 type DependencyOpts<Manifest extends T.SDKManifest> = {
   /** The ID of the dependency */
@@ -177,7 +179,8 @@ export class Mounts<Manifest extends T.SDKManifest> {
           mountpoint: v.mountpoint,
           options: {
             type: 'volume',
-            ...volumePathParams(v),
+            volumeId: v.volume.id,
+            subpath: v.subpath,
             readonly: v.readonly,
             filetype: v.type ?? 'directory',
             idmap: normalizeIdmap(v.idmap),
