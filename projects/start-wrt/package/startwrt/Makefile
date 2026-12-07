@@ -157,8 +157,7 @@ define Package/startwrt/prerm
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 $(STARTWRT_PACKAGES_SH)
 [ "$$(uci -q get startwrt.install.mode)" = apk ] || exit 0
-touch $$removing
-rm -f $$held_before
+rm -f $$held_before $$removing
 . /usr/share/startwrt/packages.sh
 /etc/init.d/startwrt stop 2>/dev/null
 /etc/init.d/startwrt disable 2>/dev/null
@@ -225,6 +224,7 @@ done
 /etc/init.d/uhttpd restart 2>/dev/null
 # A reinstall resumes the adopted configuration with StartWRT's state, identity and CA.
 if [ -n "$$adopted" ]; then
+	touch $$removing
 	# The next install saves the two files this removal put back.
 	rm -f $$snapshot/uhttpd $$snapshot/luci
 	sed -i '/^uhttpd /d; /^luci /d' $$snapshot/.manifest 2>/dev/null
@@ -250,26 +250,24 @@ for entry in $$dependency_configs; do
 	rm -f /etc/config/$$config.apk-new
 	echo "$$arrived" | grep -qxF $$config && rm -f /etc/config/$$config
 done
-only_startwrt nlbwmon && echo "$$arrived" | grep -qxF nlbwmon && rm -rf /etc/nlbwmon
-# Remote Access and the schedules' blocks have no owner once the package leaves.
-uci -q -X show firewall | sed -nE \
-	"s/^firewall\.([^.=]+)\.name='(startwrt_remote_|sched_)[^']*'$$/\1/p; s/^firewall\.((startwrt_remote_|sched_)[^.=]*)=rule$$/\1/p" |
-	sort -u | while read -r section; do uci -q delete firewall.$$section; done
-uci -q commit firewall
-# A Wi-Fi blackout in progress ends with its schedule.
-blackout=
-grep -q '# start-wrt-wifi-blackout' /etc/crontabs/root 2>/dev/null && blackout=1
-if [ -f /etc/crontabs/root ]; then
-	sed -i '/# start-wrt-/d' /etc/crontabs/root
-	[ -s /etc/crontabs/root ] || rm -f /etc/crontabs/root
-	/etc/init.d/cron restart 2>/dev/null
-fi
-[ -n "$$blackout" ] && ubus call network.wireless status 2>/dev/null | jsonfilter -e '@.*.up' | grep -qx false &&
-	wifi up
-/etc/init.d/startwrt-smartdns stop 2>/dev/null
-/etc/init.d/startwrt-smartdns disable 2>/dev/null
-# The profile instances forward to SmartDNS, which stops with the package.
 if [ -n "$$adopted" ]; then
+	# Remote Access and schedule rules need StartWRT to enforce them.
+	uci -q -X show firewall | sed -nE \
+		"s/^firewall\.([^.=]+)\.name='startwrt_remote_[^']*'$$/\1/p; s/^firewall\.(sched_[^.=]*)\.name='WAN-Schedule-[^']*'$$/\1/p" |
+		sort -u | while read -r section; do uci -q delete firewall.$$section; done
+	uci -q commit firewall
+	blackout=
+	grep -q '# start-wrt-wifi-blackout' /etc/crontabs/root 2>/dev/null && blackout=1
+	if grep -q '# start-wrt-' /etc/crontabs/root 2>/dev/null; then
+		sed -i '/# start-wrt-/d' /etc/crontabs/root
+		[ -s /etc/crontabs/root ] || rm -f /etc/crontabs/root
+		/etc/init.d/cron restart 2>/dev/null
+	fi
+	[ -n "$$blackout" ] && ubus call network.wireless status 2>/dev/null | jsonfilter -e '@.*.up' | grep -qx false &&
+		wifi up
+	/etc/init.d/startwrt-smartdns stop 2>/dev/null
+	/etc/init.d/startwrt-smartdns disable 2>/dev/null
+	# The profile instances forward to SmartDNS, which stops with the package.
 	# Adoption disabled the stock service.
 	[ -x /etc/init.d/smartdns ] && /etc/init.d/smartdns enable 2>/dev/null
 	set -f
@@ -285,6 +283,7 @@ if [ -n "$$adopted" ]; then
 	done
 	set +f
 	uci -q commit dhcp
+	find /usr/share/nftables.d -name '*startwrt*' -exec rm -f {} \;
 fi
 rm -f /tmp/dnsmasq.d/startwrt-guest.conf /tmp/dnsmasq.*.d/startwrt-guest.conf
 uci -q show dhcp | sed -n "s/^dhcp\.[^.]*\.confdir='\([^',]*\).*/\1/p" | while read -r dir; do
@@ -297,8 +296,6 @@ echo "$$sysupgrade_added" | while read -r path; do
 done
 # The file ended without a newline before the install added one.
 [ -n "$$sysupgrade_newline" ] && printf '%s' "$$(cat /etc/sysupgrade.conf)" >/etc/sysupgrade.conf
-# Adopt's links and the daemon's own includes; postrm reloads the firewall.
-find /usr/share/nftables.d -name '*startwrt*' -exec rm -f {} \;
 exit 0
 endef
 

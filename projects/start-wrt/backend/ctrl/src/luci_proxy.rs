@@ -1,9 +1,15 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+
 use axum::body::Body;
 use axum::extract::{OriginalUri, Request};
 use axum::http::{HeaderMap, Response, StatusCode};
 use axum::Extension;
+use startos::net::web_server::TcpMetadata;
 
 use crate::bins::daemon::WebserverListener;
+
+pub(crate) const UPSTREAM_LISTENER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080);
+pub(crate) const UBUS_PREFIX: &str = "/ubus";
 
 /// Shared reqwest client for proxying requests to uhttpd.
 #[derive(Clone)]
@@ -19,6 +25,15 @@ pub async fn handler(
     OriginalUri(original_uri): OriginalUri,
     req: Request,
 ) -> Response<Body> {
+    if req
+        .extensions()
+        .get::<TcpMetadata>()
+        .is_some_and(|tcp| private_to_public(tcp.peer_addr.ip(), tcp.local_addr.ip()))
+        && crate::adopt::is_package_install()
+        && uhttpd_filter_enabled().await
+    {
+        return error_response(StatusCode::FORBIDDEN, "Rejected by the LuCI RFC1918 filter");
+    }
     if redirects_to_https(crate::adopt::is_guest(), &req) {
         return crate::http_redirect::redirect(&req);
     }
@@ -38,7 +53,7 @@ pub async fn handler(
 
     let fwd_headers = reqwest_headers(&headers);
 
-    let mut current_url = format!("http://127.0.0.1:8080{path_and_query}");
+    let mut current_url = format!("http://{UPSTREAM_LISTENER}{path_and_query}");
     let mut current_method = reqwest_method(&method);
     let mut current_body: Option<axum::body::Bytes> = if body_bytes.is_empty() {
         None
@@ -179,17 +194,18 @@ fn resolve_location(current_url: &str, location: &reqwest::header::HeaderValue) 
 
     if loc.starts_with("http://") || loc.starts_with("https://") {
         // Absolute URL — rewrite to go through our proxy to uhttpd
-        loc.replace("http://localhost:8080", "http://127.0.0.1:8080")
-            .to_string()
+        loc.replace(
+            &format!("http://localhost:{}", UPSTREAM_LISTENER.port()),
+            &format!("http://{UPSTREAM_LISTENER}"),
+        )
     } else if loc.starts_with('/') {
-        // Absolute path — prepend origin
-        format!("http://127.0.0.1:8080{loc}")
+        format!("http://{UPSTREAM_LISTENER}{loc}")
     } else {
         // Relative path — resolve against current URL's directory
         if let Some(base) = current_url.rfind('/') {
             format!("{}/{loc}", &current_url[..base])
         } else {
-            format!("http://127.0.0.1:8080/{loc}")
+            format!("http://{UPSTREAM_LISTENER}/{loc}")
         }
     }
 }
@@ -237,6 +253,30 @@ fn reqwest_headers(headers: &HeaderMap) -> reqwest::header::HeaderMap {
     out
 }
 
+fn private_to_public(peer: IpAddr, local: IpAddr) -> bool {
+    matches!(
+        (peer.to_canonical(), local.to_canonical()),
+        (IpAddr::V4(peer), IpAddr::V4(local)) if peer.is_private() && !local.is_private()
+    )
+}
+
+/// The original ingress addresses are unavailable to the loopback listener.
+async fn uhttpd_filter_enabled() -> bool {
+    let Ok(bytes) = uciedit::read_all("/etc/config", &["uhttpd"]).await else {
+        return true;
+    };
+    let arena = uciedit::Arena::new();
+    let Ok(cfgs) = bytes.parse(&arena) else {
+        return true;
+    };
+    cfgs["uhttpd"]
+        .sections
+        .iter()
+        .find(|s| s.ty() == "uhttpd")
+        .and_then(|s| s.option("rfc1918_filter"))
+        .is_some_and(|value| matches!(value.as_ref(), "1" | "on" | "true" | "yes" | "enabled"))
+}
+
 fn redirects_to_https(guest: bool, req: &Request) -> bool {
     !guest && req.extensions().get::<WebserverListener>() == Some(&WebserverListener::Http)
 }
@@ -268,6 +308,13 @@ mod tests {
             res.headers()[LOCATION],
             "https://router.lan/cgi-bin/luci/?x=1"
         );
+    }
+
+    #[test]
+    fn the_luci_filter_uses_the_original_connection_addresses() {
+        let peer = "::ffff:192.168.1.2".parse().unwrap();
+        assert!(!private_to_public(peer, "192.168.1.1".parse().unwrap()));
+        assert!(private_to_public(peer, "192.0.2.1".parse().unwrap()));
     }
 
     #[test]

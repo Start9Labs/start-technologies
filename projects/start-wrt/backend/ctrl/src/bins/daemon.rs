@@ -416,6 +416,20 @@ async fn inner_main() -> Result<(), Error> {
             }
             reconcile_at_boot(&ctx).await;
         }
+
+        // Holds a uciedit `Arena` across awaits (!Send), as the IPv6 tracker does.
+        if let Err(e) = std::thread::Builder::new()
+            .name("vpn-server-lookup".into())
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("vpn-server-lookup runtime")
+                    .block_on(crate::vpn_client::run_server_lookups());
+            })
+        {
+            tracing::error!("Failed to start outbound VPN server lookups: {e}");
+        }
     }
 
     let tls = init_tls(ctx.clone()).await;
@@ -501,9 +515,15 @@ async fn inner_main() -> Result<(), Error> {
         // LuCI reverse proxy — forwards to uhttpd on localhost:8080
         .route("/cgi-bin/{*rest}", any(luci_proxy::handler))
         .route("/luci-static/{*rest}", any(luci_proxy::handler))
-        .route("/ubus", any(luci_proxy::handler))
-        .route("/ubus/", any(luci_proxy::handler))
-        .route("/ubus/{*rest}", any(luci_proxy::handler))
+        .route(luci_proxy::UBUS_PREFIX, any(luci_proxy::handler))
+        .route(
+            &format!("{}/", luci_proxy::UBUS_PREFIX),
+            any(luci_proxy::handler),
+        )
+        .route(
+            &format!("{}/{{*rest}}", luci_proxy::UBUS_PREFIX),
+            any(luci_proxy::handler),
+        )
         // Convenience redirect: /luci → /cgi-bin/luci
         .route(
             "/luci",

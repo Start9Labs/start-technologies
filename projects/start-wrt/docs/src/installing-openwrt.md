@@ -75,6 +75,8 @@ Adopting edits a few configuration files, then hands parts of how the router run
 | `network`  | On the first adopt, sets `ip6assign` on the LAN if unset. Generates a ULA prefix if your router has none.                                                                                                                                                                                                                                      |
 | `nlbwmon`  | Points bandwidth accounting at persistent daily archives, which the Devices page reads.                                                                                                                                                                                                                                                        |
 
+The Admin profile takes ownership of the stock LAN-to-WAN forwarding rule. The forwarding stays enabled until you change the profile's WAN access.
+
 ### How StartWRT runs the router
 
 After you confirm, StartWRT also:
@@ -93,19 +95,19 @@ StartWRT re-applies these at every boot, so a later change to the same setting i
 
 ## What adopt requires
 
-Where the router's layout contradicts one of these, the setup screen lists it as a conflict and adoption changes nothing until you either fix it or confirm the replacement shown. Replacements are exactly these:
+Where the router's layout contradicts one of these, the setup screen lists it as a conflict and adoption changes nothing until you either fix it or confirm the replacement shown. If fw4 automatic includes are disabled or an existing file occupies a StartWRT include path, fix that conflict before adopting.
 
-| Requirement                                                                        | If you confirm the replacement                                                                                                                                                    |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An interface named `lan` (StartWRT manages the LAN by that literal name)           | The one static interface on a bridge, or else the only static interface, is renamed, carrying its firewall, DHCP and Wi-Fi references. More than one candidate: no automatic fix. |
-| A static LAN address (a DHCP-addressed, dumb-AP LAN is not supported)              | The LAN becomes static `192.168.0.1/24`; devices reconnect and the router moves to `http://192.168.0.1/`.                                                                         |
-| A private (RFC1918) LAN address                                                    | Same: `192.168.0.1/24`.                                                                                                                                                           |
-| A /24 LAN (profiles are /24s inside the LAN's /16)                                 | The netmask becomes `255.255.255.0`; the address is kept.                                                                                                                         |
-| The LAN on a bridge device, or on a VLAN of one (profiles are VLANs on the bridge) | A `br-lan` bridge is created over the LAN's port and `lan` attached to it. A device already named `br-lan`: no automatic fix.                                                     |
-| Exactly one main dnsmasq instance                                                  | None: one is created with OpenWrt's defaults. Several: the first is kept and the others removed.                                                                                  |
-| dnsmasq serving DNS and DHCP on the LAN                                            | A `port 0` (DNS off) or `ignore 1` (pool off) setting is removed. A LAN without a DHCP pool gets one serving addresses .100 to .249 with 12-hour leases.                          |
-| A firewall zone named `wan` for the WAN                                            | The zone covering the WAN is renamed `wan`, along with the rules, forwardings and redirects that name it.                                                                         |
-| miniupnpd not running (StartWRT answers UPnP and PCP itself)                       | miniupnpd is disabled. Devices that opened their own port forwards need **Allow automatic port forwarding** turned on for them in StartWRT.                                       |
+| Requirement                                                              | If you confirm the replacement                                                                                                                                                               |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An interface named `lan` (StartWRT manages the LAN by that literal name) | The one static interface on a bridge, or else the only static interface, is renamed, carrying its routes and firewall, DHCP and Wi-Fi references. More than one candidate: no automatic fix. |
+| A static LAN address (a DHCP-addressed, dumb-AP LAN is not supported)    | The LAN becomes static `192.168.0.1/24`; devices reconnect and the router moves to `http://192.168.0.1/`.                                                                                    |
+| A private (RFC1918) LAN address                                          | Same: `192.168.0.1/24`.                                                                                                                                                                      |
+| A /24 LAN (profiles are /24s inside the LAN's /16)                       | The netmask becomes `255.255.255.0`; the address is kept.                                                                                                                                    |
+| The LAN on `br-lan` or a VLAN of `br-lan`                                | A `br-lan` bridge is created over a bare LAN port. Another bridge in use, or the name already taken: no automatic fix.                                                                       |
+| Exactly one main dnsmasq instance                                        | None: one is created with OpenWrt's defaults. Several: the first is kept and the others removed.                                                                                             |
+| dnsmasq serving DNS and DHCP on the LAN                                  | A `port 0` (DNS off), `ignore 1` (pool off) or an incompatible pool `instance` binding is removed. A LAN without a pool gets .100 to .249 with 12-hour leases.                               |
+| A firewall zone named `wan` for the WAN                                  | The zone covering the WAN is renamed `wan`, along with the rules, forwardings and redirects that name it.                                                                                    |
+| miniupnpd not running (StartWRT answers UPnP and PCP itself)             | miniupnpd is disabled. Devices that opened their own port forwards need **Allow automatic port forwarding** turned on for them in StartWRT.                                                  |
 
 The first adopt also asks before overriding settings of your own:
 
@@ -116,7 +118,7 @@ The first adopt also asks before overriding settings of your own:
 | A DHCP event script (`dhcpscript`) on dnsmasq                                                                                           | Your script is removed; StartWRT installs its own there.                                         |
 | A firewall rule admitting SSH, HTTP or HTTPS from the WAN                                                                               | The rule is removed; WAN access to the router then follows StartWRT's Remote Access setting.     |
 | A `wan` zone that accepts every connection to the router                                                                                | Its input is set to REJECT, OpenWrt's default.                                                   |
-| A forward rule that blocks traffic from the WAN                                                                                         | The rule stays, but no longer applies to connections that arrive through a port forward.         |
+| A forward rule that blocks forwarded traffic                                                                                            | The rule stays, but no longer applies to connections that arrive through a port forward.         |
 | A SmartDNS configuration of your own at `/etc/smartdns/smartdns.conf`                                                                   | StartWRT writes its own there. Yours is saved with the snapshot and put back when you uninstall. |
 
 ## Wi-Fi
@@ -151,9 +153,9 @@ Your settings are picked up as-is.
 apk del startwrt
 ```
 
-This stops StartWRT and puts LuCI back on its own ports. DNS goes back to the stock services: StartWRT's SmartDNS service stops, the stock one is re-enabled, a SmartDNS configuration of your own that adoption replaced is put back, and on an adopted router each profile's dnsmasq instance returns to the router's upstream DNS servers. StartWRT's firewall rules and scheduled tasks go with the package, along with any dependency that nothing else on the router needs and the settings it brought with it. Removing a package that was never confirmed (still in guest mode) leaves the router as it was before the install. After adoption, the other configuration changes it made are left in place, along with StartWRT's data in `/etc/startwrt/` (the snapshot in `stock-config/` among it) and its certificates and keys, so installing the package again keeps the router's identity and the Root CA your devices trust. That install starts in guest mode: StartWRT asks before taking the router over again.
+This stops StartWRT and puts LuCI back on its own ports. DNS goes back to the stock services: StartWRT's SmartDNS service stops, the stock one is re-enabled, a SmartDNS configuration of your own that adoption replaced is put back, and on an adopted router each profile's dnsmasq instance returns to the router's upstream DNS servers. StartWRT's firewall rules and scheduled tasks go with the package, along with any dependency that nothing else on the router needs and the settings it brought with it. Removing a package that was never confirmed (still in guest mode) leaves the router as it was before the install. After adoption, the other configuration changes it made are left in place, along with StartWRT's data in `/etc/startwrt/` (the snapshot in `stock-config/` among it), its bandwidth history, and its certificates and keys, so installing the package again keeps the router's identity and the Root CA your devices trust. That install starts in guest mode: StartWRT asks before taking the router over again.
 
-To return an adopted router to the configuration it had when you confirmed, restore the snapshot after `apk del startwrt` has finished. The manifest records which files existed beforehand, so anything StartWRT created is removed rather than left behind, and the last lines delete the `/etc/sysupgrade.conf` lines the install added, StartWRT's data, certificates and keys, and the directories the install created for them:
+To return an adopted router to the configuration it had when you confirmed, restore the snapshot after `apk del startwrt` has finished. The manifest records which files existed beforehand, so anything StartWRT created is removed rather than left behind, and the last lines delete the `/etc/sysupgrade.conf` lines the install added, StartWRT's data and bandwidth history, its certificates and keys, and the directories the install created for them:
 
 ```
 cd /etc/startwrt/stock-config

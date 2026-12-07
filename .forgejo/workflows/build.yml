@@ -11,24 +11,24 @@ name: Build
       DEV_KEY:
         description: Developer signing key
         required: false
-env:
-  START_CLI_CHANNEL: ${{ startsWith(github.head_ref || github.ref_name, 'preview/') && 'alpha' || 'release' }}
 jobs:
   DiscoverMatrix:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.discover.outputs.matrix }}
+      start-cli-channel: ${{ steps.dependencies.outputs.start-cli-channel }}
     steps:
       - name: Checkout services repository
         uses: https://github.com/actions/checkout@v6
         with:
           submodules: recursive
       - name: Install package dependencies
+        id: dependencies
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
       - name: Install start-cli
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-start-cli@master
         with:
-          channel: ${{ env.START_CLI_CHANNEL }}
+          channel: ${{ steps.dependencies.outputs.start-cli-channel }}
       - name: Discover build matrix
         id: discover
         run: |
@@ -58,7 +58,7 @@ jobs:
       - name: Setup build environment
         uses: https://github.com/Start9Labs/start-technologies/.forgejo/actions/setup-build-env@master
         with:
-          start-cli-channel: ${{ env.START_CLI_CHANNEL }}
+          start-cli-channel: ${{ needs.DiscoverMatrix.outputs.start-cli-channel }}
       - name: Checkout services repository
         uses: https://github.com/actions/checkout@v6
         with:
