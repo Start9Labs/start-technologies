@@ -5,6 +5,9 @@ Every device on a StartTunnel subnet gets its own WireGuard configuration. Devic
 - **Servers** — a StartOS server that may configure the gateway on its own behalf: injecting DNS records for its private domains and auto-publishing ports (via PCP/UPnP). Both capabilities are on by default for a Server.
 - **Clients** — a plain peer such as a phone or laptop that uses the tunnel for connectivity only, with no gateway-configuration abilities.
 
+> [!NOTE]
+> Adding or removing a device restarts the tunnel's WireGuard interface and temporarily interrupts traffic for all devices that remain configured.
+
 ## Adding a Device
 
 1. In StartTunnel, navigate to `Devices` and click **Add** — on the **Servers** table for a StartOS box, or on the **Clients** table for a phone or laptop. Which button you click sets the device's kind (there is no kind selector in the form).
@@ -92,3 +95,5 @@ If a device's subnet carries an [IPv6 prefix](/start-tunnel/ipv6.html), the devi
 ## Removing a Device
 
 1. Navigate to `Devices`, select the device, and click "Remove".
+
+The removed device's WireGuard configuration no longer works.
