@@ -27,17 +27,25 @@ concurrency:
 
 jobs:
   relock:
-    name: Relock ${{ matrix.owner }}
+    name: Relock ${{ matrix.owner }} (${{ matrix.forge }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        owner: [Start9Labs, Start9-Community]
-    # The package bot App's key is an environment secret whose deployment
+        include:
+          - forge: github
+            owner: Start9Labs
+          - forge: github
+            owner: Start9-Community
+          - forge: forgejo
+            server: https://git.start9labs.com
+            owner: Start9
+    # The package bot's credentials are environment secrets whose deployment
     # policy admits only `master`. Keep that policy in step with the triggers.
     environment: package-relock
     steps:
       - uses: actions/create-github-app-token@v2
+        if: matrix.forge == 'github'
         id: app-token
         with:
           app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
@@ -53,5 +61,10 @@ jobs:
       - name: Relock preview branches
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          FORGEJO_TOKEN: ${{ matrix.forge == 'forgejo' && secrets.FORGEJO_PACKAGE_BOT_TOKEN || '' }}
+          FORGE: ${{ matrix.forge }}
+          SERVER: ${{ matrix.server }}
           OWNER: ${{ matrix.owner }}
-        run: node .github/scripts/relock-previews.mjs --owner "$OWNER"
+        run: >-
+          node .github/scripts/relock-previews.mjs --forge "$FORGE"
+          ${SERVER:+--server "$SERVER"} --owner "$OWNER"
