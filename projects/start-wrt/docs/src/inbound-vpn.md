@@ -75,7 +75,7 @@ A client's routing is set when it is created. To change it, delete the client an
 
 Select "Reissue config" from the client's actions menu to give the client new keys and an address in the VPN's subnet. Its new configuration is displayed once, as when adding a client; its name, routing, and DNS record publishing permission are kept. The old configuration stops working, so import the new one on the device.
 
-Clients added before each VPN had its own subnet are marked "Old address": their address is inside the Security Profile's own subnet. Such a client can lose its connection while it is also connected to your home network. Reissue its configuration to move it into the VPN's subnet.
+Clients added before each VPN had its own subnet are marked "Old address": their address is inside the Security Profile's own subnet. Such a client can lose its connection while it is also connected to your home network. Reissue its configuration to move it into the VPN's subnet. Reissue an old split-tunnel configuration to reach clients addressed in the new subnets.
 
 ### Renaming a Client
 

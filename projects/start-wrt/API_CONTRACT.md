@@ -1676,8 +1676,8 @@ struct VpnServer {
     public_key: String,
     /// The router's address in the peer subnet; without one, its address in the profile's subnet.
     server_address: String,
-    /// The `/24` in the LAN block new peers are addressed from. Allocated from the top
-    /// of the block when the server is saved or gains a peer; profiles may not take it.
+    /// The `/24` in the LAN block assigned to routed peers. Profiles may not take it.
+    /// Reserved at server creation, or when a legacy server first places a routed peer.
     peer_subnet: Option<String>,
     peers: Vec<VpnServerPeer>,
 }
@@ -1753,7 +1753,8 @@ struct PeerAddResponse {
 
 `ip` must lie in the server's peer subnet, host `.2`–`.254`, with a host octet no other
 peer of the server uses (it is also the peer's IPv6 host id). Absent, the next free host is
-taken. A server without a peer subnet is given one first.
+taken. A server without a peer subnet is given one first. A routed peer's split-tunnel
+configuration includes the LAN and peer subnets of the profiles it may reach.
 
 ### `vpn-server.peer-delete`
 
