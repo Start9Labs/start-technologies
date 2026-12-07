@@ -672,6 +672,7 @@ for (const [label, apks, ready] of [
       [],
       `
 git() { :; }
+existing_tag_sha() { return 1; }
 tag_commit_sha() { echo ${RUN_SHA}; }
 wrt_package_arches() { echo ${ARCHES}; }
 missing_registry_assets() { echo img; }
@@ -710,7 +711,8 @@ sha256_of() { echo ${digest}; }
 gh() {
     case "$*" in
         *"--json isDraft"*) return 0 ;;
-        *"--json assets"*) ${json({ assets })} ;;
+        *"--json apiUrl"*) echo https://api.example/releases/1 ;;
+        "api https://api.example/releases/1") ${json({ assets })} ;;
         "release delete-asset"*) echo "deleted \${@: -2:1}" >&2 ;;
         "release upload"*) echo "uploaded $*" >&2 ;;
         "release edit"*) ;;
