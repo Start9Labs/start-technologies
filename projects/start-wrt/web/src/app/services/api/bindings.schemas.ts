@@ -2799,7 +2799,7 @@ export const VpnServer: z.ZodObject<{
    */
   server_address: z.ZodString
   /**
-   * The `/24` new peers are addressed from. Absent until the server is saved or gains a peer.
+   * The `/24` new peers are addressed from. Absent until the server is created or gains a peer.
    */
   peer_subnet: z.ZodOptional<z.ZodNullable<z.ZodString>>
   /**
@@ -2853,11 +2853,11 @@ export const VpnServer: z.ZodObject<{
       "The router's address in the peer subnet; without one, its address in the profile's subnet",
   }),
   /**
-   * The `/24` new peers are addressed from. Absent until the server is saved or gains a peer.
+   * The `/24` new peers are addressed from. Absent until the server is created or gains a peer.
    */
   peer_subnet: z.string().nullable().optional().meta({
     description:
-      'The `/24` new peers are addressed from. Absent until the server is saved or gains a peer.',
+      'The `/24` new peers are addressed from. Absent until the server is created or gains a peer.',
   }),
   /**
    * Connected peers

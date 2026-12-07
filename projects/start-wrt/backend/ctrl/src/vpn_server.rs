@@ -130,7 +130,7 @@ pub struct VpnServer {
     pub public_key: String,
     /// The router's address in the peer subnet; without one, its address in the profile's subnet
     pub server_address: Ipv4Addr,
-    /// The `/24` new peers are addressed from. Absent until the server is saved or gains a peer.
+    /// The `/24` new peers are addressed from. Absent until the server is created or gains a peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_subnet: Option<String>,
     /// Connected peers
