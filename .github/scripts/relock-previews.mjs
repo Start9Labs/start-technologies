@@ -13,6 +13,10 @@ import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import {
+  githubPackageRepositories,
+  isPackageRepository,
+} from './package-repositories.mjs'
+import {
   isPreviewBranch,
   previewBranch,
 } from '../../projects/start-sdk/package-branches.mjs'
@@ -48,10 +52,6 @@ function lines(output) {
   return output ? output.split('\n') : []
 }
 
-function isPackageRepository(owner, name) {
-  return name.startsWith(`${owner}/`) && name.endsWith('-startos')
-}
-
 function withGitConfig(env, entries) {
   const count = Number(env.GIT_CONFIG_COUNT ?? 0)
   const added = Object.fromEntries(
@@ -72,15 +72,7 @@ function github(owner) {
     gitEnv,
     cloneUrl: repository => `https://github.com/${repository}.git`,
     async repositories() {
-      return lines(
-        command('gh', [
-          'api',
-          '--paginate',
-          'installation/repositories',
-          '--jq',
-          '.repositories[] | select(.archived | not) | .full_name',
-        ]),
-      ).filter(name => isPackageRepository(owner, name))
+      return githubPackageRepositories(owner)
     },
     async previewBranches(repository) {
       return lines(

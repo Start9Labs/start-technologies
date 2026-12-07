@@ -163,6 +163,7 @@ async function run(
   writeFileSync(join(bin, 'docker'), fakeDocker, { mode: 0o755 })
   for (const file of [
     '.github/scripts/relock-previews.mjs',
+    '.github/scripts/package-repositories.mjs',
     'projects/start-sdk/package-branches.mjs',
     'projects/start-sdk/sdk-pin.mjs',
   ])
@@ -436,4 +437,38 @@ test('Forgejo lists every page of repositories and branches', async t => {
   })
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /x50-startos preview: relocked/)
+})
+
+test('package repositories are listed by name for a narrowed token', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'package-repositories-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'gh'), fakeGh, { mode: 0o755 })
+  const log = join(dir, 'gh-log')
+  const output = execFileSync(
+    process.execPath,
+    [
+      join(root, '.github/scripts/package-repositories.mjs'),
+      '--owner',
+      'Start9Labs',
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        GH_LOG: log,
+        GH_FIXTURE: JSON.stringify({
+          repositories: [
+            'Start9Labs/a-startos',
+            'Start9Labs/start-technologies',
+            'Start9-Community/c-startos',
+            'Start9Labs/b-startos',
+          ],
+          refs: {},
+          refFailures: [],
+        }),
+      },
+    },
+  )
+  assert.equal(output, 'a-startos,b-startos\n')
 })

@@ -44,15 +44,40 @@ jobs:
         with:
           node-version: '24.17.0'
 
+      # The App is installed on every repository of the owner, so the token
+      # that can write is limited to the package repositories listed here.
       - uses: actions/create-github-app-token@v2
         if: matrix.forge == 'github'
+        id: list-token
+        with:
+          app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
+          private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          permission-metadata: read
+
+      - name: List package repositories
+        if: matrix.forge == 'github'
+        id: repositories
+        env:
+          GH_TOKEN: ${{ steps.list-token.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+        run: |
+          repositories=$(node .github/scripts/package-repositories.mjs --owner "$OWNER")
+          echo "repositories=$repositories" >> "$GITHUB_OUTPUT"
+
+      # An empty repository list would mint a token for every repository.
+      - uses: actions/create-github-app-token@v2
+        if: matrix.forge == 'github' && steps.repositories.outputs.repositories != ''
         id: app-token
         with:
           app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
           private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
           owner: ${{ matrix.owner }}
+          repositories: ${{ steps.repositories.outputs.repositories }}
+          permission-contents: write
 
       - name: Relock preview branches
+        if: matrix.forge == 'forgejo' || steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           FORGEJO_TOKEN: ${{ matrix.forge == 'forgejo' && secrets.FORGEJO_PACKAGE_BOT_TOKEN || '' }}
