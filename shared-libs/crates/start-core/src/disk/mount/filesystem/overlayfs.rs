@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use digest::Digest;
 use itertools::Itertools;
@@ -99,23 +99,11 @@ impl<P0: AsRef<Path> + Send + Sync, P1: AsRef<Path> + Send + Sync, P2: AsRef<Pat
     }
 }
 
-fn lower_layers<T>(
-    pre: impl IntoIterator<Item = T>,
-    base: T,
-    post: impl IntoIterator<Item = T>,
-) -> impl Iterator<Item = T> {
-    pre.into_iter().chain([base]).chain(post)
-}
-
 /// Upper and work directories that survive unmount, with a mapped filesystem ID.
 pub(crate) struct PersistentOverlayUpper {
     pub(crate) upper: OwnedFd,
     pub(crate) work: OwnedFd,
     pub(crate) creator_id: u32,
-}
-
-fn temporary_directories(root: &Path) -> (PathBuf, PathBuf) {
-    (root.join("upper"), root.join("work"))
 }
 
 #[derive(Debug)]
@@ -133,17 +121,15 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
         mountpoint: impl AsRef<Path>,
     ) -> Result<Self, Error> {
         let upper = TmpDir::new().await?;
-        let (upper_path, work_path) = temporary_directories(&upper);
         let inner_guard = MountGuard::mount(
             &OverlayFs::new(
-                lower_layers(
-                    pre.iter().map(AsRef::as_ref),
-                    guard.path(),
-                    post.iter().map(AsRef::as_ref),
-                )
-                .collect(),
-                upper_path,
-                work_path,
+                pre.iter()
+                    .map(AsRef::as_ref)
+                    .chain([guard.path()])
+                    .chain(post.iter().map(AsRef::as_ref))
+                    .collect(),
+                upper.join("upper"),
+                upper.join("work"),
             ),
             mountpoint,
             ReadWrite,
@@ -181,10 +167,14 @@ impl<G: GenericMountGuard> OverlayGuard<G> {
             let pin = |p: &Path| syscall::open_beneath(p, Path::new(""));
             let base = pin(guard.path())?;
             let post = post.iter().map(|p| pin(p)).collect::<Result<Vec<_>, _>>()?;
-            let lower = lower_layers(pre, base, post).collect::<Vec<_>>();
+            let lower = pre
+                .into_iter()
+                .chain([base])
+                .chain(post)
+                .collect::<Vec<_>>();
             let (mount, upper) = match upper {
                 Upper::Temporary(dir) => {
-                    let (upper, work) = temporary_directories(&dir);
+                    let (upper, work) = (dir.join("upper"), dir.join("work"));
                     std::fs::create_dir(&upper)?;
                     std::fs::create_dir(&work)?;
                     let mount =
