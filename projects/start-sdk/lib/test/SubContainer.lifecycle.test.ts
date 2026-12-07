@@ -253,7 +253,10 @@ describe('SubContainer volume layers', () => {
         effects,
         {
           imageId: 'main',
-          layers: [{ volume: new Volume('data'), subpath: 'drivers' }],
+          layers: [
+            { volume: new Volume('data'), subpath: 'drivers' },
+            { volume: new Volume('base'), subpath: null },
+          ],
           persist: { volume: new Volume('data'), subpath: 'tools' },
         },
         null,
@@ -263,7 +266,10 @@ describe('SubContainer volume layers', () => {
     expect(createFs).toHaveBeenCalledWith({
       imageId: 'main',
       name: 'layered',
-      layers: [{ volumeId: 'data', subpath: 'drivers' }],
+      layers: [
+        { volumeId: 'data', subpath: 'drivers' },
+        { volumeId: 'base', subpath: null },
+      ],
       persist: { volumeId: 'data', subpath: 'tools' },
     })
   })

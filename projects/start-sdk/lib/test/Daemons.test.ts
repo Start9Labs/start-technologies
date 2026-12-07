@@ -161,7 +161,7 @@ describe('configHash', () => {
     expect(configHash(a)).not.toEqual(configHash(b))
   })
 
-  it('changes when layers or persist change', () => {
+  it('hashes layer selections independently of volume metadata', () => {
     const e = fakeEffects()
     const make = (image: Parameters<typeof SubContainer.of<Manifest>>[1]) =>
       Daemons.of<Manifest>({ effects: e }).addDaemon('a', {
@@ -179,6 +179,18 @@ describe('configHash', () => {
     expect(configHash(make({ imageId: 'reg', persist: layer }))).not.toEqual(
       plain,
     )
+    const layered = (volume: Volume<'main'>) =>
+      configHash(
+        make({
+          imageId: 'reg',
+          layers: [{ ...layer, volume }],
+          persist: { volume, subpath: 'tools' },
+        }),
+      )
+    const labeledVolume = Object.assign(new Volume(layer.volume.id), {
+      label: 'Data',
+    })
+    expect(layered(labeledVolume)).toEqual(layered(layer.volume))
   })
 
   it('changes when uses changes', () => {

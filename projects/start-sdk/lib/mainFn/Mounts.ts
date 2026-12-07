@@ -21,6 +21,7 @@ type SharedOptions = {
    * perspective of this container — `fromId` is the id seen on the
    * filesystem and `toId` is the id mounted processes see. The base
    * LXC mapping is applied automatically; do not include it here.
+   * Inside a service container, only dependency mounts support non-empty mappings.
    *
    * https://www.kernel.org/doc/html/latest/filesystems/idmappings.html
    */

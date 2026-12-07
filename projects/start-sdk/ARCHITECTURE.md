@@ -504,7 +504,7 @@ The `Watchable` base class provides a consistent API for values that can change 
 
 ### Type-safe Manifest Threading
 
-The manifest type flows through the entire SDK via generics. When you call `StartSdk.of().withManifest(manifest)`, the manifest's volume names, image IDs, dependency IDs, and plugin list become available as type constraints throughout all subsequent API calls. For example, `Mounts.of().mountVolume()` only accepts volume names declared in the manifest.
+The manifest type flows through the entire SDK via generics. When you call `StartSdk.of().withManifest(manifest)`, the manifest's volume names, image IDs, dependency IDs, and plugin list become available as type constraints throughout all subsequent API calls. For example, `mountVolume` and subcontainer layers take a `VolumePath` whose `Volume` ID must be declared in the manifest.
 
 ## Further reading
 

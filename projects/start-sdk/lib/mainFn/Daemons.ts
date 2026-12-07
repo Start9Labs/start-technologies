@@ -8,6 +8,7 @@ import {
   SubContainer,
   SubContainerEager,
   SubContainerLazy,
+  subcontainerFsParams,
 } from '../util/SubContainer'
 import { once } from '@start9labs/start-core/util/once'
 import { logErrorOnce } from '@start9labs/start-core/util/logErrorOnce'
@@ -849,9 +850,9 @@ function validateEntries<M extends T.SDKManifest>(
  * difference triggers a restart.
  *
  * Hashed fields: kind, id, sorted requires, subcontainer descriptor
- * (`imageId`, `sharedRun`, `layers`, `persist`, `name`, `mounts.build()`),
- * the whole `exec` options object, ready's structural parts (`display`,
- * `gracePeriod`), and `uses`.
+ * (`createFs` request, `sharedRun`, `mounts.build()`), the whole `exec`
+ * options object, ready's structural parts (`display`, `gracePeriod`),
+ * and `uses`. Layer entries hash by volume ID and subpath, in order.
  *
  * Function values (`exec.fn`, `exec.onStdout`, `ready.fn`,
  * `ready.trigger`) hash as constant `UNSERIALIZABLE:FUNCTION`
@@ -884,11 +885,8 @@ export function configHash<M extends T.SDKManifest>(
   const subHash =
     sub instanceof SubContainerLazy
       ? {
-          imageId: sub.imageId,
+          ...subcontainerFsParams(sub, sub.name),
           sharedRun: sub.sharedRun,
-          layers: sub.layers,
-          persist: sub.persist,
-          name: sub.name,
           mounts: sub.mounts?.build() ?? [],
         }
       : sub === null

@@ -41,6 +41,19 @@ export type SubContainerImage<Manifest extends T.SDKManifest> = {
   persist?: VolumePath<Manifest> | null
 }
 
+/** @internal The filesystem request for the declared image and layers. */
+export function subcontainerFsParams<Manifest extends T.SDKManifest>(
+  { imageId, layers, persist }: SubContainerImage<Manifest>,
+  name: string,
+) {
+  return {
+    imageId,
+    name,
+    layers: (layers ?? []).map(volumePathParams),
+    persist: persist ? volumePathParams(persist) : null,
+  }
+}
+
 export type ExecOptions = {
   input?: string | Buffer
   /** How long to wait before SIGKILL, in ms (default 30000). `null` waits as long as the command takes — use it whenever the runtime is set by the size of the data or the speed of a disk. */
@@ -484,13 +497,10 @@ export class SubContainerEager<
     identity: symbol,
     onCreate?: (sub: SubContainerEager<Manifest, Effects>) => void,
   ): Promise<SubContainerEager<Manifest, Effects>> {
-    const { imageId, sharedRun, layers, persist } = image
-    const [rootfs, guid] = await effects.subcontainer.createFs({
-      imageId,
-      name,
-      layers: (layers ?? []).map(volumePathParams),
-      persist: persist ? volumePathParams(persist) : null,
-    })
+    const { imageId, sharedRun } = image
+    const [rootfs, guid] = await effects.subcontainer.createFs(
+      subcontainerFsParams(image, name),
+    )
 
     try {
       await fs.mkdir(`${rootfs}/proc`, { recursive: true })
