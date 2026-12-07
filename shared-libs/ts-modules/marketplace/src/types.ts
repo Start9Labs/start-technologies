@@ -76,7 +76,7 @@ export type MarketplaceListing = Pick<
   | 'preDownloadAlert'
   | 'defaultLocale'
   | 'osVersion'
-  | 'sourceVersion'
+  | 'canMigrateFrom'
   | 'satisfies'
   | 'gitHash'
   | 's9pks'

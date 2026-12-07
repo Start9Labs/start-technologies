@@ -227,7 +227,7 @@ fn get_matching_models(
                             Ok::<_, Error>(
                                 source_version.satisfies(
                                     &info
-                                        .as_source_version()
+                                        .as_can_migrate_from()
                                         .de()?
                                         .unwrap_or(VersionRange::any()),
                                 ),
@@ -1319,7 +1319,7 @@ fn check_matching_info_short() {
             "blake3/icon.png".into(),
         )),
         dependency_metadata: BTreeMap::new(),
-        source_version: None,
+        can_migrate_from: None,
         can_migrate_to: None,
         s9pks: Vec::new(),
     };

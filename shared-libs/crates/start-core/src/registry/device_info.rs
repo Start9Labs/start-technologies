@@ -240,6 +240,7 @@ pub struct WireCompatibility {
     inline_icons: bool,
     legacy_os_notes: bool,
     legacy_os_headlines: bool,
+    legacy_source_version: bool,
 }
 
 impl WireCompatibility {
@@ -259,6 +260,7 @@ impl WireCompatibility {
             wire.legacy_os_notes = wire.legacy_pem;
             wire.legacy_os_headlines = startwrt || requires_os_headline(version)?;
             wire.inline_icons = reads_inline_icons(version)?;
+            wire.legacy_source_version = reads_source_version(version)?;
         }
         Ok(wire)
     }
@@ -272,6 +274,9 @@ impl WireCompatibility {
     ) -> Result<(), Error> {
         if self.inline_icons {
             inline_icons(dir, method, params, res).await?;
+        }
+        if self.legacy_source_version {
+            project_legacy_source_version(method, params, res);
         }
         if self.legacy_os_notes {
             project_legacy_os_notes(method, res)?;
@@ -394,14 +399,18 @@ fn reads_inline_icons(version: &Version) -> Result<bool, Error> {
     Ok(version < &"0.4.0.3".parse::<Version>()?)
 }
 
-/// Replaces stored icon names with their data URLs in a response carrying package versions.
-pub async fn inline_icons(
-    dir: &Path,
+/// Builds of 0.4.3 read `canMigrateFrom`, including pre-releases that read it as null.
+fn reads_source_version(version: &Version) -> Result<bool, Error> {
+    Ok(version < &"0.4.3".parse::<Version>()?)
+}
+
+/// The package version infos a response carries; empty for a method carrying none.
+fn package_version_infos<'a>(
     method: &str,
     params: &Value,
-    res: &mut Value,
-) -> Result<(), Error> {
-    let infos: Vec<&mut Value> = match method {
+    res: &'a mut Value,
+) -> Vec<&'a mut Value> {
+    match method {
         "package.get" => {
             let responses: Vec<&mut Value> = if params["id"].is_null() {
                 res.as_object_mut()
@@ -425,10 +434,33 @@ pub async fn inline_icons(
         }
         "package.index" => package_index_versions(res),
         "index" => package_index_versions(&mut res["package"]),
-        _ => return Ok(()),
-    };
+        _ => Vec::new(),
+    }
+}
+
+fn project_legacy_source_version(method: &str, params: &Value, res: &mut Value) {
+    for info in package_version_infos(method, params, res)
+        .into_iter()
+        .filter_map(|i| i.as_object_mut())
+    {
+        if let Some(range) = info.remove("canMigrateFrom") {
+            info.insert("sourceVersion".into(), range);
+        }
+    }
+}
+
+/// Replaces stored icon names with their data URLs in a response carrying package versions.
+pub async fn inline_icons(
+    dir: &Path,
+    method: &str,
+    params: &Value,
+    res: &mut Value,
+) -> Result<(), Error> {
     let mut slots: Vec<&mut Value> = Vec::new();
-    for info in infos.into_iter().filter_map(|i| i.as_object_mut()) {
+    for info in package_version_infos(method, params, res)
+        .into_iter()
+        .filter_map(|i| i.as_object_mut())
+    {
         for (k, v) in info.iter_mut() {
             match &**k {
                 "icon" => slots.push(v),
@@ -1056,6 +1088,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res, before);
+    }
+
+    #[tokio::test]
+    async fn startos_before_0_4_3_reads_can_migrate_from_as_source_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = |range: &str| json!({ "best": { "1.0.0:0": { "canMigrateFrom": range } } });
+        for (version, key) in [
+            ("0.4.2.2", "sourceVersion"),
+            ("0.4.3", "canMigrateFrom"),
+            ("0.4.4", "canMigrateFrom"),
+        ] {
+            let mut res = listed(">=0.9.0:0");
+            WireCompatibility::for_startos(&version.parse().unwrap())
+                .unwrap()
+                .project(dir.path(), "package.get", &json!({ "id": "pkg" }), &mut res)
+                .await
+                .unwrap();
+            let info = res["best"]["1.0.0:0"].as_object().unwrap();
+            assert_eq!(info.len(), 1, "{version}");
+            assert_eq!(info[key], json!(">=0.9.0:0"), "{version}");
+        }
+        let mut res = listed("*");
+        WireCompatibility::default()
+            .project(dir.path(), "package.get", &json!({ "id": "pkg" }), &mut res)
+            .await
+            .unwrap();
+        assert_eq!(res, listed("*"));
     }
 
     #[test]

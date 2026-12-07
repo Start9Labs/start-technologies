@@ -124,14 +124,14 @@ test('no flavor offers a version when no release satisfies the range', () => {
 
 test('a release accepts an installed version within its source range, and any version without one', () => {
   assert.equal(
-    canMigrateFrom(exver, { sourceVersion: '>=1.5.0' }, '1.6.0:0'),
+    canMigrateFrom(exver, { canMigrateFrom: '>=1.5.0' }, '1.6.0:0'),
     true,
   )
   assert.equal(
-    canMigrateFrom(exver, { sourceVersion: '>=1.5.0' }, '1.0.0:0'),
+    canMigrateFrom(exver, { canMigrateFrom: '>=1.5.0' }, '1.0.0:0'),
     false,
   )
-  assert.equal(canMigrateFrom(exver, { sourceVersion: null }, '0.1.0:0'), true)
+  assert.equal(canMigrateFrom(exver, { canMigrateFrom: null }, '0.1.0:0'), true)
 })
 
 test('a release built for a StartOS beyond the compatibility range requires an OS update', () => {

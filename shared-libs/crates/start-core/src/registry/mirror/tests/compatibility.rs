@@ -29,6 +29,7 @@ async fn fixture() -> Fixture {
     for (name, icon) in [("public", &public_icon), ("secret", &private_icon)] {
         let info = &mut state["index"]["package"]["packages"][name]["versions"]["1.0.0:0"];
         info["icon"] = icon.clone();
+        info["canMigrateFrom"] = json!(">=0.9.0:0");
         info["dependencyMetadata"] = json!({ "dep": { "icon": icon } });
         info["s9pks"][0][1]["signatures"] = json!({
             key().interned_der64().to_string(): AnySignature::Ed25519ph(signature),
@@ -102,7 +103,17 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     .await
     .unwrap();
     assert!(!Arc::ptr_eq(&headline, &current));
-    let same_headline = index_mirror(
+    let source_version = index_mirror(
+        &mirrors,
+        &fixture.main,
+        None,
+        wire("0.4.2.2").into(),
+        fixture.dir.path(),
+    )
+    .await
+    .unwrap();
+    assert!(!Arc::ptr_eq(&headline, &source_version));
+    let same_source_version = index_mirror(
         &mirrors,
         &fixture.main,
         None,
@@ -111,7 +122,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     )
     .await
     .unwrap();
-    assert!(Arc::ptr_eq(&headline, &same_headline));
+    assert!(Arc::ptr_eq(&source_version, &same_source_version));
     let own = index_mirror(
         &mirrors,
         &fixture.main,
@@ -133,7 +144,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     .unwrap();
     assert!(!Arc::ptr_eq(&old, &middle));
     assert!(!Arc::ptr_eq(&current, &middle));
-    assert_eq!(mirrors.lock().await.len(), 5);
+    assert_eq!(mirrors.lock().await.len(), 6);
 
     let pointer: JsonPointer = "/index".parse().unwrap();
     let (old_dump, mut old_sub) = old.db.dump_and_sub(pointer.clone()).await;
@@ -144,6 +155,20 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     let mut own_view = own_dump.value;
     let middle_view = middle.db.dump(&pointer).await.value;
     let headline_view = headline.db.dump(&pointer).await.value;
+    let source_version_view = source_version.db.dump(&pointer).await.value;
+    let listed = |view: &Value| {
+        let info = view["package"]["packages"]["public"]["versions"]["1.0.0:0"]
+            .as_object()
+            .unwrap()
+            .clone();
+        (
+            info.contains_key("sourceVersion"),
+            info.contains_key("canMigrateFrom"),
+        )
+    };
+    assert_eq!(listed(&source_version_view), (true, false));
+    assert_eq!(listed(&headline_view), (false, true));
+    assert_eq!(listed(&new_view), (false, true));
     assert_eq!(
         headline_view["os"]["versions"]["0.4.0.6"]["headline"],
         json!("v0.4.0.6")

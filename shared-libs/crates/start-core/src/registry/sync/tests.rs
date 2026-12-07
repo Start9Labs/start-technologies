@@ -62,11 +62,11 @@ fn index() -> FullIndex {
             "1.0.0:0": {"title":"Test", "description":{"short":"Test", "long":"Test"},
                 "releaseNotes":"First", "gitHash":null, "license":"MIT", "upstreamRepo":"https://upstream.test",
                 "marketingUrl":null, "donationUrl":null, "osVersion":"0.4.0", "sdkVersion":null,
-                "sourceVersion":"*", "dependencyMetadata":{}, "s9pks":[]},
+                "canMigrateFrom":"*", "dependencyMetadata":{}, "s9pks":[]},
             "2.0.0:0": {"title":"Test", "description":{"short":"Test", "long":"Test"},
                 "releaseNotes":"Second", "gitHash":null, "license":"MIT", "upstreamRepo":"https://upstream.test",
                 "marketingUrl":null, "donationUrl":null, "osVersion":"0.4.0", "sdkVersion":null,
-                "sourceVersion":">=1.5.0", "dependencyMetadata":{}, "s9pks":[]}
+                "canMigrateFrom":">=1.5.0", "dependencyMetadata":{}, "s9pks":[]}
         }}}},
         "os": {"versions": {}}, "signers":{}, "trustSigners":[]
     }"#).unwrap()
@@ -1105,7 +1105,7 @@ fn update_targets_follow_the_installed_version_through_migration_and_os_ranges()
     )
     .unwrap();
     newer_os.metadata.os_version = "0.5.0".parse().unwrap();
-    newer_os.source_version = None;
+    newer_os.can_migrate_from = None;
     index
         .package
         .packages

@@ -440,13 +440,16 @@ rpc_toolkit::reflect_ts!(PackageMetadata);
 #[derive(Debug, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
 #[model = "Model<Self>"]
+/// A field taken from the manifest keeps the manifest's name.
 pub struct PackageVersionInfo {
     #[serde(flatten)]
     pub metadata: PackageMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<PackageIcon>,
     pub dependency_metadata: BTreeMap<PackageId, DependencyMetadata>,
-    pub source_version: Option<VersionRange>,
+    /// The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+    #[serde(alias = "sourceVersion")]
+    pub can_migrate_from: Option<VersionRange>,
     /// The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
     /// to. Null for a version indexed before registries recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,7 +489,7 @@ impl PackageVersionInfo {
             metadata: manifest.metadata.clone(),
             icon,
             dependency_metadata,
-            source_version: Some(manifest.can_migrate_from.clone()),
+            can_migrate_from: Some(manifest.can_migrate_from.clone()),
             can_migrate_to: Some(manifest.can_migrate_to.clone()),
             s9pks: vec![(
                 manifest.hardware_requirements.clone(),
@@ -896,7 +899,7 @@ pub(crate) mod tests {
             "donationUrl": null,
             "sdkVersion": null,
             "dependencyMetadata": {},
-            "sourceVersion": null,
+            "canMigrateFrom": null,
             "s9pks": [[
                 { "device": [], "ram": null, "arch": ["x86_64"] },
                 {
