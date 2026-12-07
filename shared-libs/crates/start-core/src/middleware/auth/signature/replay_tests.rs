@@ -40,7 +40,8 @@ async fn weak_validator_survives_request_scope_and_shares_the_request_nonce_cach
 
     let second = verified(RequestCommitment::for_bytes(b"hello")).await;
     accept_nonce(&context, &second).await.unwrap();
-    assert!(check.check(second).await.is_err());
+    let replayed = check.check(second).await.unwrap_err();
+    assert_eq!(Rejection::of(&replayed), Some(&Rejection::ReusedNonce {}));
 }
 
 #[tokio::test]
@@ -63,14 +64,18 @@ async fn an_unpolled_check_does_not_retain_or_revive_the_authentication_owner() 
 }
 
 #[tokio::test]
-async fn validator_uses_the_existing_clock_policy_without_consuming_rejected_nonces() {
+async fn validator_reports_clock_skew_without_consuming_rejected_nonces() {
     let (_directory, context) = context().await;
     let check = context.replay_check();
     let mut commitment = RequestCommitment::for_bytes(b"hello");
     let now = commitment.timestamp;
     commitment.timestamp = 0;
     let expired = verified(commitment.clone()).await;
-    assert!(check.check(expired).await.is_err());
+    let error = check.check(expired).await.unwrap_err();
+    let Some(Rejection::ClockSkew { timestamp }) = Rejection::of(&error) else {
+        panic!("expected clock skew, got {error}")
+    };
+    assert!(timestamp.0.abs_diff(now) <= 2);
     commitment.timestamp = now;
     check.check(verified(commitment).await).await.unwrap();
 }

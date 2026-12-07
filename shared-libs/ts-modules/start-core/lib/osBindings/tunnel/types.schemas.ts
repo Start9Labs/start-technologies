@@ -6,11 +6,13 @@ const object = <Shape extends z.core.$ZodLooseShape>(shape: Shape) =>
 const empty: z.ZodType<{}, {}> = /* @__PURE__ */ object({})
 const literal_0 = /* @__PURE__ */ z.string()
 export const AddDnsRecordParams: z.ZodObject<{
+  subnet: z.ZodString
   name: z.ZodString
   type: z.ZodString
   value: z.ZodString
   ttl: z.ZodDefault<z.ZodNullable<z.ZodInt>>
 }> = /* @__PURE__ */ object({
+  subnet: z.string(),
   name: z.string(),
   type: z.string(),
   value: z.string(),
@@ -372,6 +374,10 @@ export const ListDevicesParams: z.ZodObject<{ subnet: z.ZodString }> =
   /* @__PURE__ */ object({ subnet: z.string() }).meta({
     id: 'ListDevicesParams',
   })
+export const ListDnsRecordsParams: z.ZodObject<{ subnet: z.ZodString }> =
+  /* @__PURE__ */ object({ subnet: z.string() }).meta({
+    id: 'ListDnsRecordsParams',
+  })
 export const NetworkInterfaceType: z.ZodEnum<{
   ethernet: 'ethernet'
   wireless: 'wireless'
@@ -457,9 +463,11 @@ export const RemoveDeviceParams: z.ZodObject<{
   id: 'RemoveDeviceParams',
 })
 export const RemoveDnsRecordParams: z.ZodObject<{
+  subnet: z.ZodString
   name: z.ZodString
   type: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
+  subnet: z.string(),
   name: z.string(),
   type: z
     .string()
@@ -1117,9 +1125,8 @@ export const WgConfig: z.ZodObject<{
    */
   kind: z.ZodCodec<z.ZodOptional<typeof WgClientKind>, typeof WgClientKind>
   /**
-   * Whether this device may inject DNS records via RFC 2136. Off by default
-   * — only enable for devices you trust (it lets the device add records to
-   * the tunnel's DNS for every peer to resolve).
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
    */
   allowDnsInjection: z.ZodDefault<z.ZodBoolean>
   /**
@@ -1147,16 +1154,15 @@ export const WgConfig: z.ZodObject<{
       'Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the\nmigration from the capability flags.',
   }),
   /**
-   * Whether this device may inject DNS records via RFC 2136. Off by default
-   * — only enable for devices you trust (it lets the device add records to
-   * the tunnel's DNS for every peer to resolve).
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
    */
   allowDnsInjection: z
     .boolean()
     .default(() => false)
     .meta({
       description:
-        "Whether this device may inject DNS records via RFC 2136. Off by default\n— only enable for devices you trust (it lets the device add records to\nthe tunnel's DNS for every peer to resolve).",
+        "Whether this device may inject DNS records via RFC 2136 into its\nsubnet's catalog. Off by default.",
     }),
   /**
    * Whether this device may auto-create port forwards via PCP/IGD. Off by
@@ -1355,6 +1361,10 @@ export const WgSubnetConfig: z.ZodObject<{
    * tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
    */
   ipv6: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * The DNS records this subnet's devices resolve.
+   */
+  dnsRecords: z.ZodCodec<z.ZodOptional<typeof DnsRecords>, typeof DnsRecords>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   clients: WgSubnetClients,
@@ -1384,6 +1394,12 @@ export const WgSubnetConfig: z.ZodObject<{
       description:
         'Routed IPv6 prefix delegated to this subnet, if any. Each host on the\nsubnet (the server and every client) gets one `/128` out of it with its\ntunnel IPv4 embedded — see [`crate::tunnel::wg6`].',
     }),
+  /**
+   * The DNS records this subnet's devices resolve.
+   */
+  dnsRecords: wire(DnsRecords.optional(), DnsRecords).meta({
+    description: "The DNS records this subnet's devices resolve.",
+  }),
 }).meta({
   id: 'WgSubnetConfig',
 })
@@ -1420,7 +1436,6 @@ export const TunnelDatabase: z.ZodObject<{
    * `[GUA]:port`. The v4 analogue is a `PortForward::Dnat`.
    */
   pinholes6: z.ZodCodec<z.ZodOptional<typeof Pinholes6>, typeof Pinholes6>
-  dnsRecords: z.ZodCodec<z.ZodOptional<typeof DnsRecords>, typeof DnsRecords>
   httpRedirects: z.ZodCodec<
     z.ZodOptional<typeof HttpRedirects>,
     typeof HttpRedirects
@@ -1458,7 +1473,6 @@ export const TunnelDatabase: z.ZodObject<{
     description:
       "IPv6 GUA firewall pinholes: inbound to a client's own global address is\naccepted (no NAT — the GUA is directly routable), keyed by the exposed\n`[GUA]:port`. The v4 analogue is a `PortForward::Dnat`.",
   }),
-  dnsRecords: wire(DnsRecords.optional(), DnsRecords),
   httpRedirects: wire(HttpRedirects.optional(), HttpRedirects),
 }).meta({
   id: 'TunnelDatabase',

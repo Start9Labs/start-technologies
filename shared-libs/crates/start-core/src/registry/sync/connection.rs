@@ -89,9 +89,12 @@ pub(crate) async fn connect(
     let url = websocket_url(registry)?;
     let mut request = url.into_client_request().with_kind(ErrorKind::Network)?;
     request.headers_mut().extend(headers);
-    session_client::admit(signer, address, Target::Rpc, async {
-        let socket = client.websocket(request, response_config()).await?;
-        Ok(transport(socket))
+    session_client::admit(signer, address, Target::Rpc, || {
+        let request = request.clone();
+        async move {
+            let socket = client.websocket(request, response_config()).await?;
+            Ok(transport(socket))
+        }
     })
     .await
     .map(|(_, socket)| socket)

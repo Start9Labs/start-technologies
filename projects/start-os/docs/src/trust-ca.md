@@ -236,6 +236,18 @@ For more background, see Mozilla's [blog post on why they maintain their own roo
 
 1.  Restart the app.
 
+If the module fails to load, or your server's address is still not trusted after restarting, import your Root CA into the app directly instead. This is common when the app is installed as a Flatpak or Snap, such as LibreWolf from Flathub or Firefox on Ubuntu.
+
+1.  In the hamburger menu, click "Settings". Search for `certificates` and select "View Certificates..."
+
+1.  Open the "Authorities" tab and click "Import...".
+
+1.  Select your `your-server-name.crt` file, check "Trust this CA to identify websites", and click "OK".
+
+1.  Restart the app.
+
+The import applies to that app profile only. Repeat it for each profile and each Mozilla app you use.
+
 {{#endtab }}
 {{#tab name="Arch / Garuda / CentOS / Fedora" }}
 

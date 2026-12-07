@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_stream::try_stream;
@@ -147,6 +148,24 @@ pub fn ipv6_is_ula(addr: Ipv6Addr) -> bool {
 
 pub fn ipv6_is_local(addr: Ipv6Addr) -> bool {
     addr.is_loopback() || ipv6_is_ula(addr) || ipv6_is_link_local(addr)
+}
+
+/// Whether the address is on the container bridge subnet.
+pub(crate) fn on_container_bridge(ip: IpAddr) -> bool {
+    static V6: LazyLock<Ipv6Net> = LazyLock::new(|| {
+        crate::net::forward::START9_BRIDGE_V6_SUBNET
+            .parse()
+            .expect("const subnet")
+    });
+    static V4: LazyLock<Ipv4Net> = LazyLock::new(|| {
+        Ipv4Net::new(crate::HOST_IP.into(), 24)
+            .expect("const prefix")
+            .trunc()
+    });
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => V4.contains(&v4),
+        IpAddr::V6(v6) => V6.contains(&v6),
+    }
 }
 
 pub(crate) fn is_internal_ip(addr: IpAddr) -> bool {

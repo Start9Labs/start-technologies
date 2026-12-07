@@ -27,8 +27,14 @@ start-wrt was migrated from its own repo into this monorepo. Key consequences:
 
 A developer may keep a physical test router that you can drive yourself. Its details are
 **local and never committed** — an untracked `CLAUDE.local.md` at the repo root says whether
-this machine has one and describes it. With no such file, there is no bench: say what you would
-have tested and stop.
+this machine has one and describes it. With no such file and no virtual bench, there is no
+bench: say what you would have tested and stop.
+
+A **virtual bench** — the image under QEMU in a rig, [`bench/virt/`](bench/virt/README.md) —
+stands in for the physical one: `bench.sh` drives it with `WRT_RIG` set to the rig's SSH
+alias, and the protocol below applies unchanged. It deploys only an image built with its
+QEMU drivers, and adds to Out of reach the K1 Ethernet, UART, I²C, GPIO and boot-ROM paths;
+its README lists them. In it, the rig is the WAN-side client.
 
 ### Topology
 
@@ -362,7 +368,7 @@ rebuilds. Every setup run:
 3. Rsyncs [`openwrt-overlay/`](openwrt-overlay/) over the tree — the _added_ files
    (mirroring upstream layout): `target/linux/spacemit/` (the K1 target, including its
    `patches-6.18/` kernel patches), `package/boot/{opensbi,uboot}-spacemit/`, the generic
-   6.18 kernel stubs, one mac80211 build patch, an mt76 patch, a wireless-regdb patch, and a ca-certificates patch. Additions live as plain files, not
+   6.18 kernel stubs, one mac80211 build patch, an mt76 patch, a wireless-regdb patch, a ca-certificates patch, and a hostapd patch. Additions live as plain files, not
    patches, so upstream bumps can never conflict with them. Most of this tree comes from
    SpaceMiT's BSP and from OpenWrt, and it is GPL-2.0-only rather than MIT — see
    [`openwrt-overlay/README.md`](openwrt-overlay/README.md) before editing it.
@@ -428,3 +434,8 @@ To move the kernel:
    `FEDORA` and rerun.
 4. Rebuild the image and bench it. Commit the version, hash, regenerated patch, and a changelog
    fragment together.
+
+The K1 config (`openwrt-overlay/target/linux/spacemit/k1-sbc/config-6.18`) also carries the
+drivers the [virtual bench](bench/virt/README.md) boots with: `PCI_HOST_GENERIC`, `VIRTIO_PCI`,
+`MMC_SDHCI_PCI`, `VIRTIO_CONSOLE`, `HW_RANDOM_VIRTIO` and `RTC_DRV_GOLDFISH`. A kernel bump or
+config refresh keeps them, or images stop booting under QEMU.

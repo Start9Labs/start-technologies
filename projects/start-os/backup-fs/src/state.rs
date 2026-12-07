@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 
 use chacha20::Key;
+use confined_fs::{Dir, Kind};
 use serde::{Deserialize, Serialize};
 
 use crate::aligned_io::RangeReader;
@@ -65,8 +65,8 @@ struct Transaction {
     segments: Vec<(u64, u64)>,
 }
 
-fn journal_path(dir: &Path, id: u64) -> PathBuf {
-    dir.join(format!("{id:016x}{JOURNAL_SUFFIX}"))
+fn journal_path(id: u64) -> PathBuf {
+    PathBuf::from(format!("{id:016x}{JOURNAL_SUFFIX}"))
 }
 
 fn journal_id(name: &std::ffi::OsStr) -> Option<u64> {
@@ -74,7 +74,7 @@ fn journal_id(name: &std::ffi::OsStr) -> Option<u64> {
 }
 
 struct Transactions<'a> {
-    dir: &'a Path,
+    dir: &'a Dir,
     key: &'a Key,
     pending: Option<IndexReference>,
     reader: RangeReader,
@@ -98,7 +98,7 @@ impl Iterator for Transactions<'_> {
                 } => {
                     let mut blob = vec![0; len as usize];
                     self.reader
-                        .read_exact(&journal_path(self.dir, segment), offset, &mut blob)
+                        .read_exact(self.dir, &journal_path(segment), offset, &mut blob)
                         .map_err(BkfsError::referenced_io)?;
                     let plain = vault::open_bound(&blob, self.key, Binding::Transaction)?
                         .verify_reference(&tag)?;
@@ -125,7 +125,7 @@ struct Entries {
 }
 
 impl View {
-    fn transactions<'a>(self, dir: &'a Path, key: &'a Key) -> Transactions<'a> {
+    fn transactions<'a>(self, dir: &'a Dir, key: &'a Key) -> Transactions<'a> {
         Transactions {
             dir,
             key,
@@ -134,11 +134,11 @@ impl View {
         }
     }
 
-    pub fn load(self, dir: &Path, key: &Key) -> BkfsResult<Roots> {
+    pub fn load(self, dir: &Dir, key: &Key) -> BkfsResult<Roots> {
         Ok(self.materialize(dir, key)?.roots)
     }
 
-    fn materialize(self, dir: &Path, key: &Key) -> BkfsResult<LoadedIndex> {
+    fn materialize(self, dir: &Dir, key: &Key) -> BkfsResult<LoadedIndex> {
         let mut roots = Roots::default();
         let mut seen = HashSet::new();
         let mut sized = HashSet::new();
@@ -179,7 +179,7 @@ impl View {
 
     /// The root publisher must sync these chunks before making the view authoritative.
     pub fn write_checkpoint(
-        dir: &Path,
+        dir: &Dir,
         key: &Key,
         ecc: EccParams,
         roots: &Roots,
@@ -215,10 +215,10 @@ struct Journal {
 }
 
 impl Journal {
-    fn create(dir: &Path) -> BkfsResult<Self> {
+    fn create(dir: &Dir) -> BkfsResult<Self> {
         let mut maximum = None;
-        for entry in std::fs::read_dir(dir)? {
-            if let Some(id) = journal_id(&entry?.file_name()) {
+        for entry in dir.read_dir("")? {
+            if let Some(id) = journal_id(&entry.name) {
                 maximum = Some(maximum.map_or(id, |old: u64| old.max(id)));
             }
         }
@@ -228,11 +228,7 @@ impl Journal {
                 .ok_or_else(|| BkfsError::unsupported("index journal id exhausted"))?,
             None => 0,
         };
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(journal_path(dir, id))?;
+        let file = dir.create_new(journal_path(id), 0)?;
         Ok(Self {
             file,
             id,
@@ -263,26 +259,21 @@ impl Journal {
 }
 
 pub(crate) struct State {
-    directory: File,
-    path: PathBuf,
+    dir: Dir,
     anchor: Anchor,
     pending: HashMap<RecordKey, Option<Location>>,
     pending_sizes: HashMap<u64, u64>,
     journal: Option<Journal>,
     checkpoint_refs: Option<Vec<Reference>>,
     entries: Entries,
-    pool: Option<File>,
+    pool: Option<Dir>,
     uncertain: bool,
 }
 
 impl State {
-    fn directory(dir: &Path, anchor: Anchor) -> BkfsResult<Self> {
-        let directory = File::open(dir)?;
-        // Lazy unmount detaches the backing path before Filesystem::destroy flushes it.
-        let path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    fn empty(dir: &Dir, anchor: Anchor) -> BkfsResult<Self> {
         Ok(Self {
-            directory,
-            path,
+            dir: dir.try_clone()?,
             anchor,
             pending: HashMap::new(),
             pending_sizes: HashMap::new(),
@@ -295,7 +286,7 @@ impl State {
     }
 
     pub fn create(
-        dir: &Path,
+        dir: &Dir,
         key: &Key,
         ecc: EccParams,
         roots: &Roots,
@@ -303,7 +294,7 @@ impl State {
         catalog: Option<Reference>,
     ) -> BkfsResult<Self> {
         let (index, references) = View::write_checkpoint(dir, key, ecc, roots, counters)?;
-        let mut state = Self::directory(
+        let mut state = Self::empty(
             dir,
             Anchor {
                 version: VERSION,
@@ -324,10 +315,8 @@ impl State {
             && self.entries.journal >= JOURNAL_ENTRIES_FLOOR.max(self.entries.checkpoint / 4)
     }
 
-    pub fn open(dir: &Path, key: &Key) -> BkfsResult<(Self, Roots)> {
-        let directory = File::open(dir)?;
-        let path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-        let bytes = std::fs::read(path.join(ANCHOR)).map_err(BkfsError::referenced_io)?;
+    pub fn open(dir: &Dir, key: &Key) -> BkfsResult<(Self, Roots)> {
+        let bytes = dir.read(ANCHOR).map_err(BkfsError::referenced_io)?;
         let plain = vault::open_bound(&bytes, key, Binding::State)?;
         let anchor: Anchor = decode(&plain.plaintext, data_config())?;
         if anchor.version != VERSION {
@@ -335,11 +324,10 @@ impl State {
                 "unsupported authenticated index state",
             ));
         }
-        let loaded = anchor.index.materialize(&path, key)?;
+        let loaded = anchor.index.materialize(dir, key)?;
         Ok((
             Self {
-                directory,
-                path,
+                dir: dir.try_clone()?,
                 anchor,
                 pending: HashMap::new(),
                 pending_sizes: HashMap::new(),
@@ -353,8 +341,8 @@ impl State {
         ))
     }
 
-    pub fn directory_path(&self) -> &Path {
-        &self.path
+    pub fn directory(&self) -> &Dir {
+        &self.dir
     }
 
     #[cfg(test)]
@@ -398,9 +386,9 @@ impl State {
         let plain = encode(&anchor, data_config())?;
         let _: Anchor = decode(&plain, data_config())?;
         let sealed = vault::seal_bound(&plain, key, ecc, Binding::State);
-        let mut file = AtomicFile::create_buffered(self.path.join(ANCHOR))?;
+        let mut file = AtomicFile::create_buffered(&self.dir, ANCHOR)?;
         file.write_all(&sealed.bytes)?;
-        let publication = file.save_with_directory_sync(&self.directory);
+        let publication = file.save_durable();
         if let Err(error) = publication {
             self.uncertain = true;
             return Err(error);
@@ -418,17 +406,17 @@ impl State {
             _ => Ok(()),
         };
         if result.is_ok() && self.pool.is_none() {
-            match File::open(Reference::directory(&self.path)) {
+            match self.dir.open_dir(Reference::DIRECTORY) {
                 Ok(pool) => self.pool = Some(pool),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => result = Err(error),
             }
         }
         if let (Ok(()), Some(pool)) = (&result, &self.pool) {
-            result = pool.sync_all();
+            result = pool.sync();
         }
         if result.is_ok() {
-            result = self.directory.sync_all();
+            result = self.dir.sync();
         }
         match result {
             Ok(()) => {
@@ -481,7 +469,7 @@ impl State {
                 self.journal = None;
             }
             if self.journal.is_none() {
-                self.journal = Some(Journal::create(&self.path)?);
+                self.journal = Some(Journal::create(&self.dir)?);
             }
             tip = Some(self.journal.as_mut().unwrap().append(&blob)?);
             self.entries.journal += (transaction.changes.len() + transaction.segments.len()) as u64;
@@ -519,7 +507,7 @@ impl State {
             self.collect_metadata(key, self.checkpoint_refs.as_deref().unwrap(), retained)?;
             return Ok(self.anchor.index);
         }
-        let (index, references) = View::write_checkpoint(&self.path, key, ecc, roots, counters)?;
+        let (index, references) = View::write_checkpoint(&self.dir, key, ecc, roots, counters)?;
         self.sync_backing()?;
         self.publish(
             key,
@@ -552,7 +540,7 @@ impl State {
             .map(IndexReference::Checkpoint)
             .collect();
         for view in retained {
-            let mut walker = view.transactions(&self.path, key);
+            let mut walker = view.transactions(&self.dir, key);
             while let Some(reference) = walker.pending {
                 if !seen.insert(reference) {
                     break;
@@ -565,7 +553,7 @@ impl State {
         for reference in seen {
             match reference {
                 IndexReference::Checkpoint(reference) => {
-                    keep.insert(reference.path(&self.path));
+                    keep.insert(reference.path());
                 }
                 IndexReference::Journal { segment, .. } => {
                     journals.insert(segment);
@@ -573,40 +561,46 @@ impl State {
             }
         }
         if let Some(reference) = self.anchor.catalog {
-            keep.insert(reference.path(&self.path));
+            keep.insert(reference.path());
         }
-        let pool = Reference::directory(&self.path);
-        match std::fs::read_dir(&pool) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry?;
-                    if entry.file_type()?.is_file() && !keep.contains(&entry.path()) {
-                        std::fs::remove_file(entry.path())?;
+        match self.dir.open_dir(Reference::DIRECTORY) {
+            Ok(pool) => {
+                for entry in pool.read_dir("")? {
+                    let path = PathBuf::from(Reference::DIRECTORY).join(&entry.name);
+                    if entry.kind == Kind::File && !keep.contains(&path) {
+                        pool.remove_file(&entry.name)?;
                     }
                 }
-                File::open(pool)?.sync_all()?;
+                pool.sync()?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        for entry in std::fs::read_dir(&self.path)? {
-            let entry = entry?;
-            if journal_id(&entry.file_name()).is_some_and(|id| !journals.contains(&id)) {
-                std::fs::remove_file(entry.path())?;
+        for entry in self.dir.read_dir("")? {
+            if journal_id(&entry.name).is_some_and(|id| !journals.contains(&id)) {
+                self.dir.remove_file(&entry.name)?;
             }
         }
-        self.directory.sync_all()?;
+        self.dir.sync()?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::path::Path;
+
     use super::*;
+
+    fn open(dir: &Path) -> Dir {
+        Dir::open(dir).unwrap()
+    }
 
     fn initial(dir: &Path, key: &Key) -> State {
         State::create(
-            dir,
+            &open(dir),
             key,
             EccParams::default(),
             &Roots::default(),
@@ -718,8 +712,8 @@ mod tests {
         state
             .record(RecordKey::Inode(7), Some(location(0)))
             .unwrap();
-        let recovered = state.directory.try_clone().unwrap();
-        inject_fsync_eio(state.directory.as_raw_fd());
+        let recovered = state.dir.try_clone().unwrap();
+        inject_fsync_eio(state.dir.as_fd().as_raw_fd());
         let result = state.commit(
             &key,
             EccParams::default(),
@@ -729,7 +723,7 @@ mod tests {
             },
             None,
         );
-        let _failed_handle = std::mem::replace(&mut state.directory, recovered);
+        let _failed_handle = std::mem::replace(&mut state.dir, recovered);
         assert_eq!(result.unwrap_err().to_errno(), libc::EIO);
         state.sync_backing().unwrap();
         assert_eq!(state.check_rw().unwrap_err().to_errno(), libc::EIO);
@@ -758,7 +752,7 @@ mod tests {
             )
             .is_err());
         assert_eq!(std::fs::read(dir.path().join(ANCHOR)).unwrap(), before);
-        let (reopened, roots) = State::open(dir.path(), &key).unwrap();
+        let (reopened, roots) = State::open(&open(dir.path()), &key).unwrap();
         assert!(reopened.check_rw().is_ok());
         assert!(roots.index.is_empty());
     }
@@ -782,7 +776,7 @@ mod tests {
             .unwrap();
         state.record(RecordKey::Content(7), None).unwrap();
         commit(&mut state, &key, 5);
-        let (opened, roots) = State::open(dir.path(), &key).unwrap();
+        let (opened, roots) = State::open(&open(dir.path()), &key).unwrap();
         assert_eq!(
             opened.counters(),
             Counters {
@@ -812,32 +806,32 @@ mod tests {
         let (segment, offset, len) = journal(state.view().tip.unwrap());
         assert!(old_len <= len);
         let mut old = vec![0; old_len as usize];
-        File::open(journal_path(dir.path(), old_segment))
+        File::open(dir.path().join(journal_path(old_segment)))
             .unwrap()
             .read_exact_at(&mut old, old_offset)
             .unwrap();
         OpenOptions::new()
             .write(true)
-            .open(journal_path(dir.path(), segment))
+            .open(dir.path().join(journal_path(segment)))
             .unwrap()
             .write_all_at(&old, offset)
             .unwrap();
-        assert!(State::open(dir.path(), &key).is_err());
+        assert!(State::open(&open(dir.path()), &key).is_err());
     }
 
     #[test]
     fn absent_anchor_or_referenced_transaction_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
         let key = Key::from([0x83; 32]);
-        assert!(State::open(dir.path(), &key).is_err());
+        assert!(State::open(&open(dir.path()), &key).is_err());
         let mut state = initial(dir.path(), &key);
         state
             .record(RecordKey::Inode(7), Some(location(0)))
             .unwrap();
         commit(&mut state, &key, 1);
         let (id, _, _) = journal(state.view().tip.unwrap());
-        std::fs::remove_file(journal_path(dir.path(), id)).unwrap();
-        assert!(State::open(dir.path(), &key).is_err());
+        std::fs::remove_file(dir.path().join(journal_path(id))).unwrap();
+        assert!(State::open(&open(dir.path()), &key).is_err());
     }
 
     #[test]
@@ -861,11 +855,19 @@ mod tests {
                 None
             )
             .is_err());
-        assert!(State::open(dir.path(), &key).unwrap().1.index.is_empty());
+        assert!(State::open(&open(dir.path()), &key)
+            .unwrap()
+            .1
+            .index
+            .is_empty());
         std::fs::remove_dir(blocker).unwrap();
         commit(&mut state, &key, 1);
         assert_eq!(
-            State::open(dir.path(), &key).unwrap().1.index.get(&7),
+            State::open(&open(dir.path()), &key)
+                .unwrap()
+                .1
+                .index
+                .get(&7),
             Some(&location(0))
         );
     }
@@ -879,9 +881,11 @@ mod tests {
             .record(RecordKey::Inode(7), Some(location(0)))
             .unwrap();
         commit(&mut state, &key, 1);
-        let old = journal_path(dir.path(), journal(state.view().tip.unwrap()).0);
+        let old = dir
+            .path()
+            .join(journal_path(journal(state.view().tip.unwrap()).0));
         let catalog = Reference::write(
-            dir.path(),
+            &open(dir.path()),
             &key,
             EccParams::default(),
             Binding::Catalog,
@@ -909,14 +913,14 @@ mod tests {
             )
             .unwrap();
         assert!(!old.exists());
-        assert!(catalog.path(dir.path()).exists());
+        assert!(dir.path().join(catalog.path()).exists());
         assert_eq!(
-            std::fs::read_dir(Reference::directory(dir.path()))
+            std::fs::read_dir(dir.path().join(Reference::DIRECTORY))
                 .unwrap()
                 .count(),
             3
         );
-        let (opened, restored) = State::open(dir.path(), &key).unwrap();
+        let (opened, restored) = State::open(&open(dir.path()), &key).unwrap();
         assert_eq!(restored, roots);
         assert_eq!(opened.catalog(), Some(catalog));
         state
@@ -924,7 +928,11 @@ mod tests {
             .unwrap();
         commit(&mut state, &key, 20_001);
         assert_eq!(
-            State::open(dir.path(), &key).unwrap().1.index.get(&7),
+            State::open(&open(dir.path()), &key)
+                .unwrap()
+                .1
+                .index
+                .get(&7),
             Some(&location(999))
         );
     }
@@ -971,8 +979,8 @@ mod tests {
                 &[snapshot],
             )
             .unwrap();
-        assert_eq!(snapshot.load(dir.path(), &key).unwrap(), original);
-        assert_eq!(State::open(dir.path(), &key).unwrap().1, current);
+        assert_eq!(snapshot.load(&open(dir.path()), &key).unwrap(), original);
+        assert_eq!(State::open(&open(dir.path()), &key).unwrap().1, current);
         state
             .checkpoint(
                 &key,
@@ -986,7 +994,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        assert!(snapshot.load(dir.path(), &key).is_err());
+        assert!(snapshot.load(&open(dir.path()), &key).is_err());
     }
 
     #[test]
@@ -1009,7 +1017,7 @@ mod tests {
         );
         let original = state.view();
         drop(state);
-        let (mut state, _) = State::open(dir.path(), &key).unwrap();
+        let (mut state, _) = State::open(&open(dir.path()), &key).unwrap();
         state
             .record(RecordKey::Inode(7), Some(location(9000)))
             .unwrap();
@@ -1018,11 +1026,15 @@ mod tests {
         assert_ne!(id, journal(original.tip.unwrap()).0);
         let mut file = OpenOptions::new()
             .append(true)
-            .open(journal_path(dir.path(), id))
+            .open(dir.path().join(journal_path(id)))
             .unwrap();
         file.write_all(b"uncommitted torn data").unwrap();
         assert_eq!(
-            State::open(dir.path(), &key).unwrap().1.index.get(&7),
+            State::open(&open(dir.path()), &key)
+                .unwrap()
+                .1
+                .index
+                .get(&7),
             Some(&location(9000))
         );
     }
@@ -1047,11 +1059,11 @@ mod tests {
         let block = offset / JOURNAL_ALIGN * JOURNAL_ALIGN;
         OpenOptions::new()
             .write(true)
-            .open(journal_path(dir.path(), id))
+            .open(dir.path().join(journal_path(id)))
             .unwrap()
             .write_all_at(&[0; JOURNAL_ALIGN as usize], block)
             .unwrap();
-        let (_, roots) = State::open(dir.path(), &key).unwrap();
+        let (_, roots) = State::open(&open(dir.path()), &key).unwrap();
         assert_eq!(roots.index.get(&7), Some(&location(128)));
         assert_eq!(roots.index.get(&8), None);
     }
@@ -1064,7 +1076,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = Key::from([0x8a; 32]);
         let mut state = initial(dir.path(), &key);
-        let pool = Reference::directory(dir.path());
+        let pool = dir.path().join(Reference::DIRECTORY);
         std::fs::create_dir(&pool).unwrap();
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         assert!(fd >= 0);
@@ -1136,7 +1148,7 @@ mod tests {
         commit(&mut state, &key, 1);
         assert!(!original.exists());
         assert_eq!(
-            State::open(&moved, &key).unwrap().1.index.get(&7),
+            State::open(&open(&moved), &key).unwrap().1.index.get(&7),
             Some(&location(0))
         );
     }
@@ -1180,7 +1192,7 @@ mod tests {
                 None
             )
             .is_err());
-        let (reopened, roots) = State::open(dir.path(), &key).unwrap();
+        let (reopened, roots) = State::open(&open(dir.path()), &key).unwrap();
         reopened.check_rw().unwrap();
         assert!(roots.index.is_empty());
     }
@@ -1203,7 +1215,7 @@ mod tests {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(journal_path(dir.path(), id))
+            .open(dir.path().join(journal_path(id)))
             .unwrap();
         let position = offset + len as u64 / 2;
         let mut byte = [0];
@@ -1211,7 +1223,11 @@ mod tests {
         byte[0] ^= 1;
         file.write_all_at(&byte, position).unwrap();
         assert_eq!(
-            State::open(dir.path(), &key).unwrap().1.index.get(&7),
+            State::open(&open(dir.path()), &key)
+                .unwrap()
+                .1
+                .index
+                .get(&7),
             Some(&location(0))
         );
     }
@@ -1227,7 +1243,7 @@ mod tests {
             .unwrap();
         commit(&mut state, &key, 1);
         std::fs::write(dir.path().join(ANCHOR), old_anchor).unwrap();
-        let (opened, roots) = State::open(dir.path(), &key).unwrap();
+        let (opened, roots) = State::open(&open(dir.path()), &key).unwrap();
         assert_eq!(opened.counters().next_seq, 0);
         assert!(roots.index.is_empty());
     }

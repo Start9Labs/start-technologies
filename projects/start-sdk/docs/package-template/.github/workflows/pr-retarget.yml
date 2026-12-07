@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master

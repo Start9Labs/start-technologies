@@ -1343,9 +1343,6 @@ export const QueryDnsRes: z.ZodObject<{
   description:
     "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.",
 })
-export const ReaderParams: typeof empty = /* @__PURE__ */ empty.meta({
-  id: 'ReaderParams',
-})
 
 /**
  * A migration or backup recovery source with a caller-selected backup password representation.
@@ -1514,6 +1511,9 @@ export const RequestCommitment: z.ZodIntersection<
   .meta({
     id: 'RequestCommitment',
   })
+export const RequesterParams: typeof empty = /* @__PURE__ */ empty.meta({
+  id: 'RequesterParams',
+})
 export const RestartReason: z.ZodEnum<{
   mdns: 'mdns'
   language: 'language'
@@ -1525,6 +1525,29 @@ export const RestartReason: z.ZodEnum<{
 export const Security: z.ZodObject<{ ssl: z.ZodBoolean }> =
   /* @__PURE__ */ object({ ssl: z.boolean() }).meta({
     id: 'Security',
+  })
+export const SensorKind: z.ZodEnum<{
+  cpu: 'cpu'
+  gpu: 'gpu'
+  memory: 'memory'
+  storage: 'storage'
+  network: 'network'
+  chipset: 'chipset'
+  system: 'system'
+  other: 'other'
+}> = /* @__PURE__ */ z
+  .enum([
+    'cpu',
+    'gpu',
+    'memory',
+    'storage',
+    'network',
+    'chipset',
+    'system',
+    'other',
+  ])
+  .meta({
+    id: 'SensorKind',
   })
 export const ServerBackupReport: z.ZodObject<{
   attempted: z.ZodBoolean
@@ -1893,10 +1916,6 @@ export const TransportProtocol: z.ZodEnum<{ tcp: 'tcp'; udp: 'udp' }> =
 export const TrustContext: z.ZodEnum<{ marketplace: 'marketplace'; os: 'os' }> =
   /* @__PURE__ */ z.enum(['marketplace', 'os']).meta({
     id: 'TrustContext',
-  })
-export const TrustedOsUpdateSigner: z.ZodObject<{ label: z.ZodString }> =
-  /* @__PURE__ */ object({ label: z.string() }).meta({
-    id: 'TrustedOsUpdateSigner',
   })
 export const UploadLimits: z.ZodObject<{
   /**
@@ -3011,9 +3030,9 @@ export const EffectsRunActionParams: z.ZodObject<{
 })
 export const ExportPackageVersionParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId; version: typeof Version }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId, version: Version }), ReaderParams)
+  .intersection(object({ id: PackageId, version: Version }), RequesterParams)
   .meta({
     id: 'ExportPackageVersionParams',
   })
@@ -3143,7 +3162,7 @@ export const GetPackageParams: z.ZodIntersection<
     otherVersions: z.ZodDefault<z.ZodNullable<typeof PackageDetailLevel>>
     allRevisions: z.ZodDefault<z.ZodBoolean>
   }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
   .intersection(
     object({
@@ -3156,7 +3175,7 @@ export const GetPackageParams: z.ZodIntersection<
       otherVersions: PackageDetailLevel.nullable().default(() => null),
       allRevisions: z.boolean().default(() => false),
     }),
-    ReaderParams,
+    RequesterParams,
   )
   .meta({
     id: 'GetPackageParams',
@@ -3486,9 +3505,9 @@ export const LegacyAlpnInfo: z.ZodUnion<
   })
 export const ListPackageSignersParams: z.ZodIntersection<
   z.ZodObject<{ id: typeof PackageId }>,
-  typeof ReaderParams
+  typeof RequesterParams
 > = /* @__PURE__ */ z
-  .intersection(object({ id: PackageId }), ReaderParams)
+  .intersection(object({ id: PackageId }), RequesterParams)
   .meta({
     id: 'ListPackageSignersParams',
   })
@@ -3631,13 +3650,6 @@ export const MetricsDisk: z.ZodObject<{
   capacity: GigaBytes,
 }).meta({
   id: 'MetricsDisk',
-})
-export const MetricsGeneral: z.ZodObject<{
-  temperature: z.ZodDefault<z.ZodNullable<typeof Celsius>>
-}> = /* @__PURE__ */ object({
-  temperature: Celsius.nullable().default(() => null),
-}).meta({
-  id: 'MetricsGeneral',
 })
 export const MetricsMemory: z.ZodObject<{
   percentageUsed: typeof Percentage
@@ -4772,6 +4784,43 @@ export const TaskTrigger: z.ZodObject<{
 }).meta({
   id: 'TaskTrigger',
 })
+
+/**
+ * One part's representative reading, with the limits it is judged against.
+ */
+export const TemperatureSensor: z.ZodObject<{
+  /**
+   * The lm-sensors chip name.
+   */
+  id: z.ZodString
+  kind: typeof SensorKind
+  temperature: typeof Celsius
+  /**
+   * Sustained readings at or above this are hot.
+   */
+  high: typeof Celsius
+  critical: typeof Celsius
+}> = /* @__PURE__ */ object({
+  /**
+   * The lm-sensors chip name.
+   */
+  id: z.string().meta({
+    description: 'The lm-sensors chip name.',
+  }),
+  kind: SensorKind,
+  temperature: Celsius,
+  /**
+   * Sustained readings at or above this are hot.
+   */
+  high: Celsius.meta({
+    description: 'Sustained readings at or above this are hot.',
+  }),
+  critical: Celsius,
+}).meta({
+  id: 'TemperatureSensor',
+  description:
+    "One part's representative reading, with the limits it is judged against.",
+})
 export const TestSmtpParams: z.ZodObject<{
   host: z.ZodString
   port: z.ZodInt
@@ -5327,6 +5376,10 @@ export const InstallParams: z.ZodObject<{
   id: typeof PackageId
   version: typeof Version
   /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: z.ZodDefault<z.ZodNullable<typeof literal_0>>
+  /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
   trust: z.ZodDefault<z.ZodBoolean>
@@ -5335,6 +5388,16 @@ export const InstallParams: z.ZodObject<{
   registry: z.string(),
   id: PackageId,
   version: Version,
+  /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: literal_0
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Root sighash of the registry asset to install. Unset installs the asset preferred for this device.',
+    }),
   /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
@@ -5378,18 +5441,12 @@ export const MetadataSrc: z.ZodUnion<
   .meta({
     id: 'MetadataSrc',
   })
-export const Metrics: z.ZodObject<{
-  general: typeof MetricsGeneral
-  memory: typeof MetricsMemory
-  cpu: typeof MetricsCpu
-  disk: typeof MetricsDisk
+export const MetricsGeneral: z.ZodObject<{
+  temperatures: z.ZodDefault<z.ZodArray<typeof TemperatureSensor>>
 }> = /* @__PURE__ */ object({
-  general: MetricsGeneral,
-  memory: MetricsMemory,
-  cpu: MetricsCpu,
-  disk: MetricsDisk,
+  temperatures: z.array(TemperatureSensor).default(() => []),
 }).meta({
-  id: 'Metrics',
+  id: 'MetricsGeneral',
 })
 export const MountParams: z.ZodObject<{
   location: z.ZodString
@@ -6648,25 +6705,18 @@ export const ImageConfig: z.ZodCodec<
 ).meta({
   id: 'ImageConfig',
 })
-export const MetricsFollowResponse: z.ZodObject<{
-  /**
-   * Present for ordinary replies; typed observations use same-ID events.
-   */
-  guid: z.ZodDefault<z.ZodNullable<typeof Guid>>
-  metrics: typeof Metrics
+export const Metrics: z.ZodObject<{
+  general: typeof MetricsGeneral
+  memory: typeof MetricsMemory
+  cpu: typeof MetricsCpu
+  disk: typeof MetricsDisk
 }> = /* @__PURE__ */ object({
-  /**
-   * Present for ordinary replies; typed observations use same-ID events.
-   */
-  guid: Guid.nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Present for ordinary replies; typed observations use same-ID events.',
-    }),
-  metrics: Metrics,
+  general: MetricsGeneral,
+  memory: MetricsMemory,
+  cpu: MetricsCpu,
+  disk: MetricsDisk,
 }).meta({
-  id: 'MetricsFollowResponse',
+  id: 'Metrics',
 })
 export const NetworkGatewayInfo: z.ZodObject<{
   id: typeof GatewayId
@@ -6986,6 +7036,26 @@ export const LegacyProxySslOptions: z.ZodIntersection<
   .meta({
     id: 'LegacyProxySslOptions',
   })
+export const MetricsFollowResponse: z.ZodObject<{
+  /**
+   * Present for ordinary replies; typed observations use same-ID events.
+   */
+  guid: z.ZodDefault<z.ZodNullable<typeof Guid>>
+  metrics: typeof Metrics
+}> = /* @__PURE__ */ object({
+  /**
+   * Present for ordinary replies; typed observations use same-ID events.
+   */
+  guid: Guid.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Present for ordinary replies; typed observations use same-ID events.',
+    }),
+  metrics: Metrics,
+}).meta({
+  id: 'MetricsFollowResponse',
+})
 export const PackageInfo: z.ZodObject<{
   authorized: z.ZodRecord<z.ZodString, z.ZodString>
   versions: z.ZodRecord<z.ZodString, typeof PackageVersionInfo>
@@ -7004,7 +7074,7 @@ export const PackageInfo: z.ZodObject<{
 export const PackageVersionExport: z.ZodObject<{
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: typeof PackageVersionInfo
   /**
@@ -7017,11 +7087,11 @@ export const PackageVersionExport: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   /**
    * The s9pks the requester can see, with their keystreams. Reader ids appear for admins and
-   * the package's publishers.
+   * the version's publishers.
    */
   info: PackageVersionInfo.meta({
     description:
-      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe package's publishers.",
+      "The s9pks the requester can see, with their keystreams. Reader ids appear for admins and\nthe version's publishers.",
   }),
   /**
    * The reader directory entries the s9pks list. Null for requesters who cannot see reader

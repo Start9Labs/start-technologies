@@ -4,21 +4,14 @@ import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profi
 import type { RPCOptions } from '../types/rpc.types'
 
 /** Maps a versioned RPC URL to its sibling WebSocket route, preserving authority and query. */
-export function rpcWebSocketUrl(
-  base: string,
-  origin: string,
-  guid?: string,
-): string {
+export function rpcWebSocketUrl(base: string, origin: string): string {
   const url = new URL(base, origin)
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
   const segments = url.pathname.split('/')
   if (segments.at(-1) === '') segments.pop()
   segments.pop()
   segments.pop()
-  url.pathname =
-    segments.join('/') +
-    SESSION_PROFILE.rpcPath +
-    (guid === undefined ? '' : `/${encodeURIComponent(guid)}`)
+  url.pathname = segments.join('/') + SESSION_PROFILE.rpcPath
   return url.href
 }
 
