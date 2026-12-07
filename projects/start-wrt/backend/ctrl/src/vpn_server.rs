@@ -886,7 +886,7 @@ pub(crate) fn sync_peer_policy_routes(
         cfgs["network"].append(
             &NetworkRule {
                 src: Some(format!("{subnet}/24")),
-                lookup: vlan_tag as u32,
+                lookup: Some(vlan_tag as u32),
                 priority: Some(crate::profiles::VPN_ROUTING_PRIORITY),
                 ..Default::default()
             },
@@ -4463,7 +4463,7 @@ config dhcp 'guest'
             .and_then(|s| s.get::<NetworkRule>().ok())
             .expect("peer subnet rule");
         assert_eq!(vsr.src.as_deref(), Some("192.168.255.0/24"));
-        assert_eq!(vsr.lookup, 101);
+        assert_eq!(vsr.lookup, Some(101));
         assert_eq!(vsr.priority, Some(crate::profiles::VPN_ROUTING_PRIORITY));
         assert_eq!(
             route(&cfgs, "vpr_guest_200").map(|r| r.target).as_deref(),
