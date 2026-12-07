@@ -62,10 +62,10 @@ delete table inet startwrt_captive
 
 /// Includes the configured LAN instance while its process is restarting.
 async fn find_dnsmasq_conf_dir() -> Result<(String, String), Error> {
-    let bytes = uciedit::read_all(Path::new("/etc/config"), &["dhcp"]).await?;
+    let bytes = uciedit::read_all(Path::new("/etc/config"), &["dhcp", "network"]).await?;
     let arena = uciedit::Arena::new();
     let cfgs = bytes.parse(&arena)?;
-    lan_serving_instance(&cfgs["dhcp"])
+    lan_serving_instance(&cfgs["dhcp"], &cfgs["network"])
         .and_then(|instance| {
             crate::devices::generated_dnsmasq_instance_option("conf-dir")
                 .into_iter()
@@ -104,8 +104,18 @@ impl Instance {
 
 /// The instance serving the LAN's DHCP pool and DNS. One that lists the LAN
 /// outranks one that serves every interface.
-fn lan_serving_instance(dhcp: &uciedit::Config<'_>) -> Option<Instance> {
+fn lan_serving_instance(
+    dhcp: &uciedit::Config<'_>,
+    network: &uciedit::Config<'_>,
+) -> Option<Instance> {
     let lan = crate::lan::LAN_INTERFACE;
+    // The init script binds an `interface` entry by network name, else by device.
+    let device = network
+        .sections
+        .iter()
+        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(lan))
+        .and_then(|s| s.option("device").map(|d| d.into_owned()));
+    let is_lan = |entry: &String| entry == lan || device.as_ref() == Some(entry);
     let bound = dhcp
         .sections
         .iter()
@@ -128,13 +138,13 @@ fn lan_serving_instance(dhcp: &uciedit::Config<'_>) -> Option<Instance> {
             if bound.as_deref().is_some_and(|bound| !instance.names(bound)) {
                 return None;
             }
-            if s.words("notinterface").iter().any(|i| i == lan) {
+            if s.words("notinterface").iter().any(is_lan) {
                 return None;
             }
             let listed = s.words("interface");
             match listed.is_empty() {
                 true => Some((1, instance)),
-                false => listed.iter().any(|i| i == lan).then_some((0, instance)),
+                false => listed.iter().any(is_lan).then_some((0, instance)),
             }
         })
         .min_by_key(|(rank, _)| *rank)
@@ -491,9 +501,34 @@ mod tests {
         req
     }
 
+    const NETWORK: &str =
+        "config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n";
+
     fn serving(dhcp: &str) -> Option<Instance> {
         let arena = uciedit::Arena::new();
-        lan_serving_instance(&uciedit::Config::parse_str(&arena, dhcp).unwrap())
+        lan_serving_instance(
+            &uciedit::Config::parse_str(&arena, dhcp).unwrap(),
+            &uciedit::Config::parse_str(&arena, NETWORK).unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_instance_bound_by_the_lan_device_serves_the_lan() {
+        assert_eq!(
+            serving(
+                "config dnsmasq\n\tlist interface 'iot'\n\n\
+                 config dnsmasq 'main'\n\tlist interface 'br-lan'\n\n\
+                 config dhcp 'lan'\n\toption interface 'lan'\n"
+            ),
+            Some(Instance::Named("main".into()))
+        );
+        assert_eq!(
+            serving(
+                "config dnsmasq\n\tlist notinterface 'br-lan'\n\n\
+                 config dhcp 'lan'\n\toption interface 'lan'\n"
+            ),
+            None
+        );
     }
 
     #[test]
