@@ -18,33 +18,44 @@ import { test } from 'node:test'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const sdkPath = 'node_modules/@start9labs/start-sdk'
 
-// Answers the installation's repositories and preview refs from $GH_FIXTURE and
-// the commit API with canned objects, logging each API call.
 const fakeGh = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs')
 const fixture = JSON.parse(process.env.GH_FIXTURE)
-const args = process.argv.slice(2)
-const endpoint = args.find(arg => arg.startsWith('repos/') || arg.startsWith('installation/'))
-const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET'
-const body = args.includes('--input') ? JSON.parse(readFileSync(0, 'utf8')) : undefined
-appendFileSync(process.env.GH_LOG, JSON.stringify({ method, endpoint, body }) + '\\n')
+const [, endpoint] = process.argv.slice(2).filter(arg => arg !== '--paginate')
+const body = endpoint === 'graphql' ? JSON.parse(readFileSync(0, 'utf8')) : undefined
+appendFileSync(process.env.GH_LOG, JSON.stringify({ endpoint, body }) + '\\n')
 if (endpoint === 'installation/repositories') console.log(fixture.repositories.join('\\n'))
-else if (endpoint.endsWith('/git/matching-refs/heads/preview'))
-  console.log((fixture.refs[endpoint.split('/').slice(1, 3).join('/')] ?? []).join('\\n'))
-else if (endpoint.includes('/git/blobs')) console.log(JSON.stringify({ sha: 'blob' }))
-else if (endpoint.includes('/git/trees')) console.log(JSON.stringify({ sha: 'tree' }))
-else if (method === 'GET' && endpoint.includes('/git/commits/')) console.log(JSON.stringify({ tree: { sha: 'base' } }))
-else if (endpoint.endsWith('/git/commits'))
-  console.log(JSON.stringify({ sha: 'relocked', verification: { verified: true } }))
-else console.log('{}')
+else if (endpoint.endsWith('/git/matching-refs/heads/preview')) {
+  const repository = endpoint.split('/').slice(1, 3).join('/')
+  if (fixture.refFailures.includes(repository)) {
+    console.error('Git Repository is empty. (HTTP 409)')
+    process.exit(1)
+  }
+  console.log((fixture.refs[repository] ?? []).join('\\n'))
+} else if (endpoint === 'graphql') console.log('relocked')
+else process.exit(1)
 `
 
-// Fails for repositories named in $RELOCK_FAIL; adds a lock entry for those in
-// $RELOCK_CHANGE.
-const fakeRelock = `import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
-const origin = execFileSync('git', ['config', 'remote.origin.url'], { encoding: 'utf8' })
-const repository = origin.trim().split('/').slice(-2).join('/').replace(/\\.git$/, '')
+const fakeDocker = `#!/usr/bin/env node
+const { execFileSync, spawnSync } = require('node:child_process')
+const { appendFileSync, existsSync } = require('node:fs')
+const { join } = require('node:path')
+const args = process.argv.slice(2)
+appendFileSync(process.env.DOCKER_LOG, JSON.stringify(args) + '\\n')
+const mount = target => args.find(arg => arg.includes(',target=' + target)).split(',')[1].slice('source='.length)
+const cwd = mount('/package')
+if (existsSync(join(cwd, '.git'))) process.exit(1)
+if (process.env.DELETE_GIT_REF)
+  execFileSync('git', ['--git-dir', process.env.DELETE_GIT_REF, 'update-ref', '-d', 'refs/heads/preview'])
+process.exitCode = spawnSync(process.execPath, [join(mount('/sdk'), 'relock-sdk.mjs')], {
+  cwd,
+  stdio: 'inherit',
+  env: { RELOCK_CHANGE: process.env.RELOCK_CHANGE, RELOCK_FAIL: process.env.RELOCK_FAIL },
+}).status
+`
+
+const fakeRelock = `import { readFileSync, writeFileSync } from 'node:fs'
+const { repository } = JSON.parse(readFileSync('package.json', 'utf8'))
 if (process.env.RELOCK_FAIL.split(' ').includes(repository)) process.exit(1)
 if (process.env.RELOCK_CHANGE.split(' ').includes(repository)) {
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
@@ -79,7 +90,7 @@ function createRepository(dir, name, branches, lock = true) {
       join(work, 'package-lock.json'),
       JSON.stringify({ packages: { [sdkPath]: { version: '5.0.0' } } }),
     )
-  writeFileSync(join(work, 'package.json'), '{}')
+  writeFileSync(join(work, 'package.json'), JSON.stringify({ repository: name }))
   git(work, 'add', '.')
   git(work, 'commit', '-qm', 'init')
   for (const branch of branches) git(work, 'branch', branch)
@@ -124,7 +135,16 @@ async function forgejoServer(t, fixture) {
 
 async function run(
   t,
-  { forge = 'github', repositories, refs, change = [], fail = [], noLock = [] },
+  {
+    forge = 'github',
+    repositories,
+    refs,
+    change = [],
+    fail = [],
+    refFailures = [],
+    noLock = [],
+    deletePreview,
+  },
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'relock-previews-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -134,18 +154,16 @@ async function run(
     bin,
     join(tree, '.github/scripts'),
     join(tree, 'projects/start-sdk'),
-    join(tree, 'scripts'),
   ])
     mkdirSync(directory, { recursive: true })
   writeFileSync(join(bin, 'gh'), fakeGh, { mode: 0o755 })
-  copyFileSync(
-    join(root, '.github/scripts/relock-previews.mjs'),
-    join(tree, '.github/scripts/relock-previews.mjs'),
-  )
-  copyFileSync(
-    join(root, 'scripts/commit-staged.mjs'),
-    join(tree, 'scripts/commit-staged.mjs'),
-  )
+  writeFileSync(join(bin, 'docker'), fakeDocker, { mode: 0o755 })
+  for (const file of [
+    '.github/scripts/relock-previews.mjs',
+    'projects/start-sdk/package-branches.mjs',
+    'projects/start-sdk/sdk-pin.mjs',
+  ])
+    copyFileSync(join(root, file), join(tree, file))
   writeFileSync(join(tree, 'projects/start-sdk/relock-sdk.mjs'), fakeRelock)
 
   const heads = {}
@@ -156,8 +174,11 @@ async function run(
       branches.map(ref => ref.replace(/^refs\/heads\//, '')),
       !noLock.includes(name),
     )
-  const log = join(dir, 'gh-log')
-  writeFileSync(log, '')
+  const ghLog = join(dir, 'gh-log')
+  const dockerLog = join(dir, 'docker-log')
+  const bareRepo = name => join(dir, 'repos', `${name}.git`)
+  writeFileSync(ghLog, '')
+  writeFileSync(dockerLog, '')
   const branches = Object.fromEntries(
     Object.entries(refs).map(([name, list]) => [
       name,
@@ -185,8 +206,10 @@ async function run(
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
-        GH_FIXTURE: JSON.stringify({ repositories, refs }),
-        GH_LOG: log,
+        GH_FIXTURE: JSON.stringify({ repositories, refs, refFailures }),
+        GH_LOG: ghLog,
+        DOCKER_LOG: dockerLog,
+        DELETE_GIT_REF: deletePreview ? bareRepo(deletePreview) : '',
         FORGEJO_TOKEN: 'secret',
         RELOCK_CHANGE: change.join(' '),
         RELOCK_FAIL: fail.join(' '),
@@ -202,25 +225,30 @@ async function run(
   child.stderr.on('data', chunk => (stderr += chunk))
   const [status] = await once(child, 'close')
   const result = { status, stdout, stderr }
-  const tip = (name, branch) =>
-    git(join(dir, 'repos', `${name}.git`), 'rev-parse', branch)
+  const tip = (name, branch) => git(bareRepo(name), 'rev-parse', branch)
   const show = (name, rev, format) =>
-    git(
-      join(dir, 'repos', `${name}.git`),
-      'log',
-      '-1',
-      `--format=${format}`,
-      rev,
-    )
-  const calls = readFileSync(log, 'utf8')
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map(line => JSON.parse(line))
-  return { ...result, calls, heads, tip, show, forgejo }
+    git(bareRepo(name), 'log', '-1', `--format=${format}`, rev)
+  const branchesOf = name =>
+    git(bareRepo(name), 'branch', '--format=%(refname:short)')
+  const readLog = file =>
+    readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
+  return {
+    ...result,
+    calls: readLog(ghLog),
+    containers: readLog(dockerLog),
+    heads,
+    tip,
+    show,
+    branchesOf,
+    forgejo,
+  }
 }
 
-test('changed preview locks are committed through the commit API', async t => {
+test('GitHub commits only lockfiles against the read heads', async t => {
   const result = await run(t, {
     repositories: [
       'Start9Labs/a-startos',
@@ -247,40 +275,48 @@ test('changed preview locks are committed through the commit API', async t => {
       'repos/Start9Labs/d-startos/git/matching-refs/heads/preview',
     ],
   )
-  const commits = result.calls.filter(
-    call => call.method === 'POST' && call.endpoint.endsWith('/git/commits'),
-  )
+  const commits = result.calls
+    .filter(call => call.endpoint === 'graphql')
+    .map(call => call.body.variables.input)
   assert.deepEqual(
-    commits.map(call => [call.endpoint, call.body.message, call.body.parents]),
+    commits.map(({ branch, expectedHeadOid }) => [
+      branch.repositoryNameWithOwner,
+      branch.branchName,
+      expectedHeadOid,
+    ]),
     [
+      ['Start9Labs/a-startos', 'preview', result.heads['Start9Labs/a-startos']],
       [
-        'repos/Start9Labs/a-startos/git/commits',
-        'chore: relock @start9labs/start-sdk 5.0.0\n',
-        [result.heads['Start9Labs/a-startos']],
-      ],
-      [
-        'repos/Start9Labs/d-startos/git/commits',
-        'chore: relock @start9labs/start-sdk 5.0.0\n',
-        [result.heads['Start9Labs/d-startos']],
+        'Start9Labs/d-startos',
+        'preview/28.x',
+        result.heads['Start9Labs/d-startos'],
       ],
     ],
   )
-  assert.deepEqual(
-    result.calls
-      .filter(call => call.method === 'PATCH')
-      .map(call => [call.endpoint, call.body]),
-    [
-      [
-        'repos/Start9Labs/a-startos/git/refs/heads/preview',
-        { sha: 'relocked', force: false },
-      ],
-      [
-        'repos/Start9Labs/d-startos/git/refs/heads/preview/28.x',
-        { sha: 'relocked', force: false },
-      ],
-    ],
-  )
+  for (const { fileChanges, message } of commits) {
+    assert.equal(message.headline, 'chore: relock @start9labs/start-sdk 5.0.0')
+    assert.deepEqual(Object.keys(fileChanges), ['additions'])
+    assert.deepEqual(
+      fileChanges.additions.map(file => file.path),
+      ['package-lock.json'],
+    )
+    const lock = JSON.parse(
+      Buffer.from(fileChanges.additions[0].contents, 'base64'),
+    )
+    assert.equal(lock.packages['node_modules/relocked'].version, '1.0.0')
+  }
   assert.match(result.stdout, /Start9Labs\/b-startos preview: current/)
+  assert.equal(result.containers.length, 3)
+  for (const args of result.containers) {
+    assert.deepEqual(
+      args.flatMap((arg, index) => (arg === '--env' ? [args[index + 1]] : [])),
+      ['HOME=/tmp'],
+    )
+    const mounts = args.flatMap((arg, index) =>
+      arg === '--mount' ? [args[index + 1].split(',').slice(2).join(',')] : [],
+    )
+    assert.deepEqual(mounts, ['target=/package', 'target=/sdk,readonly'])
+  }
 })
 
 test('a failed branch is reported and the rest still run', async t => {
@@ -298,6 +334,18 @@ test('a failed branch is reported and the rest still run', async t => {
   assert.match(result.stdout, /Start9Labs\/b-startos preview: relocked/)
 })
 
+test('failed preview discovery does not stop later repositories', async t => {
+  const result = await run(t, {
+    repositories: ['Start9Labs/empty-startos', 'Start9Labs/b-startos'],
+    refs: { 'Start9Labs/b-startos': ['refs/heads/preview'] },
+    refFailures: ['Start9Labs/empty-startos'],
+    change: ['Start9Labs/b-startos'],
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /::error::Start9Labs\/empty-startos/)
+  assert.match(result.stdout, /Start9Labs\/b-startos preview: relocked/)
+})
+
 test('a preview branch without a lockfile is skipped', async t => {
   const result = await run(t, {
     repositories: ['Start9Labs/a-startos'],
@@ -306,7 +354,8 @@ test('a preview branch without a lockfile is skipped', async t => {
     noLock: ['Start9Labs/a-startos'],
   })
   assert.equal(result.status, 0, result.stdout + result.stderr)
-  assert.ok(!result.calls.some(call => call.method === 'PATCH'))
+  assert.ok(!result.calls.some(call => call.endpoint === 'graphql'))
+  assert.equal(result.containers.length, 0)
 })
 
 test('Forgejo preview locks are pushed as the bot user', async t => {
@@ -358,6 +407,20 @@ test('Forgejo preview locks are pushed as the bot user', async t => {
     result.heads['Start9Labs/b-startos'],
   )
   assert.match(result.stdout, /b-startos preview\/28\.x: current/)
+})
+
+test('Forgejo never recreates a branch deleted during resolution', async t => {
+  const name = 'Start9Labs/a-startos'
+  const result = await run(t, {
+    forge: 'forgejo',
+    repositories: [name],
+    refs: { [name]: ['refs/heads/preview'] },
+    change: [name],
+    deletePreview: name,
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /stale info/)
+  assert.equal(result.branchesOf(name), 'master')
 })
 
 test('Forgejo lists every page of repositories and branches', async t => {

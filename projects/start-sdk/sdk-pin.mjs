@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+export const sdkDirectory = dirname(fileURLToPath(import.meta.url))
 export const sdkName = '@start9labs/start-sdk'
 export const sdkLockPath = `node_modules/${sdkName}`
 export const manifestPath = 'package.json'
@@ -62,6 +63,18 @@ export function writeJson(file, value) {
   writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
+export function unhashedSdkPin(lock) {
+  const entry = lock.packages?.[sdkLockPath]
+  return entry?.integrity ? undefined : entry?.version
+}
+
+export function requireSdkPin(lock, version) {
+  const entry = lock.packages?.[sdkLockPath]
+  if (entry?.version !== version)
+    throw new Failure(`${lockPath} did not resolve ${sdkName} ${version}`)
+  return entry
+}
+
 export function isPublished(version) {
   const { error, status, stdout, stderr } = spawnSync(
     'npm',
@@ -75,10 +88,9 @@ export function isPublished(version) {
   throw new Failure(output.trim())
 }
 
-// Builds start-sdk.tgz from this checkout, or from sdkSource's master cloned
-// into scratch, and returns the directory holding it and unpublished-sdk.mjs.
+// Returns the directory containing the requested SDK tarball and overlay.
 export async function buildSdk(version, { sdkSource, scratch }) {
-  let sdk = dirname(fileURLToPath(import.meta.url))
+  let sdk = sdkDirectory
   let builder = 'this start-technologies checkout'
   if (sdkSource) {
     const source = join(scratch, 'start-technologies')
@@ -111,6 +123,10 @@ export async function buildSdk(version, { sdkSource, scratch }) {
     `${sdkName} ${version} is not published; building it from ${builder}.`,
   )
   await run('make', ['-C', sdk, 'start-sdk.tgz'])
+  return sdkFromTarball(version, sdk, builder)
+}
+
+export function sdkFromTarball(version, sdk, builder = sdk) {
   const built = JSON.parse(
     execFileSync(
       'tar',
@@ -120,12 +136,11 @@ export async function buildSdk(version, { sdkSource, scratch }) {
   ).version
   if (built !== version)
     throw new Failure(
-      `package-lock.json pins unpublished ${sdkName} ${version}, but ${builder} builds ${built}.`,
+      `${lockPath} pins unpublished ${sdkName} ${version}, but ${builder} builds ${built}.`,
     )
   return sdk
 }
 
-// The npm command line that serves the tarball buildSdk produced.
 export function overlayNpm(sdk) {
   return [
     process.execPath,

@@ -1,15 +1,8 @@
 #!/usr/bin/env node
-// Usage: relock-previews.mjs --forge github --owner <org> [--interval <seconds>]
-//        relock-previews.mjs --forge forgejo --server <url> --owner <org> [--interval <seconds>]
-// Runs projects/start-sdk/relock-sdk.mjs on the `preview` and `preview/<base>`
-// branches of the owner's *-startos repositories and commits each changed
-// package-lock.json. On GitHub, GH_TOKEN is an App installation token and the
-// commit goes through scripts/commit-staged.mjs; on Forgejo, FORGEJO_TOKEN is a
-// bot user's token and the commit is pushed. Both refuse a branch that moved
-// since its clone. Successive commits are the interval apart.
 import { spawnSync } from 'node:child_process'
 import {
-  existsSync,
+  cpSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -17,9 +10,19 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import {
+  isPreviewBranch,
+  previewBranch,
+} from '../../projects/start-sdk/package-branches.mjs'
+import {
+  lockPath,
+  requireSdkPin,
+  sdkDirectory,
+  sdkName,
+  unhashedSdkPin,
+} from '../../projects/start-sdk/sdk-pin.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -29,20 +32,15 @@ const { values } = parseArgs({
     interval: { type: 'string', default: '60' },
   },
 })
-const root = fileURLToPath(new URL('../..', import.meta.url))
-const relock = join(root, 'projects/start-sdk/relock-sdk.mjs')
-const commitStaged = join(root, 'scripts/commit-staged.mjs')
 const pageSize = 50
 
 function command(file, args, options = {}) {
-  const result = spawnSync(file, args, {
-    encoding: 'utf8',
-    maxBuffer: Infinity,
-    ...options,
-  })
+  const result = spawnSync(file, args, { encoding: 'utf8', ...options })
   if (result.error) throw result.error
-  if (result.status !== 0)
-    throw new Error(`${file} ${args[0]} failed: ${result.stderr.trim()}`)
+  if (result.status !== 0) {
+    const output = result.stderr.trim() || result.stdout.trim()
+    throw new Error(`${file} ${args[0]} failed: ${output}`)
+  }
   return result.stdout.trim()
 }
 
@@ -54,11 +52,6 @@ function isPackageRepository(owner, name) {
   return name.startsWith(`${owner}/`) && name.endsWith('-startos')
 }
 
-function isPreviewBranch(branch) {
-  return branch === 'preview' || branch.startsWith('preview/')
-}
-
-// Adds git configuration to the environment of the git commands it runs.
 function withGitConfig(env, entries) {
   const count = Number(env.GIT_CONFIG_COUNT ?? 0)
   const added = Object.fromEntries(
@@ -73,7 +66,7 @@ function withGitConfig(env, entries) {
 function github(owner) {
   const gitEnv = withGitConfig(process.env, [
     ['credential.helper', ''],
-    ['credential.helper', '!gh auth git-credential'],
+    ['credential.https://github.com.helper', '!gh auth git-credential'],
   ])
   return {
     gitEnv,
@@ -93,7 +86,7 @@ function github(owner) {
       return lines(
         command('gh', [
           'api',
-          `repos/${repository}/git/matching-refs/heads/preview`,
+          `repos/${repository}/git/matching-refs/heads/${previewBranch}`,
           '--jq',
           '.[].ref',
         ]),
@@ -101,11 +94,30 @@ function github(owner) {
         .map(ref => ref.replace(/^refs\/heads\//, ''))
         .filter(isPreviewBranch)
     },
-    async commit({ dir, repository, branch, head, message }) {
-      return command(process.execPath, [commitStaged, message, branch, head], {
-        cwd: dir,
-        env: { ...process.env, GITHUB_REPOSITORY: repository },
-      })
+    async commit({ repository, branch, head, message, updated }) {
+      const input = {
+        branch: { repositoryNameWithOwner: repository, branchName: branch },
+        expectedHeadOid: head,
+        message: { headline: message },
+        fileChanges: {
+          additions: [{ path: lockPath, contents: updated.toString('base64') }],
+        },
+      }
+      const query = `mutation ($input: CreateCommitOnBranchInput!) {
+        createCommitOnBranch(input: $input) { commit { oid } }
+      }`
+      return command(
+        'gh',
+        [
+          'api',
+          'graphql',
+          '--input',
+          '-',
+          '--jq',
+          '.data.createCommitOnBranch.commit.oid',
+        ],
+        { input: JSON.stringify({ query, variables: { input } }) },
+      )
     },
   }
 }
@@ -135,10 +147,11 @@ async function forgejo(owner, server) {
   }
   const user = await get('/user')
   const credentials = Buffer.from(`${user.login}:${token}`).toString('base64')
+  const gitEnv = withGitConfig(process.env, [
+    [`http.${base}/.extraheader`, `Authorization: Basic ${credentials}`],
+  ])
   return {
-    gitEnv: withGitConfig(process.env, [
-      [`http.${base}/.extraheader`, `Authorization: Basic ${credentials}`],
-    ]),
+    gitEnv,
     cloneUrl: repository => `${base}/${repository}.git`,
     async repositories() {
       return (await pages(`/orgs/${owner}/repos`))
@@ -151,7 +164,9 @@ async function forgejo(owner, server) {
         .map(branch => branch.name)
         .filter(isPreviewBranch)
     },
-    async commit({ dir, branch, message, gitEnv }) {
+    async commit({ dir, branch, head, message, updated }) {
+      writeFileSync(join(dir, lockPath), updated)
+      command('git', ['-C', dir, 'add', '--', lockPath])
       const env = {
         ...gitEnv,
         GIT_AUTHOR_NAME: user.login,
@@ -159,12 +174,21 @@ async function forgejo(owner, server) {
         GIT_COMMITTER_NAME: user.login,
         GIT_COMMITTER_EMAIL: user.email,
       }
-      command('git', ['-C', dir, 'commit', '--quiet', '--file', message], {
+      command('git', ['-C', dir, 'commit', '--quiet', '--message', message], {
         env,
       })
+      const ref = `refs/heads/${branch}`
       command(
         'git',
-        ['-C', dir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`],
+        [
+          '-C',
+          dir,
+          'push',
+          '--quiet',
+          `--force-with-lease=${ref}:${head}`,
+          'origin',
+          `HEAD:${ref}`,
+        ],
         { env },
       )
       return command('git', ['-C', dir, 'rev-parse', 'HEAD'])
@@ -172,11 +196,44 @@ async function forgejo(owner, server) {
   }
 }
 
-// The commit sha, or undefined when the lockfile needs no change.
-async function relockBranch(forge, repository, branch, scratch) {
-  const dir = join(scratch, 'package')
-  const { gitEnv } = forge
+function readLock(dir) {
+  const file = join(dir, lockPath)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return
+  if (!stat.isFile()) throw new Error(`${lockPath} must be a regular file`)
+  return readFileSync(file)
+}
+
+function resolveLock(dir) {
+  // Package resolution cannot access bot credentials or the publishing checkout.
+  command('docker', [
+    'run',
+    '--rm',
+    '--user',
+    `${process.getuid()}:${process.getgid()}`,
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+    '--env',
+    'HOME=/tmp',
+    '--mount',
+    `type=bind,source=${dir},target=/package`,
+    '--mount',
+    `type=bind,source=${sdkDirectory},target=/sdk,readonly`,
+    '--workdir',
+    '/package',
+    `node:${process.versions.node}-bookworm`,
+    'node',
+    '/sdk/relock-sdk.mjs',
+    '--prebuilt-sdk',
+    '/sdk',
+  ])
+}
+
+function relockBranch(forge, repository, branch, scratch) {
+  const dir = join(scratch, 'checkout')
+  const isolated = join(scratch, 'package')
   rmSync(dir, { recursive: true, force: true })
+  rmSync(isolated, { recursive: true, force: true })
   command(
     'git',
     [
@@ -189,24 +246,35 @@ async function relockBranch(forge, repository, branch, scratch) {
       forge.cloneUrl(repository),
       dir,
     ],
-    { env: gitEnv },
+    { env: { ...forge.gitEnv, GIT_LFS_SKIP_SMUDGE: '1' } },
   )
-  if (!existsSync(join(dir, 'package-lock.json'))) return
-  const head = command('git', ['-C', dir, 'rev-parse', 'HEAD'])
-  const relocked = spawnSync(process.execPath, [relock], {
-    cwd: dir,
-    stdio: 'inherit',
-  })
-  if (relocked.status !== 0) throw new Error('relock-sdk.mjs failed')
-  command('git', ['-C', dir, 'add', 'package-lock.json'])
-  if (!command('git', ['-C', dir, 'diff', '--cached', '--name-only'])) return
+  const original = readLock(dir)
+  if (!original) return
+  const pin = unhashedSdkPin(JSON.parse(original))
+  if (!pin) return
 
-  const message = join(scratch, 'message')
-  const { version } = JSON.parse(
-    readFileSync(join(dir, 'package-lock.json'), 'utf8'),
-  ).packages['node_modules/@start9labs/start-sdk']
-  writeFileSync(message, `chore: relock @start9labs/start-sdk ${version}\n`)
-  return forge.commit({ dir, repository, branch, head, message, gitEnv })
+  const head = command('git', ['-C', dir, 'rev-parse', 'HEAD'])
+  cpSync(dir, isolated, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: path => path !== join(dir, '.git'),
+  })
+  resolveLock(isolated)
+  const updated = readLock(isolated)
+  if (!updated) throw new Error(`Missing ${lockPath} after relock`)
+  if (updated.equals(original)) return
+  requireSdkPin(JSON.parse(updated), pin)
+  const message = `chore: relock ${sdkName} ${pin}`
+  return { dir, repository, branch, head, message, updated }
+}
+
+function reportFailure(target, error) {
+  const message = `${target}: ${error.message}`
+    .replaceAll('%', '%25')
+    .replaceAll('\r', '%0D')
+    .replaceAll('\n', '%0A')
+  console.log(`::error::${message}`)
+  process.exitCode = 1
 }
 
 async function main() {
@@ -221,27 +289,37 @@ async function main() {
   const forge = await forges[values.forge]()
   const interval = Number(values.interval) * 1000
   const scratch = mkdtempSync(join(tmpdir(), 'relock-previews-'))
-  const failed = []
-  let committed = false
+  let nextCommitAt = 0
   try {
-    for (const repository of await forge.repositories())
-      for (const branch of await forge.previewBranches(repository)) {
+    for (const repository of await forge.repositories()) {
+      let branches
+      try {
+        branches = await forge.previewBranches(repository)
+      } catch (error) {
+        reportFailure(repository, error)
+        continue
+      }
+      for (const branch of branches) {
         const target = `${repository} ${branch}`
         try {
-          if (committed) await setTimeout(interval)
-          const commit = await relockBranch(forge, repository, branch, scratch)
-          committed = Boolean(commit)
-          console.log(`${target}: ${commit ? `relocked ${commit}` : 'current'}`)
+          const change = relockBranch(forge, repository, branch, scratch)
+          if (!change) {
+            console.log(`${target}: current`)
+            continue
+          }
+          const delay = nextCommitAt - Date.now()
+          if (delay > 0) await setTimeout(delay)
+          const commit = await forge.commit(change)
+          nextCommitAt = Date.now() + interval
+          console.log(`${target}: relocked ${commit}`)
         } catch (error) {
-          committed = false
-          failed.push(target)
-          console.log(`::error::${target}: ${error.message}`)
+          reportFailure(target, error)
         }
       }
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  if (failed.length) process.exitCode = 1
 }
 
 await main()

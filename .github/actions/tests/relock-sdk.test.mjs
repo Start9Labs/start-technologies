@@ -29,6 +29,7 @@ if (process.argv[2] === 'view') {
   console.error('npm error code E404'); process.exit(1)
 }
 if (!existsSync(log + '.seen')) writeFileSync(log + '.seen', readFileSync('package-lock.json'))
+if (process.env.DRY_RUN === '1') process.exit(0)
 const count = Number(existsSync(log + '.count') ? readFileSync(log + '.count', 'utf8') : 0) + 1
 writeFileSync(log + '.count', String(count))
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
@@ -41,7 +42,14 @@ writeFileSync('package-lock.json', JSON.stringify(lock, null, 2) + '\\n')
 
 function fixture(
   t,
-  { integrity, published = false, stableAfter = 2, masterVersion = '5.0.0' },
+  {
+    integrity,
+    published = false,
+    stableAfter = 2,
+    masterVersion = '5.0.0',
+    dryRun = false,
+    prebuilt = false,
+  },
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'relock-sdk-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -81,13 +89,22 @@ function fixture(
     2,
   )
   writeFileSync(join(pkg, 'package-lock.json'), lock)
-  const result = spawnSync(process.execPath, [join(sdk, 'relock-sdk.mjs')], {
+  const args = [join(sdk, 'relock-sdk.mjs')]
+  if (prebuilt) {
+    execFileSync('make', ['-C', sdk, 'start-sdk.tgz'], {
+      env: { ...process.env, CMD_LOG: log },
+    })
+    writeFileSync(log, '')
+    args.push('--prebuilt-sdk', sdk)
+  }
+  const result = spawnSync(process.execPath, args, {
     cwd: pkg,
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       CMD_LOG: log,
       PUBLISHED: published ? '1' : '0',
+      DRY_RUN: dryRun ? '1' : '0',
       STABLE_AFTER: String(stableAfter),
     },
     encoding: 'utf8',
@@ -138,6 +155,21 @@ test('an unpublished pin is relocked against the SDK this checkout builds', t =>
   ])
   assert.equal(result.lock.packages[sdkPath].integrity, undefined)
   assert.ok(result.lock.packages['node_modules/dep-2'])
+})
+
+test('an unpublished relock can use the prepared tarball without building', t => {
+  const result = fixture(t, { prebuilt: true })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.ok(result.commands.includes('overlay'))
+  assert.ok(!result.commands.includes('make'))
+  assert.equal(result.lock.packages[sdkPath].version, '5.0.0')
+})
+
+test('a successful dry install does not settle a lock missing the SDK', t => {
+  const result = fixture(t, { published: true, dryRun: true })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /did not resolve @start9labs\/start-sdk 5\.0\.0/)
+  assert.ok(result.unchanged)
 })
 
 test('a checkout that builds another version fails without touching the lock', t => {

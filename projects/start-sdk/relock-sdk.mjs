@@ -1,24 +1,24 @@
 #!/usr/bin/env node
-// Usage: node relock-sdk.mjs
-// Rewrites the @start9labs/start-sdk entries of the service package's
-// package-lock.json in the working directory: from npm once it serves the
-// pinned version, otherwise from the SDK this checkout builds. A lock whose SDK
-// entry carries an integrity hash is left as it is.
 import { readFileSync, writeFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 import {
   buildSdk,
+  Failure,
   forgetSdk,
   isPublished,
   lockPath,
   overlayNpm,
-  readJson,
+  requireSdkPin,
   run,
   runMain,
-  sdkLockPath,
+  sdkFromTarball,
   sdkName,
+  unhashedSdkPin,
   writeJson,
-  Failure,
 } from './sdk-pin.mjs'
+
+const { values } = parseArgs({ options: { 'prebuilt-sdk': { type: 'string' } } })
+const prebuiltSdk = values['prebuilt-sdk']
 
 // npm records the SDK's bundled dependencies only after extracting it.
 const maxInstalls = 3
@@ -26,15 +26,18 @@ const maxInstalls = 3
 async function main() {
   const original = readFileSync(lockPath)
   const lock = JSON.parse(original)
-  const entry = lock.packages?.[sdkLockPath]
-  if (!entry || entry.integrity) {
+  const pin = unhashedSdkPin(lock)
+  if (!pin) {
     console.log(`${lockPath} pins no unpublished ${sdkName}.`)
     return
   }
   forgetSdk(lock.packages)
-  const npm = isPublished(entry.version)
+  const published = isPublished(pin)
+  const npm = published
     ? ['npm']
-    : overlayNpm(await buildSdk(entry.version, {}))
+    : overlayNpm(
+        prebuiltSdk ? sdkFromTarball(pin, prebuiltSdk) : await buildSdk(pin, {}),
+      )
   try {
     writeJson(lockPath, lock)
     for (let install = 0; install < maxInstalls; install++) {
@@ -46,7 +49,15 @@ async function main() {
         '--no-audit',
         '--no-fund',
       ])
-      if (readFileSync(lockPath, 'utf8') === before) return
+      const after = readFileSync(lockPath, 'utf8')
+      if (after === before) {
+        const entry = requireSdkPin(JSON.parse(after), pin)
+        if (published && !entry.integrity)
+          throw new Failure(
+            `${lockPath} lacks integrity for published ${sdkName} ${pin}`,
+          )
+        return
+      }
     }
     throw new Failure(`${lockPath} still changed after ${maxInstalls} installs`)
   } catch (error) {

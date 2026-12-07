@@ -44,6 +44,19 @@ jobs:
     # policy admits only `master`. Keep that policy in step with the triggers.
     environment: package-relock
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.17.0'
+
+      - name: Build the unpublished SDK tarball
+        # Published pins do not depend on this build.
+        continue-on-error: true
+        run: make -C projects/start-sdk start-sdk.tgz
+
       - uses: actions/create-github-app-token@v2
         if: matrix.forge == 'github'
         id: app-token
@@ -51,12 +64,6 @@ jobs:
           app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
           private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
           owner: ${{ matrix.owner }}
-
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.17.0'
 
       - name: Relock preview branches
         env:

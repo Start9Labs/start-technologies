@@ -19,6 +19,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
+import { isPreviewBranch, previewBranch } from './package-branches.mjs'
 import {
   buildSdk,
   Failure,
@@ -30,7 +31,7 @@ import {
   readJson,
   run,
   runMain,
-  sdkLockPath,
+  unhashedSdkPin,
   writeJson,
 } from './sdk-pin.mjs'
 
@@ -42,9 +43,7 @@ const { values } = parseArgs({
 })
 const sdkSource = values['sdk-source']
 const branch = values.branch ?? currentBranch()
-const previewBranch = 'preview'
-const preview =
-  branch === previewBranch || branch.startsWith(`${previewBranch}/`)
+const preview = isPreviewBranch(branch)
 const dependencyFields = [
   'dependencies',
   'devDependencies',
@@ -256,8 +255,7 @@ async function resolvePreviewLockfile(runNpm, lock, { pkg, retarget }) {
 
 async function main() {
   const lock = readJson(lockPath)
-  const sdkEntry = lock.packages?.[sdkLockPath]
-  const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
+  const pin = unhashedSdkPin(lock)
   const previewPlan = preview ? preparePreviewInstall(lock) : undefined
   let scratch
   try {
