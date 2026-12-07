@@ -447,6 +447,10 @@ pub struct PackageVersionInfo {
     pub icon: Option<PackageIcon>,
     pub dependency_metadata: BTreeMap<PackageId, DependencyMetadata>,
     pub source_version: Option<VersionRange>,
+    /// The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+    /// to. Null for a version indexed before registries recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_migrate_to: Option<VersionRange>,
     pub s9pks: Vec<(HardwareRequirements, RegistryAsset<MerkleArchiveCommitment>)>,
 }
 
@@ -483,6 +487,7 @@ impl PackageVersionInfo {
             icon,
             dependency_metadata,
             source_version: Some(manifest.can_migrate_from.clone()),
+            can_migrate_to: Some(manifest.can_migrate_to.clone()),
             s9pks: vec![(
                 manifest.hardware_requirements.clone(),
                 RegistryAsset {
@@ -526,6 +531,9 @@ impl PackageVersionInfo {
                 ),
                 ErrorKind::InvalidRequest,
             ));
+        }
+        if self.can_migrate_to.is_none() {
+            self.can_migrate_to = other.can_migrate_to;
         }
         for (hw_req, asset) in other.s9pks {
             if let Some((_, matching)) = self
@@ -956,6 +964,32 @@ pub(crate) mod tests {
             },
         )]
         .into()
+    }
+
+    #[test]
+    fn merging_fills_can_migrate_to_once() {
+        let (_, mut info) = version_info_signed_by(1);
+        assert_eq!(info.can_migrate_to, None);
+        assert!(
+            serde_json::to_value(&info)
+                .unwrap()
+                .get("canMigrateTo")
+                .is_none()
+        );
+
+        let (_, mut readded) = version_info_signed_by(1);
+        readded.can_migrate_to = Some("^32".parse().unwrap());
+        info.merge_with(readded, false).unwrap();
+        assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
+        assert_eq!(
+            serde_json::to_value(&info).unwrap()["canMigrateTo"],
+            serde_json::to_value("^32".parse::<VersionRange>().unwrap()).unwrap()
+        );
+
+        let (_, mut other) = version_info_signed_by(1);
+        other.can_migrate_to = Some("*".parse().unwrap());
+        info.merge_with(other, true).unwrap();
+        assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
     }
 
     #[test]

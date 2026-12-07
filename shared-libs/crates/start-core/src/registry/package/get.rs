@@ -1320,6 +1320,7 @@ fn check_matching_info_short() {
         )),
         dependency_metadata: BTreeMap::new(),
         source_version: None,
+        can_migrate_to: None,
         s9pks: Vec::new(),
     };
     from_value::<PackageInfoShort>(to_value(&info).unwrap()).unwrap();
