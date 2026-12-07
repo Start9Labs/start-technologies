@@ -25,6 +25,7 @@ pub use crate::db::{
     ApplyWithPathParams as ApplyParams, DumpParams, ProjectionParams, SubscribeParams,
     SubscribeRes, SubscribeStartResult,
 };
+use crate::net::dns_update::rfc2136::InjectedRecord;
 use crate::net::transport::Transport;
 use crate::prelude::*;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
@@ -58,8 +59,6 @@ pub struct TunnelDatabase {
     /// `[GUA]:port`. The v4 analogue is a `PortForward::Dnat`.
     #[serde(default)]
     pub pinholes6: Pinholes6,
-    #[serde(default)]
-    pub dns_records: DnsRecords,
     #[serde(default)]
     pub http_redirects: HttpRedirects,
 }
@@ -214,6 +213,19 @@ pub struct DnsRecordEntry {
 
 rpc_toolkit::reflect_ts!(DnsRecordEntry);
 rpc_toolkit::ts_export!(DnsRecordEntry, namespaces = ["tunnel"]);
+
+impl From<&InjectedRecord> for DnsRecordEntry {
+    fn from(record: &InjectedRecord) -> Self {
+        let (name, rtype, value, ttl, source) = record.to_parts();
+        Self {
+            name,
+            rtype,
+            value,
+            ttl,
+            source: source.map(|s| s.to_string()),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, VisitFields)]
 pub struct DnsRecords(pub Vec<DnsRecordEntry>);
@@ -666,7 +678,6 @@ pub async fn subscribe(
             RpcContinuation::ws_authed(
                 crate::auth::continuation_subscription(&ctx, signer).await?,
                 WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
                 |mut ws| async move {
                     if let Err(e) = async {
                         loop {

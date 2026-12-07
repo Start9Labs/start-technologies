@@ -275,25 +275,21 @@ async fn membership_and_package_access_remain_live_on_an_admitted_socket() {
     );
 }
 
+fn continuation_url(url: &Url, guid: &str) -> String {
+    ws_url(
+        url,
+        &format!(
+            "{}/{guid}",
+            RpcSessionUpgrader::PATH.trim_start_matches('/')
+        ),
+    )
+}
+
 #[tokio::test]
-async fn secure_origin_guid_rejects_plaintext_and_different_authenticated_peer() {
+async fn session_issued_guid_admits_any_holder_encrypted_or_plaintext() {
     let (_temp, ctx, _admin, reader, _) = fixture().await;
     let (url, _task) = session_server(ctx.clone()).await;
     let mut socket = encrypted(&secure_url(&url), &reader).await;
-    let guid = subscribe(&mut socket).await;
-    let (mut plain, _) = tokio_tungstenite::connect_async(ws_url(&url, &format!("ws/rpc/{guid}")))
-        .await
-        .unwrap();
-    plain
-        .send(Message::Text("not an encrypted handshake".into()))
-        .await
-        .unwrap();
-    assert!(!matches!(
-        tokio::time::timeout(Duration::from_secs(3), plain.next())
-            .await
-            .unwrap(),
-        Some(Ok(Message::Text(_)))
-    ));
     let guid = subscribe(&mut socket).await;
     let prepared = PreparedClient::new(
         &signer(33),
@@ -302,20 +298,35 @@ async fn secure_origin_guid_rejects_plaintext_and_different_authenticated_peer()
     )
     .await
     .unwrap();
-    assert!(
-        EncryptedSocket::initiate(
-            raw_socket(&ws_url(&url, &format!("ws/rpc/{guid}"))).await,
-            prepared,
-            NonZeroUsize::new(1024).unwrap(),
-        )
-        .await
-        .is_err()
-    );
+    let (_, mut other) = EncryptedSocket::initiate(
+        raw_socket(&continuation_url(&url, &guid)).await,
+        prepared,
+        NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
+    )
+    .await
+    .unwrap();
     let guid = subscribe(&mut socket).await;
-    let mut same = encrypted(&ws_url(&url, &format!("ws/rpc/{guid}")), &reader).await;
+    let mut same = encrypted(&continuation_url(&url, &guid), &reader).await;
+    let guid = subscribe(&mut socket).await;
+    let (mut plain, _) = tokio_tungstenite::connect_async(ws_url(&url, &format!("ws/rpc/{guid}")))
+        .await
+        .unwrap();
     revoke_private_reader(&ctx).await;
-    let revision = receive(&mut same).await;
-    assert!(revision.get("patch").is_some(), "{revision}");
+    for socket in [&mut other, &mut same] {
+        let revision = receive(socket).await;
+        assert!(revision.get("patch").is_some(), "{revision}");
+    }
+    let frame = tokio::time::timeout(Duration::from_secs(5), plain.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        serde_json::from_str::<Value>(frame.to_text().unwrap())
+            .unwrap()
+            .get("patch")
+            .is_some()
+    );
 }
 
 #[tokio::test]

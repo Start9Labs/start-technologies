@@ -8,33 +8,31 @@ use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::yajrc::RpcError;
-use rpc_toolkit::{RpcRequest, RpcResponse};
 use serde::{Deserialize, Serialize};
 use tokio::fs::ReadDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::context::RpcContext;
+use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
 use crate::disk::mount::filesystem::{MountType, ReadOnly, ReadWrite};
-use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
+use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
-use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::service::ServiceStats;
-use crate::util::io::{open_file, write_file_owned_atomic};
+use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
 
 mod filesystem;
 
-pub(crate) use filesystem::{BASE_IDMAP, service_filesystem, unshifted_filesystem};
+pub(crate) use filesystem::{BASE_IDMAP, service_filesystem, service_idmap, unshifted_filesystem};
 
 fn config_text(guid: &str, lang: &str) -> String {
     format!(
@@ -52,6 +50,7 @@ const RPC_DIR: &str = "media/startos/rpc"; // must not be absolute path
 pub const CONTAINER_RPC_SERVER_SOCKET: &str = "service.sock"; // must not be absolute path
 pub const HOST_RPC_SERVER_SOCKET: &str = "host.sock"; // must not be absolute path
 const CONTAINER_DHCP_TIMEOUT: Duration = Duration::from_secs(30);
+const CRASH_LOG_CAP: u64 = 64 * crate::CAP_1_KiB as u64;
 const HARDWARE_ACCELERATION_PATHS: &[&str] = &["/dev/dri", "/dev/nvidia*", "/dev/kfd"];
 const USERSPACE_FILESYSTEM_PATHS: &[&str] = &["/dev/fuse"];
 const VIRTUAL_NETWORKING_PATHS: &[&str] = &["/dev/net/tun"];
@@ -238,7 +237,7 @@ pub struct LxcContainer {
     rootfs: OverlayGuard<TmpMountGuard>,
     pub guid: Arc<ContainerId>,
     rpc_bind: TmpMountGuard,
-    log_mount: Option<MountGuard>,
+    log_mount: Option<ConfinedMount>,
     config: LxcConfig,
     exited: bool,
 }
@@ -315,9 +314,14 @@ impl LxcContainer {
             .invoke(ErrorKind::Filesystem)
             .await?;
         let log_mount = if let Some(path) = log_mount {
-            let log_mount_point = rootfs_dir.join("var/log/journal").join(machine_id);
-            let log_mount =
-                MountGuard::mount(&Bind::new(path), &log_mount_point, MountType::ReadWrite).await?;
+            let log_mount = ConfinedMount::mount(
+                &Bind::new(path),
+                &confined_fs::Dir::open(&rootfs_dir)?,
+                &Path::new("var/log/journal").join(&machine_id),
+                MountType::ReadWrite,
+            )
+            .await?;
+            let log_mount_point = log_mount.path().to_owned();
             Command::new("chown")
                 // systemd-journal's container GID is 999.
                 .arg(format!("{}:{}", BASE_IDMAP.to_id, BASE_IDMAP.to_id + 999))
@@ -694,9 +698,17 @@ impl Drop for LxcContainer {
             if let Some(manager) = self.manager.upgrade() {
                 tokio::spawn(async move {
                     if let Err(e) = async {
-                        let err_path = rootfs.path().join("var/log/containerRuntime.err");
-                        if tokio::fs::metadata(&err_path).await.is_ok() {
-                            let mut lines = BufReader::new(open_file(&err_path).await?).lines();
+                        let root = confined_fs::Dir::open(rootfs.path())?;
+                        let log = crate::util::io::blocking_fs(move || {
+                            match root.open_file("var/log/containerRuntime.err") {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                                file => file.map(Some),
+                            }
+                        })
+                        .await?;
+                        if let Some(log) = log {
+                            let log = tokio::fs::File::from_std(log).take(CRASH_LOG_CAP);
+                            let mut lines = BufReader::new(log).lines();
                             while let Some(line) = lines.next_line().await? {
                                 let container = &**guid;
                                 tracing::error!(container, "{}", line);
@@ -751,65 +763,6 @@ impl LxcConfig {
         .filter_map(|(granted, paths)| granted.then_some(paths))
         .collect()
     }
-}
-
-pub async fn connect(ctx: &RpcContext, container: &LxcContainer) -> Result<Guid, Error> {
-    use axum::extract::ws::Message;
-
-    let rpc = container.connect_rpc(Some(Duration::from_secs(30))).await?;
-    let guid = Guid::new();
-    ctx.rpc_continuations
-        .add(
-            guid.clone(),
-            RpcContinuation::ws(
-                WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
-                |mut ws| async move {
-                    if let Err(e) = async {
-                        loop {
-                            match ws.recv().await {
-                                None => break,
-                                Some(Ok(Message::Text(txt))) => {
-                                    let mut id = None;
-                                    let result = async {
-                                        let req: RpcRequest =
-                                            serde_json::from_str(&txt).map_err(|e| RpcError {
-                                                data: Some(serde_json::Value::String(
-                                                    e.to_string(),
-                                                )),
-                                                ..rpc_toolkit::yajrc::PARSE_ERROR
-                                            })?;
-                                        id = req.id;
-                                        rpc.request(req.method, req.params).await
-                                    }
-                                    .await;
-                                    ws.send(Message::Text(
-                                        serde_json::to_string(&RpcResponse::new(id, result))
-                                            .with_kind(ErrorKind::Serialization)?
-                                            .into(),
-                                    ))
-                                    .await
-                                    .with_kind(ErrorKind::Network)?;
-                                }
-                                Some(Ok(_)) => (),
-                                Some(Err(e)) => {
-                                    return Err(Error::new(e, ErrorKind::Network));
-                                }
-                            }
-                        }
-                        Ok::<_, Error>(())
-                    }
-                    .await
-                    {
-                        tracing::error!("{e}");
-                        tracing::debug!("{e:?}");
-                    }
-                },
-                Duration::from_secs(30),
-            ),
-        )
-        .await;
-    Ok(guid)
 }
 
 pub async fn stats(ctx: RpcContext) -> Result<BTreeMap<PackageId, Option<ServiceStats>>, Error> {

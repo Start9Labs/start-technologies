@@ -66,16 +66,31 @@ pub struct PackageInfo {
 rpc_toolkit::reflect_ts!(PackageInfo);
 rpc_toolkit::ts_export!(PackageInfo, namespaces = [""]);
 
+/// A requester's privilege over a package version, from least to most. Each operation requires a
+/// minimum tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// Sees public s9pks.
+    Unprivileged,
+    /// Sees the private s9pks listing one of the requester's reader keys.
+    Reader,
+    /// Publishes, mirrors and removes the version, and sees its private s9pks and reader lists.
+    /// Holds only for versions in the signer's `PackageInfo.authorized` range.
+    Publisher,
+    /// Every operation, including removing a whole package.
+    Admin,
+}
+
 /// The identities a request's key holds on this registry.
 #[derive(Clone, Debug, Default)]
-pub struct Reader {
+pub struct Requester {
     pub admin: bool,
     pub signer: Option<Guid>,
     /// Entries of `FullIndex.readers` holding the key.
     pub reader_ids: BTreeSet<Guid>,
 }
 
-impl Reader {
+impl Requester {
     /// None for a missing key or one the registry does not know.
     pub fn resolve(
         db: &Model<RegistryDatabase>,
@@ -99,17 +114,13 @@ impl Reader {
         }))
     }
 
-    fn is_admin(reader: Option<&Self>) -> bool {
-        reader.is_some_and(|reader| reader.admin)
-    }
-
-    /// Publishers see every s9pk of their package.
-    fn sees(reader: Option<&Self>, publisher: bool, access: &S9pkAccess) -> bool {
-        !access.private
-            || publisher
-            || reader.is_some_and(|reader| {
-                reader.admin || !reader.reader_ids.is_disjoint(&access.readers)
-            })
+    /// Admin or Unprivileged.
+    pub fn registry_tier(requester: Option<&Self>) -> Tier {
+        if requester.is_some_and(|requester| requester.admin) {
+            Tier::Admin
+        } else {
+            Tier::Unprivileged
+        }
     }
 }
 
@@ -130,17 +141,29 @@ impl S9pkAccess {
     fn of(entry: &Value) -> Result<Self, Error> {
         from_value(entry[1].clone())
     }
+
+    fn visible_to(&self, requester: Option<&Requester>, version_tier: Tier) -> bool {
+        let tier = if requester.is_some_and(|r| !r.reader_ids.is_disjoint(&self.readers)) {
+            version_tier.max(Tier::Reader)
+        } else {
+            version_tier
+        };
+        tier >= if self.private {
+            Tier::Reader
+        } else {
+            Tier::Unprivileged
+        }
+    }
 }
 
 impl Model<PackageVersionInfo> {
-    /// Drops the s9pks the requester cannot see, and reader lists for everyone but admins and
-    /// publishers.
+    /// Drops the s9pks the requester cannot see, and reader lists below Publisher.
     ///
     /// False when the version had s9pks and none remain.
     pub(crate) fn retain_visible(
         &mut self,
-        reader: Option<&Reader>,
-        publisher: bool,
+        requester: Option<&Requester>,
+        tier: Tier,
     ) -> Result<bool, Error> {
         let Some(s9pks) = ModelExt::as_value_mut(self.as_s9pks_mut()).as_array_mut() else {
             return Ok(true);
@@ -150,8 +173,8 @@ impl Model<PackageVersionInfo> {
         }
         let mut visible = imbl::Vector::new();
         for mut entry in std::mem::take(s9pks) {
-            if Reader::sees(reader, publisher, &S9pkAccess::of(&entry)?) {
-                if !(publisher || Reader::is_admin(reader)) {
+            if S9pkAccess::of(&entry)?.visible_to(requester, tier) {
+                if tier < Tier::Publisher {
                     if let Some(asset) = entry[1].as_object_mut() {
                         asset.remove("readers");
                     }
@@ -163,18 +186,18 @@ impl Model<PackageVersionInfo> {
         Ok(!s9pks.is_empty())
     }
 
-    pub fn is_visible_to(&self, reader: Option<&Reader>, publisher: bool) -> Result<bool, Error> {
-        self.clone().retain_visible(reader, publisher)
+    pub fn is_visible_to(&self, requester: Option<&Requester>, tier: Tier) -> Result<bool, Error> {
+        self.clone().retain_visible(requester, tier)
     }
 
-    fn grants_private_access(&self, reader: &Reader, publisher: bool) -> Result<bool, Error> {
+    fn grants_private_access(&self, requester: &Requester, tier: Tier) -> Result<bool, Error> {
         for entry in ModelExt::as_value(self.as_s9pks())
             .as_array()
             .into_iter()
             .flatten()
         {
             let access = S9pkAccess::of(entry)?;
-            if access.private && Reader::sees(Some(reader), publisher, &access) {
+            if access.private && access.visible_to(Some(requester), tier) {
                 return Ok(true);
             }
         }
@@ -183,31 +206,41 @@ impl Model<PackageVersionInfo> {
 }
 
 impl Model<PackageInfo> {
-    pub fn is_publisher(&self, reader: Option<&Reader>) -> Result<bool, Error> {
-        match reader.and_then(|reader| reader.signer.as_ref()) {
-            Some(signer) => self.as_authorized().contains_key(signer),
-            None => Ok(false),
-        }
-    }
-
-    /// Whether the requester administers the registry or publishes this package.
-    pub fn is_managed_by(&self, reader: Option<&Reader>) -> Result<bool, Error> {
-        Ok(Reader::is_admin(reader) || self.is_publisher(reader)?)
+    /// The requester's tier over a version, or over the whole package without one, before s9pk
+    /// reader lists.
+    pub fn tier(
+        &self,
+        requester: Option<&Requester>,
+        version: Option<&VersionString>,
+    ) -> Result<Tier, Error> {
+        let tier = Requester::registry_tier(requester);
+        let (Some(signer), Some(version)) = (requester.and_then(|r| r.signer.as_ref()), version)
+        else {
+            return Ok(tier);
+        };
+        Ok(match self.as_authorized().as_idx(signer) {
+            Some(range) if version.satisfies(&range.de()?) => tier.max(Tier::Publisher),
+            _ => tier,
+        })
     }
 
     /// Drops what the requester cannot see. False when versions existed and none remain.
-    fn retain_visible(&mut self, reader: Option<&Reader>) -> Result<bool, Error> {
-        let publisher = self.is_publisher(reader)?;
-        let versions = self.as_versions_mut();
-        if versions.keys()?.is_empty() {
+    fn retain_visible(&mut self, requester: Option<&Requester>) -> Result<bool, Error> {
+        let mut tiers = BTreeMap::new();
+        for v in self.as_versions().keys()? {
+            let tier = self.tier(requester, Some(&v))?;
+            tiers.insert(v, tier);
+        }
+        if tiers.is_empty() {
             return Ok(true);
         }
-        versions.retain(|_, version| version.retain_visible(reader, publisher))?;
+        let versions = self.as_versions_mut();
+        versions.retain(|v, version| version.retain_visible(requester, tiers[v]))?;
         Ok(!versions.keys()?.is_empty())
     }
 
-    pub fn is_visible_to(&self, reader: Option<&Reader>) -> Result<bool, Error> {
-        self.clone().retain_visible(reader)
+    pub fn is_visible_to(&self, requester: Option<&Requester>) -> Result<bool, Error> {
+        self.clone().retain_visible(requester)
     }
 
     pub(crate) fn for_each_locale_string(
@@ -222,23 +255,38 @@ impl Model<PackageInfo> {
 }
 
 impl Model<PackageIndex> {
+    /// The requester's tier over a version of a package, or over the whole package without one,
+    /// before s9pk reader lists.
+    pub fn tier(
+        &self,
+        requester: Option<&Requester>,
+        id: &PackageId,
+        version: Option<&VersionString>,
+    ) -> Result<Tier, Error> {
+        match self.as_packages().as_idx(id) {
+            Some(package) => package.tier(requester, version),
+            None => Ok(Requester::registry_tier(requester)),
+        }
+    }
+
     pub fn visible_package(
         &self,
         id: &PackageId,
-        reader: Option<&Reader>,
+        requester: Option<&Requester>,
     ) -> Result<Option<&Model<PackageInfo>>, Error> {
         match self.as_packages().as_idx(id) {
-            Some(info) if info.is_visible_to(reader)? => Ok(Some(info)),
+            Some(info) if info.is_visible_to(requester)? => Ok(Some(info)),
             _ => Ok(None),
         }
     }
 
     /// Whether the requester sees any private s9pk.
-    pub fn grants_private_access(&self, reader: &Reader) -> Result<bool, Error> {
+    pub fn grants_private_access(&self, requester: &Requester) -> Result<bool, Error> {
         for (_, info) in self.as_packages().as_entries()? {
-            let publisher = info.is_publisher(Some(reader))?;
-            for (_, version) in info.as_versions().as_entries()? {
-                if version.grants_private_access(reader, publisher)? {
+            for (v, version) in info.as_versions().as_entries()? {
+                if version
+                    .grants_private_access(requester, info.tier(Some(requester), Some(&v))?)?
+                {
                     return Ok(true);
                 }
             }
@@ -246,11 +294,11 @@ impl Model<PackageIndex> {
         Ok(false)
     }
 
-    /// Drops the s9pks, versions, and packages the requester cannot see, and reader lists for
-    /// everyone but admins and each package's publishers.
-    pub fn retain_visible(&mut self, reader: Option<&Reader>) -> Result<(), Error> {
+    /// Drops the s9pks, versions, and packages the requester cannot see, and reader lists below
+    /// Publisher.
+    pub fn retain_visible(&mut self, requester: Option<&Requester>) -> Result<(), Error> {
         self.as_packages_mut()
-            .retain(|_, info| info.retain_visible(reader))
+            .retain(|_, info| info.retain_visible(requester))
     }
 
     pub fn s9pks_with(
@@ -273,27 +321,27 @@ impl Model<PackageIndex> {
         Ok(found)
     }
 
-    pub fn de_visible_to(&self, reader: Option<&Reader>) -> Result<PackageIndex, Error> {
+    pub fn de_visible_to(&self, requester: Option<&Requester>) -> Result<PackageIndex, Error> {
         let mut index = self.clone();
-        index.retain_visible(reader)?;
+        index.retain_visible(requester)?;
         index.de()
     }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, VisitFields, Parser)]
 #[group(skip)]
-pub struct ReaderParams {
+pub struct RequesterParams {
     #[arg(skip)]
     #[visit(ts(skip))]
     #[serde(rename = "__Auth_signer")]
     pub signer: Option<AnyVerifyingKey>,
 }
 
-rpc_toolkit::reflect_ts!(ReaderParams);
+rpc_toolkit::reflect_ts!(RequesterParams);
 
-impl ReaderParams {
-    pub fn reader(&self, db: &Model<RegistryDatabase>) -> Result<Option<Reader>, Error> {
-        Reader::resolve(db, self.signer.as_ref())
+impl RequesterParams {
+    pub fn requester(&self, db: &Model<RegistryDatabase>) -> Result<Option<Requester>, Error> {
+        Requester::resolve(db, self.signer.as_ref())
     }
 }
 
@@ -620,11 +668,11 @@ impl Model<PackageVersionInfo> {
 
 pub async fn get_package_index(
     ctx: RegistryContext,
-    params: ReaderParams,
+    params: RequesterParams,
 ) -> Result<PackageIndex, Error> {
     let db = ctx.db.peek().await;
-    let reader = params.reader(&db)?;
-    db.as_index().as_package().de_visible_to(reader.as_ref())
+    let requester = params.requester(&db)?;
+    db.as_index().as_package().de_visible_to(requester.as_ref())
 }
 
 #[cfg(test)]
@@ -642,8 +690,8 @@ pub(crate) mod tests {
         to_value(&asset).unwrap()
     }
 
-    fn reader(admin: bool, signer: Option<&Guid>, reader_ids: &[&Guid]) -> Reader {
-        Reader {
+    fn requester(admin: bool, signer: Option<&Guid>, reader_ids: &[&Guid]) -> Requester {
+        Requester {
             admin,
             signer: signer.cloned(),
             reader_ids: reader_ids.iter().map(|r| (*r).clone()).collect(),
@@ -677,10 +725,11 @@ pub(crate) mod tests {
             }
         })
         .into();
-        let visible =
-            |reader: Option<Reader>| index.de_visible_to(reader.as_ref()).unwrap().packages;
-        let summary = |reader: Option<Reader>| {
-            visible(reader)
+        let visible = |requester: Option<Requester>| {
+            index.de_visible_to(requester.as_ref()).unwrap().packages
+        };
+        let summary = |requester: Option<Requester>| {
+            visible(requester)
                 .into_iter()
                 .map(|(id, package)| {
                     let versions = package
@@ -709,10 +758,10 @@ pub(crate) mod tests {
             [("1.0.0:0".into(), vec![0]), ("3.0.0:0".into(), vec![])]
         );
         assert_eq!(
-            summary(Some(reader(false, None, &[&Guid::new()]))),
+            summary(Some(requester(false, None, &[&Guid::new()]))),
             anonymous
         );
-        let as_reader = summary(Some(reader(false, None, &[&reader_id])));
+        let as_reader = summary(Some(requester(false, None, &[&reader_id])));
         assert_eq!(as_reader.len(), 4);
         assert_eq!(
             as_reader["mixed"],
@@ -722,14 +771,14 @@ pub(crate) mod tests {
                 ("3.0.0:0".into(), vec![]),
             ]
         );
-        let as_publisher = summary(Some(reader(false, Some(&publisher), &[])));
+        let as_publisher = summary(Some(requester(false, Some(&publisher), &[])));
         assert_eq!(as_publisher["secret"], [("1.0.0:0".into(), vec![1])]);
         assert_eq!(as_publisher["mixed"], anonymous["mixed"]);
-        let as_admin = summary(Some(reader(true, Some(&Guid::new()), &[])));
+        let as_admin = summary(Some(requester(true, Some(&Guid::new()), &[])));
         assert_eq!(as_admin["secret"], [("1.0.0:0".into(), vec![1])]);
         assert_eq!(as_admin["mixed"][0].1, vec![0, 1]);
 
-        let secret = &visible(Some(reader(false, None, &[&reader_id])))["secret"];
+        let secret = &visible(Some(requester(false, None, &[&reader_id])))["secret"];
         assert!(
             secret.versions.values().next().unwrap().s9pks[0]
                 .1
@@ -739,16 +788,89 @@ pub(crate) mod tests {
 
         assert!(
             !index
-                .grants_private_access(&reader(false, None, &[&Guid::new()]))
+                .grants_private_access(&requester(false, None, &[&Guid::new()]))
                 .unwrap()
         );
         for grantee in [
-            reader(false, None, &[&reader_id]),
-            reader(false, Some(&publisher), &[]),
-            reader(true, Some(&Guid::new()), &[]),
+            requester(false, None, &[&reader_id]),
+            requester(false, Some(&publisher), &[]),
+            requester(true, Some(&Guid::new()), &[]),
         ] {
             assert!(index.grants_private_access(&grantee).unwrap());
         }
+    }
+
+    #[test]
+    fn publishers_see_private_s9pks_only_within_their_range() {
+        let scoped = Guid::new();
+        let (_, public) = version_info_signed_by(1);
+        let mut private = to_value(&public).unwrap();
+        private["s9pks"][0][1] = private_asset(&[&Guid::new()]);
+        let index = |versions: &[&str]| -> Model<PackageIndex> {
+            let versions = Value::Object(
+                versions
+                    .iter()
+                    .map(|v| (InternedString::intern(*v), private.clone()))
+                    .collect(),
+            );
+            imbl_value::json!({
+                "categories": {}, "packages": {
+                    "secret": {"authorized": {scoped.as_ref(): ">=2.0.0"}, "categories": [],
+                        "versions": versions},
+                }
+            })
+            .into()
+        };
+        let as_scoped = requester(false, Some(&scoped), &[]);
+        let both = index(&["1.0.0:0", "2.0.0:0"]);
+        let visible = both.de_visible_to(Some(&as_scoped)).unwrap().packages;
+        let secret = &visible[&"secret".parse::<PackageId>().unwrap()];
+        assert_eq!(
+            secret
+                .versions
+                .keys()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>(),
+            ["2.0.0:0"]
+        );
+        assert_eq!(
+            secret.versions.values().next().unwrap().s9pks[0]
+                .1
+                .readers
+                .len(),
+            1
+        );
+        let package = both
+            .as_packages()
+            .as_idx(&"secret".parse().unwrap())
+            .unwrap();
+        let tier = |version: Option<&str>| {
+            package
+                .tier(
+                    Some(&as_scoped),
+                    version.map(|v| v.parse().unwrap()).as_ref(),
+                )
+                .unwrap()
+        };
+        assert_eq!(tier(Some("1.0.0:0")), Tier::Unprivileged);
+        assert_eq!(tier(Some("2.0.0:0")), Tier::Publisher);
+        assert_eq!(tier(None), Tier::Unprivileged);
+        assert_eq!(
+            package
+                .tier(Some(&requester(true, Some(&scoped), &[])), None)
+                .unwrap(),
+            Tier::Admin
+        );
+
+        let out_of_range = index(&["1.0.0:0"]);
+        assert!(!out_of_range.grants_private_access(&as_scoped).unwrap());
+        assert!(
+            out_of_range
+                .de_visible_to(Some(&as_scoped))
+                .unwrap()
+                .packages
+                .is_empty()
+        );
     }
 
     pub(crate) fn version_info_signed_by(seed: u8) -> (AnyVerifyingKey, PackageVersionInfo) {

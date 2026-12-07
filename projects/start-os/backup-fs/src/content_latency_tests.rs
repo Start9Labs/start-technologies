@@ -64,8 +64,11 @@ fn block_writes_publish_only_at_commit() {
     let data = tempfile::tempdir().unwrap();
     let ctrl = controller(&data);
     let committed = || {
-        let (_, roots) =
-            crate::state::State::open(&data.path().join("segments"), ctrl.key()).unwrap();
+        let (_, roots) = crate::state::State::open(
+            &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+            ctrl.key(),
+        )
+        .unwrap();
         roots.blocks.len()
     };
     ctrl.block_put(ContentId(2), 0, b"block".to_vec()).unwrap();

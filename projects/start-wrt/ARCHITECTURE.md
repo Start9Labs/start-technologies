@@ -38,7 +38,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 ├── openwrt-patches/     # Start9 patches to upstream OpenWrt files (patch -p1 at setup)
 ├── openwrt-overlay/     # Start9 additions to the OpenWrt tree (spacemit target, boot pkgs; rsynced at setup)
 ├── build/               # Build scripts, OpenWrt diffconfig + version pin
-├── bench/               # Live-bench driver for a physical test router (see AGENTS.md "Live bench")
+├── bench/               # Live-bench driver and QEMU rig for physical and virtual routers
 ├── docs/                # User-facing docs book (src/, book.toml) + cross-cutting specs/proposals
 └── API_CONTRACT.md      # Complete RPC endpoint contract with Rust types
 ```
@@ -68,7 +68,7 @@ Additional HTTP routes:
 
 - `POST /api/setup/flash` — legacy NDJSON flash observation; the wizard uses typed `setup.flash` over encrypted RPC
 - `GET|POST /rest/rpc/{guid}` — Continuation endpoint for backup/restore/diagnostics
-- `GET /rpc/v2/{guid}` — legacy WebSocket continuation for update progress and live logs; the web UI streams both over encrypted RPC. `/ws/rpc/{guid}` remains a compatibility alias
+- `GET /rpc/v2/{guid}` — encrypted GUID WebSocket continuation for update progress and live logs; `GET /ws/rpc/{guid}` redeems the same capability in plaintext. The web UI streams both over encrypted RPC.
 - `GET /static/local-root-ca.crt`, `GET /static/local-root-ca.mobileconfig` — Root CA download, as a certificate or an Apple configuration profile (no auth)
 - `/cgi-bin/*`, `/luci-static/*`, `/ubus/*` — LuCI reverse proxy (localhost:8080), HTTPS only (plain HTTP redirects); `/luci` redirects to `/cgi-bin/luci`
 - Fallback — Serves embedded web UI
@@ -79,7 +79,8 @@ responder on UDP 1900 + HTTP control on 49001), and a lease-expiry sweep. The
 protocol cores are shared from `start-core` (`net::port_map::server`, also used
 by StartTunnel); StartWRT's `GatewayBackend` impl maps forwards onto tagged UCI
 `redirect` sections (`_apf_*` options, invisible to manual published ports) and
-authorizes per device via a default-off DHCP-host flag (`_allow_pcp`). Renewals
+authorizes per device and profile via a default-off DHCP-host option
+(`_allow_pcp`) naming the profile interface it was granted on. Renewals
 are tracked in memory to avoid flash writes; UCI is only written on
 create/change/remove. The OpenWrt image must **not** ship `miniupnpd` — it
 would conflict on these ports and manage forwards outside the UCI model.
