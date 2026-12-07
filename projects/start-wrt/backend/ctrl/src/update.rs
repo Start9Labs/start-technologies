@@ -241,7 +241,7 @@ pub async fn cli_update_system(
                 &format!("Updating to v{version}"),
             )
             .await?;
-            println!("Update complete; restart to apply it");
+            println!("Firmware update started. Wait for the router to restart.");
         }
     }
     Ok(())
