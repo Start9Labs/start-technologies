@@ -8,10 +8,37 @@
 //! validate uniqueness (see [`v6_conflict`] / [`first_v6_collision`]) and reject
 //! a duplicate rather than hand it out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use ipnet::Ipv6Net;
+use ipnet::{Ipv4Net, Ipv6Net};
+
+use crate::tunnel::wg::WgSubnetMap;
+
+pub(crate) type SubnetIpv6Hosts = BTreeMap<Ipv4Net, BTreeSet<Ipv6Addr>>;
+
+/// Overlapping IPv6 prefixes must not grant private cross-subnet access.
+pub(crate) fn exclusive_subnet_hosts(subnets: &WgSubnetMap) -> SubnetIpv6Hosts {
+    let mut hosts = BTreeMap::new();
+    let mut owners = BTreeMap::<Ipv6Addr, usize>::new();
+    for (subnet, cfg) in &subnets.0 {
+        let Some(prefix) = cfg.ipv6 else {
+            continue;
+        };
+        let addresses: BTreeSet<_> = std::iter::once(subnet.addr())
+            .chain(cfg.clients.0.keys().copied())
+            .map(|ip| host_v6(prefix, ip))
+            .collect();
+        for addr in &addresses {
+            *owners.entry(*addr).or_default() += 1;
+        }
+        hosts.insert(*subnet, addresses);
+    }
+    for addresses in hosts.values_mut() {
+        addresses.retain(|addr| owners[addr] == 1);
+    }
+    hosts
+}
 
 /// The IPv6 address for a host whose tunnel IPv4 is `v4`, on a subnet whose
 /// delegated prefix is `prefix`: the prefix's network bits OR'd with the tunnel

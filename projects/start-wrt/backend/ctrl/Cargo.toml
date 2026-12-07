@@ -39,6 +39,7 @@ hickory-server = { version = "0.26.1", features = ["resolver", "dnssec-ring"] }
 http = "1.0"
 imbl-value = { path = "../../../../shared-libs/crates/imbl-value" }
 include_dir = "0.7"
+inotify = "0.11.0"
 ipnet = "2.8.0"
 itertools = "0.14.0"
 josekit = "0.10.3"

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chacha20::Key;
+use confined_fs::Dir;
 use fuser::FileType;
 use log::error;
 use rand::rand_core::UnwrapErr;
@@ -35,8 +36,7 @@ const _: fn() = || {
 
 pub struct ControllerSeed {
     config: BackupFSOptions,
-    /// Path to the canonical superblock replica (`data_dir/superblock`).
-    superblock_path: PathBuf,
+    data: Dir,
     /// Format constants adopted from the superblock at mount — the
     /// authoritative source for ECC params, tier thresholds, etc. (the
     /// environment is consulted only at filesystem creation).
@@ -97,18 +97,22 @@ fn compact_budget() -> u64 {
 
 impl Controller {
     pub fn new(config: BackupFSOptions) -> BkfsResult<Self> {
-        Self::open(config, None)
+        let data = Dir::open(&config.data_dir)?;
+        Self::open(data, config, None)
     }
 
-    pub(crate) fn open(mut config: BackupFSOptions, snapshot: Option<&str>) -> BkfsResult<Self> {
+    pub(crate) fn open(
+        data: Dir,
+        mut config: BackupFSOptions,
+        snapshot: Option<&str>,
+    ) -> BkfsResult<Self> {
         if let Some(name) = snapshot {
             crate::snapshot::validate_name(name)?;
             config.readonly = true;
         }
         let password = Zeroizing::new(std::mem::take(&mut config.password));
-        let superblock_path = config.data_dir.join("superblock");
         let t = std::time::Instant::now();
-        let sb = Superblock::open_or_create(&superblock_path, &password, config.readonly)?;
+        let sb = Superblock::open_or_create(&data, &password, config.readonly)?;
         drop(password);
         log::info!("superblock opened in {:?}", t.elapsed());
         if snapshot.is_some() && sb.format_version == 1 {
@@ -119,8 +123,13 @@ impl Controller {
         let key = sb.key;
         let constants = sb.constants;
         let t = std::time::Instant::now();
+        let segments = if sb.format_version == 1 {
+            data.create_dir_all("segments")?
+        } else {
+            data.open_dir("segments")?
+        };
         let mut log = SegmentLog::open_format(
-            config.data_dir.join("segments"),
+            &segments,
             key,
             constants.segment_size,
             constants.ecc(),
@@ -156,7 +165,7 @@ impl Controller {
             #[cfg(test)]
             fail_block_puts: AtomicU64::new(u64::MAX),
             config,
-            superblock_path,
+            data,
             constants,
             created_unix: sb.created_unix,
             sb_generation: AtomicU64::new(sb.generation),
@@ -190,11 +199,11 @@ impl Controller {
 
     /// The format-1 file holding a block or directory bucket.
     fn legacy_object(&self, object: RecordKey) -> PathBuf {
-        crate::legacy::object_path(&self.0.config.data_dir, self.key(), object).expect("object key")
+        crate::legacy::object_path(self.key(), object).expect("object key")
     }
 
     fn load_legacy_object(&self, object: RecordKey) -> BkfsResult<Option<Vec<u8>>> {
-        match std::fs::read(self.legacy_object(object)) {
+        match self.0.data.read(self.legacy_object(object)) {
             Ok(blob) => Ok(Some(
                 crate::vault::open_bound(&blob, self.key(), Binding::Legacy)?.plaintext,
             )),
@@ -207,7 +216,10 @@ impl Controller {
     fn save_legacy_object(&self, object: RecordKey, plain: &[u8]) -> BkfsResult<()> {
         use std::io::Write;
         let sealed = crate::vault::seal_bound(plain, self.key(), self.ecc(), Binding::Legacy);
-        let mut file = crate::atomic_file::AtomicFile::create_buffered(self.legacy_object(object))?;
+        let mut file = crate::atomic_file::AtomicFile::create_buffered(
+            &self.0.data,
+            self.legacy_object(object),
+        )?;
         file.write_all(&sealed.bytes)?;
         file.save_fast()?;
         self.tick_save();
@@ -216,7 +228,7 @@ impl Controller {
 
     fn remove_legacy_object(&self, object: RecordKey) -> BkfsResult<()> {
         self.check_rw()?;
-        match std::fs::remove_file(self.legacy_object(object)) {
+        match self.0.data.remove_file(self.legacy_object(object)) {
             Ok(()) => self.tick_save(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -455,7 +467,7 @@ impl Controller {
             format_version: self.0.format_version,
             migration_pending: false,
         };
-        sb.persist(&self.0.superblock_path, password)
+        sb.persist(&self.0.data, password)
     }
 
     pub fn check_rw(&self) -> BkfsResult<()> {
@@ -521,7 +533,12 @@ impl Controller {
         let mut log = self.0.log.lock().unwrap();
         log.sync().unwrap();
         let loc = log.roots().blocks[&(content.0, idx)];
-        (seglog::segment_path(log.directory(), loc.segment), loc)
+        (
+            log.directory()
+                .path()
+                .join(seglog::segment_path(loc.segment)),
+            loc,
+        )
     }
 
     /// Bytes appended to segments since the store was opened.

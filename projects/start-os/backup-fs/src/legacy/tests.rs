@@ -141,11 +141,20 @@ fn legacy_password_changes_preserve_format_one() {
         fs.change_password("changed password").unwrap();
     }
     let primary = data.path().join("superblock");
-    assert!(Superblock::load(&primary, "password", true).is_err());
+    assert!(Superblock::load(
+        &confined_fs::Dir::open(primary.parent().unwrap()).unwrap(),
+        "password",
+        true
+    )
+    .is_err());
     assert_eq!(
-        Superblock::load(&primary, "changed password", true)
-            .unwrap()
-            .format_version,
+        Superblock::load(
+            &confined_fs::Dir::open(primary.parent().unwrap()).unwrap(),
+            "changed password",
+            true
+        )
+        .unwrap()
+        .format_version,
         1
     );
     let mut config = options(data.path(), true);
