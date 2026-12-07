@@ -570,7 +570,7 @@ mod tests {
         let public = to_value(&listed).unwrap();
         assert_eq!(public[0]["id"], to_value(&id).unwrap());
         assert!(public[0].get("source").is_none());
-        assert_eq!(public[0]["kind"], "cifs");
+        assert_eq!(public[0]["kind"].as_str(), Some("cifs"));
         assert!(public[0].get("password").is_none());
         assert!(!serde_json::to_string(&public).unwrap().contains("secret"));
     }
