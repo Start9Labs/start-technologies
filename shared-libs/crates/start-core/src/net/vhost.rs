@@ -5,7 +5,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Poll, ready};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use imbl::{OrdMap, OrdSet};
 use imbl_value::{InOMap, InternedString};
-use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+use ipnet::IpNet;
 use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn, from_fn_async};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -33,11 +33,11 @@ use crate::context::{CliContext, RpcContext};
 use crate::db::model::Database;
 use crate::db::model::public::{AcmeSettings, NetworkInterfaceInfo};
 use crate::db::{DbAccessByKey, DbAccessMut};
+use crate::mcp::{EFFECT, Effect};
 use crate::net::acme::{
     ACME_TLS_ALPN_NAME, AcmeCertStore, AcmeIssuance, AcmeProvider, AcmeTlsAlpnCache,
     AcmeTlsHandler, GetAcmeIssuance, ReportOrderFailure,
 };
-use crate::net::forward::START9_BRIDGE_V6_SUBNET;
 use crate::net::gateway::{
     GatewayInfo, NetworkInterfaceController, NetworkInterfaceListenerAcceptMetadata,
 };
@@ -49,6 +49,7 @@ use crate::net::tls::{TlsHandler, TlsHandlerAction, TlsListener, TlsMetadata};
 use crate::net::transport::Transport;
 use crate::net::utils::{
     bind_mio_listener, gua_ips, ipv6_is_link_local, ipv6_is_local, is_private_client,
+    on_container_bridge,
 };
 use crate::net::web_server::{Accept, AcceptStream, ExtractVisitor, TcpMetadata, extract};
 use crate::notifications::NotificationLevel;
@@ -58,7 +59,7 @@ use crate::util::future::NonDetachingJoinHandle;
 use crate::util::io::ReadWriter;
 use crate::util::serde::{HandlerExtSerde, MaybeUtf8String, display_serializable};
 use crate::util::sync::{SyncMutex, SyncRwLock, Watch};
-use crate::{GatewayId, HOST_IP, HostId, PackageId, ResultExt};
+use crate::{GatewayId, HostId, PackageId, ResultExt};
 
 /// Identifies which service+host contributed a set of SNI hostname mappings, so
 /// each can be reconciled independently — a service only ever adds or removes
@@ -114,6 +115,7 @@ pub fn vhost_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "dump-table",
             from_fn(dump_table)
+                .with_metadata(EFFECT, Effect::Read.into())
                 .with_display_serializable()
                 .with_custom_display_fn(|HandlerArgs { params, .. }, res| {
                     use prettytable::*;
@@ -152,6 +154,7 @@ pub fn vhost_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "add-passthrough",
             from_fn_async(add_passthrough)
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .no_display()
                 .with_about("about.add-vhost-passthrough")
                 .with_call_remote::<CliContext>(),
@@ -159,6 +162,7 @@ pub fn vhost_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "remove-passthrough",
             from_fn_async(remove_passthrough)
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .no_display()
                 .with_about("about.remove-vhost-passthrough")
                 .with_call_remote::<CliContext>(),
@@ -166,6 +170,7 @@ pub fn vhost_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "list-passthrough",
             from_fn(list_passthrough)
+                .with_metadata(EFFECT, Effect::Read.into())
                 .with_display_serializable()
                 .with_about("about.list-vhost-passthrough")
                 .with_call_remote::<CliContext>(),
@@ -1183,21 +1188,6 @@ impl fmt::Debug for ProxyTarget {
             .field("passthrough", &self.passthrough)
             .field("preserve_source_ip", &self.preserve_source_ip)
             .finish()
-    }
-}
-
-/// Whether `ip` sits on lxcbr0, where the containers are.
-fn on_container_bridge(ip: IpAddr) -> bool {
-    static V6: LazyLock<Ipv6Net> =
-        LazyLock::new(|| START9_BRIDGE_V6_SUBNET.parse().expect("const subnet"));
-    static V4: LazyLock<Ipv4Net> = LazyLock::new(|| {
-        Ipv4Net::new(HOST_IP.into(), 24)
-            .expect("const prefix")
-            .trunc()
-    });
-    match ip {
-        IpAddr::V4(v4) => V4.contains(&v4),
-        IpAddr::V6(v6) => V6.contains(&v6),
     }
 }
 

@@ -106,6 +106,12 @@ List all devices in a subnet.
 
 Remove a device from a subnet.
 
+### `start-tunnel device rotate-keys <SUBNET> <IP>`
+
+Generate a new key pair and preshared key for a device and print its new WireGuard configuration. The device keeps its IP addresses, published ports, and pinholes; its old configuration stops working after the change is applied. See [Rotating a device's keys](./devices.md#rotating-a-devices-keys) for the effect on connected devices and how to import the configuration.
+
+- `--endpoint <HOST>` — As for `show-config`.
+
 ### `start-tunnel device set-wan <SUBNET> <IP>`
 
 Pin the device's IPv4 address for egress SNAT and published-port keys, overriding
@@ -279,6 +285,10 @@ Dump database contents, optionally filtered by JSON pointer.
 
 - `-p, --pointer <PTR>` — JSON pointer to specific value
 - `--format` — Output format
+- `PATH` — Read a database file directly instead of the running tunnel. The whole file is dumped and `-p` is ignored.
+
+> [!WARNING]
+> Without `-p`, the dump includes secrets: the tunnel's WireGuard private key, each device's private key and preshared key, the web interface's TLS key, and the password hash. Never share a full dump. To share tunnel state, dump only the part that's needed, for example `start-tunnel db dump -p /portForwards` or `start-tunnel db dump -p /pinholes6`.
 
 ### `start-tunnel db apply <EXPR> [PATH]`
 
