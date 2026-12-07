@@ -137,7 +137,7 @@ node <start-technologies>/projects/start-sdk/unpublished-sdk.mjs \
   npm install --save-exact @start9labs/start-sdk@<version>
 ```
 
-Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. The missing hash tells package CI to check npm and build the SDK from `master` if the version is unpublished. Once npm publishes the version, CI installs the published tarball from the same lock. CI builds whatever `master` holds at the time, so rerun the install when that build's dependencies change.
+Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. The missing hash tells package CI to check npm and build the SDK from `master` if the version is unpublished. Once npm publishes the version, CI installs the published tarball from the same lock. CI builds whatever `master` holds at the time and re-resolves the SDK's own dependencies against that build, so a change to them on `master` needs no new lockfile; `install-package-deps.mjs` does the same for a local build.
 
 **Never edit the pin in `package.json` by hand.** The lock keeps the old SDK and its integrity hash. CI reads that lock entry to decide whether to build the unpublished tarball.
 

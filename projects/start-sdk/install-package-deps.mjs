@@ -321,7 +321,16 @@ function preparePreviewInstall(lock) {
   if (retarget(lock)) return { pkg, retarget }
 }
 
-async function installPreview(runNpm, lock, { pkg, retarget }) {
+// Drops the locked SDK so npm re-resolves it, with the dependencies of the
+// tarball being served.
+function forgetSdk(lock) {
+  const path = `node_modules/${sdkName}`
+  for (const key of Object.keys(lock.packages ?? {}))
+    if (key === path || key.startsWith(`${path}/`)) delete lock.packages[key]
+}
+
+// Resolves the lockfile without running scripts, then installs it with npm ci.
+async function installResolved(runNpm, lock, { pkg, retarget }) {
   await withRestoredPackageFiles(async () => {
     for (let pass = 0; pass < maxRetargetPasses; pass++) {
       writeJson(manifestPath, pkg)
@@ -346,11 +355,14 @@ async function main() {
   const lock = readJson(lockPath)
   const sdkEntry = lock.packages?.[`node_modules/${sdkName}`]
   const pin = sdkEntry && !sdkEntry.integrity ? sdkEntry.version : undefined
-  const plan = preview ? preparePreviewInstall(lock) : undefined
+  let plan = preview ? preparePreviewInstall(lock) : undefined
   let scratch
   try {
     let npm = ['npm']
     if (pin && !isPublished(pin)) {
+      // The lock records the dependencies of whichever master build wrote it.
+      forgetSdk(lock)
+      plan ??= { pkg: readJson(manifestPath), retarget: () => false }
       if (sdkSource)
         scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
       const sdk = await buildSdk(pin, scratch)
@@ -362,7 +374,7 @@ async function main() {
       ]
     }
     const runNpm = (...args) => run(npm[0], [...npm.slice(1), ...args])
-    const install = plan ? installPreview(runNpm, lock, plan) : runNpm('ci')
+    const install = plan ? installResolved(runNpm, lock, plan) : runNpm('ci')
     await install.catch(error => {
       setInstalledTime(0)
       throw error
