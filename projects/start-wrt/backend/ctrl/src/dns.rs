@@ -50,6 +50,10 @@ pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
 }
 
+pub(crate) fn system_dnsmasq_upstream() -> String {
+    format!("127.0.0.1#{SMARTDNS_SYSTEM_PORT}")
+}
+
 /// A SmartDNS server group with its bind address and upstream servers.
 pub struct SmartDnsGroup {
     pub name: String,
@@ -62,7 +66,7 @@ pub struct SmartDnsGroup {
 /// Where a profile's DNS queries are resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileDns {
-    /// The WAN's DHCP-supplied resolvers, through the main dnsmasq.
+    /// WAN resolvers supplied by netifd.
     Isp,
     /// The system SmartDNS group.
     System,

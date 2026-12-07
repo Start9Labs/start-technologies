@@ -42,8 +42,8 @@ The WAN summary shows an IPv6 status badge indicating whether IPv6 is Enabled or
 
 Configure which DNS servers the router uses to resolve domain names.
 
-- **Get from ISP** (default) — Use DNS servers provided automatically by your ISP via DHCP.
-- **Custom** — Specify your own DNS servers. Up to three servers are supported (Primary required, Secondary and Tertiary optional). Each server has a **Secure (DoH)** toggle to enable DNS-over-HTTPS encryption for that server.
+- **Get from ISP** (default) — Use DNS servers provided automatically by your ISP. A static IPv4 WAN uses its configured gateway.
+- **Custom** — Specify up to three DNS servers by IPv4 or IPv6 address (Primary required, Secondary and Tertiary optional). Each server has a **Secure (DoH)** toggle to enable DNS-over-HTTPS encryption for that server.
 
 > [!NOTE]
 > Not all DNS servers support DoH. Common servers that do include Cloudflare (`1.1.1.1`) and Google (`8.8.8.8`).

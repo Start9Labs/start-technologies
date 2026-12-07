@@ -613,10 +613,10 @@ struct WanDnsSetRequest {
 // Response: null
 // Backend: stores custom servers in the `startwrt` config (`system_dns`
 // section), sets `peerdns` on wan/wan6 (0 for Custom, 1 for Isp), gives a
-// Static wan its gateway as `dns` for Isp and none for Custom, rewrites
-// per-profile DNS forwarding (dnsmasq + firewall DNAT), regenerates the
-// SmartDNS config, then runs the full reload_system() (network + smartdns +
-// firewall + dnsmasq)
+// Static wan its gateway as `dns` for Isp and none for Custom. In Custom mode,
+// the router's main dnsmasq forwards to the system SmartDNS group instead of
+// reading netifd's resolver file. The handler rewrites per-profile DNS
+// forwarding, regenerates the SmartDNS config, and reloads the services.
 ```
 
 ### `wan.ddns-get`
