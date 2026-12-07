@@ -451,7 +451,7 @@ pub struct PackageVersionInfo {
     #[serde(alias = "sourceVersion")]
     pub can_migrate_from: Option<VersionRange>,
     /// The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
-    /// to. Null for a version indexed before registries recorded it.
+    /// to. Omitted from the registry response until recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_migrate_to: Option<VersionRange>,
     pub s9pks: Vec<(HardwareRequirements, RegistryAsset<MerkleArchiveCommitment>)>,
@@ -511,10 +511,22 @@ impl PackageVersionInfo {
             asset.signatures.retain(|key, _| keys.contains(key));
         }
     }
+    /// Rejects conflicting known migration ranges for artifacts of the same version.
     /// A matching s9pk takes the other's URLs and access when replacing URLs, and keeps its own
     /// access otherwise.
     pub fn merge_with(&mut self, other: Self, replace_urls: bool) -> Result<(), Error> {
-        if self.metadata != other.metadata {
+        let migration_ranges_conflict = [
+            (&self.can_migrate_from, &other.can_migrate_from),
+            (&self.can_migrate_to, &other.can_migrate_to),
+        ]
+        .into_iter()
+        .any(|(indexed, incoming)| {
+            indexed
+                .as_ref()
+                .zip(incoming.as_ref())
+                .is_some_and(|(indexed, incoming)| indexed != incoming)
+        });
+        if self.metadata != other.metadata || migration_ranges_conflict {
             return Err(Error::new(
                 color_eyre::eyre::eyre!("{}", t!("registry.package.index.metadata-mismatch")),
                 ErrorKind::InvalidRequest,
@@ -535,9 +547,8 @@ impl PackageVersionInfo {
                 ErrorKind::InvalidRequest,
             ));
         }
-        if self.can_migrate_to.is_none() {
-            self.can_migrate_to = other.can_migrate_to;
-        }
+        self.can_migrate_from = self.can_migrate_from.take().or(other.can_migrate_from);
+        self.can_migrate_to = self.can_migrate_to.take().or(other.can_migrate_to);
         for (hw_req, asset) in other.s9pks {
             if let Some((_, matching)) = self
                 .s9pks
@@ -989,10 +1000,32 @@ pub(crate) mod tests {
             serde_json::to_value("^32".parse::<VersionRange>().unwrap()).unwrap()
         );
 
-        let (_, mut other) = version_info_signed_by(1);
-        other.can_migrate_to = Some("*".parse().unwrap());
-        info.merge_with(other, true).unwrap();
+        let (_, older_entry) = version_info_signed_by(1);
+        info.merge_with(older_entry, true).unwrap();
         assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
+    }
+
+    #[test]
+    fn merge_rejects_an_archive_with_a_conflicting_migration_range() {
+        let (_, mut info) = version_info_signed_by(1);
+        info.can_migrate_from = Some(VersionRange::None);
+        info.can_migrate_to = Some(VersionRange::None);
+        let commitment = info.s9pks[0].1.commitment.clone();
+
+        for (can_migrate_from, can_migrate_to) in [
+            (VersionRange::Any, VersionRange::None),
+            (VersionRange::None, VersionRange::Any),
+        ] {
+            let (_, mut replacement) = version_info_signed_by(1);
+            replacement.s9pks[0].1.commitment.root_maxsize += 1;
+            replacement.can_migrate_from = Some(can_migrate_from);
+            replacement.can_migrate_to = Some(can_migrate_to);
+
+            assert!(info.merge_with(replacement, true).is_err());
+            assert_eq!(info.s9pks[0].1.commitment, commitment);
+            assert_eq!(info.can_migrate_from, Some(VersionRange::None));
+            assert_eq!(info.can_migrate_to, Some(VersionRange::None));
+        }
     }
 
     #[test]

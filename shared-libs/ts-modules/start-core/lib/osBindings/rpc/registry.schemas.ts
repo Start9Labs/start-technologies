@@ -1751,7 +1751,7 @@ export const PackageVersionInfo: z.ZodCodec<
       sourceVersion: z.ZodOptional<z.ZodNullable<z.ZodString>>
       /**
        * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
-       * to. Null for a version indexed before registries recorded it.
+       * to. Omitted from the registry response until recorded.
        */
       canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
       s9pks: z.ZodArray<
@@ -1776,7 +1776,7 @@ export const PackageVersionInfo: z.ZodCodec<
       canMigrateFrom: z.ZodNullable<z.ZodString>
       /**
        * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
-       * to. Null for a version indexed before registries recorded it.
+       * to. Omitted from the registry response until recorded.
        */
       canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
       s9pks: z.ZodArray<
@@ -1812,11 +1812,11 @@ export const PackageVersionInfo: z.ZodCodec<
       }),
       /**
        * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
-       * to. Null for a version indexed before registries recorded it.
+       * to. Omitted from the registry response until recorded.
        */
       canMigrateTo: z.string().nullable().optional().meta({
         description:
-          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Null for a version indexed before registries recorded it.",
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
       }),
       s9pks: z.array(
         z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
@@ -1837,11 +1837,11 @@ export const PackageVersionInfo: z.ZodCodec<
       }),
       /**
        * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
-       * to. Null for a version indexed before registries recorded it.
+       * to. Omitted from the registry response until recorded.
        */
       canMigrateTo: z.string().nullable().optional().meta({
         description:
-          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Null for a version indexed before registries recorded it.",
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
       }),
       s9pks: z.array(
         z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
