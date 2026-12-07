@@ -647,13 +647,19 @@ test('pull-gha of a tree without packages downloads none', t => {
   assert.doesNotMatch(stderr, /\.apk/)
 })
 
-for (const [label, apks, ready] of [
-  ['every upload is complete', PACKAGES, true],
-  ['a package is missing', PACKAGES.slice(0, 1), false],
+for (const [label, apks, expected, signatureState = 'uploaded'] of [
+  ['every upload is complete', PACKAGES, 'draft=1 sign=1\n'],
+  ['a package is missing', PACKAGES.slice(0, 1), 'draft= sign=\n'],
   [
-    'an upload is unfinished',
+    'a package upload is unfinished',
     [PACKAGES[0], { name: PACKAGES[1], state: 'starter' }],
-    false,
+    'draft= sign=\n',
+  ],
+  [
+    'the signature upload is unfinished',
+    PACKAGES,
+    'draft=1 sign=\n',
+    'starter',
   ],
 ]) {
   test(`release progress with notes and changelog: ${label}`, t => {
@@ -663,7 +669,7 @@ for (const [label, apks, ready] of [
       assets: releaseAssets([
         'CHANGELOG.md',
         'release-notes.json',
-        'signatures.tar.gz',
+        { name: 'signatures.tar.gz', state: signatureState },
         ...apks,
       ]),
     }
@@ -681,7 +687,7 @@ detect_progress
 printf 'draft=%s sign=%s\\n' "\${DONE[create-gh-release]:-}" "\${DONE[sign]:-}"`,
     )
     assert.equal(status, 0, stderr)
-    assert.equal(stdout, ready ? 'draft=1 sign=1\n' : 'draft= sign=\n')
+    assert.equal(stdout, expected)
   })
 }
 

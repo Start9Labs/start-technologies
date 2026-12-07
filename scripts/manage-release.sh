@@ -128,9 +128,15 @@ registry_notes() (
         ${NOTES_FILE:+--notes "$NOTES_FILE"}
 )
 
-# Fetch the release's edited notes into <file>. Fails when it has none.
+# GitHub can retain empty starter assets after failed uploads.
+release_with_uploaded_assets() {
+    jq -c '.assets |= map(select(.state == "uploaded"))'
+}
+
+# An empty download does not supply release notes.
 download_notes_bundle() {
-    gh release download -R "$REPO" "$TAG" --pattern "$NOTES_ASSET" --output "$1" --clobber 2>/dev/null
+    gh release download -R "$REPO" "$TAG" --pattern "$NOTES_ASSET" --output "$1" --clobber 2>/dev/null \
+        && [ -s "$1" ]
 }
 
 translation_locales() {
@@ -186,7 +192,8 @@ previous_prerelease() {
     local name
     while read -r name; do
         [ "$name" != "$TAG" ] || continue
-        if gh release view -R "$REPO" "$name" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$NOTES_ASSET"; then
+        if gh release view -R "$REPO" "$name" --json assets 2>/dev/null \
+            | release_with_uploaded_assets | jq -r '.assets[].name' | grep -qxF "$NOTES_ASSET"; then
             echo "$name"
             return 0
         fi
@@ -200,7 +207,8 @@ reusable_os_release() {
     while read -r name; do
         [ "$name" != "$TAG" ] || continue
         [ "$(git -C "$REPO_ROOT" rev-parse "${name}^{commit}")" = "$sha" ] || continue
-        release=$(gh release view -R "$REPO" "$name" --json tagName,isDraft,isPrerelease,assets,body) || continue
+        release=$(gh release view -R "$REPO" "$name" --json tagName,isDraft,isPrerelease,assets,body \
+            | release_with_uploaded_assets) || continue
         if jq -e --arg notes "$NOTES_ASSET" --arg heading "$IMAGE_DOWNLOADS_HEADING" '
             .isDraft == false and .isPrerelease == true and
             any(.assets[]; .name == $notes) and
@@ -911,32 +919,27 @@ declare -A DONE=()
 REMOTE_TAG_SHA=""
 
 detect_progress() {
-    local release assets="" arch triple platform url published=1
+    local release uploaded assets="" arch triple published=1
     DONE=()
     REMOTE_TAG_SHA=$(git -C "$REPO_ROOT" ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | awk 'END { print $1 }')
     [ -z "$REMOTE_TAG_SHA" ] || DONE[tag]=1
 
     if release=$(gh release view -R "$REPO" "$TAG" --json assets,isDraft,isPrerelease,body 2>/dev/null); then
-        assets=$(jq -r '.assets[].name' <<< "$release")
+        uploaded=$(release_with_uploaded_assets <<< "$release")
+        assets=$(jq -r '.assets[].name' <<< "$uploaded")
         local packages_ready=true
         if [ "$KIND" = wrt ]; then
-            local sha expected uploaded apks
+            local sha expected
             sha=$(release_commit_sha) || return
             expected=$(wrt_expected_packages "$sha") || return
-            uploaded=$(wrt_uploaded_packages "$release")
-            apks=$(wrt_filter_packages <<< "$assets")
-            if [ -n "$(asset_names_difference "$expected" "$uploaded")" ] ||
-                [ -n "$(asset_names_difference "$apks" "$expected")" ]; then
-                packages_ready=false
-            fi
+            wrt_release_packages_complete "$expected" "$release" "$assets" || packages_ready=false
         fi
-        # A StartWRT draft is incomplete until every expected APK is uploaded.
         if [ "$packages_ready" = true ] && jq -e --arg summary "$CHANGELOG_SUMMARY" --arg notes "$NOTES_ASSET" --argjson prerelease "${PRERELEASE:-0}" '
             ($prerelease != 1 or .isPrerelease == true) and
             any(.assets[]; .name == "CHANGELOG.md") and
             any(.assets[]; .name == $notes) and
             (.body | contains($summary))
-        ' <<< "$release" >/dev/null; then
+        ' <<< "$uploaded" >/dev/null; then
             DONE[create-gh-release]=1
             if [ "$(jq -r .isDraft <<< "$release")" = false ]; then DONE[publish-gh-release]=1; fi
         fi
@@ -1516,12 +1519,16 @@ wrt_filter_packages() {
     done
 }
 
-wrt_uploaded_packages() {
-    jq -r '.assets[] | select(.state == "uploaded") | .name' <<< "$1" | wrt_filter_packages
-}
-
 asset_names_difference() {
     comm -23 <(printf '%s' "$1" | sort -u) <(printf '%s' "$2" | sort -u)
+}
+
+# A StartWRT draft needs its exact APK set fully uploaded.
+wrt_release_packages_complete() {
+    local expected=$1 release=$2 uploaded_names=$3 apks
+    apks=$(jq -r '.assets[].name' <<< "$release" | wrt_filter_packages) || return
+    [ -z "$(asset_names_difference "$expected" "$uploaded_names")" ] \
+        && [ -z "$(asset_names_difference "$apks" "$expected")" ]
 }
 
 assert_wrt_packages() {
@@ -1554,7 +1561,7 @@ pull_wrt_packages() {
         exit 1
     fi
     if release=$(gh release view -R "$REPO" "$TAG" --json assets 2>/dev/null); then
-        uploaded=$(wrt_uploaded_packages "$release")
+        uploaded=$(release_with_uploaded_assets <<< "$release" | jq -r '.assets[].name')
     fi
     if [ -z "$(asset_names_difference "$expected" "$uploaded")" ]; then
         echo "Downloading StartWRT OpenWrt packages from GitHub release ${TAG}..."
@@ -1568,6 +1575,40 @@ pull_wrt_packages() {
         "$SCRIPT_DIR/gha-artifact-download.sh" "$REPO" "$RUN_ID" "$(wrt_package_prefix "$sha")*.apk" "$(pwd)"
     fi
     assert_wrt_packages "$expected"
+}
+
+reconcile_wrt_release_packages() {
+    local expected=$1 api_url release assets uploaded stale name digest uploads=()
+    # Older gh releases omit asset digests from release view.
+    api_url=$(gh release view -R "$REPO" "$TAG" --json apiUrl --jq .apiUrl)
+    release=$(gh api "$api_url")
+    assets=$(jq -r '.assets[].name' <<< "$release")
+    uploaded=$(release_with_uploaded_assets <<< "$release")
+    stale=$(asset_names_difference "$(wrt_filter_packages <<< "$assets")" "$expected")
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        digest="sha256:$(sha256_of "$name")"
+        if ! jq -e --arg name "$name" --arg digest "$digest" '
+            any(.assets[]; .name == $name and .digest == $digest)
+        ' <<< "$uploaded" >/dev/null; then
+            uploads+=("$name")
+        fi
+    done <<< "$expected"
+    [ -n "$stale" ] || [ "${#uploads[@]}" -gt 0 ] || return 0
+
+    # Retire published signatures before changing APKs.
+    if grep -qxF signatures.tar.gz <<< "$assets"; then
+        gh release delete-asset -R "$REPO" "$TAG" signatures.tar.gz -y
+    fi
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        echo "Removing stale package ${name} from GitHub release ${TAG}..."
+        gh release delete-asset -R "$REPO" "$TAG" "$name" -y
+    done <<< "$stale"
+    if [ "${#uploads[@]}" -gt 0 ]; then
+        echo "Uploading StartWRT OpenWrt packages to GitHub release ${TAG}..."
+        gh release upload -R "$REPO" "$TAG" "${uploads[@]}" --clobber
+    fi
 }
 
 cmd_tag() {
@@ -1645,37 +1686,7 @@ cmd_create_gh_release() (
         echo "Drafting GitHub release ${TAG} at ${sha}..."
         gh release create -R "$REPO" "$TAG" --draft --target "$sha" "${prerelease_args[@]}" --title "$(project_display_name "$PROJECT") v${title_version}" --notes-file "$changelog_dir/notes.md"
     fi
-    if [ "$KIND" = wrt ]; then
-        local release assets stale name digest uploads=()
-        # gh release view omits asset digests.
-        release=$(gh api "$(gh release view -R "$REPO" "$TAG" --json apiUrl --jq .apiUrl)")
-        assets=$(jq -r '.assets[].name' <<< "$release")
-        stale=$(asset_names_difference "$(wrt_filter_packages <<< "$assets")" "$expected_apks")
-        while IFS= read -r name; do
-            [ -n "$name" ] || continue
-            digest="sha256:$(sha256_of "$name")"
-            if ! jq -e --arg name "$name" --arg digest "$digest" '
-                any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)
-            ' <<< "$release" >/dev/null; then
-                uploads+=("$name")
-            fi
-        done <<< "$expected_apks"
-        if [ -n "$stale" ] || [ "${#uploads[@]}" -gt 0 ]; then
-            # Changing the APK set invalidates its published signature archive.
-            if grep -qxF signatures.tar.gz <<< "$assets"; then
-                gh release delete-asset -R "$REPO" "$TAG" signatures.tar.gz -y
-            fi
-            while IFS= read -r name; do
-                [ -n "$name" ] || continue
-                echo "Removing stale package ${name} from GitHub release ${TAG}..."
-                gh release delete-asset -R "$REPO" "$TAG" "$name" -y
-            done <<< "$stale"
-            if [ "${#uploads[@]}" -gt 0 ]; then
-                echo "Uploading StartWRT OpenWrt packages to GitHub release ${TAG}..."
-                gh release upload -R "$REPO" "$TAG" "${uploads[@]}" --clobber
-            fi
-        fi
-    fi
+    if [ "$KIND" = wrt ]; then reconcile_wrt_release_packages "$expected_apks"; fi
     gh release upload -R "$REPO" "$TAG" "$changelog_dir/CHANGELOG.md" "$bundle" --clobber
 )
 
