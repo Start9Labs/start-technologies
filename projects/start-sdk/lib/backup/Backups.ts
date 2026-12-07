@@ -943,7 +943,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
    * Add a custom sync pair to the backup set.
    * @param sync - A `{ dataPath, backupPath }` object with optional per-sync rsync options
    */
-  addSync(sync: BackupSync<M['volumes'][0]>) {
+  addSync(sync: BackupSync<M['volumes'][number]>) {
     this.backupSet.push(sync)
     return this
   }

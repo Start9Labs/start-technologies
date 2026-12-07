@@ -457,7 +457,15 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
   let callback: (() => void) | undefined
   jest.mocked(effects.getSharedVolumes).mockImplementation(async opts => {
     callback = opts.callback
-    return [{ id, name: 'Media', readonly: true, availability: 'available' }]
+    return [
+      {
+        id,
+        name: 'Media',
+        readonly: true,
+        availability: 'available',
+        kind: 'local',
+      },
+    ]
   })
   let created = 0
   jest
@@ -530,7 +538,13 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
   const effects = context()
   let callback: (() => void) | undefined
   let volumes: T.GrantedSharedVolume[] = [
-    { id, name: 'Music', readonly: true, availability: 'unknown' },
+    {
+      id,
+      name: 'Music',
+      readonly: true,
+      availability: 'unknown',
+      kind: 'network',
+    },
   ]
   jest.mocked(effects.getSharedVolumes).mockImplementation(async opts => {
     callback = opts.callback
@@ -540,7 +554,15 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
   await expect(reader.once()).resolves.toEqual(volumes)
   expect(callback).toBeUndefined()
   await expect(reader.const()).resolves.toEqual(volumes)
-  volumes = [{ id, name: 'Albums', readonly: false, availability: 'available' }]
+  volumes = [
+    {
+      id,
+      name: 'Albums',
+      readonly: false,
+      availability: 'available',
+      kind: 'network',
+    },
+  ]
   callback!()
   await new Promise(resolve => setImmediate(resolve))
   expect(effects.constRetry).toHaveBeenCalledTimes(1)

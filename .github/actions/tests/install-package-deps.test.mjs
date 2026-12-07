@@ -57,9 +57,9 @@ function commitSource(repo, source) {
   git(repo, 'commit', '-qm', source)
 }
 
-function createSibling(repo, name, dependencies) {
+function createSibling(repo, name, dependencies, base = 'next') {
   mkdirSync(repo, { recursive: true })
-  git(repo, 'init', '-q', '-b', 'next')
+  git(repo, 'init', '-q', '-b', base)
   writeFileSync(
     join(repo, 'package.json'),
     JSON.stringify({ name, version: '1.0.0', dependencies }),
@@ -111,7 +111,7 @@ function fixture(
   writeFileSync(
     join(bin, 'npm'),
     `#!/bin/bash\nprintf 'npm %s\\n' "$*" >> "$CMD_LOG"\n` +
-      `[ "$1" = view ] || { cp package.json "$CMD_LOG.manifest"; mkdir -p node_modules; touch node_modules/artifact; ${finishInstall}; }\n` +
+      `[ "$1" = view ] || { cp package.json "$CMD_LOG.manifest"; [ "$2" != --package-lock-only ] || exit 0; mkdir -p node_modules; touch node_modules/artifact; ${finishInstall}; }\n` +
       `${lookup}\n`,
     { mode: 0o755 },
   )
@@ -121,13 +121,16 @@ function fixture(
   const dependencies = {}
   for (const sibling of siblings) {
     const repo = join(dir, 'repos', sibling.name)
-    const url = createSibling(repo, sibling.name)
+    const ref = sibling.ref ?? 'next'
+    const siblingDependencies = sibling.dependencies?.(dependencies)
+    const url = createSibling(repo, sibling.name, siblingDependencies, ref)
     for (const head of sibling.branches ?? []) git(repo, 'branch', head)
     packages[sibling.path ?? `node_modules/${sibling.name}`] = {
       resolved: `${url}#${git(repo, 'rev-parse', 'HEAD')}`,
+      dependencies: siblingDependencies,
     }
     if (sibling.missing) rmSync(repo, { recursive: true })
-    if (!sibling.path) dependencies[sibling.name] = `${url}#next`
+    if (!sibling.path) dependencies[sibling.name] = `${url}#${ref}`
   }
   const original = {
     'package.json': JSON.stringify({ name: 'pkg', dependencies }),
@@ -146,7 +149,7 @@ function fixture(
     `import { appendFileSync, copyFileSync, mkdirSync } from 'node:fs'\n` +
       `appendFileSync(process.env.CMD_LOG, 'overlay ' + process.argv.slice(2).join(' ') + '\\n')\n` +
       `copyFileSync('package.json', process.env.CMD_LOG + '.manifest')\n` +
-      `mkdirSync('node_modules', { recursive: true })\n`,
+      `if (!process.argv.includes('--package-lock-only')) mkdirSync('node_modules', { recursive: true })\n`,
   )
   git(source, 'init', '-q', '-b', 'master')
   git(source, 'add', '.')
@@ -384,7 +387,11 @@ test('a retargeted preview build installs an unpublished SDK through the overlay
   assert.equal(run.status, 0, run.stderr)
   assert.match(
     run.commands[1],
-    /^overlay \S+\/start-sdk\.tgz npm install --no-audit --no-fund$/,
+    /^overlay \S+\/start-sdk\.tgz npm install --package-lock-only --ignore-scripts --no-audit --no-fund$/,
+  )
+  assert.match(
+    run.commands[2],
+    /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
   )
   assert.match(run.manifest.dependencies['sibling-startos'], /#[0-9a-f]{40}$/)
   assert.ok(run.restored)
@@ -423,3 +430,186 @@ test('an unreachable sibling repository fails the install', t => {
   assert.match(run.stdout, /git ls-remote \S+sibling-startos failed/)
   assert.deepEqual(run.commands, [])
 })
+
+test('a release-line preview branch takes siblings from next/<base> to preview/<base>', t => {
+  const run = fixture(t, {
+    branch: 'preview/28.x',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [
+      { name: 'line-startos', ref: 'next/28.x', branches: ['preview/28.x'] },
+      { name: 'single-startos', branches: ['preview'] },
+    ],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, [
+    'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+    'npm ci --no-audit --no-fund',
+  ])
+  assert.match(run.stdout, /line-startos preview\/28\.x [0-9a-f]{40}/)
+  assert.match(run.stdout, /single-startos preview [0-9a-f]{40}/)
+  assert.equal(run.outputs, 'start-cli-channel=alpha\n')
+})
+
+test('a sibling requested at a ref other than next stays locked', t => {
+  const run = fixture(t, {
+    branch: 'preview',
+    lookup: 'exit 1',
+    masterVersion: '5.0.0',
+    siblings: [{ name: 'pinned-startos', ref: 'v1', branches: ['preview'] }],
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.commands, ['npm ci'])
+  assert.equal(run.manifest.overrides, undefined)
+})
+
+for (const [name, ref, branches, failure] of [
+  [
+    'a sibling requested from two next branches fails the install',
+    'next/28.x',
+    ['preview'],
+    /Cannot retarget sibling-startos: it is requested from several next branches/,
+  ],
+  [
+    'a preview override cannot replace a pinned request from the same repo',
+    'stable',
+    ['stable', 'preview'],
+    /Cannot retarget sibling-startos: it is also requested outside next/,
+  ],
+  [
+    'mixed requests stay locked when no preview branch exists',
+    'stable',
+    ['stable'],
+    null,
+  ],
+]) {
+  test(name, t => {
+    const run = fixture(t, {
+      branch: 'preview',
+      lookup: 'exit 1',
+      masterVersion: '5.0.0',
+      siblings: [
+        { name: 'sibling-startos', branches },
+        {
+          name: 'consumer-startos',
+          dependencies: deps => ({
+            'sibling-startos': deps['sibling-startos'].replace(
+              /#next$/,
+              `#${ref}`,
+            ),
+          }),
+        },
+      ],
+    })
+    if (failure) {
+      assert.notEqual(run.status, 0)
+      assert.match(run.stdout, failure)
+      assert.deepEqual(run.commands, [])
+    } else {
+      assert.equal(run.status, 0, run.stderr)
+      assert.deepEqual(run.commands, ['npm ci'])
+      assert.equal(run.manifest.overrides, undefined)
+    }
+    assert.ok(run.restored)
+  })
+}
+
+function previewAddition(t, { rootRef, introducedRepo, introducedRef }) {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-package-deps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const direct = join(dir, 'direct-startos')
+  const added = join(dir, 'added-startos')
+  const addedUrl = createSibling(added, 'added-startos')
+  const directUrl = createSibling(direct, 'direct-startos')
+  const introducedUrl = introducedRepo
+    ? createSibling(join(dir, introducedRepo), 'added-startos')
+    : addedUrl
+  git(added, 'tag', 'stable')
+  const pkg = join(dir, 'pkg')
+  mkdirSync(pkg)
+  const dependencies = { 'direct-startos': `${directUrl}#next` }
+  if (rootRef) dependencies['added-startos'] = `${addedUrl}#${rootRef}`
+  writeFileSync(
+    join(pkg, 'package.json'),
+    JSON.stringify({
+      name: 'pkg',
+      dependencies,
+      scripts: { postinstall: 'node check-install.cjs' },
+    }),
+  )
+  writeFileSync(
+    join(pkg, 'check-install.cjs'),
+    `const assert = require('node:assert/strict')\n` +
+      `const { readFileSync } = require('node:fs')\n` +
+      `const { createRequire } = require('node:module')\n` +
+      `const requireSibling = createRequire(require.resolve('direct-startos/package.json'))\n` +
+      `assert.equal(readFileSync(requireSibling.resolve('added-startos/source.txt'), 'utf8'), 'preview')\n` +
+      `console.log('Checked preview in postinstall')\n`,
+  )
+  const env = {
+    ...process.env,
+    GITHUB_OUTPUT: '',
+    npm_config_cache: join(dir, 'npm-cache'),
+    npm_config_ignore_scripts: 'false',
+  }
+  execFileSync(
+    'npm',
+    [
+      'install',
+      '--package-lock-only',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+    ],
+    { cwd: pkg, env },
+  )
+  git(direct, 'switch', '-qc', 'preview')
+  writeFileSync(
+    join(direct, 'package.json'),
+    JSON.stringify({
+      name: 'direct-startos',
+      version: '1.0.0',
+      dependencies: { 'added-startos': `${introducedUrl}#${introducedRef}` },
+    }),
+  )
+  commitSource(direct, 'preview')
+  git(added, 'switch', '-qc', 'preview')
+  commitSource(added, 'preview')
+
+  git(pkg, 'init', '-q', '-b', 'preview')
+  git(pkg, 'add', 'package.json', 'package-lock.json', 'check-install.cjs')
+  git(pkg, 'commit', '-qm', 'package')
+  const run = spawnSync(process.execPath, [installer], {
+    cwd: pkg,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(git(pkg, 'status', '--porcelain', '--untracked-files=no'), '')
+  return run
+}
+
+test('postinstall sees the preview of a sibling added by another preview', t => {
+  const run = previewAddition(t, { introducedRef: 'next' })
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
+  assert.match(run.stdout, /Checked preview in postinstall/)
+})
+
+for (const [kind, request, failure] of [
+  [
+    'pinned',
+    { introducedRef: 'stable' },
+    /Cannot retarget added-startos: it is also requested outside next/,
+  ],
+  [
+    'different repository',
+    { introducedRef: 'next', introducedRepo: 'fork' },
+    /Cannot retarget added-startos: its requests disagree with the selected repository/,
+  ],
+]) {
+  test(`an active preview override rejects a new ${kind} request`, t => {
+    const run = previewAddition(t, { rootRef: 'next', ...request })
+    assert.notEqual(run.status, 0)
+    assert.match(run.stdout, failure)
+    assert.doesNotMatch(run.stdout, /Checked preview in postinstall/)
+  })
+}

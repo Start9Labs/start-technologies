@@ -54,11 +54,11 @@ export * as daemons from './mainFn/Daemons'
 export * as health from './health'
 export * as healthFns from './health/checkFns'
 export * as mainFn from './mainFn'
-export * as toml from '@iarna/toml'
+export * as toml from './util/toml'
 export * as yaml from 'yaml'
 export * as startSdk from './StartSdk'
 export * as YAML from 'yaml'
-export * as TOML from '@iarna/toml'
+export * as TOML from './util/toml'
 export * from './version'
 
 export {
