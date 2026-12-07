@@ -1,7 +1,8 @@
 # Drops DHCP and DHCPv6 server replies, and router advertisements from a
 # device outside @ra_allow, switched between bridge ports. The router's own
-# leave through the output hook. startwrt fills @ra_allow from
-# 11-startwrt-lan-ra-allow.nft.
+# leave through the output hook. An advertisement from a device in @ra_allow
+# is dropped on entry unless it arrives on the VLAN of the profile the device
+# was allowed on. startwrt fills the sets from 11-startwrt-lan-ra-allow.nft.
 #
 # USB bridge uplinks carry router-originated or already-guarded frames.
 # USB adapter traffic remains guarded on br-lan after VLAN decapsulation.
@@ -12,6 +13,20 @@ delete table bridge startwrt_lan_guard
 table bridge startwrt_lan_guard {
 	set ra_allow {
 		type ether_addr
+	}
+	set ra_allow_pvid {
+		typeof meta ibrpvid . ether saddr
+	}
+	set ra_allow_vid {
+		typeof vlan id . ether saddr
+	}
+	chain prerouting {
+		type filter hook prerouting priority filter; policy accept;
+		meta ibrname "br-usb_eth*" iifname "usb_eth*" accept
+		ether type ip6 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow meta ibrpvid . ether saddr != @ra_allow_pvid counter drop
+		# VID 0 inherits the ingress port's PVID after prerouting.
+		vlan type ip6 vlan id 0 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow meta ibrpvid . ether saddr != @ra_allow_pvid counter drop
+		vlan type ip6 vlan id != 0 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr @ra_allow vlan id . ether saddr != @ra_allow_vid counter drop
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;

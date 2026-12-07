@@ -128,7 +128,7 @@ impl PreparedSource {
     async fn clone_for_attachment(&self) -> Result<DetachedMount, Error> {
         let mount = if self.container_ids {
             let userns = userns_fd_from_idmap(&[crate::lxc::BASE_IDMAP]).await?;
-            open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd())?
+            open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd(), false)?
         } else {
             open_tree_clone_fd(self.directory.as_fd(), false)?
         };
