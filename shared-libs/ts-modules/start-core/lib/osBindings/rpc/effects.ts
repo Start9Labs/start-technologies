@@ -401,9 +401,9 @@ export type UrlPluginRegisterParamsInput = z.input<
 >
 
 /**
- * A directory in one of the package's own volumes, used as an overlay layer.
+ * A path within one of the package's own volumes.
  */
-export type VolumeLayerInput = z.input<typeof schemas.VolumeLayer>
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
 export type ActionResultMember = z.output<typeof schemas.ActionResultMember>
 export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
 export type ClearBindingsParamsInput = z.input<

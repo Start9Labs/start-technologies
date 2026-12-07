@@ -6,6 +6,7 @@ import { Daemons } from '../mainFn/Daemons'
 import { Mounts } from '../mainFn/Mounts'
 import { SubContainer } from '../util/SubContainer'
 import * as subcontainers from '../util/SubContainer'
+import { Volume } from '../util/Volume'
 
 jest.mock('fs/promises', () => ({
   ...jest.requireActual('fs/promises'),
@@ -252,8 +253,8 @@ describe('SubContainer volume layers', () => {
         effects,
         {
           imageId: 'main',
-          layers: [{ volume: 'data', subpath: 'drivers' }],
-          persist: { volume: 'data', subpath: 'tools' },
+          layers: [{ volume: new Volume('data'), subpath: 'drivers' }],
+          persist: { volume: new Volume('data'), subpath: 'tools' },
         },
         null,
         'layered',

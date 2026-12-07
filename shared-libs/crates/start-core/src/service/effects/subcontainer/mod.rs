@@ -102,59 +102,60 @@ pub async fn destroy_subcontainer_fs(
 
 const OVERLAY_WORK_DIR: &str = ".startos-overlay-work";
 
-/// A directory in one of the package's own volumes, used as an overlay layer.
+/// A path within one of the package's own volumes.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
-pub struct VolumeLayer {
+pub struct VolumePath {
     pub volume_id: VolumeId,
-    /// Relative to the volume root.
-    pub subpath: PathBuf,
+    /// Relative to the volume root. None for the whole volume.
+    pub subpath: Option<PathBuf>,
 }
 
-rpc_toolkit::reflect_ts!(VolumeLayer);
-rpc_toolkit::ts_export!(VolumeLayer, namespaces = [""]);
+rpc_toolkit::reflect_ts!(VolumePath);
+rpc_toolkit::ts_export!(VolumePath, namespaces = [""]);
 
-/// Parses `<volume>:<subpath>`.
-impl FromStr for VolumeLayer {
+/// Parses `<volume>:<subpath>`; an empty subpath names the whole volume.
+impl FromStr for VolumePath {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let (volume_id, subpath) = s.split_once(':').ok_or_else(|| {
             Error::new(
                 eyre!(
                     "{}",
-                    t!(
-                        "service.effects.subcontainer.invalid-volume-layer",
-                        layer = s
-                    )
+                    t!("service.effects.subcontainer.invalid-volume-path", path = s)
                 ),
                 ErrorKind::InvalidRequest,
             )
         })?;
         Ok(Self {
             volume_id: volume_id.parse()?,
-            subpath: subpath.into(),
+            subpath: Some(subpath).filter(|p| !p.is_empty()).map(PathBuf::from),
         })
     }
 }
 
-impl ValueParserFactory for VolumeLayer {
-    type Parser = FromStrParser<VolumeLayer>;
+impl ValueParserFactory for VolumePath {
+    type Parser = FromStrParser<VolumePath>;
     fn value_parser() -> Self::Parser {
         <Self::Parser>::new()
     }
 }
 
-impl VolumeLayer {
+impl VolumePath {
+    fn relative(&self) -> &Path {
+        self.subpath.as_deref().unwrap_or(Path::new(""))
+    }
+
     /// The directory of a read-only layer, outside the reserved work tree.
     fn layer_dir(&self) -> Result<LayerDir, Error> {
-        let path = confined_relative(&self.subpath)?;
+        let path = confined_relative(self.relative())?;
         if path.starts_with(OVERLAY_WORK_DIR) {
             return Err(Error::new(
                 eyre!(
                     "{}",
                     t!(
                         "service.effects.subcontainer.invalid-layer-path",
-                        path = self.subpath.display()
+                        path = self.relative().display()
                     )
                 ),
                 ErrorKind::InvalidRequest,
@@ -167,7 +168,7 @@ impl VolumeLayer {
     }
 
     fn persisted_layer(&self) -> Result<PersistedLayer, Error> {
-        let (path, work) = persisted_layer_paths(&self.subpath)?;
+        let (path, work) = persisted_layer_paths(self.relative())?;
         Ok(PersistedLayer {
             dir: LayerDir {
                 volume_id: self.volume_id.clone(),
@@ -320,11 +321,11 @@ pub struct CreateSubcontainerFsParams {
     /// Read-only layers over the image, top to bottom.
     #[arg(long = "layer", help = "help.arg.subcontainer-layer")]
     #[serde(default)]
-    layers: Vec<VolumeLayer>,
+    layers: Vec<VolumePath>,
     /// Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
     #[arg(long, help = "help.arg.subcontainer-persist")]
     #[serde(default)]
-    persist: Option<VolumeLayer>,
+    persist: Option<VolumePath>,
 }
 
 rpc_toolkit::reflect_ts!(CreateSubcontainerFsParams);
@@ -383,11 +384,11 @@ pub async fn create_subcontainer_fs(
 
         let layers = layers
             .iter()
-            .map(VolumeLayer::layer_dir)
+            .map(VolumePath::layer_dir)
             .collect::<Result<Vec<_>, _>>()?;
         let persist = persist
             .as_ref()
-            .map(VolumeLayer::persisted_layer)
+            .map(VolumePath::persisted_layer)
             .transpose()?;
         let persistent = persist.is_some();
         let mountpoint = Path::new(TMP_MOUNTPOINT).join(format!("subcontainer-{guid}"));
@@ -473,22 +474,23 @@ pub async fn create_subcontainer_fs(
 }
 
 #[cfg(test)]
-mod volume_layer_tests {
+mod volume_path_tests {
     use super::*;
 
     #[test]
-    fn volume_layer_parses_volume_and_subpath() {
-        let layer: VolumeLayer = "main:layers/drivers".parse().unwrap();
+    fn volume_path_parses_volume_and_subpath() {
+        let layer: VolumePath = "main:layers/drivers".parse().unwrap();
         assert_eq!(layer.volume_id, "main".parse::<VolumeId>().unwrap());
-        assert_eq!(layer.subpath, Path::new("layers/drivers"));
-        assert!("main".parse::<VolumeLayer>().is_err());
+        assert_eq!(layer.subpath.as_deref(), Some(Path::new("layers/drivers")));
+        assert_eq!("main:".parse::<VolumePath>().unwrap().subpath, None);
+        assert!("main".parse::<VolumePath>().is_err());
     }
 
     #[test]
     fn readonly_layer_uses_normalized_paths_outside_the_work_dir() {
-        let layer: VolumeLayer = "main:/layers//./drivers/".parse().unwrap();
+        let layer: VolumePath = "main:/layers//./drivers/".parse().unwrap();
         assert_eq!(layer.layer_dir().unwrap().path, Path::new("layers/drivers"));
-        let reserved: VolumeLayer = format!("main:/{OVERLAY_WORK_DIR}/cache").parse().unwrap();
+        let reserved: VolumePath = format!("main:/{OVERLAY_WORK_DIR}/cache").parse().unwrap();
         assert!(reserved.layer_dir().is_err());
     }
 
@@ -532,9 +534,9 @@ mod volume_layer_tests {
         std::fs::create_dir(root.join(OVERLAY_WORK_DIR)).unwrap();
         symlink(OVERLAY_WORK_DIR, root.join("alias")).unwrap();
         let resolve = |path: &str| {
-            VolumeLayer {
+            VolumePath {
                 volume_id: "main".parse().unwrap(),
-                subpath: path.into(),
+                subpath: Some(path.into()),
             }
             .persisted_layer()
             .unwrap()
@@ -604,9 +606,9 @@ mod tests {
 
         let package = "package".parse().unwrap();
         let claims = LayerClaims::default();
-        let layer = VolumeLayer {
+        let layer = VolumePath {
             volume_id: "main".parse().unwrap(),
-            subpath: "layer".into(),
+            subpath: Some("layer".into()),
         }
         .persisted_layer()
         .unwrap();

@@ -6,6 +6,7 @@ import { setupMain } from '../mainFn'
 import { SubContainer, SubContainerEager } from '../util/SubContainer'
 import * as T from '@start9labs/start-core/types'
 import { FileMounts } from '../util/fileMounts'
+import { Volume } from '../util/Volume'
 
 type Manifest = {
   id: 'test'
@@ -169,7 +170,7 @@ describe('configHash', () => {
         ready: baseReady,
         requires: [],
       }).entries[0]
-    const layer = { volume: 'main', subpath: 'drivers' } as const
+    const layer = { volume: new Volume('main' as const), subpath: 'drivers' }
     const plain = configHash(make({ imageId: 'reg' }))
     expect(configHash(make({ imageId: 'reg', layers: [] }))).toEqual(plain)
     expect(configHash(make({ imageId: 'reg', layers: [layer] }))).not.toEqual(
@@ -313,13 +314,13 @@ describe('configHash', () => {
   it('changes when mounts change', () => {
     const e = fakeEffects()
     const mountsA = Mounts.of<Manifest>().mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       subpath: '/instances/alice/data',
       mountpoint: '/var/lib/startos',
       readonly: false,
     })
     const mountsB = Mounts.of<Manifest>().mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       subpath: '/instances/bob/data',
       mountpoint: '/var/lib/startos',
       readonly: false,

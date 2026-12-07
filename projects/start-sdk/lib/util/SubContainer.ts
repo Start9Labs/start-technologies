@@ -12,16 +12,10 @@ import { FileMounts } from './fileMounts'
 import { jsonEnv } from './jsonEnv'
 import { onLeaveUntil } from './onLeaveUntil'
 import { PathQueue } from './PathQueue'
+import { VolumePath, volumePathParams } from './Volume'
 
 export const execFile = promisify(cp.execFile)
 const False = () => false
-
-/** A directory in one of the package's own volumes, used as an overlay layer. */
-export type VolumeLayer<Manifest extends T.SDKManifest> = {
-  volume: Manifest['volumes'][number]
-  /** Relative to the volume root. */
-  subpath: string
-}
 
 /**
  * The image a subcontainer launches from, and the volume layers over it.
@@ -37,14 +31,14 @@ export type SubContainerImage<Manifest extends T.SDKManifest> = {
   /** Rbinds the host's `/run` if true. */
   sharedRun?: boolean
   /** Read-only layers over the image, topmost first. Each subpath must exist on its volume mount without symlinks. */
-  layers?: VolumeLayer<Manifest>[]
+  layers?: VolumePath<Manifest>[]
   /**
    * Writable top layer kept after the subcontainer is destroyed, created if
    * absent. Later subcontainers can stack it through `layers`. Unset discards
    * writes with the subcontainer. Use a strict subdirectory without symlinks
    * outside the reserved `.startos-overlay-work` directory.
    */
-  persist?: VolumeLayer<Manifest> | null
+  persist?: VolumePath<Manifest> | null
 }
 
 export type ExecOptions = {
@@ -491,15 +485,11 @@ export class SubContainerEager<
     onCreate?: (sub: SubContainerEager<Manifest, Effects>) => void,
   ): Promise<SubContainerEager<Manifest, Effects>> {
     const { imageId, sharedRun, layers, persist } = image
-    const toVolumeLayer = (layer: VolumeLayer<Manifest>) => ({
-      volumeId: layer.volume,
-      subpath: layer.subpath,
-    })
     const [rootfs, guid] = await effects.subcontainer.createFs({
       imageId,
       name,
-      layers: (layers ?? []).map(toVolumeLayer),
-      persist: persist ? toVolumeLayer(persist) : null,
+      layers: (layers ?? []).map(volumePathParams),
+      persist: persist ? volumePathParams(persist) : null,
     })
 
     try {
@@ -997,8 +987,8 @@ export class SubContainerLazy<
   readonly identity: symbol = Symbol('subcontainer')
   readonly imageId: keyof Manifest['images'] & T.ImageId
   readonly sharedRun: boolean
-  readonly layers: VolumeLayer<Manifest>[]
-  readonly persist: VolumeLayer<Manifest> | null
+  readonly layers: VolumePath<Manifest>[]
+  readonly persist: VolumePath<Manifest> | null
   readonly name: string
   /** The mounts declared at construction. Read by `Daemons.dynamic`'s configHash. */
   readonly mounts: Mounts<Manifest> | null

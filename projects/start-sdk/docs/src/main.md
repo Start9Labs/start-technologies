@@ -29,7 +29,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       effects,
       { imageId: 'hello-world' },
       sdk.Mounts.of().mountVolume({
-        volumeId: 'main',
+        volume: sdk.volumes.main,
         subpath: null,
         mountpoint: '/data',
         readonly: false,
@@ -66,7 +66,7 @@ const appSub = sdk.SubContainer.of(
   effects,
   { imageId: 'my-app' },
   sdk.Mounts.of().mountVolume({
-    volumeId: 'main',
+    volume: sdk.volumes.main,
     subpath: null,
     mountpoint: '/data',
     readonly: false,
@@ -90,12 +90,12 @@ await sdk.SubContainer.withTemp(effects, { imageId: 'my-app' }, mounts, 'temp-ta
 
 The second argument to `SubContainer.of()` and `SubContainer.withTemp()` accepts:
 
-| Option      | Type                                     | Default | Description                                                             |
-| ----------- | ---------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `imageId`   | string                                   | —       | Required. The Docker image ID from the manifest `images` field          |
-| `sharedRun` | boolean                                  | `false` | Bind-mount the host's `/run` directory into the subcontainer            |
-| `layers`    | `{ volume, subpath }[]`                  | `[]`    | Read-only [volume layers](#volume-layers) over the image, topmost first |
-| `persist`   | <code>{ volume, subpath } \| null</code> | `null`  | Writable top layer kept in a volume after the subcontainer is destroyed |
+| Option      | Type                            | Default | Description                                                             |
+| ----------- | ------------------------------- | ------- | ----------------------------------------------------------------------- |
+| `imageId`   | string                          | —       | Required. The Docker image ID from the manifest `images` field          |
+| `sharedRun` | boolean                         | `false` | Bind-mount the host's `/run` directory into the subcontainer            |
+| `layers`    | `VolumePath[]`                  | `[]`    | Read-only [volume layers](#volume-layers) over the image, topmost first |
+| `persist`   | <code>VolumePath \| null</code> | `null`  | Writable top layer kept in a volume after the subcontainer is destroyed |
 
 By default, subcontainers share `/dev` and `/sys` with the host. Setting `sharedRun: true` additionally shares `/run`, giving access to host runtime sockets (D-Bus, systemd, PID files). Most services do not need this -- only use it when the container must communicate with host system services.
 
@@ -103,10 +103,12 @@ By default, subcontainers share `/dev` and `/sys` with the host. Setting `shared
 
 Volume layers require StartOS 0.4.3 or later. Keep the SDK's default OS version or declare at least `0.4.3` in the manifest.
 
+A `VolumePath` names a directory in one of the package's volumes: `{ volume: sdk.volumes.main, subpath: 'drivers' }`.
+
 A subcontainer's root is an overlay of its image. Writes normally land in a temporary layer that is discarded when the subcontainer is destroyed. `persist` keeps that writable layer in a directory of one of your volumes instead, and `layers` stacks such directories, read-only, over the image of later subcontainers. Together they let a package extend an image at runtime — installing libraries or drivers with the image's own package manager — and reuse the result:
 
 ```typescript
-const driversLayer = { volume: 'layers', subpath: 'drivers' } as const
+const driversLayer = { volume: sdk.volumes.layers, subpath: 'drivers' }
 
 // Build the layer: everything this subcontainer writes stays in layers/drivers.
 await sdk.SubContainer.withTemp(effects, { imageId: 'my-app', persist: driversLayer }, null, 'build-drivers', async sub => {
@@ -507,14 +509,14 @@ Volume mounts declared `readonly: true` and all asset mounts are read-only; writ
 sdk.Mounts.of()
   // Mount entire volume (directory)
   .mountVolume({
-    volumeId: 'main',
+    volume: sdk.volumes.main,
     subpath: null,
     mountpoint: '/data',
     readonly: false,
   })
   // Mount a specific file from the volume
   .mountVolume({
-    volumeId: 'main',
+    volume: sdk.volumes.main,
     subpath: 'config.py',
     mountpoint: '/app/config.py',
     readonly: true,
@@ -555,7 +557,7 @@ Every mount (`mountVolume` / `mountAssets` / `mountDependency`) takes an optiona
 
 ```typescript
 sdk.Mounts.of().mountVolume({
-  volumeId: 'main',
+  volume: sdk.volumes.main,
   subpath: null,
   mountpoint: '/data',
   readonly: false,
@@ -703,7 +705,7 @@ const pgPassword = store.pgPassword;
 
 // Define mounts for PostgreSQL data
 const pgMounts = sdk.Mounts.of().mountVolume({
-  volumeId: "main",
+  volume: sdk.volumes.main,
   subpath: "postgresql",
   mountpoint: "/var/lib/postgresql",
   readonly: false,

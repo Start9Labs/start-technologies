@@ -1306,14 +1306,14 @@ export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
 
 /**
- * A directory in one of the package's own volumes, used as an overlay layer.
+ * A path within one of the package's own volumes.
  */
-export type VolumeLayer = z.output<typeof schemas.VolumeLayer>
+export type VolumePath = z.output<typeof schemas.VolumePath>
 
 /**
- * A directory in one of the package's own volumes, used as an overlay layer.
+ * A path within one of the package's own volumes.
  */
-export type VolumeLayerInput = z.input<typeof schemas.VolumeLayer>
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
 export type WifiInfo = z.output<typeof schemas.WifiInfo>
 export type WifiInfoInput = z.input<typeof schemas.WifiInfo>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>

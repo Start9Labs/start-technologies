@@ -1,6 +1,7 @@
 import * as T from '@start9labs/start-core/types'
 import { posix } from 'path'
 import { MountOptions, SharedVolumeMountOptions } from '../util/SubContainer'
+import { VolumePath, volumePathParams } from '../util/Volume'
 
 type MountArray = { mountpoint: string; options: MountOptions }[]
 
@@ -47,12 +48,10 @@ function normalizeIdmap(
   }))
 }
 
-type VolumeOpts<Manifest extends T.SDKManifest> = {
-  /** The ID of the volume to mount. Must be one of the volume IDs defined in the manifest */
-  volumeId: Manifest['volumes'][number]
+type VolumeOpts<Manifest extends T.SDKManifest> = VolumePath<Manifest> & {
   /** Whether or not the resource should be readonly for this subcontainer */
   readonly: boolean
-} & SharedOptions
+} & Omit<SharedOptions, 'subpath'>
 
 type DependencyOpts<Manifest extends T.SDKManifest> = {
   /** The ID of the dependency */
@@ -89,7 +88,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
 
   /**
    * Add a volume mount from the service's own volumes.
-   * @param options - Volume ID, mountpoint, readonly flag, and optional subpath
+   * @param options - Volume (such as `sdk.volumes.main`), subpath, mountpoint and readonly flag
    * @returns A new Mounts instance with this volume added
    */
   mountVolume(options: VolumeOpts<Manifest>) {
@@ -177,8 +176,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
           mountpoint: v.mountpoint,
           options: {
             type: 'volume',
-            volumeId: v.volumeId,
-            subpath: v.subpath,
+            ...volumePathParams(v),
             readonly: v.readonly,
             filetype: v.type ?? 'directory',
             idmap: normalizeIdmap(v.idmap),

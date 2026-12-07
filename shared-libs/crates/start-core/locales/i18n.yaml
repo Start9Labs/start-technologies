@@ -4462,12 +4462,12 @@ service.effects.subcontainer.invalid-persist-path:
   fr_FR: "%{path} ne peut pas être persisté : il doit être un sous-répertoire de son volume en dehors de .startos-overlay-work"
   pl_PL: "%{path} nie może być utrwalona: musi być podkatalogiem woluminu poza .startos-overlay-work"
 
-service.effects.subcontainer.invalid-volume-layer:
-  en_US: "%{layer} is not a volume layer; expected <volume>:<subpath>"
-  de_DE: "%{layer} ist keine Volume-Ebene; erwartet <volume>:<subpath>"
-  es_ES: "%{layer} no es una capa de volumen; se esperaba <volume>:<subpath>"
-  fr_FR: "%{layer} n'est pas une couche de volume ; attendu <volume>:<subpath>"
-  pl_PL: "%{layer} nie jest warstwą woluminu; oczekiwano <volume>:<subpath>"
+service.effects.subcontainer.invalid-volume-path:
+  en_US: "%{path} is not a volume path; expected <volume>:<subpath>"
+  de_DE: "%{path} ist kein Volume-Pfad; erwartet <volume>:<subpath>"
+  es_ES: "%{path} no es una ruta de volumen; se esperaba <volume>:<subpath>"
+  fr_FR: "%{path} n'est pas un chemin de volume ; attendu <volume>:<subpath>"
+  pl_PL: "%{path} nie jest ścieżką woluminu; oczekiwano <volume>:<subpath>"
 
 service.effects.subcontainer.layer-crosses-mount:
   en_US: "layer %{path} crosses a mount within the volume"

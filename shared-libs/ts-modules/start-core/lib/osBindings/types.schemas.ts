@@ -4955,26 +4955,29 @@ export const VolumeBackupReport: z.ZodIntersection<
   })
 
 /**
- * A directory in one of the package's own volumes, used as an overlay layer.
+ * A path within one of the package's own volumes.
  */
-export const VolumeLayer: z.ZodObject<{
+export const VolumePath: z.ZodObject<{
   volumeId: typeof VolumeId
   /**
-   * Relative to the volume root.
+   * Relative to the volume root. None for the whole volume.
    */
-  subpath: z.ZodString
+  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   volumeId: VolumeId,
   /**
-   * Relative to the volume root.
+   * Relative to the volume root. None for the whole volume.
    */
-  subpath: z.string().meta({
-    description: 'Relative to the volume root.',
-  }),
+  subpath: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Relative to the volume root. None for the whole volume.',
+    }),
 }).meta({
-  id: 'VolumeLayer',
-  description:
-    "A directory in one of the package's own volumes, used as an overlay layer.",
+  id: 'VolumePath',
+  description: "A path within one of the package's own volumes.",
 })
 export const WifiInfo: z.ZodObject<{
   enabled: z.ZodBoolean
@@ -5246,11 +5249,11 @@ export const CreateSubcontainerFsParams: z.ZodObject<{
   /**
    * Read-only layers over the image, top to bottom.
    */
-  layers: z.ZodDefault<z.ZodArray<typeof VolumeLayer>>
+  layers: z.ZodDefault<z.ZodArray<typeof VolumePath>>
   /**
    * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
    */
-  persist: z.ZodDefault<z.ZodNullable<typeof VolumeLayer>>
+  persist: z.ZodDefault<z.ZodNullable<typeof VolumePath>>
 }> = /* @__PURE__ */ object({
   imageId: ImageId,
   name: z
@@ -5261,7 +5264,7 @@ export const CreateSubcontainerFsParams: z.ZodObject<{
    * Read-only layers over the image, top to bottom.
    */
   layers: z
-    .array(VolumeLayer)
+    .array(VolumePath)
     .default(() => [])
     .meta({
       description: 'Read-only layers over the image, top to bottom.',
@@ -5269,7 +5272,7 @@ export const CreateSubcontainerFsParams: z.ZodObject<{
   /**
    * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
    */
-  persist: VolumeLayer.nullable()
+  persist: VolumePath.nullable()
     .default(() => null)
     .meta({
       description:
