@@ -5302,23 +5302,18 @@ config wireguard_wg_inner 'inner_peer0'
         let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["9.9.9.9".parse::<IpAddr>().unwrap()]);
 
-        set_interface_dns(
-            &mut cfgs,
-            "wg_outer",
-            &["10.8.0.1".parse().unwrap()],
-            &arena,
-        );
+        set_client_dns(&mut cfgs, "wg_outer", &["10.8.0.1".parse().unwrap()]).unwrap();
         let (host, target, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(host, "vpn.example.com");
         assert_eq!(target.interface, "wg_outer");
         assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
 
-        set_interface_dns(
+        set_client_dns(
             &mut cfgs,
             "wg_outer",
             &["2001:db8::53".parse().unwrap(), "10.8.0.1".parse().unwrap()],
-            &arena,
-        );
+        )
+        .unwrap();
         let (_, _, servers) = server_lookup(&cfgs, "wg_inner").unwrap();
         assert_eq!(servers, ["10.8.0.1".parse::<IpAddr>().unwrap()]);
     }
@@ -5966,6 +5961,7 @@ config wireguard_wg_inner 'inner_peer0'
                     mtu: None,
                     server: None,
                     chain_id: None,
+                    dns: Vec::new(),
                 },
                 Some("wg_d"),
             )
@@ -5999,6 +5995,7 @@ config wireguard_wg_inner 'inner_peer0'
                     mtu: None,
                     server: None,
                     chain_id: None,
+                    dns: Vec::new(),
                 },
                 Some("wg_d"),
             )
