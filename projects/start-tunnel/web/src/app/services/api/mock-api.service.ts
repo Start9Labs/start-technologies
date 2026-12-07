@@ -170,7 +170,7 @@ export class MockApiService extends ApiService {
       const patch: AddOperation<T.Tunnel.DnsRecordEntry>[] = [
         {
           op: PatchOp.ADD,
-          path: `/dnsRecords/-`,
+          path: `/wg/subnets/${replaceSlashes(params.subnet)}/dnsRecords/-`,
           value: {
             name: params.name,
             type: params.type,
@@ -187,12 +187,18 @@ export class MockApiService extends ApiService {
     'dns.remove': async params => {
       await pauseFor(1000)
 
-      const index = mockTunnelData.dnsRecords.findIndex(
+      const subnet = replaceSlashes(params.subnet)
+      const index = mockTunnelData.wg.subnets[
+        params.subnet
+      ]?.dnsRecords.findIndex(
         r => r.name === params.name && (!params.type || r.type === params.type),
       )
-      if (index >= 0) {
+      if (index !== undefined && index >= 0) {
         const patch: RemoveOperation[] = [
-          { op: PatchOp.REMOVE, path: `/dnsRecords/${index}` },
+          {
+            op: PatchOp.REMOVE,
+            path: `/wg/subnets/${subnet}/dnsRecords/${index}`,
+          },
         ]
         this.mockRevision(patch)
       }
@@ -542,6 +548,7 @@ export class MockApiService extends ApiService {
           dns: { type: 'default' },
           wanIp: null,
           ipv6: null,
+          dnsRecords: [],
         },
       },
     ]

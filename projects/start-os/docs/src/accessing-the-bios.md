@@ -39,7 +39,7 @@ The Server One (2023) is an Intel NUC.
 
 If StartOS starts before the boot menu appears, use the power button instead: with the server off, hold the power button for three seconds and release it. A menu of keys appears; press `F10` there.
 
-The settings Start9 changes from Intel's defaults, such as powering back on after a power failure and booting USB devices first, are listed in the last steps of [Server One (2023) Firmware](firmware-one-2023.md#bios-update-steps).
+The settings Start9 changes from Intel's defaults, such as powering back on after a power failure and booting USB devices first, are listed in [Server One (2023) Firmware](firmware-one-2023.md#start9s-bios-settings).
 
 ## Server Pure
 

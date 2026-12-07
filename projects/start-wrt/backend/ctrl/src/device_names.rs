@@ -17,7 +17,8 @@
 //! UI) are authoritative, live in `/etc/config/dhcp`, already survive
 //! sysupgrade, and must never be pruned — so they are deliberately not cached
 //! here. `devices::list` consults the cache only as a fallback below the live
-//! UCI, DHCP-lease, and mDNS sources; a fresh live name always wins.
+//! UCI, DHCP-lease, and mDNS sources; a fresh live name always wins. The DNS
+//! refresher owns the separate history of names served on Security Profiles.
 //!
 //! Storage: a JSON file written atomically (temp + rename), NOT SQLite. The file
 //! is listed in `keep.d` so it survives sysupgrade and is captured by the
@@ -28,11 +29,9 @@
 //! authoritative; disk is rewritten only when the map actually changes.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
 
 use crate::prelude::*;
 
@@ -53,17 +52,27 @@ const TOUCH_INTERVAL_SECS: i64 = 24 * 60 * 60;
 /// One device's cached identity. `hostname: Option` (rather than a separate
 /// map) keeps pre-fingerprint `device_names.json` files loading unchanged:
 /// legacy entries always carried a hostname, and the new fields default.
-#[derive(Clone, Serialize, Deserialize, visit_rs::VisitFields)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedName {
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<crate::device_ident::Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lease_name: Option<LeaseName>,
     last_seen: i64,
 }
-rpc_toolkit::reflect_ts!(CachedName);
 
-/// What `devices::list` saw for one MAC during a single poll.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LeaseName {
+    /// Profile interface, stable across subnet changes.
+    pub(crate) profile: String,
+    /// Absent when the lease was served only under a configured name.
+    pub(crate) hostname: Option<String>,
+}
+
+/// What `devices::list` or the DNS refresher saw for one MAC during a single
+/// poll.
 pub struct Observation {
     /// Canonical uppercase MAC (matches the in-memory convention in devices.rs).
     pub mac: String,
@@ -71,14 +80,17 @@ pub struct Observation {
     /// hostname, or a reverse-mDNS `.local` name when DHCP gave none (`None` if
     /// neither). UCI static-host names are intentionally excluded.
     pub hostname: Option<String>,
+    /// Set by the DNS refresher, independently of the display name.
+    pub(crate) lease_name: Option<LeaseName>,
     /// The DHCP fingerprint captured for this MAC in the live hook file
     /// (`None` when the device hasn't DHCPed since boot — the cached value
     /// is kept, not erased).
     pub fingerprint: Option<crate::device_ident::Fingerprint>,
 }
 
-/// Authoritative in-memory map, lazily loaded from disk on first access.
-/// A poisoned/missing/corrupt file degrades to an empty map (best-effort).
+static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Authoritative in-memory map; unreadable storage degrades to an empty map.
 static STORE: LazyLock<Mutex<HashMap<String, CachedName>>> = LazyLock::new(|| {
     let map = std::fs::read_to_string(PATH)
         .ok()
@@ -87,9 +99,7 @@ static STORE: LazyLock<Mutex<HashMap<String, CachedName>>> = LazyLock::new(|| {
     Mutex::new(map)
 });
 
-// ── Public API (best-effort: cache failures must never break devices.list) ──
-
-/// Snapshot of `MAC (uppercase) -> cached identity` for this poll's resolution.
+/// Snapshot of cached identity by uppercase MAC.
 pub fn load_all() -> HashMap<String, CachedName> {
     match STORE.lock() {
         Ok(map) => map.clone(),
@@ -100,51 +110,64 @@ pub fn load_all() -> HashMap<String, CachedName> {
     }
 }
 
-/// Record this poll's observations: learn/refresh DHCP-advertised names and
-/// fingerprints, keep visible entries alive, and prune. Persists only if the
-/// map actually changed.
-pub async fn commit(observations: &[Observation], now: i64) {
-    let snapshot = {
-        let mut map = match STORE.lock() {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::warn!("device_names: lock poisoned on commit: {e}");
-                return;
-            }
-        };
-        let mut changed = apply_observations(&mut map, observations, now);
-        changed |= prune(&mut map, now);
-        if !changed {
-            return;
-        }
-        map.clone()
-    };
-    if let Err(e) = persist(&snapshot).await {
-        tracing::warn!("device_names: persist failed: {e}");
+pub(crate) struct Writer {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+/// The caller must acquire the writer before observing or removing DNS leases.
+pub(crate) async fn writer() -> Writer {
+    Writer {
+        _guard: WRITE.lock().await,
     }
 }
 
-/// Drop a device's cached name (called when the user forgets the device).
-pub async fn forget(mac: &str) {
-    let snapshot = {
-        let mut map = match STORE.lock() {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::warn!("device_names: lock poisoned on forget: {e}");
+impl Writer {
+    /// Records observations and prunes expired entries. Persistence is best-effort.
+    pub(crate) async fn commit(self, observations: &[Observation], now: i64) {
+        self.update(|map| {
+            let changed = apply_observations(map, observations, now);
+            prune(map, now) || changed
+        })
+        .await;
+    }
+
+    pub(crate) async fn forget(self, mac: &str) {
+        self.update(|map| forget_in(map, mac)).await;
+    }
+
+    /// Publishes snapshots in mutation order, even if a caller stops waiting.
+    async fn update(self, change: impl FnOnce(&mut HashMap<String, CachedName>) -> bool) {
+        let snapshot = {
+            let mut map = match STORE.lock() {
+                Ok(map) => map,
+                Err(e) => {
+                    tracing::warn!("device_names: lock poisoned on update: {e}");
+                    return;
+                }
+            };
+            if !change(&mut map) {
                 return;
             }
+            map.clone()
         };
-        if !forget_in(&mut map, mac) {
-            return;
+        let committed = tokio::task::spawn_blocking(move || {
+            let _writer = self;
+            persist(&snapshot)
+        });
+        match committed.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("device_names: persist failed: {e}"),
+            Err(e) => tracing::warn!("device_names: persist task failed: {e}"),
         }
-        map.clone()
-    };
-    if let Err(e) = persist(&snapshot).await {
-        tracing::warn!("device_names: persist failed: {e}");
     }
 }
 
-// ── Pure logic (operates on the map; unit-tested without touching disk) ──
+#[cfg(test)]
+pub(crate) fn observed_names(observations: &[Observation]) -> HashMap<String, CachedName> {
+    let mut names = HashMap::new();
+    apply_observations(&mut names, observations, 1000);
+    names
+}
 
 fn apply_observations(
     map: &mut HashMap<String, CachedName>,
@@ -155,40 +178,22 @@ fn apply_observations(
     for obs in observations {
         match map.get_mut(&obs.mac) {
             Some(entry) => {
-                // Known device: refresh whichever facets it advertised this
-                // poll (an absent facet keeps its cached value — it is stale,
-                // not wrong). Otherwise touch `last_seen` (rate-limited) so a
-                // visible device is kept alive against prune.
-                let mut updated = false;
-                if let Some(name) = &obs.hostname {
-                    if entry.hostname.as_ref() != Some(name) {
-                        entry.hostname = Some(name.clone());
-                        updated = true;
-                    }
-                }
-                if let Some(fp) = &obs.fingerprint {
-                    if entry.fingerprint.as_ref() != Some(fp) {
-                        entry.fingerprint = Some(fp.clone());
-                        updated = true;
-                    }
-                }
-                if updated {
-                    entry.last_seen = now;
-                    changed = true;
-                } else if now - entry.last_seen >= TOUCH_INTERVAL_SECS {
+                let updated = replace_observed(&mut entry.hostname, &obs.hostname)
+                    | replace_observed(&mut entry.lease_name, &obs.lease_name)
+                    | replace_observed(&mut entry.fingerprint, &obs.fingerprint);
+                if updated || now - entry.last_seen >= TOUCH_INTERVAL_SECS {
                     entry.last_seen = now;
                     changed = true;
                 }
             }
             None => {
-                // New device: learn whatever it advertised. Nothing advertised,
-                // nothing to cache.
-                if obs.hostname.is_some() || obs.fingerprint.is_some() {
+                if obs.hostname.is_some() || obs.fingerprint.is_some() || obs.lease_name.is_some() {
                     map.insert(
                         obs.mac.clone(),
                         CachedName {
                             hostname: obs.hostname.clone(),
                             fingerprint: obs.fingerprint.clone(),
+                            lease_name: obs.lease_name.clone(),
                             last_seen: now,
                         },
                     );
@@ -198,6 +203,15 @@ fn apply_observations(
         }
     }
     changed
+}
+
+fn replace_observed<T: Clone + PartialEq>(cached: &mut Option<T>, observed: &Option<T>) -> bool {
+    if observed.is_some() && observed != &*cached {
+        cached.clone_from(observed);
+        true
+    } else {
+        false
+    }
 }
 
 fn prune(map: &mut HashMap<String, CachedName>, now: i64) -> bool {
@@ -226,26 +240,19 @@ fn forget_in(map: &mut HashMap<String, CachedName>, mac: &str) -> bool {
     map.remove(&mac.to_uppercase()).is_some()
 }
 
-// ── Disk persistence (atomic temp + rename, mirrors auth.rs sessions) ──
-
-async fn persist(map: &HashMap<String, CachedName>) -> Result<(), Error> {
+fn persist(map: &HashMap<String, CachedName>) -> Result<(), Error> {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let content = serde_json::to_string_pretty(map)
+    let content = serde_json::to_vec_pretty(map)
         .map_err(|e| Error::new(eyre!("serialize device_names: {e}"), ErrorKind::Filesystem))?;
-
-    let _ = tokio::fs::create_dir_all(DIR).await;
-
-    let mut file = startos::util::io::AtomicFile::new(Path::new(PATH), None::<&Path>)
-        .await
-        .map_err(Error::from)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .await
-        .map_err(|e| Error::new(eyre!("chmod device_names: {e}"), ErrorKind::Filesystem))?;
-    file.write_all(content.as_bytes())
-        .await
-        .map_err(|e| Error::new(eyre!("write device_names: {e}"), ErrorKind::Filesystem))?;
-    file.save().await.map_err(Error::from)?;
+    std::fs::create_dir_all(DIR)?;
+    let mut file = tempfile::NamedTempFile::new_in(DIR)?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(&content)?;
+    file.as_file().sync_all()?;
+    file.persist(PATH).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -257,6 +264,7 @@ mod tests {
         Observation {
             mac: mac.to_string(),
             hostname: hostname.map(String::from),
+            lease_name: None,
             fingerprint: None,
         }
     }
@@ -272,8 +280,44 @@ mod tests {
         Observation {
             mac: mac.to_string(),
             hostname: hostname.map(String::from),
+            lease_name: None,
             fingerprint: Some(fp(options, vc)),
         }
+    }
+
+    fn leased(mac: &str, hostname: &str, profile: &str) -> Observation {
+        Observation {
+            mac: mac.to_string(),
+            hostname: Some(hostname.into()),
+            lease_name: Some(LeaseName {
+                profile: profile.into(),
+                hostname: Some(hostname.into()),
+            }),
+            fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn a_display_name_update_preserves_the_dns_lease_name() {
+        let mac = "AA:BB:CC:00:00:10";
+        let mut m = observed_names(&[leased(mac, "nas", "lan")]);
+        assert!(apply_observations(
+            &mut m,
+            &[obs(mac, Some("nas-mdns"))],
+            1001
+        ));
+        let entry = &m[mac];
+        assert_eq!(entry.hostname.as_deref(), Some("nas-mdns"));
+        let claim = entry.lease_name.as_ref().unwrap();
+        assert_eq!(claim.profile, "lan");
+        assert_eq!(claim.hostname.as_deref(), Some("nas"));
+
+        assert!(apply_observations(
+            &mut m,
+            &[leased(mac, "nas", "guest")],
+            1002
+        ));
+        assert_eq!(m[mac].lease_name.as_ref().unwrap().profile, "guest");
     }
 
     #[test]
@@ -398,6 +442,7 @@ mod tests {
         let entry = m.get("AA:BB:CC:00:00:0A").unwrap();
         assert_eq!(entry.hostname.as_deref(), Some("nas"));
         assert_eq!(entry.fingerprint, None);
+        assert!(entry.lease_name.is_none());
         assert_eq!(entry.last_seen, 1000);
     }
 
@@ -409,6 +454,7 @@ mod tests {
             CachedName {
                 hostname: Some("stale".to_string()),
                 fingerprint: None,
+                lease_name: None,
                 last_seen: 1000,
             },
         );
@@ -425,6 +471,7 @@ mod tests {
                 CachedName {
                     hostname: Some(format!("h{i}")),
                     fingerprint: None,
+                    lease_name: None,
                     last_seen: 1000 + i,
                 },
             );
