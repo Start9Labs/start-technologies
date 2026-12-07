@@ -112,7 +112,7 @@ impl SharedVolumeSource {
         match self {
             Self::Local => SharedVolumeKind::Local,
             Self::Disk { .. } => SharedVolumeKind::Disk,
-            Self::Cifs { .. } => SharedVolumeKind::Cifs,
+            Self::Cifs { .. } => SharedVolumeKind::Network,
         }
     }
 }
@@ -121,9 +121,12 @@ impl SharedVolumeSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
 #[serde(rename_all = "camelCase")]
 pub enum SharedVolumeKind {
+    /// The server's data drive.
     Local,
+    /// An attached drive.
     Disk,
-    Cifs,
+    /// A network share of any protocol.
+    Network,
 }
 
 rpc_toolkit::reflect_ts!(SharedVolumeKind);

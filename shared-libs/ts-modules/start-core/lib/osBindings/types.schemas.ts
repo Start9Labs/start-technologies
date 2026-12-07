@@ -1775,8 +1775,8 @@ export const SharedVolumeId: z.ZodString = /* @__PURE__ */ z.string().meta({
 export const SharedVolumeKind: z.ZodEnum<{
   local: 'local'
   disk: 'disk'
-  cifs: 'cifs'
-}> = /* @__PURE__ */ z.enum(['local', 'disk', 'cifs']).meta({
+  network: 'network'
+}> = /* @__PURE__ */ z.enum(['local', 'disk', 'network']).meta({
   id: 'SharedVolumeKind',
   description:
     "A source's kind without its location or credentials, safe to show a granted service.",

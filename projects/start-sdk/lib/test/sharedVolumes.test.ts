@@ -542,7 +542,7 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
       name: 'Music',
       readonly: true,
       availability: 'unknown',
-      kind: 'cifs',
+      kind: 'network',
     },
   ]
   jest.mocked(effects.getSharedVolumes).mockImplementation(async opts => {
@@ -559,7 +559,7 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
       name: 'Albums',
       readonly: false,
       availability: 'available',
-      kind: 'cifs',
+      kind: 'network',
     },
   ]
   callback!()
