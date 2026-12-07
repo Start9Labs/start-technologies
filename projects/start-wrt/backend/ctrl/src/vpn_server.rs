@@ -3071,13 +3071,24 @@ config dhcp 'guest'
 
     #[test]
     fn parses_only_network_addresses_of_slash_24s() {
+        let peer_network = |subnet: &str| {
+            UciVpnServer {
+                interface: "wg_lan".into(),
+                profile_interface: "lan".into(),
+                label: "VPN".into(),
+                listen_port: 51820,
+                endpoint: "vpn.example.com".into(),
+                peer_subnet: Some(subnet.into()),
+            }
+            .peer_network()
+        };
         assert_eq!(
-            parse_subnet24("10.42.7.0/24"),
-            Some(Ipv4Addr::new(10, 42, 7, 0))
+            peer_network("10.42.7.0/24"),
+            Some(slash24(Ipv4Addr::new(10, 42, 7, 0)))
         );
-        assert_eq!(parse_subnet24("10.42.7.1/24"), None);
-        assert_eq!(parse_subnet24("10.42.0.0/16"), None);
-        assert_eq!(parse_subnet24("garbage"), None);
+        assert_eq!(peer_network("10.42.7.1/24"), None);
+        assert_eq!(peer_network("10.42.0.0/16"), None);
+        assert_eq!(peer_network("garbage"), None);
     }
 
     #[test]
