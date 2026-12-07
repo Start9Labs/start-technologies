@@ -1,32 +1,37 @@
+#[cfg(any(target_os = "macos", test))]
+use std::io;
 use std::net::Ipv4Addr;
+#[cfg(any(target_os = "macos", test))]
+use std::net::SocketAddr;
+#[cfg(any(target_os = "macos", test))]
+use std::time::Duration;
 
 use color_eyre::eyre::eyre;
 use reqwest::Url;
+#[cfg(target_os = "macos")]
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use tokio::process::Command;
 
+#[cfg(target_os = "macos")]
+use crate::net::dns::lookup_tcp_addrs;
 use crate::prelude::*;
 use crate::util::Invoke;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn mdns_name(host: &str) -> Option<&str> {
+    let host = host.trim_end_matches('.');
+    host.ends_with(".local").then_some(host)
+}
+
 /// BLOCKING. Point a `*.local` URL at its resolved address, leaving every other URL alone.
 ///
-/// Our binaries are statically linked against musl, whose `getaddrinfo` implements no NSS:
-/// `/etc/nsswitch.conf` is ignored, so `mdns4_minimal` is never consulted and a `.local` name
-/// cannot be resolved in-process. The lookup falls through to unicast DNS and dies after musl's
-/// hard-coded 5s timeout, which is why `curl` resolves a name that `start-cli` cannot.
-///
-/// Rewriting the URL once here, at context build, means every consumer downstream — the HTTP
-/// client and the websocket path alike — is handed an address rather than a name. The server
-/// certifies the address a client reaches it at (see [`crate::net::ssl`]), so TLS still verifies.
+/// The StartOS server certifies the address a client reaches it at.
 #[cfg(target_os = "linux")]
 pub fn pin_mdns_host(url: &mut Url) -> Result<(), Error> {
-    let Some(hostname) = url
-        .host_str()
-        .map(|host| host.trim_end_matches('.').to_owned())
-        .filter(|host| host.ends_with(".local"))
-    else {
+    let Some(hostname) = url.host_str().and_then(mdns_name) else {
         return Ok(());
     };
-    let ip = resolve_system(&hostname)?;
+    let ip = resolve_system(hostname)?;
     url.set_ip_host(ip).map_err(|_| {
         Error::new(
             eyre!("Cannot point url at resolved address {ip}"),
@@ -35,20 +40,13 @@ pub fn pin_mdns_host(url: &mut Url) -> Result<(), Error> {
     })
 }
 
-/// darwin's `getaddrinfo` resolves `.local` through mDNSResponder natively, so there is nothing
-/// to work around: the binary is linked against the system libc, not musl.
+/// Leaves the authority intact for TLS and proxy-side DNS.
 #[cfg(not(target_os = "linux"))]
 pub fn pin_mdns_host(_url: &mut Url) -> Result<(), Error> {
     Ok(())
 }
 
-/// BLOCKING. Resolve a hostname through the *system* resolver by shelling out to `getent`.
-///
-/// `getent` is a separate, dynamically linked binary, so it goes through the host's real NSS
-/// stack — exactly the path `curl` and `ping` take — and honors whatever that machine is
-/// configured for: mDNS, `/etc/hosts`, LDAP. Unlike [`resolve_mdns`] it needs nothing installed
-/// beyond libc; `avahi-resolve-host-name` lives in `avahi-utils`, which mDNS on Linux does not
-/// depend on and which most desktops don't have.
+/// `getent` uses host NSS modules unavailable to statically linked musl.
 #[cfg(target_os = "linux")]
 fn resolve_system(hostname: &str) -> Result<std::net::IpAddr, Error> {
     let unresolved = || {
@@ -65,14 +63,61 @@ fn resolve_system(hostname: &str) -> Result<std::net::IpAddr, Error> {
     if !output.status.success() {
         return Err(unresolved());
     }
-    // One line per socket type, address first — take whichever the resolver preferred:
-    //     192.168.8.170   STREAM demo.local
-    //     192.168.8.170   DGRAM
     String::from_utf8(output.stdout)?
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .find_map(|addr| addr.parse().ok())
         .ok_or_else(unresolved)
+}
+
+/// Retains IPv6 interface scopes for `.local` connections.
+#[cfg(target_os = "macos")]
+pub(crate) struct DarwinMdnsResolver;
+
+#[cfg(target_os = "macos")]
+impl Resolve for DarwinMdnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let host = name.as_str();
+            let system = tokio::net::lookup_host((host.to_owned(), 0));
+            if mdns_name(host).is_none() {
+                return Ok(Box::new(system.await?) as Addrs);
+            }
+
+            let addrs = resolve_with_ipv4_fast_path(
+                async { system.await.map(Iterator::collect) },
+                lookup_tcp_addrs(host.to_owned(), 0, libc::AF_INET),
+            )
+            .await?;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Missing AAAA records can delay the system result by several seconds.
+#[cfg(any(target_os = "macos", test))]
+async fn resolve_with_ipv4_fast_path(
+    system: impl Future<Output = io::Result<Vec<SocketAddr>>>,
+    ipv4: impl Future<Output = Result<Vec<SocketAddr>, Error>>,
+) -> io::Result<Vec<SocketAddr>> {
+    const DUAL_STACK_GRACE: Duration = Duration::from_millis(250);
+
+    tokio::pin!(system);
+    tokio::select! {
+        biased;
+        result = &mut system => result,
+        result = ipv4 => {
+            match result {
+                Ok(addrs) if !addrs.is_empty() => {
+                    match tokio::time::timeout(DUAL_STACK_GRACE, system).await {
+                        Ok(Ok(resolved)) if !resolved.is_empty() => Ok(resolved),
+                        _ => Ok(addrs),
+                    }
+                }
+                _ => system.await,
+            }
+        }
+    }
 }
 
 pub async fn resolve_mdns(hostname: &str) -> Result<Ipv4Addr, Error> {
@@ -94,4 +139,67 @@ pub async fn resolve_mdns(hostname: &str) -> Result<Ipv4Addr, Error> {
     .1
     .trim()
     .parse()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::ready;
+
+    use tokio::time::{Instant, sleep};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_aaaa_does_not_hold_ipv4_candidates() {
+        let addrs = [
+            "192.0.2.1:0".parse().unwrap(),
+            "192.0.2.2:0".parse().unwrap(),
+        ];
+        let start = Instant::now();
+        let resolved = resolve_with_ipv4_fast_path(
+            async {
+                sleep(Duration::from_secs(5)).await;
+                Ok(addrs.to_vec())
+            },
+            ready(Ok(addrs.to_vec())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved, addrs);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_dual_stack_answer_keeps_scoped_ipv6_alongside_ipv4() {
+        let v4 = "192.0.2.1:0".parse().unwrap();
+        let v6 = "[fe80::1%2]:0".parse().unwrap();
+        let resolved = resolve_with_ipv4_fast_path(
+            async {
+                sleep(Duration::from_millis(10)).await;
+                Ok(vec![v6, v4])
+            },
+            ready(Ok(vec![v4])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved, [v6, v4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_ipv4_preserves_the_system_deadline_and_ipv6_scope() {
+        let v6 = "[fe80::1%2]:0".parse().unwrap();
+        let resolved = resolve_with_ipv4_fast_path(
+            async {
+                sleep(Duration::from_secs(2)).await;
+                Ok(vec![v6])
+            },
+            ready(Err(Error::new(
+                eyre!("No IPv4 answer"),
+                crate::ErrorKind::Network,
+            ))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved, [v6]);
+    }
 }

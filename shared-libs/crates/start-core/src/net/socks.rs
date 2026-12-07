@@ -13,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 
 use crate::HOST_IP;
+use crate::net::dns::lookup_tcp_addrs;
 use crate::net::mdns::resolve_mdns;
 use crate::prelude::*;
 use crate::util::actor::background::BackgroundJobQueue;
@@ -28,33 +29,6 @@ const TOR_PROXY: (&str, u16) = ("tor.startos", 9050);
 
 const CONNECT_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 const RESOLUTION_DELAY: Duration = Duration::from_millis(50);
-
-/// Uses libc resolution; musl reads `/etc/hosts` and `/etc/resolv.conf`.
-async fn lookup_family(
-    domain: String,
-    port: u16,
-    family: libc::c_int,
-) -> Result<Vec<SocketAddr>, Error> {
-    // Cancellation cannot interrupt an in-flight system resolver call.
-    tokio::task::spawn_blocking(move || {
-        let hints = dns_lookup::AddrInfoHints {
-            address: family,
-            socktype: libc::SOCK_STREAM,
-            ..Default::default()
-        };
-        dns_lookup::getaddrinfo(Some(&domain), None, Some(hints))
-            .map_err(std::io::Error::from)?
-            .map(|addr| {
-                let mut addr = addr?.sockaddr;
-                addr.set_port(port);
-                Ok(addr)
-            })
-            .collect::<std::io::Result<Vec<_>>>()
-    })
-    .await
-    .with_kind(ErrorKind::Network)?
-    .with_kind(ErrorKind::Network)
-}
 
 /// RFC 8305: usable IPv4 waits at most `RESOLUTION_DELAY` for IPv6 resolution.
 fn resolve_families(
@@ -88,8 +62,8 @@ fn resolve_families(
 pub(crate) async fn connect_domain(domain: String, port: u16) -> Result<TcpStream, Error> {
     connect_each(
         resolve_families(
-            lookup_family(domain.clone(), port, libc::AF_INET6),
-            lookup_family(domain, port, libc::AF_INET),
+            lookup_tcp_addrs(domain.clone(), port, libc::AF_INET6),
+            lookup_tcp_addrs(domain, port, libc::AF_INET),
         ),
         |addr| TcpStream::connect(addr),
     )
@@ -540,7 +514,7 @@ mod test {
             ),
         ] {
             assert_eq!(
-                lookup_family(host.to_owned(), 1234, family).await?,
+                lookup_tcp_addrs(host.to_owned(), 1234, family).await?,
                 vec![SocketAddr::new(ip, 1234)]
             );
         }
