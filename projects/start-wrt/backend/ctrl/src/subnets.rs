@@ -1,4 +1,4 @@
-//! The subnets the router occupies: every profile's `/24` and the WAN's networks.
+//! The router's IPv4 subnet checks and allocation.
 //!
 //! A write that adds or moves a profile or LAN gateway snapshots [`Subnets`] right
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
@@ -18,6 +18,7 @@ use uciedit::{parse_all, Arena, Configs};
 use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
 use crate::profiles::UciProfile;
+use crate::vpn_server::{peer_subnets, WgInterface};
 use crate::wan::WAN_INTERFACE;
 use crate::CtrlContext;
 
@@ -25,7 +26,7 @@ fn overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
     a.contains(&b.addr()) || b.contains(&a.addr())
 }
 
-fn slash24(gateway: Ipv4Addr) -> Ipv4Net {
+pub(crate) fn slash24(gateway: Ipv4Addr) -> Ipv4Net {
     Ipv4Net::new(gateway, 24).unwrap().trunc()
 }
 
@@ -58,8 +59,8 @@ pub(crate) struct Subnets {
     profiles: BTreeMap<String, Member>,
     /// `None` unless the WAN is static.
     static_wan: Option<Ipv4Net>,
-    /// Inbound VPN peer subnets by network address, to the profile each serves.
-    peers: BTreeMap<Ipv4Addr, String>,
+    /// Inbound VPN peer subnets and the profiles they serve.
+    peers: BTreeMap<Ipv4Net, String>,
 }
 
 impl Subnets {
@@ -104,7 +105,7 @@ impl Subnets {
         Self {
             profiles,
             static_wan,
-            peers: crate::vpn_server::peer_subnets(cfgs).into_iter().collect(),
+            peers: peer_subnets(cfgs).into_iter().collect(),
         }
     }
 
@@ -127,6 +128,46 @@ impl Subnets {
             Some((interface, member, wan.trunc()))
         })
     }
+}
+
+/// Takes the highest free `/24` in the LAN block. Allocation excludes entire
+/// connected IPv4 prefixes, including configured and live WAN networks.
+pub(crate) fn allocate_peer_subnet(cfgs: &Configs, live_wan: &[Ipv4Net]) -> Result<Ipv4Net, Error> {
+    let subnets = Subnets::of(cfgs);
+    let [a, b] = subnets.block().ok_or_else(|| {
+        Error::new(
+            eyre!("LAN interface has no IPv4 address"),
+            ErrorKind::Network,
+        )
+    })?;
+    let mut taken = subnets.wan(live_wan.to_vec());
+    taken.extend(subnets.profiles.values().map(|p| slash24(p.gateway)));
+    taken.extend(subnets.peers.into_keys());
+    for section in &cfgs["network"].sections {
+        if let Ok(iface) = section.get::<NetworkInterface>() {
+            if let Some(addr) = iface.ipv4() {
+                let mask = iface.ipv4_netmask().unwrap_or(Ipv4Addr::BROADCAST);
+                taken.extend(Ipv4Net::with_netmask(addr, mask).ok());
+            }
+        }
+        if let Ok(wg) = section.get::<WgInterface>() {
+            taken.extend(wg.addresses.iter().filter_map(|addr| {
+                addr.parse::<Ipv4Net>()
+                    .ok()
+                    .or_else(|| Ipv4Net::new(addr.parse().ok()?, 32).ok())
+            }));
+        }
+    }
+    (0..=u8::MAX)
+        .rev()
+        .map(|octet| slash24(Ipv4Addr::new(a, b, octet, 0)))
+        .find(|subnet| !taken.iter().any(|net| overlap(*subnet, *net)))
+        .ok_or_else(|| {
+            Error::new(
+                eyre!("no free /24 left in the LAN network block {a}.{b}.0.0/16 for the VPN's clients"),
+                ErrorKind::SubnetCollision,
+            )
+        })
 }
 
 fn invalid(message: String) -> Error {
@@ -169,7 +210,7 @@ fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Res
                     ErrorKind::SubnetCollision,
                 ));
             }
-            if let Some(owner) = after.peers.get(&subnet.network()) {
+            if let Some(owner) = after.peers.get(&subnet) {
                 let owner = after.profiles.get(owner).map_or(owner, |m| &m.fullname);
                 return Err(Error::new(
                     eyre!("subnet {subnet} is already in use by the inbound VPN for profile '{owner}'"),
@@ -544,9 +585,7 @@ mod tests {
     #[test]
     fn a_moved_subnet_must_not_take_an_inbound_vpn_peer_subnet() {
         let mut before = subnets(&[("lan", [10, 0, 0, 1]), ("guest", [10, 0, 5, 1])], None);
-        before
-            .peers
-            .insert(Ipv4Addr::new(10, 0, 255, 0), "guest".into());
+        before.peers.insert(net("10.0.255.0/24"), "guest".into());
         for (interface, gateway) in [("new", [10, 0, 255, 1]), ("lan", [10, 0, 255, 1])] {
             let mut after = before.clone();
             after.profiles.insert(

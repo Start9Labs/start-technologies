@@ -3,6 +3,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use clap::Parser;
+use ipnet::Ipv4Net;
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{NetworkGlobals, NetworkInterface, NetworkRoute, NetworkRule, NetworkRule6};
@@ -12,6 +13,7 @@ use uciedit::{
 
 use crate::prelude::*;
 use crate::profiles::{self, reload_system};
+use crate::subnets::{allocate_peer_subnet, slash24};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::wg::{generate_psk, Base64, WgKey};
 use crate::{CliContext, CtrlContext, Error, ErrorKind, ServerContext};
@@ -70,6 +72,16 @@ pub struct UciVpnServer {
     /// The `/24` in the LAN block that new peers are addressed from.
     #[uci(default)]
     pub peer_subnet: Option<String>,
+}
+
+impl UciVpnServer {
+    fn peer_network(&self) -> Option<Ipv4Net> {
+        self.peer_subnet
+            .as_deref()?
+            .parse::<Ipv4Net>()
+            .ok()
+            .filter(|net| net.prefix_len() == 24 && net.addr() == net.network())
+    }
 }
 
 // === Public API Types ===
@@ -565,17 +577,6 @@ fn profile_of_server(wg_interface_name: &str) -> &str {
         .unwrap_or(wg_interface_name)
 }
 
-/// The network address of an `a.b.c.0/24`.
-fn parse_subnet24(cidr: &str) -> Option<Ipv4Addr> {
-    let (addr, len) = cidr.split_once('/')?;
-    let addr: Ipv4Addr = addr.parse().ok()?;
-    (len == "24" && addr.octets()[3] == 0).then_some(addr)
-}
-
-fn same_24(a: Ipv4Addr, b: Ipv4Addr) -> bool {
-    a.octets()[..3] == b.octets()[..3]
-}
-
 fn peer_subnet_router(subnet: Ipv4Addr) -> Ipv4Addr {
     let o = subnet.octets();
     Ipv4Addr::new(o[0], o[1], o[2], PEER_SUBNET_ROUTER_HOST)
@@ -594,85 +595,24 @@ fn peer_subnet_of(cfgs: &Configs, wg_interface_name: &str) -> Option<Ipv4Addr> {
     vpn_servers(cfgs)
         .into_iter()
         .find(|meta| meta.interface == wg_interface_name)?
-        .peer_subnet
-        .as_deref()
-        .and_then(parse_subnet24)
+        .peer_network()
+        .map(|net| net.addr())
 }
 
-/// Peers addressed inside their profile's own subnet, which LAN devices reach
-/// through proxy ARP.
+/// Peers addressed on the profile's LAN, reached through proxy ARP.
 pub(crate) fn legacy_peer_ips(cfgs: &Configs, wg_interface_name: &str) -> BTreeSet<Ipv4Addr> {
-    let Ok(gateway) = get_gateway_ip(cfgs, profile_of_server(wg_interface_name)) else {
-        return BTreeSet::new();
-    };
-    get_vpn_peer_ips(cfgs, wg_interface_name)
+    get_peers_for_interface(cfgs, wg_interface_name)
         .into_iter()
-        .filter(|ip| same_24(*ip, gateway))
+        .filter(|peer| peer.legacy_address == Some(true))
+        .filter_map(|peer| peer.ip)
         .collect()
-}
-
-/// Third octets in the LAN block a peer subnet must not take: addresses the
-/// router holds or routes, and every server's peer subnet.
-fn taken_block_octets(cfgs: &Configs, block: [u8; 2], wan: &[Ipv4Addr]) -> BTreeSet<u8> {
-    let in_block = |ip: Ipv4Addr| {
-        let o = ip.octets();
-        (o[0] == block[0] && o[1] == block[1]).then_some(o[2])
-    };
-    let mut taken = BTreeSet::new();
-    for section in &cfgs["network"].sections {
-        if let Some(ip) = section
-            .get::<NetworkInterface>()
-            .ok()
-            .and_then(|iface| iface.ipv4())
-        {
-            taken.extend(in_block(ip));
-        }
-        if let Ok(wg) = section.get::<WgInterface>() {
-            taken.extend(
-                wg.addresses
-                    .iter()
-                    .filter_map(|a| a.split('/').next()?.parse().ok())
-                    .filter_map(in_block),
-            );
-        }
-    }
-    taken.extend(wan.iter().copied().filter_map(in_block));
-    taken.extend(
-        vpn_servers(cfgs)
-            .iter()
-            .filter_map(|meta| meta.peer_subnet.as_deref().and_then(parse_subnet24))
-            .filter_map(in_block),
-    );
-    taken
-}
-
-/// A free `/24` in the LAN block, from the top: profile subnets are picked
-/// from the bottom.
-fn allocate_peer_subnet(cfgs: &Configs, wan: &[Ipv4Addr]) -> Result<Ipv4Addr, Error> {
-    let lan = get_gateway_ip(cfgs, crate::lan::LAN_INTERFACE)?.octets();
-    let block = [lan[0], lan[1]];
-    let taken = taken_block_octets(cfgs, block, wan);
-    (0..=u8::MAX)
-        .rev()
-        .find(|octet| !taken.contains(octet))
-        .map(|octet| Ipv4Addr::new(block[0], block[1], octet, 0))
-        .ok_or_else(|| {
-            Error::new(
-                eyre!(
-                    "no free /24 left in the LAN network block {}.{}.0.0/16 for the VPN's clients",
-                    block[0],
-                    block[1]
-                ),
-                ErrorKind::SubnetCollision,
-            )
-        })
 }
 
 /// The server's peer subnet, allocating one when it has none.
 fn ensure_peer_subnet(
     cfgs: &mut Configs,
     wg_interface_name: &str,
-    wan: &[Ipv4Addr],
+    wan: &[Ipv4Net],
 ) -> Result<Ipv4Addr, Error> {
     if let Some(subnet) = peer_subnet_of(cfgs, wg_interface_name) {
         return Ok(subnet);
@@ -683,9 +623,9 @@ fn ensure_peer_subnet(
             continue;
         };
         if meta.interface == wg_interface_name {
-            meta.peer_subnet = Some(format!("{subnet}/24"));
+            meta.peer_subnet = Some(subnet.to_string());
             section.set(&meta)?;
-            return Ok(subnet);
+            return Ok(subnet.addr());
         }
     }
     Err(Error::new(
@@ -694,12 +634,11 @@ fn ensure_peer_subnet(
     ))
 }
 
-/// The host octets of the server's peers, legacy included: each is also the
-/// peer's IPv6 host id.
+/// Host octets are unique across a server's peers for IPv6 host ID allocation.
 fn used_peer_hosts(cfgs: &Configs, wg_interface_name: &str) -> BTreeSet<u8> {
-    get_vpn_peer_ips(cfgs, wg_interface_name)
+    get_peers_for_interface(cfgs, wg_interface_name)
         .into_iter()
-        .map(|ip| ip.octets()[3])
+        .filter_map(|peer| peer.ip.map(|ip| ip.octets()[3]))
         .collect()
 }
 
@@ -718,7 +657,7 @@ fn allocate_peer_ip(subnet: Ipv4Addr, used: &BTreeSet<u8>) -> Result<Ipv4Addr, E
 
 fn validate_peer_ip(ip: Ipv4Addr, subnet: Ipv4Addr, used: &BTreeSet<u8>) -> Result<(), Error> {
     let host = ip.octets()[3];
-    if !same_24(ip, subnet) {
+    if !slash24(subnet).contains(&ip) {
         return Err(Error::new(
             eyre!("Peer IP must be in the VPN subnet {subnet}/24"),
             ErrorKind::InvalidValue,
@@ -746,8 +685,6 @@ fn validate_peer_ip(ip: Ipv4Addr, subnet: Ipv4Addr, used: &BTreeSet<u8>) -> Resu
 /// Extract gateway IP for a profile from already-parsed configs.
 /// Avoids redundant re-parsing that `profiles::get()` would do.
 fn get_gateway_ip(cfgs: &Configs, interface_name: &str) -> Result<Ipv4Addr, Error> {
-    use uciedit::openwrt::NetworkInterface;
-
     for section in &cfgs["network"].sections {
         let Ok(iface) = section.get::<NetworkInterface>() else {
             continue;
@@ -766,33 +703,6 @@ fn get_gateway_ip(cfgs: &Configs, interface_name: &str) -> Result<Ipv4Addr, Erro
         eyre!("Network interface {} not found", interface_name),
         ErrorKind::NotFound,
     ))
-}
-
-/// Get the set of allocated peer IPs for a VPN server from WireGuard peer configs
-fn get_vpn_peer_ips(cfgs: &Configs, wg_interface_name: &str) -> BTreeSet<Ipv4Addr> {
-    let peer_type = format!("wireguard_{}", wg_interface_name);
-
-    cfgs["network"]
-        .sections
-        .iter()
-        .filter(|section| section.ty() == peer_type)
-        .filter_map(|section| {
-            for line in &section.lines {
-                if let Line::List { list, item, .. } = line {
-                    if list.as_str() == "allowed_ips" {
-                        // Parse IP from "x.x.x.x/32" format
-                        let ip_str = item.as_str();
-                        if let Some(ip_part) = ip_str.split('/').next() {
-                            if let Ok(ip) = ip_part.parse::<Ipv4Addr>() {
-                                return Some(ip);
-                            }
-                        }
-                    }
-                }
-            }
-            None
-        })
-        .collect()
 }
 
 /// Syncs the inbound server's routes and rules in its profile's policy routing
@@ -1018,48 +928,15 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
     Ok(())
 }
 
-/// The /24 CIDR string (`x.y.z.0/24`) covering a profile gateway address.
-fn subnet_cidr_of_ip(ip: Ipv4Addr) -> String {
-    let o = ip.octets();
-    format!("{}.{}.{}.0/24", o[0], o[1], o[2])
-}
-
-/// Resolve a profile interface to its /24 from the static network config.
-fn profile_subnet_cidr(cfgs: &Configs, interface: &str) -> Option<String> {
-    cfgs["network"].sections.iter().find_map(|s| {
-        if s.name().as_deref() != Some(interface) {
-            return None;
-        }
-        let ni = s.get::<NetworkInterface>().ok()?;
-        ni.ipv4().map(subnet_cidr_of_ip)
-    })
-}
-
-/// Build the split-tunnel `AllowedIPs` LAN list for a "LAN only" peer: the
-/// profile's own /24 plus the /24 of every profile its `lan_access` permits it
-/// to reach. Returns a comma-separated list with no default route ("All traffic"
-/// peers use `0.0.0.0/0` instead).
-///
-/// Scoped to the profile's OUTBOUND `lan_access` (what the client may initiate
-/// to), so a limited-access profile's peer reaches exactly the profiles that
-/// profile can — keeping the VPN client consistent with the profile rules.
-///
-/// TODO(reverse-parity): a profile permitted to initiate INTO this one (e.g. an
-/// admin profile with access to all) cannot reach this peer, because its subnet
-/// is absent from `AllowedIPs` and WireGuard drops inbound packets whose source
-/// falls outside `AllowedIPs`. A wired client in the same profile WOULD be
-/// reachable. To close this gap, also include the subnets of profiles whose
-/// firewall zone forwards into this profile's zone.
+/// IPv4 split-tunnel routes follow outbound LAN access. Legacy configs omit peer subnets.
 fn lan_only_allowed_ips(
-    ctx: impl CtrlContext,
     cfgs: &Configs,
     profile_interface: &str,
-    gateway_ip: Ipv4Addr,
+    peer_ip: Ipv4Addr,
 ) -> Result<String, Error> {
     use crate::profiles::{LanAccess, Lookup, ProfileIdOpt};
 
-    let mut subnets = vec![subnet_cidr_of_ip(gateway_ip)];
-
+    let ctx = ServerContext::default();
     let profile = crate::profiles::get_config(
         ctx.clone(),
         cfgs,
@@ -1069,34 +946,40 @@ fn lan_only_allowed_ips(
             vlan_tag: None,
         },
     )?;
-
-    let add = |iface: &str, subnets: &mut Vec<String>| {
-        if iface == profile_interface {
-            return;
-        }
-        if let Some(cidr) = profile_subnet_cidr(cfgs, iface) {
-            if !subnets.contains(&cidr) {
-                subnets.push(cidr);
-            }
-        }
-    };
-
+    let mut interfaces = vec![profile_interface.to_owned()];
     match profile.lan_access {
         LanAccess::SameProfile => {}
-        LanAccess::OtherProfiles(ids) => {
-            for id in &ids {
-                add(&id.interface, &mut subnets);
-            }
-        }
-        LanAccess::All => {
-            let lookup = Lookup::parse(ctx, cfgs)?;
-            for id in lookup.list() {
-                add(&id.interface, &mut subnets);
-            }
-        }
+        LanAccess::OtherProfiles(ids) => interfaces.extend(ids.into_iter().map(|id| id.interface)),
+        LanAccess::All => interfaces.extend(
+            Lookup::parse(ctx, cfgs)?
+                .list()
+                .iter()
+                .map(|id| id.interface.clone()),
+        ),
     }
 
-    Ok(subnets.join(", "))
+    let mut subnets: Vec<_> = interfaces
+        .iter()
+        .filter_map(|iface| get_gateway_ip(cfgs, iface).ok().map(slash24))
+        .collect();
+    let peers = peer_subnets(cfgs);
+    if peers
+        .iter()
+        .any(|(net, iface)| iface == profile_interface && net.contains(&peer_ip))
+    {
+        subnets.extend(
+            peers
+                .into_iter()
+                .filter_map(|(net, iface)| interfaces.contains(&iface).then_some(net)),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    Ok(subnets
+        .into_iter()
+        .filter(|net| seen.insert(*net))
+        .map(|net| net.to_string())
+        .collect::<Vec<_>>()
+        .join(", "))
 }
 
 /// Returns a map of profile_interface -> peer_count for profiles that have VPN peers.
@@ -1370,12 +1253,12 @@ pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<()
         let Ok(mut meta) = section.get::<UciVpnServer>() else {
             continue;
         };
-        let Some(old) = meta.peer_subnet.as_deref().and_then(parse_subnet24) else {
+        let Some(old) = meta.peer_network() else {
             continue;
         };
-        let new = Ipv4Addr::new(block[0], block[1], old.octets()[2], 0);
+        let new = slash24(Ipv4Addr::new(block[0], block[1], old.addr().octets()[2], 0));
         if new != old {
-            meta.peer_subnet = Some(format!("{new}/24"));
+            meta.peer_subnet = Some(new.to_string());
             section.set(&meta)?;
             moved.push((meta.interface.clone(), meta.profile_interface.clone()));
         }
@@ -1390,40 +1273,25 @@ pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<()
     Ok(())
 }
 
-/// Each server's peer subnet network address, with the profile it serves.
-pub(crate) fn peer_subnets(cfgs: &Configs) -> Vec<(Ipv4Addr, String)> {
+/// Each server's peer subnet and the profile it serves.
+pub(crate) fn peer_subnets(cfgs: &Configs) -> Vec<(Ipv4Net, String)> {
     vpn_servers(cfgs)
         .into_iter()
-        .filter_map(|meta| {
-            let subnet = meta.peer_subnet.as_deref().and_then(parse_subnet24)?;
-            Some((subnet, meta.profile_interface))
-        })
+        .filter_map(|meta| Some((meta.peer_network()?, meta.profile_interface)))
         .collect()
 }
 
-/// A peer's client `AllowedIPs`. A legacy peer's omit the peer subnet, as its
-/// original configuration did.
 fn client_allowed_ips(
     cfgs: &Configs,
     profile_interface: &str,
-    gateway_ip: Ipv4Addr,
     peer_ip: Ipv4Addr,
     route_all: bool,
-    subnet: Option<Ipv4Addr>,
     v6_groups: Option<[u16; 4]>,
 ) -> Result<String, Error> {
     if route_all {
         return Ok("0.0.0.0/0, ::/0".to_string());
     }
-    let mut allowed = lan_only_allowed_ips(
-        ServerContext::default(),
-        cfgs,
-        profile_interface,
-        gateway_ip,
-    )?;
-    if let Some(subnet) = subnet.filter(|subnet| same_24(*subnet, peer_ip)) {
-        allowed.push_str(&format!(", {subnet}/24"));
-    }
+    let mut allowed = lan_only_allowed_ips(cfgs, profile_interface, peer_ip)?;
     if let Some(g) = v6_groups {
         // The device ULA /48 covers every profile's dynamic /64 plus the
         // WG /64. v6 lan_access is enforced at the firewall — we can't
@@ -1486,7 +1354,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
 /// Set (create or update) VPN server configuration for a profile
 #[instrument(skip_all)]
 pub async fn set(
-    _ctx: ServerContext,
+    ctx: ServerContext,
     DeserializeStdin(SetArgs { profile, config }): DeserializeStdin<SetArgs>,
 ) -> Result<(), Error> {
     // Validate inputs before touching any config
@@ -1528,14 +1396,10 @@ pub async fn set(
             })?;
         let profile_name = profile_id.fullname.clone();
 
-        // Check for listen port conflicts with other VPN servers
-        let port_conflict = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnServer>().ok())
-            .any(|meta| {
-                meta.listen_port == config.listen_port && meta.interface != wg_interface_name
-            });
+        let servers = vpn_servers(&cfgs);
+        let port_conflict = servers.iter().any(|meta| {
+            meta.listen_port == config.listen_port && meta.interface != wg_interface_name
+        });
         if port_conflict {
             return Err(Error::new(
                 eyre!(
@@ -1548,14 +1412,14 @@ pub async fn set(
 
         get_gateway_ip(&cfgs, profile_interface)?;
 
-        // Update or create VPN server metadata
+        let creating = !servers
+            .iter()
+            .any(|meta| meta.interface == wg_interface_name);
         set_vpn_server_metadata(&mut cfgs, &wg_interface_name, profile_interface, &config)?;
-        let had_subnet = peer_subnet_of(&cfgs, &wg_interface_name).is_some();
-        ensure_peer_subnet(
-            &mut cfgs,
-            &wg_interface_name,
-            &ServerContext::default().wan_ipv4_addrs(),
-        )?;
+        // Editing a legacy server never needs a free peer subnet.
+        if creating {
+            ensure_peer_subnet(&mut cfgs, &wg_interface_name, &ctx.wan_ipv4_networks())?;
+        }
 
         // Update or create the WireGuard interface
         set_wireguard_interface(&mut cfgs, &wg_interface_name, &config)?;
@@ -1618,7 +1482,7 @@ pub async fn set(
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
                 }
-                if !had_subnet {
+                if creating {
                     crate::dns_inject::permission_changed();
                 }
                 crate::activity::log(
@@ -1659,50 +1523,11 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
                 .unwrap_or_else(|| profile_interface.clone())
         };
 
-        // Remove the WireGuard interface from network config
-        cfgs["network"].sections.retain(|section| {
-            if section.name().as_deref() == Some(wg_interface_name.as_str()) {
-                if let Ok(iface) = section.get::<WgInterface>() {
-                    if iface.is_wireguard() {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
-
-        // Remove peers (sections of type wireguard_<interface_name>)
-        let peer_type = format!("wireguard_{}", wg_interface_name);
+        let peer_type = format!("wireguard_{wg_interface_name}");
         let had_dns_injection = cfgs["network"].sections.iter().any(|section| {
             section.ty() == peer_type && crate::dns_inject::peer_allows_dns_inject(section)
         });
-        cfgs["network"]
-            .sections
-            .retain(|section| section.ty() != peer_type);
-
-        // Remove VPN server metadata from startwrt
-        cfgs["startwrt"].sections.retain(|section| {
-            if let Ok(meta) = section.get::<UciVpnServer>() {
-                return meta.interface != wg_interface_name;
-            }
-            true
-        });
-
-        // Remove from firewall zones
-        remove_from_firewall_zones(&mut cfgs, &wg_interface_name)?;
-
-        // Remove the firewall rule allowing WireGuard on WAN
-        remove_wireguard_firewall_rule(&mut cfgs, &wg_interface_name)?;
-
-        // Clean up the peer routes from the profile's policy routing table
-        sync_peer_policy_routes(&mut cfgs, profile_interface)?;
-        // Keep cross-profile peer routes in sibling VPN tables in sync.
-        sync_vpn_peer_cross_routes(&mut cfgs)?;
-
-        // Disable proxy ARP now that no VPN server exists for this profile
-        sync_proxy_arp(&mut cfgs, profile_interface)?;
-
-        let device = profile_device(&cfgs, profile_interface);
+        let device = remove_vpn_server(&mut cfgs, profile_interface)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1747,7 +1572,7 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
 /// Add a peer to a VPN server
 #[instrument(skip_all)]
 pub async fn peer_add(
-    _ctx: ServerContext,
+    ctx: ServerContext,
     DeserializeStdin(PeerAddArgs { profile, mut peer }): DeserializeStdin<PeerAddArgs>,
 ) -> Result<PeerAddResponse, Error> {
     // Validate peer name before any other processing
@@ -1817,7 +1642,7 @@ pub async fn peer_add(
             &arena,
             &wg_interface_name,
             &mut peer,
-            &ServerContext::default().wan_ipv4_addrs(),
+            &ctx.wan_ipv4_networks(),
         )?;
         let peer_ip = placed.ip;
 
@@ -2003,7 +1828,7 @@ pub async fn peer_config(
 /// permission. The new address is in the server's peer subnet.
 #[instrument(skip_all)]
 pub async fn peer_reissue(
-    _ctx: ServerContext,
+    ctx: ServerContext,
     args: PeerReissueArgs,
 ) -> Result<PeerAddResponse, Error> {
     let profile_interface = &args.profile;
@@ -2043,7 +1868,7 @@ pub async fn peer_reissue(
             &arena,
             &wg_interface_name,
             &mut peer,
-            &ServerContext::default().wan_ipv4_addrs(),
+            &ctx.wan_ipv4_networks(),
         )?;
         let client_config = render_client_config(
             &cfgs,
@@ -2327,7 +2152,7 @@ fn place_peer<'a>(
     arena: &'a Arena,
     wg_interface_name: &str,
     peer: &mut VpnServerPeer,
-    wan: &[Ipv4Addr],
+    wan: &[Ipv4Net],
 ) -> Result<PlacedPeer, Error> {
     let new_subnet = peer_subnet_of(cfgs, wg_interface_name).is_none();
     let subnet = ensure_peer_subnet(cfgs, wg_interface_name, wan)?;
@@ -2402,15 +2227,7 @@ fn render_client_config(
         .ok_or_else(|| Error::new(eyre!("WireGuard interface not found"), ErrorKind::NotFound))?;
     let v6_groups = wg_server_v6_groups(cfgs, profile_interface)
         .filter(|groups| peer_routes_v6(cfgs, wg_interface_name, ip, *groups));
-    let allowed_ips = client_allowed_ips(
-        cfgs,
-        profile_interface,
-        gateway_ip,
-        ip,
-        route_all,
-        peer_subnet_of(cfgs, wg_interface_name),
-        v6_groups,
-    )?;
+    let allowed_ips = client_allowed_ips(cfgs, profile_interface, ip, route_all, v6_groups)?;
     Ok(ClientConfig {
         name,
         private_key,
@@ -2585,7 +2402,9 @@ fn add_single_peer<'a>(
 
 fn get_peers_for_interface(cfgs: &Configs, interface_name: &str) -> Vec<VpnServerPeer> {
     let peer_type = format!("wireguard_{}", interface_name);
-    let gateway = get_gateway_ip(cfgs, profile_of_server(interface_name)).ok();
+    let lan = get_gateway_ip(cfgs, profile_of_server(interface_name))
+        .ok()
+        .map(slash24);
 
     cfgs["network"]
         .sections
@@ -2635,8 +2454,8 @@ fn get_peers_for_interface(cfgs: &Configs, interface_name: &str) -> Vec<VpnServe
                 allow_dns_injection: crate::dns_inject::peer_allows_dns_inject(section)
                     .then_some(true),
                 legacy_address: ip
-                    .zip(gateway)
-                    .is_some_and(|(ip, gateway)| same_24(ip, gateway))
+                    .zip(lan)
+                    .is_some_and(|(ip, lan)| lan.contains(&ip))
                     .then_some(true),
             })
         })
@@ -4164,29 +3983,28 @@ config dhcp 'guest'
             "config vpn_server 'wg_lan'\n\toption interface 'wg_lan'\n\toption profile_interface 'lan'\n\
              \toption label 'Admin VPN'\n\toption listen_port '51821'\n\toption endpoint 'vpn.example.com'\n",
         );
-        // A profile, an outbound VPN address and a WAN address high in the block.
         append_to(
             dir.path(),
             "network",
             "config interface 'iot'\n\toption device 'br-lan.120'\n\toption proto 'static'\n\
-             \toption ipaddr '192.168.254.1'\n\toption netmask '255.255.255.0'\n\n\
+             \toption ipaddr '192.168.250.1'\n\toption netmask '255.255.255.0'\n\n\
              config interface 'wg_out'\n\toption proto 'wireguard'\n\toption private_key 'AAAA'\n\
-             \tlist addresses '192.168.253.7/32'\n",
+             \tlist addresses '192.168.252.7/23'\n\n\
+             config interface 'wan'\n\toption proto 'static'\n\toption ipaddr '192.168.248.40/23'\n",
         );
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
-        let wan = [Ipv4Addr::new(192, 168, 255, 40)];
+        let wan = ["192.168.254.40/23".parse().unwrap()];
 
         let guest = ensure_peer_subnet(&mut cfgs, "wg_guest", &wan).unwrap();
-        assert_eq!(guest, Ipv4Addr::new(192, 168, 252, 0));
-        // Stored, so asking again returns the same subnet.
+        assert_eq!(guest, Ipv4Addr::new(192, 168, 251, 0));
         assert_eq!(
             ensure_peer_subnet(&mut cfgs, "wg_guest", &[]).unwrap(),
             guest
         );
         let lan = ensure_peer_subnet(&mut cfgs, "wg_lan", &wan).unwrap();
-        assert_eq!(lan, Ipv4Addr::new(192, 168, 251, 0));
-        assert!(peer_subnets(&cfgs).contains(&(Ipv4Addr::new(192, 168, 251, 0), "lan".into())));
+        assert_eq!(lan, Ipv4Addr::new(192, 168, 247, 0));
+        assert!(peer_subnets(&cfgs).contains(&(slash24(lan), "lan".into())));
     }
 
     #[tokio::test]
@@ -4308,9 +4126,25 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
-    async fn client_configs_route_the_peer_subnet_for_new_peers_only() {
+    async fn client_configs_route_the_peer_subnets_of_permitted_profiles() {
         let dir = tempfile::tempdir().unwrap();
         setup_with_vpn_server(dir.path());
+        append_to(
+            dir.path(),
+            "startwrt",
+            "config vpn_server 'wg_lan'\n\toption interface 'wg_lan'\n\toption profile_interface 'lan'\n\
+             \toption label 'Admin VPN'\n\toption listen_port '51821'\n\
+             \toption endpoint 'vpn.example.com'\n\toption peer_subnet '192.168.254.0/24'\n",
+        );
+        append_to(
+            dir.path(),
+            "network",
+            &format!(
+                "config interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key '{}'\n\
+                 \toption listen_port '51821'\n\tlist addresses '192.168.254.1/24'\n",
+                gen_key()
+            ),
+        );
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
         let mut peer = VpnServerPeer {
@@ -4355,6 +4189,24 @@ config dhcp 'guest'
         );
         assert!(legacy.contains("PrivateKey = priv\n"), "{legacy}");
         assert!(legacy.contains("PresharedKey = psk\n"), "{legacy}");
+
+        let guest = cfgs["startwrt"]
+            .sections
+            .iter_mut()
+            .find(|s| s.name().as_deref() == Some("guest"))
+            .unwrap();
+        let mut profile = guest.get::<profiles::UciProfile>().unwrap();
+        profile.lan_access = Some(profiles::LanAccessMode::Whitelist);
+        profile.lan_access_list = vec!["lan".into()];
+        guest.set(&profile).unwrap();
+        let new = render_client_config(&cfgs, "wg_guest", "Tablet", placed.ip, false, None, None)
+            .unwrap();
+        assert!(
+            new.contains(
+                "AllowedIPs = 192.168.101.0/24, 192.168.1.0/24, 192.168.255.0/24, 192.168.254.0/24\n"
+            ),
+            "{new}"
+        );
 
         let all =
             render_client_config(&cfgs, "wg_guest", "Tablet", placed.ip, true, None, None).unwrap();
