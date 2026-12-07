@@ -58,7 +58,7 @@ type NavItem = { title: i18nKey; icon: string; link: string; exact: boolean }
           <img alt="" [src]="icon()" />
         </span>
         @if (current(); as current) {
-          <span tuiFade class="section">{{ current.title | i18n }}</span>
+          <span tuiFade>{{ current.title | i18n }}</span>
         } @else {
           <span tuiFade>{{ manifest()?.title }}</span>
         }
@@ -197,10 +197,6 @@ type NavItem = { title: i18nKey; icon: string; link: string; exact: boolean }
       border: none;
     }
 
-    .section {
-      text-transform: capitalize;
-    }
-
     tui-data-list hr {
       flex: none;
       height: 1px;
@@ -210,8 +206,6 @@ type NavItem = { title: i18nKey; icon: string; link: string; exact: boolean }
     }
 
     [tuiOption] {
-      text-transform: capitalize;
-
       &.active {
         font-weight: bold;
       }
@@ -252,13 +246,13 @@ export class ServiceOutletComponent {
     [
       [
         {
-          title: 'dashboard',
+          title: 'Dashboard',
           icon: '@tui.layout-dashboard',
           link: './',
           exact: true,
         },
         {
-          title: 'actions & config',
+          title: 'Actions & Config',
           icon: '@tui.cog',
           link: 'actions',
           exact: true,
@@ -266,7 +260,7 @@ export class ServiceOutletComponent {
       ],
       [
         {
-          title: 'interfaces',
+          title: 'Interfaces',
           icon: '@tui.monitor',
           link: 'interfaces',
           exact: false,
@@ -294,14 +288,14 @@ export class ServiceOutletComponent {
           : []),
       ],
       [
-        { title: 'logs', icon: '@tui.scroll-text', link: 'logs', exact: true },
+        { title: 'Logs', icon: '@tui.scroll-text', link: 'logs', exact: true },
         {
-          title: 'instructions',
+          title: 'Instructions',
           icon: '@tui.book-open-text',
           link: 'instructions',
           exact: true,
         },
-        { title: 'about', icon: '@tui.info', link: 'about', exact: true },
+        { title: 'About', icon: '@tui.info', link: 'about', exact: true },
       ],
     ].filter((group: NavItem[]) => group.length),
   )
