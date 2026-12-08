@@ -369,8 +369,9 @@ struct SetTimezoneParams {
 //          system.@system[0].timezone (POSIX), reloads system service (writes
 //          /etc/TZ), restarts crond and applies the current Wi-Fi blackout.
 //          An unchanged zone skips writes and reloads after those effects are
-//          confirmed. An incomplete save retries them on the next save.
-//          "UTC" is accepted as a special case.
+//          confirmed. An incomplete save retries them on the next save,
+//          including when the enabled radios could not be observed outside a
+//          blackout window. "UTC" is accepted as a special case.
 ```
 
 ### `system.get-timezones`
@@ -2637,7 +2638,9 @@ counts as behind for the serving gate), `status` (params `{ mainGeneration, main
 update, platform, interruptions }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
 `{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
-name, `format` the newest payload format the access point reads, `update` its own firmware update while one runs or after one failed, `platform` its board, and `interruptions`
+name, `format` the newest payload format the access point reads, `update` its own firmware state
+(`queued` for a replaceable order awaiting an image, `updating` while handling the image or
+awaiting reboot, `failed` on failure), `platform` its board, and `interruptions`
 `{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
 from the current daemon and adoption. `cause` is `restart`, `softwareRestart`, `lostMainRouter`,
 `notApplied` or `needsUpdate`. An adopted unit's first interval after a reboot starts at boot; after
@@ -2646,9 +2649,9 @@ a daemon restart it starts at daemon startup. Activity commits each received rep
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as
 `PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
-flashed with `sysupgrade` after the reply; a failure shows in `status`. While an earlier image may
-still be flashing, from its arrival until it fails or the access point restarts, the order is refused
-(`InvalidRequest`) and the image with 409). The access point reads its inventory
+flashed with `sysupgrade`; a failure shows in `status`. While an earlier image can still be
+written or flashed, an order returns `InvalidRequest` and an image returns HTTP 409).
+The access point reads its inventory
 from the kernel: ports from `/sys/class/net` with link state, radios from its wireless config's
 `path` resolved to a phy and the bands `iw phy` lists, so a stale `wifi-device` with no phy is
 absent. The main router keeps the clients in the registry and, while that access point is in contact, the device list shows such a device as, for
@@ -2674,8 +2677,9 @@ or newer and is serving (up to 15 minutes) before starting the next. A failure t
 reports before rebooting marks that one failed and moves on, and unpairing one during its update
 moves on too. If it restarts on an older version or fails to return to service, the sequence fails
 that turn and the turns still queued in one registry write. The queue records an in-flight turn
-before sending, and reconciles it after a main-router restart before starting another.
-A failed delivery response may still have started flashing, so it also waits for that access point's outcome.
+before sending, and reconciles it after a main-router restart before starting another. An access
+point that has only accepted an order can take a replacement order and image after the restart.
+A failed delivery response may still have started flashing, so the current sequence waits for that access point's outcome.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and

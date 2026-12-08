@@ -611,12 +611,15 @@ async fn await_return<F: Fleet>(
                 ApUpdateStage::Restarting
             }
             Ok(status) => match status.update {
-                Some(update) if update.state == ApUpdateState::Failed => {
-                    return Err(Stop::Skip(
-                        update.message.unwrap_or_else(|| "the update failed".into()),
-                    ));
-                }
-                Some(_) => ApUpdateStage::Installing,
+                Some(update) => match update.state {
+                    ApUpdateState::Queued => ApUpdateStage::Sending,
+                    ApUpdateState::Updating => ApUpdateStage::Installing,
+                    ApUpdateState::Failed => {
+                        return Err(Stop::Skip(
+                            update.message.unwrap_or_else(|| "the update failed".into()),
+                        ));
+                    }
+                },
                 None if status.needs_update => {
                     return Err(Stop::Halt(format!(
                         "restarted on v{} and still cannot read the main router's configuration",
@@ -740,6 +743,7 @@ mod tests {
         FailsBeforeReboot,
         RejectsImage,
         ResponseLost,
+        WaitingForImage,
         ComesBackOld,
         ComesBackUnreadable,
         NeverServes,
@@ -939,6 +943,9 @@ mod tests {
                 return Ok(status);
             }
             let Some(at) = self.delivered_at(&ap.name) else {
+                if ap.script == Script::WaitingForImage {
+                    status.update = queued(TO);
+                }
                 return Ok(status);
             };
             let updating = Some(ApUpdate {
@@ -1220,6 +1227,20 @@ mod tests {
         assert_eq!(sim.delivered_names(), ["a", "b"]);
         assert_eq!(sim.update_of("a"), None);
         assert_eq!(sim.update_of("b"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resuming_sends_the_image_after_an_order_without_delivery() {
+        let mut sim = Sim::new(&[
+            ("a", K1, Script::WaitingForImage),
+            ("b", K1, Script::Good),
+        ]);
+        sim.registry.lock().unwrap()[0].update =
+            staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert!(sim.returned.lock().unwrap().contains_key("a"));
+        sim.assert_one_at_a_time();
     }
 
     #[tokio::test(start_paused = true)]

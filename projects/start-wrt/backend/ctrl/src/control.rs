@@ -10,7 +10,7 @@
 use std::future::ready;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::ConnectInfo;
@@ -41,11 +41,7 @@ static RUNNING: Mutex<bool> = Mutex::new(false);
 /// The main router's current generation, as its last status call since
 /// contact resumed said it; 0 before one.
 static MAIN_GENERATION: AtomicU64 = AtomicU64::new(0);
-/// This access point's own firmware update, once the main router has ordered
-/// one.
-static AP_UPDATE: Mutex<Option<ApUpdate>> = Mutex::new(None);
-/// The image the main router ordered, until it arrives.
-static ORDER: Mutex<Option<FirmwareOrder>> = Mutex::new(None);
+static FIRMWARE: Mutex<FirmwareTransfer> = Mutex::new(FirmwareTransfer::Idle);
 
 /// The generation the main router announced since contact resumed; 0 before.
 pub fn main_generation() -> u64 {
@@ -120,7 +116,10 @@ async fn status_handler(_ctx: ServerContext, p: StatusParams) -> Result<TunnelSt
         version: env!("CARGO_PKG_VERSION").to_string(),
         format: access_points::SYNC_FORMAT,
         needs_update: crate::ap::needs_update(),
-        update: AP_UPDATE.lock().unwrap().clone(),
+        update: FIRMWARE
+            .lock()
+            .unwrap()
+            .status(crate::update::update_in_progress()),
         platform: crate::registry::device_info::detect_platform(),
         interruptions: crate::liveness::interruption_report(Instant::now()),
     })
@@ -136,9 +135,59 @@ pub struct FirmwareOrder {
 }
 rpc_toolkit::reflect_ts!(FirmwareOrder);
 
-/// Takes the order once its signatures check; the image follows on
-/// `PUT /firmware`. Status reports the outcome until the reboot. An order whose
-/// image never arrived is replaced.
+enum FirmwareTransfer {
+    Idle,
+    Ordered(Arc<FirmwareOrder>),
+    Applying(Arc<FirmwareOrder>),
+    Failed { target: String, message: String },
+}
+
+impl FirmwareTransfer {
+    fn take_order(&mut self) -> Option<Arc<FirmwareOrder>> {
+        let Self::Ordered(order) = self else {
+            return None;
+        };
+        let order = Arc::clone(order);
+        *self = Self::Applying(order.clone());
+        Some(order)
+    }
+
+    /// An accepted order alone does not hold the update lock.
+    fn status(&self, in_flight: bool) -> Option<ApUpdate> {
+        let (target, state, message) = match self {
+            Self::Idle => return None,
+            Self::Ordered(order) => (&order.target_version, ApUpdateState::Queued, None),
+            Self::Applying(order) if in_flight => {
+                (&order.target_version, ApUpdateState::Updating, None)
+            }
+            Self::Applying(order) => (
+                &order.target_version,
+                ApUpdateState::Failed,
+                Some("the firmware transfer was interrupted".into()),
+            ),
+            Self::Failed { target, message } => {
+                (target, ApUpdateState::Failed, Some(message.clone()))
+            },
+        };
+        Some(ApUpdate {
+            target: target.clone(),
+            state,
+            message,
+            stage: None,
+        })
+    }
+
+    fn fail(&mut self, order: &Arc<FirmwareOrder>, message: &str) {
+        if matches!(self, Self::Applying(active) if Arc::ptr_eq(active, order)) {
+            *self = Self::Failed {
+                target: order.target_version.clone(),
+                message: message.to_owned(),
+            };
+        }
+    }
+}
+
+/// Accepts a signed order unless an earlier image may still be flashing.
 #[instrument(skip_all)]
 async fn update_handler(
     _ctx: ServerContext,
@@ -147,27 +196,19 @@ async fn update_handler(
     order
         .asset
         .validate_all(crate::registry::os::SIG_CONTEXT, None)?;
-    let mut current = AP_UPDATE.lock().unwrap();
-    let mut pending = ORDER.lock().unwrap();
+    let mut transfer = FIRMWARE.lock().unwrap();
     if crate::update::update_in_progress() {
         return Err(Error::new(
             eyre!("an update is already running"),
             ErrorKind::InvalidRequest,
         ));
     }
-    *current = Some(ApUpdate {
-        target: order.target_version.clone(),
-        state: ApUpdateState::Updating,
-        message: None,
-        stage: None,
-    });
-    *pending = Some(order);
+    *transfer = FirmwareTransfer::Ordered(Arc::new(order));
     Ok(())
 }
 
-/// The ordered image: written to `/tmp`, checked against the order's
-/// commitment, then flashed after the reply. Refused while an earlier image may
-/// still be flashing.
+/// Flashes the ordered image after checking its commitment.
+/// Refuses while an earlier image may still be written or flashed.
 async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
     use axum::http::StatusCode;
 
@@ -175,13 +216,14 @@ async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
         Ok(in_flight) => in_flight,
         Err(e) => return (StatusCode::CONFLICT, format!("{:#}", e.source)).into_response(),
     };
-    let Some(order) = ORDER.lock().unwrap().take() else {
+    let order = FIRMWARE.lock().unwrap().take_order();
+    let Some(order) = order else {
         return (StatusCode::CONFLICT, "no update ordered").into_response();
     };
     let path = std::path::Path::new(crate::update::IMAGE_PATH);
     if let Err(e) = receive_firmware(body, &order.asset, path).await {
         let message = format!("{:#}", e.source);
-        update_failed(&order.target_version, &message);
+        update_failed(&order, &message);
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
     std::thread::spawn(move || {
@@ -191,7 +233,7 @@ async fn firmware_handler(body: axum::body::Body) -> axum::response::Response {
             .expect("update runtime")
             .block_on(async {
                 if let Err(e) = crate::update::flash(path, &order.target_version, in_flight).await {
-                    update_failed(&order.target_version, &format!("{:#}", e.source));
+                    update_failed(&order, &format!("{:#}", e.source));
                 }
             });
     });
@@ -231,7 +273,9 @@ async fn receive_firmware(
     Ok(())
 }
 
-fn update_failed(target: &str, message: &str) {
+fn update_failed(order: &Arc<FirmwareOrder>, message: &str) {
+    FIRMWARE.lock().unwrap().fail(order, message);
+    let target = &order.target_version;
     tracing::error!("control: update to {target} failed: {message}");
     crate::activity::log(
         "system",
@@ -240,12 +284,6 @@ fn update_failed(target: &str, message: &str) {
         &format!("Update to v{target} failed"),
         Some(message),
     );
-    *AP_UPDATE.lock().unwrap() = Some(ApUpdate {
-        target: target.to_string(),
-        state: ApUpdateState::Failed,
-        message: Some(message.to_string()),
-        stage: None,
-    });
 }
 
 /// Answers first; the release tears the tunnel down a moment later.
@@ -694,17 +732,52 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.kind, ErrorKind::InvalidRequest);
-        *ORDER.lock().unwrap() = Some(order.clone());
+        *FIRMWARE.lock().unwrap() = FirmwareTransfer::Ordered(Arc::new(order.clone()));
         let response = firmware_handler(axum::body::Body::from("image")).await;
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
-        assert!(ORDER.lock().unwrap().is_some(), "the order stays pending");
+        assert_eq!(
+            FIRMWARE.lock().unwrap().status(true).unwrap().state,
+            ApUpdateState::Queued
+        );
 
         drop(flashing);
         update_handler(ServerContext::default(), DeserializeStdin(order))
             .await
             .unwrap();
-        *ORDER.lock().unwrap() = None;
-        *AP_UPDATE.lock().unwrap() = None;
+        let pending = std::mem::replace(&mut *FIRMWARE.lock().unwrap(), FirmwareTransfer::Idle);
+        assert_eq!(pending.status(false).unwrap().state, ApUpdateState::Queued);
+    }
+
+    #[tokio::test]
+    async fn only_a_received_image_with_the_update_lock_is_in_flight() {
+        let order = Arc::new(FirmwareOrder {
+            target_version: "1.3.1".into(),
+            asset: crate::update::tests::asset(Vec::new()).await,
+        });
+        let mut transfer = FirmwareTransfer::Ordered(order);
+        assert_eq!(transfer.status(false).unwrap().state, ApUpdateState::Queued);
+        assert!(transfer.take_order().is_some());
+        assert_eq!(transfer.status(true).unwrap().state, ApUpdateState::Updating);
+        assert_eq!(transfer.status(false).unwrap().state, ApUpdateState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_late_failure_cannot_replace_the_next_order() {
+        let order = FirmwareOrder {
+            target_version: "1.3.1".into(),
+            asset: crate::update::tests::asset(Vec::new()).await,
+        };
+        let mut transfer = FirmwareTransfer::Ordered(Arc::new(order.clone()));
+        let previous = transfer.take_order().unwrap();
+        transfer = FirmwareTransfer::Ordered(Arc::new(order));
+        let next = transfer.take_order().unwrap();
+        transfer.fail(&previous, "failed");
+        assert_eq!(transfer.status(true).unwrap().state, ApUpdateState::Updating);
+        transfer.fail(&next, "current failure");
+        assert_eq!(
+            transfer.status(false).unwrap().message.as_deref(),
+            Some("current failure")
+        );
     }
 
     #[tokio::test]
