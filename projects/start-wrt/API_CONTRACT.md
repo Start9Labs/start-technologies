@@ -2679,6 +2679,7 @@ moves on too. If it restarts on an older version or fails to return to service, 
 that turn and the turns still queued in one registry write. The queue records an in-flight turn
 before sending, and reconciles it after a main-router restart before starting another. An access
 point that has only accepted an order can take a replacement order and image after the restart.
+If the main router cannot fetch a replacement, it still checks the previous turn's outcome.
 An upload attempt can outlive a failed delivery response. When the main router never started the
 upload, an access point reporting its order queued, or no order, is skipped. Otherwise it keeps
 the turn until the outcome is known or the return deadline expires.

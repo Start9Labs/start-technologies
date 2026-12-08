@@ -25,7 +25,7 @@ use crate::prelude::*;
 const POLL: Duration = Duration::from_secs(5);
 /// How long an access point may stay out of contact before its turn is skipped.
 const CONTACT_WAIT: Duration = Duration::from_secs(10 * 60);
-/// How long an access point may take to download, flash and come back.
+/// How long the sequence waits for an access point to return to service.
 const RETURN_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How long a main router stays up before it updates an access point.
 const SETTLE: Duration = Duration::from_secs(3 * 60);
@@ -559,10 +559,18 @@ async fn update_one<F: Fleet>(
         staged(target, state, ApUpdateStage::Downloading),
     )
     .await;
-    let image = fleet
-        .image(&platform, target, &version)
-        .await
-        .map_err(Stop::Skip)?;
+    let image = match fleet.image(&platform, target, &version).await {
+        Ok(image) => image,
+        Err(message) if recovering => {
+            fleet.log(
+                false,
+                &format!("Could not prepare a replacement image for access point '{name}'"),
+                Some(&message),
+            );
+            return await_return(fleet, selected, addr, target, Upload::MayHaveStarted).await;
+        }
+        Err(message) => return Err(Stop::Skip(message)),
+    };
     let dispatch = checkpoint(fleet, |registry| {
         set_update(
             registry,
@@ -637,10 +645,14 @@ async fn await_return<F: Fleet>(
                 ApUpdateStage::Restarting
             }
             Ok(status) => match status.update {
+                None
+                | Some(ApUpdate {
+                    state: ApUpdateState::Queued,
+                    ..
+                }) if upload == Upload::NotAttempted => {
+                    return Err(Stop::Skip(NOT_RECEIVED.into()));
+                }
                 Some(update) => match update.state {
-                    ApUpdateState::Queued if upload == Upload::NotAttempted => {
-                        return Err(Stop::Skip(NOT_RECEIVED.into()));
-                    }
                     ApUpdateState::Queued => ApUpdateStage::Sending,
                     ApUpdateState::Updating => ApUpdateStage::Installing,
                     ApUpdateState::Failed => {
@@ -649,9 +661,6 @@ async fn await_return<F: Fleet>(
                         ));
                     }
                 },
-                None if upload == Upload::NotAttempted => {
-                    return Err(Stop::Skip(NOT_RECEIVED.into()));
-                }
                 None if status.needs_update => {
                     return Err(Stop::Halt(format!(
                         "restarted on v{} and still cannot read the main router's configuration",
@@ -1368,6 +1377,49 @@ mod tests {
         assert_eq!(
             sim.failure("b").as_deref(),
             Some("not started: 'a' did not come back")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_refetch_does_not_release_an_interrupted_upload() {
+        let mut sim = Sim::new(&[("a", X86, Script::DelayedUpload), ("b", K1, Script::Good)]);
+        sim.broken_platforms.push(X86.into());
+        sim.registry.lock().unwrap()[0].update =
+            staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
+        sim.delivered
+            .lock()
+            .unwrap()
+            .push(("a".into(), sim.booted + SETTLE + POLL * 2));
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert_eq!(sim.update_of("a"), None);
+        assert!(sim.returned.lock().unwrap().contains_key("a"));
+        sim.assert_one_at_a_time();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_refetch_does_not_skip_a_return_on_old_firmware() {
+        let mut sim = Sim::new(&[("a", X86, Script::ComesBackOld), ("b", K1, Script::Good)]);
+        sim.broken_platforms.push(X86.into());
+        sim.registry.lock().unwrap()[0].update =
+            staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
+        sim.delivered
+            .lock()
+            .unwrap()
+            .push(("a".into(), sim.booted + SETTLE - FLASH - REBOOT));
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a"]);
+        assert_eq!(
+            sim.failure("a").as_deref(),
+            Some("restarted on v1.3.0 instead of v1.3.1")
+        );
+        assert_eq!(
+            sim.failure("b").as_deref(),
+            Some("not started: 'a' did not come back")
+        );
+        assert_eq!(
+            sim.failure_commits.lock().unwrap().as_slice(),
+            &[vec!["a".to_owned(), "b".to_owned()]]
         );
     }
 
