@@ -1002,18 +1002,6 @@ export const CreateNotificationParams: z.ZodObject<{
 }).meta({
   id: 'CreateNotificationParams',
 })
-export const CreateSubcontainerFsParams: z.ZodObject<{
-  imageId: typeof ImageId
-  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  imageId: ImageId,
-  name: z
-    .string()
-    .nullable()
-    .default(() => null),
-}).meta({
-  id: 'CreateSubcontainerFsParams',
-})
 export const CurrentDependencyKind: z.ZodUnion<
   readonly [
     z.ZodObject<{ kind: z.ZodLiteral<'exists'> }>,
@@ -2037,6 +2025,32 @@ export const UrlPluginRegisterParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ tableAction: ActionId }).meta({
   id: 'UrlPluginRegisterParams',
 })
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export const VolumePath: z.ZodObject<{
+  volumeId: typeof VolumeId
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  volumeId: VolumeId,
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Relative to the volume root. None for the whole volume.',
+    }),
+}).meta({
+  id: 'VolumePath',
+  description: "A path within one of the package's own volumes.",
+})
 export const ActionResultMember: z.ZodIntersection<
   z.ZodObject<{
     /**
@@ -2130,6 +2144,44 @@ export const CompatibleAlpnInfo: z.ZodUnion<
   readonly [z.ZodArray<typeof MaybeUtf8String>, typeof LegacyAlpnInfo]
 > = /* @__PURE__ */ z.union([z.array(MaybeUtf8String), LegacyAlpnInfo]).meta({
   id: 'CompatibleAlpnInfo',
+})
+export const CreateSubcontainerFsParams: z.ZodObject<{
+  imageId: typeof ImageId
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z.ZodDefault<z.ZodArray<typeof VolumePath>>
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: z.ZodDefault<z.ZodNullable<typeof VolumePath>>
+}> = /* @__PURE__ */ object({
+  imageId: ImageId,
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z
+    .array(VolumePath)
+    .default(() => [])
+    .meta({
+      description: 'Read-only layers over the image, top to bottom.',
+    }),
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: VolumePath.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Writable top layer kept after the subcontainer is destroyed. Unset discards writes.',
+    }),
+}).meta({
+  id: 'CreateSubcontainerFsParams',
 })
 export const ExportActionParams: z.ZodObject<{
   id: typeof ActionId

@@ -224,7 +224,9 @@ export function makeEffects(context: EffectContext): Effects {
       return rpcRound('mount-shared-volume', options)
     },
     subcontainer: {
-      createFs(options: { imageId: string; name: string }) {
+      createFs(
+        ...[options]: Parameters<T.Effects['subcontainer']['createFs']>
+      ) {
         return rpcRound('subcontainer.create-fs', options)
       },
       destroyFs(options: { guid: string }): Promise<null> {

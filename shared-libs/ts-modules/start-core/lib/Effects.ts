@@ -21,6 +21,7 @@ import {
   ServiceInterface,
   CreateTaskParamsInput as CreateTaskParams,
   MountParamsInput as MountParams,
+  CreateSubcontainerFsParamsInput as CreateSubcontainerFsParams,
   StatusInfo,
   Manifest,
   HostnameInfo,
@@ -173,10 +174,7 @@ export type Effects = {
   // subcontainer
   subcontainer: {
     /** A low level api used by SubContainer */
-    createFs(options: {
-      imageId: string
-      name: string | null
-    }): Promise<[string, string]>
+    createFs(options: CreateSubcontainerFsParams): Promise<[string, string]>
     /** A low level api used by SubContainer */
     destroyFs(options: { guid: string }): Promise<null>
   }
