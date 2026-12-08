@@ -2017,7 +2017,10 @@ pub(crate) async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
                 Some(match mask {
                     Some(mask) => Ipv4Net::with_netmask(addr, mask).with_kind(ErrorKind::Network),
                     None => Err(Error::new(
-                        eyre!("{} has an IPv4 address without a netmask", iface.interface_name),
+                        eyre!(
+                            "{} has an IPv4 address without a netmask",
+                            iface.interface_name
+                        ),
                         ErrorKind::Network,
                     )),
                 })
