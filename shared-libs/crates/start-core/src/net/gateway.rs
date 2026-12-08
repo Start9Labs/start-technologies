@@ -1778,8 +1778,7 @@ async fn watch_devices(
     }
 }
 
-/// Sentinel key used to rate-limit the per-interface UPnP WAN-IP probe inside
-/// the echoip rate-limit map (it is not a real echoip URL and is never fetched).
+/// Rate-limit sentinel for the per-interface UPnP WAN-IP probe.
 fn upnp_probe_key() -> Url {
     Url::parse("upnp://get-external-ip-address").unwrap()
 }
@@ -1787,6 +1786,80 @@ fn upnp_probe_key() -> Url {
 /// Rate-limit sentinel for the per-interface PCP/NAT-PMP capability probe.
 fn pcp_probe_key() -> Url {
     Url::parse("pcp://capability-probe").unwrap()
+}
+
+const WAN_PROBE_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Per-interface WAN probe state, kept across polls.
+#[derive(Default)]
+struct WanProbeState {
+    last_probe: BTreeMap<Url, Instant>,
+    upnp: Option<UpnpWanIp>,
+}
+
+/// The last address the gateway's UPnP IGD reported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UpnpWanIp {
+    local: Ipv4Addr,
+    wan: Ipv4Addr,
+}
+
+impl WanProbeState {
+    fn due(&self, key: &Url) -> bool {
+        self.last_probe
+            .get(key)
+            .map_or(true, |i| i.elapsed() > WAN_PROBE_INTERVAL)
+    }
+
+    /// Starts the probe's interval; call once the probe completes.
+    fn probed(&mut self, key: Url) {
+        self.last_probe.insert(key, Instant::now());
+    }
+}
+
+/// WAN IPv4 from the gateway's UPnP IGD, else from the first echoip URL that answers.
+///
+/// The last completed UPnP answer stands until the next UPnP probe completes.
+async fn resolve_wan_ipv4<UF, EF>(
+    state: &mut WanProbeState,
+    upnp_local: Option<Ipv4Addr>,
+    echoip_urls: Vec<Url>,
+    upnp: impl FnOnce(Ipv4Addr) -> UF,
+    mut echoip: impl FnMut(Url) -> EF,
+) -> Result<Option<Ipv4Addr>, Error>
+where
+    UF: Future<Output = Option<Ipv4Addr>>,
+    EF: Future<Output = Result<Option<Ipv4Addr>, Error>>,
+{
+    if state.upnp.map(|u| u.local) != upnp_local {
+        state.upnp = None;
+    }
+    if let Some(local) = upnp_local {
+        let key = upnp_probe_key();
+        if state.due(&key) {
+            let wan = upnp(local).await;
+            state.probed(key);
+            state.upnp = wan.map(|wan| UpnpWanIp { local, wan });
+        }
+        if let Some(upnp) = state.upnp {
+            return Ok(Some(upnp.wan));
+        }
+    }
+
+    let mut err = None;
+    for url in echoip_urls {
+        if !state.due(&url) {
+            continue;
+        }
+        let res = echoip(url.clone()).await;
+        state.probed(url);
+        match res {
+            Ok(Some(wan)) => return Ok(Some(wan)),
+            Ok(None) => (),
+            Err(e) => err = Some(e),
+        }
+    }
+    err.map_or(Ok(None), Err)
 }
 
 async fn get_wan_ipv4(
@@ -2305,7 +2378,7 @@ async fn watch_ip(
             .fuse()
         });
 
-    let mut echoip_ratelimit_state: BTreeMap<Url, Instant> = BTreeMap::new();
+    let mut wan_probes = WanProbeState::default();
 
     loop {
         until
@@ -2411,7 +2484,7 @@ async fn watch_ip(
                                         &dhcp4_proxy,
                                         &policy_guard,
                                         &iface,
-                                        &mut echoip_ratelimit_state,
+                                        &mut wan_probes,
                                         db,
                                         write_to,
                                         device_type,
@@ -2901,7 +2974,7 @@ async fn poll_ip_info(
     dhcp4_proxy: &Option<Dhcp4ConfigProxy<'_>>,
     policy_guard: &Option<PolicyRoutingGuard>,
     iface: &GatewayId,
-    echoip_ratelimit_state: &mut BTreeMap<Url, Instant>,
+    wan_probes: &mut WanProbeState,
     db: Option<&TypedPatchDb<Database>>,
     write_to: &Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
     device_type: Option<NetworkInterfaceType>,
@@ -3059,8 +3132,6 @@ async fn poll_ip_info(
     } else {
         crate::db::model::public::default_echoip_urls()
     };
-    let mut wan_ip = None;
-    let mut err = None;
     let local_ipv4 = subnets.iter().find_map(|s| match s.addr() {
         IpAddr::V4(v4) => Some(v4),
         _ => None,
@@ -3074,83 +3145,51 @@ async fn poll_ip_info(
     // Capability verdicts collected this poll, written back at the end.
     let mut probed_caps: Option<GatewayPortMapCapabilities> = None;
 
-    // Ask the gateway's own UPnP IGD first. This works for a home router and
-    // for a StartTunnel gateway, which answers GetExternalIPAddress over the
-    // WireGuard link (see crate::tunnel::forward::igd). Rate-limited like echoip below,
-    // keyed by a sentinel URL in the shared rate-limit map. One SSDP discovery
-    // doubles as the UPnP capability verdict.
-    if let Some(local_ipv4) = local_ipv4.filter(|_| forwardable) {
-        let upnp_probe_key = upnp_probe_key();
-        if echoip_ratelimit_state
-            .get(&upnp_probe_key)
-            .map_or(true, |i| i.elapsed() > Duration::from_secs(300))
-        {
-            echoip_ratelimit_state.insert(upnp_probe_key, Instant::now());
-            match crate::net::port_map::upnp::discover(local_ipv4).await {
-                Ok(upnp_gw) => {
-                    probed_caps
-                        .get_or_insert_with(|| {
-                            write_to
-                                .read()
-                                .get(iface)
-                                .map(|i| i.port_map)
-                                .unwrap_or_default()
-                        })
-                        .upnp = CapabilityVerdict::supported(true);
-                    match crate::net::port_map::upnp::external_ipv4(&upnp_gw).await {
-                        Ok(Some(ip)) => wan_ip = Some(ip),
-                        Ok(None) => (),
-                        Err(e) => {
-                            crate::dev_log!(debug, "UPnP WAN IP probe on {iface} failed: {e}")
-                        }
-                    }
-                }
-                Err(e) => {
-                    probed_caps
-                        .get_or_insert_with(|| {
-                            write_to
-                                .read()
-                                .get(iface)
-                                .map(|i| i.port_map)
-                                .unwrap_or_default()
-                        })
-                        .upnp = CapabilityVerdict::supported(false);
-                    crate::dev_log!(debug, "UPnP WAN IP probe on {iface} failed: {e}");
-                }
-            }
-        }
-    }
-
     let dns_servers = write_to
         .peek(|m| m.get(iface).map(|i| i.dns.servers.clone()))
         .unwrap_or_default();
-    for echoip_url in echoip_urls {
-        if wan_ip.is_some() {
-            break;
-        }
-        if echoip_ratelimit_state
-            .get(&echoip_url)
-            .map_or(true, |i| i.elapsed() > Duration::from_secs(300))
-            && forwardable
-        {
-            let local_ipv4 = local_ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED);
-            match get_wan_ipv4(iface, scope_id, &dns_servers, &echoip_url, local_ipv4).await {
-                Ok(a) => {
-                    wan_ip = a;
-                }
-                Err(e) => {
-                    err = Some(e);
-                }
-            };
-            echoip_ratelimit_state.insert(echoip_url, Instant::now());
-            if wan_ip.is_some() {
-                break;
+    let echoip_local = local_ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let wan_ip = resolve_wan_ipv4(
+        wan_probes,
+        local_ipv4.filter(|_| forwardable),
+        if forwardable { echoip_urls } else { Vec::new() },
+        |local| {
+            let probed_caps = &mut probed_caps;
+            async move {
+                let (supported, wan) = match crate::net::port_map::upnp::discover(local).await {
+                    Ok(upnp_gw) => {
+                        match crate::net::port_map::upnp::external_ipv4(&upnp_gw).await {
+                            Ok(wan) => (true, wan),
+                            Err(e) => {
+                                crate::dev_log!(debug, "UPnP WAN IP probe on {iface} failed: {e}");
+                                (true, None)
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        crate::dev_log!(debug, "UPnP WAN IP probe on {iface} failed: {e}");
+                        (false, None)
+                    }
+                };
+                probed_caps
+                    .get_or_insert_with(|| {
+                        write_to
+                            .read()
+                            .get(iface)
+                            .map(|i| i.port_map)
+                            .unwrap_or_default()
+                    })
+                    .upnp = CapabilityVerdict::supported(supported);
+                wan
             }
-        };
-    }
-    if wan_ip.is_none()
-        && let Some(e) = err
-    {
+        },
+        |url| {
+            let dns_servers = &dns_servers;
+            async move { get_wan_ipv4(iface, scope_id, dns_servers, &url, echoip_local).await }
+        },
+    )
+    .await
+    .unwrap_or_else(|e| {
         tracing::error!(
             "{}",
             t!(
@@ -3160,7 +3199,8 @@ async fn poll_ip_info(
             )
         );
         tracing::debug!("{e:?}");
-    }
+        None
+    });
 
     // Update with WAN IP if we obtained one
     if wan_ip.is_some() {
@@ -3203,10 +3243,7 @@ async fn poll_ip_info(
             .unwrap_or_default();
         if stale && forwardable && !candidates.is_empty() {
             let pcp_probe_key = pcp_probe_key();
-            if echoip_ratelimit_state
-                .get(&pcp_probe_key)
-                .map_or(true, |i| i.elapsed() > Duration::from_secs(300))
-            {
+            if wan_probes.due(&pcp_probe_key) {
                 let local_v6 = subnets.iter().find_map(|s| match s.addr() {
                     IpAddr::V6(v6) if !ipv6_is_link_local(v6) => Some(v6),
                     _ => None,
@@ -3227,7 +3264,7 @@ async fn poll_ip_info(
                     pcp_hostname |= probe.pcp_hostname;
                     nat_pmp |= probe.nat_pmp;
                 }
-                echoip_ratelimit_state.insert(pcp_probe_key, Instant::now());
+                wan_probes.probed(pcp_probe_key);
                 let caps = probed_caps.get_or_insert(caps_now);
                 caps.pcp = CapabilityVerdict::supported(pcp);
                 caps.pcp_hostname = CapabilityVerdict::supported(pcp_hostname);
@@ -4606,6 +4643,122 @@ mod parse_echoip_tests {
     #[test]
     fn a_malformed_echoip_answer_is_an_error() {
         assert!(parse_echoip("<html>oops</html>").is_err());
+    }
+}
+
+#[cfg(test)]
+mod resolve_wan_ipv4_tests {
+    use std::future::{Ready, pending, ready};
+
+    use super::*;
+
+    const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 10);
+    const ROUTER_WAN: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+    const VPN_EXIT: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 9);
+
+    fn echoip_urls() -> Vec<Url> {
+        vec![Url::parse("https://echoip.test/").unwrap()]
+    }
+
+    fn no_upnp(_: Ipv4Addr) -> Ready<Option<Ipv4Addr>> {
+        panic!("UPnP probed while rate-limited")
+    }
+
+    fn no_echoip(_: Url) -> Ready<Result<Option<Ipv4Addr>, Error>> {
+        panic!("echoip asked while UPnP had an answer")
+    }
+
+    fn vpn_exit(_: Url) -> Ready<Result<Option<Ipv4Addr>, Error>> {
+        ready(Ok(Some(VPN_EXIT)))
+    }
+
+    fn expire_upnp(state: &mut WanProbeState) {
+        let expired = Instant::now()
+            .checked_sub(WAN_PROBE_INTERVAL + Duration::from_secs(1))
+            .unwrap();
+        state.last_probe.insert(upnp_probe_key(), expired);
+    }
+
+    #[tokio::test]
+    async fn the_upnp_answer_outlasts_its_rate_limit() {
+        let mut state = WanProbeState::default();
+        let first = resolve_wan_ipv4(
+            &mut state,
+            Some(LOCAL),
+            echoip_urls(),
+            |_| ready(Some(ROUTER_WAN)),
+            no_echoip,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, Some(ROUTER_WAN));
+
+        let second = resolve_wan_ipv4(&mut state, Some(LOCAL), echoip_urls(), no_upnp, no_echoip)
+            .await
+            .unwrap();
+        assert_eq!(second, Some(ROUTER_WAN));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_upnp_probe_stays_due() {
+        let mut state = WanProbeState::default();
+        let cancelled = resolve_wan_ipv4(
+            &mut state,
+            Some(LOCAL),
+            echoip_urls(),
+            |_| pending(),
+            vpn_exit,
+        )
+        .now_or_never();
+        assert!(cancelled.is_none());
+
+        let wan = resolve_wan_ipv4(
+            &mut state,
+            Some(LOCAL),
+            echoip_urls(),
+            |_| ready(Some(ROUTER_WAN)),
+            no_echoip,
+        )
+        .await
+        .unwrap();
+        assert_eq!(wan, Some(ROUTER_WAN));
+    }
+
+    #[tokio::test]
+    async fn an_upnp_probe_without_an_address_falls_back_to_echoip() {
+        let mut state = WanProbeState::default();
+        state.upnp = Some(UpnpWanIp {
+            local: LOCAL,
+            wan: ROUTER_WAN,
+        });
+        expire_upnp(&mut state);
+
+        let wan = resolve_wan_ipv4(
+            &mut state,
+            Some(LOCAL),
+            echoip_urls(),
+            |_| ready(None),
+            vpn_exit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(wan, Some(VPN_EXIT));
+        assert_eq!(state.upnp, None);
+    }
+
+    #[tokio::test]
+    async fn a_new_local_address_drops_the_upnp_answer() {
+        let mut state = WanProbeState::default();
+        state.upnp = Some(UpnpWanIp {
+            local: Ipv4Addr::new(10, 0, 0, 5),
+            wan: ROUTER_WAN,
+        });
+        state.probed(upnp_probe_key());
+
+        let wan = resolve_wan_ipv4(&mut state, Some(LOCAL), echoip_urls(), no_upnp, vpn_exit)
+            .await
+            .unwrap();
+        assert_eq!(wan, Some(VPN_EXIT));
     }
 }
 
