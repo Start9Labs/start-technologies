@@ -1,6 +1,50 @@
 // prettier-ignore
 /** French help content (lazy-loaded on language switch). */
 const HELP_FR: Record<string, string> = {
+  '/access-points': `## Points d’accès
+
+D’autres routeurs StartWRT adoptés comme points d’accès étendent votre Wi-Fi et vos profils. Chaque réglage d’un point d’accès vient de ce routeur : le réseau Wi-Fi et ses mots de passe, le pays, les profils, ses affectations de ports, le fuseau horaire et l’identifiant administrateur.
+
+### En attente d’adoption
+
+Un routeur StartWRT neuf ou réinitialisé aux paramètres d’usine apparaît ici dès que son port WAN est relié à un port réglé sur **Déléguer**, directement ou via un switch administrable. Cliquez sur **Adopter**, donnez-lui un nom court et saisissez le mot de passe Wi-Fi de son étiquette ou le code d’adoption affiché par sa page de configuration.
+
+### État
+
+**En contact** signifie qu’il sert votre réseau. **Inactif** signifie qu’il est en contact mais que son Wi-Fi est éteint et ses ports coupés : il démarre, applique une modification ou a besoin d’une mise à jour. **Hors contact** signifie qu’il ne répond plus depuis environ 45 secondes ; il éteint alors son Wi-Fi et coupe ses ports jusqu’à son retour. \`Paramètres > Activité\` enregistre chaque interruption, avec sa durée et sa cause.
+
+### Ports
+
+Choisissez un profil pour chacun de ses ports Ethernet, ou **Désactivé**. Son port WAN est le câble vers ce routeur et ne peut pas être affecté.
+
+### Appareils
+
+Les appareils connectés par son intermédiaire, par profil. Pour un point d’accès hors contact, les nombres datent de la dernière fois qu’il a été vu.
+
+### Mises à jour
+
+Un point d’accès dont le firmware est plus ancien que celui de ce routeur affiche **Mise à jour disponible**. Un point d’accès trop ancien pour recevoir les réglages de ce routeur affiche **Mise à jour requise** et reste éteint jusqu’à sa mise à jour. Les mises à jour se font une à une, et la ligne affiche chaque étape.
+
+### SSH
+
+Un point d’accès accepte le mot de passe administrateur et les clés SSH de ce routeur. Il n’est joignable que via ce routeur : connectez-vous avec \`ssh -J root@<adresse de ce routeur> root@<adresse du point d’accès>\`, en utilisant l’adresse affichée sous son nom.
+
+### Retirer
+
+Il cesse de servir et attend d’être adopté à nouveau avec le même code d’adoption ou le mot de passe Wi-Fi de son étiquette. Pour l’utiliser comme routeur principal, réinitialisez-le aux paramètres d’usine.`,
+  '/access-points/dialog': `## Adopter un point d’accès
+
+### Nom
+
+Un nom court : jusqu’à 11 lettres minuscules, chiffres et tirets. Il apparaît avec les appareils connectés via le point d’accès, par exemple \`Wi-Fi 2.4GHz (garage)\`.
+
+### Reprendre une configuration enregistrée
+
+Pour remplacer un point d’accès hors contact, choisissez son nom sous **Ou reprendre une configuration enregistrée** : le nouveau point d’accès garde ce nom et ses affectations de ports. Tout autre nom adopte un nouveau point d’accès. La ligne à côté de **Adopter** indique ce qui va se passer.
+
+### Mot de passe Wi-Fi de l’étiquette ou code d’adoption
+
+Saisissez le mot de passe Wi-Fi imprimé sur l’étiquette du routeur ou, sur une carte sans étiquette, le code affiché par sa page de configuration. Un routeur qui a déjà été point d’accès garde le code qu’il avait alors ; réinitialisez-le aux paramètres d’usine pour en afficher un nouveau. Cinq tentatives erronées suspendent l’adoption pendant une minute.`,
   '/devices': `## Appareils
 
 Consultez et gérez tous les appareils de votre réseau. Les appareils en ligne sont actuellement connectés, les appareils hors ligne se sont déjà connectés mais ne sont pas actifs pour le moment.

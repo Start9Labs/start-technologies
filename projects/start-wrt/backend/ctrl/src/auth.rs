@@ -490,7 +490,7 @@ pub struct ResetPasswordParams {
 }
 rpc_toolkit::reflect_ts!(ResetPasswordParams);
 
-async fn update_shadow_hash(
+pub(crate) async fn update_shadow_hash(
     shadow_path: &Path,
     username: &str,
     new_hash: &str,

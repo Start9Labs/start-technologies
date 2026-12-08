@@ -7,7 +7,7 @@ import { provideFormService } from 'src/app/services/form.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { AccessPointCandidate } from 'src/app/services/api/api.service'
 
-import { ADOPT_DIALOG, AdoptResult } from './dialog'
+import { ADOPT_DIALOG } from './dialog'
 import { AccessPointsService } from './service'
 import { AccessPointsTable } from './table'
 
@@ -91,12 +91,10 @@ export default class AccessPoints {
 
   adopt(candidate: AccessPointCandidate) {
     this.dialogs
-      .open<AdoptResult>(ADOPT_DIALOG, {
+      .open(ADOPT_DIALOG, {
         size: 's',
         data: { candidate, saved: this.service.saved() },
       })
-      .subscribe(({ name, secret }) =>
-        this.service.adopt({ address: candidate.address, name, secret }),
-      )
+      .subscribe(() => this.service.refresh())
   }
 }

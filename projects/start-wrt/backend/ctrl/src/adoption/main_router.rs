@@ -142,7 +142,7 @@ pub struct Candidate {
     pub has_sticker: bool,
     /// The board model the router reports, e.g. `spacemit k1-x deb1 board`.
     pub model: String,
-    /// The MAC address the router reports for its LAN bridge.
+    /// The MAC address of the router's first wired LAN port.
     pub lan_mac: String,
     pub last_seen_secs: u64,
 }
@@ -400,7 +400,13 @@ fn no_answer(address: &str) -> Error {
 
 /// A refused exchange, from either side. A wrong password counts against the
 /// candidate on this side too.
-fn refused(link: &MainLink, target: SocketAddrV6, name: &str, r: Reject) -> Error {
+fn refused(
+    link: &MainLink,
+    target: SocketAddrV6,
+    name: &str,
+    r: Reject,
+    proof_sent: bool,
+) -> Error {
     if matches!(r, Reject::BadProof { .. }) {
         link.guards
             .lock()
@@ -409,11 +415,18 @@ fn refused(link: &MainLink, target: SocketAddrV6, name: &str, r: Reject) -> Erro
             .or_default()
             .fail(Instant::now());
     }
+    let has_sticker = link
+        .candidates
+        .lock()
+        .unwrap()
+        .get(&target)
+        .is_some_and(|s| s.present.has_sticker);
+    let message = refusal_message(&r, has_sticker, proof_sent);
     crate::activity::log(
         "access-point",
         "adopt",
         false,
-        &format!("Adoption of '{name}' refused: {r}"),
+        &format!("Adoption of '{name}' refused: {message}"),
         None,
     );
     let kind = match r {
@@ -421,7 +434,28 @@ fn refused(link: &MainLink, target: SocketAddrV6, name: &str, r: Reject) -> Erro
         Reject::BadProof { .. } => ErrorKind::IncorrectPassword,
         Reject::NoExchange => ErrorKind::InvalidRequest,
     };
-    Error::new(eyre!("{r}"), kind)
+    Error::new(eyre!("{message}"), kind)
+}
+
+/// What the admin reads for a refusal. A lockout in answer to a proof is
+/// also a wrong secret.
+fn refusal_message(r: &Reject, has_sticker: bool, proof_sent: bool) -> String {
+    let wrong = if has_sticker {
+        "Wrong sticker Wi-Fi password"
+    } else {
+        "Wrong adoption code"
+    };
+    match r {
+        Reject::BadProof { remaining: 1 } => format!("{wrong}. 1 attempt left."),
+        Reject::BadProof { remaining } => format!("{wrong}. {remaining} attempts left."),
+        Reject::Locked { retry_after_secs } if proof_sent => {
+            format!("{wrong}. Too many failed attempts: try again in {retry_after_secs} s.")
+        }
+        Reject::Locked { retry_after_secs } => {
+            format!("Too many failed attempts: try again in {retry_after_secs} s.")
+        }
+        Reject::NoExchange => "The router stopped the adoption. Try again.".into(),
+    }
 }
 
 #[instrument(skip_all)]
@@ -438,7 +472,10 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
             .or_default()
             .check(Instant::now())
         {
-            return Err(Error::new(eyre!("{r}"), ErrorKind::RateLimited));
+            return Err(Error::new(
+                eyre!("{}", refusal_message(&r, false, false)),
+                ErrorKind::RateLimited,
+            ));
         }
     }
 
@@ -487,13 +524,13 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
     let mut adopter = Adopter::new(Secret::new(p.secret), main_key.public_key());
     let offer = match exchange(&link, target, Message::Hello(adopter.hello())).await? {
         Some(Message::Offer(o)) => o,
-        Some(Message::Reject(r)) => return Err(refused(&link, target, &p.name, r)),
+        Some(Message::Reject(r)) => return Err(refused(&link, target, &p.name, r, false)),
         _ => return Err(no_answer(&p.address)),
     };
     let confirm = adopter.confirm(&offer, tunnel.clone());
     let accept = match exchange(&link, target, Message::Confirm(confirm)).await? {
         Some(Message::Accept(a)) => a,
-        Some(Message::Reject(r)) => return Err(refused(&link, target, &p.name, r)),
+        Some(Message::Reject(r)) => return Err(refused(&link, target, &p.name, r, true)),
         _ => return Err(no_answer(&p.address)),
     };
     let accepted = {
@@ -508,7 +545,7 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
                 .socket
                 .send_to(&encode(&Message::Reject(r.clone())), target)
                 .await;
-            return Err(refused(&link, target, &p.name, r));
+            return Err(refused(&link, target, &p.name, r, true));
         }
     };
 

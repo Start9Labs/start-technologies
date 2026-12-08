@@ -118,8 +118,56 @@ pub struct AccessPoint {
     /// Its firmware update, from queued until it is back on the new version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<ApUpdate>,
+    /// The last interruption in its serving the activity log records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruptions_seen: Option<InterruptionMark>,
 }
 rpc_toolkit::reflect_ts!(AccessPoint);
+
+/// One run of the access point's daemon and an interruption in it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptionMark {
+    pub instance: String,
+    pub seq: u64,
+}
+rpc_toolkit::reflect_ts!(InterruptionMark);
+
+/// The interruptions in an access point's serving since its daemon started.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptionReport {
+    /// Changes whenever the daemon restarts; empty from firmware that keeps
+    /// no record.
+    pub instance: String,
+    /// Ended interruptions, oldest first, numbered from 1 within an instance.
+    pub items: Vec<Interruption>,
+}
+rpc_toolkit::reflect_ts!(InterruptionReport);
+
+/// A stretch in which an access point did not serve.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct Interruption {
+    pub seq: u64,
+    pub ended_secs_ago: u64,
+    pub duration_secs: u64,
+    pub cause: InterruptionCause,
+}
+rpc_toolkit::reflect_ts!(Interruption);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants)]
+#[serde(rename_all = "camelCase")]
+pub enum InterruptionCause {
+    /// The router started up.
+    Restart,
+    /// Its daemon started on a router that was already up.
+    SoftwareRestart,
+    LostMainRouter,
+    NotApplied,
+    NeedsUpdate,
+}
+rpc_toolkit::reflect_ts!(InterruptionCause);
 
 /// An access point's firmware update.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
@@ -131,8 +179,25 @@ pub struct ApUpdate {
     /// Why it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// How far it has got, while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ApUpdateStage>,
 }
 rpc_toolkit::reflect_ts!(ApUpdate);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants)]
+#[serde(rename_all = "lowercase")]
+pub enum ApUpdateStage {
+    /// The main router fetches the image.
+    Downloading,
+    /// The main router sends it to the access point.
+    Sending,
+    /// The access point checks and flashes it.
+    Installing,
+    /// The access point is restarting on it.
+    Restarting,
+}
+rpc_toolkit::reflect_ts!(ApUpdateStage);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +279,8 @@ pub struct TunnelStatus {
     /// Its board, which picks the image the main router fetches for it.
     #[serde(default)]
     pub platform: String,
+    #[serde(default)]
+    pub interruptions: InterruptionReport,
 }
 rpc_toolkit::reflect_ts!(TunnelStatus);
 
@@ -253,8 +320,33 @@ pub struct SyncSnapshot {
     /// Only profile-scoped grants reach the AP guard.
     #[serde(default)]
     pub ra_grants: Vec<RaGrant>,
+    /// The main router's admin login, which the access point's SSH accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<AdminLogin>,
+    /// The main router's time zone, as its IANA name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zonename: Option<String>,
 }
 rpc_toolkit::reflect_ts!(SyncSnapshot);
+
+/// Root's password hash and the SSH keys enrolled on the main router.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminLogin {
+    /// A crypt(3) hash; never a blank or locked one.
+    pub root_hash: String,
+    /// `authorized_keys` lines.
+    pub ssh_keys: Vec<String>,
+}
+rpc_toolkit::reflect_ts!(AdminLogin);
+
+impl std::fmt::Debug for AdminLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminLogin")
+            .field("ssh_keys", &self.ssh_keys.len())
+            .finish_non_exhaustive()
+    }
+}
 
 impl SyncSnapshot {
     pub fn band(&self, band: &str) -> BandPolicy {
@@ -697,24 +789,30 @@ pub(crate) async fn persist_generation(generation: u64) -> Result<(), Error> {
 }
 
 pub(crate) async fn persist_json<T: Serialize>(path: &str, value: &T) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
-
     let content = serde_json::to_string_pretty(value)
         .map_err(|e| Error::new(eyre!("serialize {path}: {e}"), ErrorKind::Serialization))?;
-    if let Some(parent) = Path::new(path).parent() {
+    persist_private(Path::new(path), content.as_bytes()).await
+}
+
+/// Writes atomically, readable by root alone.
+pub(crate) async fn persist_private(path: &Path, content: &[u8]) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shown = path.display();
+    if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .with_kind(ErrorKind::Filesystem)?;
     }
-    let mut file = startos::util::io::AtomicFile::new(Path::new(path), None::<&Path>)
+    let mut file = startos::util::io::AtomicFile::new(path, None::<&Path>)
         .await
         .map_err(Error::from)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .await
-        .map_err(|e| Error::new(eyre!("chmod {path}: {e}"), ErrorKind::Filesystem))?;
-    file.write_all(content.as_bytes())
+        .map_err(|e| Error::new(eyre!("chmod {shown}: {e}"), ErrorKind::Filesystem))?;
+    file.write_all(content)
         .await
-        .map_err(|e| Error::new(eyre!("write {path}: {e}"), ErrorKind::Filesystem))?;
+        .map_err(|e| Error::new(eyre!("write {shown}: {e}"), ErrorKind::Filesystem))?;
     file.save().await.map_err(Error::from)?;
     Ok(())
 }
@@ -1031,6 +1129,11 @@ mod tests {
                 vlan: 101,
                 mac: "02:00:00:00:00:01".into(),
             }],
+            login: Some(AdminLogin {
+                root_hash: "$6$salt$hash".into(),
+                ssh_keys: vec!["ssh-ed25519 AAAA admin".into()],
+            }),
+            zonename: Some("Europe/Berlin".into()),
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"vlanTag\":101"));

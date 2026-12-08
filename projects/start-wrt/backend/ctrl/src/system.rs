@@ -887,20 +887,26 @@ async fn get_timezones(_ctx: ServerContext) -> Result<Vec<String>, Error> {
 /// `system reload`, which makes `date`, `cron`, and all libc time functions use
 /// the correct local time. No `zoneinfo` package needed. crond caches the zone
 /// at launch, so we restart it afterward to pick up the new `/etc/TZ`.
-#[instrument(skip_all)]
-pub(crate) async fn set_timezone<C: CtrlContext>(
-    ctx: C,
-    DeserializeStdin(params): DeserializeStdin<SetTimezoneParams>,
-) -> Result<(), Error> {
-    if !ctx.effectful() {
-        return Ok(());
-    }
+#[derive(Debug, TypedSection, Default)]
+#[uci(ty = "system")]
+struct SystemZone {
+    zonename: Option<String>,
+}
 
+/// The time zone's IANA name, as `system` stores it.
+pub(crate) fn zonename(system: &uciedit::Config) -> Option<String> {
+    system
+        .sections
+        .iter()
+        .find_map(|s| s.get_typed::<SystemZone>().ok().flatten())?
+        .zonename
+}
+
+/// Sets the time zone and restarts what caches it. Returns whether it changed;
+/// a zone missing from the zoneinfo table is `InvalidRequest`.
+pub(crate) async fn write_zonename(zonename: &str) -> Result<bool, Error> {
     // Store the IANA name verbatim (underscores), matching modern LuCI's writer
     // and the zoneinfo table keys, so `luci.getTimezones`' active flag agrees.
-    let zonename = params.timezone.as_str();
-
-    // Skip if unchanged
     let current = String::from_utf8(
         tokio::process::Command::new("uci")
             .args(["get", "system.@system[0].zonename"])
@@ -910,30 +916,16 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
     )
     .unwrap_or_default();
     if current.trim() == zonename {
-        return Ok(());
+        return Ok(false);
     }
 
-    // Resolve the POSIX TZ string from the device's authoritative table.
-    // An unknown name (e.g. an exotic browser zone during setup) leaves the
-    // device on its existing zone — UTC by default — so log that fallback.
-    let posix_tz = match resolve_posix_tz(&params.timezone).await? {
-        Some(tz) => tz,
-        None => {
-            crate::activity::log(
-                "system",
-                "timezone-updated",
-                false,
-                &format!("Timezone '{}' not recognized; kept UTC", params.timezone),
-                Some("not found in zoneinfo table"),
-            );
-            return Err(Error::new(
-                eyre!("unknown timezone: {}", params.timezone),
-                ErrorKind::InvalidRequest,
-            ));
-        }
+    let Some(posix_tz) = resolve_posix_tz(zonename).await? else {
+        return Err(Error::new(
+            eyre!("unknown timezone: {zonename}"),
+            ErrorKind::InvalidRequest,
+        ));
     };
 
-    // Set the display name (IANA)
     crate::run_quiet_async(
         tokio::process::Command::new("uci")
             .args(["set", &format!("system.@system[0].zonename={zonename}")]),
@@ -941,7 +933,7 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
     .await
     .map_err(|e| Error::new(eyre!("setting zonename: {e}"), ErrorKind::UciEdit))?;
 
-    // Set the POSIX TZ string — this is what actually controls time conversion
+    // The POSIX TZ string is what controls time conversion.
     crate::run_quiet_async(
         tokio::process::Command::new("uci")
             .args(["set", &format!("system.@system[0].timezone={posix_tz}")]),
@@ -953,16 +945,43 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
         .await
         .map_err(|e| Error::new(eyre!("committing system config: {e}"), ErrorKind::UciEdit))?;
 
-    // Reload writes the POSIX TZ string to /etc/TZ
+    // Reload writes the POSIX TZ string to /etc/TZ.
     crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/system").arg("reload"))
         .await
         .map_err(|e| Error::new(eyre!("reloading system: {e}"), ErrorKind::Filesystem))?;
 
-    // crond reads its zone from /etc/TZ at launch and caches it, so restart it
-    // to re-base wall-clock schedules (WiFi blackout, WAN) on the new local time.
+    // crond caches its zone from /etc/TZ at launch.
     crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
         .await
         .map_err(|e| Error::new(eyre!("restarting cron: {e}"), ErrorKind::Filesystem))?;
+    Ok(true)
+}
+
+#[instrument(skip_all)]
+pub(crate) async fn set_timezone<C: CtrlContext>(
+    ctx: C,
+    DeserializeStdin(params): DeserializeStdin<SetTimezoneParams>,
+) -> Result<(), Error> {
+    if !ctx.effectful() {
+        return Ok(());
+    }
+
+    match write_zonename(&params.timezone).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(e) => {
+            if e.kind == ErrorKind::InvalidRequest {
+                crate::activity::log(
+                    "system",
+                    "timezone-updated",
+                    false,
+                    &format!("Timezone '{}' not recognized; kept UTC", params.timezone),
+                    Some("not found in zoneinfo table"),
+                );
+            }
+            return Err(e);
+        }
+    }
     crate::wifi::apply_blackout(ctx.uci_root()).await?;
 
     crate::activity::log(

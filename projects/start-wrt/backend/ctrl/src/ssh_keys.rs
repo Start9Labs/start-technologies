@@ -12,7 +12,7 @@ use crate::utils::HandlerExtSerde;
 use crate::{CliContext, ServerContext};
 
 const SSH_DIR: &str = "/etc/dropbear";
-const AUTHORIZED_KEYS: &str = "/etc/dropbear/authorized_keys";
+pub(crate) const AUTHORIZED_KEYS: &str = "/etc/dropbear/authorized_keys";
 
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]

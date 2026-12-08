@@ -246,7 +246,14 @@ async fn run_candidate() -> Result<CandidateEnd, Error> {
         let bridge = crate::ethernet::find_lan_bridge(&cfgs)?
             .map(|d| d.name)
             .unwrap_or_else(|| crate::ethernet::DEFAULT_LAN_BRIDGE.to_string());
-        let lan_mac = read_trimmed(&format!("/sys/class/net/{bridge}/address")).to_uppercase();
+        let lan_mac = std::fs::read_to_string("/etc/board.json")
+            .ok()
+            .and_then(|b| first_lan_port(&b))
+            .map_or_else(
+                || read_trimmed(&format!("/sys/class/net/{bridge}/address")),
+                |port| read_trimmed(&format!("/sys/class/net/{port}/address")),
+            )
+            .to_uppercase();
         let (device, on_wan) = candidate_device(&cfgs).ok_or_else(|| {
             Error::new(
                 eyre!("neither a WAN device nor a backhaul is configured"),
@@ -490,6 +497,10 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     role.uplink = Some(uplink.clone());
     role.generation = 0;
     access_points::persist_role(&role).await?;
+    if let Err(e) = crate::ap::lock_blank_root(std::path::Path::new(crate::auth::SHADOW_PATH)).await
+    {
+        tracing::error!("adoption: blank root password not locked: {e}");
+    }
     if let Err(e) = crate::ap::sync_committed_bridge_filters(&uplink).await {
         tracing::error!("adoption: bridge filters not written: {e}");
     }
@@ -504,9 +515,36 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     Ok(())
 }
 
+/// The board's first wired LAN port. Unlike the bridge, it keeps its MAC
+/// address whichever role the router is in.
+fn first_lan_port(board_json: &str) -> Option<String> {
+    let board: serde_json::Value = serde_json::from_str(board_json).ok()?;
+    let lan = &board["network"]["lan"];
+    let mut ports = lan["ports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .chain(lan["device"].as_str());
+    ports
+        .find(|p| !p.starts_with("wlan") && !p.starts_with("phy"))
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_mac_comes_from_the_first_wired_lan_port() {
+        let ports =
+            r#"{"network":{"lan":{"ports":["wlan0","eth0","eth1"]},"wan":{"device":"eth2"}}}"#;
+        assert_eq!(first_lan_port(ports).as_deref(), Some("eth0"));
+        let device = r#"{"network":{"lan":{"device":"eth1"}}}"#;
+        assert_eq!(first_lan_port(device).as_deref(), Some("eth1"));
+        assert_eq!(first_lan_port(r#"{"network":{}}"#), None);
+        assert_eq!(first_lan_port("not json"), None);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_password_ends_waiting_with_no_main_router_sending() {

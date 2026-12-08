@@ -3,7 +3,6 @@ import { FormService } from 'src/app/services/form.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import {
   AccessPoint,
-  AccessPointAdopt,
   AccessPointCandidate,
   ApiService,
   ProfileId,
@@ -47,19 +46,6 @@ export class AccessPointsService extends FormService<AccessPoint[]> {
   }
 
   async store(): Promise<void> {}
-
-  adopt(params: AccessPointAdopt): Promise<boolean> {
-    return this.actions.run(
-      async () => {
-        await this.api.accessPointAdopt(params)
-        await this.refreshAndWait()
-      },
-      {
-        loading: this.i18n.transform('Adopting...'),
-        success: this.i18n.transform('Access point adopted'),
-      },
-    )
-  }
 
   /** Saves run in order; each sends every assignment as the previous save left them. */
   setPort(name: string, port: string, vlan: number | null): Promise<boolean> {

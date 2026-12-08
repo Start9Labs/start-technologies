@@ -1,6 +1,50 @@
 // prettier-ignore
 /** Polish help content (lazy-loaded on language switch). */
 const HELP_PL: Record<string, string> = {
+  '/access-points': `## Punkty dostępowe
+
+Inne routery StartWRT przyjęte jako punkty dostępowe rozszerzają Twoje Wi-Fi i profile. Każde ustawienie punktu dostępowego pochodzi z tego routera: sieć Wi-Fi i hasła, kraj, profile, przypisania jego portów, strefa czasowa i dane logowania administratora.
+
+### Oczekuje na przyjęcie
+
+Nowy lub przywrócony do ustawień fabrycznych router StartWRT pojawia się tutaj, gdy jego port WAN jest podłączony do portu ustawionego na **Deleguj**, bezpośrednio lub przez switch zarządzalny. Kliknij **Przyjmij**, nadaj mu krótką nazwę i wpisz hasło Wi-Fi z jego naklejki albo kod przyjęcia ze strony konfiguracji.
+
+### Stan
+
+**W kontakcie** oznacza, że obsługuje Twoją sieć. **Nieaktywny** oznacza, że jest w kontakcie, ale ma wyłączone Wi-Fi i odcięte porty: uruchamia się, nadrabia zmianę albo wymaga aktualizacji. **Brak kontaktu** oznacza, że nie odpowiada od około 45 sekund; do czasu powrotu wyłącza Wi-Fi i odcina porty. \`Ustawienia > Aktywność\` zapisuje każdą przerwę wraz z czasem jej trwania i przyczyną.
+
+### Porty
+
+Wybierz profil dla każdego z jego portów Ethernet albo **Wyłączony**. Jego port WAN to kabel do tego routera i nie można go przypisać.
+
+### Urządzenia
+
+Urządzenia połączone przez niego, według profilu. Dla punktu dostępowego bez kontaktu liczby pochodzą z chwili, gdy był ostatnio widziany.
+
+### Aktualizacje
+
+Punkt dostępowy ze starszym oprogramowaniem niż ten router pokazuje **Dostępna aktualizacja**. Zbyt stary, by przyjąć ustawienia tego routera, pokazuje **Wymagana aktualizacja** i pozostaje wyłączony do czasu aktualizacji. Aktualizacje przebiegają po kolei, a wiersz pokazuje każdy etap.
+
+### SSH
+
+Punkt dostępowy akceptuje hasło administratora i klucze SSH tego routera. Jest osiągalny tylko przez ten router: połącz się poleceniem \`ssh -J root@<adres tego routera> root@<adres punktu dostępowego>\`, używając adresu widocznego pod jego nazwą.
+
+### Usuń
+
+Przestaje obsługiwać sieć i czeka na ponowne przyjęcie z tym samym kodem przyjęcia lub hasłem Wi-Fi z naklejki. Aby używać go jako routera głównego, przywróć ustawienia fabryczne.`,
+  '/access-points/dialog': `## Przyjmij punkt dostępowy
+
+### Nazwa
+
+Krótka nazwa: do 11 małych liter, cyfr i myślników. Pojawia się przy urządzeniach połączonych przez punkt dostępowy, na przykład \`Wi-Fi 2.4GHz (garage)\`.
+
+### Przejęcie zapisanej konfiguracji
+
+Aby zastąpić punkt dostępowy bez kontaktu, wybierz jego nazwę w **Albo przejmij zapisaną konfigurację**: nowy punkt dostępowy zachowa tę nazwę i przypisania portów. Każda inna nazwa przyjmuje nowy punkt dostępowy. Wiersz obok **Przyjmij** mówi, co się stanie.
+
+### Hasło Wi-Fi z naklejki lub kod przyjęcia
+
+Wpisz hasło Wi-Fi wydrukowane na naklejce routera albo, na płycie bez naklejki, kod ze strony konfiguracji. Router, który był już punktem dostępowym, zachowuje kod, który miał wtedy; przywróć ustawienia fabryczne, by pokazał nowy. Pięć błędnych prób wstrzymuje przyjmowanie na minutę.`,
   '/devices': `## Urządzenia
 
 Wyświetlaj i zarządzaj wszystkimi urządzeniami w sieci. Urządzenia online są obecnie połączone, urządzenia offline łączyły się wcześniej, ale nie są teraz aktywne.

@@ -4,7 +4,7 @@ One or more StartWRT routers can extend your network as access points: each broa
 
 ## How It Works
 
-The access point holds no settings of its own. Your Wi-Fi network name and passwords, your Wi-Fi country, which bands are on and whether they broadcast, your Wi-Fi blackout schedule, your profiles and its port assignments are all chosen on the main router and pushed to the access point within seconds of any change. Each of its radios picks the clearest channel it hears on its own. A device keeps its profile and its address as it moves between the main router and an access point, and devices on the same profile find each other across both.
+The access point holds no settings of its own. Your Wi-Fi network name and passwords, your Wi-Fi country, your time zone, your router password and SSH keys, which bands are on and whether they broadcast, your Wi-Fi blackout schedule, your profiles and its port assignments are all chosen on the main router and pushed to the access point within seconds of any change. Each of its radios picks the clearest channel it hears on its own. A device keeps its profile and its address as it moves between the main router and an access point, and devices on the same profile find each other across both.
 
 The two routers are joined by one Ethernet cable, from a main-router port set to **Delegate** to the access point's WAN port, either directly or through a [managed switch](managed-switch.md#an-access-point-behind-the-switch). That cable carries every profile, plus an encrypted connection the main router uses to manage the access point.
 
@@ -15,7 +15,9 @@ The two routers are joined by one Ethernet cable, from a main-router port set to
 1. Connect the new router's WAN port to that port, or to a switch port set up as described in [An Access Point Behind the Switch](managed-switch.md#an-access-point-behind-the-switch), and power it on. A new or factory-reset StartWRT router that hears a main router on its WAN port waits to be adopted instead of becoming a main router. Its own setup page says so, and on a board without a sticker Wi-Fi password, it shows an **adoption code**. A router you already use, with its own password, does not wait to be adopted: factory reset it first.
 1. On the main router, open `Points of Entry > Access Points`. The router appears under **Waiting to be adopted**, with its model and the MAC address of its LAN ports, so you can tell two waiting routers apart. Click **Adopt**, give it a short name (up to 11 lowercase letters, digits and dashes), and enter the Wi-Fi password printed on its sticker, or the adoption code its setup page shows. The password itself never crosses the cable: the main router first proves it knows the password, and only then does the new router prove the same in return. Five wrong attempts pause adoption for a minute. Someone recording the cable during adoption could still test guesses against what crosses it, so the password is the protection; adopt over cabling you control.
 
-The access point then starts serving your Wi-Fi. Its row shows **In contact**, the main-router port it is connected through, the bands of its radios and its ports.
+The access point then starts serving your Wi-Fi. Its row shows **In contact**, its management address, the main-router port it is connected through, the bands of its radios and its ports.
+
+An access point has no settings page of its own, and it takes the main router's password and SSH keys. To reach its command line over [SSH](ssh.md), jump through the main router: `ssh -J root@<main router address> root@<management address>`.
 
 ## Assigning Its Ports
 
@@ -25,9 +27,9 @@ Devices behind an access point appear on the [Devices](devices.md) page under th
 
 ## When an Access Point Loses Contact
 
-An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It also starts with its Wi-Fi off and its ports cut after a restart, and goes dark if it cannot apply a change for about 45 seconds. An access point in contact that is dark for any of these reasons shows **Not serving**. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected.
+An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It also starts with its Wi-Fi off and its ports cut after a restart, and goes dark if it cannot apply a change for about 45 seconds. An access point in contact that is dark for any of these reasons shows **Not serving**. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected. Each stretch an access point spends not serving, however short, is recorded in the main router's activity log with how long it lasted and why.
 
-If an access point stays out of contact, check its power and the cable to the main router or switch, and on a switch, that its port is set up as described in [An Access Point Behind the Switch](managed-switch.md#an-access-point-behind-the-switch). An access point has no settings page of its own. If unplugging its power for a few seconds does not bring it back, factory reset it with its reset button and adopt it again under the same name: it takes over its saved port assignments.
+If an access point stays out of contact, check its power and the cable to the main router or switch, and on a switch, that its port is set up as described in [An Access Point Behind the Switch](managed-switch.md#an-access-point-behind-the-switch). If unplugging its power for a few seconds does not bring it back, factory reset it with its reset button and adopt it again under the same name: it takes over its saved port assignments.
 
 ## Updating Access Points
 
@@ -41,7 +43,7 @@ Run exactly one cable path between any two boxes. An access point's ports are sw
 
 ## Replacing or Removing an Access Point
 
-To remove an access point, click **Remove** on its row. It stops serving its devices and waits to be adopted again, by this or another main router. One that is out of contact when you remove it also waits to be adopted again, as soon as a main router can reach it. To use it as a main router instead, factory reset it.
+To remove an access point, click **Remove** on its row. It stops serving its devices and waits to be adopted again, by this or another main router, with the same sticker password or adoption code. One that is out of contact when you remove it also waits to be adopted again, as soon as a main router can reach it. To use it as a main router instead, or to get a new adoption code, factory reset it.
 
 To replace one, adopt the new router and choose the old one's entry under **Or take over a saved configuration**: the new access point takes over the old one's name and port assignments. Only an access point that is out of contact can be replaced this way. To drop a saved configuration you no longer need, click **Remove** on its row.
 

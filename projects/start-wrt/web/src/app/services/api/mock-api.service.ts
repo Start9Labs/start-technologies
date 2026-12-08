@@ -2340,8 +2340,12 @@ export class MockApiService extends ApiService {
     while (
       (next = this.mockAccessPoints.find(s => s.update?.state === 'queued'))
     ) {
-      next.update = { target, state: 'updating' }
-      await pauseFor(5000)
+      next.update = { target, state: 'queued', stage: 'downloading' }
+      await pauseFor(2000)
+      for (const stage of ['sending', 'installing', 'restarting'] as const) {
+        next.update = { target, state: 'updating', stage }
+        await pauseFor(2000)
+      }
       if (next.live) {
         next.version = target
         next.needsUpdate = false
@@ -2380,6 +2384,13 @@ export class MockApiService extends ApiService {
       c => c.address === params.address,
     )
     if (!candidate) throw new Error('no answer from that address within 5 s')
+    if (params.secret === 'wrong') {
+      throw new RpcError({
+        code: 7,
+        message: 'Incorrect Password',
+        data: { details: 'Wrong adoption code. 4 attempts left.' },
+      } as RPCErrorDetails)
+    }
     this.mockCandidates = this.mockCandidates.filter(c => c !== candidate)
     this.mockAccessPoints = this.mockAccessPoints
       .filter(s => s.name !== params.name)

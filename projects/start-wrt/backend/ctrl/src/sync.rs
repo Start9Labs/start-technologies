@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::access_points::{
-    AccessPoint, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
+    AccessPoint, AdminLogin, ApUpdateState, BandPolicy, Interruption, InterruptionCause,
+    InterruptionMark, InterruptionReport, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
 };
 use crate::ap::ADMIN_VLAN;
 use crate::lan_guard::{self, RaGrant};
@@ -59,19 +60,44 @@ pub struct Inputs {
     /// The Wi-Fi blackout schedule is in a window.
     pub blackout: bool,
     pub ra_grants: Vec<RaGrant>,
+    pub login: Option<AdminLogin>,
+    pub zonename: Option<String>,
 }
 
 async fn gather() -> Result<Inputs, Error> {
     let ctx = ServerContext::default();
     let wifi = crate::wifi::get(ctx.clone()).await?;
     let arena = uciedit::Arena::new();
-    let cfgs = uciedit::parse_all("/etc/config", &arena, &["startwrt", "dhcp"]).await?;
+    let cfgs = uciedit::parse_all("/etc/config", &arena, &["startwrt", "dhcp", "system"]).await?;
     let blackout = crate::wifi::inside_window(std::path::Path::new("/etc/config")).await?;
     Ok(Inputs {
         wifi,
         profiles: crate::profiles::list_config(ctx, &cfgs)?,
         blackout,
         ra_grants: lan_guard::ra_allow_grants(&cfgs).into_iter().collect(),
+        login: admin_login(
+            std::path::Path::new(crate::auth::SHADOW_PATH),
+            std::path::Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
+        ),
+        zonename: crate::system::zonename(&cfgs["system"]),
+    })
+}
+
+/// The main router's login; none while it has no root password.
+fn admin_login(shadow: &std::path::Path, authorized_keys: &std::path::Path) -> Option<AdminLogin> {
+    let root_hash = crate::auth::get_shadow_hash(shadow, "root")
+        .ok()
+        .flatten()?;
+    let ssh_keys = std::fs::read_to_string(authorized_keys)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    Some(AdminLogin {
+        root_hash,
+        ssh_keys,
     })
 }
 
@@ -143,6 +169,8 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
         bands: band_policies(&inputs.wifi),
         blackout: inputs.blackout,
         ra_grants: inputs.ra_grants.clone(),
+        login: inputs.login.clone(),
+        zonename: inputs.zonename.clone(),
     }
 }
 
@@ -196,6 +224,7 @@ pub fn merge_status(into: &mut AccessPoint, from: &AccessPoint) -> bool {
         into.version.clone(),
         into.needs_update,
         into.dark,
+        into.interruptions_seen.clone(),
     );
     into.generation_applied = into.generation_applied.max(from.generation_applied);
     into.inventory = from.inventory.clone();
@@ -203,6 +232,9 @@ pub fn merge_status(into: &mut AccessPoint, from: &AccessPoint) -> bool {
     into.version = from.version.clone();
     into.needs_update = from.needs_update;
     into.dark = from.dark;
+    if from.interruptions_seen.is_some() {
+        into.interruptions_seen = from.interruptions_seen.clone();
+    }
     let after = (
         into.generation_applied,
         into.inventory.clone(),
@@ -210,6 +242,7 @@ pub fn merge_status(into: &mut AccessPoint, from: &AccessPoint) -> bool {
         into.version.clone(),
         into.needs_update,
         into.dark,
+        into.interruptions_seen.clone(),
     );
     clear_stale_failure(into) | (before != after)
 }
@@ -225,6 +258,66 @@ fn clear_stale_failure(ap: &mut AccessPoint) -> bool {
         ap.update = None;
     }
     stale
+}
+
+/// The interruptions a report holds past the recorded mark, and the mark to
+/// record when it moves. A first report only sets the mark.
+fn unseen<'a>(
+    seen: Option<&InterruptionMark>,
+    report: &'a InterruptionReport,
+) -> (Vec<&'a Interruption>, Option<InterruptionMark>) {
+    if report.instance.is_empty() {
+        return (Vec::new(), None);
+    }
+    let last = report.items.last().map_or(0, |i| i.seq);
+    let mark = InterruptionMark {
+        instance: report.instance.clone(),
+        seq: last,
+    };
+    match seen {
+        None => (Vec::new(), Some(mark)),
+        Some(s) if s.instance == report.instance => (
+            report.items.iter().filter(|i| i.seq > s.seq).collect(),
+            (last > s.seq).then_some(mark),
+        ),
+        Some(_) => (report.items.iter().collect(), Some(mark)),
+    }
+}
+
+fn duration_text(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min {} s", secs / 60, secs % 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+fn interruption_text(name: &str, i: &Interruption) -> String {
+    let cause = match i.cause {
+        InterruptionCause::Restart => "it restarted",
+        InterruptionCause::SoftwareRestart => "its software restarted",
+        InterruptionCause::LostMainRouter => "it lost contact with the main router",
+        InterruptionCause::NotApplied => "it had not applied the main router's configuration",
+        InterruptionCause::NeedsUpdate => "it needed a firmware update",
+    };
+    let mut text = format!(
+        "Access point '{name}' was not serving for {}: {cause}",
+        duration_text(i.duration_secs)
+    );
+    if i.ended_secs_ago >= 60 {
+        text += &format!(" (serving again {} ago)", duration_text(i.ended_secs_ago));
+    }
+    text
+}
+
+fn log_interruption(name: &str, i: &Interruption) {
+    crate::activity::log(
+        "access-point",
+        "interrupted",
+        false,
+        &interruption_text(name, i),
+        None,
+    );
 }
 
 /// A push whose request failed; the access point may have applied it anyway.
@@ -362,6 +455,14 @@ pub async fn tick(
                 if clear_stale_failure(ap) {
                     changed = true;
                 }
+                let (ended, mark) = unseen(ap.interruptions_seen.as_ref(), &status.interruptions);
+                for i in ended {
+                    log_interruption(&ap.name, i);
+                }
+                if mark.is_some() {
+                    ap.interruptions_seen = mark;
+                    changed = true;
+                }
                 if !status.needs_sync {
                     if let Some(delivered) = pusher.confirmed(&ap.name, ap.generation_applied) {
                         log_pushed(&ap.name, delivered);
@@ -456,6 +557,7 @@ mod tests {
             target: env!("CARGO_PKG_VERSION").into(),
             state: ApUpdateState::Failed,
             message: Some("x".into()),
+            stage: None,
         });
         let mut s = ap();
         s.version = env!("CARGO_PKG_VERSION").into();
@@ -560,7 +662,85 @@ mod tests {
             profiles: vec![admin, guest],
             blackout: false,
             ra_grants: Vec::new(),
+            login: None,
+            zonename: None,
         }
+    }
+
+    fn interruption(seq: u64, cause: InterruptionCause) -> Interruption {
+        Interruption {
+            seq,
+            ended_secs_ago: 5,
+            duration_secs: 37,
+            cause,
+        }
+    }
+
+    #[test]
+    fn each_interruption_is_logged_once_across_restarts_of_either_side() {
+        let report = |instance: &str, items: Vec<Interruption>| InterruptionReport {
+            instance: instance.into(),
+            items,
+        };
+        let first = report("a", vec![interruption(1, InterruptionCause::Restart)]);
+        let (ended, mark) = unseen(None, &first);
+        assert!(ended.is_empty());
+        let mark = mark.unwrap();
+        assert_eq!(unseen(Some(&mark), &first), (Vec::new(), None));
+        let later = report(
+            "a",
+            vec![
+                interruption(1, InterruptionCause::Restart),
+                interruption(2, InterruptionCause::LostMainRouter),
+            ],
+        );
+        let (ended, mark) = unseen(Some(&mark), &later);
+        assert_eq!(ended, [&later.items[1]]);
+        let mark = mark.unwrap();
+        let restarted = report("b", vec![interruption(1, InterruptionCause::Restart)]);
+        let (ended, mark) = unseen(Some(&mark), &restarted);
+        assert_eq!(ended, [&restarted.items[0]]);
+        assert_eq!(mark.unwrap().instance, "b");
+        assert_eq!(unseen(None, &report("", Vec::new())), (Vec::new(), None));
+    }
+
+    #[test]
+    fn an_interruption_reads_as_how_long_and_why() {
+        assert_eq!(
+            interruption_text("garage", &interruption(1, InterruptionCause::Restart)),
+            "Access point 'garage' was not serving for 37 s: it restarted"
+        );
+        let earlier = Interruption {
+            ended_secs_ago: 3725,
+            duration_secs: 95,
+            ..interruption(2, InterruptionCause::LostMainRouter)
+        };
+        assert_eq!(
+            interruption_text("garage", &earlier),
+            "Access point 'garage' was not serving for 1 min 35 s: it lost contact with the main router (serving again 1 h 2 min ago)"
+        );
+    }
+
+    #[test]
+    fn the_main_routers_login_reaches_every_access_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let shadow = dir.path().join("shadow");
+        let keys = dir.path().join("authorized_keys");
+        std::fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
+        assert!(admin_login(&shadow, &keys).is_none());
+        std::fs::write(&shadow, "root:$6$s$h:0:0:99999:7:::\n").unwrap();
+        std::fs::write(&keys, "ssh-ed25519 AAAA one\n\n# note\nssh-rsa BBBB two\n").unwrap();
+        let login = admin_login(&shadow, &keys).unwrap();
+        assert_eq!(login.root_hash, "$6$s$h");
+        assert_eq!(login.ssh_keys, ["ssh-ed25519 AAAA one", "ssh-rsa BBBB two"]);
+        let inputs = Inputs {
+            login: Some(login.clone()),
+            zonename: Some("America/Denver".into()),
+            ..inputs()
+        };
+        let snapshot = build(&inputs, &ap(), 1);
+        assert_eq!(snapshot.login, Some(login));
+        assert_eq!(snapshot.zonename.as_deref(), Some("America/Denver"));
     }
 
     #[tokio::test]

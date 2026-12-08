@@ -212,8 +212,9 @@ pub enum Reject {
 impl std::fmt::Display for Reject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::BadProof { remaining: 1 } => f.write_str("wrong secret (1 attempt left)"),
             Self::BadProof { remaining } => {
-                write!(f, "wrong password or code ({remaining} attempts left)")
+                write!(f, "wrong secret ({remaining} attempts left)")
             }
             Self::Locked { retry_after_secs } => {
                 write!(

@@ -11,7 +11,7 @@ use std::future::ready;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ConnectInfo;
 use axum::response::IntoResponse;
@@ -122,6 +122,7 @@ async fn status_handler(_ctx: ServerContext, p: StatusParams) -> Result<TunnelSt
         needs_update: crate::ap::needs_update(),
         update: AP_UPDATE.lock().unwrap().clone(),
         platform: crate::registry::device_info::detect_platform(),
+        interruptions: crate::liveness::interruption_report(Instant::now()),
     })
 }
 
@@ -158,6 +159,7 @@ async fn update_handler(
         target: order.target_version.clone(),
         state: ApUpdateState::Updating,
         message: None,
+        stage: None,
     });
     *pending = Some(order);
     Ok(())
@@ -242,6 +244,7 @@ fn update_failed(target: &str, message: &str) {
         target: target.to_string(),
         state: ApUpdateState::Failed,
         message: Some(message.to_string()),
+        stage: None,
     });
 }
 

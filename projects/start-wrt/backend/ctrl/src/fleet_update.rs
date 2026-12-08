@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::access_points::{self, AccessPoint, ApUpdate, ApUpdateState, RouterRole, TunnelStatus};
+use crate::access_points::{
+    self, AccessPoint, ApUpdate, ApUpdateStage, ApUpdateState, RouterRole, TunnelStatus,
+};
 use crate::prelude::*;
 
 const POLL: Duration = Duration::from_secs(5);
@@ -58,6 +60,7 @@ fn queued(target: &str) -> Option<ApUpdate> {
         target: target.to_string(),
         state: ApUpdateState::Queued,
         message: None,
+        stage: None,
     })
 }
 
@@ -206,6 +209,7 @@ fn failed(target: &str, message: String) -> Option<ApUpdate> {
         target: target.to_string(),
         state: ApUpdateState::Failed,
         message: Some(message),
+        stage: None,
     })
 }
 
@@ -469,6 +473,12 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         .map(|s| s.platform)
         .filter(|p| !p.is_empty())
         .unwrap_or_else(crate::registry::device_info::detect_platform);
+    fleet
+        .set_update(
+            name,
+            staged(target, ApUpdateState::Queued, ApUpdateStage::Downloading),
+        )
+        .await;
     let image = fleet
         .image(&platform, target, &version)
         .await
@@ -476,11 +486,7 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
     fleet
         .set_update(
             name,
-            Some(ApUpdate {
-                target: target.to_string(),
-                state: ApUpdateState::Updating,
-                message: None,
-            }),
+            staged(target, ApUpdateState::Updating, ApUpdateStage::Sending),
         )
         .await;
     if let Err(e) = fleet.deliver(addr, target, &image).await {
@@ -493,6 +499,15 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
     await_return(fleet, name, addr, target).await
 }
 
+fn staged(target: &str, state: ApUpdateState, stage: ApUpdateStage) -> Option<ApUpdate> {
+    Some(ApUpdate {
+        target: target.to_string(),
+        state,
+        message: None,
+        stage: Some(stage),
+    })
+}
+
 /// An uncertain delivery may already be flashing; it owns this return wait.
 async fn await_return<F: Fleet>(
     fleet: &F,
@@ -501,15 +516,31 @@ async fn await_return<F: Fleet>(
     target: &str,
 ) -> Result<(), Stop> {
     let deadline = Instant::now() + RETURN_WAIT;
+    let mut shown = None;
     loop {
         tokio::time::sleep(POLL).await;
         if !fleet.registry().iter().any(|s| s.name == name) {
             return Err(Stop::Skip(REMOVED.into()));
         }
-        if let Ok(status) = fleet.status(addr, name).await {
-            if caught_up(&status.version, status.needs_update, target) {
-                return Ok(());
-            }
+        let status = fleet.status(addr, name).await;
+        if status
+            .as_ref()
+            .is_ok_and(|s| caught_up(&s.version, s.needs_update, target))
+        {
+            return Ok(());
+        }
+        let stage = if status.is_ok() {
+            ApUpdateStage::Installing
+        } else {
+            ApUpdateStage::Restarting
+        };
+        if shown != Some(stage) {
+            shown = Some(stage);
+            fleet
+                .set_update(name, staged(target, ApUpdateState::Updating, stage))
+                .await;
+        }
+        if let Ok(status) = status {
             match status.update {
                 Some(u) if u.state == ApUpdateState::Failed => {
                     return Err(Stop::Skip(
@@ -576,6 +607,7 @@ mod tests {
             target: "1.3.1".into(),
             state: ApUpdateState::Updating,
             message: None,
+            stage: None,
         });
         let q = mark_queued(&mut reg, &[], "1.3.1").unwrap();
         assert_eq!(q, vec!["a"]);
@@ -637,6 +669,8 @@ mod tests {
         broken_platforms: Vec<String>,
         log: Mutex<Vec<(bool, String, Option<String>)>>,
         booted: Instant,
+        /// Each stage shown, in order, by name.
+        stages: Mutex<Vec<(String, ApUpdateStage)>>,
     }
 
     const FROM: &str = "1.3.0";
@@ -671,6 +705,7 @@ mod tests {
                 broken_platforms: Vec::new(),
                 log: Mutex::new(Vec::new()),
                 booted: Instant::now(),
+                stages: Mutex::new(Vec::new()),
             }
         }
 
@@ -742,6 +777,9 @@ mod tests {
         }
 
         async fn set_update(&self, name: &str, update: Option<ApUpdate>) {
+            if let Some(stage) = update.as_ref().and_then(|u| u.stage) {
+                self.stages.lock().unwrap().push((name.to_string(), stage));
+            }
             let mut registry = self.registry.lock().unwrap();
             if let Some(ap) = registry.iter_mut().find(|s| s.name == name) {
                 ap.update = update;
@@ -770,6 +808,7 @@ mod tests {
                 target: TO.into(),
                 state: ApUpdateState::Updating,
                 message: None,
+                stage: None,
             });
             let elapsed = Instant::now() - at;
             if ap.script == Script::FailsBeforeReboot {
@@ -887,6 +926,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_update_shows_each_stage_in_order() {
+        let mut sim = Sim::new(&[("a", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        use ApUpdateStage::*;
+        let stages: Vec<ApUpdateStage> = sim.stages.lock().unwrap().iter().map(|s| s.1).collect();
+        assert_eq!(stages, [Downloading, Sending, Installing, Restarting]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_failure_that_leaves_the_access_point_unchanged_skips_it() {
         use Script::*;
         let mut sim = Sim::new(&[
@@ -990,6 +1038,7 @@ mod tests {
             target: TO.into(),
             state: ApUpdateState::Updating,
             message: None,
+            stage: None,
         });
         simulate(&mut sim).await;
         assert_eq!(sim.delivered_names(), ["a", "b"]);

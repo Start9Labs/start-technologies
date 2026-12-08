@@ -159,6 +159,10 @@ export type AdoptionCode = RpcReturnType<Api, 'access-point.adoption.code'>
 
 export type AccessPoint = RpcReturnType<Api, 'access-point.list'>[number]
 
+export type ApUpdateStage = NonNullable<
+  NonNullable<AccessPoint['update']>['stage']
+>
+
 export type AccessPointSetPorts = RpcParamType<Api, 'access-point.set-ports'>
 
 export type AccessPointUpdate = RpcParamType<Api, 'access-point.update'>

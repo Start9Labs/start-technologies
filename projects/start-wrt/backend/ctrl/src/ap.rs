@@ -3,8 +3,8 @@
 //! An access point bridges its uplink, its Wi-Fi passwords and its access ports
 //! onto the main router's profile VLANs and routes nothing. It holds no setting
 //! of its own: the base layout is written at adoption, and every profile,
-//! password, port assignment and the country is the main router's last
-//! payload. An interface, VLAN or Wi-Fi network the payload did not name is
+//! password, port assignment, the country, the admin login and the time zone
+//! are the main router's last payload. An interface, VLAN or Wi-Fi network the payload did not name is
 //! removed on apply.
 //!
 //! Serving is a state of its UCI, not of the running system: while dark, every
@@ -15,6 +15,7 @@
 //! requires a full apply even at the last recorded generation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use uciedit::openwrt::{
@@ -23,7 +24,7 @@ use uciedit::openwrt::{
 };
 use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
 
-use crate::access_points::{self, RouterRole, SyncSnapshot};
+use crate::access_points::{self, AdminLogin, RouterRole, SyncSnapshot};
 use crate::backhaul::{
     self, ensure_backhaul_interface, ensure_udp_rule, ensure_zone, remove_zone, BACKHAUL_INTERFACE,
     BACKHAUL_ZONE,
@@ -568,6 +569,17 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     if !accept_generation(role.generation, snapshot.generation, needs_sync())? {
         return Ok(());
     }
+    if let Some(login) = &snapshot.login {
+        apply_login(
+            login,
+            Path::new(crate::auth::SHADOW_PATH),
+            Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
+        )
+        .await?;
+    }
+    if let Some(zone) = &snapshot.zonename {
+        crate::system::write_zonename(zone).await?;
+    }
     commit_payload(&STORE, snapshot, &uplink, || async {
         crate::bridge_filters::sync_ap(&uplink, &snapshot.ra_grants).await?;
         reload_all().await
@@ -584,12 +596,64 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether two payloads write the same configuration; the generation aside.
+/// Whether two payloads write the same network and Wi-Fi configuration.
 pub fn same_settings(a: &SyncSnapshot, b: &SyncSnapshot) -> bool {
     SyncSnapshot {
         generation: b.generation,
+        login: b.login.clone(),
+        zonename: b.zonename.clone(),
         ..a.clone()
     } == *b
+}
+
+/// Root's password hash and the SSH keys become the main router's.
+async fn apply_login(
+    login: &AdminLogin,
+    shadow: &Path,
+    authorized_keys: &Path,
+) -> Result<(), Error> {
+    let one_line = |s: &str| !s.contains(['\n', '\r']);
+    let hash = &login.root_hash;
+    if hash.is_empty()
+        || hash.starts_with(['!', '*'])
+        || hash.contains(':')
+        || !one_line(hash)
+        || !login.ssh_keys.iter().all(|k| one_line(k))
+    {
+        return Err(Error::new(
+            eyre!("the main router's admin login is malformed"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if crate::auth::get_shadow_hash(shadow, "root")?.as_ref() != Some(hash) {
+        crate::auth::update_shadow_hash(shadow, "root", hash).await?;
+    }
+    let keys: String = login.ssh_keys.iter().map(|k| format!("{k}\n")).collect();
+    if tokio::fs::read_to_string(authorized_keys)
+        .await
+        .ok()
+        .as_deref()
+        != Some(keys.as_str())
+    {
+        access_points::persist_private(authorized_keys, keys.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+/// Locks a blank root password, which dropbear would accept, until the main
+/// router's login arrives.
+pub(crate) async fn lock_blank_root(shadow: &Path) -> Result<(), Error> {
+    let content = tokio::fs::read_to_string(shadow)
+        .await
+        .with_kind(ErrorKind::Filesystem)?;
+    let blank = content
+        .lines()
+        .find_map(|l| l.strip_prefix("root:"))
+        .is_some_and(|rest| rest.split(':').next() == Some(""));
+    if blank {
+        crate::auth::update_shadow_hash(shadow, "root", "!").await?;
+    }
+    Ok(())
 }
 
 /// Where an access point keeps its configs and the payload it applied last.
@@ -861,7 +925,102 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
             )]),
             blackout: false,
             ra_grants: Vec::new(),
+            login: None,
+            zonename: None,
         }
+    }
+
+    fn login() -> AdminLogin {
+        AdminLogin {
+            root_hash: "$6$salt$hash".into(),
+            ssh_keys: vec!["ssh-ed25519 AAAA admin".into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn the_main_routers_login_replaces_roots_and_the_keys() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let shadow = dir.path().join("shadow");
+        let keys = dir.path().join("dropbear/authorized_keys");
+        std::fs::write(&shadow, "root:!:0:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n").unwrap();
+        apply_login(&login(), &shadow, &keys).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shadow).unwrap(),
+            "root:$6$salt$hash:0:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&keys).unwrap(),
+            "ssh-ed25519 AAAA admin\n"
+        );
+        apply_login(
+            &AdminLogin {
+                ssh_keys: Vec::new(),
+                ..login()
+            },
+            &shadow,
+            &keys,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn a_blank_or_malformed_login_is_refused() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let shadow = dir.path().join("shadow");
+        let keys = dir.path().join("authorized_keys");
+        std::fs::write(&shadow, "root:!:0:0:99999:7:::\n").unwrap();
+        for root_hash in ["", "!", "*", "$6$a:b", "$6$a\nroot::"] {
+            let bad = AdminLogin {
+                root_hash: root_hash.into(),
+                ..login()
+            };
+            assert!(
+                apply_login(&bad, &shadow, &keys).await.is_err(),
+                "{root_hash:?}"
+            );
+        }
+        let bad = AdminLogin {
+            ssh_keys: vec!["ssh-ed25519 AAAA\nssh-rsa BBBB".into()],
+            ..login()
+        };
+        assert!(apply_login(&bad, &shadow, &keys).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&shadow).unwrap(),
+            "root:!:0:0:99999:7:::\n"
+        );
+        assert!(!keys.exists());
+    }
+
+    #[tokio::test]
+    async fn a_blank_root_is_locked_and_a_set_one_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let shadow = dir.path().join("shadow");
+        std::fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
+        lock_blank_root(&shadow).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shadow).unwrap(),
+            "root:!:0:0:99999:7:::\n"
+        );
+        std::fs::write(&shadow, "root:$6$s$h:0:0:99999:7:::\n").unwrap();
+        lock_blank_root(&shadow).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shadow).unwrap(),
+            "root:$6$s$h:0:0:99999:7:::\n"
+        );
+    }
+
+    #[test]
+    fn a_login_or_time_zone_change_leaves_the_network_settings_alone() {
+        let a = snapshot();
+        let b = SyncSnapshot {
+            generation: a.generation + 1,
+            login: Some(login()),
+            zonename: Some("Europe/Berlin".into()),
+            ..a.clone()
+        };
+        assert!(same_settings(&a, &b));
     }
 
     fn dump(cfgs: &Configs, name: &str) -> String {

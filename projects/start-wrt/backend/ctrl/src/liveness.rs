@@ -15,11 +15,12 @@
 //! age alone would not do either, since a busy session rekeys only every
 //! two to three minutes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::access_points::{self, RouterRole};
+use crate::access_points::{self, Interruption, InterruptionCause, InterruptionReport, RouterRole};
 
 pub const TICK: Duration = Duration::from_secs(5);
 /// One keepalive may be lost; two in a row is dark.
@@ -459,6 +460,106 @@ impl ApGate {
     }
 }
 
+/// How many ended interruptions an access point keeps for its main router.
+const INTERRUPTIONS_KEPT: usize = 32;
+/// A daemon that starts within this of boot counts the boot as its start.
+const BOOT_WINDOW: Duration = Duration::from_secs(300);
+
+/// Interruptions in an access point's serving since its daemon started. It
+/// starts dark, so the first one runs from its start.
+#[derive(Debug)]
+pub struct Outages {
+    instance: String,
+    next_seq: u64,
+    open: Option<(Instant, InterruptionCause)>,
+    ended: VecDeque<(u64, Instant, Duration, InterruptionCause)>,
+}
+
+impl Outages {
+    pub fn new(instance: String, now: Instant, uptime: Duration) -> Self {
+        let open = if uptime < BOOT_WINDOW {
+            (
+                now.checked_sub(uptime).unwrap_or(now),
+                InterruptionCause::Restart,
+            )
+        } else {
+            (now, InterruptionCause::SoftwareRestart)
+        };
+        Self {
+            instance,
+            next_seq: 1,
+            open: Some(open),
+            ended: VecDeque::new(),
+        }
+    }
+
+    /// Records a serving transition. Going dark while already dark keeps the
+    /// first cause.
+    pub fn record(&mut self, serve: bool, cause: InterruptionCause, now: Instant) {
+        if !serve {
+            self.open.get_or_insert((now, cause));
+            return;
+        }
+        let Some((since, cause)) = self.open.take() else {
+            return;
+        };
+        if self.ended.len() == INTERRUPTIONS_KEPT {
+            self.ended.pop_front();
+        }
+        self.ended.push_back((
+            self.next_seq,
+            now,
+            now.saturating_duration_since(since),
+            cause,
+        ));
+        self.next_seq += 1;
+    }
+
+    pub fn report(&self, now: Instant) -> InterruptionReport {
+        InterruptionReport {
+            instance: self.instance.clone(),
+            items: self
+                .ended
+                .iter()
+                .map(|&(seq, ended, duration, cause)| Interruption {
+                    seq,
+                    ended_secs_ago: now.saturating_duration_since(ended).as_secs(),
+                    duration_secs: duration.as_secs(),
+                    cause,
+                })
+                .collect(),
+        }
+    }
+}
+
+static OUTAGES: LazyLock<Mutex<Outages>> = LazyLock::new(|| {
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
+        .map_or(Duration::ZERO, Duration::from_secs_f64);
+    Mutex::new(Outages::new(
+        format!("{}-{}", boot_id.trim(), std::process::id()),
+        Instant::now(),
+        uptime,
+    ))
+});
+
+/// What an access point's status reports of its interruptions.
+pub fn interruption_report(now: Instant) -> InterruptionReport {
+    OUTAGES.lock().unwrap().report(now)
+}
+
+fn dark_cause(r: &ApReading) -> InterruptionCause {
+    if r.needs_update {
+        InterruptionCause::NeedsUpdate
+    } else if r.live {
+        InterruptionCause::NotApplied
+    } else {
+        InterruptionCause::LostMainRouter
+    }
+}
+
 #[derive(Default)]
 struct ApSide {
     main_key: Option<String>,
@@ -480,6 +581,11 @@ impl ApSide {
             self.main_key = role.main_key.clone();
         }
         if !self.settled {
+            if let Err(e) =
+                crate::ap::lock_blank_root(std::path::Path::new(crate::auth::SHADOW_PATH)).await
+            {
+                tracing::error!("liveness: blank root password not locked: {e}");
+            }
             match crate::ap::set_serving(false).await {
                 Ok(()) => self.settled = true,
                 Err(e) => {
@@ -516,6 +622,10 @@ impl ApSide {
             self.gate.revert();
             return;
         }
+        OUTAGES
+            .lock()
+            .unwrap()
+            .record(serve, dark_cause(&reading), Instant::now());
         log_gate(serve, &reading);
     }
 }
@@ -523,12 +633,12 @@ impl ApSide {
 fn log_gate(serve: bool, r: &ApReading) {
     let message = if serve {
         "The main router is back: Wi-Fi on and access ports restored"
-    } else if r.needs_update {
-        "The main router's configuration needs newer firmware: Wi-Fi off and access ports cut until this access point is updated"
-    } else if r.live {
-        "Configuration from the main router is not applied: Wi-Fi off and access ports cut until it is"
     } else {
-        "Lost the main router: Wi-Fi off and access ports cut until it is back"
+        match dark_cause(r) {
+            InterruptionCause::NeedsUpdate => "The main router's configuration needs newer firmware: Wi-Fi off and access ports cut until this access point is updated",
+            InterruptionCause::NotApplied => "Configuration from the main router is not applied: Wi-Fi off and access ports cut until it is",
+            _ => "Lost the main router: Wi-Fi off and access ports cut until it is back",
+        }
     };
     if serve {
         tracing::info!("liveness: {message}");
@@ -547,6 +657,89 @@ fn log_gate(serve: bool, r: &ApReading) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_access_point_reports_each_ended_interruption_once_numbered() {
+        let t0 = Instant::now() + Duration::from_secs(1000);
+        let mut o = Outages::new("boot-1".into(), t0, Duration::from_secs(20));
+        assert!(o.report(t0).items.is_empty());
+        o.record(
+            true,
+            InterruptionCause::LostMainRouter,
+            t0 + Duration::from_secs(17),
+        );
+        o.record(
+            false,
+            InterruptionCause::LostMainRouter,
+            t0 + Duration::from_secs(100),
+        );
+        o.record(
+            false,
+            InterruptionCause::NotApplied,
+            t0 + Duration::from_secs(105),
+        );
+        o.record(
+            true,
+            InterruptionCause::NotApplied,
+            t0 + Duration::from_secs(130),
+        );
+        o.record(
+            true,
+            InterruptionCause::NotApplied,
+            t0 + Duration::from_secs(140),
+        );
+        let report = o.report(t0 + Duration::from_secs(200));
+        assert_eq!(report.instance, "boot-1");
+        assert_eq!(
+            report.items,
+            [
+                Interruption {
+                    seq: 1,
+                    ended_secs_ago: 183,
+                    duration_secs: 37,
+                    cause: InterruptionCause::Restart,
+                },
+                Interruption {
+                    seq: 2,
+                    ended_secs_ago: 70,
+                    duration_secs: 30,
+                    cause: InterruptionCause::LostMainRouter,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_daemon_started_long_after_boot_counts_from_its_start() {
+        let t0 = Instant::now();
+        let mut o = Outages::new("x".into(), t0, BOOT_WINDOW * 10);
+        o.record(
+            true,
+            InterruptionCause::LostMainRouter,
+            t0 + Duration::from_secs(12),
+        );
+        let item = &o.report(t0 + Duration::from_secs(12)).items[0];
+        assert_eq!(item.cause, InterruptionCause::SoftwareRestart);
+        assert_eq!(item.duration_secs, 12);
+    }
+
+    #[test]
+    fn an_access_point_keeps_its_latest_interruptions() {
+        let t0 = Instant::now();
+        let mut o = Outages::new("x".into(), t0, BOOT_WINDOW);
+        for i in 0..(INTERRUPTIONS_KEPT as u64 + 5) {
+            let at = t0 + Duration::from_secs(i * 10);
+            o.record(false, InterruptionCause::LostMainRouter, at);
+            o.record(
+                true,
+                InterruptionCause::LostMainRouter,
+                at + Duration::from_secs(1),
+            );
+        }
+        let items = o.report(t0).items;
+        assert_eq!(items.len(), INTERRUPTIONS_KEPT);
+        assert_eq!(items.last().unwrap().seq, INTERRUPTIONS_KEPT as u64 + 5);
+    }
 
     const DUMP: &str = "PRIV=\tPUB=\t51900\toff\n\
         APKEY=\tPSK=\t[fe80::1%br-lan.4094]:51899\t10.42.1.2/32\t1700000000\t1234\t5678\t25\n";

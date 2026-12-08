@@ -1,3 +1,4 @@
+import { DatePipe } from '@angular/common'
 import { Component, inject, input } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
@@ -12,11 +13,19 @@ import {
 import { filter } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
-import { AccessPoint } from 'src/app/services/api/api.service'
+import { i18nKey } from 'src/app/i18n/i18n.providers'
+import { AccessPoint, ApUpdateStage } from 'src/app/services/api/api.service'
 
 import { AccessPointsService } from './service'
 
 const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
+
+const STAGE = {
+  downloading: 'Downloading',
+  sending: 'Sending to the access point',
+  installing: 'Installing',
+  restarting: 'Restarting',
+} as const satisfies Record<ApUpdateStage, i18nKey>
 
 @Component({
   selector: '[accessPoints]',
@@ -38,6 +47,7 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
         <tr>
           <td tuiTd>
             <strong>{{ item.name }}</strong>
+            <div class="g-secondary">{{ item.mgmtAddress }}</div>
           </td>
           <td tuiTd>
             @if (!item.live) {
@@ -79,10 +89,17 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
               <div class="g-secondary">
                 @switch (update.state) {
                   @case ('queued') {
-                    {{ 'Waiting to update' | i18n }}
+                    @if (update.stage === 'downloading') {
+                      {{ 'Downloading' | i18n }} v{{ update.target }}...
+                    } @else {
+                      {{ 'Waiting to update' | i18n }}
+                    }
                   }
                   @case ('updating') {
                     {{ 'Updating to' | i18n }} v{{ update.target }}...
+                    @if (update.stage; as stage) {
+                      <div>{{ STAGE[stage] | i18n }}</div>
+                    }
                   }
                   @case ('failed') {
                     {{ 'Update failed' | i18n }}: {{ update.message }}
@@ -131,6 +148,12 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
             @for (row of wifiByProfile(item); track row.name) {
               <div class="g-secondary">
                 {{ row.name }}: {{ row.count }} {{ 'on Wi-Fi' | i18n }}
+              </div>
+            }
+            @if (!item.live && item.lastSeen) {
+              <div class="g-secondary">
+                {{ 'Last seen' | i18n }}
+                {{ item.lastSeen * 1000 | date: 'short' }}
               </div>
             }
           </td>
@@ -195,10 +218,12 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' } as const
     TuiDropdown,
     FormsModule,
     Placeholder,
+    DatePipe,
     i18nPipe,
   ],
 })
 export class AccessPointsTable {
+  protected readonly STAGE = STAGE
   protected readonly service = inject(AccessPointsService)
   private readonly dialogs = inject(TuiResponsiveDialogService)
   private readonly i18n = inject(i18nPipe)
@@ -251,7 +276,7 @@ export class AccessPointsTable {
         label: this.i18n.transform('Remove Access Point'),
         data: {
           content: this.i18n.transform(
-            'It stops serving its devices and waits to be adopted again.',
+            'It stops serving its devices and waits to be adopted again with the same adoption code, or its sticker Wi-Fi password. If you no longer have the code, factory reset it to show a new one on its setup page. A factory reset is also the only way to use it as a main router.',
           ),
           yes: this.i18n.transform('Remove'),
           no: this.i18n.transform('Cancel'),

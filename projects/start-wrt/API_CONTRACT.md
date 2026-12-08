@@ -2633,10 +2633,13 @@ invalidates the cached payload before writing configuration and restores it afte
 An incomplete apply reports `needsSync`, accepts a full apply at the last committed generation, and
 counts as behind for the serving gate), `status` (params `{ mainGeneration, mainFormat }`; returns
 `TunnelStatus { generation, needsSync, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
-update, platform }`, where
+update, platform, interruptions }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
 `{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
-name, `format` the newest payload format the access point reads, `update` its own firmware update while one runs or after one failed, and `platform` its board),
+name, `format` the newest payload format the access point reads, `update` its own firmware update while one runs or after one failed, `platform` its board, and `interruptions`
+`{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 stretches in which it did not serve since its daemon
+started, `cause` being `restart`, `softwareRestart`, `lostMainRouter`, `notApplied` or `needsUpdate`; the main router writes each one it
+has not recorded (`AccessPoint.interruptionsSeen`) to its activity log, and records only the mark from an access point's first report),
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as
 `PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
@@ -2657,7 +2660,8 @@ newer format, by `status` or `apply`, writes `/etc/startwrt/needs-update`
 dark with its tunnel up; the main router marks it `needsUpdate` and stops pushing to it. Older firmware
 that reads the format keeps serving. `access-point.update` queues access points (`AccessPoint.update`
 `{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
-them, starting once the main router has been up 3 minutes: wait up to 10 minutes for the access
+them, starting once the main router has been up 3 minutes (`stage` reports `downloading`, `sending`, `installing` and
+`restarting` as it goes): wait up to 10 minutes for the access
 point to be in contact, fetch the main router's own version for the access point's platform from the
 main router's update source (eligibility checked for each access point's source version, with image bytes
 kept once per board and version per sequence and checked against the selected commitment;
@@ -2675,6 +2679,9 @@ The request of an update with `updateAccessPoints` is kept until the access poin
 its firewall admits only the management tunnel and adoption traffic on the backhaul. The main router
 has no forwarding into the tunnel zone, so nothing but the main router itself reaches an access
 point's RPC server or web interface; the main router manages it only through the tunnel API above.
+Its root password hash and SSH keys are the main router's, carried in every payload, and a blank root
+password is locked from adoption on, so an admin reaches its SSH by jumping through the main router
+(`ssh -J root@<main router> root@<mgmtAddress>`) with the main router's credentials.
 
 **Fresh and reset routers.** A router with no password yet runs the candidate listener on its WAN
 port, opening UDP 8719 from link-local addresses there, so one that hears a main router joins it
@@ -2740,8 +2747,10 @@ struct AccessPoint {
     needsUpdate: bool,                     // it cannot read the main router's payload format; dark until updated
     dark: Option<bool>,                    // it reported its radios off and access ports cut; null before it reported
     update: Option<ApUpdate>,              // its firmware update, queued until back on the new version
+    interruptionsSeen: Option<InterruptionMark>, // { instance, seq }: the last interruption its activity log records
 }
-struct ApUpdate { target: String, state: String, message: Option<String> } // "queued" | "updating" | "failed"
+struct ApUpdate { target: String, state: String, message: Option<String>, stage: Option<String> }
+// state: "queued" | "updating" | "failed"; stage: "downloading" (queued) | "sending" | "installing" | "restarting"
 struct ClientInfo { mac: String, via: String, vlan: Option<u16> }
 struct Inventory { ports: Vec<PortInfo>, radios: Vec<RadioInfo> }
 struct PortInfo { name: String, uplink: bool, link: bool }
@@ -2839,6 +2848,8 @@ struct SyncSnapshot {
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
     raGrants: Vec<RaGrant>,                // { vlan, mac }: exemptions from router-advertisement filtering on the named VLAN
+    login: Option<AdminLogin>,             // { rootHash, sshKeys }: the main router's root crypt hash and authorized_keys lines; none while it has no password
+    zonename: Option<String>,              // the main router's IANA time zone
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
 // access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and
@@ -2848,7 +2859,9 @@ struct SyncSnapshot {
 // broadcasting as the payload says) and firewall (no LAN or WAN zone), then reloads network,
 // firewall, dnsmasq and wifi. While dark it writes the same with every radio disabled and every
 // access port's device disabled; resuming writes the stored payload back. A port assigned no
-// profile stays disabled.
+// profile stays disabled. `login` replaces root's hash in /etc/shadow and /etc/dropbear/authorized_keys
+// (a blank, locked or multi-line value is refused), and `zonename` sets the time zone, before the
+// network apply; neither alone rewrites network or Wi-Fi.
 ```
 
 Format 2 carries profile-scoped router-advertisement grants. The access point renders its guard
@@ -2868,7 +2881,7 @@ struct Candidate {
     version: String,
     hasSticker: bool,       // true: the secret is its sticker Wi-Fi password; false: a code
     model: String,          // its board model, e.g. "spacemit k1-x deb1 board"; "" if unknown
-    lanMac: String,         // its LAN bridge's MAC address, uppercase; "" if unknown
+    lanMac: String,         // its first wired LAN port's MAC address, uppercase; "" if unknown
     lastSeenSecs: u64,
 }
 // Vec<Candidate>. Routers waiting to be adopted that answered the main router's link-local
@@ -2914,9 +2927,9 @@ struct AdoptResponse { name: String, accessPointKey: String, interface: String }
 // UDP 51899 for the main router's own handshakes, with its default route, resolver and time source
 // inside the tunnel. A released access point is adopted again the same way, on its backhaul.
 // Errors: InvalidRequest (a name outside the rule), Duplicate (the name's access point is in
-// contact, or the candidate's key is already adopted), IncorrectPassword (wrong secret; the
-// message says how many attempts remain), RateLimited (5 failures -> 60 s cooldown, on either
-// side), Timeout (no answer in 5 s).
+// contact, or the candidate's key is already adopted), IncorrectPassword ("Wrong adoption code. 4
+// attempts left.", or "Wrong sticker Wi-Fi password. …"), RateLimited (5 failures -> 60 s cooldown,
+// on either side; the fifth failure's message also says the secret was wrong), Timeout (no answer in 5 s).
 ```
 
 ### `access-point.adoption.code`

@@ -112,6 +112,7 @@ export type AdoptParamsInput = z.input<typeof schemas.AdoptParams>
 export type AdoptResponse = z.output<typeof schemas.AdoptResponse>
 export type AnyVerifyingKeyInput = z.input<typeof schemas.AnyVerifyingKey>
 export type ApChannel = z.output<typeof schemas.ApChannel>
+export type ApUpdateStage = z.output<typeof schemas.ApUpdateStage>
 export type ApUpdateState = z.output<typeof schemas.ApUpdateState>
 
 /**
@@ -205,6 +206,11 @@ export type Guid = z.output<typeof schemas.Guid>
  */
 export type HasUnenrolledKeys = z.output<typeof schemas.HasUnenrolledKeys>
 export type InjectedDnsRecord = z.output<typeof schemas.InjectedDnsRecord>
+
+/**
+ * One run of the access point's daemon and an interruption in it.
+ */
+export type InterruptionMark = z.output<typeof schemas.InterruptionMark>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
 export type Ipv4Reservation = z.output<typeof schemas.Ipv4Reservation>
 export type LanIpv4Response = z.output<typeof schemas.LanIpv4Response>

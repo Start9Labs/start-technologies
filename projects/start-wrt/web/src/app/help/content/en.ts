@@ -1,6 +1,50 @@
 // prettier-ignore
 /** English help content (source of truth, eager). Route -> markdown. */
 export const HELP_EN: Record<string, string> = {
+  '/access-points': `## Access Points
+
+Other StartWRT routers adopted as access points extend your Wi-Fi and profiles. Every setting an access point runs comes from this router: the Wi-Fi network and passwords, the country, the profiles, its port assignments, the time zone and the admin login.
+
+### Waiting to be adopted
+
+A new or factory-reset StartWRT router appears here once its WAN port is cabled to a port set to **Delegate**, directly or through a managed switch. Click **Adopt**, give it a short name, and enter its sticker Wi-Fi password or the adoption code its setup page shows.
+
+### Status
+
+**In contact** means it serves your network. **Not serving** means it is in contact but has its Wi-Fi off and its ports cut: it is starting up, catching up with a change, or needs an update. **Out of contact** means it has not answered for about 45 seconds, and it turns its Wi-Fi off and cuts its ports until it is back. \`Settings > Activity\` records every interruption, with how long it lasted and why.
+
+### Ports
+
+Choose a profile for each of its Ethernet ports, or **Off**. Its WAN port is the cable to this router and cannot be assigned.
+
+### Devices
+
+The devices connected through it, by profile. For an access point out of contact, the counts are from when it was last seen.
+
+### Updates
+
+An access point running older firmware than this router shows **Update available**. One too old to carry this router's settings shows **Update required** and stays dark until it is updated. Updates run one at a time, and the row shows each stage.
+
+### SSH
+
+An access point accepts this router's admin password and SSH keys. It is reachable only through this router: connect with \`ssh -J root@<this router's address> root@<access point address>\`, using the address under the access point's name.
+
+### Remove
+
+It stops serving and waits to be adopted again, with the same adoption code or its sticker Wi-Fi password. To use it as a main router, factory reset it.`,
+  '/access-points/dialog': `## Adopt Access Point
+
+### Name
+
+A short name: up to 11 lowercase letters, digits and dashes. It appears with the devices connected through the access point, for example \`Wi-Fi 2.4GHz (garage)\`.
+
+### Taking over a saved configuration
+
+To replace an access point that is out of contact, choose its name under **Or take over a saved configuration**: the new access point keeps that name and its port assignments. Any other name adopts a new access point. The line beside **Adopt** says which will happen.
+
+### Sticker Wi-Fi password or adoption code
+
+Enter the Wi-Fi password printed on the router's sticker or, on a board without one, the code its setup page shows. A router that was an access point before keeps the code it had then; factory reset it to show a new one. Five wrong attempts pause adoption for a minute.`,
   '/devices': `## Devices
 
 View and manage all devices on your network. Online devices are currently connected, offline devices have connected before but aren't active now.

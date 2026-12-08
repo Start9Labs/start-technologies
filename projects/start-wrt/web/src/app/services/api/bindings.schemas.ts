@@ -119,6 +119,16 @@ export const ApChannel: z.ZodObject<{
 }).meta({
   id: 'ApChannel',
 })
+export const ApUpdateStage: z.ZodEnum<{
+  downloading: 'downloading'
+  sending: 'sending'
+  installing: 'installing'
+  restarting: 'restarting'
+}> = /* @__PURE__ */ z
+  .enum(['downloading', 'sending', 'installing', 'restarting'])
+  .meta({
+    id: 'ApUpdateStage',
+  })
 export const ApUpdateState: z.ZodEnum<{
   queued: 'queued'
   updating: 'updating'
@@ -308,7 +318,7 @@ export const Candidate: z.ZodObject<{
    */
   model: z.ZodString
   /**
-   * The MAC address the router reports for its LAN bridge.
+   * The MAC address of the router's first wired LAN port.
    */
   lanMac: z.ZodString
   lastSeenSecs: z.ZodInt
@@ -332,10 +342,10 @@ export const Candidate: z.ZodObject<{
       'The board model the router reports, e.g. `spacemit k1-x deb1 board`.',
   }),
   /**
-   * The MAC address the router reports for its LAN bridge.
+   * The MAC address of the router's first wired LAN port.
    */
   lanMac: z.string().meta({
-    description: 'The MAC address the router reports for its LAN bridge.',
+    description: "The MAC address of the router's first wired LAN port.",
   }),
   lastSeenSecs: z.int(),
 }).meta({
@@ -892,6 +902,18 @@ export const InjectedDnsRecord: z.ZodObject<{
     }),
 }).meta({
   id: 'InjectedDnsRecord',
+})
+
+/**
+ * One run of the access point's daemon and an interruption in it.
+ */
+export const InterruptionMark: z.ZodObject<{
+  instance: z.ZodString
+  seq: z.ZodInt
+}> = /* @__PURE__ */ object({ instance: z.string(), seq: z.int() }).meta({
+  id: 'InterruptionMark',
+  description:
+    "One run of the access point's daemon and an interruption in it.",
 })
 export const IoFormat: z.ZodEnum<{
   json: 'json'
@@ -2071,6 +2093,10 @@ export const ApUpdate: z.ZodObject<{
    * Why it failed.
    */
   message: z.ZodOptional<z.ZodNullable<z.ZodString>>
+  /**
+   * How far it has got, while it runs.
+   */
+  stage: z.ZodOptional<z.ZodNullable<typeof ApUpdateStage>>
 }> = /* @__PURE__ */ object({
   /**
    * The version it is updating to: the main router's.
@@ -2084,6 +2110,12 @@ export const ApUpdate: z.ZodObject<{
    */
   message: z.string().nullable().optional().meta({
     description: 'Why it failed.',
+  }),
+  /**
+   * How far it has got, while it runs.
+   */
+  stage: ApUpdateStage.nullable().optional().meta({
+    description: 'How far it has got, while it runs.',
   }),
 }).meta({
   id: 'ApUpdate',
@@ -3726,6 +3758,10 @@ export const AccessPoint: z.ZodObject<{
    * Its firmware update, from queued until it is back on the new version.
    */
   update: z.ZodOptional<z.ZodNullable<typeof ApUpdate>>
+  /**
+   * The last interruption in its serving the activity log records.
+   */
+  interruptionsSeen: z.ZodOptional<z.ZodNullable<typeof InterruptionMark>>
 }> = /* @__PURE__ */ object({
   /**
    * Admin-facing label (unique).
@@ -3849,6 +3885,13 @@ export const AccessPoint: z.ZodObject<{
   update: ApUpdate.nullable().optional().meta({
     description:
       'Its firmware update, from queued until it is back on the new version.',
+  }),
+  /**
+   * The last interruption in its serving the activity log records.
+   */
+  interruptionsSeen: InterruptionMark.nullable().optional().meta({
+    description:
+      'The last interruption in its serving the activity log records.',
   }),
 }).meta({
   id: 'AccessPoint',
