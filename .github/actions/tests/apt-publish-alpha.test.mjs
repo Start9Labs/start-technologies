@@ -77,6 +77,36 @@ test('each product comes from its newest master build holding every arch', t => 
   )
 })
 
+test('a dispatched build counts only when marked for alpha', t => {
+  const { result, downloads } = collectFrom(t, [
+    run(1, daysAgo(3), [
+      ...debs('start-cli'),
+      ...debs('start-tunnel'),
+      ...debs('start-registry'),
+    ]),
+    run(2, daysAgo(2), [...debs('start-registry'), 'alpha-debs'], {
+      event: 'workflow_dispatch',
+    }),
+    run(3, daysAgo(1), debs('start-tunnel'), { event: 'workflow_dispatch' }),
+    run(4, daysAgo(1), [...debs('start-cli'), 'alpha-debs'], {
+      event: 'workflow_dispatch',
+      head_branch: 'integration/x',
+    }),
+    run(5, daysAgo(1), [...debs('start-cli'), 'alpha-debs'], {
+      event: 'pull_request',
+    }),
+  ])
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.deepEqual(
+    downloads.sort(),
+    [
+      ...downloaded(1, 'start-cli'),
+      ...downloaded(1, 'start-tunnel'),
+      ...downloaded(2, 'start-registry'),
+    ].sort(),
+  )
+})
+
 test('PR-only activity does not hide complete master artifacts', t => {
   const { result, downloads } = collectFrom(t, [
     run(1, daysAgo(3), [
