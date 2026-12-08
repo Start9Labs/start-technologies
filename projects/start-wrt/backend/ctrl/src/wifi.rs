@@ -2324,7 +2324,10 @@ mod tests {
         let enabled = enabled_radios(&["radio0"]);
         assert!(blackout_action(None, false, &enabled).is_err());
         assert_eq!(blackout_action(None, true, &enabled).unwrap(), Some("down"));
-        assert_eq!(blackout_action(None, false, &BTreeSet::new()).unwrap(), None);
+        assert_eq!(
+            blackout_action(None, false, &BTreeSet::new()).unwrap(),
+            None
+        );
     }
 
     #[test]

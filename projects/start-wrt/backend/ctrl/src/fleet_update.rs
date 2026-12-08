@@ -1231,10 +1231,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn resuming_sends_the_image_after_an_order_without_delivery() {
-        let mut sim = Sim::new(&[
-            ("a", K1, Script::WaitingForImage),
-            ("b", K1, Script::Good),
-        ]);
+        let mut sim = Sim::new(&[("a", K1, Script::WaitingForImage), ("b", K1, Script::Good)]);
         sim.registry.lock().unwrap()[0].update =
             staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
         simulate(&mut sim).await;

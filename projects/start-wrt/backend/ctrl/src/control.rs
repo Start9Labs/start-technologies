@@ -167,7 +167,7 @@ impl FirmwareTransfer {
             ),
             Self::Failed { target, message } => {
                 (target, ApUpdateState::Failed, Some(message.clone()))
-            },
+            }
         };
         Some(ApUpdate {
             target: target.clone(),
@@ -757,7 +757,10 @@ mod tests {
         let mut transfer = FirmwareTransfer::Ordered(order);
         assert_eq!(transfer.status(false).unwrap().state, ApUpdateState::Queued);
         assert!(transfer.take_order().is_some());
-        assert_eq!(transfer.status(true).unwrap().state, ApUpdateState::Updating);
+        assert_eq!(
+            transfer.status(true).unwrap().state,
+            ApUpdateState::Updating
+        );
         assert_eq!(transfer.status(false).unwrap().state, ApUpdateState::Failed);
     }
 
@@ -772,7 +775,10 @@ mod tests {
         transfer = FirmwareTransfer::Ordered(Arc::new(order));
         let next = transfer.take_order().unwrap();
         transfer.fail(&previous, "failed");
-        assert_eq!(transfer.status(true).unwrap().state, ApUpdateState::Updating);
+        assert_eq!(
+            transfer.status(true).unwrap().state,
+            ApUpdateState::Updating
+        );
         transfer.fail(&next, "current failure");
         assert_eq!(
             transfer.status(false).unwrap().message.as_deref(),
