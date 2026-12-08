@@ -8368,7 +8368,7 @@ dependencies = [
 
 [[package]]
 name = "start-cli"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "start-core",
  "tracing",

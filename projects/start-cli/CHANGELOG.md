@@ -9,6 +9,99 @@ Because `start-cli` is a thin client over `start-core`, most user-visible CLI ch
 in `start-core`; record here anything that changes this crate's entrypoint, features, packaging,
 or the CLI's externally observable behavior.
 
+## [3.0.0]
+
+### Added
+
+- Review past backups and their reports with `backup history list`.
+
+- Every server setting the web interface manages can now be managed from `start-cli` as well:
+  - backup targets: `backup target create`, `find`, `rename`, `update-cifs`, `remove`, `inspect` and `convert`
+  - UPS monitoring: `server set-nut`, `clear-nut`, `nut-status`, `nut-scan` and `nut-list-ups`
+  - `server registries refresh`
+  - browser push subscriptions: `notification push list`, `unsubscribe` and `test`
+  - `net dns status`, `net gateway edit` and `server trusted-keys remove-many`
+- `package exec` runs a command in a service container and prints its output.
+
+- Add `--depth`, `--include` and `--exclude` to `db dump` for StartOS, registries and StartTunnel to dump only part of the database.
+
+- Publish private packages: `s9pk publish --private --reader <KEY>` and `registry package add --private` index an s9pk that is hosted encrypted and visible only to admins, the package's publishers, and the listed reader keys. `s9pk encrypt` writes the ciphertext for hosting elsewhere.
+- Manage a registry's labeled reader keys with `registry admin reader` commands.
+- Installs and `registry package download` decrypt private s9pks. `registry package promote` carries each s9pk's privacy and readers to the destination registry, and `registry package version export` prints a version as JSON, including reader keys for admins and the package's publishers.
+
+- Add `server host binding reassign-port` and `package host <PACKAGE> binding <HOST> reassign-port` to change a binding's assigned external port, with `--ssl` selecting its SSL port. The server UI's SSL port remains fixed at 443.
+
+- Add `registry os version edit` to update selected release metadata without replacing omitted fields or re-publishing images.
+
+- Manage a server's connected registries with `server registries list`, `add`, `remove` and `set-os`. `remove` also disconnects the Start9 and Community registries.
+
+- Manage a server's trusted keys with `server trusted-keys list`, `add`, `update` and `remove`.
+
+- Package services that opt into user-managed volumes.
+- Select volumes independently of services for backup, and restore them as new local volumes without replacing existing data. Volume restore prompts for the backup password or reads `BACKUP_PASSWORD`, keeping it out of command arguments.
+- Manage shared volumes with `start-cli volumes`: list, create on the data drive, an external partition or a CIFS share, rename, update CIFS connection details, grant or revoke service access, inspect availability and remove. CIFS passwords are prompted for or read from `CIFS_PASSWORD`.
+
+- Packed s9pks keep the manifest's default locale.
+
+### Changed
+
+- `auth session list` and `auth session kill` are removed. Manage device keys with `auth key list` and `auth key remove <KEY>...`, and StartOS bearer tokens with `auth token list` and `auth token remove <ID>...`. `auth key add <KEY>` enrolls a device key without a password, optionally labeled with `--name` and `--user-agent`.
+
+- Backup commands use registered target IDs instead of `disk-<logicalname>` paths. Add local-folder and drive-folder targets in System → Backups, then use the IDs from `start-cli backup target list`. Existing `cifs-N` registrations keep their IDs.
+
+- Speed up service-package packing on multi-core systems.
+
+- Reject invalid native encrypted-admission CBOR representations before field interpretation.
+
+- Encrypt normal keyed StartOS RPC, its streamed responses and `package attach` sessions, along with registry and Tunnel calls, while retaining GPG-agent identities, proxy/TLS settings and local-token HTTP access.
+- Establish encrypted connections on the first call and reuse them for subsequent calls without silently repeating a possibly executed request.
+- Cancel abandoned keyed RPC requests without interrupting other calls on the same connection.
+- Encrypt state probing, setup, initialization and diagnostic calls and their streams independently of stored keys, preserving diagnostic local-token authorization.
+- Send setup secrets over the encrypted session without an extra public-key exchange.
+- Preserve deployment URL prefixes ending in a slash for RPC and continuation calls.
+- Preserve logical HTTP hostnames and ports when `.local` resolution pins an encrypted RPC or continuation's dial address.
+- Warn on registry CLI server-identity changes without interrupting commands; remember the new verified key while preserving JSON output and exit status.
+- When this computer's clock is wrong, sign encrypted connections to StartOS, StartTunnel and registries again with the server's clock.
+- Show why a server refused an encrypted connection instead of a generic network error.
+
+### Removed
+
+- Remove `start-cli disk list` and the runtime `disk.list` RPC. Automation must read attached drives from the public PatchDB `disks` state instead. Pre-setup `setup disk list` remains available.
+
+- `server update-signers` is removed. Manage StartOS update signers with `server trusted-keys`, setting `--os true` on a key to trust it for StartOS updates.
+
+- Remove the unused headline argument and output column from `registry os version` commands. Add versions with `<VERSION> <RELEASE_NOTES_OR_JSON> <SOURCE_VERSION>`.
+
+### Fixed
+
+- Fix `-H default` and `-r default` to select the configured default host or registry, just as when the flag is omitted.
+
+- `start-cli flash-os` no longer fails on a drive with 4096-byte sectors. A drive with a logical sector size other than 512 or 4096 bytes is refused before its partition table is rewritten.
+
+- Preserve the `.gz` suffix when downloading compressed OS and router images with `registry os asset get`.
+
+- Initialization progress returns failure when initialization fails rather than accepting percentage completion or a closed connection as success.
+- Preserve the actual initialization terminal during normal router replacement rather than reporting a transport failure after successful initialization.
+
+- Follow typed log entries through their actual completion or error, preserving startup admission and ordinary log snapshots.
+
+- Backup and CIFS password prompts read `Backup Password: ` and `CIFS Password: ` instead of the argument help text.
+
+- Preserve floating-point RPC parameter precision when decoding requests.
+
+- Show Docker and Podman build output live when packing service images.
+
+- Report interrupted or failed CLI log, terminal, initialization, update and sideload streams as errors instead of successful completion. System update and sideload progress wait for the actual operation result, including failures after progress reaches 100%.
+- Localize sideload progress, version selection and install errors in all supported languages.
+- Exit promptly when terminal attachments fail while local input remains open.
+- Keep log follows active while receiving the initial backlog.
+
+### Security
+
+- Refuse packages in the legacy v1 s9pk format, whose signature did not protect the package's contents, everywhere except `s9pk convert`. Convert a v1 package you trust with `s9pk convert` before inspecting, editing or sideloading it. Thanks to [tcp-raw](https://github.com/tcp-raw) for reporting this.
+
+- `registry package download` refuses a package that is not the service and version it selected, instead of saving it under the requested name. Thanks to tcp-raw for reporting this.
+
 ## [2.8.0]
 
 ### Added
