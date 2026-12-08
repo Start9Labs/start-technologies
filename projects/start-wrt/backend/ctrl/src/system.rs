@@ -927,6 +927,26 @@ pub(crate) async fn write_zonename(zonename: &str) -> Result<(), Error> {
     .await
 }
 
+/// Whether UCI and the running system both hold this zone.
+async fn zone_in_effect(zonename: &str) -> bool {
+    let Ok(stored) = tokio::process::Command::new("uci")
+        .args(["get", "system.@system[0].zonename"])
+        .invoke(ErrorKind::UciEdit.into())
+        .await
+    else {
+        return false;
+    };
+    if String::from_utf8_lossy(&stored).trim() != zonename {
+        return false;
+    }
+    let Ok(Some(posix_tz)) = resolve_posix_tz(zonename).await else {
+        return false;
+    };
+    tokio::fs::read_to_string("/etc/TZ")
+        .await
+        .is_ok_and(|tz| tz.trim() == posix_tz)
+}
+
 #[instrument(skip_all)]
 pub(crate) async fn set_timezone<C: CtrlContext>(
     ctx: C,
@@ -936,6 +956,9 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
         return Ok(());
     }
 
+    if zone_in_effect(&params.timezone).await {
+        return Ok(());
+    }
     if let Err(e) = write_zonename(&params.timezone).await {
         crate::activity::log(
             "system",
