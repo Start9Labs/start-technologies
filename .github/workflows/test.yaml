@@ -246,6 +246,12 @@ jobs:
           npm --prefix projects/start-sdk ci
       - name: Validate web lockfile
         run: npm ci
+      # `npm ci` accepts a lock entry the build's `npm i` removes.
+      - name: Validate container-runtime lockfile
+        run: |
+          make -C projects/start-sdk bundle
+          npm --prefix projects/start-os/container-runtime i --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- projects/start-os/container-runtime/package-lock.json
       - name: Build PatchDB client
         run: npm run build:patch-db
       - name: Check UI logic
