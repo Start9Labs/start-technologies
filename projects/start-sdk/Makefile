@@ -22,7 +22,7 @@ test: node_modules
 	npm test
 
 clean:
-	rm -rf dist node_modules lib/test/output.ts
+	rm -rf dist node_modules lib/test/output.ts start-sdk.tgz
 
 # Build artifacts only — verification (test/check-fmt) is intentionally NOT a
 # prerequisite so consumers (the OS build) don't re-run the jest suite every
@@ -87,6 +87,12 @@ publish: bundle test check-fmt package.json README.md LICENSE CHANGELOG.md
 
 link: bundle
 	cd dist && npm link
+
+# The built SDK as an npm tarball, which unpublished-sdk.mjs serves before npm has its version.
+start-sdk.tgz: dist/package.json
+	rm -f start9labs-start-sdk-*.tgz
+	npm pack ./dist --pack-destination . --silent > /dev/null
+	mv start9labs-start-sdk-*.tgz $@
 
 # Point the package template's @start9labs/start-sdk pin at this SDK version, so a
 # scaffolded package builds against the release being cut. The template ships no

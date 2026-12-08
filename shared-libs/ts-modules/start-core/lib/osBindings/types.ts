@@ -538,6 +538,16 @@ export type SharedVolumeId = z.output<typeof schemas.SharedVolumeId>
  * A 32-character uppercase base32 volume identity.
  */
 export type SharedVolumeIdInput = z.input<typeof schemas.SharedVolumeId>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKind = z.output<typeof schemas.SharedVolumeKind>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKindInput = z.input<typeof schemas.SharedVolumeKind>
 export type SharedVolumeUnavailableReason = z.output<
   typeof schemas.SharedVolumeUnavailableReason
 >
@@ -556,6 +566,16 @@ export type SignalStrength = z.output<typeof schemas.SignalStrength>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrengthInput = z.input<typeof schemas.SignalStrength>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfo = z.output<typeof schemas.SmbiosInfo>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfoInput = z.input<typeof schemas.SmbiosInfo>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
 export type SshDeleteParams = z.output<typeof schemas.SshDeleteParams>
@@ -773,12 +793,6 @@ export type CreateNotificationParams = z.output<
 >
 export type CreateNotificationParamsInput = z.input<
   typeof schemas.CreateNotificationParams
->
-export type CreateSubcontainerFsParams = z.output<
-  typeof schemas.CreateSubcontainerFsParams
->
-export type CreateSubcontainerFsParamsInput = z.input<
-  typeof schemas.CreateSubcontainerFsParams
 >
 export type CurrentDependencyKind = z.output<
   typeof schemas.CurrentDependencyKind
@@ -1324,6 +1338,16 @@ export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
 
 /**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePath = z.output<typeof schemas.VolumePath>
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
+
+/**
  * A security vulnerability in a range of versions.
  */
 export type Vulnerability = z.output<typeof schemas.Vulnerability>
@@ -1398,6 +1422,12 @@ export type ConversionJob = z.output<typeof schemas.ConversionJob>
  * Latest observed conversion attempt for one target/server backup.
  */
 export type ConversionJobInput = z.input<typeof schemas.ConversionJob>
+export type CreateSubcontainerFsParams = z.output<
+  typeof schemas.CreateSubcontainerFsParams
+>
+export type CreateSubcontainerFsParamsInput = z.input<
+  typeof schemas.CreateSubcontainerFsParams
+>
 export type CurrentDependencyInfo = z.output<
   typeof schemas.CurrentDependencyInfo
 >
@@ -1616,7 +1646,15 @@ export type OsUpdateCache = z.output<typeof schemas.OsUpdateCache>
  * Compatible releases from the selected StartOS update source.
  */
 export type OsUpdateCacheInput = z.input<typeof schemas.OsUpdateCache>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfoInput = z.input<typeof schemas.PackageVersionInfo>
 
 /**

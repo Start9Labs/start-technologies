@@ -41,7 +41,7 @@ type KEYS =
   | 's9pks'
   | 'signers'
   | 'signatures'
-  | 'sourceVersion'
+  | 'canMigrateFrom'
   | 'osVersion'
 
 @Component({

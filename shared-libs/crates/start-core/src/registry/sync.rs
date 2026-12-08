@@ -926,6 +926,12 @@ fn ingest_event(
             (cursor.epoch, revision.id, changed)
         }
     };
+    db.as_public_mut()
+        .as_registry_indexes_mut()
+        .as_idx_mut(url)
+        .or_not_found(lazy_format!("registry index for {url}"))?
+        .as_package_mut()
+        .adopt_legacy_migration_sources(changed.as_ref())?;
     registry_cursors_mut(db)?.insert(
         url,
         &RegistryCursor {

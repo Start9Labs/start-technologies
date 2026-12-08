@@ -821,6 +821,11 @@ export const mockPatchData: DataModel = {
     epp: 'balance_power',
     ram: 8 * 1024 * 1024 * 1024,
     devices: [],
+    smbios: {
+      productName: 'Default string',
+      biosVendor: 'American Megatrends International, LLC.',
+      biosVersion: '5.24',
+    },
     kiosk: true,
     language: 'en_US',
     keyboard: {

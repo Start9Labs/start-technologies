@@ -967,6 +967,14 @@ s9pk.init.start-cli-outdated:
   fr_FR: "start-cli %{running} est en retard sur la version publiée %{published}. Mettez-le à jour avec `apt upgrade` sous Debian, ou en relançant `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
   pl_PL: "start-cli %{running} jest starszy niż opublikowana wersja %{published}. Zaktualizuj go poleceniem `apt upgrade` w Debianie lub uruchamiając ponownie `curl -fsSL https://start9.com/start-cli/install.sh | sh`."
 
+# s9pk/v2/manifest.rs
+s9pk.manifest.identity-mismatch:
+  en_US: "Requested %{id} %{version}, but the package archive is %{actual_id} %{actual_version}"
+  de_DE: "%{id} %{version} wurde angefordert, aber das Paketarchiv ist %{actual_id} %{actual_version}"
+  es_ES: "Se solicitó %{id} %{version}, pero el archivo del paquete es %{actual_id} %{actual_version}"
+  fr_FR: "%{id} %{version} a été demandé, mais l’archive du paquet est %{actual_id} %{actual_version}"
+  pl_PL: "Zażądano %{id} %{version}, ale archiwum pakietu to %{actual_id} %{actual_version}"
+
 # s9pk/v2/pack.rs
 s9pk.pack.git-hash-omitted:
   en_US: "No git commit found in %{path} — building without a commit hash in the manifest. Commit your work (or check that git is set up) to include it."
@@ -1174,6 +1182,20 @@ system.governor-not-available:
   es_ES: "El governor %{governor} no está disponible"
   fr_FR: "Le gouverneur %{governor} n'est pas disponible"
   pl_PL: "Governor %{governor} nie jest dostępny"
+
+system.invalid-keyboard-setting:
+  en_US: "Invalid keyboard setting"
+  de_DE: "Ungültige Tastatureinstellung"
+  es_ES: "Configuración de teclado no válida"
+  fr_FR: "Paramètre de clavier non valide"
+  pl_PL: "Nieprawidłowe ustawienie klawiatury"
+
+system.unsupported-language:
+  en_US: "Unsupported language %{language}"
+  de_DE: "Nicht unterstützte Sprache %{language}"
+  es_ES: "Idioma no compatible: %{language}"
+  fr_FR: "Langue non prise en charge : %{language}"
+  pl_PL: "Nieobsługiwany język %{language}"
 
 system.could-not-get-initial-temperature:
   en_US: "Could not get initial temperature: %{error}"
@@ -2299,6 +2321,13 @@ disk.mount.binding:
   es_ES: "Vinculando %{src} a %{dst}"
   fr_FR: "Liaison de %{src} à %{dst}"
   pl_PL: "Wiązanie %{src} do %{dst}"
+
+install.asset-not-found-on-registry:
+  en_US: "%{registry} does not offer the package asset %{sighash} for %{id} %{version} on this server"
+  de_DE: "%{registry} bietet das Paket-Asset %{sighash} für %{id} %{version} auf diesem Server nicht an"
+  es_ES: "%{registry} no ofrece el recurso de paquete %{sighash} para %{id} %{version} en este servidor"
+  fr_FR: "%{registry} ne propose pas la ressource de paquet %{sighash} pour %{id} %{version} sur ce serveur"
+  pl_PL: "%{registry} nie udostępnia zasobu pakietu %{sighash} dla %{id} %{version} na tym serwerze"
 
 install.invalid-min-max:
   en_US: 'Must be one of "min", "max".'
@@ -4306,11 +4335,11 @@ service.mod.invalid-byte-length-for-signal:
   pl_PL: "nieprawidłowa długość bajtów dla sygnału: %{length}"
 
 service.mod.could-not-parse-etc-passwd:
-  en_US: "Could not parse /etc/passwd for shell: %{contents}"
-  de_DE: "Konnte /etc/passwd für Shell nicht parsen: %{contents}"
-  es_ES: "No se pudo analizar /etc/passwd para shell: %{contents}"
-  fr_FR: "Impossible d'analyser /etc/passwd pour le shell : %{contents}"
-  pl_PL: "Nie można przeanalizować /etc/passwd dla powłoki: %{contents}"
+  en_US: 'Could not find the login shell in /etc/passwd'
+  de_DE: 'Die Login-Shell wurde in /etc/passwd nicht gefunden'
+  es_ES: 'No se encontró la shell de inicio de sesión en /etc/passwd'
+  fr_FR: "Impossible de trouver le shell de connexion dans /etc/passwd"
+  pl_PL: 'Nie znaleziono powłoki logowania w /etc/passwd'
 
 service.mod.could-not-get-etc-passwd:
   en_US: "Could not get the /etc/passwd: %{error}"
@@ -4399,6 +4428,13 @@ service.effects.action.input-not-matches-requires-input:
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
 # service/effects/dependency.rs
+service.effects.dependency.invalid-mount-location:
+  en_US: 'The mount location must resolve below the container root'
+  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
+  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
+  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
+  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
+
 service.effects.dependency.unknown-dependency-kind:
   en_US: "unknown dependency kind %{kind}"
   de_DE: "unbekannter Abhängigkeitstyp %{kind}"
@@ -4411,6 +4447,41 @@ service.effects.dependency.volume-missing:
   es_ES: "el volumen %{volume} de %{package} no existe — ¿está instalado %{package}?"
   fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
   pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
+
+service.effects.subcontainer.invalid-layer-path:
+  en_US: "%{path} cannot be a layer: it lies in the reserved .startos-overlay-work directory"
+  de_DE: "%{path} kann keine Ebene sein: Es liegt im reservierten Verzeichnis .startos-overlay-work"
+  es_ES: "%{path} no puede ser una capa: se encuentra en el directorio reservado .startos-overlay-work"
+  fr_FR: "%{path} ne peut pas être une couche : il se trouve dans le répertoire réservé .startos-overlay-work"
+  pl_PL: "%{path} nie może być warstwą: znajduje się w zarezerwowanym katalogu .startos-overlay-work"
+
+service.effects.subcontainer.invalid-persist-path:
+  en_US: "%{path} cannot be persisted: it must be a subdirectory of its volume outside .startos-overlay-work"
+  de_DE: "%{path} kann nicht persistiert werden: Es muss ein Unterverzeichnis seines Volumes außerhalb von .startos-overlay-work sein"
+  es_ES: "%{path} no se puede persistir: debe ser un subdirectorio de su volumen fuera de .startos-overlay-work"
+  fr_FR: "%{path} ne peut pas être persisté : il doit être un sous-répertoire de son volume en dehors de .startos-overlay-work"
+  pl_PL: "%{path} nie może być utrwalona: musi być podkatalogiem woluminu poza .startos-overlay-work"
+
+service.effects.subcontainer.invalid-volume-path:
+  en_US: "%{path} is not a volume path; expected <volume>:<subpath>"
+  de_DE: "%{path} ist kein Volume-Pfad; erwartet <volume>:<subpath>"
+  es_ES: "%{path} no es una ruta de volumen; se esperaba <volume>:<subpath>"
+  fr_FR: "%{path} n'est pas un chemin de volume ; attendu <volume>:<subpath>"
+  pl_PL: "%{path} nie jest ścieżką woluminu; oczekiwano <volume>:<subpath>"
+
+service.effects.subcontainer.layer-crosses-mount:
+  en_US: "layer %{path} crosses a mount within the volume"
+  de_DE: "Ebene %{path} überschreitet einen Einhängepunkt innerhalb des Volumes"
+  es_ES: "la capa %{path} atraviesa un punto de montaje dentro del volumen"
+  fr_FR: "la couche %{path} traverse un point de montage dans le volume"
+  pl_PL: "warstwa %{path} przechodzi przez punkt montowania wewnątrz woluminu"
+
+service.effects.subcontainer.layer-in-use:
+  en_US: "writable layer %{path} in volume %{volume} overlaps layer %{other} of a live subcontainer or the same request"
+  de_DE: "beschreibbare Ebene %{path} im Volume %{volume} überschneidet sich mit Ebene %{other} eines laufenden Subcontainers oder derselben Anfrage"
+  es_ES: "la capa escribible %{path} en el volumen %{volume} se superpone con la capa %{other} de un subcontenedor activo o de la misma solicitud"
+  fr_FR: "la couche inscriptible %{path} du volume %{volume} chevauche la couche %{other} d'un sous-conteneur actif ou de la même requête"
+  pl_PL: "zapisywalna warstwa %{path} w woluminie %{volume} nakłada się na warstwę %{other} działającego podkontenera lub tego samego żądania"
 
 service.effects.subcontainer.sync.unknown-group:
   en_US: "unknown group: %{group}"
@@ -4425,6 +4496,13 @@ service.effects.subcontainer.sync.unknown-user:
   es_ES: "usuario desconocido: %{user}"
   fr_FR: "utilisateur inconnu : %{user}"
   pl_PL: "nieznany użytkownik: %{user}"
+
+service.effects.subcontainer.volume-not-found:
+  en_US: "volume %{volume} is not declared by this package"
+  de_DE: "Volume %{volume} ist von diesem Paket nicht deklariert"
+  es_ES: "el volumen %{volume} no está declarado por este paquete"
+  fr_FR: "le volume %{volume} n'est pas déclaré par ce paquet"
+  pl_PL: "wolumin %{volume} nie jest zadeklarowany przez ten pakiet"
 
 # service/service_actor.rs
 service.service-actor.error-synchronizing-state:
@@ -5193,6 +5271,13 @@ tunnel.api.invalid-name:
   es_ES: 'Los nombres no pueden estar vacíos ni contener solo espacios, no deben contener caracteres de control y deben tener como máximo %{max} caracteres'
   fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
   pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
+
+tunnel.api.wireguard-apply-failed:
+  en_US: 'The change was saved but could not be fully applied. Restart the StartTunnel service to apply the saved configuration.'
+  de_DE: 'Die Änderung wurde gespeichert, konnte aber nicht vollständig angewendet werden. Starten Sie den StartTunnel-Dienst neu, um die gespeicherte Konfiguration anzuwenden.'
+  es_ES: 'Se guardó el cambio, pero no se pudo aplicar por completo. Reinicie el servicio StartTunnel para aplicar la configuración guardada.'
+  fr_FR: 'La modification a été enregistrée, mais son application est incomplète. Redémarrez le service StartTunnel pour appliquer la configuration enregistrée.'
+  pl_PL: 'Zmiana została zapisana, ale nie udało się jej w pełni zastosować. Uruchom ponownie usługę StartTunnel, aby zastosować zapisaną konfigurację.'
 
 tunnel.forward.pcp.already-auto-dnat-other-client:
   en_US: '%{source} is already an automatic DNAT forward for another client'
@@ -6651,12 +6736,26 @@ help.arg.subcontainer-id:
   fr_FR: "Identifiant du sous-conteneur"
   pl_PL: "Identyfikator podkontenera"
 
+help.arg.subcontainer-layer:
+  en_US: "Read-only layer over the image, as <volume>:<subpath>; repeat to stack, topmost first"
+  de_DE: "Schreibgeschützte Ebene über dem Image als <volume>:<subpath>; wiederholen zum Stapeln, oberste zuerst"
+  es_ES: "Capa de solo lectura sobre la imagen, como <volume>:<subpath>; repetir para apilar, la superior primero"
+  fr_FR: "Couche en lecture seule au-dessus de l'image, sous la forme <volume>:<subpath> ; répéter pour empiler, la plus haute en premier"
+  pl_PL: "Warstwa tylko do odczytu nad obrazem, jako <volume>:<subpath>; powtórz, aby nałożyć, najwyższa pierwsza"
+
 help.arg.subcontainer-name:
   en_US: "Guid of the subcontainer, or a prefix; use --name to select by name"
   de_DE: "Guid des Subcontainers oder ein Präfix davon; --name wählt nach Name aus"
   es_ES: "Guid del subcontenedor, o un prefijo; use --name para seleccionar por nombre"
   fr_FR: "Guid du sous-conteneur, ou un préfixe ; utilisez --name pour sélectionner par nom"
   pl_PL: "Guid podkontenera lub jego prefiks; użyj --name, aby wybrać według nazwy"
+
+help.arg.subcontainer-persist:
+  en_US: "Writable top layer kept after the subcontainer is destroyed, as <volume>:<subpath>"
+  de_DE: "Beschreibbare oberste Ebene, die nach dem Entfernen des Subcontainers erhalten bleibt, als <volume>:<subpath>"
+  es_ES: "Capa superior escribible que se conserva tras destruir el subcontenedor, como <volume>:<subpath>"
+  fr_FR: "Couche supérieure inscriptible conservée après la destruction du sous-conteneur, sous la forme <volume>:<subpath>"
+  pl_PL: "Zapisywalna górna warstwa zachowywana po usunięciu podkontenera, jako <volume>:<subpath>"
 
 help.arg.target-disk:
   en_US: "Target disk for installation"
@@ -9468,6 +9567,13 @@ about.restore-volumes-from-backup:
   es_ES: "Restaurar volúmenes como nuevas copias locales"
   fr_FR: "Restaurer les volumes sous forme de nouvelles copies locales"
   pl_PL: "Przywróć woluminy jako nowe kopie lokalne"
+
+about.rotate-device-wireguard-keys:
+  en_US: "Generate new WireGuard keys for a device and display its new configuration"
+  de_DE: "Neue WireGuard-Schlüssel für ein Gerät erzeugen und seine neue Konfiguration anzeigen"
+  es_ES: "Generar nuevas claves WireGuard para un dispositivo y mostrar su nueva configuración"
+  fr_FR: "Générer de nouvelles clés WireGuard pour un appareil et afficher sa nouvelle configuration"
+  pl_PL: "Wygeneruj nowe klucze WireGuard dla urządzenia i wyświetl jego nową konfigurację"
 
 about.run-service-action:
   en_US: "Run a service action"

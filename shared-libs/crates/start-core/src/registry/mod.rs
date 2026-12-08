@@ -8,6 +8,7 @@ use futures::future::ready;
 use imbl_value::InternedString;
 use rpc_toolkit::{Context, HandlerExt, ParentHandler, Server, from_fn_async};
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 
 use crate::context::CliContext;
 use crate::middleware::auth::Auth;
@@ -15,6 +16,7 @@ use crate::middleware::auth::session::RpcSessionUpgrader;
 use crate::middleware::cors;
 use crate::net::http::request_authority;
 use crate::net::static_server::{bad_request, not_found, server_error};
+use crate::net::utils::is_global_ip;
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfoMiddleware;
@@ -202,7 +204,7 @@ pub(crate) fn registry_server(ctx: RegistryContext) -> rpc_toolkit::HttpServer<R
 }
 
 async fn marketplace_redirect(req: Request) -> Result<Redirect, StatusCode> {
-    let scheme = req
+    let request_scheme = req
         .headers()
         .get("x-forwarded-proto")
         .map(|value| value.to_str())
@@ -210,17 +212,35 @@ async fn marketplace_redirect(req: Request) -> Result<Redirect, StatusCode> {
         .map_err(|_| StatusCode::BAD_REQUEST)?
         .or(req.uri().scheme_str())
         .unwrap_or("http");
-    if !matches!(scheme, "http" | "https") {
+    if !matches!(request_scheme, "http" | "https") {
         return Err(StatusCode::BAD_REQUEST);
     }
     let authority = request_authority(&req).ok_or(StatusCode::BAD_REQUEST)?;
+    // Local Network Access can permit HTTP to LAN registries.
+    let http_eligible = match Host::parse(authority.host()) {
+        Ok(Host::Domain(host)) => {
+            let domain = host.strip_suffix('.').unwrap_or(&host);
+            matches!(domain, "local" | "localhost")
+                || domain.ends_with(".local")
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".onion")
+        }
+        Ok(Host::Ipv4(ip)) => !is_global_ip(ip.into()),
+        Ok(Host::Ipv6(ip)) => !is_global_ip(ip.into()),
+        Err(_) => false,
+    };
+    let scheme = if http_eligible {
+        request_scheme
+    } else {
+        "https"
+    };
     let registry = Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query("/")
         .build()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut marketplace = url::Url::parse("https://marketplace.start9.com/").unwrap();
+    let mut marketplace = Url::parse("https://marketplace.start9.com/").unwrap();
     marketplace
         .query_pairs_mut()
         .append_pair("registry", &registry.to_string());
