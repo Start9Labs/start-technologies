@@ -1580,7 +1580,15 @@ export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 export type NetworkGatewayInfoInput = z.input<typeof schemas.NetworkGatewayInfo>
 export type OsIndex = z.output<typeof schemas.OsIndex>
 export type OsIndexInput = z.input<typeof schemas.OsIndex>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfoInput = z.input<typeof schemas.PackageVersionInfo>
 
 /**
