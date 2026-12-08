@@ -2639,8 +2639,8 @@ update, platform, interruptions }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
 `{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
 name, `format` the newest payload format the access point reads, `update` its own firmware state
-(`queued` for a replaceable order awaiting an image, `updating` while handling the image or
-awaiting reboot, `failed` on failure), `platform` its board, and `interruptions`
+(`queued` for a replaceable order awaiting an image, `updating` if the update lock is held with
+an order pending or an image in progress, `failed` on failure), `platform` its board, and `interruptions`
 `{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
 from the current daemon and adoption. `cause` is `restart`, `softwareRestart`, `lostMainRouter`,
 `notApplied` or `needsUpdate`. An adopted unit's first interval after a reboot starts at boot; after
@@ -2679,7 +2679,9 @@ moves on too. If it restarts on an older version or fails to return to service, 
 that turn and the turns still queued in one registry write. The queue records an in-flight turn
 before sending, and reconciles it after a main-router restart before starting another. An access
 point that has only accepted an order can take a replacement order and image after the restart.
-A failed delivery response may still have started flashing, so the current sequence waits for that access point's outcome; one that reports its order still awaiting the image is skipped.
+An upload attempt can outlive a failed delivery response. A queued observation skips a fresh
+order only if the main router never started the upload. Otherwise it keeps the turn until the
+outcome is known or the return deadline expires.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and

@@ -152,14 +152,14 @@ impl FirmwareTransfer {
         Some(order)
     }
 
-    /// An accepted order alone does not hold the update lock.
+    /// A queued order is replaceable while the update lock is free.
     fn status(&self, in_flight: bool) -> Option<ApUpdate> {
         let (target, state, message) = match self {
             Self::Idle => return None,
-            Self::Ordered(order) => (&order.target_version, ApUpdateState::Queued, None),
-            Self::Applying(order) if in_flight => {
+            Self::Ordered(order) | Self::Applying(order) if in_flight => {
                 (&order.target_version, ApUpdateState::Updating, None)
             }
+            Self::Ordered(order) => (&order.target_version, ApUpdateState::Queued, None),
             Self::Applying(order) => (
                 &order.target_version,
                 ApUpdateState::Failed,
@@ -727,29 +727,32 @@ mod tests {
             target_version: "1.3.1".into(),
             asset: crate::update::tests::asset(Vec::new()).await,
         };
-        let flashing = crate::update::begin_update().unwrap();
-        let refused = update_handler(ServerContext::default(), DeserializeStdin(order.clone()))
+        let ctx = ServerContext::default();
+        update_handler(ctx.clone(), DeserializeStdin(order.clone()))
             .await
-            .unwrap_err();
+            .unwrap();
+        let flashing = crate::update::begin_update().unwrap();
+        let refused = update_handler(ctx, DeserializeStdin(order)).await.unwrap_err();
         assert_eq!(refused.kind, ErrorKind::InvalidRequest);
-        *FIRMWARE.lock().unwrap() = FirmwareTransfer::Ordered(Arc::new(order.clone()));
         let response = firmware_handler(axum::body::Body::from("image")).await;
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
         assert_eq!(
-            FIRMWARE.lock().unwrap().status(true).unwrap().state,
-            ApUpdateState::Queued
+            FIRMWARE
+                .lock()
+                .unwrap()
+                .status(crate::update::update_in_progress())
+                .unwrap()
+                .state,
+            ApUpdateState::Updating
         );
 
         drop(flashing);
-        update_handler(ServerContext::default(), DeserializeStdin(order))
-            .await
-            .unwrap();
         let pending = std::mem::replace(&mut *FIRMWARE.lock().unwrap(), FirmwareTransfer::Idle);
         assert_eq!(pending.status(false).unwrap().state, ApUpdateState::Queued);
     }
 
     #[tokio::test]
-    async fn only_a_received_image_with_the_update_lock_is_in_flight() {
+    async fn a_received_image_reports_failure_if_it_loses_the_update_lock() {
         let order = Arc::new(FirmwareOrder {
             target_version: "1.3.1".into(),
             asset: crate::update::tests::asset(Vec::new()).await,

@@ -233,8 +233,9 @@ trait Fleet {
         target: &str,
         from: &str,
     ) -> Result<Self::Image, String>;
-    /// Sends the order, then the image; `Ok` once the access point has checked it.
-    async fn deliver(&self, addr: IpAddr, target: &str, image: &Self::Image) -> Result<(), Error>;
+    async fn order(&self, addr: IpAddr, target: &str, image: &Self::Image) -> Result<(), Error>;
+    /// Returns `Ok` once the access point has checked the ordered image.
+    async fn send_image(&self, addr: IpAddr, image: &Self::Image) -> Result<(), Error>;
     fn log(&self, success: bool, summary: &str, detail: Option<&str>);
     /// Whether the sequence may stop, with nothing queued.
     fn finish(&self) -> bool;
@@ -329,13 +330,16 @@ impl Fleet for Live {
         self.images.get(platform, target, from).await
     }
 
-    async fn deliver(
+    async fn order(
         &self,
         addr: IpAddr,
         target: &str,
-        (asset, image): &Self::Image,
+        (asset, _): &Self::Image,
     ) -> Result<(), Error> {
-        crate::control::update(addr, target, asset).await?;
+        crate::control::update(addr, target, asset).await
+    }
+
+    async fn send_image(&self, addr: IpAddr, (_, image): &Self::Image) -> Result<(), Error> {
         crate::control::send_firmware(addr, image).await
     }
 
@@ -480,6 +484,12 @@ enum Stop {
     Halt(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Upload {
+    NotAttempted,
+    MayHaveStarted,
+}
+
 async fn update_one<F: Fleet>(
     fleet: &mut F,
     selected: &AccessPoint,
@@ -525,8 +535,14 @@ async fn update_one<F: Fleet>(
             .is_some_and(|u| u.state == ApUpdateState::Updating)
     });
     if at_target || updating || (recovering && status.is_err()) {
-        return await_return(fleet, selected, addr, target).await;
+        return await_return(fleet, selected, addr, target, Upload::MayHaveStarted).await;
     }
+    let no_prior_upload = !recovering
+        && status.as_ref().is_ok_and(|s| {
+            s.update
+                .as_ref()
+                .is_none_or(|update| update.state == ApUpdateState::Failed)
+        });
     let platform = status
         .ok()
         .map(|s| s.platform)
@@ -558,14 +574,22 @@ async fn update_one<F: Fleet>(
     if !dispatch {
         return Err(Stop::Skip(REMOVED.into()));
     }
-    if let Err(e) = fleet.deliver(addr, target, &image).await {
+    let (upload, error) = match fleet.order(addr, target, &image).await {
+        Ok(()) => (
+            Upload::MayHaveStarted,
+            fleet.send_image(addr, &image).await.err(),
+        ),
+        Err(e) if no_prior_upload => (Upload::NotAttempted, Some(e)),
+        Err(e) => (Upload::MayHaveStarted, Some(e)),
+    };
+    if let Some(e) = error {
         fleet.log(
             false,
             &format!("Access point '{name}' image delivery is unconfirmed"),
             Some(&format!("{:#}", e.source)),
         );
     }
-    await_return(fleet, selected, addr, target).await
+    await_return(fleet, selected, addr, target, upload).await
 }
 
 fn staged(target: &str, state: ApUpdateState, stage: ApUpdateStage) -> Option<ApUpdate> {
@@ -586,12 +610,13 @@ async fn report_stage<F: Fleet>(fleet: &F, ap: &AccessPoint, update: Option<ApUp
     }
 }
 
-/// An AP holds its turn until it serves again, including after uncertain delivery.
+/// Queued does not settle a potentially in-flight upload.
 async fn await_return<F: Fleet>(
     fleet: &F,
     ap: &AccessPoint,
     addr: IpAddr,
     target: &str,
+    upload: Upload,
 ) -> Result<(), Stop> {
     let deadline = Instant::now() + RETURN_WAIT;
     let mut shown = None;
@@ -613,7 +638,10 @@ async fn await_return<F: Fleet>(
             }
             Ok(status) => match status.update {
                 Some(update) => match update.state {
-                    ApUpdateState::Queued => return Err(Stop::Skip(NOT_RECEIVED.into())),
+                    ApUpdateState::Queued if upload == Upload::NotAttempted => {
+                        return Err(Stop::Skip(NOT_RECEIVED.into()));
+                    }
+                    ApUpdateState::Queued => ApUpdateStage::Sending,
                     ApUpdateState::Updating => ApUpdateStage::Installing,
                     ApUpdateState::Failed => {
                         return Err(Stop::Skip(
@@ -744,8 +772,8 @@ mod tests {
         FailsBeforeReboot,
         RejectsImage,
         ResponseLost,
+        DelayedUpload,
         WaitingForImage,
-        /// Takes the order, but its reply and the image are lost.
         OrderReplyLost,
         ComesBackOld,
         ComesBackUnreadable,
@@ -771,7 +799,7 @@ mod tests {
     struct Sim {
         registry: Mutex<Vec<AccessPoint>>,
         aps: Vec<SimAp>,
-        /// Each image sent, in order, with when.
+        orders: Mutex<Vec<String>>,
         delivered: Mutex<Vec<(String, Instant)>>,
         returned: Mutex<BTreeMap<String, Instant>>,
         broken_platforms: Vec<String>,
@@ -810,6 +838,7 @@ mod tests {
             Sim {
                 registry: Mutex::new(registry),
                 aps: sims,
+                orders: Mutex::new(Vec::new()),
                 delivered: Mutex::new(Vec::new()),
                 returned: Mutex::new(BTreeMap::new()),
                 broken_platforms: Vec::new(),
@@ -946,9 +975,15 @@ mod tests {
                 return Ok(status);
             }
             let Some(at) = self.delivered_at(&ap.name) else {
-                if matches!(ap.script, Script::WaitingForImage | Script::OrderReplyLost) {
+                if ap.script == Script::WaitingForImage
+                    || self.orders.lock().unwrap().contains(&ap.name)
+                {
                     status.update = queued(TO);
                 }
+                return Ok(status);
+            };
+            let Some(elapsed) = Instant::now().checked_duration_since(at) else {
+                status.update = queued(TO);
                 return Ok(status);
             };
             let updating = Some(ApUpdate {
@@ -957,7 +992,6 @@ mod tests {
                 message: None,
                 stage: None,
             });
-            let elapsed = Instant::now() - at;
             if ap.script == Script::FailsBeforeReboot {
                 status.update = if elapsed < FLASH {
                     updating
@@ -1009,31 +1043,42 @@ mod tests {
             Ok(platform.to_string())
         }
 
-        async fn deliver(&self, addr: IpAddr, target: &str, image: &String) -> Result<(), Error> {
+        async fn order(&self, addr: IpAddr, target: &str, _image: &String) -> Result<(), Error> {
             assert_eq!(target, TO);
             let ap = self.ap(addr);
             assert!(self
                 .update_of(&ap.name)
                 .is_some_and(|u| u.state == ApUpdateState::Updating));
-            assert_eq!(*image, ap.platform, "wrong board's image");
+            self.orders.lock().unwrap().push(ap.name.clone());
             if ap.script == Script::OrderReplyLost {
                 return Err(unreachable());
             }
+            Ok(())
+        }
+
+        async fn send_image(&self, addr: IpAddr, image: &String) -> Result<(), Error> {
+            let ap = self.ap(addr);
+            assert_eq!(*image, ap.platform, "wrong board's image");
+            assert_ne!(ap.script, Script::OrderReplyLost, "no order response");
             if ap.script == Script::RejectsImage {
                 return Err(Error::new(
                     eyre!("{addr} refused the image: 400 Bad Request: the image does not match its commitment"),
                     ErrorKind::Network,
                 ));
             }
+            let mut arrives_at = Instant::now();
+            if ap.script == Script::DelayedUpload {
+                arrives_at += POLL * 2;
+            }
             self.delivered
                 .lock()
                 .unwrap()
-                .push((ap.name.clone(), Instant::now()));
+                .push((ap.name.clone(), arrives_at));
             if ap.script == Script::Unpaired {
                 let name = ap.name.clone();
                 self.registry.lock().unwrap().retain(|s| s.name != name);
             }
-            if ap.script == Script::ResponseLost {
+            if matches!(ap.script, Script::ResponseLost | Script::DelayedUpload) {
                 return Err(unreachable());
             }
             Ok(())
@@ -1284,6 +1329,29 @@ mod tests {
         assert_eq!(sim.failure("a").as_deref(), Some(NOT_RECEIVED));
         assert_eq!(sim.update_of("b"), None);
         assert!(took < RETURN_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_observation_does_not_release_an_uncertain_upload() {
+        let mut sim = Sim::new(&[("a", K1, Script::DelayedUpload), ("b", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert!(sim.returned.lock().unwrap().contains_key("a"));
+        sim.assert_one_at_a_time();
+        assert_eq!(sim.update_of("a"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_replacement_order_does_not_release_a_recovering_turn() {
+        let mut sim = Sim::new(&[("a", K1, Script::OrderReplyLost), ("b", K1, Script::Good)]);
+        sim.registry.lock().unwrap()[0].update =
+            staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
+        simulate(&mut sim).await;
+        assert!(sim.delivered_names().is_empty());
+        assert_eq!(
+            sim.failure("b").as_deref(),
+            Some("not started: 'a' did not come back")
+        );
     }
 
     #[tokio::test(start_paused = true)]
