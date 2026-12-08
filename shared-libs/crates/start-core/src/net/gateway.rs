@@ -2404,8 +2404,7 @@ async fn watch_ip(
                 }
 
                 let active_connection_proxy =
-                    active_connection::ActiveConnectionProxy::new(&connection, dac.clone())
-                        .await?;
+                    active_connection::ActiveConnectionProxy::new(&connection, dac.clone()).await?;
 
                 let settings_proxy = ConnectionSettingsProxy::new(
                     &connection,
@@ -3159,11 +3158,13 @@ async fn poll_ip_info(
         .peek(|m| m.get(iface).map(|i| i.dns.servers.clone()))
         .unwrap_or_default();
     let echoip_local = local_ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED);
-    let upnp_path = local_ipv4.filter(|_| forwardable).map(|local| UpnpProbePath {
-        activation: activation.clone(),
-        local,
-        gateway: ipv4_gateway,
-    });
+    let upnp_path = local_ipv4
+        .filter(|_| forwardable)
+        .map(|local| UpnpProbePath {
+            activation: activation.clone(),
+            local,
+            gateway: ipv4_gateway,
+        });
     let wan_ip = resolve_wan_ipv4(
         wan_probes,
         upnp_path,
