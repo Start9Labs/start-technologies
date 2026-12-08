@@ -2342,7 +2342,11 @@ fn rewrite_firewall(
     // dedicated wan-egress zone with masq6=1, mirroring ensure_vpn_outbound_zone).
     // Today v6 internet for non-admin profiles works only via a GUA (larger ISP
     // delegation) or VPN egress (masq6 on the vpn_<X> zone).
-    forwardings.extend(profile_wan_forwarding(profile, &this_zone_name, &outbound_zone));
+    forwardings.extend(profile_wan_forwarding(
+        profile,
+        &this_zone_name,
+        &outbound_zone,
+    ));
     // Forwardings keep their places; fw4 applies them in any order.
     forwardings.sort_by_cached_key(|(name, _)| {
         cfgs["firewall"]
@@ -2369,7 +2373,12 @@ fn rewrite_firewall(
         )?;
     }
 
-    reconcile_profile_wan_rules(&mut cfgs["firewall"], profile, &this_zone_name, &outbound_zone)?;
+    reconcile_profile_wan_rules(
+        &mut cfgs["firewall"],
+        profile,
+        &this_zone_name,
+        &outbound_zone,
+    )?;
     crate::published_ports::sync_hairpin(&mut cfgs["firewall"], &ctx.wan_ipv4_addrs())?;
     Ok(())
 }
@@ -9732,5 +9741,82 @@ config profile guest
         assert_eq!(admin_wan(&cfgs), 1);
         set_config(ctx.clone(), &mut cfgs, &admin_profile(WanAccess::None)).unwrap();
         assert_eq!(admin_wan(&cfgs), 0);
+    }
+
+    #[tokio::test]
+    async fn lan_access_all_on_the_image_reaches_every_other_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let shipped = include_str!("../../firstboot_config/network");
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            format!(
+                "{}\n{network}\nconfig interface 'wan'\n\toption device 'eth1'\n\toption proto 'static'\n\toption ipaddr '203.0.113.2/24'\n",
+                &shipped[..shipped.find("config globals").unwrap()],
+            ),
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+        let third = create_config(
+            ctx.clone(),
+            &mut cfgs,
+            &third_profile(),
+            Some("third".into()),
+        )
+        .unwrap();
+
+        let profiles: BTreeSet<_> = list_config(ctx.clone(), &cfgs)
+            .unwrap()
+            .into_iter()
+            .map(|id| id.interface)
+            .collect();
+        for section in &cfgs["network"].sections {
+            let (Ok(iface), Some(name)) = (section.get::<NetworkInterface>(), section.name())
+            else {
+                continue;
+            };
+            let zone = find_zone_for_interface(&cfgs, &name);
+            if iface.proto == InterfaceProto::STATIC
+                && zone != DEFAULT_WAN_ZONE
+                && cfgs["firewall"]
+                    .sections
+                    .iter()
+                    .any(|s| s.get::<FirewallZone>().is_ok_and(|z| z.name == zone))
+            {
+                assert!(profiles.contains(&*name), "{name} has a zone");
+            }
+        }
+
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &Profile {
+                lan_access: LanAccess::All,
+                ..admin_profile(WanAccess::All)
+            },
+        )
+        .unwrap();
+        let mut reached: Vec<_> = forwardings(&cfgs)
+            .into_iter()
+            .filter(|(src, _)| src == "lan")
+            .map(|(_, dest)| dest)
+            .collect();
+        reached.sort();
+        let mut expected = vec![
+            "vlan_guest".to_string(),
+            find_zone_for_interface(&cfgs, &third.interface),
+            DEFAULT_WAN_ZONE.to_string(),
+        ];
+        expected.sort();
+        assert_eq!(reached, expected);
     }
 }

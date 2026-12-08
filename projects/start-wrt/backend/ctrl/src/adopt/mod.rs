@@ -2504,13 +2504,89 @@ mod tests {
             "config zone\n\toption name 'office'\n\tlist network 'office'\n\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n",
         );
         adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
-        let arena = Arena::new();
+        let reaches_office = |uci_root: &Path| {
+            let arena = Arena::new();
+            let text = read(uci_root, "firewall");
+            let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+            firewall.sections.iter().any(|s| {
+                s.get::<uciedit::openwrt::FirewallForwarding>()
+                    .is_ok_and(|f| f.src == "lan" && f.dest == "office")
+            })
+        };
+        assert!(has_section(
+            &read(&uci_root, "firewall"),
+            "rule",
+            "profile_lan_wan_allow_0"
+        ));
+        assert!(!reaches_office(&uci_root), "after adoption");
+        record_adopted(&uci_root).await.unwrap();
+
+        #[derive(Clone)]
+        struct SaveCtx(std::path::PathBuf);
+        impl rpc_toolkit::Context for SaveCtx {}
+        impl CtrlContext for SaveCtx {
+            fn uci_root(&self) -> std::path::PathBuf {
+                self.0.clone()
+            }
+            fn effectful(&self) -> bool {
+                false
+            }
+        }
+        let admin = crate::profiles::Profile {
+            id: crate::profiles::ProfileIdOpt {
+                fullname: None,
+                interface: Some(crate::lan::LAN_INTERFACE.into()),
+                vlan_tag: None,
+            },
+            gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
+            outbound: "wan".into(),
+            lan_access: crate::profiles::LanAccess::All,
+            wan_access: crate::profiles::WanAccess::Whitelist(vec!["198.51.100.2".into()]),
+            dns_override: Vec::new(),
+            dns_source: String::new(),
+            access_to_new_profiles: true,
+            owns_lan: true,
+        };
+        crate::profiles::set(
+            SaveCtx(uci_root.clone()),
+            DeserializeStdin(crate::profiles::ProfileSetRequest {
+                profile: admin,
+                force: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!reaches_office(&uci_root), "after an Admin profile save");
+    }
+
+    #[tokio::test]
+    async fn adoption_keeps_a_leftover_blackout_ahead_of_the_whitelist() {
+        let (_tmp, uci_root, state) = setup();
+        save_admin(&uci_root, "whitelist", "wan", &["1.1.1.1"]).await;
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config rule 'sched_lan'\n\toption name 'WAN-Schedule-lan'\n\toption src 'lan'\n\toption dest 'wan'\n\toption target 'REJECT'\n",
+        );
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
         let text = read(&uci_root, "firewall");
+        let arena = Arena::new();
         let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
-        assert!(!firewall.sections.iter().any(|s| {
-            s.get::<uciedit::openwrt::FirewallForwarding>()
-                .is_ok_and(|f| f.src == "lan" && f.dest == "office")
-        }));
+        let index = |name| {
+            firewall
+                .sections
+                .iter()
+                .position(|s| s.name().as_deref() == Some(name))
+                .unwrap()
+        };
+        assert!(
+            index("sched_lan") < index("profile_lan_wan_allow_0"),
+            "{text}"
+        );
+        assert!(
+            index("sched_lan") < index("profile_lan_wan_reject"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
