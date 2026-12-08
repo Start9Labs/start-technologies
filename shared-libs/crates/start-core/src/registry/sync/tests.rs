@@ -1066,6 +1066,16 @@ async fn watch_applies_scoped_revisions_and_answers_heartbeats_on_reconnect() {
 }
 
 fn install(db: &mut DatabaseModel, version: &str) {
+    install_with_data_version(db, version, None);
+}
+
+fn install_with_data_version(db: &mut DatabaseModel, version: &str, data_version: Option<&str>) {
+    let mut manifest = json!({
+        "id": "test", "title": "Test", "version": version
+    });
+    if let Some(dv) = data_version {
+        manifest["dataVersion"] = json!(dv);
+    }
     db.as_public_mut()
         .as_package_data_mut()
         .as_value_mut()
@@ -1073,9 +1083,7 @@ fn install(db: &mut DatabaseModel, version: &str) {
         .unwrap()
         .insert(
             "test".into(),
-            json!({ "stateInfo": { "state": "installed", "manifest": {
-                "id": "test", "title": "Test", "version": version
-            }}}),
+            json!({ "stateInfo": { "state": "installed", "manifest": manifest }}),
         );
 }
 
@@ -1140,13 +1148,14 @@ fn update_targets_follow_the_installed_version_through_migration_and_os_ranges()
     strict.device_info = Some(device.clone());
     let listed = synced_packages(&db, &url(), &strict).unwrap();
     assert!(listed["best"]["3.0.0:0"].is_null());
-    for (installed, target) in [
-        ("0.9.0:0", Some("1.0.0:0")),
-        ("1.0.0:0", None),
-        ("1.6.0:0", Some("2.0.0:0")),
-        ("#knots:1.6.0:0", None),
+    for (installed, data_version, target) in [
+        ("0.9.0:0", None, Some("1.0.0:0")),
+        ("1.0.0:0", None, None),
+        ("1.6.0:0", None, Some("2.0.0:0")),
+        ("2.0.0:0-pre", Some("2.0.0:0"), Some("2.0.0:0")),
+        ("#knots:1.6.0:0", None, None),
     ] {
-        install(&mut db, installed);
+        install_with_data_version(&mut db, installed, data_version);
         refresh_update_targets(&mut db, &device).unwrap();
         assert_eq!(update_target(&db).as_deref(), target, "{installed}");
     }

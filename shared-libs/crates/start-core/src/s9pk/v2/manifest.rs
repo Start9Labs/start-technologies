@@ -30,6 +30,9 @@ pub(crate) fn current_version() -> Version {
 pub struct Manifest {
     pub id: PackageId,
     pub version: VersionString,
+    /// Authored data version when the manifest carries a preview package label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_version: Option<VersionString>,
     pub can_migrate_to: VersionRange,
     pub can_migrate_from: VersionRange,
     #[serde(flatten)]
@@ -48,6 +51,11 @@ pub struct Manifest {
 rpc_toolkit::reflect_ts!(Manifest);
 rpc_toolkit::ts_export!(Manifest, namespaces = [""]);
 impl Manifest {
+    /// Authored data version used for lifecycle and migration targets.
+    pub fn data_version(&self) -> &VersionString {
+        self.data_version.as_ref().unwrap_or(&self.version)
+    }
+
     /// Fails unless this manifest declares exactly the requested package and version.
     /// A trusted signature establishes neither.
     pub fn ensure_identity(&self, id: &PackageId, version: &VersionString) -> Result<(), Error> {

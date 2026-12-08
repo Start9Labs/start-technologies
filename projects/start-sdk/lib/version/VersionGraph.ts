@@ -52,27 +52,12 @@ function isRange(v: ExtendedVersion | VersionRange): v is VersionRange {
   return 'satisfiedBy' in v
 }
 
-// Leaves authored downstream prereleases unchanged; suffixing them can sort above the release.
 function previewOf(version: ExtendedVersion): ExtendedVersion | null {
   if (version.downstream.prerelease.length > 0) return null
   return new ExtendedVersion(
     version.flavor,
     version.upstream,
     new Version(version.downstream.number, ['pre']),
-  )
-}
-
-function releaseOfPreview(version: ExtendedVersion): ExtendedVersion | null {
-  if (
-    version.downstream.prerelease.length !== 1 ||
-    version.downstream.prerelease[0] !== 'pre'
-  ) {
-    return null
-  }
-  return new ExtendedVersion(
-    version.flavor,
-    version.upstream,
-    new Version(version.downstream.number, []),
   )
 }
 
@@ -128,7 +113,8 @@ export class VersionGraph<CurrentVersion extends string>
     ExtendedVersion | VersionRange,
     ((opts: MigrationOpts) => Promise<void>) | undefined
   >
-  private readonly declaredVersions: () => ExtendedVersion[]
+  /** Package version label for a preview build, or null when unavailable. */
+  readonly previewPackageVersion: () => string | null
   /** Dump the version graph as a human-readable string for debugging */
   dump(): string {
     return this.graph().dump(metadata => metadata?.toString())
@@ -137,9 +123,14 @@ export class VersionGraph<CurrentVersion extends string>
     readonly current: VersionInfo<CurrentVersion>,
     versions: Array<VersionInfo<any>>,
   ) {
-    this.declaredVersions = once(() =>
-      [current, ...versions].map(v => ExtendedVersion.parse(v.options.version)),
-    )
+    this.previewPackageVersion = once(() => {
+      const preview = previewOf(this.currentVersion())
+      if (!preview) return null
+      const declared = [current, ...versions].map(v =>
+        ExtendedVersion.parse(v.options.version),
+      )
+      return declared.some(v => v.equals(preview)) ? null : preview.toString()
+    })
     this.graph = once(() => {
       const graph = new Graph<
         ExtendedVersion | VersionRange,
@@ -232,22 +223,6 @@ export class VersionGraph<CurrentVersion extends string>
   currentVersion = once(() =>
     ExtendedVersion.parse(this.current.options.version),
   )
-  private implicitPreview(version: ExtendedVersion): ExtendedVersion | null {
-    const pre = previewOf(version)
-    if (!pre || this.declaredVersions().some(v => v.equals(pre))) return null
-    return pre
-  }
-  // Exact `<v>-pre` endpoints map to `<v>` unless `<v>-pre` is explicitly declared;
-  // range targets stay untouched so downgrade handoffs cannot skip `down`.
-  private resolvePreview(
-    version: ExtendedVersion | VersionRange,
-  ): ExtendedVersion | VersionRange {
-    if (!isExver(version)) return version
-    if (this.declaredVersions().some(v => v.equals(version))) return version
-    const release = releaseOfPreview(version)
-    if (!release) return version
-    return this.declaredVersions().find(v => v.equals(release)) ?? version
-  }
   /**
    * Each exported `VersionInfo.of()` should be imported and provided as an argument to this function.
    *
@@ -282,23 +257,15 @@ export class VersionGraph<CurrentVersion extends string>
     to: ExtendedVersion | VersionRange
     progress?: FullProgressTracker
   }): Promise<ExtendedVersion | VersionRange> {
-    const resolvedFrom = this.resolvePreview(from)
-    const resolvedTo = this.resolvePreview(to)
-    if (overlaps(resolvedFrom, resolvedTo)) {
-      if (resolvedFrom !== from && isExver(resolvedTo)) {
-        await setDataVersion(effects, resolvedTo)
-        return resolvedTo
-      }
-      return settle(effects, resolvedFrom, resolvedTo)
-    }
+    if (overlaps(from, to)) return settle(effects, from, to)
     // Each migration step gets a FullProgressTracker. When invoked without one
     // (tests, direct calls) fall back to a sink-less tracker that no-ops sync.
     const reportProgress = progress ?? new FullProgressTracker()
     const graph = this.graph()
-    if (resolvedFrom && resolvedTo) {
+    if (from && to) {
       const path = graph.shortestPath(
-        v => overlaps(v.metadata, resolvedFrom),
-        v => overlaps(v.metadata, resolvedTo),
+        v => overlaps(v.metadata, from),
+        v => overlaps(v.metadata, to),
       )
       if (path) {
         console.log(
@@ -314,11 +281,11 @@ export class VersionGraph<CurrentVersion extends string>
                   x.to.metadata.toString(),
                 prev: x.to.metadata.toString(),
               }),
-              { acc: resolvedFrom.toString(), prev: null },
+              { acc: from.toString(), prev: null },
             ).acc
           }`,
         )
-        let dataVersion = resolvedFrom
+        let dataVersion = from
         for (let edge of path) {
           if (edge.metadata) {
             await edge.metadata({ effects, progress: reportProgress })
@@ -326,7 +293,7 @@ export class VersionGraph<CurrentVersion extends string>
           dataVersion = edge.to.metadata
           await setDataVersion(effects, edge.to.metadata)
         }
-        return settle(effects, dataVersion, resolvedTo)
+        return settle(effects, dataVersion, to)
       }
     }
     throw new Error(
@@ -343,12 +310,15 @@ export class VersionGraph<CurrentVersion extends string>
         overlaps(v.metadata, this.currentVersion()),
       ),
     )
-      .reduce((acc, x) => {
-        if (isRange(x.metadata)) return acc.or(x.metadata)
-        const pre = this.implicitPreview(x.metadata)
-        const range = acc.or(VersionRange.anchor('=', x.metadata))
-        return pre ? range.or(VersionRange.anchor('=', pre)) : range
-      }, VersionRange.none())
+      .reduce(
+        (acc, x) =>
+          acc.or(
+            isRange(x.metadata)
+              ? x.metadata
+              : VersionRange.anchor('=', x.metadata),
+          ),
+        VersionRange.none(),
+      )
       .normalize(),
   )
   /**
@@ -361,12 +331,15 @@ export class VersionGraph<CurrentVersion extends string>
         overlaps(v.metadata, this.currentVersion()),
       ),
     )
-      .reduce((acc, x) => {
-        if (isRange(x.metadata)) return acc.or(x.metadata)
-        const pre = this.implicitPreview(x.metadata)
-        const range = acc.or(VersionRange.anchor('=', x.metadata))
-        return pre ? range.or(VersionRange.anchor('=', pre)) : range
-      }, VersionRange.none())
+      .reduce(
+        (acc, x) =>
+          acc.or(
+            isRange(x.metadata)
+              ? x.metadata
+              : VersionRange.anchor('=', x.metadata),
+          ),
+        VersionRange.none(),
+      )
       .normalize(),
   )
 
@@ -412,7 +385,6 @@ export class VersionGraph<CurrentVersion extends string>
           `this service has no migration path to the version being installed, so its data cannot be carried over`,
         )
       }
-      target = this.resolvePreview(target)
       const from = await getDataVersion(effects)
       if (from) {
         target = await this.migrate({

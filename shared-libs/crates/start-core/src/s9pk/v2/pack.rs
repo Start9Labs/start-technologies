@@ -798,17 +798,11 @@ fn is_preview_branch(branch: &str) -> bool {
     branch == "preview" || branch.starts_with("preview/")
 }
 
-// Leaves authored downstream prereleases unchanged; suffixing them can sort above the release.
-fn append_preview_suffix(version: &VersionString) -> VersionString {
-    if !version.downstream().prerelease().is_empty() {
-        return version.clone();
-    }
-    let mut ev: exver::ExtendedVersion = version.clone().into();
-    *ev.downstream_mut() = ev
-        .downstream()
-        .clone()
-        .with_prerelease([exver::PreReleaseSegment::from("pre")]);
-    ev.into()
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackMetadata {
+    /// Absent when the bundle cannot run under a distinct preview label.
+    build_preview_version: Option<VersionString>,
 }
 
 async fn resolve_build_branch(path: &Path, env_branch: Option<String>) -> Option<String> {
@@ -824,6 +818,7 @@ pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
     let mut files = DirectoryContents::<TmpSource<PackSource>>::new();
     let js_dir = params.javascript();
     let manifest: Arc<[u8]> = javascript_manifest(&js_dir.join("index.js")).await?.into();
+    let pack_metadata: PackMetadata = IoFormat::Json.from_slice(&manifest)?;
     files.insert(
         "manifest.json".into(),
         Entry::file(TmpSource::new(
@@ -888,11 +883,14 @@ pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
             )
         );
     }
-    if resolve_build_branch(params.path(), std::env::var("STARTOS_BUILD_BRANCH").ok())
-        .await
-        .is_some_and(|branch| is_preview_branch(&branch))
+    if let Some(version) = pack_metadata.build_preview_version
+        && version != manifest.version
+        && resolve_build_branch(params.path(), std::env::var("STARTOS_BUILD_BRANCH").ok())
+            .await
+            .is_some_and(|branch| is_preview_branch(&branch))
     {
-        manifest.version = append_preview_suffix(&manifest.version);
+        manifest.data_version = Some(manifest.version.clone());
+        manifest.version = version;
     }
     if !params.arch.is_empty() {
         let arches: BTreeSet<InternedString> = match manifest.hardware_requirements.arch.take() {
@@ -1359,23 +1357,6 @@ mod test {
             ("", false),
         ] {
             assert_eq!(is_preview_branch(branch), expected, "{branch}");
-        }
-    }
-
-    #[test]
-    fn append_preview_suffix_suffixes_plain_downstream_revisions_only() {
-        for (input, expected) in [
-            ("1.2.3:4", "1.2.3:4-pre"),
-            ("26.0.0-rc.1:0", "26.0.0-rc.1:0-pre"),
-            ("1.0.0-pre:0", "1.0.0-pre:0-pre"),
-            ("#knots:29.3:2", "#knots:29.3:2-pre"),
-            ("1.2.3:4-pre", "1.2.3:4-pre"),
-            ("1.2.3:4-beta.1", "1.2.3:4-beta.1"),
-        ] {
-            let version: VersionString = input.parse().unwrap();
-            let result = append_preview_suffix(&version);
-            assert_eq!(result.as_str(), expected, "{input}");
-            assert!(result <= version, "{result} must not sort above {version}");
         }
     }
 

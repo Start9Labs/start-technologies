@@ -7259,6 +7259,10 @@ export const Manifest: z.ZodIntersection<
   z.ZodObject<{
     id: typeof PackageId
     version: typeof Version
+    /**
+     * Authored data version when the manifest carries a preview package label.
+     */
+    dataVersion: z.ZodOptional<z.ZodNullable<typeof Version>>
     canMigrateTo: z.ZodString
     canMigrateFrom: z.ZodString
     images: z.ZodRecord<z.ZodString, typeof ImageConfig>
@@ -7282,6 +7286,13 @@ export const Manifest: z.ZodIntersection<
     object({
       id: PackageId,
       version: Version,
+      /**
+       * Authored data version when the manifest carries a preview package label.
+       */
+      dataVersion: Version.nullable().optional().meta({
+        description:
+          'Authored data version when the manifest carries a preview package label.',
+      }),
       canMigrateTo: z.string(),
       canMigrateFrom: z.string(),
       images: z.record(z.string(), ImageConfig),

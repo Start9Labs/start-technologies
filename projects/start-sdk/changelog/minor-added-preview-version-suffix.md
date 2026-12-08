@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- `VersionGraph` resolves implicit `-pre` preview versions to their declared version without running migrations and includes reachable implicit `-pre` previews in `canMigrateFrom`/`canMigrateTo`, so `.s9pk` packages packed on `preview` or `preview/<base>` branches shut down, restart, and upgrade into the final release cleanly (even when `up`/`down` is `IMPOSSIBLE`).
+- `VersionGraph.previewPackageVersion()` and `buildManifest` expose an optional `-pre` preview package label (`buildPreviewVersion`) for plain downstream revisions not explicitly declared in the graph, so `start-cli s9pk pack` can stamp preview `.s9pk`s without changing `startos/versions/current.ts` or conflating preview labels with persisted data versions.
