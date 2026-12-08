@@ -502,3 +502,90 @@ async fn both_manifest_callers_accept_apostrophes_in_bundle_paths() {
     assert!(ingredients.contains(&package.join("assets")));
     workspace.delete().await.unwrap();
 }
+
+#[tokio::test]
+async fn pack_appends_pre_suffix_only_on_preview_branches() {
+    const CHILD_ENV: &str = "STARTOS_NATIVE_PACK_PREVIEW_CHILD";
+    const TEST: &str =
+        "s9pk::v2::pack::packaging_tests::pack_appends_pre_suffix_only_on_preview_branches";
+    let workspace = TmpDir::new().await.unwrap();
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let startos = workspace.join(".startos");
+        tokio::fs::create_dir(&startos).await.unwrap();
+        write_signing_key(
+            &ed25519_dalek::SigningKey::from_bytes(&[9; 32]),
+            startos.join("build.key.pem"),
+        )
+        .await
+        .unwrap();
+        Command::new(std::env::current_exe().unwrap())
+            .arg(TEST)
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .env_remove("STARTOS_BUILD_BRANCH")
+            .current_dir(&*workspace)
+            .invoke(ErrorKind::Filesystem)
+            .await
+            .unwrap();
+        workspace.delete().await.unwrap();
+        return;
+    }
+
+    let package = workspace.join("package");
+    let javascript = package.join("javascript");
+    tokio::fs::create_dir_all(&javascript).await.unwrap();
+    tokio::fs::create_dir(package.join("assets")).await.unwrap();
+    tokio::fs::write(javascript.join("index.js"), MANIFEST)
+        .await
+        .unwrap();
+    for name in ["icon.png", "LICENSE.md", "instructions.md"] {
+        tokio::fs::write(package.join(name), []).await.unwrap();
+    }
+
+    Command::new("git")
+        .args(["init", "-q", "-b", "master"])
+        .current_dir(&package)
+        .invoke(ErrorKind::Git)
+        .await
+        .unwrap();
+
+    for (branch_ref, expected) in [
+        ("refs/heads/master", "1.0.0:0"),
+        ("refs/heads/preview", "1.0.0:0-pre"),
+        ("refs/heads/preview/28.x", "1.0.0:0-pre"),
+        ("refs/heads/next", "1.0.0:0"),
+    ] {
+        Command::new("git")
+            .args(["symbolic-ref", "HEAD", branch_ref])
+            .current_dir(&package)
+            .invoke(ErrorKind::Git)
+            .await
+            .unwrap();
+        let output = workspace.join("out.s9pk");
+        pack(
+            CliContext::init(ClientConfig::default()).unwrap(),
+            PackParams {
+                path: Some(package.clone()),
+                output: Some(output.clone()),
+                javascript: None,
+                icon: None,
+                license: None,
+                instructions: None,
+                assets: None,
+                no_assets: false,
+                arch: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let packed = crate::s9pk::S9pk::open(&output, None).await.unwrap();
+        assert_eq!(
+            packed.as_manifest().version.as_str(),
+            expected,
+            "{branch_ref}"
+        );
+    }
+
+    workspace.delete().await.unwrap();
+}

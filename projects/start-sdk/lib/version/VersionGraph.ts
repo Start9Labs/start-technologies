@@ -1,10 +1,4 @@
-import * as fs from 'node:fs'
-import { join } from 'node:path'
-import {
-  ExtendedVersion,
-  ValidateExVer,
-  VersionRange,
-} from '@start9labs/start-core/exver'
+import { ExtendedVersion, VersionRange } from '@start9labs/start-core/exver'
 import * as T from '@start9labs/start-core/types'
 import {
   InitFn,
@@ -54,6 +48,20 @@ function isRange(v: ExtendedVersion | VersionRange): v is VersionRange {
   return 'satisfiedBy' in v
 }
 
+function previewOf(version: ExtendedVersion): ExtendedVersion | null {
+  if (version.downstream.toString().endsWith('-pre')) return null
+  return ExtendedVersion.parse(`${version.toString()}-pre`)
+}
+
+function releaseOfPreview(version: ExtendedVersion): ExtendedVersion | null {
+  if (!version.downstream.toString().endsWith('-pre')) return null
+  try {
+    return ExtendedVersion.parse(version.toString().slice(0, -4))
+  } catch {
+    return null
+  }
+}
+
 /** Stores a range reached as the exact version it was reached for. */
 async function settle(
   effects: T.Effects,
@@ -87,39 +95,6 @@ export function overlaps(
   )
 }
 
-const PREVIEW_MARKER = '.startos-preview'
-
-function isPreviewBundle(): boolean {
-  return (
-    typeof __dirname === 'string' &&
-    fs.existsSync(join(__dirname, PREVIEW_MARKER))
-  )
-}
-
-function appendPreviewSuffix(version: string): string {
-  const parsed = ExtendedVersion.parse(version)
-  if (parsed.downstream.toString().endsWith('-pre')) return version
-  return `${version}-pre`
-}
-
-function withPreviewVersion<Version extends string>(
-  info: VersionInfo<Version>,
-): VersionInfo<Version> {
-  const currentVersion: string = info.options.version
-  const version = appendPreviewSuffix(currentVersion)
-  if (version === currentVersion) return info
-  return {
-    _version: info._version,
-    options: {
-      ...info.options,
-      version: version as unknown as Version & ValidateExVer<Version>,
-    },
-    satisfies(alias) {
-      return withPreviewVersion(info.satisfies(alias))
-    },
-  }
-}
-
 /**
  * A directed graph of service versions and their migration paths.
  *
@@ -139,20 +114,18 @@ export class VersionGraph<CurrentVersion extends string>
     ExtendedVersion | VersionRange,
     ((opts: MigrationOpts) => Promise<void>) | undefined
   >
+  private readonly declaredVersions: () => ExtendedVersion[]
   /** Dump the version graph as a human-readable string for debugging */
   dump(): string {
     return this.graph().dump(metadata => metadata?.toString())
   }
-  readonly current: VersionInfo<CurrentVersion>
   private constructor(
-    current: VersionInfo<CurrentVersion>,
+    readonly current: VersionInfo<CurrentVersion>,
     versions: Array<VersionInfo<any>>,
   ) {
-    // Rewriting current here keeps manifest.version, migration ranges, and dataVersion aligned.
-    const resolvedCurrent = isPreviewBundle()
-      ? withPreviewVersion(current)
-      : current
-    this.current = resolvedCurrent
+    this.declaredVersions = once(() =>
+      [current, ...versions].map(v => ExtendedVersion.parse(v.options.version)),
+    )
     this.graph = once(() => {
       const graph = new Graph<
         ExtendedVersion | VersionRange,
@@ -169,7 +142,7 @@ export class VersionGraph<CurrentVersion extends string>
           >,
         ][]
       > = {}
-      for (let version of [resolvedCurrent, ...versions]) {
+      for (let version of [current, ...versions]) {
         const v = ExtendedVersion.parse(version.options.version)
         const vertex = graph.addVertex(v, [], [])
         const flavor = v.flavor || ''
@@ -245,6 +218,22 @@ export class VersionGraph<CurrentVersion extends string>
   currentVersion = once(() =>
     ExtendedVersion.parse(this.current.options.version),
   )
+  private implicitPreview(version: ExtendedVersion): ExtendedVersion | null {
+    const pre = previewOf(version)
+    if (!pre || this.declaredVersions().some(v => v.equals(pre))) return null
+    return pre
+  }
+  // Exact `<v>-pre` endpoints map to `<v>` unless `<v>-pre` is explicitly declared;
+  // range targets stay untouched so downgrade handoffs cannot skip `down`.
+  private resolvePreview(
+    version: ExtendedVersion | VersionRange,
+  ): ExtendedVersion | VersionRange {
+    if (!isExver(version)) return version
+    if (this.declaredVersions().some(v => v.equals(version))) return version
+    const release = releaseOfPreview(version)
+    if (!release) return version
+    return this.declaredVersions().find(v => v.equals(release)) ?? version
+  }
   /**
    * Each exported `VersionInfo.of()` should be imported and provided as an argument to this function.
    *
@@ -279,15 +268,23 @@ export class VersionGraph<CurrentVersion extends string>
     to: ExtendedVersion | VersionRange
     progress?: FullProgressTracker
   }): Promise<ExtendedVersion | VersionRange> {
-    if (overlaps(from, to)) return settle(effects, from, to)
+    const resolvedFrom = this.resolvePreview(from)
+    const resolvedTo = this.resolvePreview(to)
+    if (overlaps(resolvedFrom, resolvedTo)) {
+      if (resolvedFrom !== from && isExver(resolvedTo)) {
+        await setDataVersion(effects, resolvedTo)
+        return resolvedTo
+      }
+      return settle(effects, resolvedFrom, resolvedTo)
+    }
     // Each migration step gets a FullProgressTracker. When invoked without one
     // (tests, direct calls) fall back to a sink-less tracker that no-ops sync.
     const reportProgress = progress ?? new FullProgressTracker()
     const graph = this.graph()
-    if (from && to) {
+    if (resolvedFrom && resolvedTo) {
       const path = graph.shortestPath(
-        v => overlaps(v.metadata, from),
-        v => overlaps(v.metadata, to),
+        v => overlaps(v.metadata, resolvedFrom),
+        v => overlaps(v.metadata, resolvedTo),
       )
       if (path) {
         console.log(
@@ -303,11 +300,11 @@ export class VersionGraph<CurrentVersion extends string>
                   x.to.metadata.toString(),
                 prev: x.to.metadata.toString(),
               }),
-              { acc: from.toString(), prev: null },
+              { acc: resolvedFrom.toString(), prev: null },
             ).acc
           }`,
         )
-        let dataVersion = from
+        let dataVersion = resolvedFrom
         for (let edge of path) {
           if (edge.metadata) {
             await edge.metadata({ effects, progress: reportProgress })
@@ -315,7 +312,7 @@ export class VersionGraph<CurrentVersion extends string>
           dataVersion = edge.to.metadata
           await setDataVersion(effects, edge.to.metadata)
         }
-        return settle(effects, dataVersion, to)
+        return settle(effects, dataVersion, resolvedTo)
       }
     }
     throw new Error(
@@ -332,15 +329,12 @@ export class VersionGraph<CurrentVersion extends string>
         overlaps(v.metadata, this.currentVersion()),
       ),
     )
-      .reduce(
-        (acc, x) =>
-          acc.or(
-            isRange(x.metadata)
-              ? x.metadata
-              : VersionRange.anchor('=', x.metadata),
-          ),
-        VersionRange.none(),
-      )
+      .reduce((acc, x) => {
+        if (isRange(x.metadata)) return acc.or(x.metadata)
+        const pre = this.implicitPreview(x.metadata)
+        const range = acc.or(VersionRange.anchor('=', x.metadata))
+        return pre ? range.or(VersionRange.anchor('=', pre)) : range
+      }, VersionRange.none())
       .normalize(),
   )
   /**
@@ -353,15 +347,12 @@ export class VersionGraph<CurrentVersion extends string>
         overlaps(v.metadata, this.currentVersion()),
       ),
     )
-      .reduce(
-        (acc, x) =>
-          acc.or(
-            isRange(x.metadata)
-              ? x.metadata
-              : VersionRange.anchor('=', x.metadata),
-          ),
-        VersionRange.none(),
-      )
+      .reduce((acc, x) => {
+        if (isRange(x.metadata)) return acc.or(x.metadata)
+        const pre = this.implicitPreview(x.metadata)
+        const range = acc.or(VersionRange.anchor('=', x.metadata))
+        return pre ? range.or(VersionRange.anchor('=', pre)) : range
+      }, VersionRange.none())
       .normalize(),
   )
 
@@ -407,6 +398,7 @@ export class VersionGraph<CurrentVersion extends string>
           `this service has no migration path to the version being installed, so its data cannot be carried over`,
         )
       }
+      target = this.resolvePreview(target)
       const from = await getDataVersion(effects)
       if (from) {
         target = await this.migrate({

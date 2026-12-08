@@ -33,7 +33,7 @@ use crate::util::env::{Environment, parse_assignment};
 use crate::util::io::{TmpDir, canonicalize, create_file, open_file};
 use crate::util::serde::IoFormat;
 use crate::util::squashfs::{NodeContents, Squashfs};
-use crate::util::{DataUrl, Invoke, PathOrUrl};
+use crate::util::{DataUrl, Invoke, PathOrUrl, VersionString};
 use crate::{ImageId, PackageId};
 
 pub static PREFER_DOCKER: OnceLock<bool> = OnceLock::new();
@@ -794,6 +794,24 @@ pub struct ImageMetadata {
 rpc_toolkit::reflect_ts!(ImageMetadata);
 rpc_toolkit::ts_export!(ImageMetadata, namespaces = [""]);
 
+fn is_preview_branch(branch: &str) -> bool {
+    branch == "preview" || branch.starts_with("preview/")
+}
+
+fn append_preview_suffix(version: &VersionString) -> Result<VersionString, Error> {
+    if version.downstream().to_string().ends_with("-pre") {
+        return Ok(version.clone());
+    }
+    Ok(format!("{}-pre", version.as_str()).parse()?)
+}
+
+async fn resolve_build_branch(path: &Path, env_branch: Option<String>) -> Option<String> {
+    if let Some(branch) = env_branch {
+        return (!branch.is_empty()).then_some(branch);
+    }
+    GitHash::branch_from_path(path).await
+}
+
 #[instrument(skip_all)]
 pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
     let tmp_dir = Arc::new(TmpDir::new().await?);
@@ -863,6 +881,12 @@ pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
                 path = params.path().display().to_string()
             )
         );
+    }
+    if resolve_build_branch(params.path(), std::env::var("STARTOS_BUILD_BRANCH").ok())
+        .await
+        .is_some_and(|branch| is_preview_branch(&branch))
+    {
+        manifest.version = append_preview_suffix(&manifest.version)?;
     }
     if !params.arch.is_empty() {
         let arches: BTreeSet<InternedString> = match manifest.hardware_requirements.arch.take() {
@@ -1315,5 +1339,62 @@ mod test {
             config.emulation_arch(|_| true).map(|arch| &**arch),
             Some("x86_64"),
         );
+    }
+
+    #[test]
+    fn preview_branch_classification_matches_preview_and_release_lines() {
+        for (branch, expected) in [
+            ("preview", true),
+            ("preview/28.x", true),
+            ("master", false),
+            ("next", false),
+            ("next/28.x", false),
+            ("preview-other", false),
+            ("", false),
+        ] {
+            assert_eq!(is_preview_branch(branch), expected, "{branch}");
+        }
+    }
+
+    #[test]
+    fn append_preview_suffix_appends_to_downstream_idempotently() {
+        for (input, expected) in [
+            ("1.2.3:4", "1.2.3:4-pre"),
+            ("26.0.0-rc.1:0", "26.0.0-rc.1:0-pre"),
+            ("1.0.0-pre:0", "1.0.0-pre:0-pre"),
+            ("#knots:29.3:2", "#knots:29.3:2-pre"),
+            ("1.2.3:4-pre", "1.2.3:4-pre"),
+            ("1.2.3:4-beta.1", "1.2.3:4-beta.1-pre"),
+        ] {
+            let version: VersionString = input.parse().unwrap();
+            assert_eq!(
+                append_preview_suffix(&version).unwrap().as_str(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_build_branch_prefers_explicit_env_including_empty() {
+        let dir = TmpDir::new().await.unwrap();
+        Command::new("git")
+            .args(["init", "-q", "-b", "preview"])
+            .current_dir(&*dir)
+            .invoke(ErrorKind::Git)
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_build_branch(&dir, None).await.as_deref(),
+            Some("preview")
+        );
+        assert_eq!(resolve_build_branch(&dir, Some(String::new())).await, None);
+        assert_eq!(
+            resolve_build_branch(&dir, Some("preview/28.x".into()))
+                .await
+                .as_deref(),
+            Some("preview/28.x")
+        );
+        dir.delete().await.unwrap();
     }
 }

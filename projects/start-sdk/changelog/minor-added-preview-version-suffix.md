@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- Builds from `preview` and `preview/<base>` branches automatically append `-pre` to the built `.s9pk`'s downstream version across `manifest.version`, migration ranges, and runtime `VersionGraph` state, without editing `startos/versions/current.ts`.
+- `VersionGraph` resolves implicit `-pre` preview versions to their declared version without running migrations and includes reachable implicit `-pre` previews in `canMigrateFrom`/`canMigrateTo`, so `.s9pk` packages packed on `preview` or `preview/<base>` branches shut down, restart, and upgrade into the final release cleanly (even when `up`/`down` is `IMPOSSIBLE`).

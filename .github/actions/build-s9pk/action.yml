@@ -6,7 +6,7 @@ inputs:
     required: false
     default: ''
   branch:
-    description: 'Branch being built. Passed as STARTOS_BUILD_BRANCH so detached checkouts detect preview branches.'
+    description: 'Branch being built. Passed as STARTOS_BUILD_BRANCH so detached checkouts detect preview branches during s9pk pack.'
     required: false
     default: ''
 runs:
