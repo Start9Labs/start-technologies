@@ -5,13 +5,13 @@ use axum::http::StatusCode;
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::IntoResponse;
 use axum::Router;
-use ipnet::Ipv4Net;
 use startos::net::web_server::TcpMetadata;
 use uciedit::Arena;
 
 use crate::bins::daemon::WebserverListener;
 use crate::lan::LAN_INTERFACE;
-use crate::profiles::{self, Lookup};
+use crate::port_control::{read_lan_addrs, LanAddr};
+use crate::profiles::Lookup;
 use crate::reservations::{profile_networks, profile_of};
 use crate::{CtrlContext, Error, ServerContext};
 
@@ -49,7 +49,7 @@ pub(crate) async fn admits(ctx: &impl CtrlContext, tcp: Option<TcpMetadata>) -> 
 /// Non-Admin profiles stay blocked while their bridges are recreated.
 async fn admits_ipv4(ctx: &impl CtrlContext, peer: Ipv4Addr) -> Result<bool, Error> {
     let bytes = uciedit::read_all(ctx.uci_root(), &["network", "startwrt"]).await?;
-    let admin_gateway = {
+    let admin_device = {
         let arena = Arena::new();
         let cfgs = bytes.parse(&arena)?;
         let lookup = Lookup::parse(ctx.clone(), &cfgs)?;
@@ -57,17 +57,21 @@ async fn admits_ipv4(ctx: &impl CtrlContext, peer: Ipv4Addr) -> Result<bool, Err
         if let Some(profile) = profile_of(&networks, peer) {
             return Ok(profile.interface == LAN_INTERFACE);
         }
-        profiles::get_lan_ip(&cfgs)
+        networks
+            .into_iter()
+            .find(|profile| profile.interface == LAN_INTERFACE)
+            .map(|profile| profile.device)
     };
-    let live = crate::port_control::read_lan_addrs().await?;
-    Ok(admits_on_live_bridges(peer, admin_gateway, &live))
+    let live = read_lan_addrs().await?;
+    Ok(admits_on_live_bridges(peer, admin_device.as_deref(), &live))
 }
 
-fn admits_on_live_bridges(peer: Ipv4Addr, admin: Option<Ipv4Addr>, bridges: &[Ipv4Net]) -> bool {
+/// Secondary Admin subnets share the bridge's management access.
+fn admits_on_live_bridges(peer: Ipv4Addr, admin: Option<&str>, bridges: &[LanAddr]) -> bool {
     bridges
         .iter()
-        .filter(|net| net.contains(&peer))
-        .all(|net| Some(net.addr()) == admin)
+        .filter(|addr| addr.network.contains(&peer))
+        .all(|addr| Some(addr.device.as_str()) == admin)
 }
 
 #[cfg(test)]
@@ -144,27 +148,29 @@ config interface 'guest'
     }
 
     #[test]
-    fn a_removed_profile_is_still_local_while_its_bridge_is_live() {
+    fn live_admission_follows_the_bridge_across_secondary_addresses() {
         let bridges = [
-            "192.168.0.1/24".parse().unwrap(),
-            "192.168.101.1/24".parse().unwrap(),
-        ];
-        let admin = Some(Ipv4Addr::new(192, 168, 0, 1));
-        assert!(!admits_on_live_bridges(
-            Ipv4Addr::new(192, 168, 101, 50),
-            admin,
-            &bridges,
-        ));
-        assert!(admits_on_live_bridges(
-            Ipv4Addr::new(192, 168, 0, 50),
-            admin,
-            &bridges,
-        ));
-        assert!(admits_on_live_bridges(
-            Ipv4Addr::new(192, 168, 2, 20),
-            admin,
-            &bridges,
-        ));
+            ("br-lan", "192.168.0.1/24"),
+            ("br-lan", "10.0.0.1/24"),
+            ("br-lan.101", "192.168.101.1/24"),
+        ]
+        .map(|(device, network)| LanAddr {
+            device: device.into(),
+            network: network.parse().unwrap(),
+        });
+        let admin = Some("br-lan");
+        for (peer, admitted) in [
+            ("192.168.0.50", true),
+            ("10.0.0.50", true),
+            ("192.168.101.50", false),
+            ("192.168.2.20", true),
+        ] {
+            assert_eq!(
+                admits_on_live_bridges(peer.parse().unwrap(), admin, &bridges),
+                admitted,
+                "{peer}",
+            );
+        }
     }
 
     #[tokio::test]

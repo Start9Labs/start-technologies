@@ -527,7 +527,14 @@ impl PortControl {
                 }
             }
         }
-        let addrs = Arc::new(read_lan_addrs().await.unwrap_or_default());
+        let addrs = Arc::new(
+            read_lan_addrs()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|addr| addr.network)
+                .collect::<Vec<_>>(),
+        );
         *self.lan_cache.lock().unwrap() = Some((Instant::now(), addrs.clone()));
         addrs
     }
@@ -2004,7 +2011,12 @@ fn unauthorized_sni_routes(
         .collect()
 }
 
-pub(crate) async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
+pub(crate) struct LanAddr {
+    pub(crate) device: String,
+    pub(crate) network: Ipv4Net,
+}
+
+pub(crate) async fn read_lan_addrs() -> Result<Vec<LanAddr>, Error> {
     tokio::task::spawn_blocking(|| {
         let addrs = nix::ifaddrs::getifaddrs().with_kind(ErrorKind::Network)?;
         addrs
@@ -2014,7 +2026,7 @@ pub(crate) async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
                 let mask = iface
                     .netmask
                     .and_then(|mask| mask.as_sockaddr_in().map(|mask| mask.ip()));
-                Some(match mask {
+                let network = match mask {
                     Some(mask) => Ipv4Net::with_netmask(addr, mask).with_kind(ErrorKind::Network),
                     None => Err(Error::new(
                         eyre!(
@@ -2023,7 +2035,11 @@ pub(crate) async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
                         ),
                         ErrorKind::Network,
                     )),
-                })
+                };
+                Some(network.map(|network| LanAddr {
+                    device: iface.interface_name,
+                    network,
+                }))
             })
             .collect::<Result<Vec<_>, _>>()
     })
