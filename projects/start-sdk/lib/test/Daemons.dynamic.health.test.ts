@@ -491,7 +491,9 @@ describe('Daemons.dynamic health clearing', () => {
     const reconciler = Daemons.dynamic<Manifest>(rt.effects, ({ effects }) =>
       Daemons.of<Manifest>({ effects })
         .addDaemon('worker-a', () => makeWorker(rt.events, workers, 'worker-a'))
-        .addDaemon('worker-b', () => makeWorker(rt.events, workers, 'worker-b')),
+        .addDaemon('worker-b', () =>
+          makeWorker(rt.events, workers, 'worker-b'),
+        ),
     )
 
     const built = await reconciler.build()
