@@ -327,7 +327,11 @@ Limitez qui peut se connecter en spécifiant une adresse IP ou une plage CIDR. U
 
 ### Points de terminaison
 
-Les adresses publiques où ce port peut être joint. Les points de terminaison IPv4 utilisent le NAT pour transférer le trafic, tandis qu’IPv6 ouvre le pare-feu directement vers l’appareil.`,
+Les adresses publiques où ce port peut être joint. Les points de terminaison IPv4 utilisent le NAT pour transférer le trafic, tandis qu’IPv6 ouvre le pare-feu directement vers l’appareil.
+
+### Automatique
+
+Ouverts par les appareils de confiance eux-mêmes via UPnP ou PCP. Ces redirections se renouvellent automatiquement et expirent lorsque l’appareil cesse de les utiliser.`,
   '/published-ports/dialog': `## Ports publiés
 
 Rendez certains ports d’un appareil joignables depuis Internet. Le trafic provenant d’Internet sur le port spécifié sera transféré vers l’appareil sélectionné.

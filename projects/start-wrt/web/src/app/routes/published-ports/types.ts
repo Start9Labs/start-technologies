@@ -2,6 +2,12 @@ import type { AutomaticPortUseKind } from 'src/app/services/api/api.service'
 
 export type Protocol = 'tcp' | 'udp' | 'tcp+udp'
 
+export const PROTOCOL_LABELS = {
+  tcp: 'TCP',
+  udp: 'UDP',
+  'tcp+udp': 'TCP + UDP',
+} as const satisfies Record<Protocol, string>
+
 export function isGua(ip: string): boolean {
   const firstHextet = parseInt(ip.split(':')[0], 16)
   return firstHextet >= 0x2000 && firstHextet <= 0x3fff
@@ -55,6 +61,7 @@ export interface AutomaticPortUseDisplay {
   deviceName?: string
   ports: string
   publicPorts: string
+  protocol: Protocol
   expiresSecs?: number
   hostname?: string
 }

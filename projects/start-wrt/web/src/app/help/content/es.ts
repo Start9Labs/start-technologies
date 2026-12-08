@@ -327,7 +327,11 @@ Limita quién puede conectarse especificando una dirección IP o un rango CIDR. 
 
 ### Endpoints
 
-Las direcciones públicas donde se puede alcanzar este puerto. Los endpoints IPv4 usan NAT para reenviar el tráfico, mientras que IPv6 abre el firewall directamente al dispositivo.`,
+Las direcciones públicas donde se puede alcanzar este puerto. Los endpoints IPv4 usan NAT para reenviar el tráfico, mientras que IPv6 abre el firewall directamente al dispositivo.
+
+### Automático
+
+Abiertos por los propios dispositivos de confianza mediante UPnP o PCP. Estos reenvíos se renuevan automáticamente y caducan cuando el dispositivo deja de usarlos.`,
   '/published-ports/dialog': `## Puertos publicados
 
 Haz que determinados puertos de un dispositivo sean accesibles desde internet. El tráfico procedente de internet en el puerto especificado se reenviará al dispositivo seleccionado.

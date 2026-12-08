@@ -1381,15 +1381,18 @@ struct AutomaticPortUse {
     ports: String,
     /// External (WAN) port or range.
     public_ports: String,
-    /// Seconds until the lease expires if the device stops renewing it. None
-    /// right after a daemon restart, before the first grace lease is granted.
+    /// "tcp", "udp", or "tcp+udp"; always "tcp" for an SNI route.
+    protocol: Protocol,
+    /// Seconds until the last of its leases expires if the device stops
+    /// renewing it. None right after a daemon restart, before the first grace
+    /// lease is granted.
     expires_secs: Option<u64>,
     /// TLS-SNI hostname for an SNI route; None for plain forwards.
     hostname: Option<String>,
 }
 // Response: Vec<AutomaticPortUse>
-// Backend: reads automatic firewall redirects plus the SNI demux's live
-// routes; names enriched from DHCP host entries and the persistent
+// Backend: reads automatic firewall redirects, one entry per mapping with
+// its per-transport sections joined, plus the SNI demux's live routes; names enriched from DHCP host entries and the persistent
 // device-name cache.
 ```
 

@@ -327,7 +327,11 @@ Beschränken Sie, wer sich verbinden darf, indem Sie eine IP-Adresse oder einen 
 
 ### Endpunkte
 
-Die öffentlichen Adressen, unter denen dieser Port erreichbar ist. IPv4-Endpunkte verwenden NAT, um Datenverkehr weiterzuleiten, während IPv6 die Firewall direkt zum Gerät öffnet.`,
+Die öffentlichen Adressen, unter denen dieser Port erreichbar ist. IPv4-Endpunkte verwenden NAT, um Datenverkehr weiterzuleiten, während IPv6 die Firewall direkt zum Gerät öffnet.
+
+### Automatisch
+
+Von vertrauenswürdigen Geräten selbst über UPnP oder PCP geöffnet. Diese Weiterleitungen erneuern sich automatisch und laufen ab, wenn das Gerät sie nicht mehr nutzt.`,
   '/published-ports/dialog': `## Veröffentlichte Ports
 
 Machen Sie ausgewählte Ports eines Geräts aus dem Internet erreichbar. Datenverkehr aus dem Internet am angegebenen Port wird an das ausgewählte Gerät weitergeleitet.

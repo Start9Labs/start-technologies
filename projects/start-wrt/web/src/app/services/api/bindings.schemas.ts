@@ -65,108 +65,6 @@ export const ApChannel: z.ZodObject<{
 }).meta({
   id: 'ApChannel',
 })
-
-/**
- * One automatic port use for the published-ports UI.
- */
-export const AutomaticPortUse: z.ZodObject<{
-  /**
-   * UCI section name (`apf_<mac>_<extport>`).
-   */
-  id: z.ZodString
-  /**
-   * Which mechanism created it ("PCP", "UPnP", or "SNI").
-   */
-  kind: z.ZodString
-  device_mac: z.ZodString
-  device_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  /**
-   * Forward target address on the LAN.
-   */
-  internal_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  /**
-   * Internal port (or range).
-   */
-  ports: z.ZodString
-  /**
-   * External port (or range) on the WAN.
-   */
-  public_ports: z.ZodString
-  /**
-   * Seconds until the lease expires if not renewed (None when the daemon
-   * isn't tracking it yet, e.g. right after boot).
-   */
-  expires_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
-  /**
-   * Hostname for an SNI route; absent for plain forwards.
-   */
-  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  /**
-   * UCI section name (`apf_<mac>_<extport>`).
-   */
-  id: z.string().meta({
-    description: 'UCI section name (`apf_<mac>_<extport>`).',
-  }),
-  /**
-   * Which mechanism created it ("PCP", "UPnP", or "SNI").
-   */
-  kind: z.string().meta({
-    description: 'Which mechanism created it ("PCP", "UPnP", or "SNI").',
-  }),
-  device_mac: z.string(),
-  device_name: z
-    .string()
-    .nullable()
-    .default(() => null),
-  /**
-   * Forward target address on the LAN.
-   */
-  internal_ip: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'Forward target address on the LAN.',
-    }),
-  /**
-   * Internal port (or range).
-   */
-  ports: z.string().meta({
-    description: 'Internal port (or range).',
-  }),
-  /**
-   * External port (or range) on the WAN.
-   */
-  public_ports: z.string().meta({
-    description: 'External port (or range) on the WAN.',
-  }),
-  /**
-   * Seconds until the lease expires if not renewed (None when the daemon
-   * isn't tracking it yet, e.g. right after boot).
-   */
-  expires_secs: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "Seconds until the lease expires if not renewed (None when the daemon\nisn't tracking it yet, e.g. right after boot).",
-    }),
-  /**
-   * Hostname for an SNI route; absent for plain forwards.
-   */
-  hostname: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'Hostname for an SNI route; absent for plain forwards.',
-    }),
-}).meta({
-  id: 'AutomaticPortUse',
-  description: 'One automatic port use for the published-ports UI.',
-})
 export const BackupCreateParams: z.ZodObject<{ password: z.ZodString }> =
   /* @__PURE__ */ object({ password: z.string() }).meta({
     id: 'BackupCreateParams',
@@ -1732,6 +1630,112 @@ export const AuthKeys: z.ZodRecord<z.ZodString, typeof Session> =
     id: 'AuthKeys',
     description: 'Enrolled sign-ins indexed by canonical DER64 SPKI.',
   })
+
+/**
+ * One automatic port use for the published-ports UI. A mapping held for
+ * both transports is one entry.
+ */
+export const AutomaticPortUse: z.ZodObject<{
+  /**
+   * Name of one of its UCI sections.
+   */
+  id: z.ZodString
+  /**
+   * Which mechanism created it ("PCP", "UPnP", or "SNI").
+   */
+  kind: z.ZodString
+  device_mac: z.ZodString
+  device_name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Forward target address on the LAN.
+   */
+  internal_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Internal port (or range).
+   */
+  ports: z.ZodString
+  /**
+   * External port (or range) on the WAN.
+   */
+  public_ports: z.ZodString
+  protocol: typeof Protocol
+  /**
+   * Seconds until the last of its leases expires if not renewed (None when
+   * the daemon isn't tracking any yet, e.g. right after boot).
+   */
+  expires_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Hostname for an SNI route; absent for plain forwards.
+   */
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Name of one of its UCI sections.
+   */
+  id: z.string().meta({
+    description: 'Name of one of its UCI sections.',
+  }),
+  /**
+   * Which mechanism created it ("PCP", "UPnP", or "SNI").
+   */
+  kind: z.string().meta({
+    description: 'Which mechanism created it ("PCP", "UPnP", or "SNI").',
+  }),
+  device_mac: z.string(),
+  device_name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Forward target address on the LAN.
+   */
+  internal_ip: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Forward target address on the LAN.',
+    }),
+  /**
+   * Internal port (or range).
+   */
+  ports: z.string().meta({
+    description: 'Internal port (or range).',
+  }),
+  /**
+   * External port (or range) on the WAN.
+   */
+  public_ports: z.string().meta({
+    description: 'External port (or range) on the WAN.',
+  }),
+  protocol: Protocol,
+  /**
+   * Seconds until the last of its leases expires if not renewed (None when
+   * the daemon isn't tracking any yet, e.g. right after boot).
+   */
+  expires_secs: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Seconds until the last of its leases expires if not renewed (None when\nthe daemon isn't tracking any yet, e.g. right after boot).",
+    }),
+  /**
+   * Hostname for an SNI route; absent for plain forwards.
+   */
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Hostname for an SNI route; absent for plain forwards.',
+    }),
+}).meta({
+  id: 'AutomaticPortUse',
+  description:
+    'One automatic port use for the published-ports UI. A mapping held for\nboth transports is one entry.',
+})
 export const BackupCreateRes: z.ZodObject<{
   guid: typeof Guid
   filename: z.ZodString

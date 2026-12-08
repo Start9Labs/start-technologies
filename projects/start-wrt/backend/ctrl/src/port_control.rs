@@ -116,6 +116,7 @@ use uciedit::{dump_all, parse_all, Arena};
 use crate::invoke::Invoke;
 use crate::permissions::{self, Permission};
 use crate::prelude::*;
+use crate::published_ports::Protocol;
 use crate::recent::Recent;
 use crate::utils::DeserializeStdin;
 use crate::{CtrlContext, ServerContext};
@@ -2341,10 +2342,11 @@ async fn run_sweep(pc: Arc<PortControl>) {
     }
 }
 
-/// One automatic port use for the published-ports UI.
+/// One automatic port use for the published-ports UI. A mapping held for
+/// both transports is one entry.
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct AutomaticPortUse {
-    /// UCI section name (`apf_<mac>_<extport>`).
+    /// Name of one of its UCI sections.
     pub id: String,
     /// Which mechanism created it ("PCP", "UPnP", or "SNI").
     pub kind: String,
@@ -2356,8 +2358,9 @@ pub struct AutomaticPortUse {
     pub ports: String,
     /// External port (or range) on the WAN.
     pub public_ports: String,
-    /// Seconds until the lease expires if not renewed (None when the daemon
-    /// isn't tracking it yet, e.g. right after boot).
+    pub protocol: Protocol,
+    /// Seconds until the last of its leases expires if not renewed (None when
+    /// the daemon isn't tracking any yet, e.g. right after boot).
     pub expires_secs: Option<u64>,
     /// Hostname for an SNI route; absent for plain forwards.
     pub hostname: Option<String>,
@@ -2436,28 +2439,19 @@ pub async fn auto_list(ctx: ServerContext) -> Result<Vec<AutomaticPortUse>, Erro
 
     let names = device_display_names(&cfgs["dhcp"])?;
 
-    let mut out = Vec::new();
+    let mut sections = Vec::new();
     for sec in &cfgs["firewall"].sections {
         let Ok(r) = sec.get::<FirewallRedirect>() else {
             continue;
         };
-        let Some(kind) = r._apf_label.clone() else {
+        if r._apf_label.is_none() {
             continue;
-        };
+        }
         let id = sec.name().unwrap_or_default().to_string();
-        let device_mac = r._apf_mac.clone().unwrap_or_default().to_uppercase();
-        out.push(AutomaticPortUse {
-            expires_secs: PORT_CONTROL.get().and_then(|pc| pc.lease_remaining(&id)),
-            device_name: names.get(&device_mac).cloned(),
-            id,
-            kind,
-            device_mac,
-            internal_ip: r.dest_ip.clone(),
-            ports: r.dest_port.clone().unwrap_or_default(),
-            public_ports: r.src_dport.clone().unwrap_or_default(),
-            hostname: None,
-        });
+        let expires_secs = PORT_CONTROL.get().and_then(|pc| pc.lease_remaining(&id));
+        sections.push((id, r, expires_secs));
     }
+    let mut out = merge_auto_sections(sections, &names);
 
     if let Some(pc) = PORT_CONTROL.get() {
         let ip_to_mac = ip_to_mac_map(&cfgs["dhcp"]).await?;
@@ -2472,12 +2466,72 @@ pub async fn auto_list(ctx: ServerContext) -> Result<Vec<AutomaticPortUse>, Erro
                 internal_ip: Some(target_ip),
                 ports: route.target.port().to_string(),
                 public_ports: route.ext_port.to_string(),
+                protocol: Protocol::Tcp,
                 expires_secs: route.remaining_secs,
                 hostname: Some(route.hostname),
             });
         }
     }
     Ok(out)
+}
+
+/// One entry per auto forward, joining the per-transport sections of a
+/// single mapping.
+fn merge_auto_sections(
+    sections: Vec<(String, FirewallRedirect, Option<u64>)>,
+    names: &HashMap<String, String>,
+) -> Vec<AutomaticPortUse> {
+    let mut out: Vec<AutomaticPortUse> = Vec::new();
+    let mut protos: Vec<Vec<TransportProtocol>> = Vec::new();
+    for (id, r, expires_secs) in sections {
+        let kind = r._apf_label.clone().unwrap_or_default();
+        let device_mac = r._apf_mac.clone().unwrap_or_default().to_uppercase();
+        let ports = r.dest_port.clone().unwrap_or_default();
+        let public_ports = r.src_dport.clone().unwrap_or_default();
+        let existing = out.iter().position(|u| {
+            u.kind == kind
+                && u.device_mac == device_mac
+                && u.internal_ip == r.dest_ip
+                && u.ports == ports
+                && u.public_ports == public_ports
+        });
+        match existing {
+            Some(i) => {
+                protos[i].extend(uci_protocols(&r.proto));
+                out[i].protocol = protocol_of(&protos[i]);
+                out[i].expires_secs = out[i].expires_secs.max(expires_secs);
+            }
+            None => {
+                let transports = uci_protocols(&r.proto);
+                let protocol = protocol_of(&transports);
+                protos.push(transports);
+                out.push(AutomaticPortUse {
+                    id,
+                    kind,
+                    device_name: names.get(&device_mac).cloned(),
+                    device_mac,
+                    internal_ip: r.dest_ip.clone(),
+                    ports,
+                    public_ports,
+                    protocol,
+                    expires_secs,
+                    hostname: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn protocol_of(transports: &[TransportProtocol]) -> Protocol {
+    match (
+        transports.contains(&TransportProtocol::Tcp),
+        transports.contains(&TransportProtocol::Udp),
+    ) {
+        (true, true) => Protocol::TcpUdp,
+        (false, true) => Protocol::Udp,
+        _ => Protocol::Tcp,
+    }
 }
 
 /// Re-keys live SNI routes after a WAN address change.
@@ -2557,6 +2611,72 @@ pub(crate) async fn close_device_forwards(mac: &str, known_ips: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auto_redirect(kind: &str, proto: &[&str], public_port: &str) -> FirewallRedirect {
+        FirewallRedirect {
+            proto: proto.iter().map(|p| p.to_string()).collect(),
+            src_dport: Some(public_port.into()),
+            dest_ip: Some("192.168.0.5".into()),
+            dest_port: Some("443".into()),
+            _apf_label: Some(kind.into()),
+            _apf_mac: Some("aa:bb:cc:dd:ee:ff".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn auto_list_joins_the_transports_of_one_mapping() {
+        let merged = merge_auto_sections(
+            vec![
+                (
+                    "apf_aabbccddeeff_443_tcp".into(),
+                    auto_redirect(KIND_PCP, &["tcp"], "443"),
+                    Some(100),
+                ),
+                (
+                    "apf_aabbccddeeff_443_udp".into(),
+                    auto_redirect(KIND_PCP, &["udp"], "443"),
+                    Some(300),
+                ),
+                (
+                    "apf_aabbccddeeff_8443_udp".into(),
+                    auto_redirect(KIND_PCP, &["udp"], "8443"),
+                    None,
+                ),
+                (
+                    "apf_aabbccddeeff_9443".into(),
+                    auto_redirect(KIND_UPNP, &[], "9443"),
+                    None,
+                ),
+            ],
+            &HashMap::new(),
+        );
+        let rows: Vec<_> = merged
+            .iter()
+            .map(|u| {
+                (
+                    u.id.as_str(),
+                    u.public_ports.as_str(),
+                    u.protocol.clone(),
+                    u.expires_secs,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "apf_aabbccddeeff_443_tcp",
+                    "443",
+                    Protocol::TcpUdp,
+                    Some(300)
+                ),
+                ("apf_aabbccddeeff_8443_udp", "8443", Protocol::Udp, None),
+                ("apf_aabbccddeeff_9443", "9443", Protocol::TcpUdp, None),
+            ]
+        );
+        assert_eq!(merged[0].device_mac, "AA:BB:CC:DD:EE:FF");
+    }
 
     #[test]
     fn uci_protocol_lists_share_fw4_defaults_and_normalization() {
