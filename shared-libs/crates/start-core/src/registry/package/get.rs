@@ -224,14 +224,11 @@ fn get_matching_models(
                         .as_ref()
                         .map_or(true, |tv| version.satisfies(tv))
                         && source_version.as_ref().map_or(Ok(true), |source_version| {
-                            Ok::<_, Error>(
-                                source_version.satisfies(
-                                    &info
-                                        .as_source_version()
-                                        .de()?
-                                        .unwrap_or(VersionRange::any()),
-                                ),
-                            )
+                            let range = info
+                                .as_can_migrate_from()
+                                .de()?
+                                .unwrap_or(VersionRange::any());
+                            Ok::<_, Error>(source_version.satisfies(&range))
                         })?
                     {
                         let mut info = info.clone();
@@ -1322,7 +1319,8 @@ fn check_matching_info_short() {
             "blake3/icon.png".into(),
         )),
         dependency_metadata: BTreeMap::new(),
-        source_version: None,
+        can_migrate_from: None,
+        can_migrate_to: None,
         s9pks: Vec::new(),
     };
     from_value::<PackageInfoShort>(to_value(&info).unwrap()).unwrap();
