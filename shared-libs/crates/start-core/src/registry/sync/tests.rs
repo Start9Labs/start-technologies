@@ -1148,14 +1148,13 @@ fn update_targets_follow_the_installed_version_through_migration_and_os_ranges()
     strict.device_info = Some(device.clone());
     let listed = synced_packages(&db, &url(), &strict).unwrap();
     assert!(listed["best"]["3.0.0:0"].is_null());
-    for (installed, data_version, target) in [
-        ("0.9.0:0", None, Some("1.0.0:0")),
-        ("1.0.0:0", None, None),
-        ("1.6.0:0", None, Some("2.0.0:0")),
-        ("2.0.0:0-pre", Some("2.0.0:0"), Some("2.0.0:0")),
-        ("#knots:1.6.0:0", None, None),
+    for (installed, target) in [
+        ("0.9.0:0", Some("1.0.0:0")),
+        ("1.0.0:0", None),
+        ("1.6.0:0", Some("2.0.0:0")),
+        ("#knots:1.6.0:0", None),
     ] {
-        install_with_data_version(&mut db, installed, data_version);
+        install(&mut db, installed);
         refresh_update_targets(&mut db, &device).unwrap();
         assert_eq!(update_target(&db).as_deref(), target, "{installed}");
     }
@@ -1165,4 +1164,36 @@ fn update_targets_follow_the_installed_version_through_migration_and_os_ranges()
         .unwrap();
     refresh_update_targets(&mut db, &device).unwrap();
     assert_eq!(update_target(&db), None);
+}
+
+#[test]
+fn preview_promotion_matches_the_data_version_and_orders_by_the_package_version() {
+    let mut db = database();
+    let mut index = index();
+    index
+        .package
+        .packages
+        .get_mut(&"test".parse::<crate::PackageId>().unwrap())
+        .unwrap()
+        .versions
+        .get_mut(&"2.0.0:0".parse::<crate::util::VersionString>().unwrap())
+        .unwrap()
+        .source_version = Some("=2.0.0:0".parse().unwrap());
+    let device = device();
+    publish_snapshot(
+        &mut db,
+        &Subscription::Index(url()),
+        &to_value(&index).unwrap(),
+        &device,
+    )
+    .unwrap();
+    for (installed, data_version, target) in [
+        ("2.0.0:0-pre", Some("2.0.0:0"), Some("2.0.0:0")),
+        ("2.0.0:0-pre", None, None),
+        ("2.0.0:0", None, None),
+    ] {
+        install_with_data_version(&mut db, installed, data_version);
+        refresh_update_targets(&mut db, &device).unwrap();
+        assert_eq!(update_target(&db).as_deref(), target, "{installed}");
+    }
 }

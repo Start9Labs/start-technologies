@@ -883,14 +883,20 @@ pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
             )
         );
     }
+    manifest.data_version = None;
     if let Some(version) = pack_metadata.build_preview_version
-        && version != manifest.version
+        && version < manifest.version
         && resolve_build_branch(params.path(), std::env::var("STARTOS_BUILD_BRANCH").ok())
             .await
             .is_some_and(|branch| is_preview_branch(&branch))
     {
-        manifest.data_version = Some(manifest.version.clone());
-        manifest.version = version;
+        manifest.data_version = Some(std::mem::replace(&mut manifest.version, version));
+        // Older StartOS versions send the package label as the data target.
+        manifest.metadata.os_version = manifest
+            .metadata
+            .os_version
+            .clone()
+            .max(exver::Version::new([0, 4, 3], []));
     }
     if !params.arch.is_empty() {
         let arches: BTreeSet<InternedString> = match manifest.hardware_requirements.arch.take() {
