@@ -1118,8 +1118,9 @@ export const ENGLISH: Record<string, number> = {
   'The server refused a reused connection handshake; try again': 1326,
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
-  'Provided by': 1329,
-  'Select a dependency provider': 1330,
-  'Lock provider': 1331,
-  'Unlock provider': 1332,
+  'BIOS': 1329,
+  'Provided by': 1330,
+  'Select a dependency provider': 1331,
+  'Lock provider': 1332,
+  'Unlock provider': 1333,
 }

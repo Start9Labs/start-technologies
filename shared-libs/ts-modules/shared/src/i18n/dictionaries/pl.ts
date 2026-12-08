@@ -1117,8 +1117,9 @@ export default {
   1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
-  1329: 'Dostarczane przez',
-  1330: 'Wybierz dostawcę zależności',
-  1331: 'Przypnij dostawcę',
-  1332: 'Odepnij dostawcę',
+  1329: 'BIOS',
+  1330: 'Dostarczane przez',
+  1331: 'Wybierz dostawcę zależności',
+  1332: 'Przypnij dostawcę',
+  1333: 'Odepnij dostawcę',
 } satisfies i18n

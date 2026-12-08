@@ -1117,8 +1117,9 @@ export default {
   1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
-  1329: 'Proporcionado por',
-  1330: 'Selecciona un proveedor de dependencias',
-  1331: 'Fijar proveedor',
-  1332: 'Desfijar proveedor',
+  1329: 'BIOS',
+  1330: 'Proporcionado por',
+  1331: 'Selecciona un proveedor de dependencias',
+  1332: 'Fijar proveedor',
+  1333: 'Desfijar proveedor',
 } satisfies i18n
