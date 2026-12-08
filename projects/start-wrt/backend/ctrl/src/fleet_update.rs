@@ -191,7 +191,7 @@ fn ensure_running() {
     }
 }
 
-fn next_pending(registry: &[AccessPoint]) -> Option<String> {
+fn next_pending(registry: &[AccessPoint]) -> Option<&AccessPoint> {
     registry
         .iter()
         .find(|s| {
@@ -200,7 +200,6 @@ fn next_pending(registry: &[AccessPoint]) -> Option<String> {
                 .is_some_and(|u| u.state == ApUpdateState::Updating)
         })
         .or_else(|| registry.iter().find(|s| pending(s)))
-        .map(|s| s.name.clone())
 }
 
 fn failed(target: &str, message: String) -> Option<ApUpdate> {
@@ -219,7 +218,11 @@ trait Fleet {
     type Image;
 
     fn registry(&self) -> Vec<AccessPoint>;
-    async fn set_update(&self, name: &str, update: Option<ApUpdate>);
+    /// Returns whether a transition was committed in one registry write.
+    async fn edit_updates(
+        &self,
+        edit: impl FnOnce(&mut [AccessPoint]) -> bool,
+    ) -> Result<bool, Error>;
     /// Returns once the main router has been up for [`SETTLE`].
     async fn settle(&self);
     async fn status(&self, addr: IpAddr, name: &str) -> Result<TunnelStatus, Error>;
@@ -295,15 +298,17 @@ impl Fleet for Live {
         access_points::load_registry()
     }
 
-    async fn set_update(&self, name: &str, update: Option<ApUpdate>) {
+    async fn edit_updates(
+        &self,
+        edit: impl FnOnce(&mut [AccessPoint]) -> bool,
+    ) -> Result<bool, Error> {
         let _guard = access_points::REGISTRY_LOCK.lock().await;
         let mut registry = access_points::load_registry();
-        if let Some(ap) = registry.iter_mut().find(|s| s.name == name) {
-            ap.update = update;
-            if let Err(e) = access_points::persist_registry(&registry).await {
-                tracing::error!("fleet update: registry not saved: {e}");
-            }
+        if !edit(&mut registry) {
+            return Ok(false);
         }
+        access_points::persist_registry(&registry).await?;
+        Ok(true)
     }
 
     async fn settle(&self) {
@@ -360,11 +365,58 @@ async fn run() {
     sequence(&mut fleet, target).await;
 }
 
+fn same_turn(ap: &AccessPoint, selected: &AccessPoint) -> bool {
+    ap.name == selected.name && ap.public_key == selected.public_key && pending(ap)
+}
+
+fn set_update(
+    registry: &mut [AccessPoint],
+    selected: &AccessPoint,
+    update: Option<ApUpdate>,
+) -> bool {
+    let Some(ap) = registry.iter_mut().find(|ap| same_turn(ap, selected)) else {
+        return false;
+    };
+    ap.update = update;
+    true
+}
+
+fn halt_updates(
+    registry: &mut [AccessPoint],
+    selected: &AccessPoint,
+    target: &str,
+    message: &str,
+) -> bool {
+    if !registry.iter().any(|ap| same_turn(ap, selected)) {
+        return false;
+    }
+    for ap in registry.iter_mut().filter(|ap| pending(ap)) {
+        let reason = if same_turn(ap, selected) {
+            message.to_owned()
+        } else {
+            format!("not started: '{}' did not come back", selected.name)
+        };
+        ap.update = failed(target, reason);
+    }
+    true
+}
+
+/// The queue must record a transition before sending or advancing.
+async fn checkpoint<F: Fleet>(fleet: &F, edit: impl Fn(&mut [AccessPoint]) -> bool) -> bool {
+    loop {
+        match fleet.edit_updates(&edit).await {
+            Ok(committed) => return committed,
+            Err(e) => tracing::error!("fleet update: registry not saved: {e}"),
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// Reconciles interrupted updates before starting another access point.
 async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
     let mut settled = false;
     loop {
-        let Some(name) = next_pending(&fleet.registry()) else {
+        let Some(ap) = next_pending(&fleet.registry()).cloned() else {
             if fleet.finish() {
                 return;
             }
@@ -374,35 +426,35 @@ async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
             fleet.settle().await;
             settled = true;
         }
-        match update_one(fleet, &name, target).await {
+        let name = &ap.name;
+        match update_one(fleet, &ap, target).await {
             Ok(()) => {
-                fleet.set_update(&name, None).await;
-                fleet.log(true, &format!("Access point '{name}' runs v{target}"), None);
+                if checkpoint(fleet, |registry| set_update(registry, &ap, None)).await {
+                    fleet.log(true, &format!("Access point '{name}' runs v{target}"), None);
+                }
             }
             Err(Stop::Skip(message)) => {
+                checkpoint(fleet, |registry| {
+                    set_update(registry, &ap, failed(target, message.clone()))
+                })
+                .await;
                 fleet.log(
                     false,
                     &format!("Access point '{name}' was not updated"),
                     Some(&message),
                 );
-                fleet.set_update(&name, failed(target, message)).await;
             }
             Err(Stop::Halt(message)) => {
-                fleet.log(
-                    false,
-                    &format!(
-                        "Access point '{name}' did not come back on v{target}; the access points after it were not updated"
-                    ),
-                    Some(&message),
-                );
-                fleet.set_update(&name, failed(target, message)).await;
-                while let Some(other) = next_pending(&fleet.registry()) {
-                    fleet
-                        .set_update(
-                            &other,
-                            failed(target, format!("not started: '{name}' did not come back")),
-                        )
-                        .await;
+                if checkpoint(fleet, |registry| halt_updates(registry, &ap, target, &message))
+                    .await
+                {
+                    fleet.log(
+                        false,
+                        &format!(
+                            "Access point '{name}' did not return to service on v{target}; the access points after it were not updated"
+                        ),
+                        Some(&message),
+                    );
                 }
             }
         }
@@ -425,10 +477,19 @@ enum Stop {
     Halt(String),
 }
 
-async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result<(), Stop> {
+async fn update_one<F: Fleet>(
+    fleet: &mut F,
+    selected: &AccessPoint,
+    target: &str,
+) -> Result<(), Stop> {
+    let name = &selected.name;
     let deadline = Instant::now() + CONTACT_WAIT;
     let (addr, version, recovering): (IpAddr, String, bool) = loop {
-        let Some(ap) = fleet.registry().into_iter().find(|s| s.name == name) else {
+        let Some(ap) = fleet
+            .registry()
+            .into_iter()
+            .find(|ap| same_turn(ap, selected))
+        else {
             return Err(Stop::Skip(REMOVED.into()));
         };
         let recovering = ap
@@ -449,43 +510,46 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         tokio::time::sleep(POLL).await;
     };
     let status = fleet.status(addr, name).await;
-    if let Ok(status) = &status {
-        if caught_up(&status.version, status.needs_update, target) {
-            if !recovering || serving(status) {
-                return Ok(());
-            }
-            return await_return(fleet, name, addr, target).await;
-        }
+    let at_target = status
+        .as_ref()
+        .is_ok_and(|s| caught_up(&s.version, s.needs_update, target));
+    if at_target && (!recovering || status.as_ref().is_ok_and(serving)) {
+        return Ok(());
     }
     let updating = status.as_ref().is_ok_and(|s| {
         s.update
             .as_ref()
             .is_some_and(|u| u.state == ApUpdateState::Updating)
     });
-    if updating || (recovering && status.is_err()) {
-        return await_return(fleet, name, addr, target).await;
+    if at_target || updating || (recovering && status.is_err()) {
+        return await_return(fleet, selected, addr, target).await;
     }
     let platform = status
         .ok()
         .map(|s| s.platform)
         .filter(|p| !p.is_empty())
         .unwrap_or_else(crate::registry::device_info::detect_platform);
-    fleet
-        .set_update(
-            name,
-            staged(target, ApUpdateState::Queued, ApUpdateStage::Downloading),
-        )
-        .await;
+    let state = if recovering {
+        ApUpdateState::Updating
+    } else {
+        ApUpdateState::Queued
+    };
+    report_stage(fleet, selected, staged(target, state, ApUpdateStage::Downloading)).await;
     let image = fleet
         .image(&platform, target, &version)
         .await
         .map_err(Stop::Skip)?;
-    fleet
-        .set_update(
-            name,
+    let dispatch = checkpoint(fleet, |registry| {
+        set_update(
+            registry,
+            selected,
             staged(target, ApUpdateState::Updating, ApUpdateStage::Sending),
         )
-        .await;
+    })
+    .await;
+    if !dispatch {
+        return Err(Stop::Skip(REMOVED.into()));
+    }
     if let Err(e) = fleet.deliver(addr, target, &image).await {
         fleet.log(
             false,
@@ -493,7 +557,7 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
             Some(&format!("{:#}", e.source)),
         );
     }
-    await_return(fleet, name, addr, target).await
+    await_return(fleet, selected, addr, target).await
 }
 
 fn staged(target: &str, state: ApUpdateState, stage: ApUpdateStage) -> Option<ApUpdate> {
@@ -505,10 +569,19 @@ fn staged(target: &str, state: ApUpdateState, stage: ApUpdateStage) -> Option<Ap
     })
 }
 
+async fn report_stage<F: Fleet>(fleet: &F, ap: &AccessPoint, update: Option<ApUpdate>) {
+    if let Err(e) = fleet
+        .edit_updates(|registry| set_update(registry, ap, update))
+        .await
+    {
+        tracing::warn!("fleet update: progress not saved: {e}");
+    }
+}
+
 /// An AP holds its turn until it serves again, including after uncertain delivery.
 async fn await_return<F: Fleet>(
     fleet: &F,
-    name: &str,
+    ap: &AccessPoint,
     addr: IpAddr,
     target: &str,
 ) -> Result<(), Stop> {
@@ -516,10 +589,10 @@ async fn await_return<F: Fleet>(
     let mut shown = None;
     loop {
         tokio::time::sleep(POLL).await;
-        if !fleet.registry().iter().any(|s| s.name == name) {
+        if !fleet.registry().iter().any(|current| same_turn(current, ap)) {
             return Err(Stop::Skip(REMOVED.into()));
         }
-        let stage = match fleet.status(addr, name).await {
+        let stage = match fleet.status(addr, &ap.name).await {
             Ok(status) if caught_up(&status.version, status.needs_update, target) => {
                 if serving(&status) {
                     return Ok(());
@@ -555,15 +628,15 @@ async fn await_return<F: Fleet>(
         }
         if shown != Some(stage) {
             shown = Some(stage);
-            fleet
-                .set_update(name, staged(target, ApUpdateState::Updating, stage))
-                .await;
+            report_stage(fleet, ap, staged(target, ApUpdateState::Updating, stage)).await;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
     use super::*;
 
     fn ap(name: &str, version: &str) -> AccessPoint {
@@ -613,6 +686,23 @@ mod tests {
         // A failed one is queued again.
         reg[2].update.as_mut().unwrap().state = ApUpdateState::Failed;
         assert_eq!(mark_queued(&mut reg, &[], "1.3.1").unwrap(), vec!["c"]);
+    }
+
+    #[test]
+    fn an_old_turn_cannot_mutate_the_replacements_update() {
+        let selected = AccessPoint {
+            public_key: "old".into(),
+            update: staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending),
+            ..ap("a", FROM)
+        };
+        let mut registry = [AccessPoint {
+            public_key: "new".into(),
+            update: queued(TO),
+            ..ap("a", FROM)
+        }];
+        assert!(!set_update(&mut registry, &selected, None));
+        assert!(!halt_updates(&mut registry, &selected, TO, "did not return"));
+        assert_eq!(registry[0].update, queued(TO));
     }
 
     #[test]
@@ -666,6 +756,8 @@ mod tests {
         booted: Instant,
         /// Each stage shown, in order, by name.
         stages: Mutex<Vec<(String, ApUpdateStage)>>,
+        failure_commits: Mutex<Vec<Vec<String>>>,
+        fail_next_send_commit: AtomicBool,
     }
 
     const FROM: &str = "1.3.0";
@@ -701,6 +793,8 @@ mod tests {
                 log: Mutex::new(Vec::new()),
                 booted: Instant::now(),
                 stages: Mutex::new(Vec::new()),
+                failure_commits: Mutex::new(Vec::new()),
+                fail_next_send_commit: AtomicBool::new(false),
             }
         }
 
@@ -771,14 +865,45 @@ mod tests {
             self.registry.lock().unwrap().clone()
         }
 
-        async fn set_update(&self, name: &str, update: Option<ApUpdate>) {
-            if let Some(stage) = update.as_ref().and_then(|u| u.stage) {
-                self.stages.lock().unwrap().push((name.to_string(), stage));
-            }
+        async fn edit_updates(
+            &self,
+            edit: impl FnOnce(&mut [AccessPoint]) -> bool,
+        ) -> Result<bool, Error> {
             let mut registry = self.registry.lock().unwrap();
-            if let Some(ap) = registry.iter_mut().find(|s| s.name == name) {
-                ap.update = update;
+            let mut next = registry.clone();
+            if !edit(&mut next) {
+                return Ok(false);
             }
+            if next.iter().any(|ap| {
+                ap.update.as_ref().and_then(|u| u.stage) == Some(ApUpdateStage::Sending)
+            }) && self
+                .fail_next_send_commit
+                .swap(false, AtomicOrdering::SeqCst)
+            {
+                return Err(Error::new(
+                    eyre!("registry not saved"),
+                    ErrorKind::Filesystem,
+                ));
+            }
+            let mut failures = Vec::new();
+            for (ap, old) in next.iter().zip(registry.iter()) {
+                if ap.update == old.update {
+                    continue;
+                }
+                if let Some(update) = &ap.update {
+                    if let Some(stage) = update.stage {
+                        self.stages.lock().unwrap().push((ap.name.clone(), stage));
+                    }
+                    if update.state == ApUpdateState::Failed {
+                        failures.push(ap.name.clone());
+                    }
+                }
+            }
+            if !failures.is_empty() {
+                self.failure_commits.lock().unwrap().push(failures);
+            }
+            *registry = next;
+            Ok(true)
         }
 
         async fn settle(&self) {
@@ -860,6 +985,9 @@ mod tests {
         async fn deliver(&self, addr: IpAddr, target: &str, image: &String) -> Result<(), Error> {
             assert_eq!(target, TO);
             let ap = self.ap(addr);
+            assert!(self
+                .update_of(&ap.name)
+                .is_some_and(|u| u.state == ApUpdateState::Updating));
             assert_eq!(*image, ap.platform, "wrong board's image");
             if ap.script == Script::RejectsImage {
                 return Err(Error::new(
@@ -924,6 +1052,16 @@ mod tests {
             .iter()
             .all(|(ok, summary, _)| *ok && summary.ends_with("runs v1.3.1")));
         assert!(took >= 5 * (FLASH + REBOOT + DARK_AFTER_BOOT));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_sending_checkpoint_delays_delivery_until_it_is_saved() {
+        let mut sim = Sim::new(&[("a", K1, Script::Good)]);
+        sim.fail_next_send_commit.store(true, AtomicOrdering::SeqCst);
+        simulate(&mut sim).await;
+        assert!(sim.delivered_at("a").unwrap() >= sim.booted + SETTLE + POLL);
+        assert_eq!(sim.delivered_names(), ["a"]);
+        assert_eq!(sim.update_of("a"), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1000,10 +1138,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_access_point_still_dark_on_the_target_version_stops_the_queue() {
+    async fn an_access_point_still_dark_on_the_target_version_stops_the_queue_atomically() {
         let mut sim = Sim::new(&[("a", K1, Script::NeverServes), ("b", K1, Script::Good)]);
         simulate(&mut sim).await;
         assert_eq!(sim.delivered_names(), ["a"]);
+        assert_eq!(
+            sim.failure_commits.lock().unwrap().as_slice(),
+            &[vec!["a".to_owned(), "b".to_owned()]]
+        );
         assert_eq!(
             sim.failure("a").as_deref(),
             Some("did not return to service on v1.3.1")

@@ -883,27 +883,44 @@ async fn get_timezones(_ctx: ServerContext) -> Result<Vec<String>, Error> {
 #[uci(ty = "system")]
 struct SystemZone {
     zonename: Option<String>,
+    timezone: Option<String>,
 }
 
-/// The system's IANA zone, with the factory default for an unset name.
-pub(crate) fn zonename(system: &uciedit::Config) -> String {
+fn system_zone(system: &uciedit::Config) -> Option<SystemZone> {
     system
         .sections
         .iter()
         .find_map(|s| s.get_typed::<SystemZone>().ok().flatten())
+}
+
+/// The system's IANA zone, with the factory default for an unset name.
+pub(crate) fn zonename(system: &uciedit::Config) -> String {
+    system_zone(system)
         .and_then(|zone| zone.zonename)
         .unwrap_or_else(|| "UTC".into())
 }
 
-/// Applies the runtime zone even if a previous attempt already wrote UCI.
-pub(crate) async fn write_zonename(zonename: &str) -> Result<(), Error> {
-    let Some(posix_tz) = resolve_posix_tz(zonename).await? else {
-        return Err(Error::new(
+const TIMEZONE_LOCK: &str = "/var/lock/startwrt-timezone.lock";
+const TIMEZONE_PENDING: &str = "/var/run/startwrt-timezone-pending";
+
+async fn require_posix_tz(zonename: &str) -> Result<String, Error> {
+    resolve_posix_tz(zonename).await?.ok_or_else(|| {
+        Error::new(
             eyre!("unknown timezone: {zonename}"),
             ErrorKind::InvalidRequest,
-        ));
-    };
-    for (option, value) in [("zonename", zonename), ("timezone", posix_tz.as_str())] {
+        )
+    })
+}
+
+/// Applies the runtime zone even if a previous attempt already wrote UCI.
+pub(crate) async fn write_zonename(zonename: &str) -> Result<(), Error> {
+    let posix_tz = require_posix_tz(zonename).await?;
+    let _lock = startos::util::FileLock::new(TIMEZONE_LOCK, true).await?;
+    write_resolved_zone(zonename, &posix_tz).await
+}
+
+async fn write_resolved_zone(zonename: &str, posix_tz: &str) -> Result<(), Error> {
+    for (option, value) in [("zonename", zonename), ("timezone", posix_tz)] {
         tokio::process::Command::new("uci")
             .args(["set", &format!("system.@system[0].{option}={value}")])
             .invoke(ErrorKind::UciEdit.into())
@@ -927,24 +944,44 @@ pub(crate) async fn write_zonename(zonename: &str) -> Result<(), Error> {
     .await
 }
 
-/// Whether UCI and the running system both hold this zone.
-async fn zone_in_effect(zonename: &str) -> bool {
-    let Ok(stored) = tokio::process::Command::new("uci")
-        .args(["get", "system.@system[0].zonename"])
-        .invoke(ErrorKind::UciEdit.into())
-        .await
-    else {
+async fn zone_materialized(zonename: &str, posix_tz: &str) -> bool {
+    let Ok(bytes) = uciedit::read_all("/etc/config", &["system"]).await else {
         return false;
     };
-    if String::from_utf8_lossy(&stored).trim() != zonename {
+    let stored = {
+        let arena = Arena::new();
+        bytes
+            .parse(&arena)
+            .ok()
+            .and_then(|cfgs| system_zone(&cfgs["system"]))
+    };
+    if !stored.is_some_and(|zone| {
+        zone.zonename.as_deref() == Some(zonename) && zone.timezone.as_deref() == Some(posix_tz)
+    }) {
         return false;
     }
-    let Ok(Some(posix_tz)) = resolve_posix_tz(zonename).await else {
-        return false;
-    };
     tokio::fs::read_to_string("/etc/TZ")
         .await
         .is_ok_and(|tz| tz.trim() == posix_tz)
+}
+
+/// Retains pending effects across a failed save or daemon restart.
+/// The caller holds the time-zone lock through reconciliation.
+async fn reconcile_timezone<F>(
+    pending: &Path,
+    materialized: bool,
+    apply: impl FnOnce() -> F,
+) -> Result<bool, Error>
+where
+    F: std::future::Future<Output = Result<(), Error>>,
+{
+    if materialized && !pending.try_exists().with_kind(ErrorKind::Filesystem)? {
+        return Ok(false);
+    }
+    fs::write(pending, b"").with_kind(ErrorKind::Filesystem)?;
+    apply().await?;
+    fs::remove_file(pending).with_kind(ErrorKind::Filesystem)?;
+    Ok(true)
 }
 
 #[instrument(skip_all)]
@@ -956,29 +993,42 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
         return Ok(());
     }
 
-    if zone_in_effect(&params.timezone).await {
-        return Ok(());
+    let apply = async {
+        let zonename = &params.timezone;
+        let _lock = startos::util::FileLock::new(TIMEZONE_LOCK, true).await?;
+        let posix_tz = require_posix_tz(zonename).await?;
+        reconcile_timezone(
+            Path::new(TIMEZONE_PENDING),
+            zone_materialized(zonename, &posix_tz).await,
+            || async {
+                write_resolved_zone(zonename, &posix_tz).await?;
+                crate::wifi::apply_blackout(ctx.uci_root()).await?;
+                Ok(())
+            },
+        )
+        .await
     }
-    if let Err(e) = write_zonename(&params.timezone).await {
-        crate::activity::log(
+    .await;
+    match apply {
+        Ok(false) => {}
+        Ok(true) => crate::activity::log(
             "system",
             "timezone-updated",
-            false,
-            &format!("Failed to set timezone to {}", params.timezone),
-            Some(&e.to_string()),
-        );
-        return Err(e);
+            true,
+            &format!("Set timezone to {}", params.timezone),
+            None,
+        ),
+        Err(e) => {
+            crate::activity::log(
+                "system",
+                "timezone-updated",
+                false,
+                &format!("Failed to set timezone to {}", params.timezone),
+                Some(&e.to_string()),
+            );
+            return Err(e);
+        }
     }
-    crate::wifi::apply_blackout(ctx.uci_root()).await?;
-
-    crate::activity::log(
-        "system",
-        "timezone-updated",
-        true,
-        &format!("Set timezone to {}", params.timezone),
-        None,
-    );
-
     Ok(())
 }
 
@@ -1112,6 +1162,31 @@ mod tests {
             assert_eq!(set(mode).await.unwrap_err().kind, ErrorKind::InvalidValue);
             assert!(stored().contains("option remote_access 'always'"), "{mode}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_materialized_zone_retries_unconfirmed_effects() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("timezone-pending");
+        let partial = reconcile_timezone(&pending, false, || async {
+            Err(Error::new(eyre!("cron restart failed"), ErrorKind::Filesystem))
+        })
+        .await;
+        assert!(partial.is_err());
+        assert!(pending.exists());
+
+        let retried = std::cell::Cell::new(false);
+        assert!(reconcile_timezone(&pending, true, || async {
+            retried.set(true);
+            Ok(())
+        })
+        .await
+        .unwrap());
+        assert!(retried.get());
+        assert!(!pending.exists());
+        assert!(!reconcile_timezone(&pending, true, || async { panic!("unexpected write") })
+            .await
+            .unwrap());
     }
 
     #[test]

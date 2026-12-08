@@ -367,9 +367,10 @@ struct SetTimezoneParams {
 //          zoneinfo table (`ubus call luci getTimezones`); errors if the name is
 //          unknown. Sets UCI system.@system[0].zonename (IANA, verbatim) and
 //          system.@system[0].timezone (POSIX), reloads system service (writes
-//          /etc/TZ), then restarts crond so wall-clock schedules re-base on the
-//          new local time. After this, `date`, `cron`, and all libc time
-//          functions use local time. "UTC" is accepted as a special case.
+//          /etc/TZ), restarts crond and applies the current Wi-Fi blackout.
+//          An unchanged zone skips writes and reloads after those effects are
+//          confirmed. An incomplete save retries them on the next save.
+//          "UTC" is accepted as a special case.
 ```
 
 ### `system.get-timezones`
@@ -2672,8 +2673,8 @@ data), send the tunnel `update` and the image, then poll `status` until it repor
 or newer and is serving (up to 15 minutes) before starting the next. A failure the access point
 reports before rebooting marks that one failed and moves on, and unpairing one during its update
 moves on too. If it restarts on an older version or fails to return to service, the sequence fails
-that turn and the turns still queued. The queue survives a restart of the main router, which
-reconciles an update already in progress before starting another.
+that turn and the turns still queued in one registry write. The queue records an in-flight turn
+before sending, and reconciles it after a main-router restart before starting another.
 A failed delivery response may still have started flashing, so it also waits for that access point's outcome.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
@@ -2752,7 +2753,8 @@ struct AccessPoint {
     interruptionsSeen: Option<InterruptionMark>, // { instance, seq }: the last interruption its activity log records
 }
 struct ApUpdate { target: String, state: String, message: Option<String>, stage: Option<String> }
-// state: "queued" | "updating" | "failed"; stage: "downloading" (queued) | "sending" | "installing" | "restarting"
+// state: "queued" | "updating" | "failed"; stage: "downloading" | "sending" | "installing" | "restarting"
+// Downloading during recovery retains the pending turn's "updating" state.
 struct ClientInfo { mac: String, via: String, vlan: Option<u16> }
 struct Inventory { ports: Vec<PortInfo>, radios: Vec<RadioInfo> }
 struct PortInfo { name: String, uplink: bool, link: bool }

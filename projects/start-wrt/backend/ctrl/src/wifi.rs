@@ -1925,9 +1925,11 @@ async fn apply_blackout_locked(uci_root: &Path) -> Result<bool, Error> {
         None => inside.then_some("down"),
     };
     if let Some(action) = action {
-        crate::run_quiet_async(tokio::process::Command::new("wifi").arg(action))
-            .await
-            .map_err(|e| Error::new(eyre!("wifi {action}: {e}"), ErrorKind::Network))?;
+        crate::run_quiet_checked(
+            tokio::process::Command::new("wifi").arg(action),
+            ErrorKind::Network,
+        )
+        .await?;
     }
     Ok(inside)
 }
