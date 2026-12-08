@@ -79,7 +79,7 @@
 //! bounds the residual blast radius to devices a user explicitly trusted and
 //! placed on a shared segment with an attacker.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::io::AsRawFd;
@@ -1374,23 +1374,21 @@ where
 }
 
 /// fw4 defaults an empty `proto` list to TCP and UDP.
+pub(crate) fn uci_includes_transport(protocols: &[String], transport: TransportProtocol) -> bool {
+    protocols.is_empty()
+        || protocols.iter().any(|name| {
+            name.eq_ignore_ascii_case(transport.as_str())
+                || name.eq_ignore_ascii_case("all")
+                || name.eq_ignore_ascii_case("tcpudp")
+        })
+}
+
 fn uci_protocols(protocols: &[String]) -> Vec<TransportProtocol> {
-    if protocols.is_empty()
-        || protocols
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case("all") || p.eq_ignore_ascii_case("tcpudp"))
-    {
-        return Transport::default().protocols().iter().copied().collect();
-    }
     Transport::default()
         .protocols()
         .iter()
         .copied()
-        .filter(|p| {
-            protocols
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(p.as_str()))
-        })
+        .filter(|&transport| uci_includes_transport(protocols, transport))
         .collect()
 }
 
@@ -1806,15 +1804,6 @@ fn remote_access_fallback_source(mode: Result<&str, ()>, wan: Ipv4Addr) -> Optio
     }
 }
 
-fn protocols_include_tcp(protocols: &[String]) -> bool {
-    protocols.is_empty()
-        || protocols.iter().any(|protocol| {
-            protocol.eq_ignore_ascii_case("tcp")
-                || protocol.eq_ignore_ascii_case("all")
-                || protocol.eq_ignore_ascii_case("tcpudp")
-        })
-}
-
 /// An enabled WAN DNAT covering the external TCP port.
 pub(crate) fn wan_dnat_covers(firewall: &uciedit::Config<'_>, port: u16) -> bool {
     let want = (port, port);
@@ -1826,7 +1815,7 @@ pub(crate) fn wan_dnat_covers(firewall: &uciedit::Config<'_>, port: u16) -> bool
             r.target == "DNAT"
                 && r.enabled.as_deref() != Some("0")
                 && r.src == "wan"
-                && protocols_include_tcp(&r.proto)
+                && uci_includes_transport(&r.proto, TransportProtocol::Tcp)
                 && r.src_dport
                     .as_deref()
                     .and_then(parse_port_range)
@@ -1869,7 +1858,7 @@ fn sni_port_conflicts(firewall: &uciedit::Config<'_>, port: u16) -> bool {
         if rule.src != "wan" || rule.dest.is_some() || rule.family.as_deref() == Some("ipv6") {
             continue;
         }
-        if !protocols_include_tcp(&rule.proto) {
+        if !uci_includes_transport(&rule.proto, TransportProtocol::Tcp) {
             continue;
         }
         if rule
@@ -2346,7 +2335,7 @@ async fn run_sweep(pc: Arc<PortControl>) {
 /// both transports is one entry.
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct AutomaticPortUse {
-    /// Name of one of its UCI sections.
+    /// Opaque row ID, stable when the mapping gains or loses a transport.
     pub id: String,
     /// Which mechanism created it ("PCP", "UPnP", or "SNI").
     pub kind: String,
@@ -2359,8 +2348,8 @@ pub struct AutomaticPortUse {
     /// External port (or range) on the WAN.
     pub public_ports: String,
     pub protocol: Protocol,
-    /// Seconds until the last of its leases expires if not renewed (None when
-    /// the daemon isn't tracking any yet, e.g. right after boot).
+    /// Seconds until the last lease expires if not renewed. None if any lease
+    /// is untracked.
     pub expires_secs: Option<u64>,
     /// Hostname for an SNI route; absent for plain forwards.
     pub hostname: Option<String>,
@@ -2439,21 +2428,12 @@ pub async fn auto_list(ctx: ServerContext) -> Result<Vec<AutomaticPortUse>, Erro
 
     let names = device_display_names(&cfgs["dhcp"])?;
 
-    let mut sections = Vec::new();
-    for sec in &cfgs["firewall"].sections {
-        let Ok(r) = sec.get::<FirewallRedirect>() else {
-            continue;
-        };
-        if r._apf_label.is_none() {
-            continue;
-        }
-        let id = sec.name().unwrap_or_default().to_string();
-        let expires_secs = PORT_CONTROL.get().and_then(|pc| pc.lease_remaining(&id));
-        sections.push((id, r, expires_secs));
-    }
-    let mut out = merge_auto_sections(sections, &names);
+    let pc = PORT_CONTROL.get();
+    let mut out = auto_redirect_uses(&cfgs["firewall"], &names, |section| {
+        pc.and_then(|pc| pc.lease_remaining(section))
+    });
 
-    if let Some(pc) = PORT_CONTROL.get() {
+    if let Some(pc) = pc {
         let ip_to_mac = ip_to_mac_map(&cfgs["dhcp"]).await?;
         for route in pc.sni.snapshot() {
             let target_ip = route.target.ip().to_string();
@@ -2475,63 +2455,47 @@ pub async fn auto_list(ctx: ServerContext) -> Result<Vec<AutomaticPortUse>, Erro
     Ok(out)
 }
 
-/// One entry per auto forward, joining the per-transport sections of a
-/// single mapping.
-fn merge_auto_sections(
-    sections: Vec<(String, FirewallRedirect, Option<u64>)>,
+fn auto_redirect_uses(
+    firewall: &uciedit::Config<'_>,
     names: &HashMap<String, String>,
+    lease_remaining: impl Fn(&str) -> Option<u64>,
 ) -> Vec<AutomaticPortUse> {
-    let mut out: Vec<AutomaticPortUse> = Vec::new();
-    let mut protos: Vec<Vec<TransportProtocol>> = Vec::new();
-    for (id, r, expires_secs) in sections {
-        let kind = r._apf_label.clone().unwrap_or_default();
-        let device_mac = r._apf_mac.clone().unwrap_or_default().to_uppercase();
-        let ports = r.dest_port.clone().unwrap_or_default();
-        let public_ports = r.src_dport.clone().unwrap_or_default();
-        let existing = out.iter().position(|u| {
-            u.kind == kind
-                && u.device_mac == device_mac
-                && u.internal_ip == r.dest_ip
-                && u.ports == ports
-                && u.public_ports == public_ports
-        });
-        match existing {
-            Some(i) => {
-                protos[i].extend(uci_protocols(&r.proto));
-                out[i].protocol = protocol_of(&protos[i]);
-                out[i].expires_secs = out[i].expires_secs.max(expires_secs);
-            }
-            None => {
-                let transports = uci_protocols(&r.proto);
-                let protocol = protocol_of(&transports);
-                protos.push(transports);
-                out.push(AutomaticPortUse {
-                    id,
-                    kind,
-                    device_name: names.get(&device_mac).cloned(),
-                    device_mac,
-                    internal_ip: r.dest_ip.clone(),
-                    ports,
-                    public_ports,
-                    protocol,
-                    expires_secs,
-                    hostname: None,
-                });
-            }
-        }
-    }
-    out
-}
+    let mut rows = BTreeMap::<_, AutomaticPortUse>::new();
+    for section in &firewall.sections {
+        let Ok(redirect) = section.get::<FirewallRedirect>() else {
+            continue;
+        };
+        let Some(kind) = redirect._apf_label else {
+            continue;
+        };
+        let device_mac = redirect._apf_mac.unwrap_or_default().to_uppercase();
+        let internal_ip = redirect.dest_ip;
+        let ports = redirect.dest_port.unwrap_or_default();
+        let public_ports = redirect.src_dport.unwrap_or_default();
+        let id =
+            serde_json::json!([kind, device_mac, internal_ip, ports, public_ports]).to_string();
+        let protocol = Protocol::from_uci(&redirect.proto);
+        let expires_secs = section.name().as_deref().and_then(&lease_remaining);
 
-fn protocol_of(transports: &[TransportProtocol]) -> Protocol {
-    match (
-        transports.contains(&TransportProtocol::Tcp),
-        transports.contains(&TransportProtocol::Udp),
-    ) {
-        (true, true) => Protocol::TcpUdp,
-        (false, true) => Protocol::Udp,
-        _ => Protocol::Tcp,
+        rows.entry(id.clone())
+            .and_modify(|row| {
+                row.protocol = row.protocol.union(protocol);
+                row.expires_secs = row.expires_secs.zip(expires_secs).map(|(a, b)| a.max(b));
+            })
+            .or_insert_with(|| AutomaticPortUse {
+                id,
+                kind,
+                device_name: names.get(&device_mac).cloned(),
+                device_mac,
+                internal_ip,
+                ports,
+                public_ports,
+                protocol,
+                expires_secs,
+                hostname: None,
+            });
     }
+    rows.into_values().collect()
 }
 
 /// Re-keys live SNI routes after a WAN address change.
@@ -2614,6 +2578,10 @@ mod tests {
 
     fn auto_redirect(kind: &str, proto: &[&str], public_port: &str) -> FirewallRedirect {
         FirewallRedirect {
+            name: "Automatic port use".into(),
+            src: "wan".into(),
+            dest: Some("lan".into()),
+            target: "DNAT".into(),
             proto: proto.iter().map(|p| p.to_string()).collect(),
             src_dport: Some(public_port.into()),
             dest_ip: Some("192.168.0.5".into()),
@@ -2625,57 +2593,81 @@ mod tests {
     }
 
     #[test]
-    fn auto_list_joins_the_transports_of_one_mapping() {
-        let merged = merge_auto_sections(
-            vec![
-                (
-                    "apf_aabbccddeeff_443_tcp".into(),
-                    auto_redirect(KIND_PCP, &["tcp"], "443"),
-                    Some(100),
-                ),
-                (
-                    "apf_aabbccddeeff_443_udp".into(),
-                    auto_redirect(KIND_PCP, &["udp"], "443"),
-                    Some(300),
-                ),
-                (
-                    "apf_aabbccddeeff_8443_udp".into(),
-                    auto_redirect(KIND_PCP, &["udp"], "8443"),
-                    None,
-                ),
-                (
-                    "apf_aabbccddeeff_9443".into(),
-                    auto_redirect(KIND_UPNP, &[], "9443"),
-                    None,
-                ),
-            ],
-            &HashMap::new(),
-        );
-        let rows: Vec<_> = merged
-            .iter()
-            .map(|u| {
-                (
-                    u.id.as_str(),
-                    u.public_ports.as_str(),
-                    u.protocol.clone(),
-                    u.expires_secs,
-                )
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            vec![
-                (
-                    "apf_aabbccddeeff_443_tcp",
-                    "443",
-                    Protocol::TcpUdp,
-                    Some(300)
-                ),
-                ("apf_aabbccddeeff_8443_udp", "8443", Protocol::Udp, None),
-                ("apf_aabbccddeeff_9443", "9443", Protocol::TcpUdp, None),
-            ]
-        );
-        assert_eq!(merged[0].device_mac, "AA:BB:CC:DD:EE:FF");
+    fn auto_list_keeps_the_row_when_one_transport_leaves() {
+        let arena = Arena::new();
+        let mut firewall = uciedit::Config::new(&arena);
+        let tcp = "apf_aabbccddeeff_443_tcp";
+        let udp = "apf_aabbccddeeff_443_udp";
+        for (section, protocol) in [(tcp, "tcp"), (udp, "udp")] {
+            firewall
+                .append(&auto_redirect(KIND_PCP, &[protocol], "443"), Some(section))
+                .unwrap();
+        }
+        let names = HashMap::new();
+        let rows = auto_redirect_uses(&firewall, &names, |id| (id == tcp).then_some(100));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].protocol, Protocol::TcpUdp);
+        assert_eq!(rows[0].expires_secs, None);
+        assert_eq!(rows[0].device_mac, "AA:BB:CC:DD:EE:FF");
+
+        let leases = |id: &str| match id {
+            id if id == tcp => Some(100),
+            id if id == udp => Some(300),
+            _ => None,
+        };
+        let tracked = auto_redirect_uses(&firewall, &names, leases);
+        assert_eq!(tracked[0].id, rows[0].id);
+        assert_eq!(tracked[0].expires_secs, Some(300));
+
+        firewall
+            .sections
+            .retain(|s| s.name().as_deref() != Some(tcp));
+        let remaining = auto_redirect_uses(&firewall, &names, leases);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, rows[0].id);
+        assert_eq!(remaining[0].protocol, Protocol::Udp);
+        assert_eq!(remaining[0].expires_secs, Some(300));
+    }
+
+    #[test]
+    fn auto_list_keeps_distinct_endpoints_apart() {
+        let arena = Arena::new();
+        let mut firewall = uciedit::Config::new(&arena);
+        for (section, redirect) in [
+            (
+                "apf_aabbccddeeff_443_tcp",
+                auto_redirect(KIND_PCP, &["tcp"], "443"),
+            ),
+            (
+                "apf_aabbccddeeff_443_udp",
+                FirewallRedirect {
+                    dest_port: Some("444".into()),
+                    ..auto_redirect(KIND_PCP, &["udp"], "443")
+                },
+            ),
+            (
+                "apf_aabbccddeeff_8443_udp",
+                auto_redirect(KIND_PCP, &["udp"], "8443"),
+            ),
+            (
+                "apf_aabbccddeeff_9443",
+                auto_redirect(KIND_UPNP, &[], "9443"),
+            ),
+        ] {
+            firewall.append(&redirect, Some(section)).unwrap();
+        }
+        let rows = auto_redirect_uses(&firewall, &HashMap::new(), |_| None);
+        assert_eq!(rows.len(), 4);
+        for (ports, public_ports, protocol) in [
+            ("443", "443", Protocol::Tcp),
+            ("444", "443", Protocol::Udp),
+            ("443", "8443", Protocol::Udp),
+            ("443", "9443", Protocol::TcpUdp),
+        ] {
+            assert!(rows.iter().any(|row| {
+                row.ports == ports && row.public_ports == public_ports && row.protocol == protocol
+            }));
+        }
     }
 
     #[test]
