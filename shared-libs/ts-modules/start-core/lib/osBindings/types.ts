@@ -560,6 +560,16 @@ export type SignalStrength = z.output<typeof schemas.SignalStrength>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrengthInput = z.input<typeof schemas.SignalStrength>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfo = z.output<typeof schemas.SmbiosInfo>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfoInput = z.input<typeof schemas.SmbiosInfo>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
 export type SshDeleteParams = z.output<typeof schemas.SshDeleteParams>
@@ -1582,7 +1592,15 @@ export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 export type NetworkGatewayInfoInput = z.input<typeof schemas.NetworkGatewayInfo>
 export type OsIndex = z.output<typeof schemas.OsIndex>
 export type OsIndexInput = z.input<typeof schemas.OsIndex>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfoInput = z.input<typeof schemas.PackageVersionInfo>
 
 /**

@@ -1118,7 +1118,8 @@ export const ENGLISH: Record<string, number> = {
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
-  'Force stop': 1329,
-  'Force stopping': 1330,
-  'Force stopping may cause data loss or leave the service in a bad state. Are you sure you want to force stop?': 1331,
+  'BIOS': 1329,
+  'Force stop': 1330,
+  'Force stopping': 1331,
+  'Force stopping may cause data loss or leave the service in a bad state. Are you sure you want to force stop?': 1332,
 }
