@@ -568,6 +568,16 @@ export type SignalStrength = z.output<typeof schemas.SignalStrength>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrengthInput = z.input<typeof schemas.SignalStrength>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfo = z.output<typeof schemas.SmbiosInfo>
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export type SmbiosInfoInput = z.input<typeof schemas.SmbiosInfo>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
 export type SshDeleteParams = z.output<typeof schemas.SshDeleteParams>
