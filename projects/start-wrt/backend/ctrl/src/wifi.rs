@@ -1378,7 +1378,7 @@ fn crontab_path(ctx: &impl CtrlContext) -> PathBuf {
     }
 }
 
-fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
+pub(crate) fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
     let parts: Vec<&str> = s.split(':').collect();
     if parts.len() != 2 {
         return Err(Error::new(
@@ -2022,7 +2022,11 @@ fn radio_action(
 
 /// True if `(day, minute)` falls inside any blackout window. Malformed time
 /// fields never match.
-fn windows_contain_now(windows: &[(String, String, [bool; 7])], day: usize, minute: u32) -> bool {
+pub(crate) fn windows_contain_now(
+    windows: &[(String, String, [bool; 7])],
+    day: usize,
+    minute: u32,
+) -> bool {
     windows.iter().any(
         |(start, end, days)| match (parse_hhmm(start), parse_hhmm(end)) {
             (Ok((sh, sm)), Ok((eh, em))) => {
