@@ -89,6 +89,20 @@ pub struct FirewallRule {
     pub _pp_hairpin: Option<String>,
 }
 
+/// `system.ntp`: busybox sysntpd as a client and, with `enable_server`, a server.
+#[derive(Debug, Clone, PartialEq, TypedSection, Default)]
+#[uci(ty = "timeserver")]
+pub struct Timeserver {
+    #[uci(default)]
+    pub enabled: Option<bool>,
+    #[uci(default)]
+    pub enable_server: Option<bool>,
+    #[uci(default)]
+    pub server: Vec<String>,
+    #[uci(default)]
+    pub use_dhcp: Option<bool>,
+}
+
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "redirect")]
 pub struct FirewallRedirect {

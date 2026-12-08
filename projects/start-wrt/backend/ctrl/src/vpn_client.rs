@@ -1053,6 +1053,7 @@ pub async fn update(
 
     let mut retries = 4;
     loop {
+        let time_servers = crate::dns::read_time_server_names("/etc/config").await?;
         let arena = Arena::new();
         let mut cfgs = parse_all(
             "/etc/config",
@@ -1094,7 +1095,7 @@ pub async fn update(
             None => false,
         };
         if dns_changed {
-            crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
+            crate::profiles::rewrite_all_dns_forwarding(&mut cfgs, &time_servers)?;
         }
 
         match dump_all("/etc/config", cfgs).await {
