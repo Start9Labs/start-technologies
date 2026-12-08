@@ -110,7 +110,9 @@ Where the router's layout contradicts one of these, the setup screen lists it as
 | miniupnpd not running (StartWRT answers UPnP and PCP itself)                                  | miniupnpd is disabled. Devices that opened their own port forwards need **Allow automatic port forwarding** turned on for them in StartWRT.                                                                       |
 | No firewall rule admitting SSH, HTTP or HTTPS from the WAN                                    | The rule is removed; WAN access to the router then follows StartWRT's Remote Access setting.                                                                                                                      |
 | A `wan` zone that rejects connections to the router                                           | Its input is set to REJECT, OpenWrt's default.                                                                                                                                                                    |
-| LAN traffic reaching the WAN only through the Admin profile, which governs it with WAN access | Another forwarding or accepting rule from the LAN's zone to `wan` is removed, and the Admin profile forwards the LAN to `wan` in its place. A default forward policy of ACCEPT becomes REJECT, OpenWrt's default. |
+| LAN traffic reaching the WAN only through the Admin profile, which governs it with WAN access | Another forwarding or accepting rule from the LAN's zone to `wan` is removed. A default forward policy of ACCEPT becomes REJECT, OpenWrt's default.                                                               |
+
+The preview lists any new unrestricted LAN-to-WAN forwarding. StartWRT adds one only when the Admin profile allows unrestricted access through the WAN zone.
 
 The first adopt also asks before overriding settings of your own:
 

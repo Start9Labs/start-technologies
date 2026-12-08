@@ -2288,6 +2288,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_rule_only_egress_names_the_forwarding_it_adds() {
+        let (_tmp, uci_root, state) = setup();
+        write_cfg(&uci_root, "firewall", |fw| {
+            fw.replacen(
+                "config forwarding\n\toption src\t\tlan\n\toption dest\t\twan\n\n",
+                "",
+                1,
+            )
+        });
+        assert!(lan_wan_forwardings(&uci_root).is_empty());
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config rule\n\toption name 'lan-out-v4'\n\toption src 'lan'\n\toption dest 'wan'\n\toption family 'ipv4'\n\toption target 'ACCEPT'\n",
+        );
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        assert_eq!(preview.conflicts.len(), 1, "{:?}", preview.conflicts);
+        assert!(preview.conflicts[0]
+            .remedy
+            .as_deref()
+            .is_some_and(|remedy| remedy.contains("unrestricted lan → wan forwarding")));
+        assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+        assert!(lan_wan_forwardings(&uci_root).is_empty());
+
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert_eq!(
+            lan_wan_forwardings(&uci_root),
+            [Some("profile_lan_wan".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn re_adoption_and_zone_repair_preserve_saved_admin_wan_policy() {
+        for (mode, outbound) in [("none", "wan"), ("whitelist", "wan"), ("all", "wg_home")] {
+            let (_tmp, uci_root, state) = setup();
+            crate::profiles::bootstrap_admin_profile(&uci_root)
+                .await
+                .unwrap();
+            let startwrt = read(&uci_root, "startwrt")
+                .replace("option wan_access 'all'", &format!("option wan_access '{mode}'"))
+                .replace("option outbound 'wan'", &format!("option outbound '{outbound}'"));
+            std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
+
+            let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+                .await
+                .unwrap();
+            assert!(preview.first_adopt);
+            assert_eq!(preview.conflicts.len(), 1, "{mode}, {outbound}: {preview:?}");
+            assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+            adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+            assert!(lan_wan_forwardings(&uci_root).is_empty());
+            record_adopted(&uci_root).await.unwrap();
+
+            std::fs::write(uci_root.join("firewall"), "").unwrap();
+            let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+            assert!(!report.first_adopt);
+            assert!(read(&uci_root, "firewall").contains("option name 'wan'"));
+            assert!(lan_wan_forwardings(&uci_root).is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_repair_refuses_a_forwarding_around_wan_access_none() {
         let (_tmp, uci_root, state) = setup();
         adopt(&uci_root, &state).await;

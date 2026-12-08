@@ -2598,14 +2598,15 @@ would do: what it would change (remedies included), what it warns about, and
 every **conflict** — a requirement the router's configuration contradicts.
 Before a package install's first adopt, `changes` also lists what adopting changes beyond the
 configuration edits: the firewall includes it links in, and how StartWRT then runs
-the router (`backend/ctrl/src/adopt/effects.rs`). Settings of the user's own that
-StartWRT would override — reservation names it cannot use, a DHCP event script,
-firewall access to the router from the WAN, forward rules a port forward bypasses —
-are conflicts at the first adopt only, as are a LAN whose IPv6 announcement options
-are already set to something else and a SmartDNS configuration of the user's own
-at `/etc/smartdns/smartdns.conf` (area `smartdns`; confirming saves it with the
-snapshot). A first adopt on a router whose root account
-has no password lists a `password` conflict with no remedy. Nothing is written.
+the router (`backend/ctrl/src/adopt/effects.rs`). Unmanaged WAN admin access and
+LAN-to-WAN forwarding conflict on both first adoption and repair. Stock WAN
+forwarding requires an Admin profile that allows unrestricted access through the
+WAN zone. Reservation names StartWRT cannot use, a DHCP event script, forward rules
+that a port forward bypasses, different LAN IPv6 announcement options and a
+user-owned `/etc/smartdns/smartdns.conf` are conflicts on first adoption only.
+Confirming the `smartdns` conflict saves the file with the snapshot. A first
+adopt on a router whose root account has no password lists a `password`
+conflict with no remedy. Nothing is written.
 
 ```rust
 // Request: {}
@@ -2646,8 +2647,9 @@ in place and do not record the opt-in. An occupied include path StartWRT doesn't
 own blocks adoption before configuration is written. A first adopt also brings the stock-config
 snapshot taken at install up to date (every saved file but `uhttpd` and `luci`),
 applies the migrations a removed install's record leaves pending (reloading
-network, firewall, dnsmasq and odhcpd when any applied) and records the opt-in
-(`startwrt.install.adopted`) last. The daemon then runs
+network, firewall, dnsmasq and odhcpd when any applied), establishes the Admin
+profile and its DNS forwarding with checked firewall and dnsmasq reloads, and
+records the opt-in (`startwrt.install.adopted`) last. The daemon then runs
 the boot reconcilers it skipped and leaves guest mode — `setup.status.guest`
 turns false — **without restarting**, so the response arrives. A client that
 loses its connection mid-apply reads the outcome from `setup.status`.

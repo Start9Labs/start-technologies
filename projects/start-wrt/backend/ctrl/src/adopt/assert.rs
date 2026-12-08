@@ -699,8 +699,8 @@ fn assert_firewall(
     resolve: bool,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
-    let wan_none =
-        crate::profiles::without_wan_access(&cfgs[super::STARTWRT_CONFIG]).contains(LAN_INTERFACE);
+    let unrestricted_wan =
+        crate::profiles::admin_allows_unrestricted_wan(&cfgs[super::STARTWRT_CONFIG])?;
     let cfg = &mut cfgs["firewall"];
     if firewall_defaults(cfg)
         .and_then(|defaults| defaults.option("auto_includes"))
@@ -751,7 +751,7 @@ fn assert_firewall(
         has_wan_zone = true;
     }
 
-    let mut created = None;
+    let created_zone = !has_wan_zone || lan_zone.is_none();
     if !has_wan_zone {
         cfg.append(
             &FirewallZone {
@@ -767,7 +767,6 @@ fn assert_firewall(
             None,
         )?;
         report.note("firewall", "created the 'wan' zone");
-        created = Some("wan");
     }
     if lan_zone.is_none() {
         cfg.append(
@@ -784,7 +783,6 @@ fn assert_firewall(
             None,
         )?;
         report.note("firewall", "created the 'lan' zone");
-        created = Some("lan");
         lan_zone = Some("lan".into());
     }
 
@@ -793,8 +791,8 @@ fn assert_firewall(
             cfg,
             &lan,
             first_adopt,
-            created.is_some(),
-            wan_none,
+            created_zone,
+            unrestricted_wan,
             resolve,
             report,
         )?;
@@ -808,13 +806,13 @@ fn assert_firewall(
 const EGRESS_NEEDS: &str = "LAN traffic to the WAN governed by the Admin profile's WAN Access \
                             setting";
 
-/// The LAN reaches the WAN only through the Admin profile's forwarding and rules.
+/// Stock forwarding requires unrestricted WAN access through the WAN zone.
 fn assert_lan_egress(
     cfg: &mut uciedit::Config<'_>,
     lan: &str,
     first_adopt: bool,
     created_zone: bool,
-    wan_none: bool,
+    unrestricted_wan: bool,
     resolve: bool,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
@@ -848,7 +846,7 @@ fn assert_lan_egress(
                     .all(|option| forward.option(option).is_none())
         })
         .collect();
-    if let ([one], true, false) = (stock.as_slice(), first_adopt, has_owned) {
+    if let ([one], true) = (stock.as_slice(), first_adopt && unrestricted_wan && !has_owned) {
         cfg.sections[*one].set_name(&owned);
         report.note(
             "firewall",
@@ -857,18 +855,6 @@ fn assert_lan_egress(
         has_owned = true;
         forwardings.retain(|i| i != one);
     }
-    if forwardings.is_empty() && !has_owned && created_zone {
-        cfg.append(
-            &FirewallForwarding {
-                src: lan.into(),
-                dest: "wan".into(),
-            },
-            Some(&owned),
-        )?;
-        report.note("firewall", format!("created forwarding {lan} → wan"));
-    }
-    let replace = !forwardings.is_empty() && !has_owned && !wan_none;
-
     let rules = (0..cfg.sections.len()).filter(|i| {
         unowned(&cfg.sections[*i], "rule")
             && cfg.sections[*i]
@@ -887,10 +873,12 @@ fn assert_lan_egress(
         })
         .collect();
     removed.extend(rules.map(|index| (index, rule_label(&cfg.sections[index]))));
+    let add_forwarding = unrestricted_wan && !has_owned && (created_zone || !removed.is_empty());
     for (_, label) in &removed {
-        let remedy = match replace {
-            true => format!("remove {label}; the Admin profile forwards {lan} → wan instead"),
-            false => format!("remove {label}"),
+        let remedy = if add_forwarding {
+            format!("remove {label}; add unrestricted {lan} → wan forwarding (IPv4 and IPv6)")
+        } else {
+            format!("remove {label}")
         };
         report.conflict(
             "firewall",
@@ -910,7 +898,7 @@ fn assert_lan_egress(
             Some("set the firewall's default forward policy to REJECT, OpenWrt's default".into()),
         );
     }
-    if !resolve {
+    if !resolve && (default_forward || !removed.is_empty()) {
         return Ok(());
     }
     if default_forward {
@@ -924,7 +912,7 @@ fn assert_lan_egress(
         cfg.sections.remove(index);
         report.note("firewall", format!("removed {label}"));
     }
-    if replace {
+    if add_forwarding {
         cfg.append(
             &FirewallForwarding {
                 src: lan.into(),
@@ -1192,8 +1180,7 @@ fn fw4_disabled(value: &str) -> bool {
     matches!(value, "0" | "off" | "false" | "no")
 }
 
-/// Every Remote Access mode closes WAN SSH sessions it does not admit. A
-/// repair asks again.
+/// Reports unmanaged WAN admin access on every adopt.
 fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport) {
     const NEEDS: &str = "WAN access to the router through StartWRT's Remote Access setting, \
                          which starts at Never";

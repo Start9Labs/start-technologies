@@ -546,10 +546,7 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     let (changed, interfaces) = rewrite_dns_forwarding_at(&ctx.uci_root()).await?;
     if changed && ctx.effectful() {
-        for interface in &interfaces {
-            crate::dns_inject::ensure_hosts_file(interface).await;
-        }
-        crate::published_ports::reload_firewall_wait().await?;
+        prepare_dnsmasq_reload(&interfaces).await?;
         crate::devices::reload_dnsmasq();
     }
     Ok(())
@@ -558,11 +555,15 @@ pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
 /// Reloads the firewall and dnsmasq even when the config was already current.
 pub(crate) async fn establish_dns_forwarding(uci_root: &Path) -> Result<(), Error> {
     let (_, interfaces) = rewrite_dns_forwarding_at(uci_root).await?;
-    for interface in &interfaces {
+    prepare_dnsmasq_reload(&interfaces).await?;
+    crate::devices::reload_dnsmasq_checked().await
+}
+
+async fn prepare_dnsmasq_reload(interfaces: &[String]) -> Result<(), Error> {
+    for interface in interfaces {
         crate::dns_inject::ensure_hosts_file(interface).await;
     }
-    crate::published_ports::reload_firewall_wait().await?;
-    crate::devices::reload_dnsmasq_checked().await
+    crate::published_ports::reload_firewall_wait().await
 }
 
 /// Whether the write changed anything, and every profile interface.
@@ -3269,54 +3270,56 @@ impl Lookup {
     }
 }
 
-/// Bootstrap the default Admin security profile on first boot.
-///
-/// Registers the existing LAN infrastructure (network interface, firewall zone,
-/// DHCP server) as the "Admin" profile in the `startwrt` UCI config. This is a
-/// lightweight operation — it only writes the `startwrt` config entry and does
-/// not create VLANs, bridge-vlans, or modify network topology.
-///
-/// Idempotent: returns `Ok(())` immediately if a LAN owner profile already exists.
+/// Recognizes the LAN owner even when a typed read would fail.
+fn owns_admin_lan(section: &Section<'_>) -> bool {
+    section.ty() == UciProfile::TY
+        && (section.name().as_deref() == Some(crate::lan::LAN_INTERFACE)
+            || section.lines.iter().any(|line| {
+                matches!(line, Line::Option { option, value, .. }
+                    if option.as_str() == "interface"
+                        && value.as_str() == crate::lan::LAN_INTERFACE)
+            }))
+}
+
+fn default_admin_profile() -> UciProfile {
+    UciProfile {
+        fullname: "Admin".into(),
+        interface: crate::lan::LAN_INTERFACE.into(),
+        vlan_tag: 1,
+        outbound: Some(DEFAULT_WAN_ZONE.into()),
+        access_to_new_profiles: true,
+        lan_access: Some(LanAccessMode::All),
+        lan_access_list: Vec::new(),
+        wan_access: Some("all".into()),
+        wan_access_list: Vec::new(),
+        dns_override: Vec::new(),
+        wan_schedule: Vec::new(),
+    }
+}
+
+/// Whether stock forwarding alone implements the Admin profile's WAN policy.
+pub(crate) fn admin_allows_unrestricted_wan(startwrt: &uciedit::Config<'_>) -> Result<bool, Error> {
+    let profile = match startwrt.sections.iter().find(|section| owns_admin_lan(section)) {
+        Some(section) => section.get::<UciProfile>()?,
+        None => default_admin_profile(),
+    };
+    let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
+    Ok(outbound == DEFAULT_WAN_ZONE && matches!(profile.wan_access(), WanAccess::All))
+}
+
+/// Registers the LAN as Admin in `startwrt` alone. An existing LAN owner stays unchanged.
 pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), Error> {
     let uci_root = uci_root.as_ref();
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root, &arena, &["startwrt"]).await?;
-
-    // Read without the typed reader, which a hand-edited owner would fail.
-    let owns_lan = |section: &uciedit::Section| {
-        section.ty() == UciProfile::TY
-            && (section.name().as_deref() == Some(crate::lan::LAN_INTERFACE)
-                || section.lines.iter().any(|line| {
-                    matches!(line, Line::Option { option, value, .. }
-                        if option.as_str() == "interface"
-                            && value.as_str() == crate::lan::LAN_INTERFACE)
-                }))
-    };
-    if cfgs["startwrt"].sections.iter().any(owns_lan) {
+    if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-
-    // Register the existing LAN as the Admin profile
     cfgs["startwrt"].append(
-        &UciProfile {
-            fullname: "Admin".into(),
-            interface: "lan".into(),
-            vlan_tag: 1,
-            outbound: Some("wan".into()),
-            access_to_new_profiles: true,
-            lan_access: Some(LanAccessMode::All),
-            lan_access_list: Vec::new(),
-            wan_access: Some("all".into()),
-            wan_access_list: Vec::new(),
-            dns_override: Vec::new(),
-            wan_schedule: Vec::new(),
-        },
-        Some("lan"),
+        &default_admin_profile(),
+        Some(crate::lan::LAN_INTERFACE),
     )?;
-
-    // Write default preferences so the frontend has values on first load
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
-
     dump_all(uci_root, cfgs).await?;
     Ok(())
 }
