@@ -2679,9 +2679,9 @@ moves on too. If it restarts on an older version or fails to return to service, 
 that turn and the turns still queued in one registry write. The queue records an in-flight turn
 before sending, and reconciles it after a main-router restart before starting another. An access
 point that has only accepted an order can take a replacement order and image after the restart.
-An upload attempt can outlive a failed delivery response. A queued observation skips a fresh
-order only if the main router never started the upload. Otherwise it keeps the turn until the
-outcome is known or the return deadline expires.
+An upload attempt can outlive a failed delivery response. When the main router never started the
+upload, an access point reporting its order queued, or no order, is skipped. Otherwise it keeps
+the turn until the outcome is known or the return deadline expires.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and

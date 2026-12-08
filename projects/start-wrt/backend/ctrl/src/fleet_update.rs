@@ -649,6 +649,9 @@ async fn await_return<F: Fleet>(
                         ));
                     }
                 },
+                None if upload == Upload::NotAttempted => {
+                    return Err(Stop::Skip(NOT_RECEIVED.into()));
+                }
                 None if status.needs_update => {
                     return Err(Stop::Halt(format!(
                         "restarted on v{} and still cannot read the main router's configuration",
@@ -774,6 +777,7 @@ mod tests {
         ResponseLost,
         DelayedUpload,
         WaitingForImage,
+        OrderLost,
         OrderReplyLost,
         ComesBackOld,
         ComesBackUnreadable,
@@ -1049,6 +1053,9 @@ mod tests {
             assert!(self
                 .update_of(&ap.name)
                 .is_some_and(|u| u.state == ApUpdateState::Updating));
+            if ap.script == Script::OrderLost {
+                return Err(unreachable());
+            }
             self.orders.lock().unwrap().push(ap.name.clone());
             if ap.script == Script::OrderReplyLost {
                 return Err(unreachable());
@@ -1324,6 +1331,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_order_whose_image_never_arrived_is_skipped_without_waiting() {
         let mut sim = Sim::new(&[("a", K1, Script::OrderReplyLost), ("b", K1, Script::Good)]);
+        let took = simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["b"]);
+        assert_eq!(sim.failure("a").as_deref(), Some(NOT_RECEIVED));
+        assert_eq!(sim.update_of("b"), None);
+        assert!(took < RETURN_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_order_that_never_arrived_skips_without_halting() {
+        let mut sim = Sim::new(&[("a", K1, Script::OrderLost), ("b", K1, Script::Good)]);
         let took = simulate(&mut sim).await;
         assert_eq!(sim.delivered_names(), ["b"]);
         assert_eq!(sim.failure("a").as_deref(), Some(NOT_RECEIVED));
