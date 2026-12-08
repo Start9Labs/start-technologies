@@ -200,7 +200,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires RAM-backed /var/tmp/startos, no swap or piped core handler; changes process limits"]
+    #[ignore = "requires root, RAM-backed /var/tmp/startos, no swap or piped core handler; changes process limits"]
     fn initramfs_protection_survives_exec_and_rechecks_dumpability() {
         std::fs::create_dir_all(TmpDir::BASE).unwrap();
         let temp = tempfile::tempdir_in("/dev/shm").unwrap();

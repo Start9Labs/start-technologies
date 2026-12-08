@@ -448,7 +448,7 @@ static DUMPABILITY_WORKERS: Mutex<DumpabilityWorkers> = Mutex::new(DumpabilityWo
     restore_target: 0,
 });
 
-/// Disables dumpability through completion of overlapping filesystem-ID workers.
+/// Disables dumpability; overlapping filesystem-ID workers leave it disabled.
 pub(crate) fn disable_dumpability() -> Result<(), Error> {
     let mut workers = DUMPABILITY_WORKERS.lock().unwrap();
     set_dumpability(0)?;
