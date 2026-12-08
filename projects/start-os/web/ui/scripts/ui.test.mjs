@@ -6094,7 +6094,7 @@ test('provider discovery honors a matching physical update target and retains ne
   const [future] = await load('>=27.0.0')
   assert.equal(future.version, '2.0.0:0')
   assert.equal(future.osVersion, '0.5.0')
-  assert.equal(future.sourceVersion, '>=1.5.0')
+  assert.equal(future.canMigrateFrom, '>=1.5.0')
   assert.deepEqual(f.queries, [])
 })
 

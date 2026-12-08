@@ -114,7 +114,7 @@ pub struct PersistentContainer {
     pub(super) rpc_client: UnixRpcClient,
     pub(super) rpc_server: watch::Sender<Option<(NonDetachingJoinHandle<()>, ShutdownHandle)>>,
     js_mount: Option<ConfinedMount>,
-    volumes: BTreeMap<VolumeId, ConfinedMount>,
+    pub(super) volumes: BTreeMap<VolumeId, ConfinedMount>,
     assets: Vec<ConfinedMount>,
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
