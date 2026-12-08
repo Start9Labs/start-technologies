@@ -798,11 +798,17 @@ fn is_preview_branch(branch: &str) -> bool {
     branch == "preview" || branch.starts_with("preview/")
 }
 
-fn append_preview_suffix(version: &VersionString) -> Result<VersionString, Error> {
-    if version.downstream().to_string().ends_with("-pre") {
-        return Ok(version.clone());
+// Leaves authored downstream prereleases unchanged; suffixing them can sort above the release.
+fn append_preview_suffix(version: &VersionString) -> VersionString {
+    if !version.downstream().prerelease().is_empty() {
+        return version.clone();
     }
-    Ok(format!("{}-pre", version.as_str()).parse()?)
+    let mut ev: exver::ExtendedVersion = version.clone().into();
+    *ev.downstream_mut() = ev
+        .downstream()
+        .clone()
+        .with_prerelease([exver::PreReleaseSegment::from("pre")]);
+    ev.into()
 }
 
 async fn resolve_build_branch(path: &Path, env_branch: Option<String>) -> Option<String> {
@@ -886,7 +892,7 @@ pub async fn pack(ctx: CliContext, params: PackParams) -> Result<(), Error> {
         .await
         .is_some_and(|branch| is_preview_branch(&branch))
     {
-        manifest.version = append_preview_suffix(&manifest.version)?;
+        manifest.version = append_preview_suffix(&manifest.version);
     }
     if !params.arch.is_empty() {
         let arches: BTreeSet<InternedString> = match manifest.hardware_requirements.arch.take() {
@@ -1357,21 +1363,19 @@ mod test {
     }
 
     #[test]
-    fn append_preview_suffix_appends_to_downstream_idempotently() {
+    fn append_preview_suffix_suffixes_plain_downstream_revisions_only() {
         for (input, expected) in [
             ("1.2.3:4", "1.2.3:4-pre"),
             ("26.0.0-rc.1:0", "26.0.0-rc.1:0-pre"),
             ("1.0.0-pre:0", "1.0.0-pre:0-pre"),
             ("#knots:29.3:2", "#knots:29.3:2-pre"),
             ("1.2.3:4-pre", "1.2.3:4-pre"),
-            ("1.2.3:4-beta.1", "1.2.3:4-beta.1-pre"),
+            ("1.2.3:4-beta.1", "1.2.3:4-beta.1"),
         ] {
             let version: VersionString = input.parse().unwrap();
-            assert_eq!(
-                append_preview_suffix(&version).unwrap().as_str(),
-                expected,
-                "{input}"
-            );
+            let result = append_preview_suffix(&version);
+            assert_eq!(result.as_str(), expected, "{input}");
+            assert!(result <= version, "{result} must not sort above {version}");
         }
     }
 

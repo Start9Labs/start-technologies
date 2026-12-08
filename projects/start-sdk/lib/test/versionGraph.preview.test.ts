@@ -294,4 +294,47 @@ describe('VersionGraph preview (-pre) support', () => {
       ExtendedVersion.parse('1.2.3:3').satisfies(graph.canMigrateTo()),
     ).toBe(false)
   })
+
+  test('authored downstream prereleases do not synthesize a higher-sorting preview', async () => {
+    const graph = VersionGraph.of({
+      current: VersionInfo.of<'1.2.3:4-beta.1'>({
+        version: '1.2.3:4-beta.1',
+        releaseNotes: '',
+        migrations: { up: IMPOSSIBLE, down: IMPOSSIBLE },
+      }),
+      other: [],
+    })
+
+    expect(graph.canMigrateFrom().toString()).toBe('=1.2.3:4-beta.1')
+    expect(graph.canMigrateTo().toString()).toBe('=1.2.3:4-beta.1')
+
+    const { effects } = store('1.2.3:4-beta.1-pre')
+    await expect(graph.init(effects)).rejects.toThrow('no migration path')
+  })
+
+  test('upgrading older data through preview, shutting down, and promoting runs up once', async () => {
+    const ups: string[] = []
+    const graph = VersionGraph.of({
+      current: VersionInfo.of<'1.2.3:4'>({
+        version: '1.2.3:4',
+        releaseNotes: '',
+        migrations: {
+          up: async () => {
+            ups.push('1.2.3:4')
+          },
+          down: IMPOSSIBLE,
+        },
+      }),
+      other: [],
+    })
+
+    const { effects, read } = store('1.2.3:3')
+    await graph.init(effects)
+    expect(read()).toBe('1.2.3:4')
+    await graph.uninit(effects, ExtendedVersion.parse('1.2.3:4-pre'))
+    expect(read()).toBe('1.2.3:4')
+    await graph.init(effects)
+    expect(ups).toEqual(['1.2.3:4'])
+    expect(read()).toBe('1.2.3:4')
+  })
 })

@@ -1,4 +1,8 @@
-import { ExtendedVersion, VersionRange } from '@start9labs/start-core/exver'
+import {
+  ExtendedVersion,
+  Version,
+  VersionRange,
+} from '@start9labs/start-core/exver'
 import * as T from '@start9labs/start-core/types'
 import {
   InitFn,
@@ -48,18 +52,28 @@ function isRange(v: ExtendedVersion | VersionRange): v is VersionRange {
   return 'satisfiedBy' in v
 }
 
+// Leaves authored downstream prereleases unchanged; suffixing them can sort above the release.
 function previewOf(version: ExtendedVersion): ExtendedVersion | null {
-  if (version.downstream.toString().endsWith('-pre')) return null
-  return ExtendedVersion.parse(`${version.toString()}-pre`)
+  if (version.downstream.prerelease.length > 0) return null
+  return new ExtendedVersion(
+    version.flavor,
+    version.upstream,
+    new Version(version.downstream.number, ['pre']),
+  )
 }
 
 function releaseOfPreview(version: ExtendedVersion): ExtendedVersion | null {
-  if (!version.downstream.toString().endsWith('-pre')) return null
-  try {
-    return ExtendedVersion.parse(version.toString().slice(0, -4))
-  } catch {
+  if (
+    version.downstream.prerelease.length !== 1 ||
+    version.downstream.prerelease[0] !== 'pre'
+  ) {
     return null
   }
+  return new ExtendedVersion(
+    version.flavor,
+    version.upstream,
+    new Version(version.downstream.number, []),
+  )
 }
 
 /** Stores a range reached as the exact version it was reached for. */
