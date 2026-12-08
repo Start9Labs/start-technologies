@@ -107,7 +107,6 @@ boundary(
     'TuiSegmented',
     'TuiSkeleton',
     'TuiSwitch',
-    'TuiSkeleton',
     'TuiTextarea',
     'TuiTooltip',
     'TuiConfirmService',
