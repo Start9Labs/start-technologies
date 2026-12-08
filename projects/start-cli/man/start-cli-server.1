@@ -13,6 +13,9 @@ Commands related to the server i.e. restart, update, and shutdown
 Print help
 .SH SUBCOMMANDS
 .TP
+start\-cli\-server\-clear\-nut(1)
+Disable UPS monitoring and clear its settings
+.TP
 start\-cli\-server\-clear\-smtp(1)
 Remove system smtp server and credentials
 .TP
@@ -40,8 +43,20 @@ Display OS logs
 start\-cli\-server\-metrics(1)
 Display server metrics
 .TP
+start\-cli\-server\-nut\-list\-ups(1)
+List the UPS devices a NUT server serves
+.TP
+start\-cli\-server\-nut\-scan(1)
+Scan USB for UPS devices
+.TP
+start\-cli\-server\-nut\-status(1)
+Display the variables the monitored UPS reports
+.TP
 start\-cli\-server\-rebuild(1)
 Teardown and rebuild containers
+.TP
+start\-cli\-server\-registries(1)
+Manage the registries this server\*(Aqs Marketplace is connected to
 .TP
 start\-cli\-server\-restart(1)
 Restart the server
@@ -61,6 +76,9 @@ Set the system language
 start\-cli\-server\-set\-log\-level(1)
 Set the running daemon\*(Aqs StartOS backend log level
 .TP
+start\-cli\-server\-set\-nut(1)
+Configure UPS monitoring with Network UPS Tools
+.TP
 start\-cli\-server\-set\-smtp(1)
 Set SMTP configuration
 .TP
@@ -76,11 +94,11 @@ Display server time and uptime
 start\-cli\-server\-trust\-ca(1)
 Trust a custom CA root for StartOS host processes
 .TP
+start\-cli\-server\-trusted\-keys(1)
+Manage the keys this server trusts for packages and StartOS updates
+.TP
 start\-cli\-server\-update(1)
 Check for StartOS updates and update if available
 .TP
 start\-cli\-server\-update\-firmware(1)
 Update firmware
-.TP
-start\-cli\-server\-update\-signers(1)
-Manage trusted OS update signers
