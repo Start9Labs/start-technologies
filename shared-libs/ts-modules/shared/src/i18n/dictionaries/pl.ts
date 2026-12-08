@@ -1141,4 +1141,5 @@ export default {
   1349: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1350: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1351: 'Oczekiwanie',
+  1352: 'BIOS',
 } satisfies i18n

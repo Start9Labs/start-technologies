@@ -124,6 +124,8 @@ start-cli registry package remove-mirror <PACKAGE_ID> <VERSION> --url <MIRROR_UR
 
 You can't remove the last remaining URL for a package — every indexed version needs at least one reachable URL.
 
+Adding a mirror, or adding the same `.s9pk` again, records the version's `canMigrateTo` when its entry was indexed without one.
+
 ### Cosigning
 
 Any signer known to the registry can add their signature to a version already in the index:
