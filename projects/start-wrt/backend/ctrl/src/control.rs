@@ -732,7 +732,9 @@ mod tests {
             .await
             .unwrap();
         let flashing = crate::update::begin_update().unwrap();
-        let refused = update_handler(ctx, DeserializeStdin(order)).await.unwrap_err();
+        let refused = update_handler(ctx, DeserializeStdin(order))
+            .await
+            .unwrap_err();
         assert_eq!(refused.kind, ErrorKind::InvalidRequest);
         let response = firmware_handler(axum::body::Body::from("image")).await;
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
