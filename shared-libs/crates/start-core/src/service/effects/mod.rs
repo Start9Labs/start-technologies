@@ -17,6 +17,7 @@ pub mod callbacks;
 pub mod context;
 mod control;
 pub(super) mod dependency;
+mod devices;
 mod files;
 mod health;
 mod init;
@@ -147,6 +148,13 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
             from_fn_async(dependency::check_dependencies)
                 .with_display_serializable()
                 .with_about("about.container-check-dependencies")
+                .with_call_remote::<ContainerCliContext>(),
+        )
+        .subcommand(
+            "get-devices",
+            from_fn_async(devices::get_devices)
+                .with_display_serializable()
+                .with_about("about.container-get-devices")
                 .with_call_remote::<ContainerCliContext>(),
         )
         .subcommand(

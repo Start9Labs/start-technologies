@@ -812,6 +812,7 @@ mod test {
                 "osUpdateCache": null,
                 "ui": {},
                 "disks": [],
+                "devices": {},
                 "sharedVolumes": {},
                 "backupTargets": {},
                 "sshPubkeys": {},

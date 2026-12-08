@@ -90,6 +90,7 @@ The package manifest contains all metadata:
 | `userspaceFilesystems`   | boolean       | Whether package is granted `/dev/fuse`                      |
 | `virtualNetworking`      | boolean       | Whether package is granted `/dev/net/tun`                   |
 | `hardwareVirtualization` | boolean       | Whether package is granted `/dev/kvm`                       |
+| `devices`                | string[]      | Kinds of device the user may grant to the package           |
 | `plugins`                | string[]      | Plugin IDs the package registers                            |
 | `gitHash`                | string?       | Git commit hash                                             |
 | `osVersion`              | string        | Minimum StartOS version                                     |
