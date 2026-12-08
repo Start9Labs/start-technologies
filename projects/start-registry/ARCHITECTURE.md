@@ -35,12 +35,15 @@ Defined in `shared-libs/crates/start-core/src/bins/registry.rs`:
 
 Defined in `shared-libs/crates/start-core/src/registry/mod.rs`:
 
-- `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority and `X-Forwarded-Proto` (plain HTTP by default).
+- `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority.
+  For `.onion`, `.local`, `localhost`, `*.localhost`, and private, loopback, link-local, or shared IP literals, the registry URL
+  uses the scheme from `X-Forwarded-Proto` or the absolute request URI, defaulting to HTTP. Other hosts use HTTPS.
 - `POST /rpc/{*path}` — JSON-RPC through outer CORS and shared `Auth` (local + signature auth) and `DeviceInfoMiddleware`.
 - `GET /rpc/v2` — encrypted multiplexed JSON-RPC and opt-in `rpcstream` responses. Signed ephemeral-DH admission uses two consecutive CBOR objects per hello, without URL selectors. Valid unknown keys can call public methods; per-method authorization observes current enrollment and permissions on the same open connection. Upgrade headers cannot replace its verified peer identity.
-- `GET /rpc/v2/{*path}` — WebSocket RPC continuations, keyed by a `Guid`; `/ws/rpc/{*path}` remains a compatibility alias.
+- `GET /rpc/v2/{*path}` — encrypted WebSocket RPC continuations, requiring a fresh signed hello for the exact `Guid` from any identity valid for the server's names.
+- `GET /ws/rpc/{*path}` — plaintext redemption of the same single-use GUID capabilities.
 - `/rest/rpc/{*path}` — REST continuation channel (e.g. large asset streams), keyed by a `Guid`.
-- `GET /icons/{*path}` — a package or dependency icon from the content-addressed store. Access follows the visibility of packages referencing the bytes. Public references permit immutable public caching; private-only references require an authorized request signature and return `private, no-store`. Package versions refer to an icon by this path, `blake3/<hash>.<ext>`; `DeviceInfoMiddleware` inlines it as a data URL for StartOS before 0.4.0.3.
+- `GET /icons/{*path}` — a package or dependency icon from the content-addressed store. Access follows the visibility of the package versions referencing the bytes. Public references permit immutable public caching; private-only references require an authorized request signature and return `private, no-store`. Package versions refer to an icon by this path, `blake3/<hash>.<ext>`; `DeviceInfoMiddleware` inlines it as a data URL for StartOS before 0.4.0.3.
 
 ## RPC API surface (`registry_api`)
 
@@ -115,8 +118,9 @@ never select fallback. Older clients can still call `db.subscribe` without optin
 
 Both transports read filtered in-memory replicas and use bounded, 32-revision JSON queues. Slow
 subscribers close rather than skip patches. Replicas are created lazily for each effective reader
-and wire-compatibility profile. Equivalent OS versions share a profile; unversioned callers retain
-the canonical index format. Public-only readers share the profile's public replica; admins and
+and wire-compatibility profile. Equivalent OS versions share a profile. Unversioned subscriptions
+keep `sourceVersion` for older registry mirrors; ordinary unversioned listing RPCs use
+`canMigrateFrom`. Public-only readers share the profile's public replica; admins and
 requesters who see a private s9pk use their verified request key. Every source revision rechecks
 enrollment, admin status and package permissions before applying the version-specific projection.
 `device_info::WireCompatibility` owns these projections for ordinary RPC responses and replicas,
@@ -134,8 +138,8 @@ build hash across reconnects and restarts.
 ## Mirroring (`registry/upstream.rs`)
 
 With `mirror-of` set, `RegistryContext::init` spawns one task that admits an encrypted session to the
-upstream under the registry's server identity and streams `db.subscribe` for `/index` in canonical
-format. It shares `SubscriptionFollower` (dump/revision application, heartbeat and initial deadline)
+upstream under the registry's server identity and streams `db.subscribe` for `/index` without an
+OS version. It shares `SubscriptionFollower` (dump/revision application, heartbeat and initial deadline)
 with StartOS's registry caches. Each update copies missing stored icons from the upstream's `/icons/`,
 verifying their blake3 names, then replaces the local `index`. Signed icon requests refuse redirects and
 have a 30-second total deadline. An icon the upstream withholds is retried on the next update. Connection
@@ -168,18 +172,21 @@ Package and OS asset ingestion accept a default-empty `signatures` map alongside
 
 Each package s9pk `RegistryAsset` carries an optional `private` keystream (`KeyStreamInfo`,
 AES-256-CTR with a 128-bit counter) and `readers`, IDs from the admin-only `index.readers`
-directory of labeled keys. A null keystream means plaintext hosting and public visibility. One
-visibility primitive in `registry/package/index.rs` admits a private s9pk to admins, the package's
-authorized publishers, and its readers; versions left without s9pks and packages left without
-versions are hidden. Browsing endpoints, mirrors, and stored-icon references use it, and
-projections drop reader lists for everyone but admins and the package's publishers, and the reader
-directory for non-admins. `package.add` decrypts each URL
+directory of labeled keys. A null keystream means plaintext hosting and public visibility.
+
+Package access is one ordered `Tier` (`registry/package/index.rs`): Unprivileged, Reader,
+Publisher, Admin. A requester is Admin on every package, Publisher on the versions in their
+`PackageInfo.authorized` range, and Reader on the s9pks listing one of their reader keys. Each
+operation requires a minimum tier: a public s9pk Unprivileged, a private one Reader; reader lists,
+the export's reader directory, publishing, mirroring and removing a version Publisher; removing a
+whole package Admin. Versions left without s9pks and packages left without versions are hidden.
+Browsing endpoints, mirrors, and stored-icon references share these checks; the reader directory
+in the full index is admin-only. `package.add` decrypts each URL
 with the submitted keystream before verifying it; `add-mirror` uses the stored keystream.
-`RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS keeps keystreams in its
-private synced index and strips them from the UI-readable registry cache. `package.version.export` returns a
-version as the requester sees it, with the reader-directory entries it lists for admins and the
-package's publishers. Promotion reads it, forwards each keystream, and registers missing reader keys on the
-destination with their labels. Migration
+`RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS's UI-readable
+`public.registryIndexes` retains the view authorized for the server identity, including private-asset
+keystreams. `package.version.export` returns a version as the requester sees it. Promotion reads it,
+forwards each keystream, and registers missing reader keys on the destination with their labels. Migration
 `m_05_s9pk_access` removes the earlier package-level policy. Invalid resource proofs retain
 anonymous access to public icons; inaccessible private-only icons return 404.
 Signed public browsing retains the verified identity without adding admin audit records.

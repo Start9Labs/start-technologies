@@ -46,7 +46,13 @@ function runtime() {
   const callbacks: { node: Scope; callback: () => void }[] = []
   const restart = jest.fn()
   const catalog: T.GrantedSharedVolume[] = [
-    { id, name: 'Media', readonly: true, availability: 'available' },
+    {
+      id,
+      name: 'Media',
+      readonly: true,
+      availability: 'available',
+      kind: 'local',
+    },
   ]
   const effectsFor = (node: Scope): T.Effects =>
     ({

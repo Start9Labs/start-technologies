@@ -27,7 +27,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       effects,
       { imageId: 'example-image' },
       sdk.Mounts.of().mountVolume({
-        volumeId: 'example-volume',
+        volume: sdk.volumes['example-volume'],
         subpath: null,
         mountpoint: '/data',
         readonly: false,

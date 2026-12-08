@@ -4,14 +4,18 @@ fn frame(seed: u8, len: usize) -> Vec<u8> {
     (0..len).map(|i| seed.wrapping_add(i as u8)).collect()
 }
 
-fn read(dir: &Path, id: u64) -> Vec<u8> {
-    std::fs::read(segment_path(dir, id)).unwrap()
+fn read(dir: &std::path::Path, id: u64) -> Vec<u8> {
+    std::fs::read(dir.join(segment_path(id))).unwrap()
+}
+
+fn open_writer(dir: &tempfile::TempDir, limit: u64, next_id: u64) -> SegmentWriter {
+    SegmentWriter::new(&Dir::open(dir.path()).unwrap(), limit, next_id).unwrap()
 }
 
 #[test]
 fn frames_stay_readable_before_and_after_their_writes_complete() {
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SegmentWriter::new(dir.path(), 64 << 20, 3);
+    let mut writer = open_writer(&dir, 64 << 20, 3);
     let mut written = Vec::new();
     for seed in 0..40u8 {
         let bytes = frame(seed, 300_000 + seed as usize * 8);
@@ -40,7 +44,7 @@ fn frames_stay_readable_before_and_after_their_writes_complete() {
 #[test]
 fn sync_pads_to_alignment_and_later_frames_start_on_a_boundary() {
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SegmentWriter::new(dir.path(), 64 << 20, 0);
+    let mut writer = open_writer(&dir, 64 << 20, 0);
     let first = writer.append(Stream::Metadata, frame(1, 100)).unwrap();
     writer.sync().unwrap();
     let second = writer.append(Stream::Metadata, frame(2, 200)).unwrap();
@@ -60,7 +64,7 @@ fn sync_pads_to_alignment_and_later_frames_start_on_a_boundary() {
 #[test]
 fn streams_use_separate_segments_and_rotate_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SegmentWriter::new(dir.path(), 8192, 10);
+    let mut writer = open_writer(&dir, 8192, 10);
     let meta = writer.append(Stream::Metadata, frame(1, 4000)).unwrap();
     let data = writer.append(Stream::Data, frame(2, 4000)).unwrap();
     let rotated = writer.append(Stream::Data, frame(3, 6000)).unwrap();
@@ -86,7 +90,7 @@ fn streams_use_separate_segments_and_rotate_at_the_limit() {
 #[test]
 fn idle_writers_create_no_segments() {
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SegmentWriter::new(dir.path(), 8192, 0);
+    let mut writer = open_writer(&dir, 8192, 0);
     writer.sync().unwrap();
     assert!(writer.take_lengths().is_empty());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -95,7 +99,7 @@ fn idle_writers_create_no_segments() {
 #[test]
 fn a_failed_backing_write_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SegmentWriter::new(dir.path(), 64 << 20, 0xfa11_0000);
+    let mut writer = open_writer(&dir, 64 << 20, 0xfa11_0000);
     let (segment, offset) = writer.append(Stream::Data, frame(9, 5000)).unwrap();
     FAIL_SEGMENT.store(segment, std::sync::atomic::Ordering::SeqCst);
     let result = writer.sync();

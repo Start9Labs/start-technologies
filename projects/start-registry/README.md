@@ -29,7 +29,7 @@ Run `start-registry info set-trust-signers` without IDs to clear the selection. 
 ## Private packages
 
 A private s9pk is hosted encrypted. The registry stores its AES-256-CTR keystream and shows the
-s9pk, keystream included, only to admins, the package's authorized publishers, and the reader keys
+s9pk, keystream included, only to admins, signers authorized for its version, and the reader keys
 it lists. Versions and packages with no s9pk a requester can see are hidden from them. Admins keep
 a labeled directory of reader keys, typically StartOS server keys:
 
@@ -109,7 +109,7 @@ Configuration is read from CLI flags and a config file (`-c <path>`; default sea
 | `-c, --config <path>`   | config file                                             |
 | `--mirror-of <url>`     | mirror another registry's index (read-only index)       |
 
-Clients synchronize registry metadata through `db.subscribe`: `rpcstream` opt-in uses the shared `/rpc/v2` socket, while ordinary requests retain the GUID WebSocket continuation. StartOS authenticates and encrypts this shared connection through signed ephemeral DH. Streaming requires encrypted admission and `rpcstream`, with the client's selected URL host configured on the registry. A legacy HTTP 200 response without upgrading, or HTTP 404/405/501, selects signed HTTP polling every 15 minutes; each cycle retries upgrade support. Polls retrieve full package versions/revisions, registry info and the selected OS index through the same cache/trust owners. Authorization, transport and failed encrypted admission errors never downgrade. A subscription's optional `osVersion` selects a lazily shared backward-compatible index view, and its optional `language` a lazily shared view with every translated field resolved to that locale; omitting them retains the canonical format. StartOS maintains package, signer, and OS-update caches independently of open browser sessions. OS releases marked `security` generate notifications on compatible StartOS servers using that registry for updates.
+Clients synchronize registry metadata through `db.subscribe`: `rpcstream` opt-in uses the shared `/rpc/v2` socket, while ordinary requests retain the deprecated GUID WebSocket continuation, redeemed encrypted at `/rpc/v2/<guid>` or in plaintext at `/ws/rpc/<guid>`. StartOS authenticates and encrypts this shared connection through signed ephemeral DH. Streaming requires encrypted admission and `rpcstream`, with the client's selected URL host configured on the registry. A legacy HTTP 200 response without upgrading, or HTTP 404/405/501, selects signed HTTP polling every 15 minutes; each cycle retries upgrade support. Polls retrieve full package versions/revisions, registry info and the selected OS index through the same cache/trust owners. Authorization, transport and failed encrypted admission errors never downgrade. A subscription's optional `osVersion` selects a lazily shared backward-compatible index view, and its optional `language` a lazily shared view with every translated field resolved to that locale; omitting them retains the canonical format. StartOS maintains package, signer, and OS-update caches independently of open browser sessions. OS releases marked `security` generate notifications on compatible StartOS servers using that registry for updates.
 
 ## Mirroring another registry
 
@@ -125,9 +125,10 @@ Server state lives in `<datadir>/registry.db` (PatchDB) plus a SQLite metrics da
 
 > [!NOTE]
 > **Non-StartOS deployments only:** A separately managed reverse proxy must forward `/`, `/rpc/`,
-> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header and set
-> `X-Forwarded-Proto` to the public scheme (`http` or `https`) for the root redirect. The WebSocket routes also need HTTP/1.1 upgrade forwarding and a
-> long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
+> `/rpc/v2`, `/rpc/v2/`, `/ws/rpc/` (legacy continuations), `/rest/rpc/`, and `/icons/`. Preserve the public `Host` header. Set
+> `X-Forwarded-Proto: https` when terminating TLS for `.onion` or local registry addresses. Chrome requires Local Network Access
+> permission to browse a plain-HTTP LAN registry from the marketplace. The WebSocket routes also need HTTP/1.1 upgrade forwarding
+> and a long-lived idle timeout. StartOS-hosted registries expose these routes through their exported
 > `protocol: 'http'` interface automatically.
 
 ## Where things are

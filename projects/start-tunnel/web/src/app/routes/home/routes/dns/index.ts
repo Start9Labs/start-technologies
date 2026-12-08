@@ -24,12 +24,15 @@ import { filter, map } from 'rxjs'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { PlaceholderComponent } from 'src/app/routes/home/components/placeholder'
 import { deviceIpv6 } from 'src/app/routes/home/routes/devices/utils'
-import { MappedDevice } from 'src/app/routes/home/routes/published-ports/utils'
 import { ApiService } from 'src/app/services/api/api.service'
 import { TunnelData } from 'src/app/services/patch-db/data-model'
-
-import { DNS_ADD } from './add'
 import { entriesByIp } from 'src/app/utils/order'
+
+import { DNS_ADD, DnsSubnet } from './add'
+
+type DnsRow = T.Tunnel.DnsRecordEntry & {
+  readonly subnet: { readonly range: string; readonly name: string }
+}
 
 @Component({
   template: `
@@ -46,6 +49,7 @@ import { entriesByIp } from 'src/app/utils/order'
       <table tuiTable class="g-table" [tuiSkeleton]="!records()">
         <thead>
           <tr>
+            <th tuiTh [sorter]="bySubnet">{{ 'Subnet' | i18n }}</th>
             <th tuiTh [sorter]="byName">{{ 'Hostname' | i18n }}</th>
             <th tuiTh [sorter]="byType">{{ 'Type' | i18n }}</th>
             <th tuiTh [sorter]="byServer">{{ 'Server' | i18n }}</th>
@@ -56,6 +60,7 @@ import { entriesByIp } from 'src/app/utils/order'
         <tbody>
           @for (record of manual() | tuiTableSort; track $index) {
             <tr>
+              <td tuiTd>{{ record.subnet.name }}</td>
               <td tuiTd>{{ record.name }}</td>
               <td tuiTd>{{ record.type }}</td>
               <td tuiTd>{{ serverDisplay(record) }}</td>
@@ -89,7 +94,7 @@ import { entriesByIp } from 'src/app/utils/order'
             </tr>
           } @empty {
             <tr>
-              <td colspan="5">
+              <td colspan="6">
                 <app-placeholder icon="@tui.list">
                   {{ 'No manual DNS records. Add one to get started.' | i18n }}
                 </app-placeholder>
@@ -108,6 +113,7 @@ import { entriesByIp } from 'src/app/utils/order'
       <table tuiTable class="g-table no-actions" [tuiSkeleton]="!records()">
         <thead>
           <tr>
+            <th tuiTh [sorter]="bySubnet">{{ 'Subnet' | i18n }}</th>
             <th tuiTh [sorter]="byName">{{ 'Hostname' | i18n }}</th>
             <th tuiTh [sorter]="byType">{{ 'Type' | i18n }}</th>
             <th tuiTh [sorter]="byServer">{{ 'Server' | i18n }}</th>
@@ -117,6 +123,7 @@ import { entriesByIp } from 'src/app/utils/order'
         <tbody>
           @for (record of automatic() | tuiTableSort; track $index) {
             <tr>
+              <td tuiTd>{{ record.subnet.name }}</td>
               <td tuiTd>{{ record.name }}</td>
               <td tuiTd>{{ record.type }}</td>
               <td tuiTd>{{ serverDisplay(record) }}</td>
@@ -124,7 +131,7 @@ import { entriesByIp } from 'src/app/utils/order'
             </tr>
           } @empty {
             <tr>
-              <td colspan="4">
+              <td colspan="5">
                 <app-placeholder icon="@tui.list">
                   {{
                     'No automatic DNS records. Devices you trust can add their own via RFC 2136.'
@@ -167,7 +174,31 @@ export default class Dns {
   private readonly patch = inject<PatchDB<TunnelData>>(PatchDB)
   private readonly i18n = inject(i18nPipe)
 
-  protected readonly records = toSignal(this.patch.watch$('dnsRecords'))
+  private readonly subnets = toSignal(
+    this.patch.watch$('wg', 'subnets').pipe(
+      map(subnets =>
+        entriesByIp(subnets).map(
+          ([range, { name, clients, ipv6, dnsRecords }]) => ({
+            range,
+            name,
+            dnsRecords,
+            devices: entriesByIp(clients).map(([ip, client]) => ({
+              ip,
+              name: client.name,
+              kind: client.kind,
+              ipv6: deviceIpv6(ipv6, ip),
+            })),
+          }),
+        ),
+      ),
+    ),
+  )
+
+  protected readonly records = computed(() =>
+    this.subnets()?.flatMap(({ range, name, dnsRecords }) =>
+      dnsRecords.map(record => ({ ...record, subnet: { range, name } })),
+    ),
+  )
   protected readonly manual = computed(() =>
     (this.records() || []).filter(r => r.source === null),
   )
@@ -175,36 +206,27 @@ export default class Dns {
     (this.records() || []).filter(r => r.source !== null),
   )
 
-  private readonly devices = toSignal(
-    this.patch.watch$('wg', 'subnets').pipe(
-      map(subnets =>
-        entriesByIp(subnets).flatMap(([, { clients, ipv6 }]) =>
-          entriesByIp(clients).map(([ip, { name, kind }]) => ({
-            ip,
-            name,
-            kind,
-            ipv6: deviceIpv6(ipv6, ip),
-          })),
-        ),
-      ),
-    ),
-    { initialValue: [] },
+  private readonly devices = computed(() =>
+    (this.subnets() || []).flatMap(({ devices }) => devices),
   )
 
-  protected readonly servers: Signal<MappedDevice[]> = computed(() =>
-    this.devices().filter(device => device.kind === 'server'),
+  protected readonly serverSubnets: Signal<DnsSubnet[]> = computed(() =>
+    (this.subnets() || []).map(({ range, name, devices }) => ({
+      range,
+      name,
+      servers: devices.filter(device => device.kind === 'server'),
+    })),
   )
 
-  protected readonly byName: TuiComparator<T.Tunnel.DnsRecordEntry> = (a, b) =>
+  protected readonly bySubnet: TuiComparator<DnsRow> = (a, b) =>
+    a.subnet.name.localeCompare(b.subnet.name)
+  protected readonly byName: TuiComparator<DnsRow> = (a, b) =>
     (a.name || '').localeCompare(b.name || '')
-  protected readonly byType: TuiComparator<T.Tunnel.DnsRecordEntry> = (a, b) =>
+  protected readonly byType: TuiComparator<DnsRow> = (a, b) =>
     (a.type || '').localeCompare(b.type || '')
-  protected readonly byServer: TuiComparator<T.Tunnel.DnsRecordEntry> = (
-    a,
-    b,
-  ) => this.serverDisplay(a).localeCompare(this.serverDisplay(b))
-  protected readonly byTtl: TuiComparator<T.Tunnel.DnsRecordEntry> = (a, b) =>
-    a.ttl - b.ttl
+  protected readonly byServer: TuiComparator<DnsRow> = (a, b) =>
+    this.serverDisplay(a).localeCompare(this.serverDisplay(b))
+  protected readonly byTtl: TuiComparator<DnsRow> = (a, b) => a.ttl - b.ttl
 
   protected serverDisplay(record: {
     type: string
@@ -222,12 +244,12 @@ export default class Dns {
     this.dialogs
       .open(DNS_ADD, {
         label: this.i18n.transform('Add DNS record'),
-        data: { devices: this.servers },
+        data: { subnets: this.serverSubnets },
       })
       .subscribe()
   }
 
-  protected onDelete(record: { name: string; type: string }): void {
+  protected onDelete(record: DnsRow): void {
     this.dialogs
       .open(TUI_CONFIRM, { label: this.i18n.transform('Are you sure?') })
       .pipe(filter(Boolean))
@@ -235,6 +257,7 @@ export default class Dns {
         this.tasks.run(
           async () =>
             await this.api.rpc.dns.remove({
+              subnet: record.subnet.range,
               name: record.name,
               type: record.type,
             }),

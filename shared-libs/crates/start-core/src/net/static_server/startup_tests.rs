@@ -14,6 +14,7 @@ use crate::context::config::{ClientConfig, ServerConfig};
 use crate::middleware::auth::signature::SignatureAuthContext;
 use crate::net::dns::DnsController;
 use crate::net::web_server::{Acceptor, WebServer};
+use crate::rpc_continuations::websocket_tests::{legacy_call, legacy_redeem};
 use crate::sign::AnySigningKey;
 use crate::util::GeneralGuard;
 use crate::util::sync::Watch;
@@ -37,6 +38,20 @@ async fn server(router: Router) -> (String, WebServer<tokio::net::TcpListener>) 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     (host, WebServer::new(Acceptor::new(listener), router))
+}
+
+async fn legacy_init_guid(host: &str) -> Guid {
+    from_value(legacy_call(host, "init.subscribe", serde_json::json!({})).await["guid"].clone())
+        .unwrap()
+}
+
+async fn legacy_init_subscribe(
+    host: &str,
+) -> impl futures::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, Error>>
++ futures::Sink<tokio_tungstenite::tungstenite::Message>
++ Unpin
++ use<> {
+    legacy_redeem(host, &legacy_init_guid(host).await).await
 }
 
 #[tokio::test]
@@ -171,6 +186,7 @@ async fn unredeemed_initialization_guid_does_not_delay_retirement_or_allow_new_o
     let (host, _server) = server(ui_router(ctx.clone())).await;
     let cli =
         CliContext::init(ClientConfig::try_parse_from(["test", "-H", &host]).unwrap()).unwrap();
+    legacy_init_guid(&host).await;
     let initial: crate::init::InitProgressRes = from_value(
         cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
             .await
@@ -228,18 +244,7 @@ async fn redeemed_initialization_guid_drains_its_actual_close_before_retirement(
     for failed in [false, true] {
         let ctx = context().await;
         let (host, mut server) = server(ui_router(ctx.clone())).await;
-        let cli =
-            CliContext::init(ClientConfig::try_parse_from(["test", "-H", &host]).unwrap()).unwrap();
-        let initial: crate::init::InitProgressRes = from_value(
-            cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let mut socket = cli
-            .ws_continuation::<InitContext>(initial.guid.unwrap())
-            .await
-            .unwrap();
+        let mut socket = legacy_init_subscribe(&host).await;
         crate::util::net::tungstenite::next_json::<crate::progress::FullProgress, _>(&mut socket)
             .await
             .unwrap();
@@ -257,14 +262,10 @@ async fn redeemed_initialization_guid_drains_its_actual_close_before_retirement(
                     tokio_tungstenite::tungstenite::Message::Text(_) => (),
                     tokio_tungstenite::tungstenite::Message::Close(Some(frame)) => {
                         assert_eq!(u16::from(frame.code), if failed { 1011 } else { 1000 });
-                        let _ = futures::SinkExt::send(
-                            &mut socket,
-                            tokio_tungstenite::tungstenite::Message::Close(None),
-                        )
-                        .await;
+                        let _ = futures::SinkExt::close(&mut socket).await;
                         break;
                     }
-                    other => panic!("expected authenticated init close, got {other:?}"),
+                    other => panic!("expected init close, got {other:?}"),
                 }
             }
         };
@@ -369,16 +370,7 @@ async fn initialization_success_survives_observer_drop_and_is_replayed_to_new_ob
     );
     assert!(response.items.next().await.unwrap().is_none());
     response.items.finish().await.unwrap();
-    let response: crate::init::InitProgressRes = from_value(
-        cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let mut continuation = cli
-        .ws_continuation::<InitContext>(response.guid.unwrap())
-        .await
-        .unwrap();
+    let mut continuation = legacy_init_subscribe(&host).await;
     assert!(
         crate::util::net::tungstenite::next_json::<crate::progress::FullProgress, _>(
             &mut continuation
@@ -405,18 +397,7 @@ async fn initialization_error_remains_an_error_for_late_legacy_observers() {
     )));
     assert!(!ctx.progress.snapshot().overall.is_complete());
     let (host, _server) = server(ui_router(ctx)).await;
-    let cli =
-        CliContext::init(ClientConfig::try_parse_from(["test", "-H", &host]).unwrap()).unwrap();
-    let response: crate::init::InitProgressRes = from_value(
-        cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let mut continuation = cli
-        .ws_continuation::<InitContext>(response.guid.unwrap())
-        .await
-        .unwrap();
+    let mut continuation = legacy_init_subscribe(&host).await;
     crate::util::net::tungstenite::next_json::<crate::progress::FullProgress, _>(&mut continuation)
         .await
         .unwrap();
@@ -502,22 +483,25 @@ async fn actual_startup_context_admits_without_a_database_and_preserves_http_and
         .await
         .unwrap();
     assert_eq!(response["result"], "initializing", "{response}");
-    let progress: crate::init::InitProgressRes = from_value(
-        cli.call_remote::<InitContext>("init.subscribe", imbl_value::json!({}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let mut continuation = cli
-        .ws_continuation::<InitContext>(progress.guid.unwrap())
+    let mut progress = cli
+        .call_startup_stream::<crate::progress::FullProgress, ()>(
+            "init.subscribe",
+            imbl_value::json!({}),
+            http::HeaderMap::new(),
+        )
         .await
         .unwrap();
-    let snapshot: crate::progress::FullProgress =
-        crate::util::net::tungstenite::next_json(&mut continuation)
+    assert!(
+        !progress
+            .items
+            .next()
             .await
-            .unwrap();
-    assert!(!snapshot.overall.is_complete());
-    drop(continuation);
+            .unwrap()
+            .unwrap()
+            .overall
+            .is_complete()
+    );
+    drop(progress);
     let mut request = format!("{}/rpc/v2", host.replace("http:", "ws:"))
         .into_client_request()
         .unwrap();
