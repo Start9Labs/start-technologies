@@ -46,7 +46,7 @@ Start9's update from 0043 to 0049 preserved these settings. If the settings rese
 
 1. Arrow down to `Boot Priority`.
 
-1. Set _all 4_ `UEFI PXE & HTTP Network` boot options to "Disabled".
+1. Set the `Network Boot` dropdown to "Disabled".
 
 1. Arrow down to `Boot USB Devices First` and enable (check) it.
 

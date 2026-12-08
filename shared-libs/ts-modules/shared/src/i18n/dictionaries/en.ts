@@ -261,10 +261,9 @@ export const ENGLISH: Record<string, number> = {
   'Uninstall': 284,
   'Uninstalls this service from StartOS and deletes all data permanently.': 285,
   'Dashboard': 286,
-  'dashboard': 287,
   'actions': 288,
-  'logs': 290, // as in, "application logs"
-  'about': 291, // as in, "about this server"
+  'Logs': 290, // as in, "application logs"
+  'About': 291, // as in, "about this server"
   'Starting upload': 292,
   'Try again': 293,
   'Upload .s9pk package file': 294,
@@ -313,7 +312,6 @@ export const ENGLISH: Record<string, number> = {
   'Refresh': 358,
   'Backup Progress': 360,
   'Complete': 361,
-  'backing up': 362,
   'waiting': 363,
   'Backup made': 364,
   'Restore selected': 365,
@@ -710,12 +708,11 @@ export const ENGLISH: Record<string, number> = {
   'Off': 836,
   'On': 837,
   'No compatible version available': 838,
-  'instructions': 839,
   'This version has no instructions. Please update.': 840,
   'Overall': 841,
   'OS Data': 842,
-  'interfaces': 843,
-  'actions & config': 844,
+  'Interfaces': 843,
+  'Actions & Config': 844,
   'A-Z': 845,
   'Z-A': 846,
   'Last published': 847,
@@ -1120,5 +1117,6 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 1325,
   "The server refused a reused connection handshake; try again": 1326,
   "This device's clock no longer matches the server's; try again": 1327,
-  'BIOS': 1328,
+  'Waiting': 1328,
+  'BIOS': 1329,
 }
