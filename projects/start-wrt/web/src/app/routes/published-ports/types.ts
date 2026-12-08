@@ -1,12 +1,16 @@
-import type { AutomaticPortUseKind } from 'src/app/services/api/api.service'
+import type { i18nKey } from 'src/app/i18n/i18n.providers'
+import type {
+  AutomaticPortUseKind,
+  PublishedPortFromApi,
+} from 'src/app/services/api/api.service'
 
-export type Protocol = 'tcp' | 'udp' | 'tcp+udp'
+export type Protocol = PublishedPortFromApi['protocol']
 
 export const PROTOCOL_LABELS = {
   tcp: 'TCP',
   udp: 'UDP',
   'tcp+udp': 'TCP + UDP',
-} as const satisfies Record<Protocol, string>
+} as const satisfies Record<Protocol, i18nKey>
 
 export function isGua(ip: string): boolean {
   const firstHextet = parseInt(ip.split(':')[0], 16)
