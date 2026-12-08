@@ -4047,6 +4047,11 @@ export const Api = {
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
+        'schedule-apply': {
+          _PARAMS: /* @__PURE__ */ z.unknown(),
+          _RETURN: /* @__PURE__ */ z.unknown(),
+          _OPAQUE: true as const,
+        },
         'schedule-get': {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(

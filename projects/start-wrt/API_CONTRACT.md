@@ -1455,12 +1455,9 @@ copies of each IPv6 published-port rule — and writes the config only if
 something changed. A profile's WAN Whitelist and Blacklist entries are read
 against those addresses (for an IPv6 rule, against the device's own address),
 so the result depends on the live WAN state. It does not reload the firewall:
-the WAN-schedule crontab runs it between its `uci commit` and its
-`/etc/init.d/firewall reload`, where the blackout REJECT the edge just wrote
-must also take that profile's hairpin away, and the `wan` hotplug hook
-(`99-startwrt-published-ports`) runs it on `ifup`/`ifupdate` followed by its
-own reload. Runs in the CLI process against `/etc/config` (no
-`with_call_remote`).
+the `wan` hotplug hook (`99-startwrt-published-ports`) runs it on
+`ifup`/`ifupdate` followed by its own reload. Runs in the CLI process against
+`/etc/config` (no `with_call_remote`).
 
 ---
 
@@ -2227,6 +2224,22 @@ struct ScheduleWindows {
 // 24-hour window; InvalidValue on overlap or gapless full-week coverage).
 ```
 
+### `profiles.schedule-apply`
+
+Internal endpoint, **not called from the frontend**. Applies every profile's
+WAN schedule for the current time, exactly as `profiles.schedule-set` does after
+saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
+rule for all protocols toward its egress zone, placed ahead of the profile's
+Whitelist and Blacklist rules; every other `sched_` rule is removed. Resyncs
+the hairpin projections and reloads the firewall only when something changed.
+The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
+process against `/etc/config` (no `with_call_remote`).
+
+```rust
+// Request: {}
+// Response: null
+```
+
 ### `profiles.wan-overlaps`
 
 ```rust
@@ -2766,7 +2779,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `published-ports.auto-list`         | Published Ports | Automatic PCP/UPnP forwards |
 | `published-ports.reconcile`         | Published Ports | Internal, hotplug           |
 | `published-ports.wan-changed`       | Published Ports | Internal, hotplug           |
-| `published-ports.sync-hairpin`      | Published Ports | Internal, WAN-schedule cron |
+| `published-ports.sync-hairpin`      | Published Ports | Internal, hotplug           |
 | `vpn-client.list`                   | Outbound VPN    |                             |
 | `vpn-client.create`                 | Outbound VPN    |                             |
 | `vpn-client.update`                 | Outbound VPN    |                             |
@@ -2795,6 +2808,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `profiles.edit`                     | Profiles        | CLI editor                  |
 | `profiles.schedule-get`             | Profiles        |                             |
 | `profiles.schedule-set`             | Profiles        |                             |
+| `profiles.schedule-apply`           | Profiles        | Internal, WAN-schedule cron |
 | `ssh-keys.list`                     | SSH Keys        |                             |
 | `ssh-keys.add`                      | SSH Keys        |                             |
 | `ssh-keys.delete`                   | SSH Keys        |                             |
