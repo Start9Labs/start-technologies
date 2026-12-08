@@ -1683,7 +1683,7 @@ pub async fn blackout_set<C: CtrlContext>(
 
     if ctx.effectful() && !confirm {
         // Dry run: reports whether saving turns Wi-Fi off now and applies nothing.
-        let (day, minute) = crate::profiles::chrono_now().await;
+        let (day, minute) = crate::profiles::chrono_now().await?;
         let radios_up = wireless_status()
             .await
             .map_or(true, |radios| any_radio_on(&radios));
@@ -1901,7 +1901,7 @@ async fn wait_for_radio_setup() {
 
 async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
     let windows = parse_windows(&read_blackout_windows(uci_root).await?);
-    let (day, minute) = crate::profiles::chrono_now().await;
+    let (day, minute) = crate::profiles::chrono_now().await?;
     Ok(windows_contain_now(&windows, day, minute))
 }
 
