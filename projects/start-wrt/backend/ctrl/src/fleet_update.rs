@@ -445,8 +445,10 @@ async fn sequence<F: Fleet>(fleet: &mut F, target: &str) {
                 );
             }
             Err(Stop::Halt(message)) => {
-                if checkpoint(fleet, |registry| halt_updates(registry, &ap, target, &message))
-                    .await
+                if checkpoint(fleet, |registry| {
+                    halt_updates(registry, &ap, target, &message)
+                })
+                .await
                 {
                     fleet.log(
                         false,
@@ -534,7 +536,12 @@ async fn update_one<F: Fleet>(
     } else {
         ApUpdateState::Queued
     };
-    report_stage(fleet, selected, staged(target, state, ApUpdateStage::Downloading)).await;
+    report_stage(
+        fleet,
+        selected,
+        staged(target, state, ApUpdateStage::Downloading),
+    )
+    .await;
     let image = fleet
         .image(&platform, target, &version)
         .await
@@ -589,7 +596,11 @@ async fn await_return<F: Fleet>(
     let mut shown = None;
     loop {
         tokio::time::sleep(POLL).await;
-        if !fleet.registry().iter().any(|current| same_turn(current, ap)) {
+        if !fleet
+            .registry()
+            .iter()
+            .any(|current| same_turn(current, ap))
+        {
             return Err(Stop::Skip(REMOVED.into()));
         }
         let stage = match fleet.status(addr, &ap.name).await {
@@ -701,7 +712,12 @@ mod tests {
             ..ap("a", FROM)
         }];
         assert!(!set_update(&mut registry, &selected, None));
-        assert!(!halt_updates(&mut registry, &selected, TO, "did not return"));
+        assert!(!halt_updates(
+            &mut registry,
+            &selected,
+            TO,
+            "did not return"
+        ));
         assert_eq!(registry[0].update, queued(TO));
     }
 
@@ -874,11 +890,12 @@ mod tests {
             if !edit(&mut next) {
                 return Ok(false);
             }
-            if next.iter().any(|ap| {
-                ap.update.as_ref().and_then(|u| u.stage) == Some(ApUpdateStage::Sending)
-            }) && self
-                .fail_next_send_commit
-                .swap(false, AtomicOrdering::SeqCst)
+            if next
+                .iter()
+                .any(|ap| ap.update.as_ref().and_then(|u| u.stage) == Some(ApUpdateStage::Sending))
+                && self
+                    .fail_next_send_commit
+                    .swap(false, AtomicOrdering::SeqCst)
             {
                 return Err(Error::new(
                     eyre!("registry not saved"),
@@ -1057,7 +1074,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_sending_checkpoint_delays_delivery_until_it_is_saved() {
         let mut sim = Sim::new(&[("a", K1, Script::Good)]);
-        sim.fail_next_send_commit.store(true, AtomicOrdering::SeqCst);
+        sim.fail_next_send_commit
+            .store(true, AtomicOrdering::SeqCst);
         simulate(&mut sim).await;
         assert!(sim.delivered_at("a").unwrap() >= sim.booted + SETTLE + POLL);
         assert_eq!(sim.delivered_names(), ["a"]);

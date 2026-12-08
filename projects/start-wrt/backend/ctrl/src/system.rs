@@ -1169,7 +1169,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pending = dir.path().join("timezone-pending");
         let partial = reconcile_timezone(&pending, false, || async {
-            Err(Error::new(eyre!("cron restart failed"), ErrorKind::Filesystem))
+            Err(Error::new(
+                eyre!("cron restart failed"),
+                ErrorKind::Filesystem,
+            ))
         })
         .await;
         assert!(partial.is_err());
@@ -1184,9 +1187,11 @@ mod tests {
         .unwrap());
         assert!(retried.get());
         assert!(!pending.exists());
-        assert!(!reconcile_timezone(&pending, true, || async { panic!("unexpected write") })
-            .await
-            .unwrap());
+        assert!(
+            !reconcile_timezone(&pending, true, || async { panic!("unexpected write") })
+                .await
+                .unwrap()
+        );
     }
 
     #[test]
