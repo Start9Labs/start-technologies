@@ -8,6 +8,12 @@ import { asError } from '@start9labs/start-core/util/asError'
 
 export const EXIT_SUCCESS = 'EXIT_SUCCESS' as const
 
+export function healthDisplay(ready: Ready | typeof EXIT_SUCCESS) {
+  return ready !== EXIT_SUCCESS && ready.display
+    ? { name: ready.display, gracePeriod: ready.gracePeriod }
+    : null
+}
+
 export class HealthDaemon<Manifest extends SDKManifest> {
   private _health: HealthCheckResult = {
     result: 'starting',
@@ -23,6 +29,7 @@ export class HealthDaemon<Manifest extends SDKManifest> {
   private resolvedReady: boolean = false
   private readyPromise: Promise<void>
   private session: AbortController | null = null
+  private sentHealth = false
   private pendingHealthWrites = new Set<Promise<void>>()
   constructor(
     readonly daemon: Daemon<Manifest> | null,
@@ -66,6 +73,11 @@ export class HealthDaemon<Manifest extends SDKManifest> {
     while (this.pendingHealthWrites.size > 0) {
       await Promise.all([...this.pendingHealthWrites])
     }
+  }
+
+  /** A report may persist even if its RPC rejects. */
+  get mayHaveReportedHealth(): boolean {
+    return this.sentHealth
   }
 
   addWatcher(watcher: () => unknown) {
@@ -227,23 +239,21 @@ export class HealthDaemon<Manifest extends SDKManifest> {
       this.resolveReady()
     }
     if (changed) this.healthWatchers.forEach(watcher => watcher())
-    if (this.ready === 'EXIT_SUCCESS') return
-    const display = this.ready.display
-    if (!display) {
-      return
-    }
+    const display = healthDisplay(this.ready)
+    if (!display) return
     const displayedHealth = withGracePeriod(
       health,
       this.started,
-      this.ready.gracePeriod,
+      display.gracePeriod,
     )
     if (displayedHealth.result === 'failure') {
       console.error(`Health Check ${this.id} failed:`, health.message)
     }
+    this.sentHealth = true
     const rpc = this.effects.setHealth({
       ...displayedHealth,
       id: this.id,
-      name: display,
+      name: display.name,
     })
     const tracked = Promise.resolve(rpc).then(
       () => {},
@@ -259,7 +269,7 @@ export class HealthDaemon<Manifest extends SDKManifest> {
     const healths = this.dependencies.map(d => ({
       health: d.running && d._health,
       id: d.id,
-      display: typeof d.ready === 'object' ? d.ready.display : null,
+      display: healthDisplay(d.ready)?.name,
     }))
     const waitingOn = healths.filter(
       h => !h.health || h.health.result !== 'success',

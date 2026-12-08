@@ -182,6 +182,46 @@ describe('Daemons.dynamic health clearing', () => {
     }
   })
 
+  it('clears health reported after an initially hidden check acquires a display', async () => {
+    const rt = makeRuntime()
+    let includeWorker = true
+    let releaseProbe!: () => void
+    const probeGate = new Promise<void>(resolve => {
+      releaseProbe = resolve
+    })
+    const check = {
+      ...ready(null),
+      async *trigger() {
+        await probeGate
+        yield
+      },
+    }
+    const reconciler = Daemons.dynamic<Manifest>(rt.effects, ({ effects }) => {
+      const daemons = Daemons.of<Manifest>({ effects })
+      return includeWorker
+        ? daemons.addHealthCheck('worker', { ready: check, requires: [] })
+        : daemons
+    })
+
+    const built = await reconciler.build()
+    try {
+      expect(rt.health.has('worker')).toBe(false)
+      check.display = 'Worker'
+      releaseProbe()
+      await settle()
+      expect(rt.health.get('worker')?.result).toBe('success')
+
+      includeWorker = false
+      reconciler.scheduleRerun()
+      await settle()
+      expect(rt.health.has('worker')).toBe(false)
+    } finally {
+      releaseProbe()
+      await built.term()
+      rt.close()
+    }
+  })
+
   it.each(['hidden', 'oneshot'] as const)(
     'clears stale health when an entry transitions from displayed to %s',
     async target => {
@@ -431,6 +471,43 @@ describe('Daemons.dynamic health clearing', () => {
       expect(rt.clearHealth).not.toHaveBeenCalled()
     } finally {
       releaseStop()
+      await built.term()
+      rt.close()
+    }
+  })
+
+  it('does not start new entries if teardown begins during clearHealth', async () => {
+    const rt = makeRuntime()
+    let workers: Array<'worker-a' | 'worker-b'> = ['worker-a']
+    let releaseClear!: () => void
+    const clearGate = new Promise<void>(resolve => {
+      releaseClear = resolve
+    })
+    const clearHealth = rt.clearHealth.getMockImplementation()!
+    rt.clearHealth.mockImplementationOnce(async params => {
+      await clearGate
+      return clearHealth(params)
+    })
+    const reconciler = Daemons.dynamic<Manifest>(rt.effects, ({ effects }) =>
+      Daemons.of<Manifest>({ effects })
+        .addDaemon('worker-a', () => makeWorker(rt.events, workers, 'worker-a'))
+        .addDaemon('worker-b', () => makeWorker(rt.events, workers, 'worker-b')),
+    )
+
+    const built = await reconciler.build()
+    try {
+      workers = ['worker-b']
+      reconciler.scheduleRerun()
+      await settle()
+      expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['worker-a'] })
+
+      const terminating = built.term()
+      releaseClear()
+      await terminating
+      expect(rt.events).not.toContain('exec:start:worker-b')
+      expect(rt.health.has('worker-b')).toBe(false)
+    } finally {
+      releaseClear()
       await built.term()
       rt.close()
     }

@@ -19,7 +19,7 @@ import * as CP from 'node:child_process'
 
 export { Daemon } from './Daemon'
 export { CommandController } from './CommandController'
-import { EXIT_SUCCESS, HealthDaemon } from './HealthDaemon'
+import { EXIT_SUCCESS, HealthDaemon, healthDisplay } from './HealthDaemon'
 import { Daemon } from './Daemon'
 import { CommandController } from './CommandController'
 import { Oneshot } from './Oneshot'
@@ -941,13 +941,6 @@ type RunningEntry<M extends T.SDKManifest> = {
   configHash: string
   sharedVolumesRevision: number
   requires: ReadonlyArray<string>
-  hasHealth: boolean
-}
-
-function hasDisplayedHealth<M extends T.SDKManifest>(
-  entry: DaemonEntry<M>,
-): boolean {
-  return entry.kind !== 'oneshot' && Boolean(entry.ready.display)
 }
 
 /**
@@ -960,6 +953,7 @@ function hasDisplayedHealth<M extends T.SDKManifest>(
  * down in dependent-first order.
  *
  * Stopped instances must not restore cleared health or overwrite replacement health.
+ * Reconciliation admits no new entries after teardown begins.
  */
 export class DaemonsReconciler<M extends T.SDKManifest>
   implements T.DaemonBuildable
@@ -1151,45 +1145,11 @@ export class DaemonsReconciler<M extends T.SDKManifest>
       }
     }
 
-    const desiredHealthIds = new Set(
-      entries.filter(hasDisplayedHealth).map(entry => entry.id),
-    )
-    const healthToClear = [...toStop].filter(
-      id => this.running.get(id)?.hasHealth && !desiredHealthIds.has(id),
-    )
-    const stoppedDaemons = [...toStop]
-      .map(id => this.running.get(id)?.healthDaemon)
-      .filter((hd): hd is HealthDaemon<M> => !!hd)
-
-    await this.stopEntries(toStop)
-
-    if (!this.termination.signal.aborted && stoppedDaemons.length > 0) {
-      let onTerminating!: () => void
-      const terminated = new Promise<void>(resolve => {
-        onTerminating = resolve
-        this.termination.signal.addEventListener('abort', onTerminating, {
-          once: true,
-        })
-      })
-      try {
-        await Promise.race([
-          Promise.all(stoppedDaemons.map(hd => hd.waitForHealthWrites())),
-          terminated,
-        ])
-      } finally {
-        this.termination.signal.removeEventListener('abort', onTerminating)
-      }
-    }
-    if (this.termination.signal.aborted) return
-    if (healthToClear.length > 0) {
-      try {
-        await this.rootEffects.clearHealth({ ids: healthToClear })
-      } catch (e) {
-        logErrorOnce(asError(e))
-      }
-    }
+    const stoppedDaemons = await this.stopEntries(toStop)
+    await this.retireHealth(stoppedDaemons, desiredById)
 
     for (const entry of entries) {
+      if (this.termination.signal.aborted) return
       if (this.running.has(entry.id)) continue
       try {
         await this.startEntry(
@@ -1203,8 +1163,49 @@ export class DaemonsReconciler<M extends T.SDKManifest>
     }
   }
 
-  private async stopEntries(ids: Set<string>): Promise<void> {
-    if (ids.size === 0) return
+  private async retireHealth(
+    stoppedDaemons: ReadonlyArray<HealthDaemon<M>>,
+    desiredById: ReadonlyMap<string, DaemonEntry<M>>,
+  ): Promise<void> {
+    const signal = this.termination.signal
+    if (signal.aborted || stoppedDaemons.length === 0) return
+
+    let onTerminating!: () => void
+    const terminated = new Promise<void>(resolve => {
+      onTerminating = resolve
+      signal.addEventListener('abort', onTerminating, { once: true })
+    })
+    try {
+      await Promise.race([
+        Promise.all(stoppedDaemons.map(hd => hd.waitForHealthWrites())),
+        terminated,
+      ])
+    } finally {
+      signal.removeEventListener('abort', onTerminating)
+    }
+    if (signal.aborted) return
+
+    const ids = stoppedDaemons
+      .filter(daemon => {
+        if (!daemon.mayHaveReportedHealth) return false
+        const desired = desiredById.get(daemon.id)
+        return (
+          !desired ||
+          desired.kind === 'oneshot' ||
+          !healthDisplay(desired.ready)
+        )
+      })
+      .map(daemon => daemon.id)
+    if (!ids.length) return
+    try {
+      // Service restart must not overtake an in-flight clear.
+      await this.rootEffects.clearHealth({ ids })
+    } catch (e) {
+      logErrorOnce(asError(e))
+    }
+  }
+
+  private async stopEntries(ids: Set<string>): Promise<HealthDaemon<M>[]> {
     const order: string[] = []
     const visited = new Set<string>()
     const visit = (id: string) => {
@@ -1216,6 +1217,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
       order.push(id)
     }
     for (const id of ids) visit(id)
+    const stoppedDaemons: HealthDaemon<M>[] = []
     for (const id of order) {
       const cur = this.running.get(id)
       if (!cur) continue
@@ -1225,8 +1227,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
         logErrorOnce(asError(e))
       }
       if (cur.subcontainer) {
-        // destroy() is idempotent and defers until the last hold release
-        // — safe even if other still-running daemons share this subcontainer.
+        // Destruction waits for the last subcontainer hold.
         try {
           await cur.subcontainer.destroy()
         } catch (e) {
@@ -1234,7 +1235,9 @@ export class DaemonsReconciler<M extends T.SDKManifest>
         }
       }
       this.running.delete(id)
+      stoppedDaemons.push(cur.healthDaemon)
     }
+    return stoppedDaemons
   }
 
   private async startEntry(
@@ -1284,7 +1287,6 @@ export class DaemonsReconciler<M extends T.SDKManifest>
       configHash: hash,
       sharedVolumesRevision,
       requires: entry.requires,
-      hasHealth: hasDisplayedHealth(entry),
     })
 
     await healthDaemon.updateStatus()
