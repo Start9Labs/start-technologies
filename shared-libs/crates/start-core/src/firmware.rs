@@ -98,11 +98,11 @@ pub fn display_firmware_update_result(result: RequiresReboot) {
     }
 }
 
-pub(crate) async fn system_product_name() -> Result<String, Error> {
+async fn dmi_string(keyword: &str) -> Result<String, Error> {
     Ok(String::from_utf8(
         Command::new("dmidecode")
             .arg("-s")
-            .arg("system-product-name")
+            .arg(keyword)
             .invoke(ErrorKind::Firmware)
             .await?,
     )?
@@ -110,18 +110,38 @@ pub(crate) async fn system_product_name() -> Result<String, Error> {
     .to_owned())
 }
 
+pub(crate) async fn system_product_name() -> Result<String, Error> {
+    dmi_string("system-product-name").await
+}
+
+/// Board and firmware identity reported by SMBIOS.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbiosInfo {
+    pub product_name: Option<String>,
+    pub bios_vendor: Option<String>,
+    pub bios_version: Option<String>,
+}
+
+rpc_toolkit::reflect_ts!(SmbiosInfo);
+rpc_toolkit::ts_export!(SmbiosInfo, namespaces = [""]);
+
+impl SmbiosInfo {
+    /// Fields SMBIOS does not report are absent.
+    pub(crate) async fn read(product_name: Option<String>) -> Self {
+        let present = |s: String| (!s.is_empty()).then_some(s);
+        Self {
+            product_name: product_name.and_then(present),
+            bios_vendor: dmi_string("bios-vendor").await.ok().and_then(present),
+            bios_version: dmi_string("bios-version").await.ok().and_then(present),
+        }
+    }
+}
+
 #[instrument]
 pub async fn check_for_firmware_update() -> Result<Option<Firmware>, Error> {
     let system_product_name = system_product_name().await?;
-    let bios_version = String::from_utf8(
-        Command::new("dmidecode")
-            .arg("-s")
-            .arg("bios-version")
-            .invoke(ErrorKind::Firmware)
-            .await?,
-    )?
-    .trim()
-    .to_owned();
+    let bios_version = dmi_string("bios-version").await?;
     if system_product_name.is_empty() || bios_version.is_empty() {
         return Ok(None);
     }
