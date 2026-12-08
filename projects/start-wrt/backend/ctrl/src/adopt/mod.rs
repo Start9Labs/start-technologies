@@ -2490,19 +2490,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restoring_wan_policy_preserves_an_unmanaged_zones_isolation() {
+        let (_tmp, uci_root, state) = setup();
+        save_admin(&uci_root, "whitelist", "wan", &["198.51.100.2"]).await;
+        append_cfg(
+            &uci_root,
+            "network",
+            "config interface 'office'\n\toption proto 'static'\n\toption device 'br-lan.20'\n\toption ipaddr '192.168.20.1/24'\n",
+        );
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config zone\n\toption name 'office'\n\tlist network 'office'\n\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n",
+        );
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        let arena = Arena::new();
+        let text = read(&uci_root, "firewall");
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        assert!(!firewall.sections.iter().any(|s| {
+            s.get::<uciedit::openwrt::FirewallForwarding>()
+                .is_ok_and(|f| f.src == "lan" && f.dest == "office")
+        }));
+    }
+
+    #[tokio::test]
     async fn a_repair_keeps_an_active_wan_blackout() {
         let (_tmp, uci_root, state) = setup();
-        save_admin(&uci_root, "whitelist", "wan", &["1.1.1.1"]).await;
+        let wan = Ipv4Addr::new(198, 51, 100, 2);
+        save_admin(&uci_root, "whitelist", "wan", &["198.51.100.2"]).await;
         adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
         record_adopted(&uci_root).await.unwrap();
         append_cfg(
             &uci_root,
             "firewall",
-            "config rule 'sched_lan'\n\toption name 'WAN-Schedule-lan'\n\toption src 'lan'\n\toption dest 'wan'\n\toption target 'REJECT'\n",
+            "config rule 'sched_lan'\n\toption name 'WAN-Schedule-lan'\n\toption src 'lan'\n\toption dest 'wan'\n\toption target 'REJECT'\n\n\
+             config zone\n\toption name 'servers'\n\tlist network 'servers'\n\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n\n\
+             config redirect 'published'\n\toption name 'Service'\n\toption src 'wan'\n\toption dest 'servers'\n\tlist proto 'tcp'\n\toption src_dport '443'\n\toption dest_ip '192.168.30.2'\n\toption dest_port '443'\n\toption target 'DNAT'\n\toption _pp_id 'service'\n\tlist reflection_zone 'servers'\n",
         );
-        let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
-        assert!(report.changes.is_empty(), "{:?}", report.changes);
-        assert!(read(&uci_root, "firewall").contains("sched_lan"));
+        let report = configure(&uci_root, &state, APPLY, &[wan], None, &|_| ())
+            .await
+            .unwrap();
+        assert!(report.reload.firewall);
+        let text = read(&uci_root, "firewall");
+        let arena = Arena::new();
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        let index = |name| {
+            firewall
+                .sections
+                .iter()
+                .position(|s| s.name().as_deref() == Some(name))
+                .unwrap()
+        };
+        assert!(index("sched_lan") < index("profile_lan_wan_allow_0"));
+        assert_eq!(
+            firewall.sections[index("published")].words("reflection_zone"),
+            ["servers"]
+        );
     }
 
     #[tokio::test]

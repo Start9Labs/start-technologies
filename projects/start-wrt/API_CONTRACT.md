@@ -2601,10 +2601,13 @@ configuration edits: the firewall includes it links in, and how StartWRT then ru
 the router (`backend/ctrl/src/adopt/effects.rs`). Unmanaged WAN admin access and
 LAN-to-WAN forwarding conflict on both first adoption and repair. Stock WAN
 forwarding requires an Admin profile that allows unrestricted access through the
-WAN zone; a saved Admin profile with any other WAN policy has its own firewall and
-routing written, and `changes` names the access it applies. Reservation names StartWRT cannot use, a DHCP event script, forward rules
-that a port forward bypasses, different LAN IPv6 announcement options and a
-user-owned `/etc/smartdns/smartdns.conf` are conflicts on first adoption only.
+WAN zone; a saved Admin profile with any other WAN policy gets its WAN rules and
+routing without rewriting LAN-to-LAN permissions. The projection keeps an active
+WAN blackout ahead of the profile's destination rules, and `changes` names the WAN
+access it applies. Reservation names StartWRT cannot use, a DHCP event script,
+forward rules that a port forward bypasses, different LAN IPv6 announcement
+options and a user-owned `/etc/smartdns/smartdns.conf` are conflicts on first
+adoption only.
 Confirming the `smartdns` conflict saves the file with the snapshot. A first
 adopt on a router whose root account has no password lists a `password`
 conflict with no remedy. Nothing is written.

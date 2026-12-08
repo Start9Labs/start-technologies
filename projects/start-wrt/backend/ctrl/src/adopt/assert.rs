@@ -789,6 +789,7 @@ fn assert_firewall(
     }
 
     if let Some(lan) = lan_zone {
+        let before_egress = (!unrestricted_wan).then(|| cfg.dump_str());
         assert_lan_egress(
             cfg,
             &lan,
@@ -798,9 +799,9 @@ fn assert_firewall(
             resolve,
             report,
         )?;
-    }
-    if !unrestricted_wan {
-        assert_admin_policy(cfgs, wan_v4, report)?;
+        if let Some(before) = before_egress {
+            assert_admin_policy(cfgs, &lan, wan_v4, &before, report)?;
+        }
     }
     if report.touched("firewall") {
         report.reload.firewall = true;
@@ -824,19 +825,17 @@ impl crate::CtrlContext for ProfileCtx {
     }
 }
 
-/// Writes the saved Admin profile's own firewall and routing, which stock
-/// forwarding cannot implement.
 fn assert_admin_policy(
     cfgs: &mut Configs<'_>,
+    lan_zone: &str,
     wan_v4: &[Ipv4Addr],
+    before_firewall: &str,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
     use crate::profiles::{sections_snapshot, WanAccess};
-    let snapshot =
-        |cfgs: &Configs<'_>| ["firewall", "network"].map(|name| sections_snapshot(&cfgs[name]));
-    let before = snapshot(cfgs);
-    let profile = crate::profiles::rewrite_admin_egress(&ProfileCtx(wan_v4.to_vec()), cfgs)?;
-    let [firewall, network] = snapshot(cfgs);
+    let before_network = sections_snapshot(&cfgs["network"]);
+    let profile =
+        crate::profiles::rewrite_admin_egress(&ProfileCtx(wan_v4.to_vec()), cfgs, lan_zone)?;
     let via = match profile.outbound.as_str() {
         crate::profiles::DEFAULT_WAN_ZONE => "the WAN".to_string(),
         vpn => format!("VPN '{vpn}'"),
@@ -855,13 +854,13 @@ fn assert_admin_policy(
             format!("all destinations but {} through {via}", blocked.join(", "))
         }
     };
-    if firewall != before[0] {
+    if cfgs["firewall"].dump_str() != before_firewall {
         report.note(
             "firewall",
             format!("the Admin profile's saved WAN Access applies to the LAN: {access}"),
         );
     }
-    if network != before[1] {
+    if sections_snapshot(&cfgs["network"]) != before_network {
         report.note(
             "network",
             format!("the Admin profile routes the LAN through {via}"),
