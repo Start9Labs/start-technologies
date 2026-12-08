@@ -1,4 +1,5 @@
 use std::fs::OpenOptions;
+use std::path::Path;
 
 use super::*;
 use crate::inode::{FileData, InodeAttributes};
@@ -8,8 +9,8 @@ fn key() -> Key {
 }
 
 fn initial(data: &Path) -> SegmentLog {
-    let dir = data.join("segments");
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(data.join("segments")).unwrap();
+    let dir = Dir::open(data.join("segments")).unwrap();
     State::create(
         &dir,
         &key(),
@@ -22,7 +23,7 @@ fn initial(data: &Path) -> SegmentLog {
         None,
     )
     .unwrap();
-    SegmentLog::open_sized(dir, key(), 4096, EccParams::default(), false).unwrap()
+    SegmentLog::open_sized(&dir, key(), 4096, EccParams::default(), false).unwrap()
 }
 
 fn attrs(bytes: &[u8]) -> Attributes {
@@ -80,7 +81,7 @@ fn bulk_results_separate_corrupt_records_from_backing_io_failures() {
     log.put(Inode(8), &attrs(b"healthy")).unwrap();
     log.sync().unwrap();
     let location = log.roots().index[&7];
-    let path = segment_path(log.directory(), location.segment);
+    let path = log.directory().path().join(segment_path(location.segment));
     OpenOptions::new()
         .write(true)
         .open(&path)
@@ -121,7 +122,7 @@ fn idle_writable_opens_do_not_create_data_segments() {
     let log = initial(data.path());
     assert!(list_segments(log.directory()).unwrap().is_empty());
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert!(list_segments(log.directory()).unwrap().is_empty());
 }
 
@@ -134,7 +135,7 @@ fn committed_records_and_tombstones_survive_checkpoint_and_reopen() {
     log.tombstone(Inode(8)).unwrap();
     log.save_checkpoint(&[]).unwrap();
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert_eq!(inline(&log, 7), b"retained");
     assert!(log.load(Inode(8)).unwrap().is_none());
     assert_eq!(log.max_inode(), 8);
@@ -146,7 +147,7 @@ fn clean_close_commits_fast_updates_without_replaying_data_tails() {
     let mut log = initial(data.path());
     log.put(Inode(7), &attrs(b"saved on close")).unwrap();
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert_eq!(inline(&log, 7), b"saved on close");
 }
 
@@ -167,7 +168,7 @@ fn a_replayed_valid_frame_is_rejected_even_after_renumbering() {
     assert_eq!(loc.len, old_loc.len);
     let file = OpenOptions::new()
         .write(true)
-        .open(segment_path(log.directory(), loc.segment))
+        .open(log.directory().path().join(segment_path(loc.segment)))
         .unwrap();
     file.write_all_at(&old_frame, loc.offset).unwrap();
     log.drop_read_caches();
@@ -179,7 +180,7 @@ fn a_replayed_valid_frame_is_rejected_even_after_renumbering() {
     assert!(log.load(Inode(7)).is_err());
     assert_eq!(inline(&log, 8), b"healthy");
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert!(log.load(Inode(7)).is_err());
     assert_eq!(inline(&log, 8), b"healthy");
 }
@@ -192,9 +193,9 @@ fn missing_indexed_data_does_not_fall_back_or_disappear_from_the_index() {
     log.put(Inode(7), &attrs(b"latest")).unwrap();
     log.sync().unwrap();
     let loc = log.roots.index[&7];
-    std::fs::remove_file(segment_path(log.directory(), loc.segment)).unwrap();
+    std::fs::remove_file(log.directory().path().join(segment_path(loc.segment))).unwrap();
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert!(log.contains(Inode(7)));
     assert!(log.load(Inode(7)).is_err());
 }
@@ -212,7 +213,10 @@ fn unindexed_authenticated_tail_is_ignored() {
         &attrs(b"uncommitted"),
     )
     .unwrap();
-    let path = segment_path(log.directory(), log.roots.index[&7].segment);
+    let path = log
+        .directory()
+        .path()
+        .join(segment_path(log.roots.index[&7].segment));
     let end = std::fs::metadata(&path).unwrap().len();
     OpenOptions::new()
         .write(true)
@@ -221,7 +225,7 @@ fn unindexed_authenticated_tail_is_ignored() {
         .write_all_at(&encode_frame(log.next_seq, &later.sealed.bytes), end)
         .unwrap();
     drop(log);
-    let log = SegmentLog::open(data.path().join("segments"), key()).unwrap();
+    let log = SegmentLog::open(&Dir::open(data.path().join("segments")).unwrap(), key()).unwrap();
     assert_eq!(inline(&log, 7), b"committed");
 }
 
@@ -235,7 +239,7 @@ fn ecc_repairs_data_without_invalidating_its_parent_reference() {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(segment_path(log.directory(), loc.segment))
+        .open(log.directory().path().join(segment_path(loc.segment)))
         .unwrap();
     let offset = loc.offset + HEADER_LEN as u64 + loc.payload_len as u64 / 2;
     let mut byte = [0];
@@ -259,7 +263,7 @@ fn edited_crc_header_lengths_return_an_error_without_allocating_from_them() {
     bytes[4..8].copy_from_slice(&crc.to_le_bytes());
     OpenOptions::new()
         .write(true)
-        .open(segment_path(log.directory(), loc.segment))
+        .open(log.directory().path().join(segment_path(loc.segment)))
         .unwrap()
         .write_all_at(&bytes, loc.offset)
         .unwrap();

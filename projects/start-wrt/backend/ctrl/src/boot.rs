@@ -9,6 +9,11 @@ const RUN_STATE: &str = "/var/lib/startwrt/run-state";
 /// Exists once this boot has its entry. In RAM.
 const BOOT_LOGGED: &str = "/var/run/startwrt-boot-logged";
 
+pub(crate) async fn id() -> std::io::Result<String> {
+    let id = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id").await?;
+    Ok(id.trim().to_owned())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     /// Initializing; a run that ends here ended for an unknown reason.
