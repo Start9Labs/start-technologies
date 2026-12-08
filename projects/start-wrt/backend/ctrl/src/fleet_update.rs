@@ -2,10 +2,9 @@
 //!
 //! The main router fetches each image from its own update source, checks it,
 //! keeps it in RAM for the sequence, and sends it over the tunnel; an access
-//! point reaches nothing beyond the main router. Each access point is waited
-//! for, sent its image, and waited for again until it reports the new version;
-//! only then does the next start, so the others' coverage overlaps the one
-//! rebooting. The queue lives in the registry (`update` on each entry), so the
+//! point reaches nothing beyond the main router. The next flash waits for the
+//! previous access point to report itself serving on the target version.
+//! The queue lives in the registry (`update` on each entry), so the
 //! Access Points page shows it, a request made while a sequence runs joins it,
 //! and it survives a restart of the main router.
 
@@ -284,14 +283,6 @@ impl Drop for Images {
     }
 }
 
-fn uptime() -> Duration {
-    std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
-        .map(Duration::from_secs_f64)
-        .unwrap_or_default()
-}
-
 /// The registry on disk and the access points over their tunnels.
 struct Live {
     images: Images,
@@ -316,7 +307,7 @@ impl Fleet for Live {
     }
 
     async fn settle(&self) {
-        tokio::time::sleep(SETTLE.saturating_sub(uptime())).await;
+        tokio::time::sleep(SETTLE.saturating_sub(crate::boot::uptime())).await;
     }
 
     async fn status(&self, addr: IpAddr, _name: &str) -> Result<TunnelStatus, Error> {
@@ -423,6 +414,10 @@ fn caught_up(version: &str, needs_update: bool, target: &str) -> bool {
     !needs_update && crate::system::cmp_versions(version, target) != Ordering::Less
 }
 
+fn serving(status: &TunnelStatus) -> bool {
+    status.tunnel_live && status.dark == Some(false) && !status.needs_sync
+}
+
 enum Stop {
     /// Nothing changed on it; the sequence moves on.
     Skip(String),
@@ -436,13 +431,13 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         let Some(ap) = fleet.registry().into_iter().find(|s| s.name == name) else {
             return Err(Stop::Skip(REMOVED.into()));
         };
-        if !behind(&ap, target) {
-            return Ok(());
-        }
         let recovering = ap
             .update
             .as_ref()
             .is_some_and(|u| u.state == ApUpdateState::Updating);
+        if !recovering && !behind(&ap, target) {
+            return Ok(());
+        }
         if ap.live || recovering {
             if let Ok(addr) = ap.mgmt_address.parse() {
                 break (addr, ap.version, recovering);
@@ -454,11 +449,13 @@ async fn update_one<F: Fleet>(fleet: &mut F, name: &str, target: &str) -> Result
         tokio::time::sleep(POLL).await;
     };
     let status = fleet.status(addr, name).await;
-    if status
-        .as_ref()
-        .is_ok_and(|s| caught_up(&s.version, s.needs_update, target))
-    {
-        return Ok(());
+    if let Ok(status) = &status {
+        if caught_up(&status.version, status.needs_update, target) {
+            if !recovering || serving(status) {
+                return Ok(());
+            }
+            return await_return(fleet, name, addr, target).await;
+        }
     }
     let updating = status.as_ref().is_ok_and(|s| {
         s.update
@@ -508,7 +505,7 @@ fn staged(target: &str, state: ApUpdateState, stage: ApUpdateStage) -> Option<Ap
     })
 }
 
-/// An uncertain delivery may already be flashing; it owns this return wait.
+/// An AP holds its turn until it serves again, including after uncertain delivery.
 async fn await_return<F: Fleet>(
     fleet: &F,
     name: &str,
@@ -522,33 +519,20 @@ async fn await_return<F: Fleet>(
         if !fleet.registry().iter().any(|s| s.name == name) {
             return Err(Stop::Skip(REMOVED.into()));
         }
-        let status = fleet.status(addr, name).await;
-        if status
-            .as_ref()
-            .is_ok_and(|s| caught_up(&s.version, s.needs_update, target))
-        {
-            return Ok(());
-        }
-        let stage = if status.is_ok() {
-            ApUpdateStage::Installing
-        } else {
-            ApUpdateStage::Restarting
-        };
-        if shown != Some(stage) {
-            shown = Some(stage);
-            fleet
-                .set_update(name, staged(target, ApUpdateState::Updating, stage))
-                .await;
-        }
-        if let Ok(status) = status {
-            match status.update {
-                Some(u) if u.state == ApUpdateState::Failed => {
+        let stage = match fleet.status(addr, name).await {
+            Ok(status) if caught_up(&status.version, status.needs_update, target) => {
+                if serving(&status) {
+                    return Ok(());
+                }
+                ApUpdateStage::Restarting
+            }
+            Ok(status) => match status.update {
+                Some(update) if update.state == ApUpdateState::Failed => {
                     return Err(Stop::Skip(
-                        u.message.unwrap_or_else(|| "the update failed".into()),
+                        update.message.unwrap_or_else(|| "the update failed".into()),
                     ));
                 }
-                Some(_) => {}
-                // Its update state is held in memory, so none means it restarted.
+                Some(_) => ApUpdateStage::Installing,
                 None if status.needs_update => {
                     return Err(Stop::Halt(format!(
                         "restarted on v{} and still cannot read the main router's configuration",
@@ -561,10 +545,17 @@ async fn await_return<F: Fleet>(
                         status.version
                     )));
                 }
-            }
-        }
+            },
+            Err(_) => ApUpdateStage::Restarting,
+        };
         if Instant::now() >= deadline {
-            return Err(Stop::Halt(format!("did not come back on v{target}")));
+            return Err(Stop::Halt(format!("did not return to service on v{target}")));
+        }
+        if shown != Some(stage) {
+            shown = Some(stage);
+            fleet
+                .set_update(name, staged(target, ApUpdateState::Updating, stage))
+                .await;
         }
     }
 }
@@ -643,6 +634,7 @@ mod tests {
         ResponseLost,
         ComesBackOld,
         ComesBackUnreadable,
+        NeverServes,
         NeverReturns,
         OutOfContact,
         /// Unpaired once its image is sent.
@@ -652,6 +644,7 @@ mod tests {
     /// Writing the image before the reboot, then the reboot itself.
     const FLASH: Duration = Duration::from_secs(10);
     const REBOOT: Duration = Duration::from_secs(60);
+    const DARK_AFTER_BOOT: Duration = Duration::from_secs(30);
 
     struct SimAp {
         name: String,
@@ -836,11 +829,17 @@ mod tests {
                 }
                 _ => status.version = TO.into(),
             }
-            self.returned
-                .lock()
-                .unwrap()
-                .entry(ap.name.clone())
-                .or_insert_with(Instant::now);
+            status.tunnel_live = true;
+            let dark = elapsed < FLASH + REBOOT + DARK_AFTER_BOOT
+                || matches!(ap.script, Script::NeverServes);
+            status.dark = Some(dark);
+            if !dark {
+                self.returned
+                    .lock()
+                    .unwrap()
+                    .entry(ap.name.clone())
+                    .or_insert_with(Instant::now);
+            }
             Ok(status)
         }
 
@@ -922,7 +921,7 @@ mod tests {
         assert!(log
             .iter()
             .all(|(ok, summary, _)| *ok && summary.ends_with("runs v1.3.1")));
-        assert!(took >= 5 * (FLASH + REBOOT));
+        assert!(took >= 5 * (FLASH + REBOOT + DARK_AFTER_BOOT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -999,13 +998,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_access_point_still_dark_on_the_target_version_stops_the_queue() {
+        let mut sim = Sim::new(&[("a", K1, Script::NeverServes), ("b", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a"]);
+        assert_eq!(
+            sim.failure("a").as_deref(),
+            Some("did not return to service on v1.3.1")
+        );
+        assert_eq!(
+            sim.failure("b").as_deref(),
+            Some("not started: 'a' did not come back")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn one_that_never_returns_stops_the_rest_after_the_wait() {
         use Script::*;
         let mut sim = Sim::new(&[("a", K1, NeverReturns), ("b", K1, Good)]);
         let took = simulate(&mut sim).await;
         assert_eq!(
             sim.failure("a").as_deref(),
-            Some("did not come back on v1.3.1")
+            Some("did not return to service on v1.3.1")
         );
         assert_eq!(
             sim.failure("b").as_deref(),
@@ -1044,6 +1058,26 @@ mod tests {
         assert_eq!(sim.delivered_names(), ["a", "b"]);
         assert_eq!(sim.update_of("a"), None);
         assert_eq!(sim.update_of("b"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resuming_the_queue_does_not_treat_a_new_version_as_serving() {
+        let mut sim = Sim::new(&[("a", K1, Script::Good), ("b", K1, Script::Good)]);
+        let ready_to_resume = sim.booted + SETTLE;
+        sim.delivered
+            .lock()
+            .unwrap()
+            .push(("a".into(), ready_to_resume - FLASH - REBOOT));
+        {
+            let mut registry = sim.registry.lock().unwrap();
+            registry[0].version = TO.into();
+            registry[0].dark = Some(true);
+            registry[0].update = staged(TO, ApUpdateState::Updating, ApUpdateStage::Restarting);
+        }
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert!(sim.delivered_at("b").unwrap() >= ready_to_resume + DARK_AFTER_BOOT);
+        sim.assert_one_at_a_time();
     }
 
     #[tokio::test(start_paused = true)]

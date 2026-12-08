@@ -486,6 +486,7 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
                 private_key: &b64(key.as_ref()),
             },
         )?;
+        crate::ap::forget_main_settings().await?;
         dump_all("/etc/config", cfgs).await?;
     }
     let mut role = access_points::load_role();
@@ -497,10 +498,8 @@ async fn adopt_self(key: &WgKey, by: &proof::AdoptedBy, main_ip: &Ipv6Addr) -> R
     role.uplink = Some(uplink.clone());
     role.generation = 0;
     access_points::persist_role(&role).await?;
-    if let Err(e) = crate::ap::lock_blank_root(std::path::Path::new(crate::auth::SHADOW_PATH)).await
-    {
-        tracing::error!("adoption: blank root password not locked: {e}");
-    }
+    crate::control::forget_main_generation();
+    crate::liveness::begin_outages(None);
     if let Err(e) = crate::ap::sync_committed_bridge_filters(&uplink).await {
         tracing::error!("adoption: bridge filters not written: {e}");
     }

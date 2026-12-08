@@ -284,9 +284,10 @@ pub struct TunnelStatus {
 }
 rpc_toolkit::reflect_ts!(TunnelStatus);
 
-/// The payload format this firmware writes and the newest it reads.
-/// Raise it when older firmware cannot apply a payload with the same policy.
-pub const SYNC_FORMAT: u32 = 2;
+/// The newest payload format this firmware reads and writes.
+/// Format 3 requires applying the main router's admin login and time zone.
+/// Raise it when older firmware cannot apply the same policy.
+pub const SYNC_FORMAT: u32 = 3;
 
 /// Serializes every read-modify-write of the registry across the daemon.
 pub(crate) static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -320,7 +321,7 @@ pub struct SyncSnapshot {
     /// Only profile-scoped grants reach the AP guard.
     #[serde(default)]
     pub ra_grants: Vec<RaGrant>,
-    /// The main router's admin login, which the access point's SSH accepts.
+    /// The main router's admin login. Absent disables password and key login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<AdminLogin>,
     /// The main router's time zone, as its IANA name.
@@ -595,6 +596,7 @@ pub async fn unpair<C: CtrlContext>(
         uciedit::dump_all(ctx.uci_root(), cfgs).await?;
     }
     persist_json(REGISTRY_PATH, &registry).await?;
+    crate::activity::forget_ap_cursor(&name);
     drop(_guard);
     if ctx.effectful() {
         let _ = crate::run_quiet_async(

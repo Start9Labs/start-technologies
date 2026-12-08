@@ -11,13 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::access_points::{
-    AccessPoint, AdminLogin, ApUpdateState, BandPolicy, Interruption, InterruptionCause,
-    InterruptionMark, InterruptionReport, PasswordSpec, ProfileSpec, SyncSnapshot, SYNC_FORMAT,
+    AccessPoint, AdminLogin, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot,
+    TunnelStatus, SYNC_FORMAT,
 };
 use crate::ap::ADMIN_VLAN;
 use crate::lan_guard::{self, RaGrant};
@@ -76,29 +77,40 @@ async fn gather() -> Result<Inputs, Error> {
         blackout,
         ra_grants: lan_guard::ra_allow_grants(&cfgs).into_iter().collect(),
         login: admin_login(
-            std::path::Path::new(crate::auth::SHADOW_PATH),
-            std::path::Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
-        ),
-        zonename: crate::system::zonename(&cfgs["system"]),
+            Path::new(crate::auth::SHADOW_PATH),
+            Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
+        )?,
+        zonename: Some(crate::system::zonename(&cfgs["system"])),
     })
 }
 
-/// The main router's login; none while it has no root password.
-fn admin_login(shadow: &std::path::Path, authorized_keys: &std::path::Path) -> Option<AdminLogin> {
-    let root_hash = crate::auth::get_shadow_hash(shadow, "root")
-        .ok()
-        .flatten()?;
-    let ssh_keys = std::fs::read_to_string(authorized_keys)
-        .unwrap_or_default()
+/// Absent credentials disable the login. An unreadable file aborts this sync.
+fn admin_login(shadow: &Path, authorized_keys: &Path) -> Result<Option<AdminLogin>, Error> {
+    let Some(root_hash) = crate::auth::get_shadow_hash(shadow, "root")?
+        .filter(|hash| !hash.starts_with(['!', '*']))
+    else {
+        return Ok(None);
+    };
+    let keys = match std::fs::read_to_string(authorized_keys) {
+        Ok(keys) => keys,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(Error::new(
+                eyre!("read authorized keys: {e}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+    };
+    let ssh_keys = keys
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_string)
         .collect();
-    Some(AdminLogin {
+    Ok(Some(AdminLogin {
         root_hash,
         ssh_keys,
-    })
+    }))
 }
 
 /// Each band's settings across the main router's radios: on while any radio
@@ -210,49 +222,56 @@ fn advance(state: &mut State, digest: String, registry: &[AccessPoint]) -> bool 
     true
 }
 
-/// Copies what `tick` learned about an access point onto the registry entry
-/// read afresh after it, so the registry is not held locked across the calls.
-/// Returns whether anything changed.
-pub fn merge_status(into: &mut AccessPoint, from: &AccessPoint) -> bool {
-    if into.public_key != from.public_key {
-        return false;
-    }
-    let before = (
-        into.generation_applied,
-        into.inventory.clone(),
-        into.clients.clone(),
-        into.version.clone(),
-        into.needs_update,
-        into.dark,
-        into.interruptions_seen.clone(),
-    );
-    into.generation_applied = into.generation_applied.max(from.generation_applied);
-    into.inventory = from.inventory.clone();
-    into.clients = from.clients.clone();
-    into.version = from.version.clone();
-    into.needs_update = from.needs_update;
-    into.dark = from.dark;
-    if from.interruptions_seen.is_some() {
-        into.interruptions_seen = from.interruptions_seen.clone();
-    }
-    let after = (
-        into.generation_applied,
-        into.inventory.clone(),
-        into.clients.clone(),
-        into.version.clone(),
-        into.needs_update,
-        into.dark,
-        into.interruptions_seen.clone(),
-    );
-    clear_stale_failure(into) | (before != after)
+pub(crate) struct StatusObservation {
+    name: String,
+    public_key: String,
+    status: TunnelStatus,
 }
 
-/// Drops a failed update's note once the access point no longer needs one.
+impl StatusObservation {
+    /// Updates observed state for the same adoption. The caller holds REGISTRY_LOCK.
+    pub(crate) fn merge(self, registry: &mut [AccessPoint]) -> bool {
+        let Some(ap) = registry
+            .iter_mut()
+            .find(|ap| ap.name == self.name && ap.public_key == self.public_key)
+        else {
+            return false;
+        };
+        let status = self.status;
+        let generation = ap.generation_applied.max(status.generation);
+        let changed = set_observed(&mut ap.generation_applied, generation)
+            | set_observed(&mut ap.inventory, Some(status.inventory))
+            | set_observed(&mut ap.clients, status.clients)
+            | set_observed(&mut ap.version, status.version)
+            | set_observed(&mut ap.needs_update, status.needs_update)
+            | set_observed(&mut ap.dark, status.dark);
+        let remembered = match crate::activity::record_ap_interruptions(ap, &status.interruptions) {
+            Ok(Some(mark)) => set_observed(&mut ap.interruptions_seen, Some(mark)),
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!("sync: interruptions for '{}': {e}", ap.name);
+                false
+            }
+        };
+        changed | remembered | clear_stale_failure(ap)
+    }
+}
+
+fn set_observed<T: PartialEq>(field: &mut T, value: T) -> bool {
+    if *field == value {
+        return false;
+    }
+    *field = value;
+    true
+}
+
+/// Clears a failed update once the access point serves on current firmware.
 fn clear_stale_failure(ap: &mut AccessPoint) -> bool {
     let stale = ap
         .update
         .as_ref()
         .is_some_and(|u| u.state == ApUpdateState::Failed)
+        && ap.dark == Some(false)
         && !crate::fleet_update::behind(ap, env!("CARGO_PKG_VERSION"));
     if stale {
         ap.update = None;
@@ -260,109 +279,73 @@ fn clear_stale_failure(ap: &mut AccessPoint) -> bool {
     stale
 }
 
-/// The interruptions a report holds past the recorded mark, and the mark to
-/// record when it moves. A first report only sets the mark.
-fn unseen<'a>(
-    seen: Option<&InterruptionMark>,
-    report: &'a InterruptionReport,
-) -> (Vec<&'a Interruption>, Option<InterruptionMark>) {
-    if report.instance.is_empty() {
-        return (Vec::new(), None);
-    }
-    let last = report.items.last().map_or(0, |i| i.seq);
-    let mark = InterruptionMark {
-        instance: report.instance.clone(),
-        seq: last,
-    };
-    match seen {
-        None => (Vec::new(), Some(mark)),
-        Some(s) if s.instance == report.instance => (
-            report.items.iter().filter(|i| i.seq > s.seq).collect(),
-            (last > s.seq).then_some(mark),
-        ),
-        Some(_) => (report.items.iter().collect(), Some(mark)),
-    }
-}
-
-fn duration_text(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{} min {} s", secs / 60, secs % 60),
-        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
-    }
-}
-
-fn interruption_text(name: &str, i: &Interruption) -> String {
-    let cause = match i.cause {
-        InterruptionCause::Restart => "it restarted",
-        InterruptionCause::SoftwareRestart => "its software restarted",
-        InterruptionCause::LostMainRouter => "it lost contact with the main router",
-        InterruptionCause::NotApplied => "it had not applied the main router's configuration",
-        InterruptionCause::NeedsUpdate => "it needed a firmware update",
-    };
-    let mut text = format!(
-        "Access point '{name}' was not serving for {}: {cause}",
-        duration_text(i.duration_secs)
-    );
-    if i.ended_secs_ago >= 60 {
-        text += &format!(" (serving again {} ago)", duration_text(i.ended_secs_ago));
-    }
-    text
-}
-
-fn log_interruption(name: &str, i: &Interruption) {
-    crate::activity::log(
-        "access-point",
-        "interrupted",
-        false,
-        &interruption_text(name, i),
-        None,
-    );
-}
-
-/// A push whose request failed; the access point may have applied it anyway.
+/// A failed response leaves delivery uncertain until a later status confirms it.
 struct Unconfirmed {
+    attempted_at: Instant,
     generation: u64,
     error: String,
 }
 
-/// Per-access-point push bookkeeping across ticks.
+/// Unconfirmed pushes by access-point public key.
 #[derive(Default)]
 pub struct Pusher {
-    last_attempt: BTreeMap<String, Instant>,
     unconfirmed: BTreeMap<String, Unconfirmed>,
 }
 
 impl Pusher {
-    /// Whether the last attempt is still within the retry delay.
-    fn waiting(&self, name: &str, now: Instant) -> bool {
-        self.last_attempt
-            .get(name)
-            .is_some_and(|t| now.duration_since(*t) < RETRY_AFTER)
-    }
-
-    fn failed(&mut self, name: &str, generation: u64, error: String) {
+    fn waiting(&self, key: &str, now: Instant) -> bool {
         self.unconfirmed
-            .insert(name.to_string(), Unconfirmed { generation, error });
+            .get(key)
+            .is_some_and(|p| now.duration_since(p.attempted_at) < RETRY_AFTER)
     }
 
-    fn succeeded(&mut self, name: &str) {
-        self.last_attempt.remove(name);
-        self.unconfirmed.remove(name);
+    fn confirmed(&mut self, key: &str, status: &TunnelStatus) -> Option<u64> {
+        let generation = self.unconfirmed.get(key)?.generation;
+        if status.needs_sync || status.generation < generation {
+            return None;
+        }
+        self.unconfirmed.remove(key);
+        Some(generation)
     }
 
-    /// The generation an unconfirmed push turns out to have delivered.
-    fn confirmed(&mut self, name: &str, applied: u64) -> Option<u64> {
-        let generation = self.unconfirmed.get(name)?.generation;
-        (applied >= generation).then(|| {
-            self.succeeded(name);
-            generation
-        })
-    }
-
-    /// An unconfirmed push, taken back to be reported as failed.
-    fn give_up(&mut self, name: &str) -> Option<Unconfirmed> {
-        self.unconfirmed.remove(name)
+    async fn push_if_needed(
+        &mut self,
+        ap: &AccessPoint,
+        addr: IpAddr,
+        status: &mut TunnelStatus,
+        snapshot: &SyncSnapshot,
+    ) {
+        if let Some(generation) = self.confirmed(&ap.public_key, status) {
+            log_pushed(&ap.name, generation);
+        }
+        let generation = snapshot.generation;
+        let now = Instant::now();
+        if status.format < SYNC_FORMAT
+            || !needs_push(status.generation, generation, status.needs_sync)
+            || self.waiting(&ap.public_key, now)
+        {
+            return;
+        }
+        if let Some(lost) = self.unconfirmed.remove(&ap.public_key) {
+            log_unconfirmed(&ap.name, lost.generation, &lost.error);
+        }
+        match crate::control::push(addr, snapshot).await {
+            Ok(()) => {
+                status.generation = generation;
+                log_pushed(&ap.name, generation);
+            }
+            Err(e) => {
+                tracing::debug!("sync: push to '{}' unconfirmed: {e}", ap.name);
+                self.unconfirmed.insert(
+                    ap.public_key.clone(),
+                    Unconfirmed {
+                        attempted_at: now,
+                        generation,
+                        error: e.to_string(),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -376,13 +359,13 @@ fn log_pushed(name: &str, generation: u64) {
     );
 }
 
-fn log_unreached(name: &str, generation: u64, error: &str) {
-    tracing::warn!("sync: push to '{name}' failed: {error}");
+fn log_unconfirmed(name: &str, generation: u64, error: &str) {
+    tracing::warn!("sync: push to '{name}' was not confirmed: {error}");
     crate::activity::log(
         "access-point",
         "synced",
         false,
-        &format!("Configuration generation {generation} did not reach access point '{name}'"),
+        &format!("Access point '{name}' has not confirmed configuration generation {generation}"),
         Some(error),
     );
 }
@@ -396,16 +379,17 @@ fn needs_push(applied: u64, current: u64, needs_sync: bool) -> bool {
     applied < current || (applied == current && needs_sync)
 }
 
-/// One tick: rebuild, bump the generation if anything changed, read each live
-/// access point's status, and push to those behind or requesting a full apply.
-/// `live` names the access points whose tunnel is up. Returns whether the registry changed.
-pub async fn tick(
-    registry: &mut [AccessPoint],
-    live: &BTreeSet<String>,
+/// Observations from live access points, including acknowledgements from this tick.
+/// The caller must leave REGISTRY_LOCK unlocked across this call.
+pub(crate) async fn tick(
+    registry: &[AccessPoint],
     pusher: &mut Pusher,
-) -> Result<bool, Error> {
+) -> Result<Vec<StatusObservation>, Error> {
+    pusher
+        .unconfirmed
+        .retain(|key, _| registry.iter().any(|ap| ap.public_key == *key));
     if registry.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let inputs = gather().await?;
     let (snapshots, digest) = build_all(&inputs, registry);
@@ -417,93 +401,30 @@ pub async fn tick(
             state.generation
         );
     }
-    let generation = state.generation;
-    let mut changed = false;
-    for (ap, mut snapshot) in registry.iter_mut().zip(snapshots) {
-        if !live.contains(&ap.name) {
+    let mut observations = Vec::new();
+    for (ap, mut snapshot) in registry.iter().zip(snapshots) {
+        if !ap.live {
             continue;
         }
         let Ok(addr) = ap.mgmt_address.parse::<IpAddr>() else {
             continue;
         };
-        let needs_sync = match crate::control::status(addr, generation).await {
-            Ok(status) => {
-                if ap.generation_applied != status.generation {
-                    ap.generation_applied = status.generation;
-                    changed = true;
-                }
-                if ap.inventory.as_ref() != Some(&status.inventory) {
-                    ap.inventory = Some(status.inventory);
-                    changed = true;
-                }
-                if ap.clients != status.clients {
-                    ap.clients = status.clients;
-                    changed = true;
-                }
-                if ap.version != status.version {
-                    ap.version = status.version;
-                    changed = true;
-                }
-                if ap.needs_update != status.needs_update {
-                    ap.needs_update = status.needs_update;
-                    changed = true;
-                }
-                if ap.dark != status.dark {
-                    ap.dark = status.dark;
-                    changed = true;
-                }
-                if clear_stale_failure(ap) {
-                    changed = true;
-                }
-                let (ended, mark) = unseen(ap.interruptions_seen.as_ref(), &status.interruptions);
-                for i in ended {
-                    log_interruption(&ap.name, i);
-                }
-                if mark.is_some() {
-                    ap.interruptions_seen = mark;
-                    changed = true;
-                }
-                if !status.needs_sync {
-                    if let Some(delivered) = pusher.confirmed(&ap.name, ap.generation_applied) {
-                        log_pushed(&ap.name, delivered);
-                    }
-                }
-                if status.format < SYNC_FORMAT {
-                    continue;
-                }
-                status.needs_sync
+        snapshot.generation = state.generation;
+        match crate::control::status(addr, snapshot.generation).await {
+            Ok(mut status) => {
+                pusher
+                    .push_if_needed(ap, addr, &mut status, &snapshot)
+                    .await;
+                observations.push(StatusObservation {
+                    name: ap.name.clone(),
+                    public_key: ap.public_key.clone(),
+                    status,
+                });
             }
-            Err(e) => {
-                tracing::debug!("sync: status of '{}': {e}", ap.name);
-                continue;
-            }
-        };
-        if !needs_push(ap.generation_applied, generation, needs_sync) {
-            continue;
-        }
-        let now = Instant::now();
-        if pusher.waiting(&ap.name, now) {
-            continue;
-        }
-        if let Some(lost) = pusher.give_up(&ap.name) {
-            log_unreached(&ap.name, lost.generation, &lost.error);
-        }
-        pusher.last_attempt.insert(ap.name.clone(), now);
-        snapshot.generation = generation;
-        match crate::control::push(addr, &snapshot).await {
-            Ok(()) => {
-                pusher.succeeded(&ap.name);
-                ap.generation_applied = generation;
-                changed = true;
-                log_pushed(&ap.name, generation);
-            }
-            Err(e) => {
-                tracing::debug!("sync: push to '{}' unconfirmed: {e}", ap.name);
-                pusher.failed(&ap.name, generation, e.to_string());
-            }
+            Err(e) => tracing::debug!("sync: status of '{}': {e}", ap.name),
         }
     }
-    Ok(changed)
+    Ok(observations)
 }
 
 #[cfg(test)]
@@ -562,9 +483,13 @@ mod tests {
         let mut s = ap();
         s.version = env!("CARGO_PKG_VERSION").into();
         s.update = failed.clone();
+        s.dark = Some(false);
         s.needs_update = true;
         assert!(!clear_stale_failure(&mut s));
         s.needs_update = false;
+        s.dark = Some(true);
+        assert!(!clear_stale_failure(&mut s));
+        s.dark = Some(false);
         assert!(clear_stale_failure(&mut s));
         assert!(s.update.is_none());
         s.version = "0.0.1".into();
@@ -574,43 +499,57 @@ mod tests {
 
     #[test]
     fn status_merges_onto_a_fresh_entry_of_the_same_access_point_only() {
-        let mut seen = ap();
-        seen.generation_applied = 9;
-        seen.version = "1.6.0".into();
-        let mut fresh = ap();
-        fresh.ports.insert("eth2".into(), Some(102));
-        assert!(merge_status(&mut fresh, &seen));
+        let observe = || StatusObservation {
+            name: "s1".into(),
+            public_key: "k".into(),
+            status: TunnelStatus {
+                generation: 9,
+                version: "1.6.0".into(),
+                ..Default::default()
+            },
+        };
+        let mut fresh = [ap()];
+        fresh[0].ports.insert("eth2".into(), Some(102));
+        assert!(observe().merge(&mut fresh));
         assert_eq!(
-            (fresh.generation_applied, fresh.version.as_str()),
+            (fresh[0].generation_applied, fresh[0].version.as_str()),
             (9, "1.6.0")
         );
-        assert!(
-            fresh.ports.contains_key("eth2"),
-            "a change made meanwhile is kept"
-        );
-        assert!(!merge_status(&mut fresh, &seen));
-        let mut replaced = ap();
-        replaced.public_key = "other".into();
-        assert!(!merge_status(&mut replaced, &seen));
-        assert_eq!(replaced.generation_applied, 0);
+        assert_eq!(fresh[0].ports.get("eth2"), Some(&Some(102)));
+        assert!(!observe().merge(&mut fresh));
+        let mut replaced = [AccessPoint {
+            public_key: "other".into(),
+            ..ap()
+        }];
+        assert!(!observe().merge(&mut replaced));
+        assert_eq!(replaced[0].generation_applied, 0);
     }
 
     #[test]
     fn a_failed_push_is_confirmed_by_status_or_given_up_after_the_delay() {
         let mut p = Pusher::default();
         let t0 = Instant::now();
-        p.last_attempt.insert("s1".into(), t0);
-        p.failed("s1", 7, "timeout".into());
-        assert!(p.waiting("s1", t0 + Duration::from_secs(5)));
-        assert_eq!(p.confirmed("s1", 6), None);
-        assert_eq!(p.confirmed("s1", 7), Some(7));
-        assert!(!p.waiting("s1", t0 + Duration::from_secs(5)));
-        assert!(p.give_up("s1").is_none());
-        p.last_attempt.insert("s1".into(), t0);
-        p.failed("s1", 8, "timeout".into());
-        assert!(!p.waiting("s1", t0 + RETRY_AFTER));
-        let lost = p.give_up("s1").unwrap();
-        assert_eq!((lost.generation, lost.error.as_str()), (8, "timeout"));
+        let unconfirmed = |generation| Unconfirmed {
+            attempted_at: t0,
+            generation,
+            error: "timeout".into(),
+        };
+        p.unconfirmed.insert("key".into(), unconfirmed(7));
+        assert!(p.waiting("key", t0 + Duration::from_secs(5)));
+        let mut status = TunnelStatus {
+            generation: 6,
+            ..Default::default()
+        };
+        assert_eq!(p.confirmed("key", &status), None);
+        status.generation = 7;
+        status.needs_sync = true;
+        assert_eq!(p.confirmed("key", &status), None);
+        status.needs_sync = false;
+        assert_eq!(p.confirmed("replacement-key", &status), None);
+        assert_eq!(p.confirmed("key", &status), Some(7));
+        assert!(!p.waiting("key", t0 + Duration::from_secs(5)));
+        p.unconfirmed.insert("key".into(), unconfirmed(8));
+        assert!(!p.waiting("key", t0 + RETRY_AFTER));
     }
 
     fn inputs() -> Inputs {
@@ -667,58 +606,20 @@ mod tests {
         }
     }
 
-    fn interruption(seq: u64, cause: InterruptionCause) -> Interruption {
-        Interruption {
-            seq,
-            ended_secs_ago: 5,
-            duration_secs: 37,
-            cause,
-        }
-    }
-
     #[test]
-    fn each_interruption_is_logged_once_across_restarts_of_either_side() {
-        let report = |instance: &str, items: Vec<Interruption>| InterruptionReport {
-            instance: instance.into(),
-            items,
-        };
-        let first = report("a", vec![interruption(1, InterruptionCause::Restart)]);
-        let (ended, mark) = unseen(None, &first);
-        assert!(ended.is_empty());
-        let mark = mark.unwrap();
-        assert_eq!(unseen(Some(&mark), &first), (Vec::new(), None));
-        let later = report(
-            "a",
-            vec![
-                interruption(1, InterruptionCause::Restart),
-                interruption(2, InterruptionCause::LostMainRouter),
-            ],
-        );
-        let (ended, mark) = unseen(Some(&mark), &later);
-        assert_eq!(ended, [&later.items[1]]);
-        let mark = mark.unwrap();
-        let restarted = report("b", vec![interruption(1, InterruptionCause::Restart)]);
-        let (ended, mark) = unseen(Some(&mark), &restarted);
-        assert_eq!(ended, [&restarted.items[0]]);
-        assert_eq!(mark.unwrap().instance, "b");
-        assert_eq!(unseen(None, &report("", Vec::new())), (Vec::new(), None));
-    }
-
-    #[test]
-    fn an_interruption_reads_as_how_long_and_why() {
-        assert_eq!(
-            interruption_text("garage", &interruption(1, InterruptionCause::Restart)),
-            "Access point 'garage' was not serving for 37 s: it restarted"
-        );
-        let earlier = Interruption {
-            ended_secs_ago: 3725,
-            duration_secs: 95,
-            ..interruption(2, InterruptionCause::LostMainRouter)
-        };
-        assert_eq!(
-            interruption_text("garage", &earlier),
-            "Access point 'garage' was not serving for 1 min 35 s: it lost contact with the main router (serving again 1 h 2 min ago)"
-        );
+    fn an_unreadable_login_is_not_published_as_a_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let shadow = dir.path().join("shadow");
+        let keys = dir.path().join("authorized_keys");
+        assert!(admin_login(&shadow, &keys).is_err());
+        std::fs::write(&shadow, "root:$6$s$h:0:0:99999:7:::\n").unwrap();
+        assert!(admin_login(&shadow, &keys)
+            .unwrap()
+            .unwrap()
+            .ssh_keys
+            .is_empty());
+        std::fs::create_dir(&keys).unwrap();
+        assert!(admin_login(&shadow, &keys).is_err());
     }
 
     #[test]
@@ -727,10 +628,10 @@ mod tests {
         let shadow = dir.path().join("shadow");
         let keys = dir.path().join("authorized_keys");
         std::fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
-        assert!(admin_login(&shadow, &keys).is_none());
+        assert!(admin_login(&shadow, &keys).unwrap().is_none());
         std::fs::write(&shadow, "root:$6$s$h:0:0:99999:7:::\n").unwrap();
         std::fs::write(&keys, "ssh-ed25519 AAAA one\n\n# note\nssh-rsa BBBB two\n").unwrap();
-        let login = admin_login(&shadow, &keys).unwrap();
+        let login = admin_login(&shadow, &keys).unwrap().unwrap();
         assert_eq!(login.root_hash, "$6$s$h");
         assert_eq!(login.ssh_keys, ["ssh-ed25519 AAAA one", "ssh-rsa BBBB two"]);
         let inputs = Inputs {

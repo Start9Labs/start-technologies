@@ -2637,9 +2637,11 @@ update, platform, interruptions }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
 `{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
 name, `format` the newest payload format the access point reads, `update` its own firmware update while one runs or after one failed, `platform` its board, and `interruptions`
-`{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 stretches in which it did not serve since its daemon
-started, `cause` being `restart`, `softwareRestart`, `lostMainRouter`, `notApplied` or `needsUpdate`; the main router writes each one it
-has not recorded (`AccessPoint.interruptionsSeen`) to its activity log, and records only the mark from an access point's first report),
+`{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
+from the current daemon and adoption. `cause` is `restart`, `softwareRestart`, `lostMainRouter`,
+`notApplied` or `needsUpdate`. An adopted unit's first interval after a reboot starts at boot; after
+a daemon restart it starts at daemon startup. Activity commits each received report with its cursor;
+`AccessPoint.interruptionsSeen` is the last checkpoint carried in the registry),
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as
 `PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
@@ -2666,22 +2668,22 @@ point to be in contact, fetch the main router's own version for the access point
 main router's update source (eligibility checked for each access point's source version, with image bytes
 kept once per board and version per sequence and checked against the selected commitment;
 a download fails after 60 seconds without
-data), send the
-tunnel `update` and the image, then poll `status` until it reports that version (up to 15
-minutes) before starting the next. A failure the access point reports before rebooting marks that
-one failed and moves on, and unpairing one during its update moves on too; one that restarts on an older version
-or does not come back marks it and every one still queued as failed and stops. The queue survives a
-restart of the main router, which reconciles an update already in progress before starting another.
+data), send the tunnel `update` and the image, then poll `status` until it reports that version
+or newer and is serving (up to 15 minutes) before starting the next. A failure the access point
+reports before rebooting marks that one failed and moves on, and unpairing one during its update
+moves on too. If it restarts on an older version or fails to return to service, the sequence fails
+that turn and the turns still queued. The queue survives a restart of the main router, which
+reconciles an update already in progress before starting another.
 A failed delivery response may still have started flashing, so it also waits for that access point's outcome.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and
 its firewall admits only the management tunnel and adoption traffic on the backhaul. The main router
 has no forwarding into the tunnel zone, so nothing but the main router itself reaches an access
-point's RPC server or web interface; the main router manages it only through the tunnel API above.
-Its root password hash and SSH keys are the main router's, carried in every payload, and a blank root
-password is locked from adoption on, so an admin reaches its SSH by jumping through the main router
-(`ssh -J root@<main router> root@<mgmtAddress>`) with the main router's credentials.
+point's RPC server or web interface. Admins can jump through the main router
+(`ssh -J root@<main router> root@<mgmtAddress>`) using the main router's login. The AP stores its
+main router's password verifier and authorized public keys. An AP disables password and key login
+until it receives the login; completed release or re-adoption clears the former router's login.
 
 **Fresh and reset routers.** A router with no password yet runs the candidate listener on its WAN
 port, opening UDP 8719 from link-local addresses there, so one that hears a main router joins it
@@ -2848,24 +2850,25 @@ struct SyncSnapshot {
     bands: BTreeMap<String, BandPolicy>,   // "2g" | "5g" | "6g" -> { enabled, hidden }; an absent band stays off
     blackout: bool,                        // the main router's Wi-Fi blackout is in a window: every radio off
     raGrants: Vec<RaGrant>,                // { vlan, mac }: exemptions from router-advertisement filtering on the named VLAN
-    login: Option<AdminLogin>,             // { rootHash, sshKeys }: the main router's root crypt hash and authorized_keys lines; none while it has no password
-    zonename: Option<String>,              // the main router's IANA time zone
+    login: Option<AdminLogin>,             // { rootHash, sshKeys }; absent disables password and key login
+    zonename: Option<String>,              // the main router's IANA time zone ("UTC" when unset)
 }
 // Built by the main router and pushed through the tunnel API's `apply`; not a public RPC. The
-// access point stores it (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and
+// access point caches the network settings and zone (/etc/startwrt/ap-payload.json, 0600, kept across sysupgrade) and
 // rewrites network (the uplink tagged on every profile VLAN and untagged on the backhaul VLAN,
 // an address-less interface per profile, access ports), wireless (SSID, per-password dynamic
 // VLAN, wifi-vlan per profile, radios in the payload's country, each band's radios on and
 // broadcasting as the payload says) and firewall (no LAN or WAN zone), then reloads network,
 // firewall, dnsmasq and wifi. While dark it writes the same with every radio disabled and every
 // access port's device disabled; resuming writes the stored payload back. A port assigned no
-// profile stays disabled. `login` replaces root's hash in /etc/shadow and /etc/dropbear/authorized_keys
-// (a blank, locked or multi-line value is refused), and `zonename` sets the time zone, before the
-// network apply; neither alone rewrites network or Wi-Fi.
+// profile stays disabled. `login` replaces root's hash in /etc/shadow and the keys in
+// /etc/dropbear/authorized_keys; `zonename` sets the runtime zone. Failures are not acknowledged.
+// Neither setting alone rewrites network or Wi-Fi.
 ```
 
-Format 2 carries profile-scoped router-advertisement grants. The access point renders its guard
-from the applied payload after restart. Legacy MAC-only grants do not exempt any VLAN.
+Format 3 requires applying the admin login and time zone. It retains format 2's profile-scoped
+router-advertisement grants. The AP renders its guard from committed settings after restart.
+Legacy MAC-only grants do not exempt any VLAN.
 
 ### `access-point.adoption.candidates`
 

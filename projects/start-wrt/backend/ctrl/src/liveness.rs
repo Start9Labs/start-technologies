@@ -15,9 +15,9 @@
 //! age alone would not do either, since a busy session rekeys only every
 //! two to three minutes.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::access_points::{self, Interruption, InterruptionCause, InterruptionReport, RouterRole};
@@ -343,31 +343,24 @@ impl MainSide {
         }
         drop(_guard);
 
-        // Status and pushes cross the tunnels and can take seconds each, so
-        // they run on a copy with the registry unlocked and are merged back.
-        let live_names: BTreeSet<String> = registry
-            .iter()
-            .filter(|s| s.live)
-            .map(|s| s.name.clone())
-            .collect();
-        match crate::sync::tick(&mut registry, &live_names, &mut self.pusher).await {
-            Ok(true) => {
-                let _guard = access_points::REGISTRY_LOCK.lock().await;
-                let mut fresh = access_points::load_registry();
-                let mut merged = false;
-                for ap in &mut fresh {
-                    if let Some(seen) = registry.iter().find(|s| s.name == ap.name) {
-                        merged |= crate::sync::merge_status(ap, seen);
-                    }
-                }
-                if merged {
-                    if let Err(e) = access_points::persist_registry(&fresh).await {
-                        tracing::error!("liveness: registry not saved: {e}");
-                    }
-                }
+        let observations = match crate::sync::tick(&registry, &mut self.pusher).await {
+            Ok(observations) if observations.is_empty() => return,
+            Ok(observations) => observations,
+            Err(e) => {
+                tracing::warn!("sync: tick failed: {e}");
+                return;
             }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("sync: tick failed: {e}"),
+        };
+        let _guard = access_points::REGISTRY_LOCK.lock().await;
+        let mut fresh = access_points::load_registry();
+        let mut merged = false;
+        for observation in observations {
+            merged |= observation.merge(&mut fresh);
+        }
+        if merged {
+            if let Err(e) = access_points::persist_registry(&fresh).await {
+                tracing::error!("liveness: registry not saved: {e}");
+            }
         }
     }
 }
@@ -460,15 +453,11 @@ impl ApGate {
     }
 }
 
-/// How many ended interruptions an access point keeps for its main router.
 const INTERRUPTIONS_KEPT: usize = 32;
-/// A daemon that starts within this of boot counts the boot as its start.
-const BOOT_WINDOW: Duration = Duration::from_secs(300);
 
-/// Interruptions in an access point's serving since its daemon started. It
-/// starts dark, so the first one runs from its start.
+/// Ended interruptions of the current adoption in this daemon.
 #[derive(Debug)]
-pub struct Outages {
+struct Outages {
     instance: String,
     next_seq: u64,
     open: Option<(Instant, InterruptionCause)>,
@@ -476,26 +465,17 @@ pub struct Outages {
 }
 
 impl Outages {
-    pub fn new(instance: String, now: Instant, uptime: Duration) -> Self {
-        let open = if uptime < BOOT_WINDOW {
-            (
-                now.checked_sub(uptime).unwrap_or(now),
-                InterruptionCause::Restart,
-            )
-        } else {
-            (now, InterruptionCause::SoftwareRestart)
-        };
+    fn new(instance: String, open: Option<(Instant, InterruptionCause)>) -> Self {
         Self {
             instance,
             next_seq: 1,
-            open: Some(open),
+            open,
             ended: VecDeque::new(),
         }
     }
 
-    /// Records a serving transition. Going dark while already dark keeps the
-    /// first cause.
-    pub fn record(&mut self, serve: bool, cause: InterruptionCause, now: Instant) {
+    /// Retains the cause that first darkened the access point.
+    fn record(&mut self, serve: bool, cause: InterruptionCause, now: Instant) {
         if !serve {
             self.open.get_or_insert((now, cause));
             return;
@@ -515,7 +495,7 @@ impl Outages {
         self.next_seq += 1;
     }
 
-    pub fn report(&self, now: Instant) -> InterruptionReport {
+    fn report(&self, now: Instant) -> InterruptionReport {
         InterruptionReport {
             instance: self.instance.clone(),
             items: self
@@ -532,22 +512,56 @@ impl Outages {
     }
 }
 
-static OUTAGES: LazyLock<Mutex<Outages>> = LazyLock::new(|| {
-    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    let uptime = std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
-        .map_or(Duration::ZERO, Duration::from_secs_f64);
-    Mutex::new(Outages::new(
-        format!("{}-{}", boot_id.trim(), std::process::id()),
-        Instant::now(),
-        uptime,
-    ))
-});
+static OUTAGES: Mutex<Option<Outages>> = Mutex::new(None);
 
-/// What an access point's status reports of its interruptions.
+/// Starts a record for this adoption. First adoption is not an interruption.
+pub(crate) fn begin_outages(restart: Option<(Instant, InterruptionCause)>) {
+    *OUTAGES.lock().unwrap() = Some(Outages::new(format!("{:032x}", rand::random::<u128>()), restart));
+}
+
+pub(crate) fn begin_restart_outage(first_start: bool, started: Instant) {
+    begin_outages(Some(restart_outage(
+        first_start,
+        started,
+        Instant::now(),
+        crate::boot::uptime(),
+    )));
+}
+
+fn restart_outage(
+    first_start: bool,
+    started: Instant,
+    now: Instant,
+    uptime: Duration,
+) -> (Instant, InterruptionCause) {
+    if first_start {
+        (
+            now.checked_sub(uptime).unwrap_or(started),
+            InterruptionCause::Restart,
+        )
+    } else {
+        (started, InterruptionCause::SoftwareRestart)
+    }
+}
+
+pub(crate) fn clear_outages() {
+    *OUTAGES.lock().unwrap() = None;
+}
+
+/// Records a confirmed serving transition under STATE_LOCK.
+pub(crate) fn record_serving_transition(serve: bool, cause: InterruptionCause) {
+    if let Some(outages) = OUTAGES.lock().unwrap().as_mut() {
+        outages.record(serve, cause, Instant::now());
+    }
+}
+
+/// Ended interruptions still available in this daemon's record.
 pub fn interruption_report(now: Instant) -> InterruptionReport {
-    OUTAGES.lock().unwrap().report(now)
+    OUTAGES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or_else(InterruptionReport::default, |o| o.report(now))
 }
 
 fn dark_cause(r: &ApReading) -> InterruptionCause {
@@ -576,17 +590,15 @@ impl ApSide {
     }
 
     async fn tick(&mut self, role: &access_points::RoleMarker) {
-        if self.main_key != role.main_key {
+        let Some(main_key) = role.main_key.as_deref() else {
+            return;
+        };
+        if self.main_key.as_deref() != Some(main_key) {
             self.reset();
-            self.main_key = role.main_key.clone();
+            self.main_key = Some(main_key.to_owned());
         }
         if !self.settled {
-            if let Err(e) =
-                crate::ap::lock_blank_root(std::path::Path::new(crate::auth::SHADOW_PATH)).await
-            {
-                tracing::error!("liveness: blank root password not locked: {e}");
-            }
-            match crate::ap::set_serving(false).await {
+            match crate::ap::set_serving(main_key, false, InterruptionCause::NotApplied).await {
                 Ok(()) => self.settled = true,
                 Err(e) => {
                     tracing::error!("liveness: could not write dark: {e}");
@@ -617,24 +629,21 @@ impl ApSide {
         let Some(serve) = self.gate.step(&reading, now) else {
             return;
         };
-        if let Err(e) = crate::ap::set_serving(serve).await {
+        let cause = dark_cause(&reading);
+        if let Err(e) = crate::ap::set_serving(main_key, serve, cause).await {
             tracing::error!("liveness: could not write the serving state: {e}");
             self.gate.revert();
             return;
         }
-        OUTAGES
-            .lock()
-            .unwrap()
-            .record(serve, dark_cause(&reading), Instant::now());
-        log_gate(serve, &reading);
+        log_gate(serve, cause);
     }
 }
 
-fn log_gate(serve: bool, r: &ApReading) {
+fn log_gate(serve: bool, cause: InterruptionCause) {
     let message = if serve {
         "The main router is back: Wi-Fi on and access ports restored"
     } else {
-        match dark_cause(r) {
+        match cause {
             InterruptionCause::NeedsUpdate => "The main router's configuration needs newer firmware: Wi-Fi off and access ports cut until this access point is updated",
             InterruptionCause::NotApplied => "Configuration from the main router is not applied: Wi-Fi off and access ports cut until it is",
             _ => "Lost the main router: Wi-Fi off and access ports cut until it is back",
@@ -659,9 +668,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_access_point_reports_each_ended_interruption_once_numbered() {
+    fn an_access_point_numbers_its_completed_interruptions() {
         let t0 = Instant::now() + Duration::from_secs(1000);
-        let mut o = Outages::new("boot-1".into(), t0, Duration::from_secs(20));
+        let restart = restart_outage(true, t0, t0, Duration::from_secs(20));
+        let mut o = Outages::new("boot-1".into(), Some(restart));
         assert!(o.report(t0).items.is_empty());
         o.record(
             true,
@@ -710,23 +720,24 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_started_long_after_boot_counts_from_its_start() {
-        let t0 = Instant::now();
-        let mut o = Outages::new("x".into(), t0, BOOT_WINDOW * 10);
-        o.record(
-            true,
-            InterruptionCause::LostMainRouter,
-            t0 + Duration::from_secs(12),
+    fn restart_timing_does_not_depend_on_when_the_main_router_first_polls() {
+        let boot = Instant::now();
+        let started = boot + Duration::from_secs(600);
+        let sampled = started + Duration::from_secs(5);
+        assert_eq!(
+            restart_outage(true, started, sampled, Duration::from_secs(605)),
+            (boot, InterruptionCause::Restart)
         );
-        let item = &o.report(t0 + Duration::from_secs(12)).items[0];
-        assert_eq!(item.cause, InterruptionCause::SoftwareRestart);
-        assert_eq!(item.duration_secs, 12);
+        assert_eq!(
+            restart_outage(false, boot, boot, Duration::from_secs(20)),
+            (boot, InterruptionCause::SoftwareRestart)
+        );
     }
 
     #[test]
     fn an_access_point_keeps_its_latest_interruptions() {
         let t0 = Instant::now();
-        let mut o = Outages::new("x".into(), t0, BOOT_WINDOW);
+        let mut o = Outages::new("x".into(), None);
         for i in 0..(INTERRUPTIONS_KEPT as u64 + 5) {
             let at = t0 + Duration::from_secs(i * 10);
             o.record(false, InterruptionCause::LostMainRouter, at);

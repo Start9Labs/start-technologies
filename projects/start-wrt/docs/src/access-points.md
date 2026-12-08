@@ -17,7 +17,7 @@ The two routers are joined by one Ethernet cable, from a main-router port set to
 
 The access point then starts serving your Wi-Fi. Its row shows **In contact**, its management address, the main-router port it is connected through, the bands of its radios and its ports.
 
-An access point has no settings page of its own, and it takes the main router's password and SSH keys. To reach its command line over [SSH](ssh.md), jump through the main router: `ssh -J root@<main router address> root@<management address>`.
+An access point has no settings page of its own. It holds a copy of the main router's password verifier and authorized SSH public keys. To reach its command line over [SSH](ssh.md), jump through the main router: `ssh -J root@<main router address> root@<management address>`.
 
 ## Assigning Its Ports
 
@@ -27,13 +27,13 @@ Devices behind an access point appear on the [Devices](devices.md) page under th
 
 ## When an Access Point Loses Contact
 
-An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It also starts with its Wi-Fi off and its ports cut after a restart, and goes dark if it cannot apply a change for about 45 seconds. An access point in contact that is dark for any of these reasons shows **Not serving**. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected. Each stretch an access point spends not serving, however short, is recorded in the main router's activity log with how long it lasted and why.
+An access point never serves your network on settings it can no longer confirm. If it loses contact with the main router for about 45 seconds, it turns its Wi-Fi off and cuts its own ports, and its row shows **Out of contact**. It also starts with its Wi-Fi off and its ports cut after a restart, and goes dark if it cannot apply a change for about 45 seconds. An access point in contact that is dark for any of these reasons shows **Not serving**. It returns by itself once contact is back and it has caught up with every change made meanwhile. Devices on the main router, and on any managed switch between the two, are not affected. When it returns to service, the access point reports the duration and cause to the main router's activity log. The report holds up to 32 ended interruptions from its current daemon run. After a reboot the timer starts at boot, not while the router was powered off.
 
 If an access point stays out of contact, check its power and the cable to the main router or switch, and on a switch, that its port is set up as described in [An Access Point Behind the Switch](managed-switch.md#an-access-point-behind-the-switch). If unplugging its power for a few seconds does not bring it back, factory reset it with its reset button and adopt it again under the same name: it takes over its saved port assignments.
 
 ## Updating Access Points
 
-An access point running older firmware than the main router keeps working and shows **Update available**. One too old to carry the main router's settings shows **Update required** and stays dark until it is updated. Click **Update** on its row, or **Update all**. The main router fetches each access point's firmware from its own update source, checks its signature, and updates them one at a time.
+An access point running older firmware than the main router keeps working and shows **Update available**. One too old to carry the main router's settings shows **Update required** and stays dark until it is updated. Click **Update** on its row, or **Update all**. The main router fetches each access point's firmware from its own update source and checks its signature. After sending an update, it waits for that access point to serve again before starting the next.
 
 When you update the main router from `System > Settings`, the option **Also update access points afterwards, one at a time** does the same once the main router is back on its new version.
 

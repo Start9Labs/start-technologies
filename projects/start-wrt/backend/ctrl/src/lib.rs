@@ -626,6 +626,21 @@ pub async fn run_quiet_async(
         .await
 }
 
+pub(crate) async fn run_quiet_checked(
+    cmd: &mut tokio::process::Command,
+    kind: ErrorKind,
+) -> Result<(), Error> {
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+    let status = run_quiet_async(cmd)
+        .await
+        .map_err(|e| Error::new(eyre!("{program}: {e}"), kind))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::new(eyre!("{program}: {status}"), kind))
+    }
+}
+
 /// Make odhcpd re-read its config, and give it a moment to act on the change,
 /// **before** the network is torn down or reconfigured.
 ///

@@ -153,6 +153,7 @@ impl<V: MetadataVisitor> Visit<V> for WebserverListener {
 
 #[instrument(skip_all)]
 async fn inner_main() -> Result<(), Error> {
+    let started = std::time::Instant::now();
     <ServerContext as LocalAuthContext>::init_auth_cookie().await?;
 
     let setup_mode = setup::is_setup_mode().await;
@@ -170,8 +171,9 @@ async fn inner_main() -> Result<(), Error> {
 
     // In the role, adopted or not: a released access point holds no WAN, no
     // addresses and no DHCP, and serves nothing until a main router takes it.
-    let is_access_point =
-        crate::access_points::load_role().role == crate::access_points::RouterRole::AccessPoint;
+    let role = crate::access_points::load_role();
+    let is_access_point = role.role == crate::access_points::RouterRole::AccessPoint;
+    let first_start = !setup_mode && crate::boot::record_start(crate::update::update_pending());
     if setup_mode {
         tracing::info!("setup mode detected (booted from removable media)");
 
@@ -209,10 +211,12 @@ async fn inner_main() -> Result<(), Error> {
             }
         }
     } else if is_access_point {
-        // An access point holds nothing the main router does not push.
+        if role.is_adopted() {
+            crate::liveness::begin_restart_outage(first_start, started);
+        }
         crate::update::check_pending_update_marker();
         // The guard variant lives under /usr/share, which an upgrade replaces.
-        if let Some(uplink) = crate::access_points::load_role().uplink {
+        if let Some(uplink) = role.uplink {
             match crate::ap::sync_committed_bridge_filters(&uplink).await {
                 Ok(true) => reload_firewall().await,
                 Ok(false) => {}
@@ -220,11 +224,6 @@ async fn inner_main() -> Result<(), Error> {
             }
         }
     } else {
-        // Normal mode: restore WiFi + manage captive portal state
-
-        crate::boot::record_start(crate::update::update_pending());
-        // Record the outcome of a pending OTA update (if any) in the Activity
-        // log now that the new firmware is up.
         crate::update::check_pending_update_marker();
 
         if let Err(e) = crate::init::restore_wifi_if_needed().await {

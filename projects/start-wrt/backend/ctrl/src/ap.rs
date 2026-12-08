@@ -24,7 +24,7 @@ use uciedit::openwrt::{
 };
 use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
 
-use crate::access_points::{self, AdminLogin, RouterRole, SyncSnapshot};
+use crate::access_points::{self, AdminLogin, InterruptionCause, RouterRole, SyncSnapshot};
 use crate::backhaul::{
     self, ensure_backhaul_interface, ensure_udp_rule, ensure_zone, remove_zone, BACKHAUL_INTERFACE,
     BACKHAUL_ZONE,
@@ -40,7 +40,7 @@ const ADMIN_INTERFACE: &str = "lan";
 /// Present while the main router's payload format is newer than this firmware
 /// reads. Outside the sysupgrade keep list: new firmware starts without it.
 const NEEDS_UPDATE_PATH: &str = "/etc/startwrt/needs-update";
-/// The payload applied last, which a resume writes back. Holds Wi-Fi keys.
+/// Committed network settings and time zone, without the admin login.
 const PAYLOAD_PATH: &str = "/etc/startwrt/ap-payload.json";
 const CONFIGS: &[&str] = &["network", "firewall", "dhcp", "wireless"];
 
@@ -303,8 +303,7 @@ pub fn write_dark(cfgs: &mut Configs, uplink: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Dark, with every Wi-Fi key and profile network the last payload wrote gone:
-/// a released access point serves nothing of its former main router.
+/// Dark, with the former main router's Wi-Fi credentials removed.
 pub fn write_released(cfgs: &mut Configs, uplink: &str) -> Result<(), Error> {
     write_dark(cfgs, uplink)?;
     cfgs["wireless"]
@@ -569,16 +568,12 @@ pub async fn apply_snapshot(snapshot: &SyncSnapshot) -> Result<(), Error> {
     if !accept_generation(role.generation, snapshot.generation, needs_sync())? {
         return Ok(());
     }
-    if let Some(login) = &snapshot.login {
-        apply_login(
-            login,
-            Path::new(crate::auth::SHADOW_PATH),
-            Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
-        )
-        .await?;
-    }
+    write_admin_login(snapshot.login.as_ref()).await?;
     if let Some(zone) = &snapshot.zonename {
-        crate::system::write_zonename(zone).await?;
+        apply_zonename(&STORE, zone, |zone| async move {
+            crate::system::write_zonename(&zone).await
+        })
+        .await?;
     }
     commit_payload(&STORE, snapshot, &uplink, || async {
         crate::bridge_filters::sync_ap(&uplink, &snapshot.ra_grants).await?;
@@ -606,52 +601,62 @@ pub fn same_settings(a: &SyncSnapshot, b: &SyncSnapshot) -> bool {
     } == *b
 }
 
-/// Root's password hash and the SSH keys become the main router's.
+const LOCKED_ROOT: &str = "!";
+
+async fn write_admin_login(login: Option<&AdminLogin>) -> Result<(), Error> {
+    apply_login(
+        login,
+        Path::new(crate::auth::SHADOW_PATH),
+        Path::new(crate::ssh_keys::AUTHORIZED_KEYS),
+    )
+    .await
+}
+
 async fn apply_login(
-    login: &AdminLogin,
+    login: Option<&AdminLogin>,
     shadow: &Path,
     authorized_keys: &Path,
 ) -> Result<(), Error> {
-    let one_line = |s: &str| !s.contains(['\n', '\r']);
-    let hash = &login.root_hash;
-    if hash.is_empty()
-        || hash.starts_with(['!', '*'])
-        || hash.contains(':')
-        || !one_line(hash)
-        || !login.ssh_keys.iter().all(|k| one_line(k))
-    {
-        return Err(Error::new(
-            eyre!("the main router's admin login is malformed"),
-            ErrorKind::InvalidRequest,
-        ));
-    }
-    if crate::auth::get_shadow_hash(shadow, "root")?.as_ref() != Some(hash) {
+    let (hash, lines) = if let Some(login) = login {
+        let hash = login.root_hash.as_str();
+        if hash.is_empty()
+            || hash == "x"
+            || hash.starts_with(['!', '*'])
+            || hash.contains([':', '\n', '\r'])
+            || login.ssh_keys.iter().any(|k| k.contains(['\n', '\r']))
+        {
+            return Err(Error::new(
+                eyre!("the main router's admin login is malformed"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        (hash, login.ssh_keys.as_slice())
+    } else {
+        (LOCKED_ROOT, &[][..])
+    };
+    if crate::auth::shadow_password_field(shadow, "root")?.as_deref() != Some(hash) {
         crate::auth::update_shadow_hash(shadow, "root", hash).await?;
     }
-    let keys: String = login.ssh_keys.iter().map(|k| format!("{k}\n")).collect();
-    if tokio::fs::read_to_string(authorized_keys)
-        .await
-        .ok()
-        .as_deref()
-        != Some(keys.as_str())
-    {
+    let keys: String = lines.iter().map(|k| format!("{k}\n")).collect();
+    let existing = match tokio::fs::read(authorized_keys).await {
+        Ok(existing) => existing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            return Err(Error::new(
+                eyre!("read authorized keys: {e}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+    };
+    if existing.as_slice() != keys.as_bytes() {
         access_points::persist_private(authorized_keys, keys.as_bytes()).await?;
     }
     Ok(())
 }
 
-/// Locks a blank root password, which dropbear would accept, until the main
-/// router's login arrives.
-pub(crate) async fn lock_blank_root(shadow: &Path) -> Result<(), Error> {
-    let content = tokio::fs::read_to_string(shadow)
-        .await
-        .with_kind(ErrorKind::Filesystem)?;
-    let blank = content
-        .lines()
-        .find_map(|l| l.strip_prefix("root:"))
-        .is_some_and(|rest| rest.split(':').next() == Some(""));
-    if blank {
-        crate::auth::update_shadow_hash(shadow, "root", "!").await?;
+async fn lock_blank_root(shadow: &Path) -> Result<(), Error> {
+    if crate::auth::shadow_password_field(shadow, "root")?.as_deref() == Some("") {
+        crate::auth::update_shadow_hash(shadow, "root", LOCKED_ROOT).await?;
     }
     Ok(())
 }
@@ -671,6 +676,24 @@ fn load_payload(store: &Store) -> Option<SyncSnapshot> {
     std::fs::read_to_string(store.payload)
         .ok()
         .and_then(|c| serde_json::from_str(&c).ok())
+}
+
+/// Invalidates the time-zone checkpoint before changing the running zone.
+async fn apply_zonename<F, R>(store: &Store<'_>, zone: &str, write: F) -> Result<(), Error>
+where
+    F: FnOnce(String) -> R,
+    R: std::future::Future<Output = Result<(), Error>>,
+{
+    if let Some(mut recorded) = load_payload(store) {
+        if recorded.zonename.as_deref() == Some(zone) {
+            return Ok(());
+        }
+        if recorded.zonename.take().is_some() {
+            recorded.login = None;
+            access_points::persist_json(store.payload, &recorded).await?;
+        }
+    }
+    write(zone.to_owned()).await
 }
 
 /// No committed payload grants no router-advertisement exemptions.
@@ -695,25 +718,39 @@ async fn commit_payload<R>(
 where
     R: std::future::Future<Output = Result<(), Error>>,
 {
-    if load_payload(store).is_some_and(|last| same_settings(&last, snapshot)) {
-        return Ok(());
-    }
-    match tokio::fs::remove_file(store.payload).await {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(Error::new(
-                eyre!("invalidate payload: {e}"),
-                ErrorKind::Filesystem,
-            ))
+    if let Some(last) = load_payload(store).filter(|last| same_settings(last, snapshot)) {
+        if last.zonename == snapshot.zonename && last.login.is_none() {
+            return Ok(());
         }
+    } else {
+        invalidate_payload(store).await?;
+        rewrite(store.config, |cfgs| {
+            write_snapshot(cfgs, snapshot, uplink, serving())
+        })
+        .await?;
+        reload().await?;
     }
-    rewrite(store.config, |cfgs| {
-        write_snapshot(cfgs, snapshot, uplink, serving())
-    })
-    .await?;
-    reload().await?;
-    access_points::persist_json(store.payload, snapshot).await
+    let committed = SyncSnapshot {
+        login: None,
+        ..snapshot.clone()
+    };
+    access_points::persist_json(store.payload, &committed).await
+}
+
+async fn invalidate_payload(store: &Store<'_>) -> Result<(), Error> {
+    match tokio::fs::remove_file(store.payload).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::new(
+            eyre!("invalidate payload: {e}"),
+            ErrorKind::Filesystem,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Drops the former main router's login and cached policy. Requires STATE_LOCK.
+pub(crate) async fn forget_main_settings() -> Result<(), Error> {
+    write_admin_login(None).await?;
+    invalidate_payload(&STORE).await
 }
 
 /// Writes the serving state and publishes it once its reload succeeds. The
@@ -779,12 +816,16 @@ fn render(cfgs: &Configs) -> String {
 
 /// Publishes the serving state after its UCI and service reload succeed.
 /// Serving requires an adopted role and an applied payload.
-pub async fn set_serving(serve: bool) -> Result<(), Error> {
+pub(crate) async fn set_serving(
+    main_key: &str,
+    serve: bool,
+    cause: InterruptionCause,
+) -> Result<(), Error> {
     let _guard = STATE_LOCK.lock().await;
     let role = access_points::load_role();
-    if serve && !role.is_adopted() {
+    if role.main_key.as_deref() != Some(main_key) || !role.is_adopted() {
         return Err(Error::new(
-            eyre!("only an adopted access point serves"),
+            eyre!("access point adoption changed before its serving transition"),
             ErrorKind::Uninitialized,
         ));
     }
@@ -794,10 +835,17 @@ pub async fn set_serving(serve: bool) -> Result<(), Error> {
             ErrorKind::Uninitialized,
         ));
     };
+    let was_serving = serving();
     if serve {
         sync_committed_bridge_filters(&uplink).await?;
+    } else if let Err(e) = lock_blank_root(Path::new(crate::auth::SHADOW_PATH)).await {
+        tracing::error!("lock blank access point password: {e}");
     }
-    commit_serving(&STORE, &uplink, serve, reload_all).await
+    commit_serving(&STORE, &uplink, serve, reload_all).await?;
+    if was_serving != serve {
+        crate::liveness::record_serving_transition(serve, cause);
+    }
+    Ok(())
 }
 
 /// Writes an access point's UCI dark before netifd starts, whatever it was
@@ -810,23 +858,20 @@ pub async fn boot_dark(root: &str) -> Result<(), Error> {
     let Some(uplink) = role.uplink else {
         return Ok(());
     };
+    let login = lock_blank_root(Path::new(crate::auth::SHADOW_PATH)).await;
     rewrite(root, |cfgs| write_dark(cfgs, &uplink)).await?;
-    Ok(())
+    login
 }
 
-/// Released: dark, with the former main router's keys and stored payload gone.
+/// Released: dark, with the former main router's credentials and payload gone.
 /// The caller must hold STATE_LOCK until it clears the adopted role.
 pub(crate) async fn release(uplink: &str) -> Result<(), Error> {
+    forget_main_settings().await?;
     rewrite("/etc/config", |cfgs| write_released(cfgs, uplink)).await?;
     reload_all().await?;
     record_serving(false);
-    match tokio::fs::remove_file(PAYLOAD_PATH).await {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::new(
-            eyre!("remove {PAYLOAD_PATH}: {e}"),
-            ErrorKind::Filesystem,
-        )),
-        _ => Ok(()),
-    }
+    crate::liveness::clear_outages();
+    Ok(())
 }
 
 /// Network before Wi-Fi: hostapd attaches its interfaces to the bridge after
@@ -840,13 +885,14 @@ pub async fn reload_all() -> Result<(), Error> {
     ];
     let mut first_error = None;
     for (program, args) in commands {
-        let error =
-            match crate::run_quiet_async(tokio::process::Command::new(program).args(*args)).await {
-                Ok(status) if status.success() => continue,
-                Ok(status) => Error::new(eyre!("{program}: {status}"), ErrorKind::Network),
-                Err(e) => Error::new(eyre!("{program}: {e}"), ErrorKind::Network),
-            };
-        first_error.get_or_insert(error);
+        if let Err(e) = crate::run_quiet_checked(
+            tokio::process::Command::new(program).args(*args),
+            ErrorKind::Network,
+        )
+        .await
+        {
+            first_error.get_or_insert(e);
+        }
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -943,7 +989,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         let shadow = dir.path().join("shadow");
         let keys = dir.path().join("dropbear/authorized_keys");
         std::fs::write(&shadow, "root:!:0:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n").unwrap();
-        apply_login(&login(), &shadow, &keys).await.unwrap();
+        apply_login(Some(&login()), &shadow, &keys).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&shadow).unwrap(),
             "root:$6$salt$hash:0:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
@@ -953,15 +999,30 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
             "ssh-ed25519 AAAA admin\n"
         );
         apply_login(
-            &AdminLogin {
+            Some(&AdminLogin {
                 ssh_keys: Vec::new(),
                 ..login()
-            },
+            }),
             &shadow,
             &keys,
         )
         .await
         .unwrap();
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn clearing_login_discards_the_former_main_routers_credentials() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let shadow = dir.path().join("shadow");
+        let keys = dir.path().join("authorized_keys");
+        std::fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
+        apply_login(Some(&login()), &shadow, &keys).await.unwrap();
+        apply_login(None, &shadow, &keys).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shadow).unwrap(),
+            "root:!:0:0:99999:7:::\n"
+        );
         assert_eq!(std::fs::read_to_string(&keys).unwrap(), "");
     }
 
@@ -977,7 +1038,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
                 ..login()
             };
             assert!(
-                apply_login(&bad, &shadow, &keys).await.is_err(),
+                apply_login(Some(&bad), &shadow, &keys).await.is_err(),
                 "{root_hash:?}"
             );
         }
@@ -985,7 +1046,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
             ssh_keys: vec!["ssh-ed25519 AAAA\nssh-rsa BBBB".into()],
             ..login()
         };
-        assert!(apply_login(&bad, &shadow, &keys).await.is_err());
+        assert!(apply_login(Some(&bad), &shadow, &keys).await.is_err());
         assert_eq!(
             std::fs::read_to_string(&shadow).unwrap(),
             "root:!:0:0:99999:7:::\n"
@@ -1210,7 +1271,7 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
     }
 
     #[tokio::test]
-    async fn release_drops_every_key_and_profile_network() {
+    async fn release_clears_wifi_credentials_and_disables_clients() {
         let dir = fixture().await;
         let arena = Arena::new();
         let mut cfgs = parsed(&dir, &arena).await;
@@ -1336,6 +1397,55 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
             1,
             "matching settings reload nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_contains_no_login_and_a_zone_change_does_not_reload_wifi() {
+        let _serving = SERVING_TESTS.lock().await;
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store { config: &config, payload: &payload };
+        let mut first = snapshot();
+        first.login = Some(login());
+        commit_payload(&store, &first, "eth1", || async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(load_payload(&store).unwrap().login.is_none());
+        first.zonename = Some("UTC".into());
+        commit_payload(&store, &first, "eth1", || async { Err(failed()) })
+            .await
+            .unwrap();
+        let recorded = load_payload(&store).unwrap();
+        assert_eq!(recorded.zonename.as_deref(), Some("UTC"));
+        assert!(recorded.login.is_none());
+    }
+
+    #[tokio::test]
+    async fn reverting_a_partially_applied_timezone_reapplies_the_old_zone() {
+        let dir = fixture().await;
+        let (config, payload) = store(&dir);
+        let store = Store { config: &config, payload: &payload };
+        let mut first = snapshot();
+        first.zonename = Some("UTC".into());
+        access_points::persist_json(store.payload, &first)
+            .await
+            .unwrap();
+        assert!(apply_zonename(&store, "Europe/Berlin", |_| async { Err(failed()) })
+            .await
+            .is_err());
+        assert!(load_payload(&store).unwrap().zonename.is_none());
+        let restored = AtomicBool::new(false);
+        apply_zonename(&store, "UTC", |zone| {
+            let restored = &restored;
+            async move {
+                assert_eq!(zone, "UTC");
+                restored.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+        assert!(restored.load(Ordering::Relaxed));
     }
 
     #[tokio::test]

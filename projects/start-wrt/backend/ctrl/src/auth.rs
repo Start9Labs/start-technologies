@@ -384,27 +384,23 @@ fn interface_addresses() -> Vec<IpAddr> {
         .collect()
 }
 
-/// `None` when the account has no password or is locked.
-pub(crate) fn get_shadow_hash(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
-    let shadow_content = std::fs::read_to_string(shadow).map_err(|e| {
+pub(crate) fn shadow_password_field(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
+    let content = std::fs::read_to_string(shadow).map_err(|e| {
         Error::new(
-            eyre!("Failed to read {}: {}", shadow.display(), e),
+            eyre!("Failed to read {}: {e}", shadow.display()),
             ErrorKind::Filesystem,
         )
     })?;
+    Ok(content.lines().find_map(|line| {
+        let (account, fields) = line.split_once(':')?;
+        (account == username).then(|| fields.split(':').next().unwrap_or_default().to_owned())
+    }))
+}
 
-    for line in shadow_content.lines() {
-        let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 2 && parts[0] == username {
-            let hash = parts[1];
-            if hash.is_empty() || hash == "*" || hash == "!" || hash == "x" {
-                return Ok(None);
-            }
-            return Ok(Some(hash.to_string()));
-        }
-    }
-
-    Ok(None)
+/// `None` when the account has no stored password hash.
+pub(crate) fn get_shadow_hash(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
+    Ok(shadow_password_field(shadow, username)?
+        .filter(|hash| !matches!(hash.as_str(), "" | "*" | "!" | "x")))
 }
 
 async fn get_root_hash(shadow: &Path) -> Result<Option<String>, Error> {

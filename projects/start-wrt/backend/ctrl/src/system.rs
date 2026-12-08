@@ -879,82 +879,52 @@ async fn get_timezones(_ctx: ServerContext) -> Result<Vec<String>, Error> {
     Ok(result)
 }
 
-/// Set the system timezone.
-///
-/// The frontend sends only the IANA name; the backend resolves the matching
-/// POSIX TZ string from the device's authoritative LuCI zoneinfo table
-/// (`resolve_posix_tz`). OpenWrt writes the POSIX string to `/etc/TZ` on
-/// `system reload`, which makes `date`, `cron`, and all libc time functions use
-/// the correct local time. No `zoneinfo` package needed. crond caches the zone
-/// at launch, so we restart it afterward to pick up the new `/etc/TZ`.
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "system")]
 struct SystemZone {
     zonename: Option<String>,
 }
 
-/// The time zone's IANA name, as `system` stores it.
-pub(crate) fn zonename(system: &uciedit::Config) -> Option<String> {
+/// The system's IANA zone, with the factory default for an unset name.
+pub(crate) fn zonename(system: &uciedit::Config) -> String {
     system
         .sections
         .iter()
-        .find_map(|s| s.get_typed::<SystemZone>().ok().flatten())?
-        .zonename
+        .find_map(|s| s.get_typed::<SystemZone>().ok().flatten())
+        .and_then(|zone| zone.zonename)
+        .unwrap_or_else(|| "UTC".into())
 }
 
-/// Sets the time zone and restarts what caches it. Returns whether it changed;
-/// a zone missing from the zoneinfo table is `InvalidRequest`.
-pub(crate) async fn write_zonename(zonename: &str) -> Result<bool, Error> {
-    // Store the IANA name verbatim (underscores), matching modern LuCI's writer
-    // and the zoneinfo table keys, so `luci.getTimezones`' active flag agrees.
-    let current = String::from_utf8(
-        tokio::process::Command::new("uci")
-            .args(["get", "system.@system[0].zonename"])
-            .invoke(ErrorKind::UciEdit.into())
-            .await
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    if current.trim() == zonename {
-        return Ok(false);
-    }
-
+/// Applies the runtime zone even if a previous attempt already wrote UCI.
+pub(crate) async fn write_zonename(zonename: &str) -> Result<(), Error> {
     let Some(posix_tz) = resolve_posix_tz(zonename).await? else {
         return Err(Error::new(
             eyre!("unknown timezone: {zonename}"),
             ErrorKind::InvalidRequest,
         ));
     };
-
-    crate::run_quiet_async(
+    for (option, value) in [("zonename", zonename), ("timezone", posix_tz.as_str())] {
         tokio::process::Command::new("uci")
-            .args(["set", &format!("system.@system[0].zonename={zonename}")]),
+            .args(["set", &format!("system.@system[0].{option}={value}")])
+            .invoke(ErrorKind::UciEdit.into())
+            .await?;
+    }
+    tokio::process::Command::new("uci")
+        .args(["commit", "system"])
+        .invoke(ErrorKind::UciEdit.into())
+        .await?;
+
+    crate::run_quiet_checked(
+        tokio::process::Command::new("/etc/init.d/system").arg("reload"),
+        ErrorKind::Filesystem,
     )
-    .await
-    .map_err(|e| Error::new(eyre!("setting zonename: {e}"), ErrorKind::UciEdit))?;
-
-    // The POSIX TZ string is what controls time conversion.
-    crate::run_quiet_async(
-        tokio::process::Command::new("uci")
-            .args(["set", &format!("system.@system[0].timezone={posix_tz}")]),
-    )
-    .await
-    .map_err(|e| Error::new(eyre!("setting timezone: {e}"), ErrorKind::UciEdit))?;
-
-    crate::run_quiet_async(tokio::process::Command::new("uci").args(["commit", "system"]))
-        .await
-        .map_err(|e| Error::new(eyre!("committing system config: {e}"), ErrorKind::UciEdit))?;
-
-    // Reload writes the POSIX TZ string to /etc/TZ.
-    crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/system").arg("reload"))
-        .await
-        .map_err(|e| Error::new(eyre!("reloading system: {e}"), ErrorKind::Filesystem))?;
-
+    .await?;
     // crond caches its zone from /etc/TZ at launch.
-    crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
-        .await
-        .map_err(|e| Error::new(eyre!("restarting cron: {e}"), ErrorKind::Filesystem))?;
-    Ok(true)
+    crate::run_quiet_checked(
+        tokio::process::Command::new("/etc/init.d/cron").arg("restart"),
+        ErrorKind::Filesystem,
+    )
+    .await
 }
 
 #[instrument(skip_all)]
@@ -966,21 +936,15 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
         return Ok(());
     }
 
-    match write_zonename(&params.timezone).await {
-        Ok(true) => {}
-        Ok(false) => return Ok(()),
-        Err(e) => {
-            if e.kind == ErrorKind::InvalidRequest {
-                crate::activity::log(
-                    "system",
-                    "timezone-updated",
-                    false,
-                    &format!("Timezone '{}' not recognized; kept UTC", params.timezone),
-                    Some("not found in zoneinfo table"),
-                );
-            }
-            return Err(e);
-        }
+    if let Err(e) = write_zonename(&params.timezone).await {
+        crate::activity::log(
+            "system",
+            "timezone-updated",
+            false,
+            &format!("Failed to set timezone to {}", params.timezone),
+            Some(&e.to_string()),
+        );
+        return Err(e);
     }
     crate::wifi::apply_blackout(ctx.uci_root()).await?;
 
