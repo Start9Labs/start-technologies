@@ -1117,7 +1117,8 @@ export default {
   1326: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
-  1329: 'Dysk systemowy zawiera inne dane StartOS, które zostaną nadpisane.',
-  1330: 'Wybrane dane StartOS zostaną zachowane.',
-  1331: 'Ten dysk zawiera więcej niż jeden zestaw danych StartOS. Wybierz ten, który chcesz zachować. Pozostałe zostaną nadpisane.',
+  1329: 'BIOS',
+  1330: 'Dysk systemowy zawiera inne dane StartOS, które zostaną nadpisane.',
+  1331: 'Wybrane dane StartOS zostaną zachowane.',
+  1332: 'Ten dysk zawiera więcej niż jeden zestaw danych StartOS. Wybierz ten, który chcesz zachować. Pozostałe zostaną nadpisane.',
 } satisfies i18n

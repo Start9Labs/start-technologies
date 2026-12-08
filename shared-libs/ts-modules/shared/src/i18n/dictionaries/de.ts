@@ -1117,7 +1117,8 @@ export default {
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
-  1329: 'Das OS-Laufwerk enthält weitere StartOS-Daten, die überschrieben werden.',
-  1330: 'Die ausgewählten StartOS-Daten bleiben erhalten.',
-  1331: 'Dieses Laufwerk enthält mehr als einen Satz StartOS-Daten. Wählen Sie den aus, der erhalten bleiben soll. Die anderen werden überschrieben.',
+  1329: 'BIOS',
+  1330: 'Das OS-Laufwerk enthält weitere StartOS-Daten, die überschrieben werden.',
+  1331: 'Die ausgewählten StartOS-Daten bleiben erhalten.',
+  1332: 'Dieses Laufwerk enthält mehr als einen Satz StartOS-Daten. Wählen Sie den aus, der erhalten bleiben soll. Die anderen werden überschrieben.',
 } satisfies i18n

@@ -1117,7 +1117,8 @@ export default {
   1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
-  1329: "Le disque système contient d'autres données StartOS, qui seront écrasées.",
-  1330: 'Les données StartOS que vous avez sélectionnées seront conservées.',
-  1331: 'Ce disque contient plusieurs ensembles de données StartOS. Sélectionnez celui à conserver. Les autres seront écrasés.',
+  1329: 'BIOS',
+  1330: "Le disque système contient d'autres données StartOS, qui seront écrasées.",
+  1331: 'Les données StartOS que vous avez sélectionnées seront conservées.',
+  1332: 'Ce disque contient plusieurs ensembles de données StartOS. Sélectionnez celui à conserver. Les autres seront écrasés.',
 } satisfies i18n

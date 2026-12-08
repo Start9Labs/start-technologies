@@ -1117,7 +1117,8 @@ export default {
   1326: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
-  1329: 'La unidad del sistema operativo contiene otros datos de StartOS, que se sobrescribirán.',
-  1330: 'Los datos de StartOS que seleccionó se conservarán.',
-  1331: 'Esta unidad contiene más de un conjunto de datos de StartOS. Seleccione el que desea conservar. Los demás se sobrescribirán.',
+  1329: 'BIOS',
+  1330: 'La unidad del sistema operativo contiene otros datos de StartOS, que se sobrescribirán.',
+  1331: 'Los datos de StartOS que seleccionó se conservarán.',
+  1332: 'Esta unidad contiene más de un conjunto de datos de StartOS. Seleccione el que desea conservar. Los demás se sobrescribirán.',
 } satisfies i18n
