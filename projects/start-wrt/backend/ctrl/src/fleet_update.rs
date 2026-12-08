@@ -32,6 +32,7 @@ const SETTLE: Duration = Duration::from_secs(3 * 60);
 /// Where the images live during a sequence: tmpfs.
 const IMAGE_DIR: &str = "/tmp/startwrt-fleet";
 const REMOVED: &str = "removed from the main router";
+const NOT_RECEIVED: &str = "the access point did not receive the image";
 
 static RUNNING: Mutex<bool> = Mutex::new(false);
 
@@ -612,7 +613,7 @@ async fn await_return<F: Fleet>(
             }
             Ok(status) => match status.update {
                 Some(update) => match update.state {
-                    ApUpdateState::Queued => ApUpdateStage::Sending,
+                    ApUpdateState::Queued => return Err(Stop::Skip(NOT_RECEIVED.into())),
                     ApUpdateState::Updating => ApUpdateStage::Installing,
                     ApUpdateState::Failed => {
                         return Err(Stop::Skip(
@@ -744,6 +745,8 @@ mod tests {
         RejectsImage,
         ResponseLost,
         WaitingForImage,
+        /// Takes the order, but its reply and the image are lost.
+        OrderReplyLost,
         ComesBackOld,
         ComesBackUnreadable,
         NeverServes,
@@ -943,7 +946,7 @@ mod tests {
                 return Ok(status);
             }
             let Some(at) = self.delivered_at(&ap.name) else {
-                if ap.script == Script::WaitingForImage {
+                if matches!(ap.script, Script::WaitingForImage | Script::OrderReplyLost) {
                     status.update = queued(TO);
                 }
                 return Ok(status);
@@ -1013,6 +1016,9 @@ mod tests {
                 .update_of(&ap.name)
                 .is_some_and(|u| u.state == ApUpdateState::Updating));
             assert_eq!(*image, ap.platform, "wrong board's image");
+            if ap.script == Script::OrderReplyLost {
+                return Err(unreachable());
+            }
             if ap.script == Script::RejectsImage {
                 return Err(Error::new(
                     eyre!("{addr} refused the image: 400 Bad Request: the image does not match its commitment"),
@@ -1268,6 +1274,16 @@ mod tests {
         sim.assert_one_at_a_time();
         assert_eq!(sim.update_of("a"), None);
         assert_eq!(sim.update_of("b"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_order_whose_image_never_arrived_is_skipped_without_waiting() {
+        let mut sim = Sim::new(&[("a", K1, Script::OrderReplyLost), ("b", K1, Script::Good)]);
+        let took = simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["b"]);
+        assert_eq!(sim.failure("a").as_deref(), Some(NOT_RECEIVED));
+        assert_eq!(sim.update_of("b"), None);
+        assert!(took < RETURN_WAIT);
     }
 
     #[tokio::test(start_paused = true)]

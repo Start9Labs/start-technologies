@@ -2679,7 +2679,7 @@ moves on too. If it restarts on an older version or fails to return to service, 
 that turn and the turns still queued in one registry write. The queue records an in-flight turn
 before sending, and reconciles it after a main-router restart before starting another. An access
 point that has only accepted an order can take a replacement order and image after the restart.
-A failed delivery response may still have started flashing, so the current sequence waits for that access point's outcome.
+A failed delivery response may still have started flashing, so the current sequence waits for that access point's outcome; one that reports its order still awaiting the image is skipped.
 The request of an update with `updateAccessPoints` is kept until the access points behind it are queued.
 
 **Reaching an access point.** An adopted access point has no address on any profile network, and
