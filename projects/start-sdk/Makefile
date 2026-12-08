@@ -22,7 +22,7 @@ test: node_modules
 	npm test
 
 clean:
-	rm -rf dist node_modules lib/test/output.ts
+	rm -rf dist node_modules lib/test/output.ts start-sdk.tgz
 
 # Build artifacts only — verification (test/check-fmt) is intentionally NOT a
 # prerequisite so consumers (the OS build) don't re-run the jest suite every
@@ -31,7 +31,7 @@ bundle: dist/package.json
 
 # The sentinel is dist/package.json, not the dist/ dir: make can't see content
 # changes under a directory target, so a stale dist/ once published 2.0.5 as 2.0.4.
-dist/package.json: $(TS_FILES) package.json .npmignore node_modules README.md LICENSE CHANGELOG.md s9pk.mk tsconfig.base.json tsconfig.esm.json ../../shared-libs/ts-modules/scripts/esm-extensions.mjs eslint.config.base.mjs lint.mjs prettier.config.json $(START_CORE_DIST)/package.json
+dist/package.json: $(TS_FILES) package.json .npmignore node_modules README.md LICENSE CHANGELOG.md s9pk.mk tsconfig.base.json tsconfig.esm.json ../../shared-libs/ts-modules/scripts/esm-extensions.mjs eslint.config.base.mjs lint.mjs check-cli.mjs pack.mjs prettier.config.json $(START_CORE_DIST)/package.json
 	rm -rf dist
 	npm run tsc
 	# Don't stage npm's hidden lockfile: it pins start-core to an out-of-tree path.
@@ -50,6 +50,8 @@ dist/package.json: $(TS_FILES) package.json .npmignore node_modules README.md LI
 	cp tsconfig.base.json dist/tsconfig.base.json
 	cp eslint.config.base.mjs dist/eslint.config.base.mjs
 	cp lint.mjs dist/lint.mjs
+	cp check-cli.mjs dist/check-cli.mjs
+	cp pack.mjs dist/pack.mjs
 	cp prettier.config.json dist/prettier.config.json
 	touch dist/package.json
 
@@ -85,6 +87,12 @@ publish: bundle test check-fmt package.json README.md LICENSE CHANGELOG.md
 
 link: bundle
 	cd dist && npm link
+
+# The built SDK as an npm tarball, which unpublished-sdk.mjs serves before npm has its version.
+start-sdk.tgz: dist/package.json
+	rm -f start9labs-start-sdk-*.tgz
+	npm pack ./dist --pack-destination . --silent > /dev/null
+	mv start9labs-start-sdk-*.tgz $@
 
 # Point the package template's @start9labs/start-sdk pin at this SDK version, so a
 # scaffolded package builds against the release being cut. The template ships no

@@ -52,6 +52,7 @@ my-service-startos/
 ├── package-lock.json
 ├── .prettierrc             # One line pointing at the SDK's Prettier config
 ├── README.md               # Service documentation (see Writing READMEs)
+├── SECURITY.md             # How to report a vulnerability in this package
 ├── tsconfig.json
 ├── UPDATING.md             # Per-package upstream-version tracking
 └── upstream-project/       # Git submodule (optional)
@@ -87,7 +88,7 @@ implementation.
 These files typically require minimal modification:
 
 - `.gitignore`
-- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, and built `.s9pk`s out of the build context that `s9pk pack` uploads on every arch
+- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, built `.s9pk`s, and `.startos` (where CI stages the signing key) out of the build context that `s9pk pack` uploads on every arch
 - `Makefile` - Includes the SDK's `s9pk.mk` from `node_modules` (see [Makefile](./makefile.md))
 - `package.json` / `package-lock.json` - the SDK is the only dependency; it supplies TypeScript, Prettier, ESLint and ncc
 - `.prettierrc` - one line naming the SDK's shared Prettier config, so editors format the way the build does
@@ -125,7 +126,7 @@ name: Build
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: ['master']
     paths-ignore: ['*.md']
 
@@ -137,16 +138,14 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-GitHub's default `pull_request` activities cover opened, updated, and reopened PRs.
-`ready_for_review` is listed explicitly so a draft's first ready state runs the build.
-The job gate keeps subsequent draft updates out of the build matrix.
+Draft PRs build like any other, so a draft's `.s9pk` artifact is available to install and
+test. Marking a draft ready does not rebuild it: the head it already built carries the check.
 
 **pr-retarget.yml** -- rebuilds the `.s9pk` against a PR's new base:
 
@@ -165,7 +164,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
@@ -199,17 +198,16 @@ concurrency:
 jobs:
   tag:
     uses: Start9Labs/start-technologies/.github/workflows/tagAndRelease.yml@master
-    with:
-      REFERENCE_REGISTRY: ${{ vars.REFERENCE_REGISTRY }}
-      RELEASE_REGISTRY: ${{ vars.RELEASE_REGISTRY }}
-      S3_S9PKS_BASE_URL: ${{ vars.S3_S9PKS_BASE_URL }}
     secrets:
       DEV_KEY: ${{ secrets.DEV_KEY }}
       S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
       S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     permissions:
       contents: write
 ```
+
+The reusable workflows read `REFERENCE_REGISTRY`, `RELEASE_REGISTRY`, `S3_S9PKS_BASE_URL`, `REGISTRY_PROXY` and `PACKAGE_READER_KEYS` from the calling repository's variables, including organization variables. Set them there; pass an input of the same name under `with:` only to override one for a single repo's workflow. Secrets are not read this way and must still be passed.
 
 **release.yml** -- publishes on manual tag push, for re-releases or testing. This workflow only triggers on manually pushed tags — tags created by tagAndRelease (via `GITHUB_TOKEN`) do not trigger it:
 
@@ -224,16 +222,18 @@ on:
 jobs:
   release:
     uses: Start9Labs/start-technologies/.github/workflows/release.yml@master
-    with:
-      RELEASE_REGISTRY: ${{ vars.RELEASE_REGISTRY }}
-      S3_S9PKS_BASE_URL: ${{ vars.S3_S9PKS_BASE_URL }}
     secrets:
       DEV_KEY: ${{ secrets.DEV_KEY }}
       S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
       S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     permissions:
       contents: write
 ```
+
+A package built from a private repository is published as private: its s9pks are encrypted, and only registry admins, its publishers, and the reader keys listed in `PACKAGE_READER_KEYS` (one per line, DER Base64 or PEM, each registered with `start-cli registry admin reader add`) can see and install it. On GitHub this requires `S3_S9PKS_BASE_URL`; on Forgejo, without S3, the encrypted s9pks stream into the owner's generic package registry, which requires a `PACKAGES_TOKEN` secret able to write the owner's packages (a personal access token with package write scope for a user with write access to the organization). The private repository's own release keeps plaintext assets, which the registry never indexes. `PACKAGE_READER_KEYS` on a public repository is an error. Tag-and-release requires `DEV_KEY` to have read access on `REFERENCE_REGISTRY`.
+
+To publish to registries served over Tor, run a Tor SOCKS proxy the runners can reach and set `REGISTRY_PROXY` to its URL, such as `socks5h://tor-proxy.example:9050`. The `socks5h` scheme resolves names through the proxy, which `.onion` addresses require. Both workflows then route every `start-cli` registry request through it. The workflows do not start a proxy themselves.
 
 **syncNext.yml** -- carries every change that lands on the base branch onto the paired `next` iteration branch, so `next` never falls behind what has already shipped:
 
@@ -253,7 +253,7 @@ jobs:
       pull-requests: write
 ```
 
-The paired branch is derived rather than configured: an explicit `next/<base>` is used where one exists — that is how the multi-branch packages keep one iteration branch per major line or flavor — and otherwise the repo's default branch pairs with a plain `next`. **A repo with no `next` gets one created at the base tip on the first run**, so a package never has to be seeded by hand.
+The paired branch is derived rather than configured: a repo with any `next/<line>` branch pairs every base with its own `next/<base>` — that is how the multi-branch packages keep one iteration branch per major line or flavor, including a new line that just became the default branch — and otherwise the repo's default branch pairs with a plain `next`. **A repo with no `next` gets one created at the base tip on the first run**, so a package never has to be seeded by hand.
 
 Neither `next` nor the base branch is force-pushed or rewritten. `next` is fast-forwarded when it is merely behind, given a merge commit when it carries unmerged work, and left untouched with a pull request opened for a human only when that merge conflicts. That pull request is headed by a throwaway `sync-next/<base>` branch rather than the base itself, so resolving its conflicts in GitHub's web editor — which commits to the head branch — cannot land on the base. **Merge it with a merge commit rather than a squash**, so `next` comes out with the base as an ancestor; a squash leaves equivalent content under a fresh commit and the following sync conflicts all over again. `workflow_dispatch` is there so a package can be brought into line without waiting for its next merge.
 
@@ -291,9 +291,10 @@ second workflow, so tag-and-release calls the release workflow directly.
 Forgejo artifacts group the `.s9pk` files by build target rather than creating an
 artifact for each file. Release assets remain individual `.s9pk` downloads, and
 re-running a release updates its notes and replaces same-named assets in place.
-The shared release workflow retains its 2 GiB per-asset ceiling; configure S3 for
-larger files and ensure the Forgejo instance's upload limit permits the remaining
-assets.
+Release assets keep a 2 GiB per-file ceiling. Without S3, a larger public `.s9pk`
+goes to the owner's generic package registry, which requires the `PACKAGES_TOKEN`
+secret; the release notes link it under **Downloads** and the registry indexes it
+from there. Ensure the Forgejo instance's upload limit permits the remaining assets.
 
 ### AGENTS.md and CLAUDE.md
 
@@ -373,6 +374,12 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 **Every package has one.** When the upstream is frozen, or the package builds only its own code, it says so and still covers every image it pins.
 
 **It holds the recipe and nothing else.** A fact the bump depends on stays: a carried patch that must keep applying, a cadence rule that decides whether to bump at all, a constraint between two pins. Everything else goes: this guide's rules, which it never restates; how to test a bump, which belongs to the reviewer and to the PR that needed it; how the package works, which is `README.md`; why it was built that way, which is the commit history; and repo mechanics a bump doesn't touch, which are `AGENTS.md`.
+
+### SECURITY.md
+
+How to report a vulnerability in this package privately: an email address you read, and an OpenPGP key if you have one. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+
+It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
 ## assets/
 

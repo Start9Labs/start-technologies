@@ -60,6 +60,7 @@ import {
   GetSystemSmtp,
   getRootCa,
   getServiceManifest,
+  getSharedVolumes,
   nullIfEmpty,
   splitCommand,
 } from './util'
@@ -69,12 +70,13 @@ import {
   SubContainer,
   SubContainerEager,
   SubContainerLazy,
+  SubContainerImage,
 } from './util/SubContainer'
 import { createVolumes } from './util/Volume'
 import { getDataVersion, setDataVersion } from './version'
 
 /** The minimum StartOS version required by this SDK release */
-export const OSVersion = testTypeVersion('0.4.2')
+export const OSVersion = testTypeVersion('0.4.3')
 
 // prettier-ignore
 type AnyNeverCond<T extends any[], Then, Else> = 
@@ -160,6 +162,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       | 'getDataVersion'
       | 'setDataVersion'
       | 'getServiceManifest'
+      | 'getSharedVolumes'
       | 'prepareUpload'
       | 'prepareDownload'
       | 'resolveUpload'
@@ -175,6 +178,8 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       checkDependencies: (effects, ...args) =>
         effects.checkDependencies(...args),
       mount: (effects, ...args) => effects.mount(...args),
+      mountSharedVolume: (effects, ...args) =>
+        effects.mountSharedVolume(...args),
       getInstalledPackages: (effects, ...args) =>
         effects.getInstalledPackages(...args),
       getServicePortForward: (effects, ...args) =>
@@ -260,7 +265,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
         /**
          * @description Create a notification attributed to this service. The
          *   notification appears in the StartOS notifications panel just like
-         *   the ones StartOS itself generates (e.g. on backup completion).
+         *   the ones StartOS itself generates (e.g. on an install failure).
          *
          *   Omit `data` for a plain notification — the panel row shows
          *   `title` and `message` only.
@@ -342,7 +347,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         getAddressGateways,
         /**
-         * Resolve the bridge address (`10.0.3.1:<port>`) a dependency's binding
+         * Resolve the bridge address (`startos.internal:<port>`) a dependency's binding
          * is reachable at from this container, with the same reactive read
          * strategies as `get`/`getOwn`.
          *
@@ -649,6 +654,10 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       getRootCa,
       /** Retrieve the manifest of any installed service package by its ID */
       getServiceManifest,
+      /** User-granted shared volumes, including names, access mode, and availability. */
+      getSharedVolumes: (
+        effects: Manifest extends { sharedVolumes: true } ? Effects : never,
+      ) => getSharedVolumes(effects),
       /**
        * Built-in health check functions for use in `ready.fn`.
        *
@@ -1016,10 +1025,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         of(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
         ): SubContainerLazy<Manifest, Effects> {
@@ -1042,10 +1048,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         eager(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
         ): Promise<SubContainerEager<Manifest, Effects>> {
@@ -1063,10 +1066,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          */
         withTemp<T>(
           effects: Effects,
-          image: {
-            imageId: T.ImageId & keyof Manifest['images']
-            sharedRun?: boolean
-          },
+          image: SubContainerImage<Manifest>,
           mounts: Mounts<Manifest> | null,
           name: string,
           fn: (
@@ -1155,7 +1155,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
  */
 export async function runCommand<Manifest extends T.SDKManifest>(
   effects: Effects,
-  image: { imageId: keyof Manifest['images'] & T.ImageId; sharedRun?: boolean },
+  image: SubContainerImage<Manifest>,
   command: T.CommandType,
   options: CommandOptions & {
     mounts: Mounts<Manifest> | null

@@ -157,7 +157,7 @@ shape needs. What the checklist assumes, and a Start9 reviewer holds a package t
 
 - **The scaffold's `AGENTS.md`, `CLAUDE.md`, `tsconfig.json`, `.gitignore` and
   `.dockerignore` arrive correct — don't drift them.** Service-specific: `README.md`,
-  `instructions.md`, `UPDATING.md`, `LICENSE`, `icon.svg`, and the `Makefile`'s
+  `instructions.md`, `UPDATING.md`, `SECURITY.md`, `LICENSE`, `icon.svg`, and the `Makefile`'s
   `ARCHES`.
 - **i18n is a deliverable, not a scaffold.** Every user-facing string through `i18n()` —
   `main.ts`, `interfaces.ts`, **and each action's name, description, and every result's

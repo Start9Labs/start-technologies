@@ -1,5 +1,7 @@
 import * as T from '@start9labs/start-core/types'
-import { IdMap, MountOptions } from '../util/SubContainer'
+import { posix } from 'path'
+import { MountOptions, SharedVolumeMountOptions } from '../util/SubContainer'
+import { Volume } from '../util/Volume'
 
 type MountArray = { mountpoint: string; options: MountOptions }[]
 
@@ -19,6 +21,7 @@ type SharedOptions = {
    * perspective of this container — `fromId` is the id seen on the
    * filesystem and `toId` is the id mounted processes see. The base
    * LXC mapping is applied automatically; do not include it here.
+   * Inside a service container, only dependency mounts support non-empty mappings.
    *
    * https://www.kernel.org/doc/html/latest/filesystems/idmappings.html
    */
@@ -47,8 +50,8 @@ function normalizeIdmap(
 }
 
 type VolumeOpts<Manifest extends T.SDKManifest> = {
-  /** The ID of the volume to mount. Must be one of the volume IDs defined in the manifest */
-  volumeId: Manifest['volumes'][number]
+  /** The volume to mount, such as `sdk.volumes.main` */
+  volume: Volume<Manifest['volumes'][number]>
   /** Whether or not the resource should be readonly for this subcontainer */
   readonly: boolean
 } & SharedOptions
@@ -65,7 +68,7 @@ type DependencyOpts<Manifest extends T.SDKManifest> = {
 /**
  * Immutable builder for declaring filesystem mounts into a subcontainer.
  *
- * Supports mounting volumes, static assets, and dependency volumes.
+ * Supports mounting volumes, static assets, dependency volumes, and shared volumes.
  * Each `mount*` method returns a new `Mounts` instance (immutable builder pattern).
  *
  * @typeParam Manifest - The service manifest type
@@ -75,6 +78,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
     readonly volumes: VolumeOpts<Manifest>[],
     readonly assets: SharedOptions[],
     readonly dependencies: DependencyOpts<T.SDKManifest>[],
+    readonly sharedVolumes: SharedVolumeMountOptions[],
   ) {}
 
   /**
@@ -82,12 +86,12 @@ export class Mounts<Manifest extends T.SDKManifest> {
    * @returns A new Mounts instance ready for chaining mount declarations
    */
   static of<Manifest extends T.SDKManifest>() {
-    return new Mounts<Manifest>([], [], [])
+    return new Mounts<Manifest>([], [], [], [])
   }
 
   /**
    * Add a volume mount from the service's own volumes.
-   * @param options - Volume ID, mountpoint, readonly flag, and optional subpath
+   * @param options - Volume (such as `sdk.volumes.main`), subpath, mountpoint and readonly flag
    * @returns A new Mounts instance with this volume added
    */
   mountVolume(options: VolumeOpts<Manifest>) {
@@ -95,6 +99,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
       [...this.volumes, options],
       [...this.assets],
       [...this.dependencies],
+      [...this.sharedVolumes],
     )
   }
 
@@ -108,6 +113,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
       [...this.volumes],
       [...this.assets, options],
       [...this.dependencies],
+      [...this.sharedVolumes],
     )
   }
 
@@ -127,6 +133,23 @@ export class Mounts<Manifest extends T.SDKManifest> {
       [...this.volumes],
       [...this.assets],
       [...this.dependencies, options],
+      [...this.sharedVolumes],
+    )
+  }
+
+  /**
+   * Declare an essential shared volume. Unavailability rejects subcontainer construction.
+   * Prefer `SubContainer.tryMountSharedVolume` for optional functionality.
+   */
+  mountSharedVolume(
+    this: Manifest extends { sharedVolumes: true } ? Mounts<Manifest> : never,
+    options: SharedVolumeMountOptions,
+  ): Mounts<Manifest> {
+    return new Mounts<Manifest>(
+      [...this.volumes],
+      [...this.assets],
+      [...this.dependencies],
+      [...this.sharedVolumes, options],
     )
   }
 
@@ -136,17 +159,19 @@ export class Mounts<Manifest extends T.SDKManifest> {
    * @returns An array of `{ mountpoint, options }` objects
    */
   build(): MountArray {
-    const mountpoints = new Set()
-    for (let mountpoint of this.volumes
+    const mountpoints = new Set<string>()
+    for (const mountpoint of this.volumes
       .map(v => v.mountpoint)
       .concat(this.assets.map(a => a.mountpoint))
-      .concat(this.dependencies.map(d => d.mountpoint))) {
-      if (mountpoints.has(mountpoint)) {
+      .concat(this.dependencies.map(d => d.mountpoint))
+      .concat(this.sharedVolumes.map(v => v.mountpoint))) {
+      const key = posix.resolve('/', mountpoint)
+      if (mountpoints.has(key)) {
         throw new Error(
           `cannot mount more than once to mountpoint ${mountpoint}`,
         )
       }
-      mountpoints.add(mountpoint)
+      mountpoints.add(key)
     }
     return ([] as MountArray)
       .concat(
@@ -154,7 +179,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
           mountpoint: v.mountpoint,
           options: {
             type: 'volume',
-            volumeId: v.volumeId,
+            volumeId: v.volume.id,
             subpath: v.subpath,
             readonly: v.readonly,
             filetype: v.type ?? 'directory',
@@ -170,6 +195,17 @@ export class Mounts<Manifest extends T.SDKManifest> {
             subpath: a.subpath,
             filetype: a.type ?? 'directory',
             idmap: normalizeIdmap(a.idmap),
+          },
+        })),
+      )
+      .concat(
+        this.sharedVolumes.map(v => ({
+          mountpoint: v.mountpoint,
+          options: {
+            type: 'shared',
+            id: v.id,
+            subpath: v.subpath ?? null,
+            readonly: v.readonly,
           },
         })),
       )

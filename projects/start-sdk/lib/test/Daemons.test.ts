@@ -6,6 +6,7 @@ import { setupMain } from '../mainFn'
 import { SubContainer, SubContainerEager } from '../util/SubContainer'
 import * as T from '@start9labs/start-core/types'
 import { FileMounts } from '../util/fileMounts'
+import { Volume } from '../util/Volume'
 
 type Manifest = {
   id: 'test'
@@ -23,6 +24,7 @@ const fakeEffects = (): T.Effects =>
     child: () => fakeEffects(),
     isInContext: true,
     onLeaveContext: () => {},
+    getSharedVolumes: async () => [],
     subcontainer: {
       // never invoked in these tests — laziness means createFs is deferred
       createFs: async () => ['', ''] as any,
@@ -37,6 +39,7 @@ const bareEager = (destroyFs: () => Promise<null>) =>
     destroyRequested: false,
     holdCount: 0,
     teardown: null,
+    releaseContextCleanup: () => {},
     fileMounts: new FileMounts(),
     leaderExited: true,
     guid: 'guid',
@@ -156,6 +159,38 @@ describe('configHash', () => {
       requires: [],
     }).entries[0]
     expect(configHash(a)).not.toEqual(configHash(b))
+  })
+
+  it('hashes layer selections independently of volume metadata', () => {
+    const e = fakeEffects()
+    const make = (image: Parameters<typeof SubContainer.of<Manifest>>[1]) =>
+      Daemons.of<Manifest>({ effects: e }).addDaemon('a', {
+        subcontainer: SubContainer.of<Manifest>(e, image, null, 'reg-sub'),
+        exec: { command: ['cmd'] },
+        ready: baseReady,
+        requires: [],
+      }).entries[0]
+    const layer = { volume: new Volume('main' as const), subpath: 'drivers' }
+    const plain = configHash(make({ imageId: 'reg' }))
+    expect(configHash(make({ imageId: 'reg', layers: [] }))).toEqual(plain)
+    expect(configHash(make({ imageId: 'reg', layers: [layer] }))).not.toEqual(
+      plain,
+    )
+    expect(configHash(make({ imageId: 'reg', persist: layer }))).not.toEqual(
+      plain,
+    )
+    const layered = (volume: Volume<'main'>) =>
+      configHash(
+        make({
+          imageId: 'reg',
+          layers: [{ ...layer, volume }],
+          persist: { volume, subpath: 'tools' },
+        }),
+      )
+    const labeledVolume = Object.assign(new Volume(layer.volume.id), {
+      label: 'Data',
+    })
+    expect(layered(labeledVolume)).toEqual(layered(layer.volume))
   })
 
   it('changes when uses changes', () => {
@@ -291,13 +326,13 @@ describe('configHash', () => {
   it('changes when mounts change', () => {
     const e = fakeEffects()
     const mountsA = Mounts.of<Manifest>().mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       subpath: '/instances/alice/data',
       mountpoint: '/var/lib/startos',
       readonly: false,
     })
     const mountsB = Mounts.of<Manifest>().mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       subpath: '/instances/bob/data',
       mountpoint: '/var/lib/startos',
       readonly: false,

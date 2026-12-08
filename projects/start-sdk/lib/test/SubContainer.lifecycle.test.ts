@@ -6,6 +6,7 @@ import { Daemons } from '../mainFn/Daemons'
 import { Mounts } from '../mainFn/Mounts'
 import { SubContainer } from '../util/SubContainer'
 import * as subcontainers from '../util/SubContainer'
+import { Volume } from '../util/Volume'
 
 jest.mock('fs/promises', () => ({
   ...jest.requireActual('fs/promises'),
@@ -48,6 +49,7 @@ function context() {
     onLeaveContext: (callback: () => void) => callbacks.push(callback),
     setHealth: async () => null,
     clearCallbacks: async () => null,
+    getSharedVolumes: async () => [],
     subcontainer: {
       createFs: jest.fn(async () => ['/rootfs', 'guid']),
       destroyFs: jest.fn(async () => null),
@@ -238,5 +240,37 @@ describe('SubContainer context ownership during materialization', () => {
     finished.resolve(null)
     await running.term()
     expect(firstEffects.subcontainer.destroyFs).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SubContainer volume layers', () => {
+  it('passes layers and persist to createFs as volume layers', async () => {
+    const { effects } = context()
+    const createFs = jest.mocked(effects.subcontainer.createFs)
+    createFs.mockRejectedValueOnce(new Error('stop after createFs'))
+    await expect(
+      SubContainer.eager<any>(
+        effects,
+        {
+          imageId: 'main',
+          layers: [
+            { volume: new Volume('data'), subpath: 'drivers' },
+            { volume: new Volume('base'), subpath: null },
+          ],
+          persist: { volume: new Volume('data'), subpath: 'tools' },
+        },
+        null,
+        'layered',
+      ),
+    ).rejects.toThrow('stop after createFs')
+    expect(createFs).toHaveBeenCalledWith({
+      imageId: 'main',
+      name: 'layered',
+      layers: [
+        { volumeId: 'data', subpath: 'drivers' },
+        { volumeId: 'base', subpath: null },
+      ],
+      persist: { volumeId: 'data', subpath: 'tools' },
+    })
   })
 })

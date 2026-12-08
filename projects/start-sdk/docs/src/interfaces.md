@@ -213,19 +213,20 @@ The handler then re-runs when the new value lands, updating the interface in pla
 
 ## bindPort Options
 
-| Option                          | Type                                                                       | Description                                                                                                                                                                         |
-| ------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol`                      | `'http'` \| `'https'` \| `'ws'` \| `'wss'` \| `'ssh'` \| `'dns'` \| `null` | Protocol defaults and URL scheme. Use `null` to configure the binding explicitly.                                                                                                   |
-| `preferredExternalPort`         | `number`                                                                   | The preferred external port for the original protocol.                                                                                                                              |
-| `addSsl`                        | `object` \| `null`                                                         | TLS termination options, independent of HTTP proxying. HTTP-family protocols add TLS by default; `null` skips the wrapper.                                                          |
-| `addSsl.alpn`                   | `string[]` \| `null`                                                       | The ALPN protocols StartOS answers a client with, from those it asked for. `null` answers with whatever it asked for. Defaults to `['http/1.1']` for `http`/`ws`, otherwise `null`. |
-| `addSsl.preferredExternalPort`  | `number`                                                                   | External port for the TLS wrapper. Defaults to `443`.                                                                                                                               |
-| `addSsl.upstreamCertValidation` | `'disable'` \| `{ certificate: string }` \| _omitted_                      | How the OS validates your container's TLS cert when it [rewraps SSL](#rewrapping-ssl-to-a-tls-container). Omit to validate against the StartOS root CA.                             |
-| `proxy`                         | `object` \| `null`                                                         | Overrides HTTP proxy defaults. `null` disables proxying.                                                                                                                            |
-| `proxy.type`                    | `'http'`                                                                   | Identifies HTTP traffic. Defaults to `'http'`.                                                                                                                                      |
-| `proxy.addXForwardedHeaders`    | `boolean`                                                                  | Generate trusted forwarded headers. Defaults to `true` in `bindPort`.                                                                                                               |
-| `proxy.auth`                    | `ProxyAuth` \| `null`                                                      | Auth gate on both the original and TLS-wrapper legs. Defaults to `null`. See [Authenticating at the Proxy](#authenticating-at-the-proxy).                                           |
-| `secure`                        | `{ ssl: boolean }` \| `null`                                               | For `protocol: null`, whether the original port is safe to expose on untrusted networks and whether it speaks TLS itself. See [Choosing `secure`](#choosing-secure).                |
+| Option                          | Type                                                                       | Description                                                                                                                                                                                                                                                                                                  |
+| ------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `protocol`                      | `'http'` \| `'https'` \| `'ws'` \| `'wss'` \| `'ssh'` \| `'dns'` \| `null` | Protocol defaults and URL scheme. Use `null` to configure the binding explicitly.                                                                                                                                                                                                                            |
+| `transport`                     | `'tcp'` \| `'udp'` \| `('tcp' \| 'udp')[]`                                 | A non-empty protocol set. A string selects one protocol; arrays are sorted and deduplicated when stored. HTTP/HTTPS, WS/WSS, and SSH default to `['tcp']`; DNS and `protocol: null` default to `['tcp', 'udp']`. Explicit selections override defaults. HTTP proxy and TLS listeners require TCP in the set. |
+| `preferredExternalPort`         | `number`                                                                   | The preferred external port for the original protocol.                                                                                                                                                                                                                                                       |
+| `addSsl`                        | `object` \| `null`                                                         | TLS termination options, independent of HTTP proxying. HTTP-family protocols add TLS by default; `null` skips the wrapper.                                                                                                                                                                                   |
+| `addSsl.alpn`                   | `string[]` \| `null`                                                       | The ALPN protocols StartOS answers a client with, from those it asked for. `null` answers with whatever it asked for. Defaults to `['http/1.1']` for `http`/`ws`, otherwise `null`.                                                                                                                          |
+| `addSsl.preferredExternalPort`  | `number`                                                                   | External port for the TLS wrapper. Defaults to `443`.                                                                                                                                                                                                                                                        |
+| `addSsl.upstreamCertValidation` | `'disable'` \| `{ certificate: string }` \| _omitted_                      | How the OS validates your container's TLS cert when it [rewraps SSL](#rewrapping-ssl-to-a-tls-container). Omit to validate against the StartOS root CA.                                                                                                                                                      |
+| `proxy`                         | `object` \| `null`                                                         | Overrides HTTP proxy defaults. `null` disables proxying.                                                                                                                                                                                                                                                     |
+| `proxy.type`                    | `'http'`                                                                   | Identifies HTTP traffic. Defaults to `'http'`.                                                                                                                                                                                                                                                               |
+| `proxy.addXForwardedHeaders`    | `boolean`                                                                  | Generate trusted forwarded headers. Defaults to `true` in `bindPort`.                                                                                                                                                                                                                                        |
+| `proxy.auth`                    | `ProxyAuth` \| `null`                                                      | Auth gate on both the original and TLS-wrapper legs. Defaults to `null`. See [Authenticating at the Proxy](#authenticating-at-the-proxy).                                                                                                                                                                    |
+| `secure`                        | `{ ssl: boolean }` \| `null`                                               | For `protocol: null`, whether the original port is safe to expose on untrusted networks and whether it speaks TLS itself. See [Choosing `secure`](#choosing-secure).                                                                                                                                         |
 
 Omitting `proxy` inherits the protocol's default: enabled for `http`, `https`, `ws`, and `wss`, otherwise `null`. Set `proxy: null` to forward traffic without HTTP handling. An explicit object enables HTTP proxying for any protocol and merges partial settings with the defaults. The service must speak HTTP on that binding; proxying does not translate other application protocols. Setting `proxy: { addXForwardedHeaders: false, auth: null }` retains HTTP parsing.
 
@@ -233,7 +234,7 @@ HTTP proxying and TLS termination are separate: `proxy` describes HTTP handling,
 
 Both HTTP-proxied legs connect to the container from StartOS, rather than preserving the client's TCP source address. With forwarded-header generation enabled, applications identify the client through `X-Forwarded-For`.
 
-The HTTP proxy strips client-supplied `X-Forwarded-*` values even when header generation is disabled. TLS legs generate `X-Forwarded-Proto: https`; plaintext legs strip that header and generate no replacement. Treat a missing header as plaintext rather than trusting a client-provided scheme.
+The HTTP proxy strips client-supplied `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `True-Client-IP` and `CF-Connecting-IP` values even when header generation is disabled. TLS legs generate `X-Forwarded-Proto: https`; plaintext legs strip that header and generate no replacement. Treat a missing header as plaintext rather than trusting a client-provided scheme.
 
 An `addSsl` binding on any port can carry a Let's Encrypt certificate — issuance is per name, not per port. The user's side of that is one extra requirement: Let's Encrypt validates on port `443` whatever port you bind, so StartOS asks their gateway to route `443` for the domain as well. On a gateway that cannot do it automatically they forward `443` by hand. Worth a line in your instructions for an interface on a non-standard port that users will reach from software validating against public roots — an Electrum client, say.
 
@@ -380,6 +381,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
     internalStartPort: 49152,
     externalStartPort: 49152, // may differ; the forward maps by offset
     numberOfPorts: 100, // 2–500 contiguous ports
+    transport: ['udp'],
   })
 
   await range.export(
@@ -393,7 +395,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
 })
 ```
 
-A range binds **TCP + UDP** together and exposes **exactly one** `api` service interface spanning the whole range. The interface is deliberately restricted compared to `createInterface`: it is always `type: 'api'` and has **no** `masked`, `username`, `path`, `query`, or `schemeOverride`. The one extra option is an optional `scheme` — a transport prefix for protocols addressed as `scheme://host:port`, e.g. `tcp`:
+A range binds **TCP + UDP** by default. Set `transport: ['tcp']` or `transport: ['udp']` to forward one protocol, or `transport: ['tcp', 'udp']` to select both. A bare `'tcp'` or `'udp'` is accepted as a singleton set. Empty sets are rejected; duplicate protocols are deduplicated. This declaration is independent of the interface's URL scheme. A range exposes **exactly one** `api` service interface spanning the whole range. The interface is deliberately restricted compared to `createInterface`: it is always `type: 'api'` and has **no** `masked`, `username`, `path`, `query`, or `schemeOverride`. The one extra option is an optional `scheme` — a transport prefix for protocols addressed as `scheme://host:port`, e.g. `tcp`:
 
 ```typescript
 const feeds = sdk.MultiHost.of(effects, 'feeds')
@@ -427,7 +429,7 @@ Each internal port a host currently binds belongs to one claim. A `bindPortRange
 
 `setupInterfaces()` ends every pass by **disabling** each binding it did not just declare — it does not delete it. Disabling is the right default: it keeps the row, the external port number, and the user's per-address choices, so a binding your package declares conditionally comes back at the same address they already bookmarked.
 
-The cost is that a binding you stop declaring **for good** stays behind. It keeps its external port claimed for as long as your service is installed, it keeps recomputing its addresses, and a dependency resolving it through `getBridgeAddress` still gets a `10.0.3.1:<port>` that nothing listens on. Retire it explicitly:
+The cost is that a binding you stop declaring **for good** stays behind. It keeps its external port claimed for as long as your service is installed, it keeps recomputing its addresses, and a dependency resolving it through `getBridgeAddress` still gets a `startos.internal:<port>` that nothing listens on. Retire it explicitly:
 
 ```typescript
 await sdk.MultiHost.of(effects, 'ui-multi').retire() // the whole host
@@ -554,7 +556,7 @@ const origin = await multi.bindPort(10009, {
 
 StartOS still fronts the port with one of its TLS listeners, but that listener pipes the raw TLS stream through instead of terminating it, so nothing about the handshake is rewritten. The container sees the client's real source address when StartOS routes its replies. The listener routes on the client's TLS ClientHello, so the first bytes a client sends must be one: a protocol that opens in plaintext and upgrades in-band is dropped here, and its port is `ssl: false`.
 
-The listener routes by the name the client asks for (its TLS SNI). It answers for the names enabled on the binding — its domains and the server's `.local` — and for a client that asks for no name or an IP address. It refuses every other name before the connection reaches your container. A daemon whose certificate carries a fixed name that its clients ask for binds the port `secure: { ssl: false }` instead: StartOS forwards the TCP stream untouched, whatever the name, and the daemon's TLS still runs end to end.
+The listener routes by the name the client asks for (its TLS SNI). It answers for the names enabled on the binding — its domains, the server's `.local` and `startos.internal` — and for a client that asks for no name or an IP address. It refuses every other name before the connection reaches your container. A daemon whose certificate carries a fixed name that its clients ask for binds the port `secure: { ssl: false }` instead: StartOS forwards the TCP stream untouched, whatever the name, and the daemon's TLS still runs end to end.
 
 ### When to use it
 
@@ -583,12 +585,12 @@ For unproxied service TLS, StartOS preserves the client source IP when it routes
 
 **The SANs are the whole contract.** Nothing rewrites the handshake, so the certificate must be valid for every address a client actually dials — there is no proxy to paper over a mismatch:
 
-- `sdk.getOsIp` (`10.0.3.1`) — the bridge, where other services reach you
+- `startos.internal` and `sdk.getOsIp` (`10.0.3.1`) — the bridge, where other services reach you
 - `127.0.0.1` — your own subcontainers, which share the service's network namespace
 - `sdk.getContainerIp` — the container itself
 - **every address the interface is published at** — LAN IPs, the server's `.local` name, private and public domains, and any onion a plugin has exported
 
-Those three constants are the internal half, and naming only them is the mistake to avoid: an off-box client dialing the LAN address or the `.local` name gets a certificate matching none of them. Take the external half from the **binding**, so it follows the addresses the operator adds and removes:
+Those internal names are half the set, and naming only them is the mistake to avoid: an off-box client dialing the LAN address or the `.local` name gets a certificate matching none of them. Take the external half from the **binding**, so it follows the addresses the operator adds and removes:
 
 ```typescript
 export const setupCerts = sdk.setupOnInit(async effects => {
@@ -606,7 +608,7 @@ export const setupCerts = sdk.setupOnInit(async effects => {
     )
     .const()
 
-  const hostnames = [await sdk.getContainerIp(effects).const(), '127.0.0.1', await sdk.getOsIp(effects), ...served]
+  const hostnames = ['startos.internal', await sdk.getContainerIp(effects).const(), '127.0.0.1', await sdk.getOsIp(effects), ...served]
   const cert = (await sdk.getSslCertificate(effects, hostnames).const()).join('')
   const key = await sdk.getSslKey(effects, { hostnames })
   await writeFile('/media/startos/volumes/main/tls.cert', cert)
@@ -644,6 +646,10 @@ On a raw-TCP binding (`protocol: null`), `secure` says whether the protocol is s
 **A daemon behind a binding without `proxy` must listen on IPv6 as well as IPv4.** That is raw TCP — with or without `addSsl` — and TLS passthrough. On every port of such a binding, StartOS connects to your container in the client's own address family: an IPv6 client, LAN or public, reaches the container's IPv6 address on the internal port. A daemon bound to `0.0.0.0` refuses every IPv6 connection, so each IPv6 address the user sees for the interface is dead.
 
 Bind the wildcard both families answer on: `::` (or `[::]:<port>`), which accepts IPv4 too unless the daemon sets `IPV6_V6ONLY`, or the daemon's own all-families form — lightningd's empty host, `bind-addr=:9735`. Spellings differ per daemon, and some accept only an IPv4 literal; check its documentation, and where it has a separate IPv6 option, set that as well.
+
+A single dual-stack socket presents IPv4 clients to the daemon as IPv4-mapped addresses (`::ffff:192.0.2.1`). Where the daemon compares client addresses against stored or configured IPv4 data — bans, allowlists, account IP locks — bind IPv4 and IPv6 as separate sockets if it offers that, rather than one `::` socket.
+
+When the daemon cannot listen on IPv6 at all, or only on a single dual-stack socket that would break those comparisons, leave it on IPv4 and say so in `README.md`: the interface listens on IPv4 only because of the upstream limitation, StartOS still lists its IPv6 addresses, and connections to them are refused. Don't add a relay in front of it — an IPv4 socket cannot receive an IPv6 client's address, so every IPv6 client would reach the daemon as the relay.
 
 An HTTP-proxied binding, with or without `addSsl`, reaches your container over IPv4, so a `0.0.0.0` listener behind it loses nothing.
 
@@ -685,7 +691,7 @@ const apiOrigin = await apiMulti.bindPort(apiPort, {
 | `tokens` (bearer)     | `Array<string>`                 | Accepted bearer tokens. Any match passes.                                                                                                                            |
 | `realm`               | `string` \| `null`              | Realm advertised in the 401 `WWW-Authenticate` challenge. Defaults to `"StartOS"`. Use a stable realm across bindings that share credentials so browsers reuse them. |
 
-The gate applies to every HTTP request on both the original and TLS-wrapper legs, including bridge and other enabled plaintext addresses, whenever HTTP proxying is enabled.
+The gate applies to every HTTP request on both the original and TLS-wrapper legs, including bridge and other enabled plaintext addresses, whenever HTTP proxying is enabled. With Basic authentication, a WebSocket or other upgrade request, or one using any method other than `GET`, `HEAD`, `OPTIONS` or `TRACE`, gets `403 Forbidden` when its `Origin` differs from the connection's scheme, host or effective port, or its `Sec-Fetch-Site` is anything but `same-origin` or `none`, so a page on another site cannot reuse the browser's cached credentials. A request carrying neither header passes, as does `Origin: null` alongside `Sec-Fetch-Site: same-origin`. Bearer gates admit valid tokens regardless of `Origin` or `Sec-Fetch-Site`. Omitted ports mean `80` for plaintext connections and `443` for TLS connections, independently of forwarded-header generation.
 
 **The gate covers every address the binding publishes, including its plaintext [bridge address](./service-to-service.md#the-host-bridge).** A service that depends on you is challenged like any other client, so if one must reach a gated binding, give it a credential — see [Admitting dependent services](#admitting-dependent-services).
 
