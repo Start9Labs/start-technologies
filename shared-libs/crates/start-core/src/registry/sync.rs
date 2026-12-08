@@ -535,16 +535,11 @@ fn installed_versions(db: &DatabaseModel) -> Result<BTreeMap<PackageId, Installe
             PackageStateMatchModelRef::Installed(_) | PackageStateMatchModelRef::Updating(_)
         ) {
             let manifest = entry.as_state_info().as_manifest(ManifestPreference::Old);
-            let version = manifest.as_version().de()?;
-            let data_version = manifest
-                .as_data_version()
-                .de()?
-                .unwrap_or_else(|| version.clone());
             installed.insert(
                 id,
                 InstalledVersion {
-                    version,
-                    data_version,
+                    version: manifest.as_version().de()?,
+                    data_version: manifest.data_version()?,
                 },
             );
         }

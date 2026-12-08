@@ -50,6 +50,15 @@ pub struct Manifest {
 
 rpc_toolkit::reflect_ts!(Manifest);
 rpc_toolkit::ts_export!(Manifest, namespaces = [""]);
+
+impl Model<Manifest> {
+    pub(crate) fn data_version(&self) -> Result<VersionString, Error> {
+        self.as_data_version()
+            .de()?
+            .map_or_else(|| self.as_version().de(), Ok)
+    }
+}
+
 impl Manifest {
     /// Authored data version used for lifecycle and migration targets.
     pub fn data_version(&self) -> &VersionString {

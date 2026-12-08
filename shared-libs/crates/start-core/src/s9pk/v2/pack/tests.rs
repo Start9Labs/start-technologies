@@ -560,6 +560,7 @@ async fn pack_uses_bundle_preview_label_only_on_preview_branches() {
         ("refs/heads/next", true, "1.0.0:0", None),
     ] {
         let mut bundle = MANIFEST.to_owned();
+        bundle.push_str("module.exports.manifest.osVersion = '0.4.2.1';\n");
         if offers_preview {
             bundle.push_str("module.exports.manifest.buildPreviewVersion = '1.0.0:0-pre';\n");
         }
@@ -604,6 +605,15 @@ async fn pack_uses_bundle_preview_label_only_on_preview_branches() {
         assert_eq!(
             manifest.data_version().as_str(),
             "1.0.0:0",
+            "{branch_ref}, offers_preview={offers_preview}"
+        );
+        assert_eq!(
+            manifest.metadata.os_version.to_string(),
+            if expected_data_version.is_some() {
+                "0.4.3"
+            } else {
+                "0.4.2.1"
+            },
             "{branch_ref}, offers_preview={offers_preview}"
         );
     }
