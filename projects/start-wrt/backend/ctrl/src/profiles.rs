@@ -3960,6 +3960,113 @@ fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> S
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
+/// fw4 loads it into its table, where its chain runs ahead of fw4's forward
+/// chain.
+const BLACKOUT_INCLUDE: &str = "/usr/share/nftables.d/table-pre/14-startwrt-wan-blackout.nft";
+
+/// fw4's forward chain offloads and accepts established flows before any
+/// zone rule.
+const BLACKOUT_CHAIN: &str = "\
+chain startwrt_wan_blackout {
+\ttype filter hook forward priority filter - 1; policy accept;
+";
+
+fn blackout_include_path(ctx: &impl CtrlContext) -> PathBuf {
+    if ctx.effectful() {
+        PathBuf::from(BLACKOUT_INCLUDE)
+    } else {
+        ctx.uci_root().join("wan-blackout.nft")
+    }
+}
+
+/// Unknown networks have no device.
+fn zone_devices(
+    firewall: &uciedit::Config<'_>,
+    zone: &str,
+    l3_devices: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    firewall
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<FirewallZone>().ok())
+        .filter(|z| z.name == zone)
+        .flat_map(|z| z.network)
+        .filter_map(|network| l3_devices.get(&network).cloned())
+        .collect()
+}
+
+fn nft_names(names: &BTreeSet<String>) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    format!("{{ {} }}", quoted.join(", "))
+}
+
+/// Ends each blacked-out profile's flows toward its egress, those already
+/// open included. Inbound port forwards keep flowing. Empty without a
+/// blackout.
+fn blackout_include(
+    firewall: &uciedit::Config<'_>,
+    blocked: &BTreeMap<String, String>,
+    l3_devices: &BTreeMap<String, String>,
+) -> String {
+    let nameable = |name: &String| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
+    };
+    let mut rules = String::new();
+    for (interface, egress) in blocked {
+        let zone = find_zone_for_interface(firewall, interface);
+        let mut profile = zone_devices(firewall, &zone, l3_devices);
+        profile.extend(l3_devices.get(interface).cloned());
+        profile.retain(nameable);
+        let mut egress = zone_devices(firewall, egress, l3_devices);
+        egress.retain(nameable);
+        if profile.is_empty() || egress.is_empty() {
+            continue;
+        }
+        let (profile, egress) = (nft_names(&profile), nft_names(&egress));
+        let comment = format!("comment \"!startwrt: {interface} WAN blackout\"");
+        rules.push_str(&format!(
+            "\tiifname {profile} oifname {egress} ct direction original meta l4proto tcp counter reject with tcp reset {comment}\n\
+             \tiifname {profile} oifname {egress} ct direction original counter reject {comment}\n\
+             \tiifname {egress} oifname {profile} ct direction reply counter drop {comment}\n"
+        ));
+    }
+    if rules.is_empty() {
+        return rules;
+    }
+    format!("{BLACKOUT_CHAIN}{rules}}}\n")
+}
+
+/// Removes the include for an empty ruleset. Returns whether it changed.
+async fn write_blackout_include(path: &Path, ruleset: &str) -> Result<bool, Error> {
+    let current = tokio::fs::read_to_string(path).await.unwrap_or_default();
+    if current == ruleset {
+        return Ok(false);
+    }
+    let fs_err = |e: std::io::Error| {
+        Error::new(
+            eyre!("write {}: {e}", path.display()),
+            ErrorKind::Filesystem,
+        )
+    };
+    if ruleset.is_empty() {
+        return match tokio::fs::remove_file(path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fs_err(e)),
+            _ => Ok(true),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await.map_err(fs_err)?;
+    }
+    // A torn include fails the whole ruleset.
+    let tmp = path.with_extension("nft.tmp");
+    tokio::fs::write(&tmp, ruleset).await.map_err(fs_err)?;
+    tokio::fs::rename(&tmp, path).await.map_err(fs_err)?;
+    Ok(true)
+}
+
 /// Run by cron at every WAN-schedule window boundary.
 pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     evaluate_and_apply_schedules(&ctx).await
@@ -4010,11 +4117,21 @@ async fn apply_schedules(
         place_blackout(&mut firewall, interface, &zone, egress)?;
     }
 
-    if firewall.dump_str() == before {
-        return Ok(());
+    let l3_devices = if blocked.is_empty() {
+        BTreeMap::new()
+    } else {
+        ctx.l3_devices()
+    };
+    let ruleset = blackout_include(&firewall, &blocked, &l3_devices);
+    let firewall_changed = firewall.dump_str() != before;
+    if firewall_changed {
+        crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
+        firewall_file.dump(&firewall).await?;
     }
-    crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
-    firewall_file.dump(&firewall).await?;
+    let include = write_blackout_include(&blackout_include_path(ctx), &ruleset).await;
+    if !firewall_changed && !matches!(include, Ok(true)) {
+        return include.map(|_| ());
+    }
     drop(profiles_file);
     // fw4 takes a shared lock when reading through libuci.
     drop(firewall_file);
@@ -4025,7 +4142,7 @@ async fn apply_schedules(
             .map_err(|e| Error::new(eyre!("reloading firewall: {e}"), ErrorKind::Network))?;
     }
 
-    Ok(())
+    include.map(|_| ())
 }
 
 /// Returns (day_of_week 0=Sun..6=Sat, minutes_since_midnight).
@@ -4323,6 +4440,17 @@ config dhcp 'iot'
         }
         fn effectful(&self) -> bool {
             false
+        }
+        fn l3_devices(&self) -> BTreeMap<String, String> {
+            [
+                ("lan", "br-lan.99"),
+                ("guest", "br-lan.101"),
+                ("wan", "eth1"),
+                ("wg_test", "wg_test"),
+            ]
+            .into_iter()
+            .map(|(network, device)| (network.into(), device.into()))
+            .collect()
         }
     }
 
@@ -4711,7 +4839,9 @@ config wifi-vlan
         setup_configs(dir.path());
         schedule_profile(dir.path(), "101", GUEST_WINDOW);
 
-        let writer = LockedConfig::open(dir.path().join("firewall")).await.unwrap();
+        let writer = LockedConfig::open(dir.path().join("firewall"))
+            .await
+            .unwrap();
         let clock = std::cell::Cell::new(INSIDE_GUEST_WINDOW);
         let apply = apply_schedules(&ctx, async { Ok(clock.get()) });
         tokio::pin!(apply);
@@ -4827,6 +4957,62 @@ config wifi-vlan
         assert!(rules.iter().all(|(name, _)| name != "sched_guest"));
     }
 
+    /// fw4 accepts established flows before any zone rule, so a blackout also
+    /// needs a chain of its own ahead of fw4's forward chain.
+    #[tokio::test]
+    async fn blackout_ends_connections_opened_before_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let include = dir.path().join("wan-blackout.nft");
+
+        apply_schedules_at(&ctx, OUTSIDE_GUEST_WINDOW)
+            .await
+            .unwrap();
+        assert!(!include.exists());
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&include).unwrap(),
+            "\
+chain startwrt_wan_blackout {
+\ttype filter hook forward priority filter - 1; policy accept;
+\tiifname { \"br-lan.101\" } oifname { \"eth1\" } ct direction original meta l4proto tcp counter reject with tcp reset comment \"!startwrt: guest WAN blackout\"
+\tiifname { \"br-lan.101\" } oifname { \"eth1\" } ct direction original counter reject comment \"!startwrt: guest WAN blackout\"
+\tiifname { \"eth1\" } oifname { \"br-lan.101\" } ct direction reply counter drop comment \"!startwrt: guest WAN blackout\"
+}
+"
+        );
+
+        apply_schedules_at(&ctx, OUTSIDE_GUEST_WINDOW)
+            .await
+            .unwrap();
+        assert!(!include.exists());
+    }
+
+    /// Without a device for either side the firewall rule alone applies.
+    #[test]
+    fn blackout_include_skips_profiles_without_devices() {
+        let arena = Arena::new();
+        let firewall = uciedit::Config::parse_str(
+            &arena,
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\nconfig zone\n\toption name 'vlan_guest'\n\tlist network 'guest'\n",
+        )
+        .unwrap();
+        let blocked = BTreeMap::from([("guest".to_string(), "wan".to_string())]);
+        let only = |network: &str, device: &str| BTreeMap::from([(network.into(), device.into())]);
+        assert_eq!(blackout_include(&firewall, &blocked, &BTreeMap::new()), "");
+        assert_eq!(
+            blackout_include(&firewall, &blocked, &only("guest", "br-lan.101")),
+            ""
+        );
+        assert_eq!(
+            blackout_include(&firewall, &blocked, &only("wan", "eth1")),
+            ""
+        );
+    }
+
     /// A blackout an earlier release appended behind the Whitelist moves ahead
     /// of it, and an evaluation with nothing to change writes nothing.
     #[tokio::test]
@@ -4848,12 +5034,12 @@ config wifi-vlan
         assert_eq!(rules[0], ("sched_guest".to_string(), guest_blackout("wan")));
         assert_eq!(rules.len(), 3);
 
-        let settled = std::fs::metadata(&firewall).unwrap().modified().unwrap();
+        let modified =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        let include = dir.path().join("wan-blackout.nft");
+        let settled = (modified(&firewall), modified(&include));
         apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
-        assert_eq!(
-            std::fs::metadata(&firewall).unwrap().modified().unwrap(),
-            settled
-        );
+        assert_eq!((modified(&firewall), modified(&include)), settled);
     }
 
     #[tokio::test]
@@ -4869,7 +5055,7 @@ config wifi-vlan
             ..whitelisted_guest(&["1.1.1.1"])
         };
         set(
-            ctx,
+            ctx.clone(),
             DeserializeStdin(ProfileSetRequest {
                 profile,
                 force: false,
@@ -4890,6 +5076,11 @@ config wifi-vlan
             ]
         );
         assert_eq!(rules[0].1, guest_blackout("vpn_wg_test"));
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        let include = std::fs::read_to_string(dir.path().join("wan-blackout.nft")).unwrap();
+        assert!(include.contains("oifname { \"wg_test\" }"), "{include}");
+        assert!(!include.contains("eth1"), "{include}");
     }
 
     /// A blackout takes the hairpin from a Whitelist naming the WAN address.

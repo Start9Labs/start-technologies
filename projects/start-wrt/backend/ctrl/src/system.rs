@@ -296,6 +296,40 @@ pub(crate) fn read_wan_ipv4_networks() -> Option<Vec<ipnet::Ipv4Net>> {
     Some(crate::subnets::parse_ubus_ipv4(&json))
 }
 
+/// Empty when ubus is unavailable.
+pub(crate) fn l3_devices() -> std::collections::BTreeMap<String, String> {
+    let Ok(out) = StdCommand::new("ubus")
+        .args(["call", "network.interface", "dump"])
+        .output()
+    else {
+        return Default::default();
+    };
+    if !out.status.success() {
+        return Default::default();
+    }
+    serde_json::from_slice(&out.stdout)
+        .map(|dump| parse_l3_devices(&dump))
+        .unwrap_or_default()
+}
+
+/// Reads a `network.interface dump` reply the way fw4 does: the layer-3
+/// device, else the configured one.
+fn parse_l3_devices(dump: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    dump.get("interface")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|iface| {
+            let name = iface.get("interface")?.as_str()?;
+            let device = iface
+                .get("l3_device")
+                .or_else(|| iface.get("device"))?
+                .as_str()?;
+            Some((name.to_string(), device.to_string()))
+        })
+        .collect()
+}
+
 pub async fn get_wan_ipv6s() -> Result<Vec<Ipv6Addr>, Error> {
     let stdout = match tokio::process::Command::new("ubus")
         .args(["call", "network.interface.wan6", "status"])
@@ -1093,6 +1127,24 @@ mod tests {
         fn effectful(&self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn l3_devices_prefer_the_layer_3_device() {
+        let dump = serde_json::json!({ "interface": [
+            { "interface": "wan", "up": true, "l3_device": "pppoe-wan", "device": "eth1" },
+            { "interface": "wg_vpn", "up": false, "device": "wg_vpn" },
+            { "interface": "guest", "up": true, "l3_device": "br-lan.101", "device": "br-lan.101" },
+            { "interface": "loopback6", "up": false },
+        ]});
+        assert_eq!(
+            parse_l3_devices(&dump).into_iter().collect::<Vec<_>>(),
+            [
+                ("guest".to_string(), "br-lan.101".to_string()),
+                ("wan".to_string(), "pppoe-wan".to_string()),
+                ("wg_vpn".to_string(), "wg_vpn".to_string()),
+            ]
+        );
     }
 
     #[tokio::test]
