@@ -1637,7 +1637,7 @@ export const AuthKeys: z.ZodRecord<z.ZodString, typeof Session> =
  */
 export const AutomaticPortUse: z.ZodObject<{
   /**
-   * Name of one of its UCI sections.
+   * Opaque row ID, stable when the mapping gains or loses a transport.
    */
   id: z.ZodString
   /**
@@ -1660,8 +1660,8 @@ export const AutomaticPortUse: z.ZodObject<{
   public_ports: z.ZodString
   protocol: typeof Protocol
   /**
-   * Seconds until the last of its leases expires if not renewed (None when
-   * the daemon isn't tracking any yet, e.g. right after boot).
+   * Seconds until the last lease expires if not renewed. None if any lease
+   * is untracked.
    */
   expires_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   /**
@@ -1670,10 +1670,11 @@ export const AutomaticPortUse: z.ZodObject<{
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   /**
-   * Name of one of its UCI sections.
+   * Opaque row ID, stable when the mapping gains or loses a transport.
    */
   id: z.string().meta({
-    description: 'Name of one of its UCI sections.',
+    description:
+      'Opaque row ID, stable when the mapping gains or loses a transport.',
   }),
   /**
    * Which mechanism created it ("PCP", "UPnP", or "SNI").
@@ -1710,8 +1711,8 @@ export const AutomaticPortUse: z.ZodObject<{
   }),
   protocol: Protocol,
   /**
-   * Seconds until the last of its leases expires if not renewed (None when
-   * the daemon isn't tracking any yet, e.g. right after boot).
+   * Seconds until the last lease expires if not renewed. None if any lease
+   * is untracked.
    */
   expires_secs: z
     .int()
@@ -1719,7 +1720,7 @@ export const AutomaticPortUse: z.ZodObject<{
     .default(() => null)
     .meta({
       description:
-        "Seconds until the last of its leases expires if not renewed (None when\nthe daemon isn't tracking any yet, e.g. right after boot).",
+        'Seconds until the last lease expires if not renewed. None if any lease\nis untracked.',
     }),
   /**
    * Hostname for an SNI route; absent for plain forwards.
