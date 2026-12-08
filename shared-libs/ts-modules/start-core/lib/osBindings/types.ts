@@ -532,6 +532,16 @@ export type SharedVolumeId = z.output<typeof schemas.SharedVolumeId>
  * A 32-character uppercase base32 volume identity.
  */
 export type SharedVolumeIdInput = z.input<typeof schemas.SharedVolumeId>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKind = z.output<typeof schemas.SharedVolumeKind>
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export type SharedVolumeKindInput = z.input<typeof schemas.SharedVolumeKind>
 export type SharedVolumeUnavailableReason = z.output<
   typeof schemas.SharedVolumeUnavailableReason
 >
@@ -767,12 +777,6 @@ export type CreateNotificationParams = z.output<
 >
 export type CreateNotificationParamsInput = z.input<
   typeof schemas.CreateNotificationParams
->
-export type CreateSubcontainerFsParams = z.output<
-  typeof schemas.CreateSubcontainerFsParams
->
-export type CreateSubcontainerFsParamsInput = z.input<
-  typeof schemas.CreateSubcontainerFsParams
 >
 export type CurrentDependencyKind = z.output<
   typeof schemas.CurrentDependencyKind
@@ -1310,6 +1314,16 @@ export type VersionSignerParamsInput = z.input<
 >
 export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePath = z.output<typeof schemas.VolumePath>
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
 export type WifiInfo = z.output<typeof schemas.WifiInfo>
 export type WifiInfoInput = z.input<typeof schemas.WifiInfo>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>
@@ -1354,6 +1368,12 @@ export type ConversionJob = z.output<typeof schemas.ConversionJob>
  * Latest observed conversion attempt for one target/server backup.
  */
 export type ConversionJobInput = z.input<typeof schemas.ConversionJob>
+export type CreateSubcontainerFsParams = z.output<
+  typeof schemas.CreateSubcontainerFsParams
+>
+export type CreateSubcontainerFsParamsInput = z.input<
+  typeof schemas.CreateSubcontainerFsParams
+>
 export type CurrentDependencyInfo = z.output<
   typeof schemas.CurrentDependencyInfo
 >
