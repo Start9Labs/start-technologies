@@ -255,6 +255,23 @@ impl Model<PackageInfo> {
 }
 
 impl Model<PackageIndex> {
+    /// Renames a registry's legacy `sourceVersion` to `canMigrateFrom` in the named packages'
+    /// versions, or in every package's without names.
+    pub(in crate::registry) fn adopt_legacy_migration_sources(
+        &mut self,
+        ids: Option<&BTreeSet<PackageId>>,
+    ) -> Result<(), Error> {
+        for (id, package) in self.as_packages_mut().as_entries_mut()? {
+            if ids.is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            for (_, info) in package.as_versions_mut().as_entries_mut()? {
+                info.adopt_legacy_migration_source();
+            }
+        }
+        Ok(())
+    }
+
     /// The requester's tier over a version of a package, or over the whole package without one,
     /// before s9pk reader lists.
     pub fn tier(
@@ -440,18 +457,29 @@ rpc_toolkit::reflect_ts!(PackageMetadata);
 #[derive(Debug, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
 #[model = "Model<Self>"]
+/// A field taken from the manifest keeps the manifest's name.
 pub struct PackageVersionInfo {
     #[serde(flatten)]
     pub metadata: PackageMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<PackageIcon>,
     pub dependency_metadata: BTreeMap<PackageId, DependencyMetadata>,
-    pub source_version: Option<VersionRange>,
+    /// The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+    #[serde(alias = "sourceVersion")]
+    pub can_migrate_from: Option<VersionRange>,
+    /// The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+    /// to. Omitted from the registry response until recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_migrate_to: Option<VersionRange>,
     pub s9pks: Vec<(HardwareRequirements, RegistryAsset<MerkleArchiveCommitment>)>,
 }
 
 rpc_toolkit::reflect_ts!(PackageVersionInfo);
 rpc_toolkit::ts_export!(PackageVersionInfo, namespaces = [""]);
+
+const CAN_MIGRATE_FROM_KEY: &str = "canMigrateFrom";
+const LEGACY_CAN_MIGRATE_FROM_KEY: &str = "sourceVersion";
+
 impl PackageVersionInfo {
     pub async fn from_s9pk<S: FileSource + Clone>(
         s9pk: &S9pk<S>,
@@ -482,7 +510,8 @@ impl PackageVersionInfo {
             metadata: manifest.metadata.clone(),
             icon,
             dependency_metadata,
-            source_version: Some(manifest.can_migrate_from.clone()),
+            can_migrate_from: Some(manifest.can_migrate_from.clone()),
+            can_migrate_to: Some(manifest.can_migrate_to.clone()),
             s9pks: vec![(
                 manifest.hardware_requirements.clone(),
                 RegistryAsset {
@@ -503,10 +532,22 @@ impl PackageVersionInfo {
             asset.signatures.retain(|key, _| keys.contains(key));
         }
     }
+    /// Rejects conflicting known migration ranges for artifacts of the same version.
     /// A matching s9pk takes the other's URLs and access when replacing URLs, and keeps its own
     /// access otherwise.
     pub fn merge_with(&mut self, other: Self, replace_urls: bool) -> Result<(), Error> {
-        if self.metadata != other.metadata {
+        let migration_ranges_conflict = [
+            (&self.can_migrate_from, &other.can_migrate_from),
+            (&self.can_migrate_to, &other.can_migrate_to),
+        ]
+        .into_iter()
+        .any(|(indexed, incoming)| {
+            indexed
+                .as_ref()
+                .zip(incoming.as_ref())
+                .is_some_and(|(indexed, incoming)| indexed != incoming)
+        });
+        if self.metadata != other.metadata || migration_ranges_conflict {
             return Err(Error::new(
                 color_eyre::eyre::eyre!("{}", t!("registry.package.index.metadata-mismatch")),
                 ErrorKind::InvalidRequest,
@@ -527,6 +568,8 @@ impl PackageVersionInfo {
                 ErrorKind::InvalidRequest,
             ));
         }
+        self.can_migrate_from = self.can_migrate_from.take().or(other.can_migrate_from);
+        self.can_migrate_to = self.can_migrate_to.take().or(other.can_migrate_to);
         for (hw_req, asset) in other.s9pks {
             if let Some((_, matching)) = self
                 .s9pks
@@ -590,6 +633,23 @@ impl PackageVersionInfo {
     }
 }
 impl Model<PackageVersionInfo> {
+    pub(in crate::registry) fn project_legacy_migration_source(&mut self) {
+        if let Some(fields) = self.as_value_mut().as_object_mut()
+            && let Some(range) = fields.remove(CAN_MIGRATE_FROM_KEY)
+        {
+            fields.insert(LEGACY_CAN_MIGRATE_FROM_KEY.into(), range);
+        }
+    }
+
+    /// A legacy `sourceVersion` replaces any `canMigrateFrom` beside it.
+    fn adopt_legacy_migration_source(&mut self) {
+        if let Some(fields) = self.as_value_mut().as_object_mut()
+            && let Some(range) = fields.remove(LEGACY_CAN_MIGRATE_FROM_KEY)
+        {
+            fields.insert(CAN_MIGRATE_FROM_KEY.into(), range);
+        }
+    }
+
     /// Filters this package version for compatibility with the given device.
     /// Returns false if the package is incompatible (should be removed).
     /// Modifies s9pks in place to only include compatible variants.
@@ -888,7 +948,7 @@ pub(crate) mod tests {
             "donationUrl": null,
             "sdkVersion": null,
             "dependencyMetadata": {},
-            "sourceVersion": null,
+            "canMigrateFrom": null,
             "s9pks": [[
                 { "device": [], "ram": null, "arch": ["x86_64"] },
                 {
@@ -956,6 +1016,54 @@ pub(crate) mod tests {
             },
         )]
         .into()
+    }
+
+    #[test]
+    fn merging_fills_can_migrate_to_once() {
+        let (_, mut info) = version_info_signed_by(1);
+        assert_eq!(info.can_migrate_to, None);
+        assert!(
+            serde_json::to_value(&info)
+                .unwrap()
+                .get("canMigrateTo")
+                .is_none()
+        );
+
+        let (_, mut readded) = version_info_signed_by(1);
+        readded.can_migrate_to = Some("^32".parse().unwrap());
+        info.merge_with(readded, false).unwrap();
+        assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
+        assert_eq!(
+            serde_json::to_value(&info).unwrap()["canMigrateTo"],
+            serde_json::to_value("^32".parse::<VersionRange>().unwrap()).unwrap()
+        );
+
+        let (_, older_entry) = version_info_signed_by(1);
+        info.merge_with(older_entry, true).unwrap();
+        assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
+    }
+
+    #[test]
+    fn merge_rejects_an_archive_with_a_conflicting_migration_range() {
+        let (_, mut info) = version_info_signed_by(1);
+        info.can_migrate_from = Some(VersionRange::None);
+        info.can_migrate_to = Some(VersionRange::None);
+        let commitment = info.s9pks[0].1.commitment.clone();
+
+        for (can_migrate_from, can_migrate_to) in [
+            (VersionRange::Any, VersionRange::None),
+            (VersionRange::None, VersionRange::Any),
+        ] {
+            let (_, mut replacement) = version_info_signed_by(1);
+            replacement.s9pks[0].1.commitment.root_maxsize += 1;
+            replacement.can_migrate_from = Some(can_migrate_from);
+            replacement.can_migrate_to = Some(can_migrate_to);
+
+            assert!(info.merge_with(replacement, true).is_err());
+            assert_eq!(info.s9pks[0].1.commitment, commitment);
+            assert_eq!(info.can_migrate_from, Some(VersionRange::None));
+            assert_eq!(info.can_migrate_to, Some(VersionRange::None));
+        }
     }
 
     #[test]
