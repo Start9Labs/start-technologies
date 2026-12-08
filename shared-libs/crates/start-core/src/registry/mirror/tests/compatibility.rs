@@ -166,7 +166,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
         (&new_view, "canMigrateFrom", "sourceVersion"),
     ] {
         let info = &view["package"]["packages"]["public"]["versions"]["1.0.0:0"];
-        assert_eq!(info[expected], json!(">=0.9.0:0"));
+        assert_eq!(info[expected], imbl_value::ord_json!(">=0.9.0:0"));
         assert!(info.get(absent).is_none());
     }
     assert_eq!(

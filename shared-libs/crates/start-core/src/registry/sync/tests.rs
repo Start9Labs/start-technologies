@@ -486,7 +486,7 @@ fn package_selection_honors_a_legacy_range_in_dumps_and_revisions() {
     let mut db = database();
     let device = device();
     let view = RegistryView::new(&device);
-    let mut snapshot = to_value(&index()).unwrap();
+    let mut snapshot = to_ord_value(&index()).unwrap();
     let fields = snapshot["package"]["packages"]["test"]["versions"]["2.0.0:0"]
         .as_object_mut()
         .unwrap();
@@ -504,7 +504,7 @@ fn package_selection_honors_a_legacy_range_in_dumps_and_revisions() {
 
     let updated = SubscriptionEvent::Revision(revision(
         2,
-        json!([{
+        imbl_value::ord_json!([{
             "op": "replace", "path": "/package/packages/test/versions/2.0.0:0/sourceVersion",
             "value": ">=1.0.0",
         }]),

@@ -22,7 +22,7 @@ use crate::registry::package::get::{
     GetPackageParams, GetPackageResponse, GetPackageResponseFull, PackageDetailLevel,
 };
 use crate::registry::package::icon::{icons_dir, load_icon};
-use crate::registry::package::index::PackageVersionInfo;
+use crate::registry::package::index::{PackageVersionInfo, project_legacy_migration_source};
 use crate::s9pk::manifest::LocaleString;
 use crate::util::VersionString;
 use crate::util::lshw::LshwDevice;
@@ -304,7 +304,7 @@ impl WireCompatibility {
         }
         if self.legacy_source_version {
             for info in package_version_infos(method, params, res) {
-                Model::<PackageVersionInfo>::value_as_mut(info).project_legacy_migration_source();
+                project_legacy_migration_source(info);
             }
         }
         if self.legacy_os_notes {
