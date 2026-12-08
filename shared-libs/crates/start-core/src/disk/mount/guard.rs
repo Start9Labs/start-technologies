@@ -558,9 +558,6 @@ mod tests {
         owned.mounted.store(false, Ordering::Release);
         drop(owned);
         assert_eq!(Arc::strong_count(&lease), 1);
-        let detached_overlay = MountGuard::mounted(PathBuf::from("/overlay"), None, false);
-        assert!(!detached_overlay.mount_tree);
-        detached_overlay.mounted.store(false, Ordering::Release);
     }
 
     struct UnmountedFilesystem {

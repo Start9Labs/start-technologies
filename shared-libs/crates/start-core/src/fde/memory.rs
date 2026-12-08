@@ -72,11 +72,11 @@ impl ProcessSecretMemory {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0
-                || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0
-            {
+            if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
                 return Err(Error::new(std::io::Error::last_os_error(), ErrorKind::Bios));
             }
+            crate::disk::mount::filesystem::syscall::disable_dumpability()
+                .with_kind(ErrorKind::Bios)?;
             let protected = Self(());
             protected.check()?;
             Ok(protected)
@@ -204,7 +204,25 @@ mod tests {
     fn initramfs_protection_survives_exec_and_rechecks_dumpability() {
         std::fs::create_dir_all(TmpDir::BASE).unwrap();
         let temp = tempfile::tempdir_in("/dev/shm").unwrap();
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) }, 0);
+        let (entered, wait_entered) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::disk::mount::filesystem::syscall::with_fs_ids(65534, 65534, move || {
+                entered.send(()).unwrap();
+                wait_release
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(())
+            })
+        });
+        wait_entered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         let protected = InitramfsMemory::protect(temp.path()).unwrap();
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        protected.check(temp.path()).unwrap();
         let output = std::process::Command::new("sh")
             .args(["-c", "ulimit -Sc; ulimit -Hc"])
             .output()

@@ -437,30 +437,40 @@ fn set_dumpability(mode: libc::c_ulong) -> Result<(), Error> {
     prctl(libc::PR_SET_DUMPABLE, mode, "PR_SET_DUMPABLE").map(drop)
 }
 
-fn with_dumpability_restore<T>(run_worker: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    struct Workers {
-        active: usize,
-        original: libc::c_int,
-    }
-    static WORKERS: Mutex<Workers> = Mutex::new(Workers {
-        active: 0,
-        original: 0,
-    });
+struct DumpabilityWorkers {
+    active: usize,
+    restore_target: libc::c_int,
+}
 
+// Outside forked children, process dumpability changes only through this state.
+static DUMPABILITY_WORKERS: Mutex<DumpabilityWorkers> = Mutex::new(DumpabilityWorkers {
+    active: 0,
+    restore_target: 0,
+});
+
+/// Disables dumpability through completion of overlapping filesystem-ID workers.
+pub(crate) fn disable_dumpability() -> Result<(), Error> {
+    let mut workers = DUMPABILITY_WORKERS.lock().unwrap();
+    set_dumpability(0)?;
+    workers.restore_target = 0;
+    Ok(())
+}
+
+fn with_dumpability_restore<T>(run_worker: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     {
-        let mut workers = WORKERS.lock().unwrap();
+        let mut workers = DUMPABILITY_WORKERS.lock().unwrap();
         if workers.active == 0 {
-            workers.original = dumpability()?;
+            workers.restore_target = dumpability()?;
         }
         workers.active += 1;
     }
     let result = run_worker();
     let restore = (|| {
-        let mut workers = WORKERS.lock().unwrap();
+        let mut workers = DUMPABILITY_WORKERS.lock().unwrap();
         workers.active -= 1;
-        if workers.active == 0 && dumpability()? != workers.original {
+        if workers.active == 0 && dumpability()? != workers.restore_target {
             // Only the kernel can set mode 2.
-            set_dumpability((workers.original == 1) as libc::c_ulong)?;
+            set_dumpability((workers.restore_target == 1) as libc::c_ulong)?;
         }
         Ok::<_, Error>(())
     })();
@@ -473,7 +483,7 @@ fn with_dumpability_restore<T>(run_worker: impl FnOnce() -> Result<T, Error>) ->
 }
 
 /// Runs with the given filesystem IDs and unchanged effective capabilities on a fresh thread.
-/// Restores ordinary dumpability after the last overlapping worker exits.
+/// Restores dumpability after the last overlapping worker unless [`disable_dumpability`] ran meanwhile.
 pub(crate) fn with_fs_ids<T: Send + 'static>(
     uid: u32,
     gid: u32,
@@ -794,26 +804,29 @@ mod tests {
 
     use super::*;
 
+    fn isolated(name: &str) -> bool {
+        const MARKER: &str = "STARTOS_TEST_FS_ID_DUMPABILITY";
+        let test = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
+        if std::env::var(MARKER).as_deref() == Ok(&test) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(MARKER, &test)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{stderr}"
+        );
+        false
+    }
+
     #[test]
     fn dumpability_is_restored_only_after_the_last_fs_id_worker() {
-        let marker = "STARTOS_TEST_FS_ID_DUMPABILITY";
-        if std::env::var_os(marker).is_none() {
-            let test = concat!(
-                module_path!(),
-                "::dumpability_is_restored_only_after_the_last_fs_id_worker"
-            );
-            let test = test.split_once("::").unwrap().1;
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", test])
-                .env(marker, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{stdout}{stderr}"
-            );
+        if !isolated("dumpability_is_restored_only_after_the_last_fs_id_worker") {
             return;
         }
 
@@ -843,6 +856,37 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.to_string().contains("worker failed"));
+        assert_eq!(dumpability().unwrap(), 0);
+    }
+
+    #[test]
+    fn disabled_dumpability_survives_overlapping_fs_id_workers() {
+        if !isolated("disabled_dumpability_survives_overlapping_fs_id_workers") {
+            return;
+        }
+
+        set_dumpability(1).unwrap();
+        let (entered, wait_entered) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            with_dumpability_restore(|| {
+                set_dumpability(0)?;
+                entered.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+        wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        with_dumpability_restore(|| {
+            disable_dumpability()?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(dumpability().unwrap(), 0);
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(dumpability().unwrap(), 0);
+        with_dumpability_restore(|| Ok(())).unwrap();
         assert_eq!(dumpability().unwrap(), 0);
     }
 }
