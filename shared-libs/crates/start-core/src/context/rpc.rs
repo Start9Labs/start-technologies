@@ -52,7 +52,7 @@ use crate::s9pk::S9pk;
 use crate::s9pk::merkle_archive::source::DynFileSource;
 use crate::service::ServiceMap;
 use crate::service::effects::callbacks::ServiceCallbacks;
-use crate::service::effects::subcontainer::NVIDIA_OVERLAY_PATH;
+use crate::service::effects::subcontainer::{LayerClaims, NVIDIA_OVERLAY_PATH};
 use crate::shutdown::Shutdown;
 use crate::util::Invoke;
 use crate::util::future::NonDetachingJoinHandle;
@@ -79,6 +79,7 @@ pub struct RpcContextSeed {
     pub net_controller: Arc<NetController>,
     pub s9pk_arch: Option<&'static str>,
     pub services: ServiceMap,
+    pub(crate) layer_claims: LayerClaims,
     pub(crate) shared_volume_access: crate::shared_volumes::access::SharedVolumeAccess,
     pub cancellable_installs: SyncMutex<BTreeMap<PackageId, oneshot::Sender<()>>>,
     pub installing_s9pks: SyncMutex<BTreeMap<PackageId, S9pk<DynFileSource>>>,
@@ -549,6 +550,7 @@ impl RpcContext {
                 Some(crate::ARCH)
             },
             services,
+            layer_claims: LayerClaims::default(),
             shared_volume_access: Default::default(),
             cancellable_installs: SyncMutex::new(BTreeMap::new()),
             installing_s9pks: SyncMutex::new(BTreeMap::new()),

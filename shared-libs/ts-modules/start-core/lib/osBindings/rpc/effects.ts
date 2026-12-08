@@ -269,9 +269,6 @@ export type CompatibleHealthCheckResultKindInput = z.input<
 export type CreateNotificationParamsInput = z.input<
   typeof schemas.CreateNotificationParams
 >
-export type CreateSubcontainerFsParamsInput = z.input<
-  typeof schemas.CreateSubcontainerFsParams
->
 export type CurrentDependencyKind = z.output<
   typeof schemas.CurrentDependencyKind
 >
@@ -415,6 +412,11 @@ export type UploadedFile = z.output<typeof schemas.UploadedFile>
 export type UrlPluginRegisterParamsInput = z.input<
   typeof schemas.UrlPluginRegisterParams
 >
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
 export type ActionResultMember = z.output<typeof schemas.ActionResultMember>
 export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
 export type ClearBindingsParamsInput = z.input<
@@ -422,6 +424,9 @@ export type ClearBindingsParamsInput = z.input<
 >
 export type CompatibleAlpnInfo = z.output<typeof schemas.CompatibleAlpnInfo>
 export type CompatibleAlpnInfoInput = z.input<typeof schemas.CompatibleAlpnInfo>
+export type CreateSubcontainerFsParamsInput = z.input<
+  typeof schemas.CreateSubcontainerFsParams
+>
 export type ExportActionParamsInput = z.input<typeof schemas.ExportActionParams>
 export type ExportServiceInterfaceParamsInput = z.input<
   typeof schemas.ExportServiceInterfaceParams

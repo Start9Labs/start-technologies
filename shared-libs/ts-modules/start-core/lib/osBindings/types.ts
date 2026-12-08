@@ -796,12 +796,6 @@ export type CreateNotificationParams = z.output<
 export type CreateNotificationParamsInput = z.input<
   typeof schemas.CreateNotificationParams
 >
-export type CreateSubcontainerFsParams = z.output<
-  typeof schemas.CreateSubcontainerFsParams
->
-export type CreateSubcontainerFsParamsInput = z.input<
-  typeof schemas.CreateSubcontainerFsParams
->
 export type CurrentDependencyKind = z.output<
   typeof schemas.CurrentDependencyKind
 >
@@ -1338,6 +1332,16 @@ export type VersionSignerParamsInput = z.input<
 >
 export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type VolumeBackupReportInput = z.input<typeof schemas.VolumeBackupReport>
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePath = z.output<typeof schemas.VolumePath>
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export type VolumePathInput = z.input<typeof schemas.VolumePath>
 export type WifiInfo = z.output<typeof schemas.WifiInfo>
 export type WifiInfoInput = z.input<typeof schemas.WifiInfo>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>
@@ -1382,6 +1386,12 @@ export type ConversionJob = z.output<typeof schemas.ConversionJob>
  * Latest observed conversion attempt for one target/server backup.
  */
 export type ConversionJobInput = z.input<typeof schemas.ConversionJob>
+export type CreateSubcontainerFsParams = z.output<
+  typeof schemas.CreateSubcontainerFsParams
+>
+export type CreateSubcontainerFsParamsInput = z.input<
+  typeof schemas.CreateSubcontainerFsParams
+>
 export type CurrentDependencyInfo = z.output<
   typeof schemas.CurrentDependencyInfo
 >
@@ -1588,7 +1598,15 @@ export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 export type NetworkGatewayInfoInput = z.input<typeof schemas.NetworkGatewayInfo>
 export type OsIndex = z.output<typeof schemas.OsIndex>
 export type OsIndexInput = z.input<typeof schemas.OsIndex>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfoInput = z.input<typeof schemas.PackageVersionInfo>
 
 /**

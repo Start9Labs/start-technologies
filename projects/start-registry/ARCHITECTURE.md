@@ -118,8 +118,9 @@ never select fallback. Older clients can still call `db.subscribe` without optin
 
 Both transports read filtered in-memory replicas and use bounded, 32-revision JSON queues. Slow
 subscribers close rather than skip patches. Replicas are created lazily for each effective reader
-and wire-compatibility profile. Equivalent OS versions share a profile; unversioned callers retain
-the canonical index format. Public-only readers share the profile's public replica; admins and
+and wire-compatibility profile. Equivalent OS versions share a profile. Unversioned subscriptions
+keep `sourceVersion` for older registry mirrors; ordinary unversioned listing RPCs use
+`canMigrateFrom`. Public-only readers share the profile's public replica; admins and
 requesters who see a private s9pk use their verified request key. Every source revision rechecks
 enrollment, admin status and package permissions before applying the version-specific projection.
 `device_info::WireCompatibility` owns these projections for ordinary RPC responses and replicas,
@@ -137,8 +138,8 @@ build hash across reconnects and restarts.
 ## Mirroring (`registry/upstream.rs`)
 
 With `mirror-of` set, `RegistryContext::init` spawns one task that admits an encrypted session to the
-upstream under the registry's server identity and streams `db.subscribe` for `/index` in canonical
-format. It shares `SubscriptionFollower` (dump/revision application, heartbeat and initial deadline)
+upstream under the registry's server identity and streams `db.subscribe` for `/index` without an
+OS version. It shares `SubscriptionFollower` (dump/revision application, heartbeat and initial deadline)
 with StartOS's registry caches. Each update copies missing stored icons from the upstream's `/icons/`,
 verifying their blake3 names, then replaces the local `index`. Signed icon requests refuse redirects and
 have a 30-second total deadline. An icon the upstream withholds is retried on the next update. Connection
