@@ -39,16 +39,8 @@ function makeRuntime() {
   )
   const clearHealth = jest.fn(
     async (params: Parameters<T.Effects['clearHealth']>[0]) => {
-      if ('only' in params) {
-        events.push(`clearHealth:only:${params.only.join(',')}`)
-        for (const id of params.only) health.delete(id)
-      } else {
-        events.push(`clearHealth:except:${params.except.join(',')}`)
-        const keep = new Set(params.except)
-        for (const id of [...health.keys()]) {
-          if (!keep.has(id)) health.delete(id)
-        }
-      }
+      events.push(`clearHealth:${params.ids.join(',')}`)
+      for (const id of params.ids) health.delete(id)
       return null
     },
   )
@@ -139,10 +131,10 @@ describe('Daemons.dynamic health clearing', () => {
       await settle()
 
       expect(rt.clearHealth).toHaveBeenCalledTimes(1)
-      expect(rt.clearHealth).toHaveBeenCalledWith({ only: ['worker-b'] })
+      expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['worker-b'] })
       expect(rt.events.indexOf('exec:stop:worker-b')).toBeGreaterThanOrEqual(0)
       expect(rt.events.indexOf('exec:stop:worker-b')).toBeLessThan(
-        rt.events.indexOf('clearHealth:only:worker-b'),
+        rt.events.indexOf('clearHealth:worker-b'),
       )
       expect(rt.events).not.toContain('exec:stop:worker-a')
       expect([...rt.health.keys()]).toEqual(['worker-a'])
@@ -182,7 +174,7 @@ describe('Daemons.dynamic health clearing', () => {
       await settle()
 
       expect(rt.clearHealth).toHaveBeenCalledTimes(1)
-      expect(rt.clearHealth).toHaveBeenCalledWith({ only: ['sync'] })
+      expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['sync'] })
       expect([...rt.health.keys()]).toEqual(['primary'])
     } finally {
       await built.term()
@@ -225,7 +217,7 @@ describe('Daemons.dynamic health clearing', () => {
         await settle()
 
         expect(rt.clearHealth).toHaveBeenCalledTimes(1)
-        expect(rt.clearHealth).toHaveBeenCalledWith({ only: ['task'] })
+        expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['task'] })
         expect([...rt.health.keys()]).toEqual([])
       } finally {
         await built.term()
@@ -332,7 +324,7 @@ describe('Daemons.dynamic health clearing', () => {
         await settle()
 
         if (mode === 'rejecting') {
-          expect(rt.clearHealth).toHaveBeenCalledWith({ only: ['worker-a'] })
+          expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['worker-a'] })
         } else {
           expect(rt.clearHealth).not.toHaveBeenCalled()
         }
@@ -521,9 +513,9 @@ describe('Daemons.dynamic health clearing', () => {
       await settle()
 
       expect(rt.clearHealth).toHaveBeenCalledTimes(1)
-      expect(rt.clearHealth).toHaveBeenCalledWith({ only: ['worker-b'] })
+      expect(rt.clearHealth).toHaveBeenCalledWith({ ids: ['worker-b'] })
       const setIdx = rt.events.indexOf('setHealth:worker-b:failure')
-      const clearIdx = rt.events.indexOf('clearHealth:only:worker-b')
+      const clearIdx = rt.events.indexOf('clearHealth:worker-b')
       expect(setIdx).toBeGreaterThanOrEqual(0)
       expect(setIdx).toBeLessThan(clearIdx)
       expect([...rt.health.keys()]).toEqual(['worker-a'])

@@ -459,31 +459,23 @@ describe('generated effects RPC boundary', () => {
     expect(ended).toHaveBeenCalled()
   })
 
-  test('clearHealth serializes only and except payloads with event scope', async () => {
+  test('clearHealth serializes ids with event scope', async () => {
     const scoped = makeEffects({ eventId: 'event' })
     const unscoped = makeEffects({ eventId: null })
-    await expect(scoped.clearHealth({ only: ['worker-b'] })).resolves.toBeNull()
+    await expect(scoped.clearHealth({ ids: ['worker-b'] })).resolves.toBeNull()
     await expect(
-      scoped.clearHealth({ except: ['worker-a'] }),
-    ).resolves.toBeNull()
-    await expect(
-      unscoped.clearHealth({ only: ['worker-c'] }),
+      unscoped.clearHealth({ ids: ['worker-c'] }),
     ).resolves.toBeNull()
     expect(requests).toEqual([
       {
         id: expect.any(Number),
         method: 'clear-health',
-        params: { only: ['worker-b'], eventId: 'event' },
+        params: { ids: ['worker-b'], eventId: 'event' },
       },
       {
         id: expect.any(Number),
         method: 'clear-health',
-        params: { except: ['worker-a'], eventId: 'event' },
-      },
-      {
-        id: expect.any(Number),
-        method: 'clear-health',
-        params: { only: ['worker-c'] },
+        params: { ids: ['worker-c'] },
       },
     ])
   })

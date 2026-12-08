@@ -5790,6 +5790,13 @@ help.arg.destination-path:
   fr_FR: "Chemin de destination pour le téléchargement"
   pl_PL: "Ścieżka docelowa do pobrania"
 
+help.arg.health-check-ids:
+  en_US: "Health check IDs whose results to remove"
+  de_DE: "Zustandsprüfungs-IDs, deren Ergebnisse entfernt werden"
+  es_ES: "IDs de comprobaciones de estado cuyos resultados se eliminan"
+  fr_FR: "IDs des vérifications de santé dont les résultats sont supprimés"
+  pl_PL: "Identyfikatory kontroli stanu, których wyniki zostaną usunięte"
+
 help.arg.id-key-gpg:
   en_US: "GnuPG key (fingerprint, key ID, or user ID) to sign with through gpg-agent instead of the identity key file"
   de_DE: "GnuPG-Schlüssel (Fingerabdruck, Schlüssel-ID oder Benutzer-ID), mit dem über gpg-agent statt mit der Identitätsschlüsseldatei signiert wird"
@@ -5901,13 +5908,6 @@ help.arg.except-callbacks:
   es_ES: "IDs de callbacks a excluir"
   fr_FR: "IDs de callbacks à exclure"
   pl_PL: "Identyfikatory callbacków do wykluczenia"
-
-help.arg.except-health-checks:
-  en_US: "Health check IDs to exclude"
-  de_DE: "Auszuschließende Zustandsprüfungs-IDs"
-  es_ES: "IDs de comprobaciones de estado a excluir"
-  fr_FR: "IDs de vérifications de santé à exclure"
-  pl_PL: "Identyfikatory kontroli stanu do wykluczenia"
 
 help.arg.expected-os-git-hash:
   en_US: "Reject the operation if the indexed OS commit has changed"
@@ -6377,13 +6377,6 @@ help.arg.only-callbacks:
   es_ES: "Solo borrar estos IDs de callback"
   fr_FR: "Ne supprimer que ces IDs de callback"
   pl_PL: "Wyczyść tylko te identyfikatory callback"
-
-help.arg.only-health-checks:
-  en_US: "Only clear these health check IDs"
-  de_DE: "Nur diese Zustandsprüfungs-IDs löschen"
-  es_ES: "Solo borrar estos IDs de comprobación de estado"
-  fr_FR: "Ne supprimer que ces IDs de vérification de santé"
-  pl_PL: "Wyczyść tylko te identyfikatory kontroli stanu"
 
 help.arg.only-tasks:
   en_US: "Only clear these task IDs"

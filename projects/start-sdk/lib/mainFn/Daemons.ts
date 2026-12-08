@@ -1183,7 +1183,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
     if (this.termination.signal.aborted) return
     if (healthToClear.length > 0) {
       try {
-        await this.rootEffects.clearHealth({ only: healthToClear })
+        await this.rootEffects.clearHealth({ ids: healthToClear })
       } catch (e) {
         logErrorOnce(asError(e))
       }
