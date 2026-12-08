@@ -1219,7 +1219,7 @@ fn preview_promotion_matches_the_data_version_and_orders_by_the_package_version(
         .versions
         .get_mut(&"2.0.0:0".parse::<crate::util::VersionString>().unwrap())
         .unwrap()
-        .source_version = Some("=2.0.0:0".parse().unwrap());
+        .can_migrate_from = Some("=2.0.0:0".parse().unwrap());
     let device = device();
     publish_snapshot(
         &mut db,
