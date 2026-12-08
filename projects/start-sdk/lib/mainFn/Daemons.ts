@@ -8,6 +8,7 @@ import {
   SubContainer,
   SubContainerEager,
   SubContainerLazy,
+  subcontainerFsParams,
 } from '../util/SubContainer'
 import { once } from '@start9labs/start-core/util/once'
 import { logErrorOnce } from '@start9labs/start-core/util/logErrorOnce'
@@ -74,7 +75,7 @@ export type Ready = {
    *
    * The SDK ships several built-in helpers on `sdk.healthCheck`:
    * - `checkPortListening` — checks whether a TCP port is listening or a UDP port is bound
-   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response
+   * - `checkWebUrl` — fetches a URL and succeeds on any HTTP response, or on those its `accept` option allows
    * - `runHealthScript` — runs a command in a subcontainer and succeeds on exit 0
    *
    * @example
@@ -347,7 +348,8 @@ export class Daemons<Manifest extends T.SDKManifest, Ids extends string>
    * retain this reconciliation scope rather than restarting the whole service.
    *
    * The diff key (`configHash`) covers the subcontainer descriptor
-   * (`imageId`, `sharedRun`, `name`, structural `mounts.build()`), the
+   * (`imageId`, `sharedRun`, `layers`, `persist`, `name`, structural
+   * `mounts.build()`), the
    * whole `exec` options object, `requires` (sorted), the structural
    * parts of `ready` (`display`, `gracePeriod`), and the entry's
    * `uses`. Function values inside them (`exec.fn`, `exec.onStdout`,
@@ -848,9 +850,9 @@ function validateEntries<M extends T.SDKManifest>(
  * difference triggers a restart.
  *
  * Hashed fields: kind, id, sorted requires, subcontainer descriptor
- * (`imageId`, `sharedRun`, `name`, `mounts.build()`), the whole `exec`
+ * (`createFs` request, `sharedRun`, `mounts.build()`), the whole `exec`
  * options object, ready's structural parts (`display`, `gracePeriod`),
- * and `uses`.
+ * and `uses`. Layer entries hash by volume ID and subpath, in order.
  *
  * Function values (`exec.fn`, `exec.onStdout`, `ready.fn`,
  * `ready.trigger`) hash as constant `UNSERIALIZABLE:FUNCTION`
@@ -883,9 +885,8 @@ export function configHash<M extends T.SDKManifest>(
   const subHash =
     sub instanceof SubContainerLazy
       ? {
-          imageId: sub.imageId,
+          ...subcontainerFsParams(sub, sub.name),
           sharedRun: sub.sharedRun,
-          name: sub.name,
           mounts: sub.mounts?.build() ?? [],
         }
       : sub === null

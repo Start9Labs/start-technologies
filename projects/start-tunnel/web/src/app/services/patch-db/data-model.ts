@@ -2,12 +2,7 @@ import { T } from '@start9labs/start-core'
 
 export type TunnelData = Pick<
   T.Tunnel.TunnelDatabase,
-  | 'wg'
-  | 'portForwards'
-  | 'pinholes6'
-  | 'gateways'
-  | 'dnsRecords'
-  | 'httpRedirects'
+  'wg' | 'portForwards' | 'pinholes6' | 'gateways' | 'httpRedirects'
 >
 
 export const mockTunnelData: TunnelData = {
@@ -58,6 +53,36 @@ export const mockTunnelData: TunnelData = {
         dns: { type: 'default' },
         wanIp: '203.0.113.42',
         ipv6: '2001:db8:59::/64',
+        dnsRecords: [
+          {
+            name: 'cloud.example.com',
+            type: 'A',
+            value: '10.59.0.2',
+            ttl: 300,
+            source: '10.59.0.2',
+          },
+          {
+            name: 'photos.example.com',
+            type: 'A',
+            value: '10.59.0.2',
+            ttl: 300,
+            source: '10.59.0.2',
+          },
+          {
+            name: 'server-one.local',
+            type: 'A',
+            value: '10.59.0.2',
+            ttl: 300,
+            source: '10.59.0.2',
+          },
+          {
+            name: 'blog.home.arpa',
+            type: 'A',
+            value: '10.59.0.4',
+            ttl: 3600,
+            source: null,
+          },
+        ],
       },
       '10.59.1.0/24': {
         name: 'Friends',
@@ -84,6 +109,7 @@ export const mockTunnelData: TunnelData = {
         dns: { type: 'custom', servers: ['9.9.9.9', '149.112.112.112'] },
         wanIp: null,
         ipv6: null,
+        dnsRecords: [],
       },
     },
   },
@@ -153,36 +179,6 @@ export const mockTunnelData: TunnelData = {
       auto: true,
     },
   },
-  dnsRecords: [
-    {
-      name: 'cloud.example.com',
-      type: 'A',
-      value: '10.59.0.2',
-      ttl: 300,
-      source: '10.59.0.2',
-    },
-    {
-      name: 'photos.example.com',
-      type: 'A',
-      value: '10.59.0.2',
-      ttl: 300,
-      source: '10.59.0.2',
-    },
-    {
-      name: 'server-one.local',
-      type: 'A',
-      value: '10.59.0.2',
-      ttl: 300,
-      source: '10.59.0.2',
-    },
-    {
-      name: 'blog.home.arpa',
-      type: 'A',
-      value: '10.59.0.4',
-      ttl: 3600,
-      source: null,
-    },
-  ],
   gateways: {
     eth0: {
       wireguardEndpointDomains: [],

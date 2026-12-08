@@ -35,6 +35,36 @@ test('web checks retire deadlines on response and rejection', async () => {
   ).resolves.toMatchObject({ result: 'failure' })
 })
 
+test('web checks fail a response the caller does not accept', async () => {
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue({ ok: false, status: 502 } as Response)
+  await expect(
+    checkWebUrl({} as never, 'https://example.invalid'),
+  ).resolves.toMatchObject({ result: 'success' })
+  await expect(
+    checkWebUrl({} as never, 'https://example.invalid', {
+      accept: r => r.ok,
+    }),
+  ).resolves.toMatchObject({ result: 'failure' })
+})
+
+test('web checks pass the abort signal to the request', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation((_, init) =>
+      Promise.reject(init?.signal?.reason ?? new Error('not aborted')),
+    )
+  const controller = new AbortController()
+  controller.abort(new Error('stopped'))
+  await expect(
+    checkWebUrl({} as never, 'https://example.invalid', {
+      signal: controller.signal,
+    }),
+  ).resolves.toMatchObject({ result: 'failure' })
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+})
+
 test('script checks retire deadlines on completion and rejection', async () => {
   const execFail = jest
     .fn()

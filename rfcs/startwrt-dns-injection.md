@@ -454,10 +454,14 @@ comparison can be made. Required-change 1 below is scoped accordingly.
 ### The arrival-interface hole, and how to close it without a core change
 
 > **Superseded in review.** Once unsigned updates require TCP, the arrival
-> interface stops mattering: a spoofed source never completes the handshake,
-> and a UDP update must carry a TSIG. Device-bound sockets also died silently
-> whenever netifd recreated the bridge, so the listeners now bind each
-> gateway address with `IP_FREEBIND` and no device.
+> interface stops mattering for authorization: a spoofed source never
+> completes the handshake, and a UDP update must carry a TSIG. Device-bound
+> sockets also died silently whenever netifd recreated the bridge. One
+> listener binds 169.254.53.53:9553 with `IP_FREEBIND`. Netifd owns the
+> address on `lo`, outside every profile subnet.
+> `13-startwrt-dns-update-divert.nft` delivers port-53 DNS publishing traffic
+> there and drops it if the address is not local. The listener relays a TCP
+> query to the dnsmasq of the source's profile.
 
 Phase 1 does **not** merely accept LAN source-address spoofing — it closes the
 cross-segment half of it. `serve_pcp` reads the receiving interface from

@@ -24,7 +24,7 @@ use crate::registry::RegistryDatabase;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::WireCompatibility;
 use crate::registry::mirror::{IndexMirror, IndexView, index_mirror, mirror_key};
-use crate::registry::package::index::ReaderParams;
+use crate::registry::package::index::RequesterParams;
 use crate::registry::upstream::WRITES_INDEX;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::util::serde::{HandlerExtSerde, apply_expr};
@@ -210,14 +210,14 @@ async fn subscription_start(
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeIndexParams {
     pub pointer: Option<JsonPointer>,
-    /// Client StartOS version. Omission preserves the canonical index format.
+    /// Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
     pub os_version: Option<Version>,
     /// Locale to resolve localized text to; one the index lacks gets the fallback. Omission keeps every translation.
     pub language: Option<InternedString>,
     /// The subscriber's last revision; resumes only within the epoch of the view that reported it.
     pub since: Option<DbCursor>,
     #[serde(flatten)]
-    pub reader: ReaderParams,
+    pub requester: RequesterParams,
 }
 
 rpc_toolkit::reflect_ts!(SubscribeIndexParams);
@@ -226,22 +226,18 @@ async fn visible_mirror(
     ctx: &RegistryContext,
     os_version: Option<Version>,
     language: Option<InternedString>,
-    reader: ReaderParams,
+    requester: RequesterParams,
 ) -> Result<Arc<IndexMirror>, Error> {
-    let wire = os_version
-        .as_ref()
-        .map(WireCompatibility::for_startos)
-        .transpose()?
-        .unwrap_or_default();
+    let wire = WireCompatibility::for_index_subscription(os_version.as_ref())?;
     let (key, view) = match language.as_deref() {
         None => (
-            mirror_key(&ctx.db.peek().await, reader.signer)?,
+            mirror_key(&ctx.db.peek().await, requester.signer)?,
             IndexView::from(wire),
         ),
         Some(language) => {
             let snapshot = ctx.index_locales.snapshot(ctx.db.sequence().await).await?;
             let db: Model<RegistryDatabase> = snapshot.source.value.clone().into();
-            let key = mirror_key(&db, reader.signer)?;
+            let key = mirror_key(&db, requester.signer)?;
             let view = IndexView::localized(&db, &snapshot.locales, key.as_ref(), wire, language)?;
             (key, view)
         }
@@ -267,10 +263,10 @@ pub async fn subscribe(
         os_version,
         language,
         since,
-        reader,
+        requester,
     } = params;
     let pointer = subscription_pointer(pointer)?;
-    let mirror = visible_mirror(&context, os_version, language, reader).await?;
+    let mirror = visible_mirror(&context, os_version, language, requester).await?;
     if let Some(stream) = rpc_stream {
         let (start, sub) = subscription_start(&mirror.db, Some(pointer), since.as_ref()).await?;
         stream_subscription(stream, mirror, sub);
@@ -325,7 +321,6 @@ async fn legacy_subscription(
             guid.clone(),
             RpcContinuation::ws(
                 WebSocketPolicy::Public,
-                ctx.secure_session().cloned(),
                 |mut ws| async move {
                     if let Err(e) = async {
                         loop {

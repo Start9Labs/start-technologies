@@ -28,7 +28,7 @@ loadTypeScript(
     export { rpcRequestBody } from '${new URL('services/rpc-request.ts', shared)}';
     export { rpcResponseResult, waitForPatchSequence } from '${new URL('services/rpc-response.ts', shared)}';
     export { authenticatedRpcTransport, localRpcRequest } from '${new URL('services/local-rpc.ts', shared)}';
-    export { databaseSource, databaseSubscription, legacyDatabaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
+    export { databaseSource, databaseSubscription } from '${new URL('services/database-subscription.ts', shared)}';
   `,
     ],
     ['./storage.service', `export { StorageService } from '${storage}'`],
@@ -174,6 +174,7 @@ async function fixture(t, { snapshot } = {}) {
 const ALWAYS = [
   { include: '/packageData' },
   { include: '/serverInfo' },
+  { include: '/sharedVolumes' },
   { include: '/ui' },
 ]
 
@@ -212,6 +213,7 @@ test('os widens the subscription for a page without affecting the live state', a
         { include: '/packageData' },
         { include: '/registryCache' },
         { include: '/serverInfo' },
+        { include: '/sharedVolumes' },
         { include: '/ui' },
       ],
     },
@@ -269,6 +271,7 @@ test('os resumes its persisted selection from its cursor and recovers from loss'
     extend: true,
     patch: [
       { op: 'add', path: '/packageData', value: {} },
+      { op: 'add', path: '/sharedVolumes', value: {} },
       { op: 'add', path: '/ui', value: {} },
     ],
   })

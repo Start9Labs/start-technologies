@@ -19,6 +19,35 @@ fn client(host: Url, key_path: PathBuf) -> CliContext {
     ctx
 }
 
+#[test]
+fn login_recovery_preserves_its_interactive_authorization_gate() {
+    for (code, method, interactive, expected) in [
+        (34, "system.update", true, true),
+        (34, LOGIN_METHOD, true, false),
+        (34, "system.update", false, false),
+        (9, "system.update", true, false),
+    ] {
+        assert_eq!(can_prompt_for_login(code, method, interactive), expected);
+    }
+}
+
+#[tokio::test]
+async fn session_credentials_reselect_the_current_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = client(
+        "https://router.test/".parse().unwrap(),
+        temp.path().join("identity.pem"),
+    );
+    let (first, _) = ctx.session_credentials().await.unwrap();
+    let enrolled: Signer = AnySigningKey::generate().into();
+    let key = enrolled.verifying_key().await.unwrap();
+    ctx.id_key.set(enrolled).unwrap();
+    let (second, _) = ctx.session_credentials().await.unwrap();
+    assert_ne!(first.verifying_key().await.unwrap(), key);
+    assert_eq!(second.verifying_key().await.unwrap(), key);
+    assert!(!ctx.id_key_path.exists());
+}
+
 #[tokio::test]
 async fn configured_root_ca_applies_to_http_and_websocket_clients() {
     use std::io::{Read, Write};

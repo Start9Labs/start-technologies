@@ -8,7 +8,9 @@ use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::shared_volumes::mounts::MountSourceError;
 use crate::shared_volumes::source::SourceDefinition;
-use crate::shared_volumes::{SharedVolume, SharedVolumeAvailability, SharedVolumeId};
+use crate::shared_volumes::{
+    SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +19,7 @@ pub struct GrantedSharedVolume {
     pub name: String,
     pub readonly: bool,
     pub availability: SharedVolumeAvailability,
+    pub kind: SharedVolumeKind,
 }
 
 rpc_toolkit::reflect_ts!(GrantedSharedVolume);
@@ -49,6 +52,7 @@ fn granted_volumes(
                 name: volume.name,
                 readonly: grant.readonly,
                 availability: volume.inspection.availability,
+                kind: volume.source.kind(),
             })
         })
         .collect())
@@ -238,7 +242,6 @@ async fn mount_shared_volume_owned(
 ) -> Result<SharedVolumeMountResult, Error> {
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
-    use crate::disk::mount::guard::GenericMountGuard;
     use crate::shared_volumes::mounts::confined_relative;
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
@@ -282,10 +285,8 @@ async fn mount_shared_volume_owned(
     let root = subcontainers
         .get(&subcontainer)
         .or_not_found("subcontainer")?
-        .overlay
-        .path()
-        .strip_prefix(lxc.rootfs_dir())
-        .with_kind(ErrorKind::Incoherent)?;
+        .rel
+        .as_path();
     let pid = lxc.pid().await?;
     let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
@@ -569,6 +570,7 @@ mod tests {
         let public = to_value(&listed).unwrap();
         assert_eq!(public[0]["id"], to_value(&id).unwrap());
         assert!(public[0].get("source").is_none());
+        assert_eq!(public[0]["kind"].as_str(), Some("network"));
         assert!(public[0].get("password").is_none());
         assert!(!serde_json::to_string(&public).unwrap().contains("secret"));
     }
@@ -612,6 +614,7 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, id);
         assert_eq!(listed[0].name, "Photos");
+        assert_eq!(listed[0].kind, SharedVolumeKind::Local);
         assert!(listed[0].readonly);
         assert_eq!(
             listed[0].availability,

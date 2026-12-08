@@ -6,7 +6,6 @@ import {
   bufferTime,
   connect,
   concatWith,
-  defer,
   filter,
   from,
   startWith,
@@ -19,8 +18,6 @@ import type { RpcSocketService } from './rpc-socket.service'
 import type { ServerIdentityService } from './server-identity.service'
 import { authenticatedRpcTransport } from './local-rpc'
 import { withAbortSignal } from '../util/with-abort'
-
-type LegacySubscription = { dump: Dump<unknown>; guid: string }
 
 export type DatabaseCursor = { epoch: string; id: number }
 
@@ -66,19 +63,6 @@ export function databaseSubscription<T>(
       })(),
     )
   })
-}
-
-/** Observes the GUID result of a database subscription without rpcstream opt-in. */
-export function legacyDatabaseSubscription<T>(
-  subscribe: () => Promise<LegacySubscription | Dump<unknown>>,
-  revisions: (guid: string) => Observable<Revision>,
-): Observable<Update<T>> {
-  return defer(subscribe).pipe(
-    switchMap(subscription => {
-      const { dump, guid } = subscription as LegacySubscription
-      return revisions(guid).pipe(startWith(dump as Dump<T>))
-    }),
-  )
 }
 
 /** Successful subscription termination still requires source recovery. */

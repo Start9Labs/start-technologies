@@ -23,7 +23,8 @@ RUST_BIN_BUILDER_INPUTS := build/build-rust-bins.sh
 
 # Every Rust binary tracks its transitive path dependencies.
 BACKUP_PROTOCOL_SRC := $(call ls-files, shared-libs/crates/backup-fs-protocol)
-CORE_SRC := $(call ls-files, shared-libs/crates/start-core) $(BACKUP_PROTOCOL_SRC) \
+CONFINED_FS_SRC := $(call ls-files, shared-libs/crates/confined-fs)
+CORE_SRC := $(call ls-files, shared-libs/crates/start-core) $(BACKUP_PROTOCOL_SRC) $(CONFINED_FS_SRC) \
 	$(call ls-files, shared-libs/crates/exver) \
 	$(call ls-files, shared-libs/crates/imbl-value) \
 	$(call ls-files, shared-libs/crates/jsonpath) \
