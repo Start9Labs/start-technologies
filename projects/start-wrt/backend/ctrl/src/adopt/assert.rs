@@ -37,11 +37,12 @@ pub fn assert_all<'a>(
     arena: &'a Arena,
     first_adopt: bool,
     resolve: bool,
+    wan_v4: &[Ipv4Addr],
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
     if assert_network(cfgs, arena, first_adopt, resolve, report)? {
         assert_dhcp(cfgs, arena, first_adopt, resolve, report)?;
-        assert_firewall(cfgs, first_adopt, resolve, report)?;
+        assert_firewall(cfgs, first_adopt, resolve, wan_v4, report)?;
     }
     assert_wan_access(cfgs, resolve, report);
     assert_luci_proxy(cfgs, report);
@@ -697,6 +698,7 @@ fn assert_firewall(
     cfgs: &mut Configs<'_>,
     first_adopt: bool,
     resolve: bool,
+    wan_v4: &[Ipv4Addr],
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
     let unrestricted_wan =
@@ -797,8 +799,74 @@ fn assert_firewall(
             report,
         )?;
     }
+    if !unrestricted_wan {
+        assert_admin_policy(cfgs, wan_v4, report)?;
+    }
     if report.touched("firewall") {
         report.reload.firewall = true;
+    }
+    Ok(())
+}
+
+/// Answers the profile writers' WAN address query.
+#[derive(Clone)]
+struct ProfileCtx(Vec<Ipv4Addr>);
+impl rpc_toolkit::Context for ProfileCtx {}
+impl crate::CtrlContext for ProfileCtx {
+    fn uci_root(&self) -> std::path::PathBuf {
+        "/etc/config".into()
+    }
+    fn effectful(&self) -> bool {
+        false
+    }
+    fn wan_ipv4_addrs(&self) -> Vec<Ipv4Addr> {
+        self.0.clone()
+    }
+}
+
+/// Writes the saved Admin profile's own firewall and routing, which stock
+/// forwarding cannot implement.
+fn assert_admin_policy(
+    cfgs: &mut Configs<'_>,
+    wan_v4: &[Ipv4Addr],
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
+    use crate::profiles::{sections_snapshot, WanAccess};
+    let snapshot =
+        |cfgs: &Configs<'_>| ["firewall", "network"].map(|name| sections_snapshot(&cfgs[name]));
+    let before = snapshot(cfgs);
+    let profile = crate::profiles::rewrite_admin_egress(&ProfileCtx(wan_v4.to_vec()), cfgs)?;
+    let [firewall, network] = snapshot(cfgs);
+    let via = match profile.outbound.as_str() {
+        crate::profiles::DEFAULT_WAN_ZONE => "the WAN".to_string(),
+        vpn => format!("VPN '{vpn}'"),
+    };
+    let access = match &profile.wan_access {
+        WanAccess::None => "no WAN access".to_string(),
+        WanAccess::All => format!("all destinations through {via}"),
+        WanAccess::Whitelist(allowed) if allowed.is_empty() => {
+            format!("no destinations through {via}")
+        }
+        WanAccess::Whitelist(allowed) => format!("only {} through {via}", allowed.join(", ")),
+        WanAccess::Blacklist(blocked) if blocked.is_empty() => {
+            format!("all destinations through {via}")
+        }
+        WanAccess::Blacklist(blocked) => {
+            format!("all destinations but {} through {via}", blocked.join(", "))
+        }
+    };
+    if firewall != before[0] {
+        report.note(
+            "firewall",
+            format!("the Admin profile's saved WAN Access applies to the LAN: {access}"),
+        );
+    }
+    if network != before[1] {
+        report.note(
+            "network",
+            format!("the Admin profile routes the LAN through {via}"),
+        );
+        report.reload.network = true;
     }
     Ok(())
 }
@@ -846,7 +914,10 @@ fn assert_lan_egress(
                     .all(|option| forward.option(option).is_none())
         })
         .collect();
-    if let ([one], true) = (stock.as_slice(), first_adopt && unrestricted_wan && !has_owned) {
+    if let ([one], true) = (
+        stock.as_slice(),
+        first_adopt && unrestricted_wan && !has_owned,
+    ) {
         cfg.sections[*one].set_name(&owned);
         report.note(
             "firewall",
@@ -1252,8 +1323,10 @@ fn assert_wan_access(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptRe
 
 /// StartWRT accepts port-forwarded connections ahead of every forward rule.
 fn assert_forward_rules(cfgs: &Configs<'_>, report: &mut AdoptReport) {
+    let admin = crate::profiles::owned_prefix(LAN_INTERFACE);
     for section in &cfgs["firewall"].sections {
         if section.ty() != "rule"
+            || section.name().is_some_and(|name| name.starts_with(&admin))
             || section.option("enabled").is_some_and(|v| fw4_disabled(&v))
             || section.option("dest").is_none()
             || section.option("src").is_none()

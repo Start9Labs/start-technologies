@@ -598,24 +598,26 @@ async fn rewrite_dns_forwarding_at(uci_root: &Path) -> Result<(bool, Vec<String>
     }
 }
 
-/// Ignores section order.
 fn dns_forwarding_snapshot(cfgs: &Configs) -> [Vec<String>; 2] {
-    ["dhcp", "firewall"].map(|name| {
-        let mut sections: Vec<String> = cfgs[name]
-            .sections
-            .iter()
-            .map(|section| {
-                section
-                    .lines
-                    .iter()
-                    .filter(|line| !matches!(line, Line::Empty))
-                    .map(|line| format!("{line}\n"))
-                    .collect()
-            })
-            .collect();
-        sections.sort();
-        sections
-    })
+    ["dhcp", "firewall"].map(|name| sections_snapshot(&cfgs[name]))
+}
+
+/// Ignores section order and blank lines.
+pub(crate) fn sections_snapshot(config: &uciedit::Config<'_>) -> Vec<String> {
+    let mut sections: Vec<String> = config
+        .sections
+        .iter()
+        .map(|section| {
+            section
+                .lines
+                .iter()
+                .filter(|line| !matches!(line, Line::Empty))
+                .map(|line| format!("{line}\n"))
+                .collect()
+        })
+        .collect();
+    sections.sort();
+    sections
 }
 
 /// Rewrite the DNS-Override DNAT redirect rule for a single profile.
@@ -1839,7 +1841,42 @@ pub(crate) fn reapply_profile_config<C: CtrlContext>(
     query: ProfileIdOpt,
 ) -> Result<(), Error> {
     let profile = get_config(ctx.clone(), cfgs, query)?;
-    let all_interfaces: BTreeSet<String> = cfgs["network"]
+    rewrite_firewall(ctx, cfgs, &profile, &static_interfaces(cfgs), &[], false)?;
+    rewrite_dhcp(ctx, cfgs, &profile)?;
+    rewrite_dns_forwarding(cfgs, &profile)?;
+    rewrite_routing(ctx, cfgs, &profile)?;
+    Ok(())
+}
+
+/// Writes the saved Admin profile's firewall and routing as saving it does,
+/// keeping a blackout in force.
+pub(crate) fn rewrite_admin_egress<C: CtrlContext>(
+    ctx: &C,
+    cfgs: &mut Configs,
+) -> Result<Profile, Error> {
+    let query = ProfileIdOpt {
+        fullname: None,
+        interface: Some(crate::lan::LAN_INTERFACE.into()),
+        vlan_tag: None,
+    };
+    let profile = get_config(ctx.clone(), cfgs, query)?;
+    let schedule_rule = format!("{SCHEDULE_RULE_PREFIX}{}", profile.id.interface);
+    let blackout = cfgs["firewall"]
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(schedule_rule.as_str()))
+        .cloned();
+    rewrite_firewall(ctx, cfgs, &profile, &static_interfaces(cfgs), &[], false)?;
+    rewrite_routing(ctx, cfgs, &profile)?;
+    if let Some(mut rule) = blackout {
+        rule.set_option("dest", resolve_outbound_zone(&profile.outbound));
+        cfgs["firewall"].sections.push(rule);
+    }
+    Ok(profile)
+}
+
+fn static_interfaces(cfgs: &Configs) -> BTreeSet<String> {
+    cfgs["network"]
         .sections
         .iter()
         .filter_map(|s| {
@@ -1850,12 +1887,7 @@ pub(crate) fn reapply_profile_config<C: CtrlContext>(
                 None
             }
         })
-        .collect();
-    rewrite_firewall(ctx, cfgs, &profile, &all_interfaces, &[], false)?;
-    rewrite_dhcp(ctx, cfgs, &profile)?;
-    rewrite_dns_forwarding(cfgs, &profile)?;
-    rewrite_routing(ctx, cfgs, &profile)?;
-    Ok(())
+        .collect()
 }
 
 #[instrument(skip_all)]
@@ -3299,7 +3331,11 @@ fn default_admin_profile() -> UciProfile {
 
 /// Whether stock forwarding alone implements the Admin profile's WAN policy.
 pub(crate) fn admin_allows_unrestricted_wan(startwrt: &uciedit::Config<'_>) -> Result<bool, Error> {
-    let profile = match startwrt.sections.iter().find(|section| owns_admin_lan(section)) {
+    let profile = match startwrt
+        .sections
+        .iter()
+        .find(|section| owns_admin_lan(section))
+    {
         Some(section) => section.get::<UciProfile>()?,
         None => default_admin_profile(),
     };
@@ -3315,10 +3351,7 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-    cfgs["startwrt"].append(
-        &default_admin_profile(),
-        Some(crate::lan::LAN_INTERFACE),
-    )?;
+    cfgs["startwrt"].append(&default_admin_profile(), Some(crate::lan::LAN_INTERFACE))?;
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
     dump_all(uci_root, cfgs).await?;
     Ok(())

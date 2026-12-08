@@ -112,7 +112,7 @@ Where the router's layout contradicts one of these, the setup screen lists it as
 | A `wan` zone that rejects connections to the router                                           | Its input is set to REJECT, OpenWrt's default.                                                                                                                                               |
 | LAN traffic reaching the WAN only through the Admin profile, which governs it with WAN access | Another forwarding or accepting rule from the LAN's zone to `wan` is removed. A default forward policy of ACCEPT becomes REJECT, OpenWrt's default.                                          |
 
-The preview lists any new unrestricted LAN-to-WAN forwarding. StartWRT adds one only when the Admin profile allows unrestricted access through the WAN zone.
+The preview lists any new unrestricted LAN-to-WAN forwarding. StartWRT adds one only when the Admin profile allows unrestricted access through the WAN zone. An Admin profile saved with narrower WAN access, such as one a removed install left behind, gets its own firewall rules and routing instead, and the preview names the access it applies.
 
 The first adopt also asks before overriding settings of your own:
 

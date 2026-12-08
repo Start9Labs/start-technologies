@@ -574,7 +574,7 @@ async fn adopt_configs(
     state_dir: &Path,
     opts: Options,
 ) -> Result<AdoptReport, Error> {
-    configure(uci_root, state_dir, opts, None, &|_| ()).await
+    configure(uci_root, state_dir, opts, &[], None, &|_| ()).await
 }
 
 /// Refusing a preflight leaves the service reload marker untouched. `finish`
@@ -583,6 +583,7 @@ async fn configure(
     uci_root: &Path,
     state_dir: &Path,
     opts: Options,
+    wan_v4: &[Ipv4Addr],
     mut reload_marker: Option<&Path>,
     finish: &(dyn Fn(&mut AdoptReport) + Sync),
 ) -> Result<AdoptReport, Error> {
@@ -613,6 +614,7 @@ async fn configure(
                     &arena,
                     report.first_adopt,
                     opts.resolve,
+                    wan_v4,
                     &mut report,
                 )?,
                 Scope::Guest => assert::assert_luci_proxy(&mut cfgs, &mut report),
@@ -843,7 +845,16 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
             effects::note(Path::new("/etc"), report);
         }
     };
-    let mut report = configure(uci_root, Path::new(STATE_DIR), opts, Some(marker), &finish).await?;
+    let wan_v4 = crate::system::wan_ipv4_addrs();
+    let mut report = configure(
+        uci_root,
+        Path::new(STATE_DIR),
+        opts,
+        &wan_v4,
+        Some(marker),
+        &finish,
+    )
+    .await?;
     let Some(pending_includes) = pending_includes else {
         if !opts.dry_run {
             reload_services(&report).await?;
@@ -1756,7 +1767,7 @@ mod tests {
                 1,
             )
         });
-        let error = configure(&uci_root, &state, RESOLVE, Some(&marker), &|_| ())
+        let error = configure(&uci_root, &state, RESOLVE, &[], Some(&marker), &|_| ())
             .await
             .unwrap_err();
         assert!(error
@@ -2321,34 +2332,220 @@ mod tests {
         );
     }
 
+    /// Saves the Admin profile with `mode`, `outbound` and destination `list`.
+    async fn save_admin(uci_root: &Path, mode: &str, outbound: &str, list: &[&str]) {
+        crate::profiles::bootstrap_admin_profile(uci_root)
+            .await
+            .unwrap();
+        let entries: String = list
+            .iter()
+            .map(|dest| format!("\tlist wan_access_list '{dest}'\n"))
+            .collect();
+        let startwrt = read(uci_root, "startwrt")
+            .replace(
+                "\toption wan_access 'all'\n",
+                &format!("\toption wan_access '{mode}'\n{entries}"),
+            )
+            .replace(
+                "option outbound 'wan'",
+                &format!("option outbound '{outbound}'"),
+            );
+        assert!(startwrt.contains(&format!("'{mode}'")), "{startwrt}");
+        std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
+    }
+
+    /// `(type, name, src, dest, dest_ip, target)` of every firewall section the Admin profile owns.
+    fn admin_egress(uci_root: &Path) -> Vec<[Option<String>; 6]> {
+        let text = read(uci_root, "firewall");
+        let arena = Arena::new();
+        let firewall = uciedit::Config::parse_str(&arena, &text).unwrap();
+        let prefix = crate::profiles::wan_forwarding_name(crate::lan::LAN_INTERFACE);
+        let mut owned: Vec<[Option<String>; 6]> = firewall
+            .sections
+            .iter()
+            .filter(|s| s.name().is_some_and(|n| n.starts_with(&prefix)))
+            .map(|s| {
+                let option = |o: &str| s.option(o).map(|v| v.into_owned());
+                [
+                    Some(s.ty().into_owned()),
+                    s.name().map(|n| n.into_owned()),
+                    option("src"),
+                    option("dest"),
+                    option("dest_ip"),
+                    option("target"),
+                ]
+            })
+            .collect();
+        owned.sort();
+        owned
+    }
+
+    fn egress(
+        ty: &str,
+        name: &str,
+        dest: &str,
+        dest_ip: Option<&str>,
+        target: Option<&str>,
+    ) -> [Option<String>; 6] {
+        [
+            Some(ty.into()),
+            Some(name.into()),
+            Some("lan".into()),
+            Some(dest.into()),
+            dest_ip.map(Into::into),
+            target.map(Into::into),
+        ]
+    }
+
     #[tokio::test]
-    async fn re_adoption_and_zone_repair_preserve_saved_admin_wan_policy() {
-        for (mode, outbound) in [("none", "wan"), ("whitelist", "wan"), ("all", "wg_home")] {
+    async fn re_adoption_and_zone_repair_apply_the_saved_admin_wan_policy() {
+        let forwarding = |dest: &str| egress("forwarding", "profile_lan_wan", dest, None, None);
+        let cases: [(&str, &str, &[&str], Vec<[Option<String>; 6]>, &str); 4] = [
+            ("none", "wan", &[], vec![], "no WAN access"),
+            (
+                "whitelist",
+                "wan",
+                &["1.1.1.1"],
+                vec![
+                    forwarding("wan"),
+                    egress(
+                        "rule",
+                        "profile_lan_wan_allow_0",
+                        "wan",
+                        Some("1.1.1.1"),
+                        Some("ACCEPT"),
+                    ),
+                    egress(
+                        "rule",
+                        "profile_lan_wan_reject",
+                        "wan",
+                        None,
+                        Some("REJECT"),
+                    ),
+                ],
+                "only 1.1.1.1 through the WAN",
+            ),
+            (
+                "blacklist",
+                "wan",
+                &["9.9.9.9"],
+                vec![
+                    forwarding("wan"),
+                    egress(
+                        "rule",
+                        "profile_lan_wan_block_0",
+                        "wan",
+                        Some("9.9.9.9"),
+                        Some("REJECT"),
+                    ),
+                ],
+                "all destinations but 9.9.9.9 through the WAN",
+            ),
+            (
+                "all",
+                "wg_home",
+                &[],
+                vec![forwarding("vpn_wg_home")],
+                "all destinations through VPN 'wg_home'",
+            ),
+        ];
+        for (mode, outbound, list, expected, access) in cases {
             let (_tmp, uci_root, state) = setup();
-            crate::profiles::bootstrap_admin_profile(&uci_root)
-                .await
-                .unwrap();
-            let startwrt = read(&uci_root, "startwrt")
-                .replace("option wan_access 'all'", &format!("option wan_access '{mode}'"))
-                .replace("option outbound 'wan'", &format!("option outbound '{outbound}'"));
-            std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
+            save_admin(&uci_root, mode, outbound, list).await;
 
             let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
                 .await
                 .unwrap();
             assert!(preview.first_adopt);
-            assert_eq!(preview.conflicts.len(), 1, "{mode}, {outbound}: {preview:?}");
+            assert_eq!(
+                preview.conflicts.len(),
+                1,
+                "{mode}, {outbound}: {preview:?}"
+            );
+            let note = format!("the Admin profile's saved WAN Access applies to the LAN: {access}");
+            assert!(
+                preview
+                    .changes
+                    .iter()
+                    .any(|c| c.file == "firewall" && c.what == note),
+                "{mode}: {:?}",
+                preview.changes
+            );
             assert!(adopt_configs(&uci_root, &state, APPLY).await.is_err());
+            assert!(admin_egress(&uci_root).is_empty());
             adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
-            assert!(lan_wan_forwardings(&uci_root).is_empty());
+            assert!(lan_wan_forwardings(&uci_root).iter().all(Option::is_some));
+            assert_eq!(admin_egress(&uci_root), expected, "{mode}");
             record_adopted(&uci_root).await.unwrap();
+
+            let again = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+            assert!(again.changes.is_empty(), "{mode}: {:?}", again.changes);
 
             std::fs::write(uci_root.join("firewall"), "").unwrap();
             let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
             assert!(!report.first_adopt);
             assert!(read(&uci_root, "firewall").contains("option name 'wan'"));
-            assert!(lan_wan_forwardings(&uci_root).is_empty());
+            assert_eq!(admin_egress(&uci_root), expected, "{mode} after repair");
         }
+    }
+
+    #[tokio::test]
+    async fn a_repair_keeps_an_active_wan_blackout() {
+        let (_tmp, uci_root, state) = setup();
+        save_admin(&uci_root, "whitelist", "wan", &["1.1.1.1"]).await;
+        adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        record_adopted(&uci_root).await.unwrap();
+        append_cfg(
+            &uci_root,
+            "firewall",
+            "config rule 'sched_lan'\n\toption name 'WAN-Schedule-lan'\n\toption src 'lan'\n\toption dest 'wan'\n\toption target 'REJECT'\n",
+        );
+        let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+        assert!(report.changes.is_empty(), "{:?}", report.changes);
+        assert!(read(&uci_root, "firewall").contains("sched_lan"));
+    }
+
+    #[tokio::test]
+    async fn a_vpn_outbound_admin_profile_gets_its_policy_routing_at_adoption() {
+        let (_tmp, uci_root, state) = setup();
+        save_admin(&uci_root, "all", "wg_home", &[]).await;
+        let report = adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert!(report.reload.network && report.reload.firewall);
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|c| c.file == "network" && c.what.contains("VPN 'wg_home'")),
+            "{:?}",
+            report.changes
+        );
+        let network = read(&uci_root, "network");
+        for section in ["prt_lan", "prtb_lan", "prr_lan"] {
+            assert!(
+                network.contains(section),
+                "network lacks {section}: {network}"
+            );
+        }
+        assert!(read(&uci_root, "firewall").contains("vpn_wg_home"));
+    }
+
+    #[tokio::test]
+    async fn an_unrestricted_admin_profile_leaves_stock_policy_alone() {
+        let (_tmp, uci_root, state) = setup();
+        save_admin(&uci_root, "all", "wan", &[]).await;
+        let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+        assert!(
+            report
+                .changes
+                .iter()
+                .all(|c| !c.what.contains("saved WAN Access")),
+            "{:?}",
+            report.changes
+        );
+        assert_eq!(
+            admin_egress(&uci_root),
+            [egress("forwarding", "profile_lan_wan", "wan", None, None)]
+        );
     }
 
     #[tokio::test]
