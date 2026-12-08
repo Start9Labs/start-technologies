@@ -69,7 +69,8 @@ impl RunState {
 
 /// Marks the run as starting. Returns whether this is the first start since boot.
 pub fn record_start(update_applied: bool) -> bool {
-    let Some(summary) = start_at(Path::new(RUN_STATE), Path::new(BOOT_LOGGED), update_applied) else {
+    let Some(summary) = start_at(Path::new(RUN_STATE), Path::new(BOOT_LOGGED), update_applied)
+    else {
         return false;
     };
     crate::activity::log("system", "boot", true, &summary, None);

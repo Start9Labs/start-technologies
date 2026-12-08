@@ -1404,7 +1404,10 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         let _serving = SERVING_TESTS.lock().await;
         let dir = fixture().await;
         let (config, payload) = store(&dir);
-        let store = Store { config: &config, payload: &payload };
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
         let mut first = snapshot();
         first.login = Some(login());
         commit_payload(&store, &first, "eth1", || async { Ok(()) })
@@ -1424,15 +1427,20 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
     async fn reverting_a_partially_applied_timezone_reapplies_the_old_zone() {
         let dir = fixture().await;
         let (config, payload) = store(&dir);
-        let store = Store { config: &config, payload: &payload };
+        let store = Store {
+            config: &config,
+            payload: &payload,
+        };
         let mut first = snapshot();
         first.zonename = Some("UTC".into());
         access_points::persist_json(store.payload, &first)
             .await
             .unwrap();
-        assert!(apply_zonename(&store, "Europe/Berlin", |_| async { Err(failed()) })
-            .await
-            .is_err());
+        assert!(
+            apply_zonename(&store, "Europe/Berlin", |_| async { Err(failed()) })
+                .await
+                .is_err()
+        );
         assert!(load_payload(&store).unwrap().zonename.is_none());
         let restored = AtomicBool::new(false);
         apply_zonename(&store, "UTC", |zone| {

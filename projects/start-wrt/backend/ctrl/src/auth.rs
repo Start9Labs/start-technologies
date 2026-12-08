@@ -384,7 +384,10 @@ fn interface_addresses() -> Vec<IpAddr> {
         .collect()
 }
 
-pub(crate) fn shadow_password_field(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
+pub(crate) fn shadow_password_field(
+    shadow: &Path,
+    username: &str,
+) -> Result<Option<String>, Error> {
     let content = std::fs::read_to_string(shadow).map_err(|e| {
         Error::new(
             eyre!("Failed to read {}: {e}", shadow.display()),

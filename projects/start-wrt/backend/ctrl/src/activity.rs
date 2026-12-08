@@ -518,7 +518,10 @@ mod tests {
             ["Access point 'garage' was not serving for 37 s: it restarted"]
         );
         let conn = open_db(path).unwrap();
-        assert!(append_ap_interruptions(&conn, &ap, &report, 1).unwrap().1.is_empty());
+        assert!(append_ap_interruptions(&conn, &ap, &report, 1)
+            .unwrap()
+            .1
+            .is_empty());
         report.items.push(interruption(2));
         append_ap_interruptions(&conn, &ap, &report, 2).unwrap();
         assert_eq!(activity_count(&conn), 2);

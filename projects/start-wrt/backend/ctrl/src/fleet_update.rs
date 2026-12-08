@@ -549,7 +549,9 @@ async fn await_return<F: Fleet>(
             Err(_) => ApUpdateStage::Restarting,
         };
         if Instant::now() >= deadline {
-            return Err(Stop::Halt(format!("did not return to service on v{target}")));
+            return Err(Stop::Halt(format!(
+                "did not return to service on v{target}"
+            )));
         }
         if shown != Some(stage) {
             shown = Some(stage);

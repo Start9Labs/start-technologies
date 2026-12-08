@@ -86,8 +86,8 @@ async fn gather() -> Result<Inputs, Error> {
 
 /// Absent credentials disable the login. An unreadable file aborts this sync.
 fn admin_login(shadow: &Path, authorized_keys: &Path) -> Result<Option<AdminLogin>, Error> {
-    let Some(root_hash) = crate::auth::get_shadow_hash(shadow, "root")?
-        .filter(|hash| !hash.starts_with(['!', '*']))
+    let Some(root_hash) =
+        crate::auth::get_shadow_hash(shadow, "root")?.filter(|hash| !hash.starts_with(['!', '*']))
     else {
         return Ok(None);
     };

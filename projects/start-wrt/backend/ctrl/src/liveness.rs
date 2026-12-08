@@ -516,7 +516,10 @@ static OUTAGES: Mutex<Option<Outages>> = Mutex::new(None);
 
 /// Starts a record for this adoption. First adoption is not an interruption.
 pub(crate) fn begin_outages(restart: Option<(Instant, InterruptionCause)>) {
-    *OUTAGES.lock().unwrap() = Some(Outages::new(format!("{:032x}", rand::random::<u128>()), restart));
+    *OUTAGES.lock().unwrap() = Some(Outages::new(
+        format!("{:032x}", rand::random::<u128>()),
+        restart,
+    ));
 }
 
 pub(crate) fn begin_restart_outage(first_start: bool, started: Instant) {
