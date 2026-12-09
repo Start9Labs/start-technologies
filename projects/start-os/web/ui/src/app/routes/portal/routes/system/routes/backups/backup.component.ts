@@ -15,7 +15,7 @@ import { TuiAvatar } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { PatchDB } from 'patch-db-client'
-import { filter, map, switchMap, take } from 'rxjs'
+import { combineLatest, filter, map, switchMap, take } from 'rxjs'
 import { PkgIconDirective } from 'src/app/routes/portal/components/pkg-icon'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
@@ -163,7 +163,10 @@ export class BackupsBackupComponent {
 
   protected readonly hasSelection = signal(false)
   protected readonly items = toSignal(
-    this.patch.watch$().pipe(
+    combineLatest({
+      packageData: this.patch.watch$('packageData'),
+      sharedVolumes: this.patch.watch$('sharedVolumes'),
+    }).pipe(
       take(1),
       map(({ packageData, sharedVolumes }) =>
         [
