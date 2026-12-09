@@ -62,8 +62,26 @@ children() {
     done
 }
 
+live_state() {
+    awk '$1 == "State:" && $2 !~ /^[XZ]$/ {print $2; exit}' "/proc/$1/status" 2>/dev/null
+}
+
 live() {
-    awk '$1 == "State:" && $2 !~ /^[XZ]$/ {running = 1} END {exit !running}' "/proc/$1/status" 2>/dev/null
+    [ -n "$(live_state "$1")" ]
+}
+
+signal_command() {
+    kill "-$1" "$2" 2>/dev/null || ! live "$2"
+}
+
+pause() {
+    local state
+    kill -STOP "$1" 2>/dev/null || return 1
+    while state=$(live_state "$1") && [ -n "$state" ]; do
+        [ "$state" = T ] && return 0
+        sleep 0.1
+    done
+    return 1
 }
 
 main=$(systemctl show -p MainPID --value container-runtime.service) || exit 1
@@ -78,35 +96,64 @@ for p in $(children "$main"); do
 done
 [ -n "$runtime" ] || exit 1
 
-trap 'live "$runtime" && kill -CONT "$runtime"' EXIT
+declare -A held_wrappers=()
+runtime_paused=false
+resume() {
+    local p
+    for p in "${!held_wrappers[@]}"; do kill -CONT "$p" 2>/dev/null || true; done
+    if "$runtime_paused"; then kill -CONT "$runtime" 2>/dev/null || true; fi
+}
+trap resume EXIT
 trap 'exit 130' INT TERM HUP
-kill -STOP "$runtime" || exit 1
-until awk '$1 == "State:" && $2 == "T" {stopped = 1} END {exit !stopped}' "/proc/$runtime/status" 2>/dev/null; do
-    live "$runtime" || exit 1
-    sleep 0.1
-done
 
-commands=()
-for p in $(children "$runtime"); do
-    mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
-    exe=${argv[0]-}
-    [ "${exe##*/}" = start-container ] && [ "${argv[1]-}" = subcontainer ] || continue
-    case "${argv[2]-}" in
-        exec) ;;
-        # SDK 4.1's commandless launch has only the subcontainer path.
-        launch) [ "${#argv[@]}" -gt 4 ] || continue ;;
-        *) continue ;;
-    esac
-    kill -TERM "$p" 2>/dev/null || { live "$p" && exit 1; }
-    commands+=("$p")
-done
+# The runtime drains captured output; held wrappers prevent relaunch on exit.
+while :; do
+    runtime_paused=true
+    pause "$runtime" || exit 1
+    commands=()
+    for p in $(children "$runtime"); do
+        [ -z "${held_wrappers[$p]+held}" ] || continue
+        mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
+        exe=${argv[0]-}
+        [ "${exe##*/}" = start-container ] && [ "${argv[1]-}" = subcontainer ] || continue
+        case "${argv[2]-}" in
+            exec) ;;
+            # SDK 4.1's commandless launch has only the subcontainer path.
+            launch) [ "${#argv[@]}" -gt 4 ] || continue ;;
+            *) continue ;;
+        esac
+        held_wrappers[$p]=1
+        if ! pause "$p"; then
+            live "$p" && exit 1
+            unset "held_wrappers[$p]"
+            continue
+        fi
+        mapfile -t child < <(children "$p")
+        [ "${#child[@]}" -le 1 ] || exit 1
+        if [ "${#child[@]}" -eq 1 ] && live "${child[0]}"; then
+            commands+=("${child[0]}")
+        fi
+    done
 
-# Commandless namespace inits outlive the commands they host.
-for p in "${commands[@]}"; do
-    while live "$p"; do sleep 2; done
+    if [ "${#commands[@]}" -eq 0 ]; then
+        # A held wrapper may not have spawned its command.
+        for p in "${!held_wrappers[@]}"; do
+            signal_command KILL "$p" || exit 1
+        done
+        kill -KILL "$runtime" || exit 1
+        trap - EXIT
+        exit 0
+    fi
+
+    kill -CONT "$runtime" || exit 1
+    runtime_paused=false
+    for p in "${commands[@]}"; do
+        signal_command TERM "$p" || exit 1
+    done
+    for p in "${commands[@]}"; do
+        while live "$p"; do sleep 2; done
+    done
 done
-kill -KILL "$runtime" || exit 1
-trap - EXIT
 LXC
 }
 
