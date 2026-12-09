@@ -982,6 +982,7 @@ pub async fn delete<C: CtrlContext>(
                     crate::vpn_server::warn_guard(
                         crate::vpn_server::sync_vpn_peer_guard(ctx.uci_root()).await,
                     );
+                    crate::vpn_server::sync_vpn_dns_view_logged(ctx.uci_root()).await;
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
