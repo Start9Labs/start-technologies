@@ -5,6 +5,7 @@ import {
   MarketplacePkg,
   StoreDataWithUrl,
   StoreIdentity,
+  normalizePackageVersion,
   packageSignerPolicy,
   registryStatus,
   isRegistryLoading,
@@ -463,7 +464,7 @@ function toPkg(
   releases: Record<string, Partial<T.PackageVersionInfo>>,
 ): MarketplacePkg {
   const selected = {
-    ...release,
+    ...normalizePackageVersion(release),
     s9pks: (versions[version]?.s9pks ?? []).flatMap(index =>
       release.s9pks.slice(index, index + 1),
     ),
