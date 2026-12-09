@@ -8,7 +8,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
  len_and_sockaddr* host2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
 +/* Calls the fallback only on a temporary name lookup failure. */
 +len_and_sockaddr* host2sockaddr_with_fallback(const char *host, int port,
-+		len_and_sockaddr *(*fallback)(const char *host)) FAST_FUNC RETURNS_MALLOC;
++		len_and_sockaddr *(*fallback)(const char *host, int port)) FAST_FUNC RETURNS_MALLOC;
  /* Version which dies on error */
  len_and_sockaddr* xhost2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
  len_and_sockaddr* xdotted2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
@@ -19,7 +19,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
  		const char *host, int port,
  IF_FEATURE_IPV6(sa_family_t af,)
 -		int ai_flags)
-+		int ai_flags, len_and_sockaddr *(*fallback)(const char *host))
++		int ai_flags, len_and_sockaddr *(*fallback)(const char *host, int port))
  {
  IF_NOT_FEATURE_IPV6(sa_family_t af = AF_INET;)
  	int rc;
@@ -28,7 +28,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
  	hint.ai_flags = ai_flags & ~DIE_ON_ERROR;
  	rc = getaddrinfo(host, NULL, &hint, &result);
 +	if (rc == EAI_AGAIN && fallback) {
-+		r = fallback(host);
++		r = fallback(host, port);
 +		if (r)
 +			goto set_port;
 +	}
@@ -58,7 +58,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
  #endif
  
 +len_and_sockaddr* FAST_FUNC host2sockaddr_with_fallback(const char *host, int port,
-+		len_and_sockaddr *(*fallback)(const char *host))
++		len_and_sockaddr *(*fallback)(const char *host, int port))
 +{
 +	return str2sockaddr(host, port, AF_UNSPEC, 0, fallback);
 +}
@@ -88,7 +88,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
  #endif
  
  static len_and_sockaddr*
-+resolve_bootstrap(const char *host)
++resolve_bootstrap(const char *host, int port)
 +{
 +	const char *program = getenv("STARTWRT_NTP_RESOLVER");
 +	char address[INET6_ADDRSTRLEN + 1];
@@ -105,7 +105,7 @@ Subject: ntpd: use a private resolver after a temporary lookup failure
 +		if (dup2(fds[1], STDOUT_FILENO) == STDOUT_FILENO) {
 +			if (fds[1] != STDOUT_FILENO)
 +				close(fds[1]);
-+			execl(program, "startwrt-ntp-resolve", host, (char *)NULL);
++			execl(program, "startwrt-ntp-resolve", host, utoa(port), (char *)NULL);
 +		}
 +		_exit(1);
 +	}
