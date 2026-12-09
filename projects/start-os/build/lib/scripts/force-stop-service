@@ -1,197 +1,172 @@
 #!/bin/bash
-# Stops a service whose container runtime is wedged, letting its stop, update or
-# the server restart proceed.
-#
-#   force-stop-service <package-id>   one service
-#   force-stop-service --all          every service container still standing
-#   force-stop-service --watch        acts on /public/ui/forceStop (a package id or "*")
-#
-# The service's daemons receive SIGTERM and exit on their own before its runtime is
-# killed; nothing times out. A killed runtime fails startd's pending RPCs and
-# triggers container-runtime.service's OnFailure rebuild.
-#
-# Runs on 0.4.2.x hosts: it may use only their RPCs, cgroup layout and tools.
 
-set -u
+set -uo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-    exec sudo bash "$0" "$@"
-fi
-
-RUNTIME_ENTRY=/usr/lib/startos/init/index.js
-FORCE_STOP_POINTER=/forceStop
-
-container_pids() {
-    grep -l "services\.slice/payload/$1/" /proc/[0-9]*/cgroup 2>/dev/null | cut -d/ -f3
-}
-
-is_runtime() {
-    [ "$(cat "/proc/$1/comm" 2>/dev/null)" = node ] &&
-        tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$RUNTIME_ENTRY"
-}
-
-runtime_pid() {
-    local p
-    for p in $(container_pids "$1"); do
-        is_runtime "$p" && echo "$p"
-    done | head -1
-}
-
-# PID 1 of each subcontainer: PID namespaces host, LXC, subcontainer; innermost PID 1.
-subcontainer_inits() {
-    local p
-    for p in $(container_pids "$1"); do
-        awk '/^NSpid:/ { if (NF >= 4 && $NF == 1) found = 1 } END { exit !found }' \
-            "/proc/$p/status" 2>/dev/null && echo "$p"
-    done
-}
-
-running_guids() {
-    local p
-    for p in $(pgrep -x node); do
-        is_runtime "$p" || continue
-        sed -n 's#.*services\.slice/payload/\([^/]*\)/.*#\1#p' "/proc/$p/cgroup" | head -1
-    done
-}
-
-guid_for_id() {
-    awk -v id="$1" '$4 ~ ("/volumes/" id "/data/") && $5 ~ "^/var/lib/lxc/[^/]+/rootfs/" {
-        split($5, a, "/"); print a[5]; exit }' /proc/1/mountinfo
-}
-
-id_for_guid() {
-    awk -v g="$1" '$5 ~ ("^/var/lib/lxc/" g "/rootfs/media/startos/volumes/") {
-        n = split($4, a, "/")
-        for (i = 1; i < n; i++) if (a[i] == "volumes" && a[i + 2] == "data") { print a[i + 1]; exit } }' \
-        /proc/1/mountinfo
-}
-
-alive() {
-    local p
-    for p in "$@"; do
-        ps -o stat= -p "$p" 2>/dev/null | grep -qv Z && echo "$p"
-    done
-    return 0
-}
-
-daemon_names() {
-    local p
-    for p in "$@"; do cat "/proc/$p/task/$p/children" 2>/dev/null; done |
-        xargs -r ps -o comm= -p | sort -u | xargs
-}
-
-# Arguments: container GUIDs. An interrupted wait resumes the runtimes and kills nothing.
-stop_containers() {
-    local g rt p remaining waited=0 runtimes=() inits=()
-    for g in "$@"; do
-        rt=$(runtime_pid "$g")
-        if [ -z "$rt" ]; then
-            echo "$(id_for_guid "$g") ($g): runtime already gone"
-            continue
-        fi
-        runtimes+=("$rt")
-        for p in $(subcontainer_inits "$g"); do inits+=("$p"); done
-        echo "$(id_for_guid "$g") ($g): runtime $rt"
-    done
-    [ ${#runtimes[@]} -gt 0 ] || return 0
-
-    trap 'echo "interrupted: resuming runtimes"; kill -CONT "${runtimes[@]}"; exit 130' INT TERM
-    kill -STOP "${runtimes[@]}"
-    [ ${#inits[@]} -eq 0 ] || kill -TERM "${inits[@]}" 2>/dev/null
-    echo "waiting for daemons to exit..."
-    while remaining=$(alive "${inits[@]}") && [ -n "$remaining" ]; do
-        if [ "$waited" -gt 0 ] && [ $((waited % 30)) -eq 0 ]; then
-            echo "still stopping after ${waited}s: $(daemon_names $remaining)"
-        fi
-        sleep 2
-        waited=$((waited + 2))
-    done
-    trap - INT TERM
-    echo "daemons exited; killing runtimes ${runtimes[*]}"
-    kill -KILL "${runtimes[@]}"
-}
+request_key=forceStop
 
 call() {
-    curl -sf --max-time 10 http://localhost/rpc/v1 \
-        -H "Authorization: Bearer $(cat "$1" 2>/dev/null)" \
-        -H 'Content-Type: application/json' \
-        -d "$(jq -cn --arg m "$2" --argjson p "$3" '{method: $m, params: $p}')"
+    local cookie request reply
+    cookie=$(<"$1") || return 1
+    [ -n "$cookie" ] || return 1
+    request=$(jq -cn --arg method "$2" --argjson params "$3" '{method: $method, params: $params}') || return 1
+    reply=$(printf 'Authorization: Bearer %s\n' "$cookie" |
+        curl -q -sf --noproxy '*' --max-time 10 http://localhost/rpc/v1 \
+            -H @- -H 'Content-Type: application/json' -d "$request") || return 1
+    jq -ce 'objects | select(has("result") and (has("error") | not))' <<<"$reply"
 }
 
 rpc() {
     call /run/startos/rpc.authcookie "$@"
 }
 
-diagnostic_rpc() {
-    call /run/startos/diagnostic.authcookie "$@"
+dump() {
+    rpc db.dump "$(jq -cn --arg pointer "$1" '{pointer: $pointer}')"
 }
 
-# An update waits for statusInfo.started to clear, which a wedged stop never does.
-clear_started() {
-    rpc db.apply "$(jq -cn --arg id "$1" '{expr: ".public.packageData[\($id | tojson)].statusInfo.started = null"}')" >/dev/null ||
-        echo "could not clear $1's started status"
+restarting() {
+    dump /public/serverInfo/statusInfo | jq -e '.result.value.restarting == true' >/dev/null
 }
 
-# "restart", "shutdown" or empty.
-server_transition() {
-    rpc db.dump '{"pointer":"/public/serverInfo/statusInfo"}' |
-        jq -r '.result.value | if .restarting then "restart" elif .shuttingDown then "shutdown" else empty end'
+finish_restart() {
+    call /run/startos/diagnostic.authcookie diagnostic.error '{}' >/dev/null &&
+        call /run/startos/diagnostic.authcookie diagnostic.restart '{}' >/dev/null
 }
 
-# A 0.4.2.x startd whose service teardown fails falls into diagnostic mode instead
-# of finishing the restart or shutdown. Fails until diagnostic mode answers.
-finish_transition() {
-    diagnostic_rpc diagnostic.error '{}' >/dev/null || return 1
-    echo "startd abandoned the $1; finishing it"
-    case "$1" in
-        restart) diagnostic_rpc diagnostic.restart '{}' >/dev/null ;;
-        shutdown) systemctl poweroff ;;
+service_containers() {
+    awk '
+        $4 ~ /\/package-data\/logs\/[a-z0-9]+(-[a-z0-9]+)*$/ &&
+        $5 ~ /^\/var\/lib\/lxc\/[A-Z2-7]{32}\/rootfs\/var\/log\/journal\/[a-f0-9]{32}$/ {
+            n = split($4, source, "/"); split($5, mount, "/"); print source[n], mount[5]
+        }
+    ' /proc/1/mountinfo | sort -u
+}
+
+stop_container() {
+    lxc-attach -n "$1" --clear-env -- /bin/bash -s 9>&- <<'LXC'
+set -u
+
+children() {
+    local status p
+    for status in /proc/[0-9]*/status; do
+        if awk -v pid="$1" '$1 == "PPid:" && $2 == pid {found = 1} END {exit !found}' "$status" 2>/dev/null; then
+            p=${status%/status}
+            printf '%s\n' "${p##*/}"
+        fi
+    done
+}
+
+live() {
+    awk '$1 == "State:" && $2 !~ /^[XZ]$/ {running = 1} END {exit !running}' "/proc/$1/status" 2>/dev/null
+}
+
+main=$(systemctl show -p MainPID --value container-runtime.service) || exit 1
+[[ "$main" =~ ^[1-9][0-9]*$ ]] || exit 1
+runtime=
+for p in $(children "$main"); do
+    mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
+    if [ "${argv[0]-}" = /usr/bin/node ] && [ "${argv[3]-}" = /usr/lib/startos/init/index.js ]; then
+        [ -z "$runtime" ] || exit 1
+        runtime=$p
+    fi
+done
+[ -n "$runtime" ] || exit 1
+
+trap 'live "$runtime" && kill -CONT "$runtime"' EXIT
+trap 'exit 130' INT TERM HUP
+kill -STOP "$runtime" || exit 1
+until awk '$1 == "State:" && $2 == "T" {stopped = 1} END {exit !stopped}' "/proc/$runtime/status" 2>/dev/null; do
+    live "$runtime" || exit 1
+    sleep 0.1
+done
+
+commands=()
+for p in $(children "$runtime"); do
+    mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
+    exe=${argv[0]-}
+    [ "${exe##*/}" = start-container ] && [ "${argv[1]-}" = subcontainer ] || continue
+    case "${argv[2]-}" in
+        exec) ;;
+        # SDK 4.1's commandless launch has only the subcontainer path.
+        launch) [ "${#argv[@]}" -gt 4 ] || continue ;;
+        *) continue ;;
     esac
+    kill -TERM "$p" 2>/dev/null || { live "$p" && exit 1; }
+    commands+=("$p")
+done
+
+# Commandless namespace inits outlive the commands they host.
+for p in "${commands[@]}"; do
+    while live "$p"; do sleep 2; done
+done
+kill -KILL "$runtime" || exit 1
+trap - EXIT
+LXC
 }
 
-# A package id or "*" for every container.
 is_target() {
-    [ "$1" = '*' ] || [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+    [ "$1" = '*' ] || [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
 }
 
-# Prints the server transition the stop interrupted, if any.
-force_stop() {
-    local transition
-    transition=$(server_transition)
-    case "$1" in
-        # shellcheck disable=SC2046
-        '*') stop_containers $(running_guids) ;;
-        *)
-            local g
-            g=$(guid_for_id "$1")
-            if [ -n "$g" ]; then
-                stop_containers "$g"
-            else
-                echo "$1: no container found"
-            fi
-            clear_started "$1"
-            ;;
-    esac >&2
-    echo "$transition"
+cancel_quiescing_update() {
+    if dump "/public/packageData/$1" | jq -e '.result.value | .stateInfo.state == "updating" and .statusInfo.desired.main == "updating"' >/dev/null; then
+        rpc package.cancel-install "$(jq -cn --arg id "$1" '{id: $id}')" >/dev/null ||
+            echo "Could not cancel the interrupted update of $1" >&2
+    fi
 }
+
+force_stop() (
+    exec 9>/run/startos/force-stop.lock || exit 1
+    flock 9 || exit 1
+    if ! restarting; then
+        echo 'No StartOS restart is pending' >&2
+        exit 1
+    fi
+    candidates=()
+    while read -r id guid; do
+        [ "$1" = '*' ] || [ "$id" = "$1" ] || continue
+        [ "$(lxc-info -n "$guid" -sH)" = RUNNING ] || continue
+        candidates+=("$id:$guid")
+    done < <(service_containers)
+    if [ "${#candidates[@]}" -eq 0 ] || { [ "$1" != '*' ] && [ "${#candidates[@]}" -ne 1 ]; }; then
+        echo "No unambiguous live container for $1" >&2
+        exit 1
+    fi
+    stopped=1
+    for candidate in "${candidates[@]}"; do
+        id=${candidate%:*}
+        guid=${candidate#*:}
+        echo "Waiting for commands in $id ($guid) to exit"
+        if stop_container "$guid"; then
+            stopped=0
+            cancel_quiescing_update "$id"
+        else
+            echo "Could not stop the runtime in $id ($guid)" >&2
+        fi
+    done
+    exit "$stopped"
+)
 
 watch_requests() {
-    local target pending=
+    local request params target pending=false
+    # The UI mailbox accepts requests made after staging the image.
+    rpc db.put.ui "$(jq -cn --arg pointer "/$request_key" '{pointer: $pointer, value: null}')" >/dev/null || return 1
     while true; do
-        if [ -n "$pending" ] && finish_transition "$pending"; then pending=; fi
-        target=$(rpc db.dump "{\"pointer\":\"/public/ui$FORCE_STOP_POINTER\"}" | jq -r '.result.value // empty | strings')
-        if [ -n "$target" ]; then
-            rpc db.put.ui "{\"pointer\":\"$FORCE_STOP_POINTER\",\"value\":null}" >/dev/null
-            echo "force-stop requested: $target"
-            if is_target "$target"; then
-                pending=$(force_stop "$target")
-            else
-                echo "not a package id: $target"
+        if "$pending" && finish_restart; then return 0; fi
+        if request=$(dump "/public/ui/$request_key" | jq -ce '.result.value | strings'); then
+            params=$(jq -cn --arg key "$request_key" --argjson request "$request" \
+                '{expr: "if .public.ui[\($key | tojson)] == \($request | tojson) then .public.ui[\($key | tojson)] = null else error(\"request changed\") end"}') || return 1
+            if rpc db.apply "$params" >/dev/null; then
+                target=${request:1:${#request}-2}
+                if is_target "$target" && force_stop "$target"; then pending=true; fi
             fi
         fi
         sleep 2
     done
 }
+
+if [ "$UID" -ne 0 ]; then
+    exec sudo bash "$0" "$@"
+fi
 
 case "${1:-}" in
     --watch) watch_requests ;;
@@ -202,10 +177,7 @@ case "${1:-}" in
             echo "usage: $0 <package-id> | --all | --watch" >&2
             exit 1
         fi
-        pending=$(force_stop "$target")
-        if [ -n "$pending" ]; then
-            echo "waiting for startd to abandon the $pending..."
-            until finish_transition "$pending"; do sleep 2; done
-        fi
+        force_stop "$target" || exit 1
+        until finish_restart; do sleep 2; done
         ;;
 esac
