@@ -23,6 +23,7 @@ import { isPreviewBranch, previewBranch } from './package-branches.mjs'
 import {
   buildSdk,
   Failure,
+  forgetLockedSubtrees,
   forgetSdk,
   isPublished,
   lockPath,
@@ -135,12 +136,6 @@ function findPreview(sources, target, commits) {
   }
 }
 
-function forgetLocked(lock, paths) {
-  for (const locked of Object.keys(lock.packages))
-    if (paths.some(path => locked === path || locked.startsWith(`${path}/`)))
-      delete lock.packages[locked]
-}
-
 function retargetPreview(original, pkg, lock, selected, commits) {
   const pathsByName = new Map()
   for (const path of Object.keys(lock.packages ?? {})) {
@@ -152,10 +147,10 @@ function retargetPreview(original, pkg, lock, selected, commits) {
 
   const requestsByName = previewRequestsByName(original, lock)
   const retargeted = []
-  for (const [name, lockedPaths] of pathsByName) {
+  const pathsToForget = []
+  for (const [name, paths] of pathsByName) {
     const requests = requestsByName.get(name)
-    const paths = lockedPaths.filter(path => Object.hasOwn(lock.packages, path))
-    if (!requests || !paths.length) continue
+    if (!requests) continue
     const targets = new Set(requests.values())
     const keepLocked = targets.delete(null)
     const active = selected.get(name)
@@ -199,12 +194,14 @@ function retargetPreview(original, pkg, lock, selected, commits) {
     if (active) continue
 
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
-    // npm keeps an unversioned locked copy and nests its replacement.
-    forgetLocked(lock, paths)
+    pathsToForget.push(...paths)
     selected.set(name, { ...selection, requests })
     retargeted.push(`${name} ${target} ${commit}`)
   }
   if (!retargeted.length) return false
+  // Every locked copy must remain visible until source validation finishes.
+  // npm keeps an unversioned locked copy and nests its replacement.
+  forgetLockedSubtrees(lock.packages, pathsToForget)
   console.log(`Resolving from preview branches:\n${retargeted.join('\n')}`)
   return true
 }
