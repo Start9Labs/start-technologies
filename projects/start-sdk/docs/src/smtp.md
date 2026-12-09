@@ -4,7 +4,7 @@ StartOS keeps a list of SMTP servers, and the user assigns one of them to each s
 
 ## Declare support
 
-Use Start SDK 5.0.0 or later. Add this property to `setupManifest`:
+Use Start SDK 5.1.0 or later. Add this property to `setupManifest`:
 
 ```ts
 smtp: true,
