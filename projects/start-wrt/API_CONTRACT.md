@@ -2230,19 +2230,13 @@ Internal endpoint, **not called from the frontend**. Applies every profile's
 WAN schedule for the current time, exactly as `profiles.schedule-set` does after
 saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
 rule for all protocols toward its egress zone, placed ahead of the profile's
-Whitelist and Blacklist rules; every other `sched_` rule is removed. fw4
-accepts established flows before any zone rule, so each `sched_` rule is also
-projected into `/run/startwrt/wan-blackout.nft`, which fw4 includes through
-the link `/usr/share/nftables.d/table-pre/14-startwrt-wan-blackout.nft`: a
-forward chain that runs ahead of fw4's and ends the connections the profile
-opened before the window, leaving inbound port forwards alone. The chain names
-the rule's source and egress zones through fw4's `$<zone>_devices` defines,
-so fw4 resolves their devices each time it loads; a rule naming a zone the
-firewall config does not define is left out. Profile save and delete and
-outbound VPN delete and disable rewrite the projection too. An existing
-include is emptied rather than removed when no profile is blacked out; fw4 can
-still open it during a concurrent reload. A reboot clears it. Resyncs the
-hairpin projections and reloads the firewall only when something changed.
+Whitelist and Blacklist rules; every other `sched_` rule is removed. Resyncs
+the hairpin projections and reloads the firewall only when something changed.
+While a profile is blacked out, it then deletes the conntrack entries of the
+connections that profile's devices opened to addresses outside the router's
+internal networks: those of every interface outside the egress zone, and the
+delegated IPv6 prefixes. fw4 then rejects each connection's next packet instead
+of accepting it as established.
 The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
 process against `/etc/config` (no `with_call_remote`).
 
