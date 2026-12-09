@@ -1,6 +1,10 @@
 #!/bin/bash
-# TECH DEBT: 0.4.2.x restart recovery for the 0.4.3 upgrade.
-# Retire with the arming block in upgrade.
+# TECH DEBT: an ugly hack for 0.4.2.x hosts restarting into 0.4.3. Remove it, and
+# its arming block in `upgrade`, once 0.4.3 has shipped.
+#
+# Finishes a 0.4.2.x restart hung on a wedged service runtime, on request or once
+# the restart has been pending for auto_after_seconds.
+# Runs on 0.4.2.x hosts: it may use only their RPCs, mounts and tools.
 
 set -uo pipefail
 
@@ -9,7 +13,7 @@ auto_after_seconds=1800
 
 call() {
     local cookie request reply
-    cookie=$(<"$1") || return 1
+    cookie=$(<"$1") 2>/dev/null || return 1
     [ -n "$cookie" ] || return 1
     request=$(jq -cn --arg method "$2" --argjson params "$3" '{method: $method, params: $params}') || return 1
     reply=$(printf 'Authorization: Bearer %s\n' "$cookie" |
@@ -251,7 +255,7 @@ watch_requests() {
                 if is_target "$target" && force_stop "$target" "$invocation"; then pending=true; fi
             fi
         fi
-        sleep 2
+        sleep 10
     done
 }
 
