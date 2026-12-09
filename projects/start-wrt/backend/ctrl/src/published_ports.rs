@@ -2398,10 +2398,7 @@ pub(crate) async fn sync_nft_include(
 
 /// Keeps existing include paths openable throughout a concurrent fw4 render.
 /// Callers serialize writers to the same path.
-pub(crate) async fn write_nft_include(
-    path: &std::path::Path,
-    ruleset: &str,
-) -> Result<bool, Error> {
+async fn write_nft_include(path: &std::path::Path, ruleset: &str) -> Result<bool, Error> {
     let current = match tokio::fs::read(path).await {
         Ok(current) => current,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),

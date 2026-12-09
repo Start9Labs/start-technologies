@@ -996,6 +996,7 @@ pub async fn delete<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                sync_blackout_include_logged(&ctx).await;
                 if ctx.effectful() {
                     // Regenerate SmartDNS config after UCI dump so the deleted
                     // profile's group is removed.
@@ -1578,6 +1579,7 @@ pub async fn set<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                sync_blackout_include_logged(&ctx).await;
                 if ctx.effectful() {
                     // Regenerate SmartDNS config after UCI dump so it reflects
                     // any dns_override changes on this profile.
@@ -3960,9 +3962,11 @@ fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> S
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
-/// fw4 loads it into its table, where its chain runs ahead of fw4's forward
-/// chain.
-const BLACKOUT_INCLUDE: &str = "/usr/share/nftables.d/table-pre/14-startwrt-wan-blackout.nft";
+/// fw4 includes its target in its own table, and skips it while broken.
+const BLACKOUT_LINK: &str = "/usr/share/nftables.d/table-pre/14-startwrt-wan-blackout.nft";
+
+/// A reboot clears it.
+const BLACKOUT_INCLUDE: &str = "/run/startwrt/wan-blackout.nft";
 
 /// fw4's forward chain offloads and accepts established flows before any
 /// zone rule.
@@ -3979,53 +3983,82 @@ fn blackout_include_path(ctx: &impl CtrlContext) -> PathBuf {
     }
 }
 
-/// Unknown networks have no device.
-fn zone_devices(
-    firewall: &uciedit::Config<'_>,
-    zone: &str,
-    l3_devices: &BTreeMap<String, String>,
-) -> BTreeSet<String> {
-    firewall
+/// Returns whether it replaced the link.
+async fn link_include(link: &Path, target: &Path) -> Result<bool, Error> {
+    if tokio::fs::read_link(link)
+        .await
+        .is_ok_and(|linked| linked == target)
+    {
+        return Ok(false);
+    }
+    let fs_err = |e: std::io::Error| {
+        Error::new(eyre!("link {}: {e}", link.display()), ErrorKind::Filesystem)
+    };
+    let tmp = link.with_extension("nft.tmp");
+    match tokio::fs::remove_file(&tmp).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fs_err(e)),
+        _ => {}
+    }
+    if let Some(dir) = link.parent() {
+        tokio::fs::create_dir_all(dir).await.map_err(fs_err)?;
+    }
+    tokio::fs::symlink(target, &tmp).await.map_err(fs_err)?;
+    tokio::fs::rename(&tmp, link).await.map_err(fs_err)?;
+    Ok(true)
+}
+
+/// fw4 defines `$<name>_devices` for each zone it loads.
+#[derive(Debug, TypedSection)]
+#[uci(ty = "zone")]
+struct Fw4Zone {
+    name: String,
+    enabled: Option<String>,
+}
+
+#[derive(Debug, TypedSection)]
+#[uci(ty = "rule")]
+struct BlackoutZones {
+    src: String,
+    dest: String,
+}
+
+/// Ends each blackout's flows toward its egress, open ones included, sparing
+/// inbound port forwards. A blackout naming a zone fw4 would not define
+/// matches nothing. Empty without a blackout.
+fn blackout_include(firewall: &uciedit::Config<'_>) -> String {
+    let defined: BTreeSet<String> = firewall
         .sections
         .iter()
-        .filter_map(|s| s.get::<FirewallZone>().ok())
-        .filter(|z| z.name == zone)
-        .flat_map(|z| z.network)
-        .filter_map(|network| l3_devices.get(&network).cloned())
-        .collect()
-}
-
-fn nft_names(names: &BTreeSet<String>) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
-    format!("{{ {} }}", quoted.join(", "))
-}
-
-/// Ends each blacked-out profile's flows toward its egress, those already
-/// open included. Inbound port forwards keep flowing. Empty without a
-/// blackout.
-fn blackout_include(
-    firewall: &uciedit::Config<'_>,
-    blocked: &BTreeMap<String, String>,
-    l3_devices: &BTreeMap<String, String>,
-) -> String {
-    let nameable = |name: &String| {
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
-    };
+        .filter_map(|s| s.get_typed::<Fw4Zone>().ok().flatten())
+        .filter(|zone| {
+            zone.enabled
+                .as_deref()
+                .is_none_or(|v| matches!(v, "1" | "on" | "true" | "yes"))
+        })
+        .map(|zone| zone.name)
+        .filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .collect();
+    // nft rejects an empty set, and "/never/" names no device.
+    let devices = |zone: &str| format!("{{ ${zone}_devices, \"/never/\" }}");
     let mut rules = String::new();
-    for (interface, egress) in blocked {
-        let zone = find_zone_for_interface(firewall, interface);
-        let mut profile = zone_devices(firewall, &zone, l3_devices);
-        profile.extend(l3_devices.get(interface).cloned());
-        profile.retain(nameable);
-        let mut egress = zone_devices(firewall, egress, l3_devices);
-        egress.retain(nameable);
-        if profile.is_empty() || egress.is_empty() {
+    for section in &firewall.sections {
+        let Some(interface) = section
+            .name()
+            .and_then(|name| name.strip_prefix(SCHEDULE_RULE_PREFIX).map(str::to_owned))
+        else {
+            continue;
+        };
+        let Ok(Some(BlackoutZones { src, dest: egress })) = section.get_typed::<BlackoutZones>()
+        else {
+            continue;
+        };
+        if !defined.contains(&src) || !defined.contains(&egress) {
             continue;
         }
-        let (profile, egress) = (nft_names(&profile), nft_names(&egress));
+        let (profile, egress) = (devices(&src), devices(&egress));
         let comment = format!("comment \"!startwrt: {interface} WAN blackout\"");
         rules.push_str(&format!(
             "\tiifname {profile} oifname {egress} ct direction original meta l4proto tcp counter reject with tcp reset {comment}\n\
@@ -4037,6 +4070,24 @@ fn blackout_include(
         return rules;
     }
     format!("{BLACKOUT_CHAIN}{rules}}}\n")
+}
+
+/// Projects the firewall config on disk. Returns whether the include changed.
+async fn sync_blackout_include(ctx: &impl CtrlContext) -> Result<bool, Error> {
+    crate::published_ports::sync_nft_include(
+        &ctx.uci_root(),
+        &blackout_include_path(ctx),
+        &["firewall"],
+        |cfgs| blackout_include(&cfgs["firewall"]),
+    )
+    .await
+}
+
+/// [`sync_blackout_include`] ahead of a reload the caller makes regardless.
+pub(crate) async fn sync_blackout_include_logged(ctx: &impl CtrlContext) {
+    if let Err(e) = sync_blackout_include(ctx).await {
+        tracing::error!("WAN blackout include not updated: {e}");
+    }
 }
 
 /// Run by cron at every WAN-schedule window boundary.
@@ -4089,19 +4140,17 @@ async fn apply_schedules(
         place_blackout(&mut firewall, interface, &zone, egress)?;
     }
 
-    let l3_devices = if blocked.is_empty() {
-        BTreeMap::new()
-    } else {
-        ctx.l3_devices()
-    };
-    let ruleset = blackout_include(&firewall, &blocked, &l3_devices);
     let firewall_changed = firewall.dump_str() != before;
     if firewall_changed {
         crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
         firewall_file.dump(&firewall).await?;
     }
-    let path = blackout_include_path(ctx);
-    let include = crate::published_ports::write_nft_include(&path, &ruleset).await;
+    let include = async {
+        let linked = ctx.effectful()
+            && link_include(Path::new(BLACKOUT_LINK), Path::new(BLACKOUT_INCLUDE)).await?;
+        Ok::<_, Error>(sync_blackout_include(ctx).await? || linked)
+    }
+    .await;
     if !firewall_changed && !matches!(include, Ok(true)) {
         return include.map(|_| ());
     }
@@ -4413,17 +4462,6 @@ config dhcp 'iot'
         }
         fn effectful(&self) -> bool {
             false
-        }
-        fn l3_devices(&self) -> BTreeMap<String, String> {
-            [
-                ("lan", "br-lan.99"),
-                ("guest", "br-lan.101"),
-                ("wan", "eth1"),
-                ("wg_test", "wg_test"),
-            ]
-            .into_iter()
-            .map(|(network, device)| (network.into(), device.into()))
-            .collect()
         }
     }
 
@@ -4931,7 +4969,8 @@ config wifi-vlan
     }
 
     /// fw4 accepts established flows before any zone rule, so a blackout also
-    /// needs a chain of its own ahead of fw4's forward chain.
+    /// needs a chain of its own ahead of fw4's forward chain. fw4 resolves the
+    /// zones' devices each time it loads the chain.
     #[tokio::test]
     async fn blackout_ends_connections_opened_before_the_window() {
         let dir = tempfile::tempdir().unwrap();
@@ -4951,9 +4990,9 @@ config wifi-vlan
             "\
 chain startwrt_wan_blackout {
 \ttype filter hook forward priority filter - 1; policy accept;
-\tiifname { \"br-lan.101\" } oifname { \"eth1\" } ct direction original meta l4proto tcp counter reject with tcp reset comment \"!startwrt: guest WAN blackout\"
-\tiifname { \"br-lan.101\" } oifname { \"eth1\" } ct direction original counter reject comment \"!startwrt: guest WAN blackout\"
-\tiifname { \"eth1\" } oifname { \"br-lan.101\" } ct direction reply counter drop comment \"!startwrt: guest WAN blackout\"
+\tiifname { $vlan_guest_devices, \"/never/\" } oifname { $wan_devices, \"/never/\" } ct direction original meta l4proto tcp counter reject with tcp reset comment \"!startwrt: guest WAN blackout\"
+\tiifname { $vlan_guest_devices, \"/never/\" } oifname { $wan_devices, \"/never/\" } ct direction original counter reject comment \"!startwrt: guest WAN blackout\"
+\tiifname { $wan_devices, \"/never/\" } oifname { $vlan_guest_devices, \"/never/\" } ct direction reply counter drop comment \"!startwrt: guest WAN blackout\"
 }
 "
         );
@@ -4964,26 +5003,63 @@ chain startwrt_wan_blackout {
         assert!(std::fs::read(&include).unwrap().is_empty());
     }
 
-    /// Without a device for either side the firewall rule alone applies.
+    /// nft fails fw4's whole ruleset over a name fw4 does not define.
     #[test]
-    fn blackout_include_skips_profiles_without_devices() {
+    fn blackout_include_names_only_zones_fw4_defines() {
         let arena = Arena::new();
         let firewall = uciedit::Config::parse_str(
             &arena,
-            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\nconfig zone\n\toption name 'vlan_guest'\n\tlist network 'guest'\n",
+            "\
+config zone
+\toption name 'wan'
+
+config zone
+\toption name 'vlan_guest'
+
+config zone
+\toption name 'vlan_iot'
+\toption enabled '0'
+
+config zone
+\toption name 'vlan.odd'
+
+config rule 'sched_guest'
+\toption src 'vlan_guest'
+\toption dest 'wan'
+\toption target 'REJECT'
+
+config rule 'sched_iot'
+\toption src 'vlan_iot'
+\toption dest 'wan'
+\toption target 'REJECT'
+
+config rule 'sched_odd'
+\toption src 'vlan.odd'
+\toption dest 'wan'
+\toption target 'REJECT'
+
+config rule 'sched_gone'
+\toption src 'vlan_gone'
+\toption dest 'wan'
+\toption target 'REJECT'
+
+config rule 'sched_vpn'
+\toption src 'vlan_guest'
+\toption dest 'vpn_wg_gone'
+\toption target 'REJECT'
+",
         )
         .unwrap();
-        let blocked = BTreeMap::from([("guest".to_string(), "wan".to_string())]);
-        let only = |network: &str, device: &str| BTreeMap::from([(network.into(), device.into())]);
-        assert_eq!(blackout_include(&firewall, &blocked, &BTreeMap::new()), "");
-        assert_eq!(
-            blackout_include(&firewall, &blocked, &only("guest", "br-lan.101")),
-            ""
-        );
-        assert_eq!(
-            blackout_include(&firewall, &blocked, &only("wan", "eth1")),
-            ""
-        );
+        let include = blackout_include(&firewall);
+        let named: BTreeSet<&str> = include
+            .split('$')
+            .skip(1)
+            .filter_map(|s| s.split_once("_devices"))
+            .map(|(zone, _)| zone)
+            .collect();
+        assert_eq!(named, BTreeSet::from(["vlan_guest", "wan"]));
+        assert_eq!(include.matches("!startwrt: guest WAN blackout").count(), 3);
+        assert_eq!(include.matches("!startwrt:").count(), 3);
     }
 
     /// A blackout an earlier release appended behind the Whitelist moves ahead
@@ -5050,10 +5126,52 @@ chain startwrt_wan_blackout {
         );
         assert_eq!(rules[0].1, guest_blackout("vpn_wg_test"));
 
-        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
         let include = std::fs::read_to_string(dir.path().join("wan-blackout.nft")).unwrap();
-        assert!(include.contains("oifname { \"wg_test\" }"), "{include}");
-        assert!(!include.contains("eth1"), "{include}");
+        assert!(
+            include.contains("oifname { $vpn_wg_test_devices, \"/never/\" }"),
+            "{include}"
+        );
+        assert!(!include.contains("$wan_devices"), "{include}");
+    }
+
+    #[tokio::test]
+    async fn blackout_link_replaces_whatever_holds_its_path_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("table-pre/14-startwrt-wan-blackout.nft");
+        let target = dir.path().join("run/wan-blackout.nft");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(&link, "chain stale {}\n").unwrap();
+
+        assert!(link_include(&link, &target).await.unwrap());
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        assert!(!link_include(&link, &target).await.unwrap());
+        assert!(!link.with_extension("nft.tmp").exists());
+    }
+
+    /// The include may name only zones the firewall config still defines.
+    #[tokio::test]
+    async fn deleting_a_blacked_out_profile_drops_it_from_the_include() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        let include = dir.path().join("wan-blackout.nft");
+        assert!(std::fs::read_to_string(&include)
+            .unwrap()
+            .contains("$vlan_guest_devices"));
+
+        delete(
+            ctx,
+            ProfileDeleteRequest {
+                id: guest_query(),
+                preview: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(std::fs::read(&include).unwrap().is_empty());
     }
 
     /// A blackout takes the hairpin from a Whitelist naming the WAN address.
