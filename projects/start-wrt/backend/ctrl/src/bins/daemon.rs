@@ -245,9 +245,6 @@ async fn inner_main() -> Result<(), Error> {
         if let Err(e) = crate::vpn_server::heal_vpn_peer_guard("/etc/config").await {
             tracing::error!("LAN guard VPN peer repair failed: {e}");
         }
-        if let Err(e) = crate::vpn_server::heal_vpn_dns_view("/etc/config").await {
-            tracing::error!("Inbound VPN DNS view repair failed: {e}");
-        }
         if let Err(e) = crate::vpn_client::heal_vpn_clients("/etc/config").await {
             tracing::error!("Outbound VPN repair failed: {e}");
         }

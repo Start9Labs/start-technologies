@@ -57,6 +57,7 @@ These run directly without connecting to the server:
 - `startwrt set-wifi-password [--manual]` — Provision WiFi password into UCI when EEPROM tag 0x2F is missing
 - `startwrt flash` — Interactive firmware flash from microSD to eMMC
 - `startwrt verify` — Factory QC checks: firmware integrity, EEPROM WiFi password, SSID broadcast
+- `startwrt sync-vpn-dns-view` — Prepare the inbound VPN DNS view before fw4's first load
 
 ## RPC Method Tree
 
