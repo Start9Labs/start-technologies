@@ -2474,7 +2474,7 @@ fn blackout_label(interface: &str) -> String {
 /// One of a blackout guard's MARK rules.
 struct GuardMark {
     suffix: &'static str,
-    /// Clear of the DNAT-return, SNI divert and VPN chain marks.
+    /// Outside StartWRT's other marks and the default masks of pbr and mwan3.
     mark: u32,
     /// Runs from the profile's zone to the egress zone, not back.
     outbound: bool,
@@ -2484,12 +2484,12 @@ struct GuardMark {
 const GUARD_MARKS: [GuardMark; 2] = [
     GuardMark {
         suffix: "out",
-        mark: 0x0001_0000,
+        mark: 0x4000,
         outbound: true,
     },
     GuardMark {
         suffix: "in",
-        mark: 0x0002_0000,
+        mark: 0x8000,
         outbound: false,
     },
 ];
@@ -4252,7 +4252,8 @@ fn guard_loaded(ruleset: &serde_json::Value) -> bool {
     })
 }
 
-/// Run by cron at every WAN-schedule window boundary.
+/// Run by cron at every WAN-schedule window boundary and by the interface
+/// hotplug hook during a blackout.
 pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     evaluate_and_apply_schedules(&ctx).await
 }
@@ -4271,6 +4272,10 @@ async fn apply_schedules<Now: Future<Output = Result<(usize, u32), Error>>>(
     live: Option<&impl crate::live_firewall::LiveFirewall>,
 ) -> Result<(), Error> {
     let root = ctx.uci_root();
+    // Schedule decisions sample time and interfaces in firewall write order.
+    let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
+    let mut profiles_file = LockedConfig::open(root.join("startwrt")).await?;
+    let now = clock().await?;
     let interfaces = match live {
         Some(live) => live
             .interfaces()
@@ -4279,10 +4284,6 @@ async fn apply_schedules<Now: Future<Output = Result<(usize, u32), Error>>>(
             .ok(),
         None => None,
     };
-    // Schedule decisions sample time in firewall write order.
-    let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
-    let mut profiles_file = LockedConfig::open(root.join("startwrt")).await?;
-    let now = clock().await?;
     let arena = Arena::new();
     let profiles = profiles_file.parse(&arena).await?;
     let mut firewall = firewall_file.parse(&arena).await?;
@@ -5001,9 +5002,9 @@ config wifi-vlan
         .await
     }
 
-    /// Serves fixed interfaces and a ruleset, and counts reloads.
+    /// Serves interfaces and a ruleset, and counts reloads.
     struct RecordedFirewall {
-        interfaces: serde_json::Value,
+        interfaces: std::cell::RefCell<serde_json::Value>,
         ruleset: std::cell::RefCell<serde_json::Value>,
         /// What a reload leaves loaded; fw4 can keep the previous ruleset.
         reloaded: std::cell::RefCell<serde_json::Value>,
@@ -5013,7 +5014,7 @@ config wifi-vlan
     impl RecordedFirewall {
         fn new(loaded: serde_json::Value, reloaded: serde_json::Value) -> Self {
             Self {
-                interfaces: interface_dump(),
+                interfaces: interface_dump().into(),
                 ruleset: loaded.into(),
                 reloaded: reloaded.into(),
                 reloads: Default::default(),
@@ -5023,7 +5024,7 @@ config wifi-vlan
 
     impl crate::live_firewall::LiveFirewall for RecordedFirewall {
         async fn interfaces(&self) -> Result<serde_json::Value, Error> {
-            Ok(self.interfaces.clone())
+            Ok(self.interfaces.borrow().clone())
         }
         async fn ruleset(&self) -> Result<serde_json::Value, Error> {
             Ok(self.ruleset.borrow().clone())
@@ -5124,8 +5125,8 @@ config wifi-vlan
     fn guarded_rules() -> Vec<serde_json::Value> {
         let mut rules = vec![
             blackout_rule("wan"),
-            mark_rule("WAN-Schedule-guest-out", "br-lan.101", "eth1", 0x1_0000),
-            mark_rule("WAN-Schedule-guest-in", "eth1", "br-lan.101", 0x2_0000),
+            mark_rule("WAN-Schedule-guest-out", "br-lan.101", "eth1", 0x4000),
+            mark_rule("WAN-Schedule-guest-in", "eth1", "br-lan.101", 0x8000),
         ];
         rules.extend(guard_rules());
         rules
@@ -5159,6 +5160,60 @@ config wifi-vlan
 
         let rules = guest_wan_rules(dir.path()).await;
         assert!(rules.iter().all(|(name, _)| name != "sched_guest"));
+    }
+
+    #[tokio::test]
+    async fn queued_wan_schedule_uses_the_interfaces_after_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
+
+        let writer = LockedConfig::open(dir.path().join("firewall"))
+            .await
+            .unwrap();
+        let apply = apply_schedules(
+            &ctx,
+            || std::future::ready(Ok(INSIDE_GUEST_WINDOW)),
+            Some(&live),
+        );
+        tokio::pin!(apply);
+        std::future::poll_fn(|cx| {
+            assert!(apply.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        *live.interfaces.borrow_mut() = serde_json::json!([
+            { "interface": "lan", "l3_device": "br-lan.99" },
+            { "interface": "wan", "l3_device": "eth1" },
+        ]);
+        drop(writer);
+        apply.await.unwrap();
+
+        let rules = guest_wan_rules(dir.path()).await;
+        assert!(rules.iter().any(|(name, _)| name == "sched_guest"));
+        assert!(rules
+            .iter()
+            .all(|(name, _)| !name.starts_with("schedmark_guest_")));
+    }
+
+    /// The include rejects a packet carrying a guard bit whatever set it.
+    #[test]
+    fn guard_marks_avoid_the_bits_other_marks_use() {
+        const DNAT_RETURN: u32 = 0x80;
+        const SNI_DIVERT: u32 = 0x0054_0001;
+        const PBR_DEFAULT_MASK: u32 = 0x00ff_0000;
+        const MWAN3_DEFAULT_MASK: u32 = 0x3f00;
+        let taken = DNAT_RETURN
+            | SNI_DIVERT
+            | crate::vpn_client::CHAIN_MARK_MASK
+            | PBR_DEFAULT_MASK
+            | MWAN3_DEFAULT_MASK;
+        for mark in &GUARD_MARKS {
+            assert_eq!(mark.mark & taken, 0, "{:#x}", mark.mark);
+        }
+        assert_eq!(GUARD_MARKS[0].mark & GUARD_MARKS[1].mark, 0);
     }
 
     async fn save_guest<C: CtrlContext>(ctx: &C, profile: &Profile<ProfileIdOpt>) {
@@ -5311,12 +5366,9 @@ config wifi-vlan
         assert_eq!(rules[0].1, guest_blackout("wan"));
         assert_eq!(
             rules[1].1,
-            guest_guard("out", "vlan_guest", "wan", "0x10000")
+            guest_guard("out", "vlan_guest", "wan", "0x4000")
         );
-        assert_eq!(
-            rules[2].1,
-            guest_guard("in", "wan", "vlan_guest", "0x20000")
-        );
+        assert_eq!(rules[2].1, guest_guard("in", "wan", "vlan_guest", "0x8000"));
         assert_eq!(live.reloads.get(), 1);
 
         *live.reloaded.borrow_mut() = table(Vec::new());
@@ -5335,7 +5387,7 @@ config wifi-vlan
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
         schedule_profile(dir.path(), "101", GUEST_WINDOW);
-        let mut live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
+        let live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
         let guarded = ["sched_guest", "schedmark_guest_out", "schedmark_guest_in"];
 
         apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
@@ -5344,7 +5396,7 @@ config wifi-vlan
             guarded
         );
 
-        live.interfaces = serde_json::json!([
+        *live.interfaces.borrow_mut() = serde_json::json!([
             { "interface": "lan", "l3_device": "br-lan.99" },
             { "interface": "wan", "l3_device": "eth1" },
         ]);
@@ -5354,7 +5406,7 @@ config wifi-vlan
             ["sched_guest"]
         );
 
-        live.interfaces = serde_json::json!([
+        *live.interfaces.borrow_mut() = serde_json::json!([
             { "interface": "guest", "l3_device": "br-lan.101" },
             { "interface": "wan", "up": false },
         ]);
@@ -5364,7 +5416,7 @@ config wifi-vlan
             ["sched_guest"]
         );
 
-        live.interfaces = interface_dump();
+        *live.interfaces.borrow_mut() = interface_dump();
         apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
         assert_eq!(
             guest_section_names(&guest_wan_rules(dir.path()).await),
@@ -5507,7 +5559,7 @@ config wifi-vlan
         };
         let out = |input, output, mark| mark_rule("WAN-Schedule-guest-out", input, output, mark);
         let back = |input, output, mark| mark_rule("WAN-Schedule-guest-in", input, output, mark);
-        let mut narrowed = out("br-lan.101", "eth1", 0x1_0000);
+        let mut narrowed = out("br-lan.101", "eth1", 0x4000);
         narrowed["expr"].as_array_mut().unwrap().insert(
             0,
             serde_json::json!({ "match": {
@@ -5516,25 +5568,22 @@ config wifi-vlan
         );
         for ruleset in [
             with_marks(
-                out("br-lan.101", "", 0x1_0000),
-                back("eth1", "br-lan.101", 0x2_0000),
+                out("br-lan.101", "", 0x4000),
+                back("eth1", "br-lan.101", 0x8000),
+            ),
+            with_marks(out("", "eth1", 0x4000), back("eth1", "br-lan.101", 0x8000)),
+            with_marks(
+                out("br-lan.101", "eth1", 0x4000),
+                back("", "br-lan.101", 0x8000),
             ),
             with_marks(
-                out("", "eth1", 0x1_0000),
-                back("eth1", "br-lan.101", 0x2_0000),
+                out("br-lan.101", "eth1", 0x8000),
+                back("eth1", "br-lan.101", 0x4000),
             ),
-            with_marks(
-                out("br-lan.101", "eth1", 0x1_0000),
-                back("", "br-lan.101", 0x2_0000),
-            ),
-            with_marks(
-                out("br-lan.101", "eth1", 0x2_0000),
-                back("eth1", "br-lan.101", 0x1_0000),
-            ),
-            with_marks(narrowed, back("eth1", "br-lan.101", 0x2_0000)),
+            with_marks(narrowed, back("eth1", "br-lan.101", 0x8000)),
             table(vec![
                 blackout_rule("wan"),
-                out("br-lan.101", "eth1", 0x1_0000),
+                out("br-lan.101", "eth1", 0x4000),
             ]),
         ] {
             assert!(!blackouts_loaded(&ruleset, &blackout));
@@ -5553,7 +5602,7 @@ config wifi-vlan
                 "WAN-Schedule-guest-in",
                 "eth1",
                 "br-lan.101",
-                0x2_0000
+                0x8000
             )]),
             &[guest_blackout_state(false)],
         ));
@@ -5694,18 +5743,18 @@ config wifi-vlan
         );
         assert_eq!(rules[0].1, guest_blackout("vpn_wg_test"));
 
-        let mut live = live;
-        live.interfaces[3] = serde_json::json!({ "interface": "wg_test", "l3_device": "wg_test" });
+        live.interfaces.borrow_mut()[3] =
+            serde_json::json!({ "interface": "wg_test", "l3_device": "wg_test" });
         apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
         let rules = guest_wan_rules(dir.path()).await;
         assert_eq!(guest_section_names(&rules)[..3], guarded);
         assert_eq!(
             rules[1].1,
-            guest_guard("out", "vlan_guest", "vpn_wg_test", "0x10000")
+            guest_guard("out", "vlan_guest", "vpn_wg_test", "0x4000")
         );
         assert_eq!(
             rules[2].1,
-            guest_guard("in", "vpn_wg_test", "vlan_guest", "0x20000")
+            guest_guard("in", "vpn_wg_test", "vlan_guest", "0x8000")
         );
     }
 

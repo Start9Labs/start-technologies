@@ -2232,7 +2232,7 @@ saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
 rule for all protocols toward its egress zone, placed ahead of the profile's
 Whitelist and Blacklist rules, and the guard's two MARK rules after it:
 `schedmark_<interface>_out` from the profile's zone to the egress zone (mark
-`0x10000`) and `schedmark_<interface>_in` back (mark `0x20000`). fw4 drops a
+`0x4000`) and `schedmark_<interface>_in` back (mark `0x8000`). fw4 drops a
 MARK rule's device match on a zone without a device, so the guard is written
 only while netifd's interface dump gives both zones one; without that dump each
 blackout keeps the guard it has. fw4 loads the MARK rules into `mangle_forward`,
@@ -2825,7 +2825,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `profiles.edit`                     | Profiles        | CLI editor                  |
 | `profiles.schedule-get`             | Profiles        |                             |
 | `profiles.schedule-set`             | Profiles        |                             |
-| `profiles.schedule-apply`           | Profiles        | Internal, WAN-schedule cron |
+| `profiles.schedule-apply`           | Profiles        | Internal, cron and hotplug  |
 | `ssh-keys.list`                     | SSH Keys        |                             |
 | `ssh-keys.add`                      | SSH Keys        |                             |
 | `ssh-keys.delete`                   | SSH Keys        |                             |
