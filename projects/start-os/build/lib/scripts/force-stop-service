@@ -1,10 +1,6 @@
 #!/bin/bash
-# TECH DEBT: an ugly hack for 0.4.2.x hosts restarting into 0.4.3. Remove it, and
-# its arming block in `upgrade`, once 0.4.3 has shipped.
-#
-# Finishes a 0.4.2.x restart hung on a wedged service runtime, on request or once
-# the restart has been pending for auto_after_seconds.
-# Runs on 0.4.2.x hosts: it may use only their RPCs, mounts and tools.
+# TECH DEBT: 0.4.2.x restart recovery for the 0.4.3 upgrade.
+# Retire with the arming block in upgrade.
 
 set -uo pipefail
 
@@ -30,12 +26,19 @@ dump() {
     rpc db.dump "$(jq -cn --arg pointer "$1" '{pointer: $pointer}')"
 }
 
-restarting() {
-    dump /public/serverInfo/statusInfo | jq -e '.result.value.restarting == true' >/dev/null
+startd_invocation() {
+    systemctl show -p InvocationID --value startd.service | grep -Ex '[a-f0-9]{32}'
+}
+
+restart_state() {
+    dump /public/serverInfo/statusInfo |
+        jq -er '.result.value | select(.shuttingDown != true) | .restarting | booleans | tostring'
 }
 
 finish_restart() {
-    call /run/startos/diagnostic.authcookie diagnostic.error '{}' >/dev/null &&
+    [ -n "$1" ] && [ "$(startd_invocation)" = "$1" ] &&
+        call /run/startos/diagnostic.authcookie diagnostic.error '{}' >/dev/null &&
+        [ "$(startd_invocation)" = "$1" ] &&
         call /run/startos/diagnostic.authcookie diagnostic.restart '{}' >/dev/null
 }
 
@@ -171,9 +174,11 @@ cancel_quiescing_update() {
 force_stop() (
     exec 9>/run/startos/force-stop.lock || exit 1
     flock 9 || exit 1
-    if ! restarting; then
-        echo 'No StartOS restart is pending' >&2
-        exit 1
+    # Exit 2 leaves automatic recovery eligible after an unconfirmed restart.
+    if [ -z "$2" ] || [ "$(startd_invocation)" != "$2" ] ||
+        [ "$(restart_state)" != true ] || [ "$(startd_invocation)" != "$2" ]; then
+        echo 'No restart confirmed for this startd invocation' >&2
+        exit 2
     fi
     candidates=()
     while read -r id guid; do
@@ -187,10 +192,12 @@ force_stop() (
     fi
     stopped=1
     for candidate in "${candidates[@]}"; do
+        [ "$(startd_invocation)" = "$2" ] || exit 2
         id=${candidate%:*}
         guid=${candidate#*:}
         echo "Waiting for commands in $id ($guid) to exit"
         if stop_container "$guid"; then
+            [ "$(startd_invocation)" = "$2" ] || exit 2
             stopped=0
             cancel_quiescing_update "$id"
         else
@@ -201,29 +208,47 @@ force_stop() (
 )
 
 watch_requests() {
-    local request params target pending=false auto_done=false restart_seen=
+    local request params target invocation= current now status ready=false pending=false auto_at=unconfirmed
     # The UI mailbox accepts requests made after staging the image.
     rpc db.put.ui "$(jq -cn --arg pointer "/$request_key" '{pointer: $pointer, value: null}')" >/dev/null || return 1
     while true; do
-        if "$pending" && finish_restart; then return 0; fi
-        if "$pending" || "$auto_done"; then
-            :
-        elif restarting; then
-            restart_seen=${restart_seen:-$SECONDS}
-            if [ $((SECONDS - restart_seen)) -ge "$auto_after_seconds" ]; then
-                auto_done=true
-                echo "Restart pending for ${auto_after_seconds}s; stopping every service still running"
-                if force_stop '*'; then pending=true; fi
+        current=$(startd_invocation)
+        if [ -n "$current" ]; then
+            if [ "$current" != "$invocation" ]; then
+                invocation=$current
+                pending=false
+                auto_at=unconfirmed
             fi
-        else
-            restart_seen=
+            if "$pending" && finish_restart "$invocation"; then return 0; fi
+            # A persisted restart flag can outlive its startd invocation.
+            case "$(restart_state)" in
+                false) auto_at=idle; pending=false ;;
+                true)
+                    if [ "$auto_at" != unconfirmed ] && [ "$auto_at" != attempted ]; then
+                        read -r now _ < /proc/uptime || return 1
+                        now=${now%%.*}
+                        if [ "$auto_at" = idle ]; then auto_at=$((now + auto_after_seconds)); fi
+                        if [ "$now" -ge "$auto_at" ]; then
+                            echo "Restart pending for ${auto_after_seconds}s; attempting automatic recovery"
+                            status=0
+                            force_stop '*' "$invocation" || status=$?
+                            [ "$status" -eq 2 ] || auto_at=attempted
+                            [ "$status" -ne 0 ] || pending=true
+                        fi
+                    fi
+                    ;;
+            esac
         fi
-        if request=$(dump "/public/ui/$request_key" | jq -ce '.result.value | strings'); then
+        if ! "$ready"; then
+            if [ -n "${NOTIFY_SOCKET:-}" ]; then systemd-notify --ready || return 1; fi
+            ready=true
+        fi
+        if [ -n "$current" ] && request=$(dump "/public/ui/$request_key" | jq -ce '.result.value | strings'); then
             params=$(jq -cn --arg key "$request_key" --argjson request "$request" \
                 '{expr: "if .public.ui[\($key | tojson)] == \($request | tojson) then .public.ui[\($key | tojson)] = null else error(\"request changed\") end"}') || return 1
             if rpc db.apply "$params" >/dev/null; then
                 target=${request:1:${#request}-2}
-                if is_target "$target" && force_stop "$target"; then pending=true; fi
+                if is_target "$target" && force_stop "$target" "$invocation"; then pending=true; fi
             fi
         fi
         sleep 2
@@ -243,7 +268,12 @@ case "${1:-}" in
             echo "usage: $0 <package-id> | --all | --watch" >&2
             exit 1
         fi
-        force_stop "$target" || exit 1
-        until finish_restart; do sleep 2; done
+        invocation=$(startd_invocation) || exit 1
+        force_stop "$target" "$invocation" || exit 1
+        until finish_restart "$invocation"; do
+            current=$(startd_invocation) || current=
+            [ -z "$current" ] || [ "$current" = "$invocation" ] || exit 1
+            sleep 2
+        done
         ;;
 esac
