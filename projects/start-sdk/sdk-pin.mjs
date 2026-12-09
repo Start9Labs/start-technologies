@@ -146,8 +146,12 @@ export function overlayNpm(sdk) {
   ]
 }
 
-export function forgetSdk(packages) {
+export function forgetLockedSubtrees(packages, roots) {
   for (const path of Object.keys(packages))
-    if (path === sdkLockPath || path.startsWith(`${sdkLockPath}/`))
+    if (roots.some(root => path === root || path.startsWith(`${root}/`)))
       delete packages[path]
+}
+
+export function forgetSdk(packages) {
+  forgetLockedSubtrees(packages, [sdkLockPath])
 }

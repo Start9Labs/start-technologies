@@ -127,7 +127,7 @@ function fixture(
     }
   }
   for (const sibling of siblings) {
-    const repo = join(dir, 'repos', sibling.name)
+    const repo = join(dir, 'repos', sibling.repo ?? sibling.name)
     const ref = sibling.ref ?? 'next'
     const siblingDependencies = sibling.dependencies?.(dependencies)
     const url = createSibling(repo, sibling.name, siblingDependencies, ref)
@@ -141,7 +141,13 @@ function fixture(
   }
   const original = {
     'package.json': JSON.stringify({ name: 'pkg', dependencies }),
-    'package-lock.json': JSON.stringify({ packages }),
+    'package-lock.json': JSON.stringify({
+      packages: Object.fromEntries(
+        Object.keys(packages)
+          .sort()
+          .map(path => [path, packages[path]]),
+      ),
+    }),
   }
   for (const [file, data] of Object.entries(original))
     writeFileSync(join(pkg, file), data)
@@ -411,17 +417,24 @@ test('a retargeted transitive sibling replaces its locked copy rather than nesti
   )
 })
 
-test('a preview override does not replace a same-named dependency from another source', t => {
+test('a retargeted parent cannot hide a nested copy from another source', t => {
   const run = fixture(t, {
     branch: 'preview',
     lookup: 'exit 1',
     masterVersion: '5.0.0',
     siblings: [
-      { name: 'sibling-startos' },
+      { name: 'sibling-startos', branches: ['preview'] },
       {
-        name: 'fork-startos',
-        path: 'node_modules/another-package/node_modules/sibling-startos',
+        name: 'sibling-startos',
+        repo: 'fork-startos',
+        path: 'node_modules/parent-startos/node_modules/sibling-startos',
+      },
+      {
+        name: 'parent-startos',
         branches: ['preview'],
+        dependencies: ({ 'sibling-startos': source }) => ({
+          'sibling-startos': new URL('fork-startos#next', source).href,
+        }),
       },
     ],
   })
