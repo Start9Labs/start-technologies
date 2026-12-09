@@ -11,6 +11,7 @@ pub mod boot;
 pub mod boot0;
 pub mod captive;
 pub mod config_check;
+pub mod conntrack;
 pub mod continuations;
 pub mod device_ident;
 pub mod device_names;
