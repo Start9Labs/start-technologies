@@ -77,6 +77,19 @@ if mountpoint /sys/firmware/efi/efivars > /dev/null 2>&1; then
     mount -t efivarfs efivarfs /media/startos/next/sys/firmware/efi/efivars
 fi
 
+# A 0.4.2.x startd waits on a wedged service runtime forever, restart included.
+# The watcher lives in /run until that restart and never fails the upgrade.
+case "$(cat /usr/lib/startos/VERSION.txt 2> /dev/null)" in
+    0.4.2*)
+        {
+            install -D -m 755 /media/startos/next/usr/lib/startos/scripts/force-stop-service /run/startos/force-stop-service &&
+                if ! systemctl is-active --quiet startos-force-stop-watch; then
+                    systemd-run --unit=startos-force-stop-watch --collect /bin/bash /run/startos/force-stop-service --watch
+                fi
+        } || >&2 echo 'force-stop watcher not started'
+        ;;
+esac
+
 chroot /media/startos/next bash -e << "EOF"
 
 if [ -f /boot/grub/grub.cfg ]; then
