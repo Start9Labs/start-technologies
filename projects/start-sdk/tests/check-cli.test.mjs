@@ -27,7 +27,10 @@ for (const [manifest, version, succeeds, linked = false] of [
   [volumes, '3.0.0', true, true],
   [volumes, '2.7.0', false, true],
   [smtp, '2.8.0', false],
-  [smtp, '3.0.0', true],
+  [smtp, '3.0.0', false],
+  [smtp, '4.0.0', true],
+  [{ ...volumes, ...smtp }, '3.0.0', false],
+  [{ ...volumes, ...smtp }, '4.0.0', true],
 ]) {
   test(`capabilities ${JSON.stringify(manifest)} with CLI ${version}, linked ${linked}`, t => {
     const directory = mkdtempSync(join(tmpdir(), 'sdk-cli-'))
@@ -55,6 +58,12 @@ for (const [manifest, version, succeeds, linked = false] of [
     })
     assert.equal(result.status === 0, succeeds, result.stderr)
     if (!succeeds)
-      assert.match(result.stderr, /require start-cli 3\.0\.0 or later/)
+      assert.match(
+        result.stderr,
+        manifest.smtp
+          ? /declaring smtp require start-cli 4\.0\.0 or later/
+          : /declaring sharedVolumes require start-cli 3\.0\.0 or later/,
+      )
+    if (!succeeds) assert.match(result.stderr, new RegExp(`found ${version}`))
   })
 }
