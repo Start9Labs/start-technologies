@@ -21,6 +21,10 @@ rpc_toolkit::reflect_ts!(DnsServer);
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
 
+/// The sysntpd fallback uses this listener directly, outside dnsmasq's cache.
+pub(crate) const SMARTDNS_TIME_PORT: u16 = SMARTDNS_SYSTEM_PORT - 1;
+const SMARTDNS_TIME_GROUP: &str = "time";
+
 /// Compute the SmartDNS port for a profile's VLAN tag.
 pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
@@ -31,14 +35,6 @@ pub fn system_dnsmasq_upstream() -> String {
     format!("127.0.0.1#{SMARTDNS_SYSTEM_PORT}")
 }
 
-/// SmartDNS port of the time group, below every profile's port.
-pub const SMARTDNS_TIME_PORT: u16 = SMARTDNS_SYSTEM_PORT - 1;
-
-/// The dnsmasq `server` target that forwards to the time SmartDNS group.
-pub fn time_dnsmasq_upstream() -> String {
-    format!("127.0.0.1#{SMARTDNS_TIME_PORT}")
-}
-
 /// A SmartDNS server group with its bind address and upstream servers.
 pub struct SmartDnsGroup {
     pub name: String,
@@ -46,8 +42,6 @@ pub struct SmartDnsGroup {
     pub servers: Vec<DnsServer>,
     /// Interface the upstream sockets are bound to. Unset follows the main table.
     pub interface: Option<String>,
-    /// Unset accepts any DoH server certificate.
-    pub check_certificate: bool,
 }
 
 /// Where a profile's DNS queries are resolved.
@@ -174,10 +168,10 @@ pub fn generate_smartdns_conf(groups: &[SmartDnsGroup]) -> String {
             .as_ref()
             .map(|i| format!(" -interface {i}"))
             .unwrap_or_default();
-        let unchecked = if group.check_certificate {
-            ""
-        } else {
+        let unchecked = if group.name == SMARTDNS_TIME_GROUP {
             " -no-check-certificate"
+        } else {
+            ""
         };
         for server in &group.servers {
             if server.ssl {
@@ -226,82 +220,28 @@ pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
     Vec::new()
 }
 
-/// The hostname a sysntpd peer names. None for an IP address or a malformed peer.
-fn time_server_host(peer: &str) -> Option<String> {
-    let host = match peer.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') && port.parse::<u16>().is_ok() => host,
-        _ => peer,
-    };
-    if host.parse::<IpAddr>().is_ok() {
-        return None;
-    }
-    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-    let valid = host.len() <= 253
-        && host.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
-    valid.then_some(host)
-}
-
-/// Hostnames of sysntpd's peers.
-pub fn time_server_names(cfgs: &Configs) -> Vec<String> {
-    use uciedit::openwrt::Timeserver;
-
-    let mut names = Vec::new();
-    for section in &cfgs["system"].sections {
-        let Ok(timeserver) = section.get::<Timeserver>() else {
-            continue;
-        };
-        for host in timeserver.server.iter().filter_map(|s| time_server_host(s)) {
-            if !names.contains(&host) {
-                names.push(host);
-            }
-        }
-    }
-    names
-}
-
-/// Reads [`time_server_names`] from the configs under `uci_root`.
-pub async fn read_time_server_names(uci_root: impl AsRef<Path>) -> Result<Vec<String>, Error> {
-    let arena = Arena::new();
-    let cfgs = parse_all(uci_root.as_ref(), &arena, &["system"]).await?;
-    Ok(time_server_names(&cfgs))
-}
-
-/// Time-server names resolved without certificate checks. Empty unless system DNS uses DoH.
-pub fn unchecked_time_server_names<'n>(cfgs: &Configs, time_servers: &'n [String]) -> &'n [String] {
-    if get_system_dns_servers(cfgs).iter().any(|s| s.ssl) {
-        time_servers
-    } else {
-        &[]
-    }
-}
-
-/// Collect all SmartDNS groups (system, time and per-profile) from the current config.
-pub fn collect_smartdns_groups(cfgs: &Configs, time_servers: &[String]) -> Vec<SmartDnsGroup> {
+/// Collect all SmartDNS groups from the current config.
+pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     let mut groups = Vec::new();
 
     let system_servers = get_system_dns_servers(cfgs);
     if !system_servers.is_empty() {
+        let bootstrap = system_servers
+            .iter()
+            .any(|server| server.ssl)
+            .then(|| SmartDnsGroup {
+                name: SMARTDNS_TIME_GROUP.into(),
+                port: SMARTDNS_TIME_PORT,
+                servers: system_servers.clone(),
+                interface: None,
+            });
         groups.push(SmartDnsGroup {
             name: "system".into(),
             port: SMARTDNS_SYSTEM_PORT,
-            servers: system_servers.clone(),
-            interface: None,
-            check_certificate: true,
-        });
-    }
-    if !unchecked_time_server_names(cfgs, time_servers).is_empty() {
-        groups.push(SmartDnsGroup {
-            name: "time".into(),
-            port: SMARTDNS_TIME_PORT,
             servers: system_servers,
             interface: None,
-            check_certificate: false,
         });
+        groups.extend(bootstrap);
     }
 
     for section in &cfgs["startwrt"].sections {
@@ -316,7 +256,6 @@ pub fn collect_smartdns_groups(cfgs: &Configs, time_servers: &[String]) -> Vec<S
                 port: smartdns_port_for_vlan(profile.vlan_tag),
                 servers,
                 interface: via,
-                check_certificate: true,
             });
         }
     }
@@ -327,13 +266,8 @@ pub fn collect_smartdns_groups(cfgs: &Configs, time_servers: &[String]) -> Vec<S
 /// Collects the SmartDNS groups from the UCI configs under `uci_root`.
 pub async fn load_smartdns_groups(uci_root: impl AsRef<Path>) -> Result<Vec<SmartDnsGroup>, Error> {
     let arena = Arena::new();
-    let cfgs = parse_all(
-        uci_root.as_ref(),
-        &arena,
-        &["startwrt", "network", "system"],
-    )
-    .await?;
-    Ok(collect_smartdns_groups(&cfgs, &time_server_names(&cfgs)))
+    let cfgs = parse_all(uci_root.as_ref(), &arena, &["startwrt", "network"]).await?;
+    Ok(collect_smartdns_groups(&cfgs))
 }
 
 /// Write the SmartDNS config and restart the service from pre-collected groups.
@@ -391,7 +325,6 @@ mod tests {
             name: "system".into(),
             port: 5300,
             interface: None,
-            check_certificate: true,
             servers: vec![
                 DnsServer {
                     address: "1.1.1.1".into(),
@@ -419,7 +352,6 @@ mod tests {
                 name: "system".into(),
                 port: 5300,
                 interface: None,
-                check_certificate: true,
                 servers: vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
@@ -429,7 +361,6 @@ mod tests {
                 name: "profile_guest".into(),
                 port: 5401,
                 interface: None,
-                check_certificate: true,
                 servers: vec![
                     DnsServer {
                         address: "1.1.1.1".into(),
@@ -523,7 +454,6 @@ mod tests {
                 name: "system".into(),
                 port: 5300,
                 interface: None,
-                check_certificate: true,
                 servers: vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
@@ -533,7 +463,6 @@ mod tests {
                 name: "profile_guest".into(),
                 port: 5401,
                 interface: None,
-                check_certificate: true,
                 servers: vec![
                     DnsServer {
                         address: "1.1.1.1".into(),
@@ -581,7 +510,6 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
                 },
             ],
             interface: Some("wg_proton".into()),
-            check_certificate: true,
         }];
         let conf = generate_smartdns_conf(&groups);
         assert!(conf.contains(
@@ -592,104 +520,48 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
         ));
     }
 
-    async fn time_test_configs<'a>(
-        arena: &'a Arena,
-        dir: &Path,
-        system_dns: &[(&str, bool)],
-    ) -> Configs<'a> {
-        let servers: String = system_dns
-            .iter()
-            .map(|(address, ssl)| {
-                format!("\tlist servers '{{\"address\":\"{address}\",\"ssl\":{ssl}}}'\n")
-            })
-            .collect();
-        let startwrt = if servers.is_empty() {
-            String::new()
-        } else {
-            format!("config system_dns system_dns\n{servers}")
-        };
-        std::fs::write(dir.join("startwrt"), startwrt).unwrap();
-        parse_all(dir, arena, &["startwrt", "network"])
-            .await
-            .unwrap()
-    }
-
     #[tokio::test]
-    async fn time_server_names_takes_the_hostnames_sysntpd_resolves() {
+    async fn only_system_doh_creates_an_unchecked_time_listener() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_time_server_names(dir.path()).await.unwrap().is_empty());
-
-        std::fs::write(
-            dir.path().join("system"),
-            "\
-config system
-\toption hostname 'router'
-
-config timeserver 'ntp'
-\toption enabled '1'
-\tlist server '0.openwrt.pool.ntp.org'
-\tlist server 'Time.Example.COM.'
-\tlist server '162.159.200.1'
-\tlist server '2001:db8::123'
-\tlist server '[2001:db8::1]:123'
-\tlist server 'ntp.example.net:123'
-\tlist server 'bad/name'
-\tlist server 'two..dots'
-\tlist server '0.openwrt.pool.ntp.org'
-
-config timeserver 'extra'
-\toption server 'a.example b.example'
-",
-        )
-        .unwrap();
-        assert_eq!(
-            read_time_server_names(dir.path()).await.unwrap(),
-            [
-                "0.openwrt.pool.ntp.org",
-                "time.example.com",
-                "ntp.example.net",
-                "a.example",
-                "b.example",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn time_group_resolves_time_servers_without_certificate_checks() {
-        let dir = tempfile::tempdir().unwrap();
-        let names = ["0.openwrt.pool.ntp.org".to_string()];
-
-        let arena = Arena::new();
-        let cfgs =
-            time_test_configs(&arena, dir.path(), &[("9.9.9.9", false), ("1.1.1.1", true)]).await;
-        assert_eq!(unchecked_time_server_names(&cfgs, &names), names);
-        let groups = collect_smartdns_groups(&cfgs, &names);
-        assert_eq!(
-            groups
-                .iter()
-                .map(|g| (g.name.as_str(), g.port, g.check_certificate))
-                .collect::<Vec<_>>(),
-            [("system", 5300, true), ("time", 5299, false)]
-        );
-        let conf = generate_smartdns_conf(&groups);
-        assert!(conf.contains("bind 127.0.0.1:5299 -group time "));
-        assert!(conf.contains("server 9.9.9.9 -group time -exclude-default-group\n"));
-        assert!(conf.contains(
-            "server-https https://1.1.1.1/dns-query -group time -exclude-default-group -no-check-certificate\n"
-        ));
-        assert!(conf.contains(
-            "server-https https://1.1.1.1/dns-query -group system -exclude-default-group\n"
-        ));
-        assert_eq!(conf.matches("-no-check-certificate").count(), 1);
-        assert_eq!(collect_smartdns_groups(&cfgs, &[]).len(), 1);
-
-        for system_dns in [&[("9.9.9.9", false)][..], &[]] {
-            let arena = Arena::new();
-            let cfgs = time_test_configs(&arena, dir.path(), system_dns).await;
-            assert!(unchecked_time_server_names(&cfgs, &names).is_empty());
-            assert!(collect_smartdns_groups(&cfgs, &names)
-                .iter()
-                .all(|g| g.name != "time"));
+        let profile = "\
+config profile guest
+\toption fullname 'Guest'
+\toption interface 'guest'
+\toption vlan_tag '101'
+\tlist dns_override '{\"address\":\"1.0.0.1\",\"ssl\":true}'\n";
+        let config_path = dir.path().join("startwrt");
+        for (system, bootstrap) in [
+            ("", false),
+            ("\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n", false),
+            (
+                "\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":true}'\n",
+                true,
+            ),
+        ] {
+            std::fs::write(
+                &config_path,
+                format!("{profile}\nconfig system_dns system_dns\n{system}"),
+            )
+            .unwrap();
+            let groups = load_smartdns_groups(dir.path()).await.unwrap();
+            let conf = generate_smartdns_conf(&groups);
+            assert_eq!(
+                conf.matches("-no-check-certificate").count(),
+                usize::from(bootstrap)
+            );
+            assert_eq!(conf.contains("bind 127.0.0.1:5299 -group time "), bootstrap);
+            assert!(conf.contains(
+                "server-https https://1.0.0.1/dns-query -group profile_guest -exclude-default-group\n"
+            ));
+            if bootstrap {
+                assert!(conf.contains("server 9.9.9.9 -group time -exclude-default-group\n"));
+                assert!(conf.contains(
+                    "server-https https://1.1.1.1/dns-query -group time -exclude-default-group -no-check-certificate\n"
+                ));
+                assert!(conf.contains(
+                    "server-https https://1.1.1.1/dns-query -group system -exclude-default-group\n"
+                ));
+            }
         }
     }
 }

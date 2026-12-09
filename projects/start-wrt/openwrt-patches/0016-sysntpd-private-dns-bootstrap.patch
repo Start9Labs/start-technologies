@@ -1,0 +1,163 @@
+Subject: sysntpd: keep clock bootstrap out of the shared DNS cache
+
+Start9 downstream patch (start-technologies projects/start-wrt).
+Applies to: openwrt v25.12.6
+
+--- a/package/utils/busybox/files/sysntpd
++++ b/package/utils/busybox/files/sysntpd
+@@ -39,7 +39,7 @@
+ }
+ 
+ start_ntpd_instance() {
+-	local peer
++	local peer startwrt=/usr/bin/startwrt
+ 
+ 	[ "$2" = 0 ] || {
+ 		echo "validation failed"
+@@ -72,6 +72,10 @@
+ 	procd_set_param respawn
+ 	[ -x /sbin/ujail -a -e /etc/capabilities/ntpd.json ] && {
+ 		procd_add_jail ntpd ubus
++		[ -x "$startwrt" ] && {
++			procd_add_jail_mount "$startwrt"
++			procd_set_param env STARTWRT_NTP_RESOLVER="$startwrt"
++		}
+ 		procd_add_jail_mount "$HOTPLUG_SCRIPT"
+ 		procd_add_jail_mount "/usr/share/libubox/jshn.sh"
+ 		procd_add_jail_mount "/usr/bin/env"
+--- /dev/null
++++ b/package/utils/busybox/patches/999-startwrt-ntpd-private-dns-fallback.patch
+@@ -0,0 +1,133 @@
++Subject: ntpd: use a private resolver after a temporary lookup failure
++
++--- a/include/libbb.h
+++++ b/include/libbb.h
++@@ -807,6 +807,9 @@
++  * UNIX socket address being returned, IPX sockaddr etc...
++  * On error does bb_error_msg and returns NULL */
++ len_and_sockaddr* host2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
+++/* Calls the fallback only on a temporary name lookup failure. */
+++len_and_sockaddr* host2sockaddr_with_fallback(const char *host, int port,
+++		len_and_sockaddr *(*fallback)(const char *host)) FAST_FUNC RETURNS_MALLOC;
++ /* Version which dies on error */
++ len_and_sockaddr* xhost2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
++ len_and_sockaddr* xdotted2sockaddr(const char *host, int port) FAST_FUNC RETURNS_MALLOC;
++--- a/libbb/xconnect.c
+++++ b/libbb/xconnect.c
++@@ -176,7 +176,7 @@
++ static len_and_sockaddr* str2sockaddr(
++ 		const char *host, int port,
++ IF_FEATURE_IPV6(sa_family_t af,)
++-		int ai_flags)
+++		int ai_flags, len_and_sockaddr *(*fallback)(const char *host))
++ {
++ IF_NOT_FEATURE_IPV6(sa_family_t af = AF_INET;)
++ 	int rc;
++@@ -278,6 +278,11 @@
++ 	hint.ai_socktype = SOCK_STREAM;
++ 	hint.ai_flags = ai_flags & ~DIE_ON_ERROR;
++ 	rc = getaddrinfo(host, NULL, &hint, &result);
+++	if (rc == EAI_AGAIN && fallback) {
+++		r = fallback(host);
+++		if (r)
+++			goto set_port;
+++	}
++ 	if (rc || !result) {
++ 		bb_error_msg("bad address '%s'", org_host);
++ 		if (ai_flags & DIE_ON_ERROR)
++@@ -308,34 +313,40 @@
++ 	return r;
++ }
++ #if !ENABLE_FEATURE_IPV6
++-#define str2sockaddr(host, port, af, ai_flags) str2sockaddr(host, port, ai_flags)
+++#define str2sockaddr(host, port, af, ai_flags, fallback) str2sockaddr(host, port, ai_flags, fallback)
++ #endif
++ 
++ #if ENABLE_FEATURE_IPV6
++ len_and_sockaddr* FAST_FUNC host_and_af2sockaddr(const char *host, int port, sa_family_t af)
++ {
++-	return str2sockaddr(host, port, af, 0);
+++	return str2sockaddr(host, port, af, 0, NULL);
++ }
++ 
++ len_and_sockaddr* FAST_FUNC xhost_and_af2sockaddr(const char *host, int port, sa_family_t af)
++ {
++-	return str2sockaddr(host, port, af, DIE_ON_ERROR);
+++	return str2sockaddr(host, port, af, DIE_ON_ERROR, NULL);
++ }
++ #endif
++ 
+++len_and_sockaddr* FAST_FUNC host2sockaddr_with_fallback(const char *host, int port,
+++		len_and_sockaddr *(*fallback)(const char *host))
+++{
+++	return str2sockaddr(host, port, AF_UNSPEC, 0, fallback);
+++}
+++
++ len_and_sockaddr* FAST_FUNC host2sockaddr(const char *host, int port)
++ {
++-	return str2sockaddr(host, port, AF_UNSPEC, 0);
+++	return host2sockaddr_with_fallback(host, port, NULL);
++ }
++ 
++ len_and_sockaddr* FAST_FUNC xhost2sockaddr(const char *host, int port)
++ {
++-	return str2sockaddr(host, port, AF_UNSPEC, DIE_ON_ERROR);
+++	return str2sockaddr(host, port, AF_UNSPEC, DIE_ON_ERROR, NULL);
++ }
++ 
++ len_and_sockaddr* FAST_FUNC xdotted2sockaddr(const char *host, int port)
++ {
++-	return str2sockaddr(host, port, AF_UNSPEC, AI_NUMERICHOST | DIE_ON_ERROR);
+++	return str2sockaddr(host, port, AF_UNSPEC, AI_NUMERICHOST | DIE_ON_ERROR, NULL);
++ }
++ 
++ int FAST_FUNC xsocket_type(len_and_sockaddr **lsap, int family, int sock_type)
++--- a/networking/ntpd.c
+++++ b/networking/ntpd.c
++@@ -752,9 +752,45 @@
++ #endif
++ 
++ static len_and_sockaddr*
+++resolve_bootstrap(const char *host)
+++{
+++	const char *program = getenv("STARTWRT_NTP_RESOLVER");
+++	char address[INET6_ADDRSTRLEN + 1];
+++	struct in6_addr numeric;
+++	int fds[2];
+++	pid_t child;
+++	ssize_t size;
+++
+++	if (!program || pipe(fds) != 0)
+++		return NULL;
+++	child = fork();
+++	if (child == 0) {
+++		close(fds[0]);
+++		if (dup2(fds[1], STDOUT_FILENO) == STDOUT_FILENO) {
+++			if (fds[1] != STDOUT_FILENO)
+++				close(fds[1]);
+++			execl(program, "startwrt-ntp-resolve", host, (char *)NULL);
+++		}
+++		_exit(1);
+++	}
+++	close(fds[1]);
+++	size = child < 0 ? -1 : full_read(fds[0], address, sizeof(address));
+++	close(fds[0]);
+++	if (child > 0)
+++		wait4pid(child);
+++	if (size <= 1 || size >= (ssize_t)sizeof(address) || address[size - 1] != '\n')
+++		return NULL;
+++	address[size - 1] = '\0';
+++	if (inet_pton(AF_INET, address, &numeric) != 1
+++	 && (!ENABLE_FEATURE_IPV6 || inet_pton(AF_INET6, address, &numeric) != 1))
+++		return NULL;
+++	return host2sockaddr(address, 0);
+++}
+++
+++static len_and_sockaddr*
++ resolve_peer_hostname(peer_t *p)
++ {
++-	len_and_sockaddr *lsa = host2sockaddr(p->p_hostname, 123);
+++	len_and_sockaddr *lsa = host2sockaddr_with_fallback(p->p_hostname, 123, resolve_bootstrap);
++ 	if (lsa) {
++ 		free(p->p_lsa);
++ 		free(p->p_dotted);

@@ -544,48 +544,10 @@ fn rewrite_router_dns_forwarding(cfgs: &mut Configs) {
     }
 }
 
-/// Owns every main-dnsmasq forward to the time SmartDNS group.
-fn rewrite_router_time_forwarding(cfgs: &mut Configs, time_servers: &[String]) {
-    let upstream = dns::time_dnsmasq_upstream();
-    let wanted: Vec<String> = dns::unchecked_time_server_names(cfgs, time_servers)
-        .iter()
-        .map(|name| format!("/{name}/{upstream}"))
-        .collect();
-    let Some(section) = main_dnsmasq(cfgs) else {
-        return;
-    };
-    let target = format!("/{upstream}");
-    section.lines.retain(|line| {
-        !matches!(line, Line::List { list, item, .. }
-            if list.as_str() == "server"
-                && item.as_str().ends_with(target.as_str())
-                && !wanted.iter().any(|w| item.as_str() == w.as_str()))
-    });
-    let arena = section.arena;
-    for server in wanted {
-        let present = section.lines.iter().any(|line| {
-            matches!(line, Line::List { list, item, .. }
-                if list.as_str() == "server" && item.as_str() == server)
-        });
-        if !present {
-            section.lines.push(Line::List {
-                list: Token::from_str("server", arena),
-                item: Token::from_string(server, arena),
-                comment: LineComment::None,
-            });
-        }
-    }
-}
-
 /// Rewrite DNS forwarding (dnsmasq sections) for the router and ALL profiles.
-/// Call after any operation that changes system DNS settings. Takes the names
-/// from [`dns::read_time_server_names`].
-pub(crate) fn rewrite_all_dns_forwarding(
-    cfgs: &mut Configs,
-    time_servers: &[String],
-) -> Result<(), Error> {
+/// Call after any operation that changes system DNS settings.
+pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
     rewrite_router_dns_forwarding(cfgs);
-    rewrite_router_time_forwarding(cfgs, time_servers);
 
     // Collect all profiles first to avoid borrow issues
     let profiles: Vec<Profile> = cfgs["startwrt"]
@@ -632,7 +594,6 @@ pub(crate) fn rewrite_all_dns_forwarding(
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     let mut retries = 4;
     loop {
-        let time_servers = dns::read_time_server_names(ctx.uci_root()).await?;
         let arena = Arena::new();
         let mut cfgs = parse_all(
             ctx.uci_root(),
@@ -641,7 +602,7 @@ pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
         )
         .await?;
         let before = dns_forwarding_snapshot(&cfgs);
-        rewrite_all_dns_forwarding(&mut cfgs, &time_servers)?;
+        rewrite_all_dns_forwarding(&mut cfgs)?;
         if dns_forwarding_snapshot(&cfgs) == before {
             return Ok(());
         }
@@ -7015,7 +6976,7 @@ config system_dns system_dns
 
         let arena = Arena::new();
         let cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let groups = dns::collect_smartdns_groups(&cfgs, &[]);
+        let groups = dns::collect_smartdns_groups(&cfgs);
 
         // Should have both system and profile groups
         assert_eq!(groups.len(), 2);
@@ -7043,7 +7004,7 @@ config profile lan
 
         let arena = Arena::new();
         let cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let groups = dns::collect_smartdns_groups(&cfgs, &[]);
+        let groups = dns::collect_smartdns_groups(&cfgs);
 
         assert!(groups.is_empty(), "No groups when no system or profile DNS");
     }
@@ -7132,7 +7093,7 @@ config zone
         )
         .await
         .unwrap();
-        rewrite_all_dns_forwarding(&mut cfgs, &[]).unwrap();
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
 
         // Both profiles should get per-profile dnsmasq sections pointing to SmartDNS
         let dns_lan = cfgs["dhcp"]
@@ -7239,7 +7200,7 @@ config zone
         )
         .await
         .unwrap();
-        rewrite_all_dns_forwarding(&mut cfgs, &[]).unwrap();
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
 
         for (name, iface) in [("dns_lan", "lan"), ("dns_guest", "guest")] {
             let section = cfgs["dhcp"]
@@ -8840,7 +8801,7 @@ config dhcp 'guest'
     }
 
     fn guest_group(cfgs: &Configs) -> Option<dns::SmartDnsGroup> {
-        dns::collect_smartdns_groups(cfgs, &[])
+        dns::collect_smartdns_groups(cfgs)
             .into_iter()
             .find(|g| g.name == "profile_guest")
     }
@@ -9075,95 +9036,6 @@ config dhcp 'guest'
         heal_dns_forwarding(ctx).await.unwrap();
         let router = router_dnsmasq(dir.path()).await;
         assert_eq!(router.noresolv.as_deref(), Some("1"));
-    }
-
-    #[tokio::test]
-    async fn test_heal_dns_forwarding_sends_time_servers_to_the_time_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        setup_configs(dir.path());
-        append(
-            dir.path(),
-            "dhcp",
-            "\nconfig dnsmasq\n\tlist server '/corp.example/10.0.0.1'\n\tlist server '/retired.example/127.0.0.1#5299'\n",
-        );
-        let ntp = |servers: &[&str]| {
-            let list: String = servers
-                .iter()
-                .map(|s| format!("\tlist server '{s}'\n"))
-                .collect();
-            std::fs::write(
-                dir.path().join("system"),
-                format!("config timeserver 'ntp'\n\toption enabled '1'\n{list}"),
-            )
-            .unwrap();
-        };
-        let isp = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
-        let system_dns = |servers: &[(&str, bool)]| {
-            let list: String = servers
-                .iter()
-                .map(|(address, ssl)| {
-                    format!("\tlist servers '{{\"address\":\"{address}\",\"ssl\":{ssl}}}'\n")
-                })
-                .collect();
-            std::fs::write(
-                dir.path().join("startwrt"),
-                format!("{isp}\nconfig system_dns system_dns\n{list}"),
-            )
-            .unwrap();
-        };
-        ntp(&[
-            "0.openwrt.pool.ntp.org",
-            "162.159.200.1",
-            "time.example:123",
-        ]);
-        system_dns(&[("9.9.9.9", false), ("1.1.1.1", true)]);
-
-        heal_dns_forwarding(ctx.clone()).await.unwrap();
-        let router = router_dnsmasq(dir.path()).await;
-        assert_eq!(
-            router.server,
-            [
-                "/corp.example/10.0.0.1",
-                "127.0.0.1#5300",
-                "/0.openwrt.pool.ntp.org/127.0.0.1#5299",
-                "/time.example/127.0.0.1#5299",
-            ]
-        );
-
-        let modified = || {
-            std::fs::metadata(dir.path().join("dhcp"))
-                .unwrap()
-                .modified()
-                .unwrap()
-        };
-        let healed = modified();
-        heal_dns_forwarding(ctx.clone()).await.unwrap();
-        assert_eq!(modified(), healed);
-
-        ntp(&["pool.ntp.org"]);
-        heal_dns_forwarding(ctx.clone()).await.unwrap();
-        let router = router_dnsmasq(dir.path()).await;
-        assert_eq!(
-            router.server,
-            [
-                "/corp.example/10.0.0.1",
-                "127.0.0.1#5300",
-                "/pool.ntp.org/127.0.0.1#5299",
-            ]
-        );
-
-        system_dns(&[("9.9.9.9", false)]);
-        heal_dns_forwarding(ctx.clone()).await.unwrap();
-        let router = router_dnsmasq(dir.path()).await;
-        assert_eq!(router.server, ["/corp.example/10.0.0.1", "127.0.0.1#5300"]);
-
-        system_dns(&[("1.1.1.1", true)]);
-        heal_dns_forwarding(ctx.clone()).await.unwrap();
-        std::fs::write(dir.path().join("startwrt"), &isp).unwrap();
-        heal_dns_forwarding(ctx).await.unwrap();
-        let router = router_dnsmasq(dir.path()).await;
-        assert_eq!(router.server, ["/corp.example/10.0.0.1"]);
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ What StartWRT defends against. The positions shared by every product, and the me
 
 ## Out of scope
 
+- **Authenticity of the router's time source.** The router uses unauthenticated NTP. Its clock bootstrap may resolve time peers through the configured DoH resolvers without authenticating those servers. The fallback does not feed the ordinary DNS caches.
 - **A device reaching an allowed admin surface.** Every profile can reach the web UI, RPC and SSH; [Remote Access](docs/src/settings.md#remote-access) can admit WAN-side clients to those surfaces. Administrator authentication still applies.
 - **Devices on the same profile impersonating each other.** A device can spoof another device on its own profile in several ways, including through PCP's same-segment limitations ([ARCHITECTURE.md](ARCHITECTURE.md)) and ARP or neighbour-discovery spoofing. This is a known, accepted flaw. Untrusted devices belong on their own profile.
 

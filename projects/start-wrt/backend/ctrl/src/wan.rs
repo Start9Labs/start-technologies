@@ -934,7 +934,6 @@ pub async fn dns_set<C: CtrlContext>(
 ) -> Result<(), Error> {
     let mut retries = 4;
     loop {
-        let time_servers = dns::read_time_server_names(ctx.uci_root()).await?;
         let arena = Arena::new();
         let mut cfgs = parse_all(
             ctx.uci_root(),
@@ -989,7 +988,7 @@ pub async fn dns_set<C: CtrlContext>(
 
         // Rewrite DNS forwarding (dnsmasq + firewall DNAT) for all profiles
         // so they pick up the new system DNS setting.
-        profiles::rewrite_all_dns_forwarding(&mut cfgs, &time_servers)?;
+        profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
@@ -2463,54 +2462,6 @@ config service 'wan'
     }
 
     // ── DNS revert + dual interface ──
-
-    #[tokio::test]
-    async fn dns_set_sends_time_servers_to_the_time_group_with_doh() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_network(dir.path());
-        setup_startwrt(dir.path());
-        std::fs::write(
-            dir.path().join("system"),
-            "config timeserver 'ntp'\n\tlist server '0.openwrt.pool.ntp.org'\n",
-        )
-        .unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        async fn router_servers(dir: &std::path::Path) -> Vec<String> {
-            let arena = Arena::new();
-            let cfgs = parse_all(dir, &arena, &["dhcp"]).await.unwrap();
-            cfgs["dhcp"]
-                .sections
-                .iter()
-                .find(|s| s.ty() == "dnsmasq" && s.name().is_none())
-                .unwrap()
-                .get::<uciedit::openwrt::ProfileDnsmasq>()
-                .unwrap()
-                .server
-        }
-        let set = |mode, ssl| {
-            dns_set(
-                ctx.clone(),
-                DeserializeStdin(WanDnsSetRequest {
-                    mode,
-                    servers: Some(vec![DnsServer {
-                        address: "1.1.1.1".into(),
-                        ssl,
-                    }]),
-                }),
-            )
-        };
-
-        set(DnsMode::Custom, true).await.unwrap();
-        assert_eq!(
-            router_servers(dir.path()).await,
-            ["127.0.0.1#5300", "/0.openwrt.pool.ntp.org/127.0.0.1#5299"]
-        );
-        set(DnsMode::Custom, false).await.unwrap();
-        assert_eq!(router_servers(dir.path()).await, ["127.0.0.1#5300"]);
-        set(DnsMode::Custom, true).await.unwrap();
-        set(DnsMode::Isp, true).await.unwrap();
-        assert!(router_servers(dir.path()).await.is_empty());
-    }
 
     #[tokio::test]
     async fn dns_custom_to_isp_clears_servers() {
