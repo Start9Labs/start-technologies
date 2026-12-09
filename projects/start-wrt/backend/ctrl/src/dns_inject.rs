@@ -2046,6 +2046,18 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn profile_dns_to_another_router_address_reaches_its_own_gateway() {
+        assert!(DIVERT_RULES.contains(concat!(
+            "chain startwrt_dns_profile_view {\n",
+            "\ttype nat hook prerouting priority dstnat + 1; policy accept;\n",
+            "\tiifname \"br-lan*\" meta nfproto ipv4 fib daddr type local ",
+            "fib daddr . iif type != local meta l4proto { tcp, udp } th dport 53 ",
+            "counter redirect to :53\n",
+            "}",
+        )));
+    }
+
     /// A query relayed over TCP reads its source's profile view, whichever
     /// gateway it was sent to.
     #[test]

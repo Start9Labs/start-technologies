@@ -51,15 +51,15 @@ start_service() {
 INITEOF
 chmod +x "${FILES_DIR}/etc/init.d/startwrt"
 
-# Pre-creates the DNS-injection addn-hosts files before dnsmasq (START=19)
-# bind-mounts them into its ujail; a file missing at that point is never
-# mounted. startwrt-ctrld (START=99) rewrites them in place.
+# fw4 (START=19) needs the inbound VPN DNS view on its first load.
+# dnsmasq (START=19) mounts only addn-hosts files present at startup.
 cat > "${FILES_DIR}/etc/init.d/startwrt-dnsinject" << 'DNSINJEOF'
 #!/bin/sh /etc/rc.common
 
 START=18
 
 start() {
+    /usr/bin/startwrt-cli sync-vpn-dns-view 2>&1 | logger -t startwrt-dnsinject
     uci -q show dhcp | sed -n "s/.*'\(\/tmp\/startwrt-dns-inject\.[^']*\)'.*/\1/p" \
         | while read -r f; do
         [ -e "$f" ] || : > "$f"

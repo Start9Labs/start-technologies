@@ -982,6 +982,7 @@ pub async fn delete<C: CtrlContext>(
                     crate::vpn_server::warn_guard(
                         crate::vpn_server::sync_vpn_peer_guard(ctx.uci_root()).await,
                     );
+                    crate::vpn_server::sync_vpn_dns_view_logged(ctx.uci_root()).await;
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
@@ -1552,6 +1553,7 @@ pub async fn set<C: CtrlContext>(
                     let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
+                    crate::vpn_server::sync_vpn_dns_view_logged(ctx.uci_root()).await;
                     if admin_ip_changed {
                         crate::lan::restart_network_services(restart_ifaces).await;
                     } else {
