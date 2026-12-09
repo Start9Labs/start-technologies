@@ -1,6 +1,7 @@
 import * as T from '@start9labs/start-core/types'
 import { posix } from 'path'
 import { MountOptions, SharedVolumeMountOptions } from '../util/SubContainer'
+import { Volume } from '../util/Volume'
 
 type MountArray = { mountpoint: string; options: MountOptions }[]
 
@@ -20,6 +21,7 @@ type SharedOptions = {
    * perspective of this container — `fromId` is the id seen on the
    * filesystem and `toId` is the id mounted processes see. The base
    * LXC mapping is applied automatically; do not include it here.
+   * Inside a service container, only dependency mounts support non-empty mappings.
    *
    * https://www.kernel.org/doc/html/latest/filesystems/idmappings.html
    */
@@ -48,8 +50,8 @@ function normalizeIdmap(
 }
 
 type VolumeOpts<Manifest extends T.SDKManifest> = {
-  /** The ID of the volume to mount. Must be one of the volume IDs defined in the manifest */
-  volumeId: Manifest['volumes'][number]
+  /** The volume to mount, such as `sdk.volumes.main` */
+  volume: Volume<Manifest['volumes'][number]>
   /** Whether or not the resource should be readonly for this subcontainer */
   readonly: boolean
 } & SharedOptions
@@ -89,7 +91,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
 
   /**
    * Add a volume mount from the service's own volumes.
-   * @param options - Volume ID, mountpoint, readonly flag, and optional subpath
+   * @param options - Volume (such as `sdk.volumes.main`), subpath, mountpoint and readonly flag
    * @returns A new Mounts instance with this volume added
    */
   mountVolume(options: VolumeOpts<Manifest>) {
@@ -177,7 +179,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
           mountpoint: v.mountpoint,
           options: {
             type: 'volume',
-            volumeId: v.volumeId,
+            volumeId: v.volume.id,
             subpath: v.subpath,
             readonly: v.readonly,
             filetype: v.type ?? 'directory',
