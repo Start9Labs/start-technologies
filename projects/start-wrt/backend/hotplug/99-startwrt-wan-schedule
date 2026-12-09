@@ -1,0 +1,8 @@
+#!/bin/sh
+# Rechecks an active WAN blackout after an interface comes up, changes or goes
+# down: fw4's 20-firewall hook may have reloaded, and a blackout's guard is
+# written only while both of its zones have a device.
+case "$ACTION" in ifup | ifupdate | ifdown) ;; *) exit 0 ;; esac
+[ "$ACTION" = ifupdate ] && [ -z "$IFUPDATE_ADDRESSES" ] && [ -z "$IFUPDATE_DATA" ] && exit 0
+uci -q show firewall | grep -q "^firewall\.sched_[^.=]*=rule$" || exit 0
+/usr/bin/startwrt-cli profiles schedule-apply 2>/dev/null &

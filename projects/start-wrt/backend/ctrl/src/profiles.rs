@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
@@ -18,7 +18,6 @@ use uciedit::{
     TypedSection,
 };
 
-use crate::conntrack::{Connection, RouteQuery};
 use crate::dns::{self, DnsServer};
 use crate::ethernet::find_lan_bridge;
 use crate::invoke::Invoke;
@@ -1149,6 +1148,16 @@ fn delete_config(
             break;
         }
     }
+
+    let guard_rules: Vec<String> = GUARD_MARKS
+        .iter()
+        .map(|mark| guard_rule_name(&id.interface, mark))
+        .collect();
+    cfgs["firewall"].sections.retain(|section| {
+        !section
+            .name()
+            .is_some_and(|name| guard_rules.iter().any(|rule| *rule == name))
+    });
 
     // Remove zone, its DHCP/DNS rule, and all forwarding rules from/to this zone
     if let Some(zone_name) = &zone_name {
@@ -2462,12 +2471,60 @@ fn blackout_label(interface: &str) -> String {
     format!("WAN-Schedule-{interface}")
 }
 
-/// Writes the blackout ahead of the profile's destination rules.
+/// One of a blackout guard's MARK rules.
+struct GuardMark {
+    suffix: &'static str,
+    /// Clear of the DNAT-return, SNI divert and VPN chain marks.
+    mark: u32,
+    /// Runs from the profile's zone to the egress zone, not back.
+    outbound: bool,
+}
+
+/// The guard rejects the profile's own direction and drops the replies.
+const GUARD_MARKS: [GuardMark; 2] = [
+    GuardMark {
+        suffix: "out",
+        mark: 0x0001_0000,
+        outbound: true,
+    },
+    GuardMark {
+        suffix: "in",
+        mark: 0x0002_0000,
+        outbound: false,
+    },
+];
+
+const GUARD_COMMENT: &str = "!startwrt: WAN blackout guard";
+
+fn guard_rule_name(interface: &str, mark: &GuardMark) -> String {
+    format!("{SCHEDULE_GUARD_PREFIX}{interface}_{}", mark.suffix)
+}
+
+fn guard_label(interface: &str, mark: &GuardMark) -> String {
+    format!("{}-{}", blackout_label(interface), mark.suffix)
+}
+
+fn section_index(firewall: &uciedit::Config<'_>, name: &str) -> Option<usize> {
+    firewall
+        .sections
+        .iter()
+        .position(|s| s.name().as_deref() == Some(name))
+}
+
+fn has_guard(firewall: &uciedit::Config<'_>, interface: &str) -> bool {
+    GUARD_MARKS
+        .iter()
+        .any(|mark| section_index(firewall, &guard_rule_name(interface, mark)).is_some())
+}
+
+/// Writes the blackout ahead of the profile's destination rules, followed by
+/// its guard's MARK rules when `guard` holds.
 fn place_blackout(
     firewall: &mut uciedit::Config<'_>,
     interface: &str,
     src_zone: &str,
     outbound_zone: &str,
+    guard: bool,
 ) -> Result<(), Error> {
     let name = blackout_rule_name(interface);
     let rule = FirewallRule {
@@ -2497,25 +2554,59 @@ fn place_blackout(
         (None, Some(before)) => firewall.insert(before, &rule, Some(&name))?,
         (None, None) => firewall.append(&rule, Some(&name))?,
     }
+    let mut previous = name;
+    for mark in &GUARD_MARKS {
+        let name = guard_rule_name(interface, mark);
+        let existing = section_index(firewall, &name);
+        if !guard {
+            if let Some(index) = existing {
+                firewall.sections.remove(index);
+            }
+            continue;
+        }
+        let (src, dest) = if mark.outbound {
+            (src_zone, outbound_zone)
+        } else {
+            (outbound_zone, src_zone)
+        };
+        let rule = FirewallRule {
+            name: guard_label(interface, mark),
+            src: src.into(),
+            dest: Some(dest.into()),
+            proto: vec!["all".into()],
+            target: FirewallTarget::MARK,
+            set_mark: Some(format!("{0:#x}/{0:#x}", mark.mark)),
+            ..Default::default()
+        };
+        match existing {
+            Some(index) => firewall.sections[index].set(&rule)?,
+            None => {
+                let after =
+                    section_index(firewall, &previous).map_or(firewall.sections.len(), |i| i + 1);
+                firewall.insert(after, &rule, Some(&name))?;
+            }
+        }
+        previous = name;
+    }
     Ok(())
 }
 
-/// Leaves a profile outside its blackout untouched.
+/// Leaves a profile outside its blackout untouched. A guard toward another
+/// egress zone waits for the next evaluation.
 fn retarget_active_blackout(
     firewall: &mut uciedit::Config<'_>,
     interface: &str,
     src_zone: &str,
     outbound_zone: &str,
 ) -> Result<(), Error> {
-    let name = blackout_rule_name(interface);
-    if firewall
-        .sections
-        .iter()
-        .any(|s| s.name().as_deref() == Some(name.as_str()))
-    {
-        place_blackout(firewall, interface, src_zone, outbound_zone)?;
-    }
-    Ok(())
+    let Some(index) = section_index(firewall, &blackout_rule_name(interface)) else {
+        return Ok(());
+    };
+    let same_egress = firewall.sections[index]
+        .get_typed::<FirewallRule>()?
+        .is_some_and(|rule| rule.dest.as_deref() == Some(outbound_zone));
+    let guard = same_egress && has_guard(firewall, interface);
+    place_blackout(firewall, interface, src_zone, outbound_zone, guard)
 }
 
 pub(crate) fn is_ipv6_enabled(cfgs: &Configs) -> bool {
@@ -3716,6 +3807,7 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
 const SCHEDULE_TAG: &str = "# start-wrt-wan-schedule";
 const CRONTAB_PATH: &str = "/etc/crontabs/root";
 const SCHEDULE_RULE_PREFIX: &str = "sched_";
+const SCHEDULE_GUARD_PREFIX: &str = "schedmark_";
 const SCHEDULE_APPLY: &str = "/usr/bin/startwrt-cli profiles schedule-apply";
 
 fn schedule_crontab_path(ctx: &impl CtrlContext) -> PathBuf {
@@ -3966,29 +4058,36 @@ fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> S
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
-fn zone_networks(firewall: &uciedit::Config<'_>, zone: &str) -> Vec<String> {
+/// The zones fw4 binds to at least one device, by netifd's interfaces. A MARK
+/// rule loses its device match on a zone without one.
+fn zones_with_devices(
+    firewall: &uciedit::Config<'_>,
+    interfaces: &serde_json::Value,
+) -> BTreeSet<String> {
+    let present: Vec<&serde_json::Value> = interfaces
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|interface| crate::live_firewall::interface_device(interface).is_some())
+        .collect();
     firewall
         .sections
         .iter()
-        .filter_map(|s| s.get::<FirewallZone>().ok())
-        .find(|z| z.name == zone)
-        .map(|z| z.network)
-        .unwrap_or_default()
-}
-
-/// The devices a zone names itself rather than through its networks.
-fn zone_devices(firewall: &uciedit::Config<'_>, zone: &str) -> Vec<String> {
-    firewall
-        .sections
-        .iter()
-        .find(|s| {
-            s.get_typed::<FirewallZone>()
-                .ok()
-                .flatten()
-                .is_some_and(|z| z.name == zone)
+        .filter_map(|section| {
+            let zone = section.get_typed::<FirewallZone>().ok().flatten()?;
+            let named = section
+                .words("device")
+                .iter()
+                .any(|device| !device.starts_with('!'));
+            let networked = present.iter().any(|interface| {
+                zone.network
+                    .iter()
+                    .any(|network| interface["interface"] == network.as_str())
+                    || interface["data"]["zone"] == zone.name.as_str()
+            });
+            (named || networked).then_some(zone.name)
         })
-        .map(|s| s.words("device"))
-        .unwrap_or_default()
+        .collect()
 }
 
 /// A profile inside its WAN blackout.
@@ -3996,20 +4095,17 @@ struct Blackout {
     interface: String,
     zone: String,
     egress_zone: String,
-    /// The networks of the profile's zone.
-    sources: Vec<String>,
-    /// The networks of the egress zone.
-    egress: Vec<String>,
-    /// The egress zone's own `device` entries.
-    egress_devices: Vec<String>,
+    guard: bool,
 }
 
-/// Writes every profile's blackout rule as the time requires and returns the
-/// profiles blacked out.
+/// Writes every profile's blackout as the time requires and returns the
+/// profiles blacked out. A blackout takes its guard when both of its zones
+/// have a device, and keeps the guard it has when that is unknown.
 fn reconcile_blackouts(
     firewall: &mut uciedit::Config<'_>,
     profiles: &uciedit::Config<'_>,
     (day, minute): (usize, u32),
+    zones_bound: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Blackout>, Error> {
     let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     for section in &profiles.sections {
@@ -4025,28 +4121,38 @@ fn reconcile_blackouts(
         }
     }
 
-    firewall.sections.retain(|s| {
-        let Some(name) = s.name() else {
-            return true;
-        };
-        name.strip_prefix(SCHEDULE_RULE_PREFIX)
-            .is_none_or(|interface| blocked.contains_key(interface))
+    let wanted: BTreeSet<String> = blocked
+        .keys()
+        .flat_map(|interface| {
+            std::iter::once(blackout_rule_name(interface)).chain(
+                GUARD_MARKS
+                    .iter()
+                    .map(|mark| guard_rule_name(interface, mark)),
+            )
+        })
+        .collect();
+    firewall.sections.retain(|s| match s.name() {
+        Some(name)
+            if name.starts_with(SCHEDULE_RULE_PREFIX)
+                || name.starts_with(SCHEDULE_GUARD_PREFIX) =>
+        {
+            wanted.contains(name.as_ref())
+        }
+        _ => true,
     });
     let mut blackouts = Vec::new();
     for (interface, egress_zone) in blocked {
         let zone = find_zone_for_interface(firewall, &interface);
-        place_blackout(firewall, &interface, &zone, &egress_zone)?;
-        let mut sources = zone_networks(firewall, &zone);
-        if !sources.contains(&interface) {
-            sources.push(interface.clone());
-        }
+        let guard = match zones_bound {
+            Some(zones) => zones.contains(&zone) && zones.contains(&egress_zone),
+            None => has_guard(firewall, &interface),
+        };
+        place_blackout(firewall, &interface, &zone, &egress_zone, guard)?;
         blackouts.push(Blackout {
-            egress: zone_networks(firewall, &egress_zone),
-            egress_devices: zone_devices(firewall, &egress_zone),
             interface,
             zone,
             egress_zone,
-            sources,
+            guard,
         });
     }
     Ok(blackouts)
@@ -4057,14 +4163,10 @@ fn blackout_loaded(ruleset: &serde_json::Value, blackout: &Blackout) -> bool {
     let comment = format!("!fw4: {}", blackout_label(&blackout.interface));
     let accept = format!("accept_to_{}", blackout.egress_zone);
     let reject = format!("reject_to_{}", blackout.egress_zone);
-    let rules = ruleset["nftables"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item.get("rule"))
-        .filter(|rule| rule["chain"] == chain.as_str());
+    let rules = crate::live_firewall::rules(ruleset).filter(|rule| rule["chain"] == chain.as_str());
     for rule in rules {
-        let Some((verdict, conditions)) = rule["expr"].as_array().and_then(|e| e.split_last()) else {
+        let Some((verdict, conditions)) = rule["expr"].as_array().and_then(|e| e.split_last())
+        else {
             continue;
         };
         let target = verdict["jump"]["target"].as_str();
@@ -4084,179 +4186,70 @@ fn blackout_loaded(ruleset: &serde_json::Value, blackout: &Blackout) -> bool {
     false
 }
 
-/// The connections a blacked-out profile's devices opened, each with the
-/// lookup of the route its packets take.
-fn blackout_candidates<'c>(
-    blackout: &Blackout,
-    interfaces: &serde_json::Value,
-    router: &[IpAddr],
-    connections: &'c [Connection],
-) -> Vec<(&'c Connection, RouteQuery)> {
-    let mut sources = Vec::new();
-    for interface in interfaces.as_array().into_iter().flatten() {
-        if blackout
-            .sources
-            .iter()
-            .any(|n| interface["interface"] == n.as_str())
-        {
-            if let Some(device) = crate::conntrack::interface_device(interface) {
-                sources.extend(
-                    crate::conntrack::interface_networks(interface)
-                        .into_iter()
-                        .map(|network| (network, device.to_string())),
-                );
-            }
-        }
-    }
-    connections
-        .iter()
-        .filter(|connection| !router.contains(&connection.original_source))
-        .filter_map(|connection| {
-            let (_, device) = sources
-                .iter()
-                .find(|(network, _)| network.contains(&connection.original_source))?;
-            Some((
-                connection,
-                RouteQuery {
-                    destination: connection.reply_source,
-                    source: connection.original_source,
-                    input: device.clone(),
-                },
-            ))
-        })
-        .collect()
-}
-
-fn router_addresses(interfaces: &serde_json::Value) -> Vec<IpAddr> {
-    interfaces
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(crate::conntrack::interface_addresses)
-        .collect()
-}
-
-/// Whether a connection reached a published host at a public address the
-/// hairpin projection no longer opens to the zone.
-fn hairpin_withdrawn(
-    zone: &str,
-    connection: &Connection,
-    grants: &BTreeMap<IpAddr, BTreeSet<String>>,
-    router: &[IpAddr],
-) -> bool {
-    let public = match connection.reply_source {
-        IpAddr::V4(_) => {
-            connection.original_destination != connection.reply_source
-                && router.contains(&connection.original_destination)
-        }
-        IpAddr::V6(_) => connection.original_destination == connection.reply_source,
-    };
-    public
-        && grants
-            .get(&connection.reply_source)
-            .is_some_and(|zones| !zones.contains(zone))
-}
-
-/// The devices of the zone a blackout rejects traffic toward.
-fn egress_devices(blackout: &Blackout, interfaces: &serde_json::Value) -> Vec<String> {
-    interfaces
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|interface| {
-            blackout
-                .egress
-                .iter()
-                .any(|n| interface["interface"] == n.as_str())
-        })
-        .filter_map(|interface| crate::conntrack::interface_device(interface).map(str::to_string))
-        .chain(blackout.egress_devices.iter().cloned())
-        .collect()
-}
-
-/// A trailing `+` or `*` makes a prefix, as in fw4.
-fn device_matches(pattern: &str, device: &str) -> bool {
-    match pattern
-        .strip_suffix('+')
-        .or_else(|| pattern.strip_suffix('*'))
-    {
-        Some(prefix) => device.starts_with(prefix),
-        None => pattern == device,
-    }
-}
-
-/// Ends the connections each blacked-out profile opened before its window
-/// that the kernel routes out through the egress zone or that a withdrawn
-/// hairpin carried.
-async fn end_blackout_connections(
-    flows: &impl crate::conntrack::Flows,
-    blackouts: &[Blackout],
-    grants: &BTreeMap<IpAddr, BTreeSet<String>>,
-) -> Result<(), Error> {
-    let ruleset = flows.ruleset().await?;
-    let blackouts: Vec<&Blackout> = blackouts
-        .iter()
-        .filter(|blackout| {
-            let loaded = blackout_loaded(&ruleset, blackout);
-            if !loaded {
-                tracing::warn!(
-                    "WAN blackout of {} is not in the loaded firewall; its open connections stay",
-                    blackout.interface,
-                );
-            }
-            loaded
-        })
-        .collect();
-    if blackouts.is_empty() {
-        return Ok(());
-    }
-    let interfaces = flows.interfaces().await?;
-    let router = router_addresses(&interfaces);
-    let connections = flows.connections().await?;
-    let candidates: Vec<_> = blackouts
-        .iter()
-        .map(|blackout| {
-            (
-                *blackout,
-                blackout_candidates(blackout, &interfaces, &router, &connections),
-            )
-        })
-        .collect();
-    let lookups: Vec<RouteQuery> = candidates
-        .iter()
-        .flat_map(|(_, candidates)| candidates.iter().map(|(_, lookup)| lookup.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let outputs: BTreeMap<&RouteQuery, Option<String>> =
-        lookups.iter().zip(flows.routes(&lookups).await?).collect();
-    let mut ended = BTreeSet::new();
-    for (blackout, candidates) in &candidates {
-        let egress = egress_devices(blackout, &interfaces);
-        let selected: Vec<&Connection> = candidates
-            .iter()
-            .filter(|(connection, lookup)| {
-                outputs
-                    .get(lookup)
-                    .and_then(Option::as_deref)
-                    .is_some_and(|output| egress.iter().any(|p| device_matches(p, output)))
-                    || hairpin_withdrawn(&blackout.zone, connection, grants, &router)
+/// Whether fw4 loaded the MARK rule bound to a device on each side.
+fn guard_mark_loaded(ruleset: &serde_json::Value, comment: &str, mark: u32) -> bool {
+    crate::live_firewall::rules(ruleset).any(|rule| {
+        let Some(expr) = rule["expr"].as_array() else {
+            return false;
+        };
+        let device = |statement: &serde_json::Value, key: &str| {
+            statement["match"]["left"]["meta"]["key"] == key
+        };
+        let marks = |statement: &serde_json::Value| {
+            statement["mangle"]["key"]["meta"]["key"] == "mark"
+                && statement["mangle"]["value"]["|"][1] == mark
+        };
+        rule["chain"] == "mangle_forward"
+            && rule["comment"] == comment
+            && expr.iter().any(|s| device(s, "iifname"))
+            && expr.iter().any(|s| device(s, "oifname"))
+            && expr.iter().any(marks)
+            && expr.iter().all(|s| {
+                s.get("counter").is_some()
+                    || device(s, "iifname")
+                    || device(s, "oifname")
+                    || marks(s)
             })
-            .map(|(connection, _)| *connection)
-            .collect();
-        if !selected.is_empty() {
-            tracing::info!(
-                "WAN blackout of {} ends {} connections",
-                blackout.interface,
-                selected.len(),
-            );
+    })
+}
+
+/// Whether fw4's loaded ruleset holds each blackout and guard as configured,
+/// and no other.
+fn blackouts_loaded(ruleset: &serde_json::Value, blackouts: &[Blackout]) -> bool {
+    let mut expected = BTreeSet::new();
+    for blackout in blackouts {
+        if !blackout_loaded(ruleset, blackout) {
+            return false;
         }
-        ended.extend(selected.into_iter().cloned());
+        expected.insert(format!("!fw4: {}", blackout_label(&blackout.interface)));
+        if blackout.guard {
+            for mark in &GUARD_MARKS {
+                let comment = format!("!fw4: {}", guard_label(&blackout.interface, mark));
+                if !guard_mark_loaded(ruleset, &comment, mark.mark) {
+                    return false;
+                }
+                expected.insert(comment);
+            }
+        }
     }
-    if ended.is_empty() {
-        return Ok(());
-    }
-    flows.delete(&ended.into_iter().collect::<Vec<_>>()).await
+    let any_label = format!("!fw4: {}", blackout_label(""));
+    crate::live_firewall::rules(ruleset)
+        .filter_map(|rule| rule["comment"].as_str())
+        .filter(|comment| comment.starts_with(&any_label))
+        .all(|comment| expected.contains(comment))
+}
+
+/// Whether the guard include is in fw4's `mangle_forward` chain.
+fn guard_loaded(ruleset: &serde_json::Value) -> bool {
+    GUARD_MARKS.iter().all(|mark| {
+        crate::live_firewall::rules(ruleset).any(|rule| {
+            rule["chain"] == "mangle_forward"
+                && rule["comment"] == GUARD_COMMENT
+                && rule["expr"].as_array().into_iter().flatten().any(|s| {
+                    s["match"]["left"]["&"][1] == mark.mark && s["match"]["right"] == mark.mark
+                })
+        })
+    })
 }
 
 /// Run by cron at every WAN-schedule window boundary.
@@ -4266,59 +4259,65 @@ pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
 
 /// Reconciles active WAN blackout rules without changing schedule intent.
 pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Result<(), Error> {
-    let flows = ctx.effectful().then_some(crate::conntrack::System);
-    apply_schedules(ctx, chrono_now, flows.as_ref()).await
+    let live = ctx.effectful().then_some(crate::live_firewall::System);
+    apply_schedules(ctx, chrono_now, live.as_ref()).await
 }
 
+/// Reloads the firewall when the configuration changed or fw4's loaded ruleset
+/// does not hold it.
 async fn apply_schedules<Now: Future<Output = Result<(usize, u32), Error>>>(
     ctx: &impl CtrlContext,
     clock: impl Fn() -> Now,
-    flows: Option<&impl crate::conntrack::Flows>,
+    live: Option<&impl crate::live_firewall::LiveFirewall>,
 ) -> Result<(), Error> {
     let root = ctx.uci_root();
-    let blackouts = {
-        // Schedule decisions sample time in firewall write order.
-        let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
-        let mut profiles_file = LockedConfig::open(root.join("startwrt")).await?;
-        let now = clock().await?;
-        let arena = Arena::new();
-        let profiles = profiles_file.parse(&arena).await?;
-        let mut firewall = firewall_file.parse(&arena).await?;
-        let before = firewall.dump_str();
-        let blackouts = reconcile_blackouts(&mut firewall, &profiles, now)?;
-        let changed = firewall.dump_str() != before;
-        if changed {
-            crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
-            firewall_file.dump(&firewall).await?;
-        }
-        drop(profiles_file);
-        // fw4 takes a shared lock when reading through libuci.
-        drop(firewall_file);
-
-        if changed && ctx.effectful() {
-            crate::run_quiet_async(
-                tokio::process::Command::new("/etc/init.d/firewall").arg("reload"),
-            )
+    let interfaces = match live {
+        Some(live) => live
+            .interfaces()
             .await
-            .map_err(|e| Error::new(eyre!("reloading firewall: {e}"), ErrorKind::Network))?;
-        }
-        blackouts
+            .map_err(|e| tracing::warn!("WAN schedule cannot read the interfaces: {e}"))
+            .ok(),
+        None => None,
     };
-    let Some(flows) = flows.filter(|_| !blackouts.is_empty()) else {
-        return Ok(());
-    };
-
-    // Held through the deletion.
+    // Schedule decisions sample time in firewall write order.
     let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
     let mut profiles_file = LockedConfig::open(root.join("startwrt")).await?;
     let now = clock().await?;
     let arena = Arena::new();
     let profiles = profiles_file.parse(&arena).await?;
     let mut firewall = firewall_file.parse(&arena).await?;
-    // A decision only: the first pass wrote the configuration.
-    let blackouts = reconcile_blackouts(&mut firewall, &profiles, now)?;
-    let grants = crate::published_ports::hairpin_grants(&firewall);
-    end_blackout_connections(flows, &blackouts, &grants).await
+    let before = firewall.dump_str();
+    let zones_bound = interfaces
+        .as_ref()
+        .map(|interfaces| zones_with_devices(&firewall, interfaces));
+    let blackouts = reconcile_blackouts(&mut firewall, &profiles, now, zones_bound.as_ref())?;
+    let changed = firewall.dump_str() != before;
+    if changed {
+        crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
+        firewall_file.dump(&firewall).await?;
+    }
+    drop(profiles_file);
+    // fw4 takes a shared lock when reading through libuci.
+    drop(firewall_file);
+
+    let Some(live) = live else {
+        return Ok(());
+    };
+    let ruleset = match live.ruleset().await {
+        Ok(ruleset) if !changed && blackouts_loaded(&ruleset, &blackouts) => ruleset,
+        _ => {
+            live.reload().await?;
+            let ruleset = live.ruleset().await?;
+            if !blackouts_loaded(&ruleset, &blackouts) {
+                tracing::warn!("the reloaded firewall does not hold the WAN schedule");
+            }
+            ruleset
+        }
+    };
+    if blackouts.iter().any(|blackout| blackout.guard) && !guard_loaded(&ruleset) {
+        tracing::warn!("WAN blackout guard is not loaded; open connections stay open");
+    }
+    Ok(())
 }
 
 /// Returns (day_of_week 0=Sun..6=Sat, minutes_since_midnight).
@@ -4994,175 +4993,142 @@ config wifi-vlan
     const OUTSIDE_GUEST_WINDOW: (usize, u32) = (1, 12 * 60);
 
     async fn apply_schedules_at(ctx: &impl CtrlContext, now: (usize, u32)) -> Result<(), Error> {
-        apply_schedules(ctx, || std::future::ready(Ok(now)), None::<&RecordedFlows>).await
+        apply_schedules(
+            ctx,
+            || std::future::ready(Ok(now)),
+            None::<&RecordedFirewall>,
+        )
+        .await
     }
 
-    fn connection(src: &str, dst: &str) -> Connection {
-        redirected(src, dst, dst)
-    }
-
-    fn redirected(src: &str, dst: &str, to: &str) -> Connection {
-        Connection {
-            original_source: src.parse().unwrap(),
-            original_destination: dst.parse().unwrap(),
-            reply_source: to.parse().unwrap(),
-            entry: Default::default(),
-        }
-    }
-
-    /// An input device, a destination network and the output device, if any.
-    type Route = (&'static str, &'static str, Option<&'static str>);
-
-    /// Serves fixed network state and records deletions.
-    struct RecordedFlows {
-        firewall: Option<PathBuf>,
+    /// Serves fixed interfaces and a ruleset, and counts reloads.
+    struct RecordedFirewall {
         interfaces: serde_json::Value,
-        ruleset: serde_json::Value,
-        connections: Vec<Connection>,
-        routes: Vec<Route>,
-        deleted: std::cell::RefCell<BTreeSet<Connection>>,
+        ruleset: std::cell::RefCell<serde_json::Value>,
+        /// What a reload leaves loaded; fw4 can keep the previous ruleset.
+        reloaded: std::cell::RefCell<serde_json::Value>,
+        reloads: std::cell::Cell<usize>,
     }
 
-    impl RecordedFlows {
-        fn new(
-            ruleset: serde_json::Value,
-            routes: Vec<Route>,
-            connections: Vec<Connection>,
-        ) -> Self {
+    impl RecordedFirewall {
+        fn new(loaded: serde_json::Value, reloaded: serde_json::Value) -> Self {
             Self {
-                firewall: None,
                 interfaces: interface_dump(),
-                ruleset,
-                connections,
-                routes,
-                deleted: Default::default(),
+                ruleset: loaded.into(),
+                reloaded: reloaded.into(),
+                reloads: Default::default(),
             }
         }
     }
 
-    impl crate::conntrack::Flows for RecordedFlows {
+    impl crate::live_firewall::LiveFirewall for RecordedFirewall {
         async fn interfaces(&self) -> Result<serde_json::Value, Error> {
             Ok(self.interfaces.clone())
         }
         async fn ruleset(&self) -> Result<serde_json::Value, Error> {
-            Ok(self.ruleset.clone())
+            Ok(self.ruleset.borrow().clone())
         }
-        async fn connections(&self) -> Result<Vec<Connection>, Error> {
-            if let Some(firewall) = &self.firewall {
-                assert!(std::fs::read_to_string(firewall)
-                    .unwrap()
-                    .contains("sched_guest"));
-            }
-            Ok(self.connections.clone())
-        }
-        async fn routes(&self, lookups: &[RouteQuery]) -> Result<Vec<Option<String>>, Error> {
-            Ok(lookups
-                .iter()
-                .map(|lookup| {
-                    self.routes
-                        .iter()
-                        .map(|(input, network, output)| {
-                            (*input, network.parse::<ipnet::IpNet>().unwrap(), *output)
-                        })
-                        .filter(|(input, network, _)| {
-                            *input == lookup.input && network.contains(&lookup.destination)
-                        })
-                        .max_by_key(|(_, network, _)| network.prefix_len())
-                        .and_then(|(_, _, output)| output.map(str::to_string))
-                })
-                .collect())
-        }
-        async fn delete(&self, connections: &[Connection]) -> Result<(), Error> {
-            self.deleted
-                .borrow_mut()
-                .extend(connections.iter().cloned());
+        async fn reload(&self) -> Result<(), Error> {
+            self.reloads.set(self.reloads.get() + 1);
+            *self.ruleset.borrow_mut() = self.reloaded.borrow().clone();
             Ok(())
         }
     }
 
-    /// fw4's table holding the guest profile's blackout toward `egress`.
-    fn loaded_blackout(egress: &str) -> serde_json::Value {
-        serde_json::json!({ "nftables": [
-            { "metainfo": { "json_schema_version": 1 } },
-            { "rule": {
-                "family": "inet",
-                "table": "fw4",
-                "chain": "forward_vlan_guest",
-                "comment": "!fw4: WAN-Schedule-guest",
-                "expr": [
-                    { "counter": { "packets": 0, "bytes": 0 } },
-                    { "jump": { "target": format!("reject_to_{egress}") } },
-                ],
-            } },
-        ] })
-    }
-
-    /// The guest profile's routes when its egress is the WAN.
-    fn guest_wan_routes() -> Vec<Route> {
-        vec![
-            ("br-lan.101", "0.0.0.0/0", Some("eth1")),
-            ("br-lan.101", "192.168.2.0/24", Some("eth1")),
-            ("br-lan.101", "192.168.2.20/32", Some("lo")),
-            ("br-lan.101", "192.168.1.0/24", Some("br-lan.99")),
-            ("br-lan.101", "10.20.0.0/16", Some("br-lan.99")),
-            ("br-lan.101", "192.168.101.0/24", Some("br-lan.101")),
-            ("br-lan.101", "192.168.101.1/32", Some("lo")),
-            ("br-lan.101", "224.0.0.0/4", Some("lo")),
-            ("br-lan.101", "::/0", Some("eth1")),
-            ("br-lan.101", "2001:db8:ffff::/64", Some("eth1")),
-            ("br-lan.101", "2001:db8::/56", None),
-            ("br-lan.101", "2001:db8:0:63::/64", Some("br-lan.99")),
-            ("br-lan.101", "fd00:0:0:63::/64", Some("br-lan.99")),
-            ("br-lan.101", "2001:db8:0:65::/64", Some("br-lan.101")),
-            ("br-lan.101", "fd00:0:0:65::/64", Some("br-lan.101")),
-        ]
-    }
-
     fn interface_dump() -> serde_json::Value {
         serde_json::json!([
-            {
-                "interface": "lan",
-                "l3_device": "br-lan.99",
-                "ipv4-address": [{ "address": "192.168.1.1", "mask": 24 }],
-                "ipv6-prefix-assignment": [
-                    {
-                        "address": "fd00:0:0:63::",
-                        "mask": 64,
-                        "local-address": { "address": "fd00:0:0:63::1", "mask": 64 },
-                    },
-                    { "address": "2001:db8:0:63::", "mask": 64 },
-                ],
-            },
-            {
-                "interface": "guest",
-                "l3_device": "br-lan.101",
-                "ipv4-address": [{ "address": "192.168.101.1", "mask": 24 }],
-                "ipv6-prefix-assignment": [
-                    {
-                        "address": "fd00:0:0:65::",
-                        "mask": 64,
-                        "local-address": { "address": "fd00:0:0:65::1", "mask": 64 },
-                    },
-                    { "address": "2001:db8:0:65::", "mask": 64 },
-                ],
-            },
-            {
-                "interface": "wan",
-                "l3_device": "eth1",
-                "ipv4-address": [{ "address": "192.168.2.20", "mask": 24 }],
-            },
-            {
-                "interface": "wan6",
-                "l3_device": "eth1",
-                "ipv6-address": [{ "address": "2001:db8:ffff::2", "mask": 64 }],
-                "ipv6-prefix": [{ "address": "2001:db8::", "mask": 56 }],
-            },
-            {
-                "interface": "wg_test",
-                "l3_device": "wg_test",
-                "ipv4-address": [{ "address": "10.1.0.2", "mask": 24 }],
-            },
+            { "interface": "lan", "l3_device": "br-lan.99", "device": "br-lan.99" },
+            { "interface": "guest", "l3_device": "br-lan.101", "device": "br-lan.101" },
+            { "interface": "wan", "l3_device": "eth1", "device": "eth1" },
+            { "interface": "wg_test", "up": false },
         ])
+    }
+
+    fn table(rules: Vec<serde_json::Value>) -> serde_json::Value {
+        let mut items = vec![serde_json::json!({ "metainfo": { "json_schema_version": 1 } })];
+        items.extend(
+            rules
+                .into_iter()
+                .map(|rule| serde_json::json!({ "rule": rule })),
+        );
+        serde_json::json!({ "nftables": items })
+    }
+
+    /// fw4's rule for the guest profile's blackout toward `egress`.
+    fn blackout_rule(egress: &str) -> serde_json::Value {
+        serde_json::json!({
+            "family": "inet",
+            "table": "fw4",
+            "chain": "forward_vlan_guest",
+            "comment": "!fw4: WAN-Schedule-guest",
+            "expr": [
+                { "counter": { "packets": 0, "bytes": 0 } },
+                { "jump": { "target": format!("reject_to_{egress}") } },
+            ],
+        })
+    }
+
+    fn loaded_blackout(egress: &str) -> serde_json::Value {
+        table(vec![blackout_rule(egress)])
+    }
+
+    /// fw4's MARK rule between two devices; an empty side has no device match.
+    fn mark_rule(label: &str, input: &str, output: &str, mark: u32) -> serde_json::Value {
+        let mut expr = Vec::new();
+        for (key, device) in [("iifname", input), ("oifname", output)] {
+            if !device.is_empty() {
+                expr.push(serde_json::json!({ "match": {
+                    "op": "==", "left": { "meta": { "key": key } }, "right": device,
+                } }));
+            }
+        }
+        expr.push(serde_json::json!({ "counter": { "packets": 0, "bytes": 0 } }));
+        expr.push(serde_json::json!({ "mangle": {
+            "key": { "meta": { "key": "mark" } },
+            "value": { "|": [{ "meta": { "key": "mark" } }, mark] },
+        } }));
+        serde_json::json!({
+            "family": "inet",
+            "table": "fw4",
+            "chain": "mangle_forward",
+            "comment": format!("!fw4: {label}"),
+            "expr": expr,
+        })
+    }
+
+    /// The guard include's rules as fw4 loads them.
+    fn guard_rules() -> Vec<serde_json::Value> {
+        GUARD_MARKS
+            .iter()
+            .map(|mark| {
+                serde_json::json!({
+                    "family": "inet",
+                    "table": "fw4",
+                    "chain": "mangle_forward",
+                    "comment": GUARD_COMMENT,
+                    "expr": [
+                        { "match": {
+                            "op": "==",
+                            "left": { "&": [{ "meta": { "key": "mark" } }, mark.mark] },
+                            "right": mark.mark,
+                        } },
+                        { "drop": null },
+                    ],
+                })
+            })
+            .collect()
+    }
+
+    /// The guest profile's blackout toward the WAN with its guard, bound
+    /// to the guest bridge and the WAN port.
+    fn guarded_rules() -> Vec<serde_json::Value> {
+        let mut rules = vec![
+            blackout_rule("wan"),
+            mark_rule("WAN-Schedule-guest-out", "br-lan.101", "eth1", 0x1_0000),
+            mark_rule("WAN-Schedule-guest-in", "eth1", "br-lan.101", 0x2_0000),
+        ];
+        rules.extend(guard_rules());
+        rules
     }
 
     #[tokio::test]
@@ -5176,7 +5142,11 @@ config wifi-vlan
             .await
             .unwrap();
         let clock = std::cell::Cell::new(INSIDE_GUEST_WINDOW);
-        let apply = apply_schedules(&ctx, || async { Ok(clock.get()) }, None::<&RecordedFlows>);
+        let apply = apply_schedules(
+            &ctx,
+            || async { Ok(clock.get()) },
+            None::<&RecordedFirewall>,
+        );
         tokio::pin!(apply);
         std::future::poll_fn(|cx| {
             assert!(apply.as_mut().poll(cx).is_pending());
@@ -5213,7 +5183,10 @@ config wifi-vlan
             .iter()
             .filter_map(|s| {
                 let name = s.name()?.into_owned();
-                if name != "sched_guest" && !name.starts_with("profile_guest_wan_") {
+                if name != "sched_guest"
+                    && !name.starts_with("schedmark_guest_")
+                    && !name.starts_with("profile_guest_wan_")
+                {
                     return None;
                 }
                 Some((name, s.get_typed::<FirewallRule>().ok()??))
@@ -5228,6 +5201,18 @@ config wifi-vlan
             dest: Some(egress.into()),
             proto: vec!["all".into()],
             target: FirewallTarget::REJECT,
+            ..Default::default()
+        }
+    }
+
+    fn guest_guard(suffix: &str, src: &str, dest: &str, mark: &str) -> FirewallRule {
+        FirewallRule {
+            name: format!("WAN-Schedule-guest-{suffix}"),
+            src: src.into(),
+            dest: Some(dest.into()),
+            proto: vec!["all".into()],
+            target: FirewallTarget::MARK,
+            set_mark: Some(format!("{mark}/{mark}")),
             ..Default::default()
         }
     }
@@ -5290,260 +5275,349 @@ config wifi-vlan
         assert!(rules.iter().all(|(name, _)| name != "sched_guest"));
     }
 
-    fn schedule_guest_with_wan6(dir: &std::path::Path) -> PathBuf {
-        schedule_profile(dir, "101", GUEST_WINDOW);
-        let firewall = dir.join("firewall");
-        let fw = std::fs::read_to_string(&firewall).unwrap();
-        let fw = fw.replace(
-            "\tlist network 'wan'\n",
-            "\tlist network 'wan'\n\tlist network 'wan6'\n",
-        );
-        std::fs::write(&firewall, fw).unwrap();
-        firewall
+    async fn apply_with(ctx: &impl CtrlContext, now: (usize, u32), live: &RecordedFirewall) {
+        apply_schedules(ctx, || std::future::ready(Ok(now)), Some(live))
+            .await
+            .unwrap();
     }
 
-    /// Published hosts reflected to the guest before its blackout: one on the
-    /// LAN, one in the guest's own zone, and one over IPv6 on the LAN.
-    const GUEST_HAIRPINS: &str = "
-config redirect 'pp_nas'
-\toption name 'NAS'
-\toption _pp_id 'nas'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '192.168.1.30'
-\toption target 'DNAT'
-\tlist reflection_zone 'lan'
-\tlist reflection_zone 'vlan_guest'
+    fn guest_section_names(rules: &[(String, FirewallRule)]) -> Vec<&str> {
+        rules.iter().map(|(name, _)| name.as_str()).collect()
+    }
 
-config redirect 'pp_game'
-\toption name 'Game'
-\toption _pp_id 'game'
-\toption src 'wan'
-\toption dest 'vlan_guest'
-\toption dest_ip '192.168.101.40'
-\toption target 'DNAT'
-\tlist reflection_zone 'vlan_guest'
-
-config rule 'pp_nas_v6'
-\toption name 'NAS'
-\toption _pp_id 'nas'
-\toption family 'ipv6'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '2001:db8:0:63::40'
-\toption target 'ACCEPT'
-
-config rule 'pp_nas_v6_vlan_guest'
-\toption name 'NAS'
-\toption _pp_id 'nas'
-\toption _pp_hairpin '1'
-\toption family 'ipv6'
-\toption src 'vlan_guest'
-\toption dest 'lan'
-\toption dest_ip '2001:db8:0:63::40'
-\toption target 'ACCEPT'
-";
-
-    /// fw4 accepts an established connection's packets before any zone rule.
+    /// fw4 puts a MARK rule between two zones in `mangle_forward`, ahead of
+    /// flow offload and the established accept.
     #[tokio::test]
-    async fn blackout_ends_connections_routed_out_through_the_egress() {
+    async fn blackout_marks_both_directions_between_its_zones() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
-        let firewall = schedule_guest_with_wan6(dir.path());
-        let mut fw = std::fs::read_to_string(&firewall).unwrap();
-        fw.push_str(GUEST_HAIRPINS);
-        std::fs::write(&firewall, fw).unwrap();
-        let ended = [
-            connection("192.168.101.20", "1.1.1.1"),
-            connection("192.168.101.20", "192.168.2.110"),
-            redirected("192.168.101.20", "192.168.2.20", "192.168.1.30"),
-            connection("2001:db8:0:65::20", "2606:4700::1111"),
-            connection("2001:db8:0:65::20", "2001:db8:ffff::1"),
-            connection("2001:db8:0:65::20", "2001:db8:0:63::40"),
-            connection("fd00:0:0:65::20", "2606:4700::1111"),
-        ];
-        let kept = [
-            connection("192.168.101.20", "192.168.2.20"),
-            redirected("192.168.101.20", "192.168.2.20", "192.168.101.40"),
-            redirected("192.168.101.20", "8.8.8.8", "192.168.101.1"),
-            redirected("192.168.101.20", "8.8.8.8", "192.168.1.53"),
-            connection("192.168.101.20", "192.168.1.30"),
-            connection("192.168.101.20", "10.20.0.5"),
-            connection("192.168.101.20", "192.168.101.1"),
-            connection("192.168.101.1", "9.9.9.9"),
-            connection("192.168.101.20", "224.0.0.251"),
-            connection("2001:db8:0:65::20", "2001:db8:0:63::30"),
-            connection("2001:db8:0:65::20", "2001:db8:0:80::30"),
-            connection("fd00:0:0:65::20", "fd00:0:0:63::30"),
-            connection("fd00:0:0:65::1", "2606:4700::1111"),
-            connection("fe80::20", "ff02::fb"),
-            connection("192.168.1.30", "1.1.1.1"),
-            connection("203.0.113.9", "192.168.101.20"),
-        ];
-        let flows = RecordedFlows {
-            firewall: Some(firewall),
-            ..RecordedFlows::new(
-                loaded_blackout("wan"),
-                guest_wan_routes(),
-                ended.iter().chain(&kept).cloned().collect(),
-            )
-        };
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        save_guest(&ctx, &whitelisted_guest(&["1.1.1.1"])).await;
+        let live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
 
-        apply_schedules(
-            &ctx,
-            || std::future::ready(Ok(OUTSIDE_GUEST_WINDOW)),
-            Some(&flows),
-        )
-        .await
-        .unwrap();
-        assert!(flows.deleted.borrow().is_empty());
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        let rules = guest_wan_rules(dir.path()).await;
+        assert_eq!(
+            guest_section_names(&rules),
+            [
+                "sched_guest",
+                "schedmark_guest_out",
+                "schedmark_guest_in",
+                "profile_guest_wan_allow_0",
+                "profile_guest_wan_reject",
+            ]
+        );
+        assert_eq!(rules[0].1, guest_blackout("wan"));
+        assert_eq!(
+            rules[1].1,
+            guest_guard("out", "vlan_guest", "wan", "0x10000")
+        );
+        assert_eq!(
+            rules[2].1,
+            guest_guard("in", "wan", "vlan_guest", "0x20000")
+        );
+        assert_eq!(live.reloads.get(), 1);
 
-        apply_schedules(
-            &ctx,
-            || std::future::ready(Ok(INSIDE_GUEST_WINDOW)),
-            Some(&flows),
-        )
-        .await
-        .unwrap();
-        assert_eq!(*flows.deleted.borrow(), BTreeSet::from(ended));
+        *live.reloaded.borrow_mut() = table(Vec::new());
+        apply_with(&ctx, OUTSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            ["profile_guest_wan_allow_0", "profile_guest_wan_reject"]
+        );
+        assert_eq!(live.reloads.get(), 2);
     }
 
-    /// The profile's routing table, not the WAN's connected subnet, decides.
+    /// fw4 drops a MARK rule's device match on a zone without a device.
     #[tokio::test]
-    async fn vpn_blackout_ends_connections_through_the_tunnel() {
-        let blackout = Blackout {
-            interface: "guest".into(),
-            zone: "vlan_guest".into(),
-            egress_zone: "vpn_wg_test".into(),
-            sources: vec!["guest".into()],
-            egress: vec!["wg_test".into()],
-            egress_devices: Vec::new(),
-        };
-        let ended = [
-            connection("192.168.101.20", "1.1.1.1"),
-            connection("192.168.101.20", "192.168.2.110"),
-            connection("192.168.101.20", "10.1.0.1"),
-            connection("fd00:0:0:65::20", "2606:4700::1111"),
-        ];
-        let kept = [
-            connection("192.168.101.20", "192.168.1.30"),
-            connection("fd00:0:0:65::20", "fd00:0:0:63::30"),
-        ];
-        let flows = RecordedFlows::new(
-            loaded_blackout("vpn_wg_test"),
-            vec![
-                ("br-lan.101", "0.0.0.0/0", Some("wg_test")),
-                ("br-lan.101", "192.168.1.0/24", Some("br-lan.99")),
-                ("br-lan.101", "::/0", Some("wg_test")),
-                ("br-lan.101", "fd00:0:0:63::/64", Some("br-lan.99")),
-            ],
-            ended.iter().chain(&kept).cloned().collect(),
+    async fn blackout_guard_needs_a_device_in_both_zones() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let mut live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
+        let guarded = ["sched_guest", "schedmark_guest_out", "schedmark_guest_in"];
+
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            guarded
         );
-        end_blackout_connections(&flows, &[blackout], &BTreeMap::new())
-            .await
-            .unwrap();
-        assert_eq!(*flows.deleted.borrow(), BTreeSet::from(ended));
+
+        live.interfaces = serde_json::json!([
+            { "interface": "lan", "l3_device": "br-lan.99" },
+            { "interface": "wan", "l3_device": "eth1" },
+        ]);
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            ["sched_guest"]
+        );
+
+        live.interfaces = serde_json::json!([
+            { "interface": "guest", "l3_device": "br-lan.101" },
+            { "interface": "wan", "up": false },
+        ]);
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            ["sched_guest"]
+        );
+
+        live.interfaces = interface_dump();
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            guarded
+        );
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await),
+            guarded
+        );
     }
 
     #[test]
-    fn egress_devices_include_the_zone_device_patterns() {
-        let blackout = Blackout {
+    fn zones_bind_through_netifd_devices_or_their_own() {
+        let arena = Arena::new();
+        let mut content = String::new();
+        for (name, options) in [
+            ("lan", "\tlist network 'lan'\n"),
+            ("wan", "\tlist network 'wan'\n\tlist network 'wan6'\n"),
+            ("vpn_wg_test", "\tlist network 'wg_test'\n"),
+            ("named", "\tlist device 'eth9'\n"),
+            ("negated", "\tlist device '!eth9'\n"),
+            ("claimed", ""),
+            ("unknown", "\tlist network 'nosuch'\n"),
+        ] {
+            content.push_str(&format!(
+                "config zone\n\toption name '{name}'\n{options}\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n\n"
+            ));
+        }
+        let firewall = uciedit::Config::parse_str(&arena, &content).unwrap();
+        let interfaces = serde_json::json!([
+            { "interface": "lan", "l3_device": "br-lan.99" },
+            { "interface": "wan", "up": false },
+            { "interface": "wan6", "device": "eth1" },
+            { "interface": "wg_test", "up": false },
+            { "interface": "wwan", "l3_device": "phy0-sta0", "data": { "zone": "claimed" } },
+        ]);
+        assert_eq!(
+            zones_with_devices(&firewall, &interfaces),
+            ["claimed", "lan", "named", "wan"].map(String::from).into(),
+        );
+    }
+
+    /// fw4 can keep the previous ruleset through a reload that reports
+    /// success, so each evaluation compares the loaded ruleset.
+    #[tokio::test]
+    async fn evaluation_reloads_until_the_blackout_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let live = RecordedFirewall::new(table(Vec::new()), table(Vec::new()));
+
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 1);
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 2);
+
+        *live.reloaded.borrow_mut() = table(guarded_rules());
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 3);
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn evaluation_reloads_until_an_ended_blackout_is_unloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let live = RecordedFirewall::new(table(guarded_rules()), table(guarded_rules()));
+
+        apply_with(&ctx, OUTSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 1);
+        apply_with(&ctx, OUTSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 2);
+
+        *live.reloaded.borrow_mut() = table(guard_rules());
+        apply_with(&ctx, OUTSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 3);
+        apply_with(&ctx, OUTSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(live.reloads.get(), 3);
+    }
+
+    fn guest_blackout_state(guard: bool) -> Blackout {
+        Blackout {
             interface: "guest".into(),
             zone: "vlan_guest".into(),
             egress_zone: "wan".into(),
-            sources: vec!["guest".into()],
-            egress: vec!["wan".into(), "wan6".into()],
-            egress_devices: vec!["wwan+".into()],
-        };
-        let devices = egress_devices(&blackout, &interface_dump());
-        assert_eq!(devices, ["eth1", "eth1", "wwan+"]);
-        assert!(devices.iter().any(|p| device_matches(p, "wwan0")));
-        assert!(!devices.iter().any(|p| device_matches(p, "eth10")));
+            guard,
+        }
     }
 
-    /// A newer evaluation may end the window while fw4 reloads.
-    #[tokio::test]
-    async fn blackout_cleanup_needs_the_window_to_still_hold() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        setup_configs(dir.path());
-        schedule_guest_with_wan6(dir.path());
-        let flows = RecordedFlows::new(
-            loaded_blackout("wan"),
-            guest_wan_routes(),
-            vec![connection("192.168.101.20", "1.1.1.1")],
+    /// fw4 keeps the previous ruleset when it rejects the upgrade transaction.
+    #[test]
+    fn a_blackout_is_loaded_only_ahead_of_accepts_for_every_protocol() {
+        let blackout = [guest_blackout_state(false)];
+        let mut legacy = blackout_rule("wan");
+        legacy["expr"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({ "match": {
+                "op": "==", "left": { "meta": { "key": "l4proto" } }, "right": "tcp",
+            } }),
         );
-        let readings = std::cell::Cell::new(0);
-        let clock = || {
-            readings.set(readings.get() + 1);
-            std::future::ready(Ok(if readings.get() == 1 {
-                INSIDE_GUEST_WINDOW
-            } else {
-                OUTSIDE_GUEST_WINDOW
-            }))
-        };
-
-        apply_schedules(&ctx, clock, Some(&flows)).await.unwrap();
-        assert_eq!(readings.get(), 2);
-        assert!(flows.deleted.borrow().is_empty());
+        let whitelist = serde_json::json!({
+            "family": "inet",
+            "table": "fw4",
+            "chain": "forward_vlan_guest",
+            "comment": "!fw4: WAN-WL-Guest-1.1.1.1",
+            "expr": [
+                { "match": {
+                    "op": "==",
+                    "left": { "payload": { "protocol": "ip", "field": "daddr" } },
+                    "right": "1.1.1.1",
+                } },
+                { "jump": { "target": "accept_to_wan" } },
+            ],
+        });
+        assert!(blackouts_loaded(&loaded_blackout("wan"), &blackout));
+        for ruleset in [
+            table(Vec::new()),
+            loaded_blackout("lan"),
+            table(vec![legacy]),
+            table(vec![whitelist, blackout_rule("wan")]),
+        ] {
+            assert!(!blackouts_loaded(&ruleset, &blackout));
+        }
     }
 
-    /// fw4 can report a reload that left the previous ruleset in place.
-    #[tokio::test]
-    async fn blackout_cleanup_needs_the_rule_loaded() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        setup_configs(dir.path());
-        schedule_guest_with_wan6(dir.path());
-        let mut legacy = loaded_blackout("wan");
-        legacy["nftables"][1]["rule"]["expr"]
-            .as_array_mut()
-            .unwrap()
-            .insert(
-                0,
-                serde_json::json!({ "match": {
-                    "op": "==", "left": { "meta": { "key": "l4proto" } }, "right": "tcp",
-                } }),
-            );
-        let mut shadowed = loaded_blackout("wan");
-        shadowed["nftables"].as_array_mut().unwrap().insert(
-            1,
-            serde_json::json!({ "rule": {
-                "family": "inet",
-                "table": "fw4",
-                "chain": "forward_vlan_guest",
-                "comment": "!fw4: WAN-WL-Guest-1.1.1.1",
-                "expr": [
-                    { "match": {
-                        "op": "==",
-                        "left": { "payload": { "protocol": "ip", "field": "daddr" } },
-                        "right": "1.1.1.1",
-                    } },
-                    { "jump": { "target": "accept_to_wan" } },
-                ],
+    #[test]
+    fn a_guard_is_loaded_only_bound_to_both_zones_and_marking() {
+        let blackout = [guest_blackout_state(true)];
+        assert!(blackouts_loaded(&table(guarded_rules()), &blackout));
+        assert!(!blackouts_loaded(&loaded_blackout("wan"), &blackout));
+
+        let with_marks = |out: serde_json::Value, back: serde_json::Value| {
+            table(vec![blackout_rule("wan"), out, back])
+        };
+        let out = |input, output, mark| mark_rule("WAN-Schedule-guest-out", input, output, mark);
+        let back = |input, output, mark| mark_rule("WAN-Schedule-guest-in", input, output, mark);
+        let mut narrowed = out("br-lan.101", "eth1", 0x1_0000);
+        narrowed["expr"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({ "match": {
+                "op": "==", "left": { "meta": { "key": "l4proto" } }, "right": "tcp",
             } }),
         );
         for ruleset in [
-            serde_json::json!({ "nftables": [] }),
-            loaded_blackout("lan"),
-            legacy,
-            shadowed,
+            with_marks(
+                out("br-lan.101", "", 0x1_0000),
+                back("eth1", "br-lan.101", 0x2_0000),
+            ),
+            with_marks(
+                out("", "eth1", 0x1_0000),
+                back("eth1", "br-lan.101", 0x2_0000),
+            ),
+            with_marks(
+                out("br-lan.101", "eth1", 0x1_0000),
+                back("", "br-lan.101", 0x2_0000),
+            ),
+            with_marks(
+                out("br-lan.101", "eth1", 0x2_0000),
+                back("eth1", "br-lan.101", 0x1_0000),
+            ),
+            with_marks(narrowed, back("eth1", "br-lan.101", 0x2_0000)),
+            table(vec![
+                blackout_rule("wan"),
+                out("br-lan.101", "eth1", 0x1_0000),
+            ]),
         ] {
-            let flows = RecordedFlows::new(
-                ruleset,
-                guest_wan_routes(),
-                vec![connection("192.168.101.20", "1.1.1.1")],
-            );
-            apply_schedules(
-                &ctx,
-                || std::future::ready(Ok(INSIDE_GUEST_WINDOW)),
-                Some(&flows),
-            )
-            .await
-            .unwrap();
-            assert!(flows.deleted.borrow().is_empty());
+            assert!(!blackouts_loaded(&ruleset, &blackout));
         }
+
+        assert!(guard_loaded(&table(guarded_rules())));
+        assert!(!guard_loaded(&loaded_blackout("wan")));
+    }
+
+    #[test]
+    fn a_loaded_blackout_outside_its_window_disagrees() {
+        assert!(blackouts_loaded(&table(guard_rules()), &[]));
+        assert!(!blackouts_loaded(&loaded_blackout("wan"), &[]));
+        assert!(!blackouts_loaded(
+            &table(vec![mark_rule(
+                "WAN-Schedule-guest-in",
+                "eth1",
+                "br-lan.101",
+                0x2_0000
+            )]),
+            &[guest_blackout_state(false)],
+        ));
+    }
+
+    /// The include acts on the bits the MARK rules set.
+    #[test]
+    fn guard_include_acts_on_the_guard_marks() {
+        let include =
+            include_str!("../../nftables/chain-post/mangle_forward/10-startwrt-blackout-guard.nft");
+        let [out, back] = &GUARD_MARKS;
+        assert!(out.outbound && !back.outbound);
+        let (out, back) = (out.mark, back.mark);
+        for rule in [
+            format!("meta mark & {out:#010x} == {out:#010x} ct direction original meta l4proto tcp reject with tcp reset"),
+            format!("meta mark & {out:#010x} == {out:#010x} ct direction original reject"),
+            format!("meta mark & {back:#010x} == {back:#010x} ct direction reply meta l4proto tcp reject with tcp reset"),
+            format!("meta mark & {back:#010x} == {back:#010x} ct direction reply drop"),
+            format!(
+                "meta mark & {:#010x} != 0 meta mark set meta mark & {:#010x}",
+                out | back,
+                !(out | back)
+            ),
+        ] {
+            assert!(
+                include.contains(&format!("{rule} comment \"{GUARD_COMMENT}\"\n")),
+                "{rule}"
+            );
+        }
+        assert_eq!(include.lines().filter(|l| !l.starts_with('#')).count(), 5);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_blacked_out_profile_removes_its_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        assert_eq!(guest_wan_rules(dir.path()).await.len(), 3);
+
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+        delete_config(
+            ctx.clone(),
+            &mut cfgs,
+            &ProfileIdOpt {
+                fullname: None,
+                interface: Some("guest".into()),
+                vlan_tag: None,
+            },
+        )
+        .unwrap();
+        assert!(!cfgs["firewall"]
+            .sections
+            .iter()
+            .any(|s| s.name().is_some_and(|name| name.starts_with("sched"))));
     }
 
     /// A blackout an earlier release appended behind the Whitelist moves ahead
@@ -5581,19 +5655,29 @@ config rule 'pp_nas_v6_vlan_guest'
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
         schedule_profile(dir.path(), "101", GUEST_WINDOW);
-        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        let live = RecordedFirewall::new(table(Vec::new()), table(guarded_rules()));
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        let guarded = ["sched_guest", "schedmark_guest_out", "schedmark_guest_in"];
 
-        let profile = Profile {
+        let save = |profile| {
+            set(
+                ctx.clone(),
+                DeserializeStdin(ProfileSetRequest {
+                    profile,
+                    force: false,
+                }),
+            )
+        };
+        save(whitelisted_guest(&["1.1.1.1"])).await.unwrap();
+        assert_eq!(
+            guest_section_names(&guest_wan_rules(dir.path()).await)[..3],
+            guarded
+        );
+
+        save(Profile {
             outbound: "wg_test".into(),
             ..whitelisted_guest(&["1.1.1.1"])
-        };
-        set(
-            ctx,
-            DeserializeStdin(ProfileSetRequest {
-                profile,
-                force: false,
-            }),
-        )
+        })
         .await
         .unwrap();
 
@@ -5609,6 +5693,20 @@ config rule 'pp_nas_v6_vlan_guest'
             ]
         );
         assert_eq!(rules[0].1, guest_blackout("vpn_wg_test"));
+
+        let mut live = live;
+        live.interfaces[3] = serde_json::json!({ "interface": "wg_test", "l3_device": "wg_test" });
+        apply_with(&ctx, INSIDE_GUEST_WINDOW, &live).await;
+        let rules = guest_wan_rules(dir.path()).await;
+        assert_eq!(guest_section_names(&rules)[..3], guarded);
+        assert_eq!(
+            rules[1].1,
+            guest_guard("out", "vlan_guest", "vpn_wg_test", "0x10000")
+        );
+        assert_eq!(
+            rules[2].1,
+            guest_guard("in", "vpn_wg_test", "vlan_guest", "0x20000")
+        );
     }
 
     /// A blackout takes the hairpin from a Whitelist naming the WAN address.
