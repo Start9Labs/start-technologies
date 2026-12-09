@@ -7,14 +7,21 @@ use ipnet::IpNet;
 use crate::invoke::Invoke;
 use crate::prelude::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Connection {
+    pub original_source: IpAddr,
+    pub original_destination: IpAddr,
+    /// The destination after DNAT.
+    pub reply_source: IpAddr,
+}
+
 /// The live network state the WAN blackout evaluator acts on.
 pub(crate) trait Flows {
     /// The `interface` list of `ubus call network.interface dump`.
     async fn interfaces(&self) -> Result<serde_json::Value, Error>;
-    /// Every tracked connection's original source and destination.
-    async fn connections(&self) -> Result<Vec<(IpAddr, IpAddr)>, Error>;
-    /// Deletes every tracked connection from each source to its destination.
-    async fn delete(&self, pairs: &[(IpAddr, IpAddr)]) -> Result<(), Error>;
+    async fn connections(&self) -> Result<Vec<Connection>, Error>;
+    /// Deletes entries matching the original addresses and reply source.
+    async fn delete(&self, connections: &[Connection]) -> Result<(), Error>;
 }
 
 pub(crate) struct System;
@@ -33,20 +40,20 @@ impl Flows for System {
             .unwrap_or_default())
     }
 
-    async fn connections(&self) -> Result<Vec<(IpAddr, IpAddr)>, Error> {
+    async fn connections(&self) -> Result<Vec<Connection>, Error> {
         let mut connections = Vec::new();
         for family in ["ipv4", "ipv6"] {
             let output = tokio::process::Command::new("conntrack")
                 .args(["-L", "-f", family])
                 .invoke(ErrorKind::Network.into())
                 .await?;
-            connections.extend(origins(&String::from_utf8_lossy(&output)));
+            connections.extend(parse_connections(&String::from_utf8_lossy(&output)));
         }
         Ok(connections)
     }
 
-    async fn delete(&self, pairs: &[(IpAddr, IpAddr)]) -> Result<(), Error> {
-        let mut batch = std::io::Cursor::new(delete_batch(pairs).into_bytes());
+    async fn delete(&self, connections: &[Connection]) -> Result<(), Error> {
+        let mut batch = std::io::Cursor::new(delete_batch(connections).into_bytes());
         tokio::process::Command::new("conntrack")
             .args(["--load-file", "/dev/stdin"])
             .input(Some(&mut batch))
@@ -56,27 +63,37 @@ impl Flows for System {
     }
 }
 
-/// One `conntrack -D` line per pair. A line that matches nothing leaves the batch running.
-fn delete_batch(pairs: &[(IpAddr, IpAddr)]) -> String {
-    pairs
+/// A line that matches nothing leaves the batch running.
+fn delete_batch(connections: &[Connection]) -> String {
+    connections
         .iter()
-        .map(|(src, dst)| {
-            let family = if src.is_ipv4() { "ipv4" } else { "ipv6" };
-            format!("-D -f {family} -s {src} -d {dst}\n")
+        .map(|connection| {
+            let Connection {
+                original_source,
+                original_destination,
+                reply_source,
+            } = connection;
+            let family = if original_source.is_ipv4() { "ipv4" } else { "ipv6" };
+            format!(
+                "-D -f {family} -s {original_source} -d {original_destination} -r {reply_source}\n"
+            )
         })
         .collect()
 }
 
-/// Reads the original-direction tuple from each line of `conntrack -L`.
-pub(crate) fn origins(listing: &str) -> Vec<(IpAddr, IpAddr)> {
+fn parse_connections(listing: &str) -> Vec<Connection> {
     listing
         .lines()
         .filter_map(|line| {
-            let field = |key: &str| {
-                line.split_whitespace()
-                    .find_map(|token| token.strip_prefix(key)?.parse::<IpAddr>().ok())
+            let mut fields = line.split_whitespace();
+            let mut address = |prefix: &str| -> Option<IpAddr> {
+                fields.find_map(|field| field.strip_prefix(prefix))?.parse().ok()
             };
-            Some((field("src=")?, field("dst=")?))
+            Some(Connection {
+                original_source: address("src=")?,
+                original_destination: address("dst=")?,
+                reply_source: address("src=")?,
+            })
         })
         .collect()
 }
@@ -134,42 +151,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn origins_reads_the_original_direction() {
+    fn connections_keep_the_translated_destination() {
         let listing = "\
-tcp      6 7439 ESTABLISHED src=192.168.101.20 dst=1.1.1.1 sport=47856 dport=443 packets=15 bytes=4601 src=1.1.1.1 dst=192.168.2.20 sport=443 dport=47856 packets=14 bytes=2914 [ASSURED] mark=0 use=1
+tcp      6 7439 ESTABLISHED src=192.168.101.20 dst=192.168.2.20 sport=47856 dport=443 packets=15 bytes=4601 src=192.168.1.30 dst=192.168.101.20 sport=443 dport=47856 packets=14 bytes=2914 [ASSURED] mark=0 use=1
 icmpv6   58 29 src=fd00:0:0:65::20 dst=2606:4700::1111 type=128 code=0 id=7 src=2606:4700::1111 dst=fd00:0:0:65::20 type=129 code=0 id=7 mark=0 use=1
 conntrack v1.4.8 (conntrack-tools): 2 flow entries have been shown.
 ";
         assert_eq!(
-            origins(listing),
+            parse_connections(listing),
             [
-                (
-                    "192.168.101.20".parse().unwrap(),
-                    "1.1.1.1".parse().unwrap()
-                ),
-                (
-                    "fd00:0:0:65::20".parse().unwrap(),
-                    "2606:4700::1111".parse().unwrap()
-                ),
+                Connection {
+                    original_source: "192.168.101.20".parse().unwrap(),
+                    original_destination: "192.168.2.20".parse().unwrap(),
+                    reply_source: "192.168.1.30".parse().unwrap(),
+                },
+                Connection {
+                    original_source: "fd00:0:0:65::20".parse().unwrap(),
+                    original_destination: "2606:4700::1111".parse().unwrap(),
+                    reply_source: "2606:4700::1111".parse().unwrap(),
+                },
             ],
         );
     }
 
     #[test]
-    fn delete_batch_names_each_family() {
-        let pairs = [
-            (
-                "192.168.101.20".parse().unwrap(),
-                "1.1.1.1".parse().unwrap(),
-            ),
-            (
-                "fd00:0:0:65::20".parse().unwrap(),
-                "2606:4700::1111".parse().unwrap(),
-            ),
+    fn delete_batch_filters_on_the_translated_destination_in_each_family() {
+        let connections = [
+            Connection {
+                original_source: "192.168.101.20".parse().unwrap(),
+                original_destination: "192.168.2.20".parse().unwrap(),
+                reply_source: "192.168.1.30".parse().unwrap(),
+            },
+            Connection {
+                original_source: "fd00:0:0:65::20".parse().unwrap(),
+                original_destination: "2606:4700::1111".parse().unwrap(),
+                reply_source: "2606:4700::1111".parse().unwrap(),
+            },
         ];
         assert_eq!(
-            delete_batch(&pairs),
-            "-D -f ipv4 -s 192.168.101.20 -d 1.1.1.1\n-D -f ipv6 -s fd00:0:0:65::20 -d 2606:4700::1111\n",
+            delete_batch(&connections),
+            "-D -f ipv4 -s 192.168.101.20 -d 192.168.2.20 -r 192.168.1.30\n\
+             -D -f ipv6 -s fd00:0:0:65::20 -d 2606:4700::1111 -r 2606:4700::1111\n",
         );
     }
 

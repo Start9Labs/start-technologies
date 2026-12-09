@@ -2235,8 +2235,9 @@ the hairpin projections and reloads the firewall only when something changed.
 While a profile is blacked out, it then deletes the conntrack entries of the
 connections that profile's devices opened to addresses outside the router's
 internal networks: those of every interface outside the egress zone, and the
-delegated IPv6 prefixes. fw4 then rejects each connection's next packet instead
-of accepting it as established.
+delegated IPv6 prefixes. Router-local connections retain their entries, including
+connections addressed to the router's WAN address. fw4 rejects the next packet
+of each deleted connection instead of accepting it as established.
 The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
 process against `/etc/config` (no `with_call_remote`).
 

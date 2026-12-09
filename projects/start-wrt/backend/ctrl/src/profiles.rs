@@ -18,6 +18,7 @@ use uciedit::{
     TypedSection,
 };
 
+use crate::conntrack::Connection;
 use crate::dns::{self, DnsServer};
 use crate::ethernet::find_lan_bridge;
 use crate::invoke::Invoke;
@@ -3977,13 +3978,12 @@ struct Blackout {
     egress: Vec<String>,
 }
 
-/// The address pairs of connections a blacked-out profile's devices opened
-/// to destinations outside the router's internal networks.
+/// Router-originated and router-terminated connections keep their state.
 fn blackout_connections(
     blackout: &Blackout,
     interfaces: &serde_json::Value,
-    connections: &[(std::net::IpAddr, std::net::IpAddr)],
-) -> BTreeSet<(std::net::IpAddr, std::net::IpAddr)> {
+    connections: &[Connection],
+) -> BTreeSet<Connection> {
     let mut sources = Vec::new();
     let mut router = Vec::new();
     let mut internal: Vec<ipnet::IpNet> = [
@@ -4011,10 +4011,15 @@ fn blackout_connections(
     connections
         .iter()
         .copied()
-        .filter(|(src, dst)| {
-            sources.iter().any(|n| n.contains(src))
-                && !router.contains(src)
-                && !internal.iter().any(|n| n.contains(dst))
+        .filter(|connection| {
+            sources
+                .iter()
+                .any(|n| n.contains(&connection.original_source))
+                && !router.contains(&connection.original_source)
+                && !router.contains(&connection.reply_source)
+                && !internal
+                    .iter()
+                    .any(|n| n.contains(&connection.original_destination))
         })
         .collect()
 }
@@ -4031,15 +4036,15 @@ async fn end_blackout_connections(
     let connections = flows.connections().await?;
     let mut ended = BTreeSet::new();
     for blackout in blackouts {
-        let pairs = blackout_connections(blackout, &interfaces, &connections);
-        if !pairs.is_empty() {
+        let selected = blackout_connections(blackout, &interfaces, &connections);
+        if !selected.is_empty() {
             tracing::info!(
-                "WAN blackout of {} ends connections between {} address pairs",
+                "WAN blackout of {} ends connections matching {} endpoint sets",
                 blackout.interface,
-                pairs.len(),
+                selected.len(),
             );
         }
-        ended.extend(pairs);
+        ended.extend(selected);
     }
     if ended.is_empty() {
         return Ok(());
@@ -4807,10 +4812,13 @@ config wifi-vlan
         apply_schedules(ctx, std::future::ready(Ok(now)), None::<&RecordedFlows>).await
     }
 
-    type Connection = (std::net::IpAddr, std::net::IpAddr);
-
     fn connection(src: &str, dst: &str) -> Connection {
-        (src.parse().unwrap(), dst.parse().unwrap())
+        let dst = dst.parse().unwrap();
+        Connection {
+            original_source: src.parse().unwrap(),
+            original_destination: dst,
+            reply_source: dst,
+        }
     }
 
     /// Serves a fixed interface dump and connection list, and records deletions.
@@ -4830,8 +4838,8 @@ config wifi-vlan
             assert!(firewall.contains("sched_guest"));
             Ok(self.connections.clone())
         }
-        async fn delete(&self, pairs: &[Connection]) -> Result<(), Error> {
-            self.deleted.borrow_mut().extend(pairs);
+        async fn delete(&self, connections: &[Connection]) -> Result<(), Error> {
+            self.deleted.borrow_mut().extend(connections);
             Ok(())
         }
     }
@@ -5017,14 +5025,19 @@ config wifi-vlan
             "\tlist network 'wan'\n\tlist network 'wan6'\n",
         );
         std::fs::write(&firewall, fw).unwrap();
+        let to_router = connection("192.168.101.20", "192.168.2.20");
         let ended = [
             connection("192.168.101.20", "1.1.1.1"),
             connection("192.168.101.20", "192.168.2.110"),
-            connection("192.168.101.20", "192.168.2.20"),
+            Connection {
+                reply_source: "192.168.1.30".parse().unwrap(),
+                ..to_router
+            },
             connection("2001:db8:0:65::20", "2606:4700::1111"),
             connection("2001:db8:0:65::20", "2001:db8:ffff::1"),
         ];
         let kept = [
+            to_router,
             connection("192.168.101.20", "192.168.1.30"),
             connection("192.168.101.20", "192.168.101.1"),
             connection("192.168.101.1", "9.9.9.9"),
