@@ -4039,34 +4039,6 @@ fn blackout_include(
     format!("{BLACKOUT_CHAIN}{rules}}}\n")
 }
 
-/// Removes the include for an empty ruleset. Returns whether it changed.
-async fn write_blackout_include(path: &Path, ruleset: &str) -> Result<bool, Error> {
-    let current = tokio::fs::read_to_string(path).await.unwrap_or_default();
-    if current == ruleset {
-        return Ok(false);
-    }
-    let fs_err = |e: std::io::Error| {
-        Error::new(
-            eyre!("write {}: {e}", path.display()),
-            ErrorKind::Filesystem,
-        )
-    };
-    if ruleset.is_empty() {
-        return match tokio::fs::remove_file(path).await {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fs_err(e)),
-            _ => Ok(true),
-        };
-    }
-    if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir).await.map_err(fs_err)?;
-    }
-    // A torn include fails the whole ruleset.
-    let tmp = path.with_extension("nft.tmp");
-    tokio::fs::write(&tmp, ruleset).await.map_err(fs_err)?;
-    tokio::fs::rename(&tmp, path).await.map_err(fs_err)?;
-    Ok(true)
-}
-
 /// Run by cron at every WAN-schedule window boundary.
 pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     evaluate_and_apply_schedules(&ctx).await
@@ -4128,7 +4100,8 @@ async fn apply_schedules(
         crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
         firewall_file.dump(&firewall).await?;
     }
-    let include = write_blackout_include(&blackout_include_path(ctx), &ruleset).await;
+    let path = blackout_include_path(ctx);
+    let include = crate::published_ports::write_nft_include(&path, &ruleset).await;
     if !firewall_changed && !matches!(include, Ok(true)) {
         return include.map(|_| ());
     }
@@ -4988,7 +4961,7 @@ chain startwrt_wan_blackout {
         apply_schedules_at(&ctx, OUTSIDE_GUEST_WINDOW)
             .await
             .unwrap();
-        assert!(!include.exists());
+        assert!(std::fs::read(&include).unwrap().is_empty());
     }
 
     /// Without a device for either side the firewall rule alone applies.
