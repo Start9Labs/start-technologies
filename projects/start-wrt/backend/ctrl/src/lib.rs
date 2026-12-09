@@ -135,15 +135,6 @@ pub trait CtrlContext: Context + Clone {
             Vec::new()
         }
     }
-    /// Each network interface's layer-3 device, by interface name. Empty when
-    /// unknown.
-    fn l3_devices(&self) -> std::collections::BTreeMap<String, String> {
-        if self.effectful() {
-            crate::system::l3_devices()
-        } else {
-            Default::default()
-        }
-    }
 }
 
 fn id_key_path() -> PathBuf {

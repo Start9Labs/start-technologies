@@ -1289,6 +1289,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
                 return Err(err.into());
             }
             Ok(()) => {
+                crate::profiles::sync_blackout_include_logged(&ctx).await;
                 crate::dns::heal_smartdns_conf("/etc/config").await?;
                 // network reload will see the WG interface is gone from config
                 // and tear it down atomically — no separate ifdown needed.
@@ -1472,6 +1473,7 @@ pub async fn set_enabled(
                 return Err(err.into());
             }
             Ok(()) => {
+                crate::profiles::sync_blackout_include_logged(&ctx).await;
                 if req.enabled {
                     restart_wireguard_interface(interface_name).await?;
                 } else {
