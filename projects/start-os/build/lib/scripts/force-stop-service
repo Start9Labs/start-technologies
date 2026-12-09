@@ -1,4 +1,6 @@
 #!/bin/bash
+# Finishes a 0.4.2.x restart hung on a wedged service runtime.
+# Runs on 0.4.2.x hosts: it may use only their RPCs, mounts and tools.
 
 set -uo pipefail
 
@@ -34,7 +36,7 @@ finish_restart() {
 
 service_containers() {
     awk '
-        $4 ~ /\/package-data\/logs\/[a-z0-9]+(-[a-z0-9]+)*$/ &&
+        $4 ~ /^(\/package-data)?\/logs\/[a-z0-9]+(-[a-z0-9]+)*$/ &&
         $5 ~ /^\/var\/lib\/lxc\/[A-Z2-7]{32}\/rootfs\/var\/log\/journal\/[a-f0-9]{32}$/ {
             n = split($4, source, "/"); split($5, mount, "/"); print source[n], mount[5]
         }

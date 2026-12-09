@@ -119,7 +119,7 @@ case "$(cat /usr/lib/startos/VERSION.txt 2> /dev/null)" in
                 helper=$(mktemp /run/startos/force-stop.XXXXXX) &&
                     unsquashfs -cat "$image" usr/lib/startos/scripts/force-stop-service > "$helper" &&
                     chmod 700 "$helper" && mv -fT "$helper" /run/startos/force-stop-service &&
-                    systemd-run --unit=startos-force-stop-watch --collect /run/startos/force-stop-service --watch
+                    systemd-run --unit=startos-force-stop-watch --collect /bin/bash /run/startos/force-stop-service --watch
             } || >&2 echo 'force-stop watcher not started'
             [ -z "$helper" ] || rm -f -- "$helper" || true
         fi
