@@ -62,7 +62,7 @@ function createSibling(repo, name, dependencies, base = 'next') {
   git(repo, 'init', '-q', '-b', base)
   writeFileSync(
     join(repo, 'package.json'),
-    JSON.stringify({ name, version: '1.0.0', dependencies }),
+    JSON.stringify({ name, dependencies }),
   )
   commitSource(repo, 'next')
   return `git+${pathToFileURL(repo)}`
@@ -347,6 +347,70 @@ test('npm installs the preview commits and keeps siblings without the branch loc
   )
 })
 
+test('a retargeted transitive sibling replaces its locked copy rather than nesting', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-package-deps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const leaf = join(dir, 'leaf-startos')
+  const retargeted = join(dir, 'retargeted-startos')
+  const consumer = join(dir, 'consumer-startos')
+  const leafUrl = createSibling(leaf, 'leaf-startos')
+  const retargetedUrl = createSibling(retargeted, 'retargeted-startos', {
+    'leaf-startos': `${leafUrl}#next`,
+  })
+  const consumerUrl = createSibling(consumer, 'consumer-startos', {
+    'retargeted-startos': `${retargetedUrl}#next`,
+  })
+  const pkg = join(dir, 'pkg')
+  mkdirSync(pkg)
+  writeFileSync(
+    join(pkg, 'package.json'),
+    JSON.stringify({
+      name: 'pkg',
+      dependencies: { 'consumer-startos': `${consumerUrl}#next` },
+    }),
+  )
+  const env = {
+    ...process.env,
+    GITHUB_OUTPUT: '',
+    npm_config_cache: join(dir, 'npm-cache'),
+    npm_config_ignore_scripts: 'true',
+  }
+  execFileSync(
+    'npm',
+    ['install', '--package-lock-only', '--no-audit', '--no-fund'],
+    { cwd: pkg, env },
+  )
+  git(retargeted, 'switch', '-qc', 'preview')
+  commitSource(retargeted, 'preview')
+  git(retargeted, 'switch', '-q', 'next')
+
+  git(pkg, 'init', '-q', '-b', 'preview')
+  git(pkg, 'add', 'package.json', 'package-lock.json')
+  git(pkg, 'commit', '-qm', 'package')
+  const run = spawnSync(process.execPath, [installer], {
+    cwd: pkg,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(git(pkg, 'status', '--porcelain', '--untracked-files=no'), '')
+  assert.equal(
+    readFileSync(
+      join(pkg, 'node_modules/retargeted-startos/source.txt'),
+      'utf8',
+    ),
+    'preview',
+  )
+  assert.ok(
+    !existsSync(
+      join(
+        pkg,
+        'node_modules/consumer-startos/node_modules/retargeted-startos',
+      ),
+    ),
+  )
+})
+
 test('a preview override does not replace a same-named dependency from another source', t => {
   const run = fixture(t, {
     branch: 'preview',
@@ -412,9 +476,7 @@ test('a retargeted preview build installs an unpublished SDK through the overlay
     /^overlay \S+\/start-sdk\.tgz npm ci --no-audit --no-fund$/,
   )
   assert.match(run.manifest.dependencies['sibling-startos'], /#[0-9a-f]{40}$/)
-  assert.deepEqual(Object.keys(run.resolvingLock.packages), [
-    'node_modules/sibling-startos',
-  ])
+  assert.deepEqual(run.resolvingLock.packages, {})
   assert.ok(run.restored)
   assert.ok(run.installedLast)
   assert.equal(run.outputs, 'start-cli-channel=alpha\n')
@@ -589,7 +651,6 @@ function previewAddition(t, { rootRef, introducedRepo, introducedRef }) {
     join(direct, 'package.json'),
     JSON.stringify({
       name: 'direct-startos',
-      version: '1.0.0',
       dependencies: { 'added-startos': `${introducedUrl}#${introducedRef}` },
     }),
   )

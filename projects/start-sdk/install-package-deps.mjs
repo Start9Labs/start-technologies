@@ -135,20 +135,27 @@ function findPreview(sources, target, commits) {
   }
 }
 
+function forgetLocked(lock, paths) {
+  for (const locked of Object.keys(lock.packages))
+    if (paths.some(path => locked === path || locked.startsWith(`${path}/`)))
+      delete lock.packages[locked]
+}
+
 function retargetPreview(original, pkg, lock, selected, commits) {
-  const entriesByName = new Map()
-  for (const [path, entry] of Object.entries(lock.packages ?? {})) {
+  const pathsByName = new Map()
+  for (const path of Object.keys(lock.packages ?? {})) {
     const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
     if (!name) continue
-    if (!entriesByName.has(name)) entriesByName.set(name, [])
-    entriesByName.get(name).push(entry)
+    if (!pathsByName.has(name)) pathsByName.set(name, [])
+    pathsByName.get(name).push(path)
   }
 
   const requestsByName = previewRequestsByName(original, lock)
   const retargeted = []
-  for (const [name, entries] of entriesByName) {
+  for (const [name, lockedPaths] of pathsByName) {
     const requests = requestsByName.get(name)
-    if (!requests) continue
+    const paths = lockedPaths.filter(path => Object.hasOwn(lock.packages, path))
+    if (!requests || !paths.length) continue
     const targets = new Set(requests.values())
     const keepLocked = targets.delete(null)
     const active = selected.get(name)
@@ -159,7 +166,9 @@ function retargetPreview(original, pkg, lock, selected, commits) {
         `Cannot retarget ${name}: it is requested from several next branches`,
       )
     const [target] = targets
-    const sources = new Set(entries.map(entry => repositoryUrl(entry.resolved)))
+    const sources = new Set(
+      paths.map(path => repositoryUrl(lock.packages[path].resolved)),
+    )
     const selection = active ?? findPreview(sources, target, commits)
     if (!selection) continue
     if (keepLocked)
@@ -190,8 +199,8 @@ function retargetPreview(original, pkg, lock, selected, commits) {
     if (active) continue
 
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
-    // npm can reuse a locked Git resolution despite a different requested ref.
-    for (const entry of entries) delete entry.resolved
+    // npm keeps an unversioned locked copy and nests its replacement.
+    forgetLocked(lock, paths)
     selected.set(name, { ...selection, requests })
     retargeted.push(`${name} ${target} ${commit}`)
   }
