@@ -111,6 +111,7 @@ ln -rsf "$image" /media/startos/config/current.rootfs
 
 sync
 
+# TECH DEBT: remove with force-stop-service once 0.4.3 has shipped.
 # Recovery is armed only after the staged image is durable.
 case "$(cat /usr/lib/startos/VERSION.txt 2> /dev/null)" in
     0.4.2|0.4.2.*)

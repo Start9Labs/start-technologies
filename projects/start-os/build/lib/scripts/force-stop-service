@@ -1,10 +1,15 @@
 #!/bin/bash
-# Finishes a 0.4.2.x restart hung on a wedged service runtime.
+# TECH DEBT: an ugly hack for 0.4.2.x hosts restarting into 0.4.3. Remove it, and
+# its arming block in `upgrade`, once 0.4.3 has shipped.
+#
+# Finishes a 0.4.2.x restart hung on a wedged service runtime, on request or once
+# the restart has been pending for auto_after_seconds.
 # Runs on 0.4.2.x hosts: it may use only their RPCs, mounts and tools.
 
 set -uo pipefail
 
 request_key=forceStop
+auto_after_seconds=1800
 
 call() {
     local cookie request reply
@@ -149,11 +154,23 @@ force_stop() (
 )
 
 watch_requests() {
-    local request params target pending=false
+    local request params target pending=false auto_done=false restart_seen=
     # The UI mailbox accepts requests made after staging the image.
     rpc db.put.ui "$(jq -cn --arg pointer "/$request_key" '{pointer: $pointer, value: null}')" >/dev/null || return 1
     while true; do
         if "$pending" && finish_restart; then return 0; fi
+        if "$pending" || "$auto_done"; then
+            :
+        elif restarting; then
+            restart_seen=${restart_seen:-$SECONDS}
+            if [ $((SECONDS - restart_seen)) -ge "$auto_after_seconds" ]; then
+                auto_done=true
+                echo "Restart pending for ${auto_after_seconds}s; stopping every service still running"
+                if force_stop '*'; then pending=true; fi
+            fi
+        else
+            restart_seen=
+        fi
         if request=$(dump "/public/ui/$request_key" | jq -ce '.result.value | strings'); then
             params=$(jq -cn --arg key "$request_key" --argjson request "$request" \
                 '{expr: "if .public.ui[\($key | tojson)] == \($request | tojson) then .public.ui[\($key | tojson)] = null else error(\"request changed\") end"}') || return 1
