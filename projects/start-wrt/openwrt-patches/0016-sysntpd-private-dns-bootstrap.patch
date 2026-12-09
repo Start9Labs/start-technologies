@@ -1,0 +1,32 @@
+Subject: sysntpd: give ntpd the private bootstrap resolver
+
+The BusyBox patch in
+openwrt-overlay/package/utils/busybox/patches/ makes ntpd run the
+program named by STARTWRT_NTP_RESOLVER after a temporary lookup
+failure. Name the StartWRT binary there and mount it into the jail.
+
+Start9 downstream patch (start-technologies projects/start-wrt).
+Applies to: openwrt v25.12.6
+
+--- a/package/utils/busybox/files/sysntpd
++++ b/package/utils/busybox/files/sysntpd
+@@ -39,7 +39,7 @@
+ }
+ 
+ start_ntpd_instance() {
+-	local peer
++	local peer startwrt=/usr/bin/startwrt
+ 
+ 	[ "$2" = 0 ] || {
+ 		echo "validation failed"
+@@ -70,8 +70,10 @@
+ 		procd_append_param command -p $peer
+ 	done
+ 	procd_set_param respawn
++	[ -x "$startwrt" ] && procd_set_param env STARTWRT_NTP_RESOLVER="$startwrt"
+ 	[ -x /sbin/ujail -a -e /etc/capabilities/ntpd.json ] && {
+ 		procd_add_jail ntpd ubus
++		[ -x "$startwrt" ] && procd_add_jail_mount "$startwrt"
+ 		procd_add_jail_mount "$HOTPLUG_SCRIPT"
+ 		procd_add_jail_mount "/usr/share/libubox/jshn.sh"
+ 		procd_add_jail_mount "/usr/bin/env"
