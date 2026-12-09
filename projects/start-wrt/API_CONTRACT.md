@@ -2235,9 +2235,10 @@ accepts established flows before any zone rule, so each blacked-out profile's
 devices and its egress zone's devices also go into
 `/usr/share/nftables.d/table-pre/14-startwrt-wan-blackout.nft`: a forward
 chain that runs ahead of fw4's and ends the connections the profile opened
-before the window, leaving inbound port forwards alone. The file is removed
-when no profile is blacked out. Resyncs the hairpin projections and reloads
-the firewall only when something changed.
+before the window, leaving inbound port forwards alone. An existing include
+is emptied rather than removed when no profile is blacked out; fw4 can still
+open it during a concurrent reload. Resyncs the hairpin projections and
+reloads the firewall only when something changed.
 The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
 process against `/etc/config` (no `with_call_remote`).
 

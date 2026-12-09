@@ -2393,15 +2393,35 @@ pub(crate) async fn sync_nft_include(
         let cfgs = bytes.parse(&arena)?;
         render(&cfgs)
     };
-    if tokio::fs::read_to_string(path)
-        .await
-        .is_ok_and(|c| c == ruleset)
-    {
+    write_nft_include(path, &ruleset).await
+}
+
+/// Keeps existing include paths openable throughout a concurrent fw4 render.
+/// Callers serialize writers to the same path.
+pub(crate) async fn write_nft_include(
+    path: &std::path::Path,
+    ruleset: &str,
+) -> Result<bool, Error> {
+    let current = match tokio::fs::read(path).await {
+        Ok(current) => current,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            return Err(Error::new(
+                eyre!("read {}: {e}", path.display()),
+                ErrorKind::Filesystem,
+            ));
+        }
+    };
+    if current.as_slice() == ruleset.as_bytes() {
         return Ok(false);
     }
-    // A torn include fails the whole ruleset.
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await.map_err(|e| {
+            Error::new(eyre!("mkdir {}: {e}", dir.display()), ErrorKind::Filesystem)
+        })?;
+    }
     let tmp = path.with_extension("nft.tmp");
-    tokio::fs::write(&tmp, &ruleset)
+    tokio::fs::write(&tmp, ruleset)
         .await
         .map_err(|e| Error::new(eyre!("write {}: {e}", tmp.display()), ErrorKind::Filesystem))?;
     tokio::fs::rename(&tmp, path).await.map_err(|e| {
