@@ -5,6 +5,71 @@ All notable changes to StartTunnel are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0]
+
+### Added
+
+- When too many login attempts block the web UI, **Sign in from the command line** shows a `start-tunnel auth key add` command that enrolls the browser from the VPS without a password, so the UI keeps working during a password-guessing attack.
+
+- Rotate a device's WireGuard keys from its actions menu or with `start-tunnel device rotate-keys`, keeping its IP addresses, published ports, and pinholes.
+
+### Changed
+
+- `start-tunnel auth session list` and `kill` are replaced by `auth key list` and `auth key remove <KEY>...`; `auth key list` now shows each key's login time, last activity, and user agent, and highlights the caller's own key.
+
+- Reject invalid encrypted-admission CBOR representations before native or browser field interpretation.
+
+- Encrypt browser RPC, PatchDB WebSocket traffic and keyed remote CLI administration after signed ephemeral-DH admission, preserving public HTTP bootstrap, resource headers and local-token access.
+- Remember the browser's verified server identity and warn on changes without blocking the connection, with fingerprint details for verification.
+- Persist the server's handshake signing key in PatchDB.
+- Cancel pending device-key acquisition and enrollment across logout, replacement and rollback.
+- Bound replay-cache memory when clock synchronization is unavailable.
+- Preserve request IDs on middleware errors and consecutive browser RPC calls as prior connections finish closing.
+- Reject unsupported parameter shapes without dropping an authenticated connection.
+- Keep encrypted browser RPC available over HTTP/2 connections.
+- Cancel timed-out or disposed WebSocket requests without interrupting sibling calls, and release pending handlers when the socket closes.
+- Log decrypted browser RPC requests and replies to the developer console for 30 minutes after `rpcLog.enable()`, or a chosen number of minutes, until it expires or `rpcLog.disable()`.
+- Sign the browser's encrypted RPC connection with the server's clock when this device's clock is wrong, so the web interface still works.
+- Tell clients why the server refused an encrypted connection, so the web interface and `start-cli` show the reason instead of a generic transport failure.
+
+- The WireGuard interface and every downloaded device configuration now use an MTU of 1280, so published services keep working when a device reaches StartTunnel through another VPN or a narrower link.
+
+### Fixed
+
+- IPv6 pinholes that remap a port range now deliver each port to its matching internal port.
+
+- Honor TCP and UDP separately for automatic port mappings and IPv6 pinholes, including independent renewal and removal.
+
+- Pages keep a margin below their last section, on phones the scrollbar stays clear of tables, and table toggles keep their spacing on narrow screens.
+
+- Wait for live database updates before completing state-changing UI requests and release pending waits when logging out.
+
+- Preserve floating-point RPC parameter precision when decoding requests.
+
+- Adding a conflicting SNI port forward now names the conflicting forward.
+
+### Security
+
+- Reject database observations whose credentials were revoked during initialization.
+
+- Subnet and device names must be 1–64 characters with no control characters.
+
+- Devices without permission to forward ports automatically can no longer open IPv6 pinholes through PCP. Thanks to tcp-raw for reporting this.
+- An IPv6 pinhole that remaps its port no longer also exposes the internal port directly. Thanks to tcp-raw for reporting this.
+
+- Rate-limit web UI logins by whether the client is on a private network, so password guessing from the internet no longer blocks logins over WireGuard. Each command-line login over localhost also has its own limit, and the login log names the client's real IP address.
+- Check login passwords without blocking other work, so password guessing no longer delays port-mapping requests from StartOS.
+
+- Prevent canceled RPC replies from invalidating a replacement login.
+
+- Bound incoming JSON-RPC request bodies before authentication and decoding to prevent unbounded memory use. Oversized-request errors remain readable by browser clients.
+
+- Each subnet has its own DNS records, and a record resolves only for the devices on its subnet. Existing hand-added records are copied to every subnet.
+- A device allowed to inject DNS records can change only the records it injected, never a hand-added record or another device's. Turning injection off, changing a device to a Client, or removing it now removes its injected records and stops its IPv6 address from injecting.
+- A subnet's DNS resolver no longer answers devices on other subnets.
+
+- Devices can open connections only to devices in their own subnet. Published ports stay reachable from every subnet.
+
 ## [1.5.1]
 
 ### Fixed

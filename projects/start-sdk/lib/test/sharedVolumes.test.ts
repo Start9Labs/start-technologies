@@ -5,6 +5,7 @@ import * as T from '@start9labs/start-core/types'
 import { getSharedVolumes } from '@start9labs/start-core/util'
 import { StartSdk } from '../StartSdk'
 import { Mounts } from '../mainFn/Mounts'
+import { Volume } from '../util/Volume'
 import { onceTrigger } from '../trigger'
 import { configHash, Daemons } from '../mainFn/Daemons'
 import { setupManifest } from '../manifest/setupManifest'
@@ -77,7 +78,7 @@ test('shared mounts are immutable, preserve IDs and access mode, and survive oth
   const shared = empty.mountSharedVolume(options)
   const built = shared
     .mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       mountpoint: '/data',
       subpath: null,
       readonly: false,
@@ -164,7 +165,7 @@ test.each(['volume', 'assets', 'dependency', 'shared'] as const)(
     let mounts = essential()
     if (kind === 'volume')
       mounts = mounts.mountVolume({
-        volumeId: 'main',
+        volume: new Volume('main'),
         subpath: null,
         mountpoint: options.mountpoint,
         readonly: false,
@@ -199,7 +200,7 @@ test.each([
     expect(() =>
       essential()
         .mountVolume({
-          volumeId: 'main',
+          volume: new Volume('main'),
           mountpoint,
           subpath: null,
           readonly: false,
@@ -248,7 +249,7 @@ test('shared data and placeholders are owned by one host request, unlike package
     effects,
     { imageId: 'main' },
     Mounts.of<Manifest>().mountVolume({
-      volumeId: 'main',
+      volume: new Volume('main'),
       mountpoint: '/data',
       subpath: null,
       readonly: false,
@@ -456,7 +457,15 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
   let callback: (() => void) | undefined
   jest.mocked(effects.getSharedVolumes).mockImplementation(async opts => {
     callback = opts.callback
-    return [{ id, name: 'Media', readonly: true, availability: 'available' }]
+    return [
+      {
+        id,
+        name: 'Media',
+        readonly: true,
+        availability: 'available',
+        kind: 'local',
+      },
+    ]
   })
   let created = 0
   jest
@@ -529,7 +538,13 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
   const effects = context()
   let callback: (() => void) | undefined
   let volumes: T.GrantedSharedVolume[] = [
-    { id, name: 'Music', readonly: true, availability: 'unknown' },
+    {
+      id,
+      name: 'Music',
+      readonly: true,
+      availability: 'unknown',
+      kind: 'network',
+    },
   ]
   jest.mocked(effects.getSharedVolumes).mockImplementation(async opts => {
     callback = opts.callback
@@ -539,7 +554,15 @@ test('listing preserves readonly, stable IDs and renamed sources through once, c
   await expect(reader.once()).resolves.toEqual(volumes)
   expect(callback).toBeUndefined()
   await expect(reader.const()).resolves.toEqual(volumes)
-  volumes = [{ id, name: 'Albums', readonly: false, availability: 'available' }]
+  volumes = [
+    {
+      id,
+      name: 'Albums',
+      readonly: false,
+      availability: 'available',
+      kind: 'network',
+    },
+  ]
   callback!()
   await new Promise(resolve => setImmediate(resolve))
   expect(effects.constRetry).toHaveBeenCalledTimes(1)
