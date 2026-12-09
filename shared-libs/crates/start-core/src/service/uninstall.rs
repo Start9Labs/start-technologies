@@ -28,6 +28,9 @@ pub async fn cleanup(ctx: &RpcContext, id: &PackageId, soft: bool) -> Result<(),
                         Ok(())
                     })?;
                     d.as_private_mut().as_package_stores_mut().remove(&id)?;
+                    if !soft {
+                        crate::shared_volumes::revoke_package_grants(d, &id)?;
+                    }
                     // Remove plugin URLs exported by this package from all hosts
                     for host in all_hosts(d) {
                         let host = host?;
