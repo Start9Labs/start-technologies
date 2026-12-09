@@ -913,7 +913,7 @@ fn remove_definition(
     Ok(())
 }
 
-/// Removes every grant held by a package, so a reinstall starts with no access.
+/// Clears a package's grants within its removal transaction.
 pub(crate) fn revoke_package_grants(
     db: &mut crate::db::model::DatabaseModel,
     package: &PackageId,

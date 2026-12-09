@@ -26,7 +26,7 @@ Use a volume's **Manage** dialog, or the service's **Shared Volumes** page. Each
 - **Read**: the service can read the volume.
 - **Read/write**: the service can read and modify the volume.
 
-The **Shared Volumes** tab appears only for services that support shared volumes. Creating a volume grants access to no services automatically. Multiple services can use the same volume with different access modes. Uninstalling a service removes its grants, unless you keep its data; a reinstalled service starts with No Access.
+The **Shared Volumes** tab appears only for services that support shared volumes. Creating a volume grants access to no services automatically. Multiple services can use the same volume with different access modes. If you uninstall a service and keep its data, it keeps its grants. A full uninstall removes its grants, and the service starts with **No Access** if you reinstall it.
 
 Revocation is best-effort. Access changes control future mount requests and detach incompatible SDK-managed mounts. Extra mounts created independently by a service and open files can remain usable. Services that read their volume configuration reactively refresh affected workloads through their normal lifecycle; other consumers retain their own access. A saved **No Access** or **Read** setting does not prove earlier access has ended. Prefer volumes for optional media, documents and other shared files rather than operation-critical databases.
 
