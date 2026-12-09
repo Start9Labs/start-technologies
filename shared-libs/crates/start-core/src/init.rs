@@ -444,10 +444,6 @@ pub async fn init(
 
     update_server_info.start();
     sync_kiosk(server_info.as_kiosk().de()?.unwrap_or(false)).await?;
-    if let Err(e) = crate::nut::sync_nut(server_info.as_nut().de().unwrap_or_default()).await {
-        tracing::warn!("could not synchronize NUT configuration: {e}");
-        tracing::debug!("{e:?}");
-    }
     let ram = get_mem_info().await?.total.0 as u64 * 1024 * 1024;
     let devices = lshw().await?;
     let smbios = crate::firmware::SmbiosInfo::read(system_product_name).await;
@@ -478,6 +474,10 @@ pub async fn init(
         .arg("lxc-net.service")
         .invoke(ErrorKind::Lxc)
         .await?;
+    if let Err(e) = crate::nut::sync_nut(server_info.as_nut().de().unwrap_or_default()).await {
+        tracing::warn!("could not synchronize NUT configuration: {e}");
+        tracing::debug!("{e:?}");
+    }
     launch_service_network.complete();
 
     validate_db.start();
