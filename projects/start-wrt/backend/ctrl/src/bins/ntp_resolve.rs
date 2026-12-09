@@ -66,9 +66,13 @@ fn first_routable_peer(mut candidates: impl Iterator<Item = IpAddr>, port: u16) 
     candidates.find(|&ip| {
         let address = SocketAddr::new(ip, port);
         // UDP connect checks the route without sending a packet.
-        Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))
-            .and_then(|socket| socket.connect(&address.into()))
-            .is_ok()
+        Socket::new(
+            Domain::for_address(address),
+            Type::DGRAM,
+            Some(Protocol::UDP),
+        )
+        .and_then(|socket| socket.connect(&address.into()))
+        .is_ok()
     })
 }
 
