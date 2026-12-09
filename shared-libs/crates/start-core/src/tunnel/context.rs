@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::ops::Deref;
+use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -120,8 +121,10 @@ pub struct TunnelContextSeed {
     pub server_identity: crate::sign::Signer,
     pub net_iface: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
     pub forward: PortForwardController,
-    pub dns_proxy: DnsProxyController,
+    pub(super) dns_proxy: DnsProxyController,
     pub sni: Arc<crate::tunnel::forward::sni::SniDemux>,
+    /// WireGuard and DNS edits serialize persistence and live application.
+    wireguard_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub active_forwards: SyncMutex<BTreeMap<ForwardAddress, Arc<()>>>,
     /// Label edits must serialize with staged-forward rollback.
     pub forward_write_lock: tokio::sync::Mutex<()>,
@@ -246,6 +249,7 @@ impl TunnelContext {
                 forward: PortForwardController::failing_for_test(),
                 dns_proxy,
                 sni: crate::tunnel::forward::sni::SniDemux::new(),
+                wireguard_write_lock: Arc::default(),
                 active_forwards: SyncMutex::new(BTreeMap::new()),
                 forward_write_lock: tokio::sync::Mutex::new(()),
                 leases: SyncMutex::new(BTreeMap::new()),
@@ -420,6 +424,7 @@ impl TunnelContext {
                 forward,
                 dns_proxy,
                 sni,
+                wireguard_write_lock: Arc::default(),
                 active_forwards: SyncMutex::new(active_forwards),
                 forward_write_lock: tokio::sync::Mutex::new(()),
                 leases: SyncMutex::new(BTreeMap::new()),
@@ -485,11 +490,62 @@ impl TunnelContext {
         self.forward.gc().await
     }
 
-    /// Reload the wg interface, then rebind the per-subnet DNS proxies. The
-    /// proxies bind to the addresses `wg-quick up` (re)creates, so the rebind
-    /// must follow `server.sync()`.
+    /// Accepted edits finish applying if the RPC connection closes.
+    pub(super) async fn update_wireguard<T, F>(&self, edit: F) -> Result<T, Error>
+    where
+        T: UnwindSafe + Send + 'static,
+        F: FnOnce(&mut Model<TunnelDatabase>) -> Result<T, Error> + UnwindSafe + Send + 'static,
+    {
+        let guard = self.wireguard_write_lock.clone().lock_owned().await;
+        let ctx = self.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let (server, output) = ctx.persist_wireguard(edit).await?;
+            let applied = ctx.sync_network(&server).await;
+            if let Err(error) = &applied {
+                tracing::error!(%error, "Failed to apply saved WireGuard configuration");
+            }
+            applied.with_ctx(|error| (error.kind, t!("tunnel.api.wireguard-apply-failed")))?;
+            Ok(output)
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)?
+    }
+
+    pub(super) async fn update_dns_injectors(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send,
+    ) -> Result<(), Error> {
+        let _guard = self.wireguard_write_lock.lock().await;
+        self.persist_wireguard(edit).await?;
+        self.dns_proxy.sync_injection().await
+    }
+
+    pub(super) async fn update_dns_proxies(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send,
+    ) -> Result<(), Error> {
+        let _guard = self.wireguard_write_lock.lock().await;
+        let (server, ()) = self.persist_wireguard(edit).await?;
+        self.dns_proxy.sync(&server).await
+    }
+
+    async fn persist_wireguard<T: UnwindSafe + Send>(
+        &self,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<T, Error> + UnwindSafe + Send,
+    ) -> Result<(WgServer, T), Error> {
+        self.db
+            .mutate(|db| {
+                let output = edit(db)?;
+                Ok((db.as_wg().de()?, output))
+            })
+            .await
+            .result
+    }
+
+    /// DNS proxies bind after the WireGuard interface addresses come up.
     /// DNS revocations survive interface-reconfiguration failures.
-    pub async fn sync_network(&self, server: &WgServer) -> Result<(), Error> {
+    async fn sync_network(&self, server: &WgServer) -> Result<(), Error> {
         self.dns_proxy.sync_injection().await?;
         server.sync().await?;
         let ifindex = current_ifindex();

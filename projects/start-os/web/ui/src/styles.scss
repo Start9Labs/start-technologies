@@ -116,7 +116,6 @@ tui-root:not(._mobile) tui-dialog[data-appearance~='wide'][data-size] {
   width: 18rem;
   flex-shrink: 0;
   padding: 0.5rem;
-  text-transform: capitalize;
   box-shadow: 1px 0 var(--tui-border-normal);
   background: var(--tui-background-base);
   overflow: auto;

@@ -1,6 +1,6 @@
 {
   "name": "@start9labs/start-sdk",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Software development kit to facilitate packaging services for StartOS",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -97,7 +97,6 @@
   },
   "homepage": "https://github.com/Start9Labs/start-technologies#readme",
   "dependencies": {
-    "@iarna/toml": "^3.0.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@start9labs/start-core": "file:../../shared-libs/ts-modules/start-core/dist",
@@ -111,6 +110,7 @@
     "isomorphic-fetch": "^3.0.0",
     "mime": "^4.1.0",
     "prettier": "3.8.3",
+    "smol-toml": "^1.9.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
     "yaml": "^2.8.3",

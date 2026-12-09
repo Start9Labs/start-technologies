@@ -162,6 +162,7 @@ impl Public {
                 echoip_urls: default_echoip_urls(),
                 ram: 0,
                 devices: Vec::new(),
+                smbios: Default::default(),
                 kiosk: Some(kiosk).filter(|_| &*PLATFORM != "raspberrypi"),
                 language,
                 keyboard,
@@ -235,6 +236,9 @@ pub struct ServerInfo {
     pub echoip_urls: Vec<Url>,
     pub ram: u64,
     pub devices: Vec<LshwDevice>,
+    /// Rewritten on every boot.
+    #[serde(default)]
+    pub smbios: crate::firmware::SmbiosInfo,
     pub kiosk: Option<bool>,
     pub language: Option<InternedString>,
     pub keyboard: Option<KeyboardOptions>,

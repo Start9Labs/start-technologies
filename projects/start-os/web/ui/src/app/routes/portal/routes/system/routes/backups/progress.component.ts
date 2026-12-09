@@ -9,6 +9,7 @@ import { PkgIconDirective } from 'src/app/routes/portal/components/pkg-icon'
 import { ToManifestPipe } from 'src/app/routes/portal/pipes/to-manifest'
 import { InstallingProgressPipe } from 'src/app/routes/portal/routes/services/pipes/install-progress.pipe'
 import { DataModel } from 'src/app/services/patch-db/data-model'
+import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
 
 @Component({
   selector: '[backupProgress]',
@@ -19,7 +20,7 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
       <span>{{ 'Backup progress' | i18n }}</span>
       <span class="progress-status">
         @if (overallLeaf === true) {
-          {{ 'complete' | i18n }}
+          {{ 'Complete' | i18n }}
         } @else {
           <tui-loader class="overall-loader" size="s" />
           <span>{{ overallPct }}%</span>
@@ -27,7 +28,11 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
       </span>
     </header>
     @for (phase of backupProgress()?.phases; track phase.name) {
-      @let pkg = pkgs()?.[phase.name];
+      @let volumeName =
+        phase.name.startsWith(volumePhasePrefix)
+          ? phase.name.slice(volumePhasePrefix.length)
+          : null;
+      @let pkg = volumeName === null ? pkgs()?.[phase.name] : undefined;
       @let leaf = phase.progress | leafProgress;
       @let percent = leaf | installingProgress;
       <div tuiCell class="progress-row">
@@ -40,19 +45,27 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
         </span>
         <span tuiTitle>
           <span tuiFade>
-            {{ pkg ? (pkg | toManifest).title : ($any(phase.name) | i18n) }}
+            @if (volumeName !== null) {
+              {{ volumeName }}
+            } @else if (pkg) {
+              {{ (pkg | toManifest).title }}
+            } @else if (phase.name === 'OS Data') {
+              {{ 'OS Data' | i18n }}
+            } @else {
+              {{ phase.name }}
+            }
           </span>
         </span>
         <span class="phase-status">
           @if (leaf === true) {
             <tui-icon icon="@tui.check" class="g-positive" />
-            {{ 'complete' | i18n }}
+            {{ 'Complete' | i18n }}
           } @else if (leaf === null) {
             <tui-icon icon="@tui.clock" />
-            {{ 'waiting' | i18n }}
+            {{ 'Waiting' | i18n }}
           } @else if (leaf === false) {
             <tui-loader size="s" />
-            {{ 'backing up' | i18n }}
+            {{ 'Backing Up' | i18n }}
           } @else {
             <tui-loader size="s" />
             {{ percent }}%
@@ -148,6 +161,8 @@ import { DataModel } from 'src/app/services/patch-db/data-model'
 })
 export class BackupProgressComponent {
   private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
+
+  protected readonly volumePhasePrefix = BACKUP_VOLUME_PHASE_PREFIX
 
   protected readonly pkgs = toSignal(
     this.patch.watch$('packageData').pipe(take(1)),

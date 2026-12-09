@@ -11,6 +11,7 @@ import * as path from 'path'
 import { Mounts } from '../mainFn/Mounts'
 import { Affine, asError } from '../util'
 import { CommandOptions, execFile, SubContainer } from '../util/SubContainer'
+import { Volume } from '../util/Volume'
 
 const BACKUP_HOST_PATH = '/media/startos/backup'
 const BACKUP_VOLUMES_PATH = `${BACKUP_HOST_PATH}/volumes`
@@ -307,7 +308,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: mountpoint,
         readonly: false,
         subpath: null,
@@ -483,7 +484,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: datadir,
         readonly: false,
         subpath: null,
@@ -681,7 +682,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: datadir,
         readonly: false,
         subpath: null,
@@ -943,7 +944,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
    * Add a custom sync pair to the backup set.
    * @param sync - A `{ dataPath, backupPath }` object with optional per-sync rsync options
    */
-  addSync(sync: BackupSync<M['volumes'][0]>) {
+  addSync(sync: BackupSync<M['volumes'][number]>) {
     this.backupSet.push(sync)
     return this
   }

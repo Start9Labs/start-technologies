@@ -8397,7 +8397,7 @@ dependencies = [
 
 [[package]]
 name = "start-cli"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "start-core",
  "tracing",
@@ -8632,7 +8632,7 @@ dependencies = [
 
 [[package]]
 name = "startwrt-core"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async_cell",
  "axum",
