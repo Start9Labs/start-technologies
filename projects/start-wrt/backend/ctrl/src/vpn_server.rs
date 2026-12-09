@@ -1223,10 +1223,11 @@ fn is_nft_ifname(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-/// Re-renders [`VPN_DNS_VIEW_PATH`] from the config on disk. Takes effect on
-/// the next firewall reload. Returns whether it wrote.
-pub(crate) async fn sync_vpn_dns_view(uci_root: impl AsRef<Path>) -> Result<bool, Error> {
-    sync_vpn_dns_view_file(uci_root.as_ref(), Path::new(VPN_DNS_VIEW_PATH)).await
+/// Writes the inbound VPN DNS view for the next fw4 load.
+/// The first load must include the view before peers can reach dnsmasq.
+pub(crate) async fn sync_vpn_dns_view(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    sync_vpn_dns_view_file(uci_root.as_ref(), Path::new(VPN_DNS_VIEW_PATH)).await?;
+    Ok(())
 }
 
 async fn sync_vpn_dns_view_file(uci_root: &Path, path: &Path) -> Result<bool, Error> {
@@ -1236,21 +1237,10 @@ async fn sync_vpn_dns_view_file(uci_root: &Path, path: &Path) -> Result<bool, Er
     .await
 }
 
-/// [`sync_vpn_dns_view`], logging a failure that boot repairs.
-pub(crate) async fn sync_vpn_dns_view_logged(uci_root: impl AsRef<Path>) -> bool {
-    sync_vpn_dns_view(uci_root).await.unwrap_or_else(|e| {
+pub(crate) async fn sync_vpn_dns_view_logged(uci_root: impl AsRef<Path>) {
+    if let Err(e) = sync_vpn_dns_view(uci_root).await {
         tracing::warn!("Failed to update the inbound VPN DNS view: {e}");
-        false
-    })
-}
-
-/// Boot heal: the include lives outside `/etc` and is not kept by sysupgrade.
-pub async fn heal_vpn_dns_view(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    if sync_vpn_dns_view(uci_root).await? {
-        tracing::info!("inbound VPN DNS view rewritten; reloading firewall");
-        crate::published_ports::reload_firewall();
     }
-    Ok(())
 }
 
 /// Tracks VPN servers removed by [`guard_vpn_peers`] so callers can tear down
@@ -1262,9 +1252,8 @@ pub(crate) struct RemovedVpnServers {
 }
 
 impl RemovedVpnServers {
-    /// Bring down orphaned WireGuard interfaces, clear proxy ARP sysctls, drop
-    /// their peers from the LAN guard, and follow moved gateways in the DNS
-    /// view. Call AFTER `dump_all` and the main service reload.
+    /// Bring down orphaned WireGuard interfaces, clear proxy ARP sysctls and
+    /// drop their peers from the LAN guard. Call after the main service reload.
     pub async fn apply_post_reload(&self) {
         for wg in &self.wg_ifaces {
             let _ = crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(wg)).await;
@@ -1272,12 +1261,8 @@ impl RemovedVpnServers {
         for device in &self.proxy_arp_devices {
             apply_proxy_arp_sysctl(device, false).await;
         }
-        let removed = !self.wg_ifaces.is_empty();
-        if removed {
-            warn_guard(sync_vpn_peer_guard("/etc/config").await);
-        }
-        if sync_vpn_dns_view_logged("/etc/config").await || removed {
-            warn_guard(crate::published_ports::reload_firewall_wait().await);
+        if !self.wg_ifaces.is_empty() {
+            warn_guard(apply_vpn_peer_guard("/etc/config").await);
         }
     }
 }
@@ -1534,6 +1519,7 @@ pub async fn set(
                 return Err(err.into());
             }
             Ok(()) => {
+                sync_vpn_dns_view_logged("/etc/config").await;
                 if config.enabled {
                     // Restart the interface to ensure it comes up with new config.
                     // reload_system() alone won't bring up an interface that was
@@ -1548,7 +1534,6 @@ pub async fn set(
                     .await;
                 }
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
-                sync_vpn_dns_view_logged("/etc/config").await;
                 reload_system().await?;
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;

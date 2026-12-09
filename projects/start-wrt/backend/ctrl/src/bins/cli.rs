@@ -7,9 +7,7 @@ use serde_json::Value;
 use crate::{init_logging, main_api, CliArgs, CliContext};
 
 pub fn main(args: VecDeque<OsString>) {
-    // Intercept local-only subcommands before initializing the syslog logger —
-    // these run on the serial console and don't need syslog, and the socket
-    // may not exist yet during early boot (which would panic in init_logging).
+    // The syslog socket can be absent during early boot.
     match args.front().and_then(|s| s.to_str()) {
         Some("flash") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
@@ -32,6 +30,14 @@ pub fn main(args: VecDeque<OsString>) {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
             if let Err(e) = rt.block_on(crate::migrate::run(std::path::Path::new("/"))) {
                 eprintln!("migrate failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some("sync-vpn-dns-view") => {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::vpn_server::sync_vpn_dns_view("/etc/config")) {
+                eprintln!("sync-vpn-dns-view failed: {e}");
                 std::process::exit(1);
             }
             return;

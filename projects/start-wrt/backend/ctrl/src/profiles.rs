@@ -1553,6 +1553,7 @@ pub async fn set<C: CtrlContext>(
                     let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
+                    crate::vpn_server::sync_vpn_dns_view_logged(ctx.uci_root()).await;
                     if admin_ip_changed {
                         crate::lan::restart_network_services(restart_ifaces).await;
                     } else {
