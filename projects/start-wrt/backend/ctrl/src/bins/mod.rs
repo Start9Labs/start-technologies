@@ -40,7 +40,8 @@ impl MultiExecutable {
     }
 
     pub fn enable_ntp_resolver(&mut self) -> &mut Self {
-        self.handlers.insert("startwrt-ntp-resolve", ntp_resolve::main);
+        self.handlers
+            .insert("startwrt-ntp-resolve", ntp_resolve::main);
         self
     }
 

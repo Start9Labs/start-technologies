@@ -5,18 +5,23 @@ use std::time::Duration;
 
 use hickory_server::net::runtime::TokioRuntimeProvider;
 use hickory_server::resolver::config::{
-    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts,
+    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig,
+    ResolverOpts,
 };
 use hickory_server::resolver::Resolver;
 
 use crate::dns::SMARTDNS_TIME_PORT;
 
-#[tokio::main(flavor = "current_thread")]
-pub(super) async fn main(args: VecDeque<OsString>) {
+pub(super) fn main(args: VecDeque<OsString>) {
     let Some(host) = args.front().and_then(|arg| arg.to_str()) else {
         std::process::exit(1);
     };
-    let Some(address) = lookup(host).await else {
+    let address = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+        .and_then(|runtime| runtime.block_on(lookup(host)));
+    let Some(address) = address else {
         std::process::exit(1);
     };
     println!("{address}");
