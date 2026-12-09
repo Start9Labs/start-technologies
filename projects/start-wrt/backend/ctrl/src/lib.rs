@@ -34,6 +34,7 @@ pub mod lan_guard;
 pub mod logs;
 pub mod luci_proxy;
 pub mod migrate;
+pub mod netlink;
 pub mod peer;
 pub mod permissions;
 pub mod port_control;

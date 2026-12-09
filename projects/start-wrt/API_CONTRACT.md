@@ -2232,12 +2232,16 @@ saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
 rule for all protocols toward its egress zone, placed ahead of the profile's
 Whitelist and Blacklist rules; every other `sched_` rule is removed. Resyncs
 the hairpin projections and reloads the firewall only when something changed.
-While a profile is blacked out, it then deletes the conntrack entries of the
-connections that profile's devices opened to addresses outside the router's
-internal networks: those of every interface outside the egress zone, and the
-delegated IPv6 prefixes. Router-local connections retain their entries, including
-connections addressed to the router's WAN address. fw4 rejects the next packet
-of each deleted connection instead of accepting it as established.
+While a profile is blacked out, it then takes the configuration locks again,
+confirms that the window still holds and that fw4's loaded ruleset carries the
+profile's rule toward its egress zone, and, still holding them, deletes over
+ctnetlink the conntrack entry of each connection that profile's devices opened
+which the kernel routes out through a device of the egress zone (a route lookup
+of the connection's destination after DNAT, from its source, arriving on the
+profile's device), or which reached a published host at its public address
+when the hairpin projections no longer let the profile's zone reach it there.
+fw4 rejects or no longer reflects the next packet of each deleted connection
+instead of accepting it as established.
 The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
 process against `/etc/config` (no `with_call_remote`).
 
