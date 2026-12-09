@@ -4052,25 +4052,36 @@ fn reconcile_blackouts(
     Ok(blackouts)
 }
 
-/// Whether fw4's loaded ruleset holds the blackout's rule toward its egress zone.
 fn blackout_loaded(ruleset: &serde_json::Value, blackout: &Blackout) -> bool {
     let chain = format!("forward_{}", blackout.zone);
     let comment = format!("!fw4: {}", blackout_label(&blackout.interface));
-    let target = format!("reject_to_{}", blackout.egress_zone);
-    ruleset["nftables"]
+    let accept = format!("accept_to_{}", blackout.egress_zone);
+    let reject = format!("reject_to_{}", blackout.egress_zone);
+    let rules = ruleset["nftables"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| item.get("rule"))
-        .any(|rule| {
-            rule["chain"] == chain.as_str()
-                && rule["comment"] == comment.as_str()
-                && rule["expr"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|statement| statement["jump"]["target"] == target.as_str())
-        })
+        .filter(|rule| rule["chain"] == chain.as_str());
+    for rule in rules {
+        let Some((verdict, conditions)) = rule["expr"].as_array().and_then(|e| e.split_last()) else {
+            continue;
+        };
+        let target = verdict["jump"]["target"].as_str();
+        if target == Some(accept.as_str()) {
+            return false;
+        }
+        if target == Some(reject.as_str())
+            && rule["comment"] == comment.as_str()
+            && conditions.iter().all(|statement| {
+                statement.get("counter").is_some()
+                    || statement["match"]["left"]["meta"]["key"] == "nfproto"
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The connections a blacked-out profile's devices opened, each with the
@@ -5485,9 +5496,39 @@ config rule 'pp_nas_v6_vlan_guest'
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
         schedule_guest_with_wan6(dir.path());
+        let mut legacy = loaded_blackout("wan");
+        legacy["nftables"][1]["rule"]["expr"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                0,
+                serde_json::json!({ "match": {
+                    "op": "==", "left": { "meta": { "key": "l4proto" } }, "right": "tcp",
+                } }),
+            );
+        let mut shadowed = loaded_blackout("wan");
+        shadowed["nftables"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({ "rule": {
+                "family": "inet",
+                "table": "fw4",
+                "chain": "forward_vlan_guest",
+                "comment": "!fw4: WAN-WL-Guest-1.1.1.1",
+                "expr": [
+                    { "match": {
+                        "op": "==",
+                        "left": { "payload": { "protocol": "ip", "field": "daddr" } },
+                        "right": "1.1.1.1",
+                    } },
+                    { "jump": { "target": "accept_to_wan" } },
+                ],
+            } }),
+        );
         for ruleset in [
             serde_json::json!({ "nftables": [] }),
             loaded_blackout("lan"),
+            legacy,
+            shadowed,
         ] {
             let flows = RecordedFlows::new(
                 ruleset,
