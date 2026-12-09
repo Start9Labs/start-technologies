@@ -10,6 +10,7 @@ import {
   SubContainer as SubContainerNS,
 } from '@start9labs/start-sdk/lib/util/SubContainer'
 import { Mounts } from '@start9labs/start-sdk/lib/mainFn/Mounts'
+import { Volume as SdkVolume } from '@start9labs/start-sdk/lib/util/Volume'
 import {
   BackupEffects,
   mountBackupTarget,
@@ -70,7 +71,7 @@ export class DockerProcedureContainer extends Drop {
         if (volumeMount.type === 'data') {
           await subcontainer.mount(
             Mounts.of().mountVolume({
-              volumeId: mount,
+              volume: new SdkVolume(mount),
               subpath: null,
               mountpoint: mounts[mount],
               readonly: false,

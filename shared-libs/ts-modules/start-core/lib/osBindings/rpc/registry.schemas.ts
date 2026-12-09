@@ -1444,7 +1444,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
   z.ZodObject<{
     pointer: z.ZodDefault<z.ZodNullable<z.ZodString>>
     /**
-     * Client StartOS version. Omission preserves the canonical index format.
+     * Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
      */
     osVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
     /**
@@ -1465,7 +1465,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
         .nullable()
         .default(() => null),
       /**
-       * Client StartOS version. Omission preserves the canonical index format.
+       * Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
        */
       osVersion: z
         .string()
@@ -1473,7 +1473,7 @@ export const SubscribeIndexParams: z.ZodIntersection<
         .default(() => null)
         .meta({
           description:
-            'Client StartOS version. Omission preserves the canonical index format.',
+            'Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.',
         }),
       /**
        * Locale to resolve localized text to; one the index lacks gets the fallback. Omission keeps every translation.
@@ -1732,40 +1732,127 @@ export const OsIndex: z.ZodObject<{ versions: typeof OsVersionInfoMap }> =
   /* @__PURE__ */ object({ versions: OsVersionInfoMap }).meta({
     id: 'OsIndex',
   })
-export const PackageVersionInfo: z.ZodIntersection<
-  z.ZodObject<{
-    icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
-    dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
-    sourceVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
-    s9pks: z.ZodArray<
-      z.ZodTuple<
-        [
-          typeof HardwareRequirements,
-          ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
-        ],
-        null
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
+export const PackageVersionInfo: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
+      dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      sourceVersion: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      s9pks: z.ZodArray<
+        z.ZodTuple<
+          [
+            typeof HardwareRequirements,
+            ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
+          ],
+          null
+        >
       >
-    >
-  }>,
-  typeof PackageMetadata
-> = /* @__PURE__ */ z
-  .intersection(
+    }>,
+    typeof PackageMetadata
+  >,
+  z.ZodIntersection<
+    z.ZodObject<{
+      icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
+      dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.ZodNullable<z.ZodString>
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      s9pks: z.ZodArray<
+        z.ZodTuple<
+          [
+            typeof HardwareRequirements,
+            ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
+          ],
+          null
+        >
+      >
+    }>,
+    typeof PackageMetadata
+  >
+> = /* @__PURE__ */ wire(
+  z.intersection(
     object({
       icon: PackageIcon.nullable().optional(),
       dependencyMetadata: z.record(z.string(), DependencyMetadata),
-      sourceVersion: z
-        .string()
-        .nullable()
-        .default(() => null),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      sourceVersion: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
+      }),
       s9pks: z.array(
         z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
       ),
     }),
     PackageMetadata,
-  )
-  .meta({
-    id: 'PackageVersionInfo',
-  })
+  ),
+  z.intersection(
+    object({
+      icon: PackageIcon.nullable().optional(),
+      dependencyMetadata: z.record(z.string(), DependencyMetadata),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.string().nullable().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
+      }),
+      s9pks: z.array(
+        z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
+      ),
+    }),
+    PackageMetadata,
+  ),
+).meta({
+  id: 'PackageVersionInfo',
+  description: "A field taken from the manifest keeps the manifest's name.",
+})
 export const GetPackageResponse: z.ZodObject<{
   categories: z.ZodArray<z.ZodString>
   /**
