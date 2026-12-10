@@ -128,8 +128,7 @@ impl CliContext {
         impl Stream<Item = Result<Message, Error>> + Sink<Message, Error = Error> + Unpin + Send,
         Error,
     > {
-        let mut socket = crate::util::net::WebSocket::new(self.connect_attach(guid).await?);
-        socket.set_send_timeout(client::WRITE_TIMEOUT);
+        let socket = crate::util::net::WebSocket::new(self.connect_attach(guid).await?);
         Ok(native_messages(Box::new(socket)))
     }
 }

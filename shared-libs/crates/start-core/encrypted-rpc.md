@@ -190,7 +190,8 @@ Native framing uses `LengthDelimitedCodec`. It accepts split/coalesced records, 
 bytes beyond the handshake and validates logical declarations before reserving bodies.
 Retained prefixes expose header-only truncation without another progress counter. JSON
 is not reserialized by the adapter, preserving numeric tokens, full-width IDs and BOMs.
-The existing actor/wrapper owns backpressure, write deadlines and producer lifetimes.
+The existing actor/wrapper owns backpressure and producer lifetimes. `WriteStallTimeout` on the
+raw socket, beneath encryption, fails a write once no record is accepted for its timeout.
 
 Application close results are authenticated. Physical EOF or Close cannot establish
 success, and a failed acknowledgement cannot discard an already verified result.

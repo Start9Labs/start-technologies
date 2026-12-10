@@ -358,6 +358,28 @@ test('raw writes wait for bufferedAmount and abort without a retained drain task
   raw.abort(Error('test complete'))
 })
 
+test('a message written record by record outlasts the write timeout', async context => {
+  const { socket, raw } = await framedSocket(context)
+  const writeTimeoutMs = profile.writeTimeoutMs
+  profile.writeTimeoutMs = 100
+  context.after(() => (profile.writeTimeoutMs = writeTimeoutMs))
+  const send = raw.send.bind(raw)
+  raw.send = data => {
+    send(data)
+    raw.bufferedAmount = profile.maxWireChunkBytes
+    setTimeout(() => (raw.bufferedAmount = 0), 60)
+  }
+  let error
+  socket.addEventListener('error', event => (error = event.error))
+  const records = 4
+  const start = raw.writes.length
+  socket.send(new Uint8Array(records * profile.maxPlaintextBytes - 8))
+  while (raw.writes.length - start < records && !error)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(error, undefined)
+  assert.equal(raw.writes.length - start, records)
+})
+
 /** Each new socket answers its one hello with the next answer; undefined drops it. */
 function answeringServer(answers) {
   return class extends Socket {

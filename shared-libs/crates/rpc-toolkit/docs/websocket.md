@@ -14,7 +14,7 @@ Ping/Pong frames provide keepalive.
 
 `WebSocketServer::with_upgrader` installs an application-owned `WebSocketUpgrader`.
 After the HTTP upgrade middleware, it receives the connection context, request
-parts, raw socket, and logical limits. No RPC is dispatched until it returns `UpgradedWebSocket`;
+parts, raw socket wrapped in `WriteStallTimeout`, and logical limits. No RPC is dispatched until it returns `UpgradedWebSocket`;
 an error drops the connection. The upgrader owns its handshake deadline and returns
 both a connection-scoped `Arc<Context>` and a `BoxWebSocket` message transport.
 RPC middleware reads that context; `request_context` creates owned handler context
@@ -173,7 +173,11 @@ Applications must also bound upstream queues such as database subscriptions.
 `WebSocketOptions` bounds in-flight calls/buffered initiating responses, active
 streams, queued events per stream, inbound message/frame size, and stalled sends.
 Defaults are 64 in-flight calls, 64 streams, 16 queued events per stream plus its
-terminal slot, 1 MiB inbound logical messages, and a 15-second send deadline. Plain
+terminal slot, 1 MiB inbound logical messages, and a 15-second `send_timeout`.
+`WriteStallTimeout` applies `send_timeout` to the raw socket beneath any upgrader: a write
+fails once the transport accepts no wire message for that long. A slow but progressing
+link delivers an adapter's message split into bounded wire messages, as encrypted
+sessions do, whatever its size; on a plain connection a message is one wire message. Plain
 connections apply that same byte limit to raw messages/frames; an upgrader derives
 the raw allowance for its wire format. The
 buffer limit counts serialized values, not bytes, and must fit Tokio's bounded
@@ -186,7 +190,7 @@ HTTP upgrade bodies use the separate `HttpServer` request-body limit (1 MiB by d
 enforced before upgrade middleware runs. `with_max_request_body_size` configures that HTTP limit.
 
 A batch larger than the in-flight limit closes the connection with policy code 1008. Capacity rejection does not execute rejected calls. Receivers are polled
-fairly; a stalled network write ends the connection after its send deadline.
+fairly; a stalled network write ends the connection after `send_timeout`.
 
 HTTP middleware runs once during upgrade. Each RPC call clones that prepared
 middleware state and runs typed request middleware before dispatch. Per-call state mutations

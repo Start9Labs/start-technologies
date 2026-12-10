@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{ready, Context as TaskContext, Poll};
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::Message;
 use futures::future::BoxFuture;
 use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use rpc_toolkit::{
@@ -88,14 +88,14 @@ impl WebSocketUpgrader<FlushContext> for FlushUpgrader {
         &self,
         context: Arc<FlushContext>,
         _: axum::http::request::Parts,
-        socket: WebSocket,
+        socket: BoxWebSocket,
         _: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<FlushContext>, axum::Error>> {
         async move {
             let released = Box::pin(context.release.clone().notified_owned());
             Ok(UpgradedWebSocket {
                 socket: Box::new(FlushSocket {
-                    inner: Box::new(socket),
+                    inner: socket,
                     context: context.clone(),
                     released,
                     terminal: false,

@@ -72,7 +72,7 @@ Transports wrap a `Server`:
   the connection's private server factory. Raw wire allowances and post-adaptation logical limits
   are separate; the default remains a plain socket. The connection owns pending call
   futures, buffered initiating replies, and directly polled event receivers, with resource limits
-  and send deadlines. `server/rpcstream.rs` owns the single-owner `RpcStream<Item, Final>` producer: a bounded
+  bounded by `WriteStallTimeout` on the raw socket, beneath any upgrader. `server/rpcstream.rs` owns the single-owner `RpcStream<Item, Final>` producer: a bounded
   event channel and a reserved terminal slot. Explicit close carries a result; dropping without
   close yields a fixed cancellation error after queued events. `HandlerArgs::rpc_stream` carries
   the producer through normal handler adapters; non-opted-in calls and other transports receive

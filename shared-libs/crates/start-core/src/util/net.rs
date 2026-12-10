@@ -47,8 +47,7 @@ pub struct WebSocket<S = AxumWebSocket> {
     inner: S,
     ping_state: Option<(bool, u64)>,
     next_ping: Pin<Box<Sleep>>,
-    send_timeout: Option<Duration>,
-    send_deadline: Option<Pin<Box<Sleep>>>,
+    close_timeout: Option<Duration>,
     fused: bool,
 }
 
@@ -58,8 +57,7 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
             inner: ws,
             ping_state: None,
             next_ping: Box::pin(tokio::time::sleep(PING_INTERVAL)),
-            send_timeout: None,
-            send_deadline: None,
+            close_timeout: None,
             fused: false,
         }
     }
@@ -68,23 +66,9 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
         self.inner
     }
 
-    pub(crate) fn set_send_timeout(&mut self, timeout: Duration) {
-        self.send_timeout = Some(timeout);
-    }
-
-    fn poll_send_timeout(&mut self, cx: &mut Context<'_>) -> Result<(), axum::Error> {
-        if let Some(timeout) = self.send_timeout {
-            let deadline = self
-                .send_deadline
-                .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
-            if deadline.as_mut().poll(cx).is_ready() {
-                self.fused = true;
-                return Err(axum::Error::new(std::io::Error::from(
-                    std::io::ErrorKind::TimedOut,
-                )));
-            }
-        }
-        Ok(())
+    /// Bounds [`Self::close_result`] from its send through the peer's close.
+    pub(crate) fn set_close_timeout(&mut self, timeout: Duration) {
+        self.close_timeout = Some(timeout);
     }
 
     pub async fn send(&mut self, msg: Message) -> Result<(), axum::Error> {
@@ -99,9 +83,6 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
             return Poll::Ready(None);
         }
         loop {
-            if self.send_deadline.is_some() {
-                self.poll_send_timeout(cx)?;
-            }
             if let Poll::Ready(msg) = self.inner.poll_next_unpin(cx) {
                 if self.ping_state.is_none() {
                     self.next_ping
@@ -126,7 +107,6 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
 
             if let Some((sent, id)) = self.ping_state {
                 if !sent {
-                    self.poll_send_timeout(cx)?;
                     ready!(self.inner.poll_ready_unpin(cx))?;
                     self.inner
                         .start_send_unpin(Message::Ping((u64::to_be_bytes(id).to_vec()).into()))?;
@@ -134,7 +114,6 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
                     self.ping_state = Some((true, id));
                 }
                 ready!(self.inner.poll_flush_unpin(cx))?;
-                self.send_deadline = None;
             }
 
             ready!(self.next_ping.as_mut().poll(cx));
@@ -178,7 +157,7 @@ impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
                 reason: truncate_close_reason(e.to_string()),
             },
         };
-        let timeout = self.send_timeout;
+        let timeout = self.close_timeout;
         let close = async {
             self.send(Message::Close(Some(frame)))
                 .await
@@ -221,9 +200,7 @@ impl<S: rpc_toolkit::WebSocketTransport> Sink<Message> for WebSocket<S> {
     type Error = axum::Error;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        this.poll_send_timeout(cx)?;
-        this.inner.poll_ready_unpin(cx)
+        self.get_mut().inner.poll_ready_unpin(cx)
     }
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
@@ -237,19 +214,11 @@ impl<S: rpc_toolkit::WebSocketTransport> Sink<Message> for WebSocket<S> {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        this.poll_send_timeout(cx)?;
-        let result = ready!(this.inner.poll_flush_unpin(cx));
-        this.send_deadline = None;
-        Poll::Ready(result)
+        self.get_mut().inner.poll_flush_unpin(cx)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        this.poll_send_timeout(cx)?;
-        let result = ready!(this.inner.poll_close_unpin(cx));
-        this.send_deadline = None;
-        Poll::Ready(result)
+        self.get_mut().inner.poll_close_unpin(cx)
     }
 }
 

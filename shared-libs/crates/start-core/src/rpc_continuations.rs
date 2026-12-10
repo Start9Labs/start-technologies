@@ -12,6 +12,7 @@ use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{Future, FutureExt, Stream, TryStreamExt};
 use imbl_value::InternedString;
+use rpc_toolkit::WriteStallTimeout;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use crate::middleware::auth::session::ContinuationAdmission;
@@ -206,7 +207,7 @@ impl WebSocketHandler {
                 ws.read_buffer_size(2048)
                     .write_buffer_size(0)
                     .max_frame_size(incoming.get()),
-                Some(Duration::from_secs(15)),
+                Some(rpc_toolkit::WebSocketOptions::default().send_timeout),
             ),
             WebSocketPolicy::Authenticated => (ws, None),
         };
@@ -218,18 +219,20 @@ impl WebSocketHandler {
         ws.on_upgrade(move |socket: AxumWebSocket| WebSocketFuture {
             kill: self.kill,
             fut: async move {
-                let socket: rpc_toolkit::BoxWebSocket = match admission {
-                    Some(admission) => {
-                        match admission.accept(Box::new(socket), incoming, &guid).await {
-                            Ok(socket) => Box::new(socket),
-                            Err(_) => return,
-                        }
-                    }
+                let socket: rpc_toolkit::BoxWebSocket = match send_timeout {
+                    Some(timeout) => Box::new(WriteStallTimeout::new(socket, timeout)),
                     None => Box::new(socket),
+                };
+                let socket: rpc_toolkit::BoxWebSocket = match admission {
+                    Some(admission) => match admission.accept(socket, incoming, &guid).await {
+                        Ok(socket) => Box::new(socket),
+                        Err(_) => return,
+                    },
+                    None => socket,
                 };
                 let mut socket = WebSocket::new(socket);
                 if let Some(timeout) = send_timeout {
-                    socket.set_send_timeout(timeout);
+                    socket.set_close_timeout(timeout);
                 }
                 (self.callback)(socket).await;
             }

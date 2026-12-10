@@ -85,6 +85,7 @@ yasi = { path = "../yasi", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 
 [[example]]

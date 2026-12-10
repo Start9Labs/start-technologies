@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{ready, Poll, Waker};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -13,7 +15,7 @@ use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use imbl_value::imbl::Vector;
 use imbl_value::Value;
 use serde::Serialize;
-use tokio::time::Instant;
+use tokio::time::{Instant, Sleep};
 use tokio_stream::StreamMap;
 use yajrc::{Id, RpcError};
 
@@ -36,7 +38,7 @@ pub struct WebSocketOptions {
     pub stream_buffer_capacity: NonZeroUsize,
     /// Maximum inbound logical message size; also bounds raw frames without an upgrader.
     pub max_message_size: NonZeroUsize,
-    /// Deadline for each socket write or flush.
+    /// Longest a socket write may go without the transport accepting a wire message.
     pub send_timeout: Duration,
 }
 
@@ -69,6 +71,110 @@ impl<T> WebSocketTransport for T where
 /// A connection-owned transport supplied by a WebSocket upgrader.
 pub type BoxWebSocket = Box<dyn WebSocketTransport>;
 
+/// Fails a write once the transport accepts nothing for the timeout, then ends the stream.
+///
+/// Progress is a readiness, flush or close poll of the wrapped transport completing.
+/// Wrap the raw socket beneath any adapter that splits logical messages into bounded
+/// wire messages; a single wire message is bounded by its total write time.
+pub struct WriteStallTimeout<S> {
+    inner: S,
+    timeout: Duration,
+    deadline: Option<Pin<Box<Sleep>>>,
+    timed_out: bool,
+    reader: Option<Waker>,
+}
+
+fn stalled_write() -> axum::Error {
+    axum::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut))
+}
+
+impl<S> WriteStallTimeout<S> {
+    pub fn new(inner: S, timeout: Duration) -> Self {
+        Self {
+            inner,
+            timeout,
+            deadline: None,
+            timed_out: false,
+            reader: None,
+        }
+    }
+
+    fn poll_progress(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        poll: impl FnOnce(&mut S, &mut std::task::Context<'_>) -> Poll<Result<(), axum::Error>>,
+    ) -> Poll<Result<(), axum::Error>> {
+        if !self.timed_out {
+            if let Poll::Ready(result) = poll(&mut self.inner, cx) {
+                self.deadline = None;
+                return Poll::Ready(result);
+            }
+            let timeout = self.timeout;
+            ready!(self
+                .deadline
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)))
+                .poll_unpin(cx));
+            self.timed_out = true;
+            if let Some(reader) = self.reader.take() {
+                reader.wake();
+            }
+        }
+        Poll::Ready(Err(stalled_write()))
+    }
+}
+
+impl<S: Stream + Unpin> Stream for WriteStallTimeout<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.timed_out {
+            return Poll::Ready(None);
+        }
+        this.reader = Some(cx.waker().clone());
+        this.inner.poll_next_unpin(cx)
+    }
+}
+
+impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for WriteStallTimeout<S> {
+    type Error = axum::Error;
+
+    fn poll_ready(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_ready_unpin(cx))
+    }
+
+    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
+        let this = self.get_mut();
+        if this.timed_out {
+            return Err(stalled_write());
+        }
+        this.inner.start_send_unpin(message)
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_flush_unpin(cx))
+    }
+
+    fn poll_close(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_close_unpin(cx))
+    }
+}
+
 /// The context and message transport admitted after a successful handshake.
 pub struct UpgradedWebSocket<C: Context> {
     /// Connection-scoped state made available to RPC middleware and handlers.
@@ -87,11 +193,12 @@ pub trait WebSocketUpgrader<C: Context>: Send + Sync + 'static {
     fn request_context(&self, context: &C) -> C;
 
     /// Returns admitted context and transport; an error closes the connection.
+    /// The socket already bounds stalled writes by `send_timeout`.
     fn upgrade(
         &self,
         context: Arc<C>,
         request: axum::http::request::Parts,
-        socket: WebSocket,
+        socket: BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<C>, axum::Error>>;
 }
@@ -181,7 +288,9 @@ impl<C: Context> WebSocketServer<C> {
                 .write_buffer_size(0)
                 .max_message_size(wire_limit.get())
                 .max_frame_size(wire_limit.get())
-                .on_upgrade(move |socket| async move {
+                .on_upgrade(move |socket: WebSocket| async move {
+                    let socket: BoxWebSocket =
+                        Box::new(WriteStallTimeout::new(socket, options.send_timeout));
                     let mut connection_server = server.server;
                     let admitted = match server.upgrader {
                         Some(upgrader) => {
@@ -201,7 +310,7 @@ impl<C: Context> WebSocketServer<C> {
                         }
                         None => UpgradedWebSocket {
                             context: socket_context,
-                            socket: Box::new(socket),
+                            socket,
                         },
                     };
                     let mut connection = Connection::new(
@@ -311,7 +420,7 @@ impl<C: Context> Connection<C> {
                     match message {
                         Some(Ok(Message::Text(text))) => self.receive_text(&text).await?,
                         Some(Ok(Message::Ping(_))) => {
-                            tokio::time::timeout(self.options.send_timeout, self.socket.flush()).await.map_err(|_| ())?.map_err(|_| ())?;
+                            self.socket.flush().await.map_err(|_| ())?;
                         }
                         Some(Ok(Message::Pong(_))) => (),
                         Some(Ok(Message::Binary(_))) => {
@@ -347,10 +456,7 @@ impl<C: Context> Connection<C> {
     }
 
     async fn send_message(&mut self, message: Message) -> Result<(), ()> {
-        tokio::time::timeout(self.options.send_timeout, self.socket.send(message))
-            .await
-            .map_err(|_| ())?
-            .map_err(|_| ())
+        self.socket.send(message).await.map_err(|_| ())
     }
 
     async fn send_replies(

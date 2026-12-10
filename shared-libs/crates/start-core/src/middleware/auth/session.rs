@@ -185,7 +185,7 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
         &self,
         context: Arc<C>,
         parts: http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<C>, axum::Error>> {
         async move {

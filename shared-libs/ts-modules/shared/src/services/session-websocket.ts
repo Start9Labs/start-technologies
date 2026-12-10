@@ -300,11 +300,7 @@ export function sessionWebSocketConstructor(
       this.queuedBytes += length
       this.writer = this.writer
         .then(async () => {
-          const signal = AbortSignal.any([
-            this.lifetime.signal,
-            AbortSignal.timeout(profile.writeTimeoutMs),
-          ])
-          signal.throwIfAborted()
+          this.lifetime.signal.throwIfAborted()
           const bytes =
             payload instanceof Blob
               ? new Uint8Array(await payload.arrayBuffer())
@@ -322,6 +318,10 @@ export function sessionWebSocketConstructor(
             offset < message.length;
             offset += profile.maxPlaintextBytes
           ) {
+            const signal = AbortSignal.any([
+              this.lifetime.signal,
+              AbortSignal.timeout(profile.writeTimeoutMs),
+            ])
             signal.throwIfAborted()
             const encrypted = await this.cipher!.write(
               message.subarray(offset, offset + profile.maxPlaintextBytes),

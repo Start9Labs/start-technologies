@@ -9,7 +9,7 @@ use rpc_toolkit::yajrc::{GenericRpcMethod, RpcError};
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::{WRITE_TIMEOUT, connect};
+use super::connect;
 use crate::prelude::Value;
 use crate::sign::session::{PeerIdentity, Target};
 use crate::sign::{AnyVerifyingKey, Signer};
@@ -123,8 +123,7 @@ impl Client {
         *connection = None;
         let (peer, socket) =
             connect(&self.network, signer, url, address, Target::Rpc, headers).await?;
-        let mut socket = WebSocket::new(socket);
-        socket.set_send_timeout(WRITE_TIMEOUT);
+        let socket = WebSocket::new(socket);
         let (writer, reader) = socket.split();
         let writer = writer
             .sink_map_err(|error| Error::new(error, ErrorKind::Network))
