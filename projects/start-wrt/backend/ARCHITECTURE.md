@@ -323,14 +323,17 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 
 | Module        | Holds                                                                                                                                                      |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.rs`   | The JSON config and its validation: listen address, optional interface, query method, servers                                                              |
+| `config.rs`   | The JSON config and its validation: listen address, optional interface, query method, DNSSEC mode, servers                                                 |
 | `listen.rs`   | The UDP and TCP listeners                                                                                                                                  |
 | `lib.rs`      | `Forwarder::answer`: decodes a query, picks the answer, writes SERVFAIL, FORMERR and truncated replies itself                                              |
 | `methods.rs`  | `fastest` (every server at once), `in_order`, and `random` (a shuffled `in_order`), each with per-server timeouts                                          |
 | `upstream.rs` | One hickory-net exchange or vendored DNSCrypt client per server; plain DNS retries a truncated UDP answer over TCP; every answer gets the client's ID back |
 | `bind.rs`     | `BoundProvider`, the hickory `RuntimeProvider` that binds every upstream socket to the configured interface                                                |
+| `validate.rs` | `Pool`, the list's servers and method as a hickory `DnsHandle`, and `Validator`, which checks answers through hickory's `DnssecDnsHandle`                  |
 
 A query reaches the servers with its flags and EDNS record intact. NOERROR and NXDOMAIN are final; any other answer, an error or a timeout moves on to the next server. When no server gives a final answer, the client gets the last answer received, else SERVFAIL. A missing interface fails the socket, so nothing is sent unbound.
+
+With `dnssec` set to `check` or `enforce`, a query without the CD bit goes through `Validator` once `/var/state/dnsmasqsec` shows that the clock has synchronized. Hickory adds the DO bit, fetches the keys that the chain needs through the same `Pool`, and marks each record Secure, Insecure, Bogus or Indeterminate against the built-in root anchors. A Bogus or Indeterminate answer becomes SERVFAIL under `enforce` and loses the AD bit under `check`. A proven answer carries the AD bit when the client set DO or AD, and a client without DO gets no RRSIG, NSEC or NSEC3 records that it did not ask for.
 
 `ctrl` writes one config file per instance into `/etc/startwrt-dnsfwd/`: `system` on `127.0.0.1:5300` for the WAN list, and `profile_<iface>` on `127.0.0.1:5300+VLAN` for a profile with its own servers or a VPN-routed profile, bound to the VPN. `/etc/init.d/startwrt-dnsfwd` runs one procd instance per file, and its `reload` restarts the instances whose file changed. `dns.rs` writes the JSON with its own serde structs rather than depending on the crate, so the forwarder's TLS dependencies stay out of `startwrt`; change both sides together.
 

@@ -12,7 +12,22 @@ pub struct Config {
     #[serde(default)]
     pub interface: Option<String>,
     pub method: Method,
+    #[serde(default)]
+    pub dnssec: Dnssec,
     pub servers: Vec<Server>,
+}
+
+/// What the forwarder does with an answer whose DNSSEC signatures fail.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dnssec {
+    /// Answers pass through unchecked.
+    #[default]
+    Off,
+    /// A failed answer still reaches the client, without the AD bit.
+    Check,
+    /// A failed answer becomes SERVFAIL.
+    Enforce,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

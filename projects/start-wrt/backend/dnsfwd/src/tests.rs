@@ -1,3 +1,5 @@
+mod dnssec;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -10,7 +12,7 @@ use hickory_net::proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use crate::config::{Config, Method, Server, Transport};
+use crate::config::{Config, Dnssec, Method, Server, Transport};
 use crate::Forwarder;
 
 #[derive(Clone, Default)]
@@ -156,6 +158,7 @@ fn query(id: u16) -> Message {
 
 fn forwarder(method: Method, interface: Option<&str>, servers: Vec<Server>) -> Forwarder {
     Forwarder::new(&Config {
+        dnssec: Dnssec::Off,
         listen: "127.0.0.1:0".parse().unwrap(),
         interface: interface.map(String::from),
         method,

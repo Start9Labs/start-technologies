@@ -6,17 +6,24 @@ pub mod config;
 mod listen;
 mod methods;
 mod upstream;
+mod validate;
 
+use std::path::Path;
+use std::sync::Arc;
+
+use hickory_net::proto::dnssec::TrustAnchors;
 use hickory_net::proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
 
 pub use crate::bind::BoundProvider;
-use crate::config::{Config, Method};
+use crate::config::{Config, Dnssec};
 pub use crate::listen::serve;
-use crate::upstream::{tls_config, Error, Upstream};
+use crate::upstream::{tls_config, Error, Upstream, CLOCK_TRUSTED};
+use crate::validate::{Outcome, Pool, Validator};
 
 pub struct Forwarder {
-    upstreams: Vec<Upstream>,
-    method: Method,
+    pool: Pool,
+    validator: Option<Validator>,
+    clock_trusted: fn() -> bool,
 }
 
 /// UDP payload size advertised in replies that the forwarder writes itself.
@@ -24,15 +31,32 @@ const EDNS_PAYLOAD: u16 = 1232;
 
 impl Forwarder {
     pub fn new(config: &Config) -> Result<Self, Error> {
+        Self::build(config, Arc::new(TrustAnchors::default()), || {
+            Path::new(CLOCK_TRUSTED).exists()
+        })
+    }
+
+    fn build(
+        config: &Config,
+        anchors: Arc<TrustAnchors>,
+        clock_trusted: fn() -> bool,
+    ) -> Result<Self, Error> {
         let provider = BoundProvider::new(config.interface.as_deref());
         let tls = tls_config()?;
-        Ok(Self {
+        let pool = Pool {
             upstreams: config
                 .servers
                 .iter()
                 .map(|server| Upstream::new(server.clone(), provider.clone(), tls.clone()))
                 .collect::<Result<_, _>>()?,
             method: config.method,
+        };
+        let validator = (config.dnssec != Dnssec::Off)
+            .then(|| Validator::new(pool.clone(), config.dnssec, anchors));
+        Ok(Self {
+            pool,
+            validator,
+            clock_trusted,
         })
     }
 
@@ -50,7 +74,14 @@ impl Forwarder {
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        let answer = match methods::resolve(&self.upstreams, self.method, &query).await {
+        if let Some(validator) = self.validator(&query) {
+            match validator.answer(&query).await {
+                Outcome::Answer(answer) => return encode(&query, answer, udp),
+                Outcome::ServFail => return reply(&query, ResponseCode::ServFail, false),
+                Outcome::Unchecked => {}
+            }
+        }
+        let answer = match methods::resolve(&self.pool.upstreams, self.pool.method, &query).await {
             Some(answer) => answer,
             None => return reply(&query, ResponseCode::ServFail, false),
         };
@@ -59,6 +90,23 @@ impl Forwarder {
         }
         Some(answer)
     }
+
+    /// The validator for a query, unless the client disabled checking or the clock is unsynced.
+    fn validator(&self, query: &Message) -> Option<&Validator> {
+        let validator = self.validator.as_ref()?;
+        (!query.metadata.checking_disabled
+            && query.queries.len() == 1
+            && (self.clock_trusted)())
+        .then_some(validator)
+    }
+}
+
+fn encode(query: &Message, answer: Message, udp: bool) -> Option<Vec<u8>> {
+    let answer = answer.to_vec().ok()?;
+    if udp && answer.len() > usize::from(query.max_payload()) {
+        return reply(query, ResponseCode::NoError, true);
+    }
+    Some(answer)
 }
 
 fn reply(query: &Message, code: ResponseCode, truncated: bool) -> Option<Vec<u8>> {

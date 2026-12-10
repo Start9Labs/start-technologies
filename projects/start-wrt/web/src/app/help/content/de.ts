@@ -203,7 +203,7 @@ Leiten Sie ein VPN durch ein anderes für zusätzliche Privatsphäre. Ihr Datenv
 Laden Sie eine WireGuard-Konfigurationsdatei von Ihrem VPN-Anbieter (Mullvad, ProtonVPN, IVPN usw.) hoch, um einen neuen VPN-Client zu erstellen.`,
   '/outbound/vpn': `## Ausgehende VPNs
 
-<details><summary>Bezeichnung</summary> Ein einprägsamer Name zur Identifizierung dieser VPN-Verbindung. Verwenden Sie etwas Aussagekräftiges wie „Mullvad Schweden“ oder „Arbeits-VPN“. </details> <details><summary>Verbindet sich über</summary> Wie dieses VPN seinen eigenen VPN-Server erreicht:<ul><li><b>Internet:</b> Direkt über das Internet.</li><li><b>Ein weiteres VPN:</b> Durch den Tunnel des anderen VPN, für zusätzliche Privatsphäre. Ihr Datenverkehr wird mehrfach verschlüsselt, läuft über mehrere Server und gelangt dann vom Server dieses VPN ins Internet.</li></ul><b>Hinweis:</b> Das Verketten von VPNs erhöht die Latenz und kann die Geschwindigkeit verringern. </details> <details><summary>DNS</summary> Die DNS-Server, die die über dieses VPN gerouteten Profile verwenden, wenn sie ihr DNS vom System übernehmen. Ihre Anfragen laufen immer durch den Tunnel, und fallen diese Server aus, schlagen Namensauflösungen fehl, statt an andere Server zu gehen.<ul><li>Mindestens ein Server muss eingeschaltet sein.</li><li>Wenn Sie den letzten Server entfernen, tritt 1.1.1.1 von Cloudflare über DoT an seine Stelle, oder dessen IPv6-Adresse 2606:4700:4700::1111, wenn der Tunnel keine IPv4-Adresse hat.</li><li>Die Methode und die Einstellungen jedes Servers funktionieren wie in WAN-Einstellungen › DNS.</li></ul> </details> <details><summary>Verbindungspfad</summary> Zeigt die verschlüsselten Tunnel, durch die Ihr Datenverkehr auf dem Weg ins Internet läuft. Jeder Tunnel beginnt am Router und endet an seinem VPN-Server. Wenn dieses VPN über ein anderes verbindet, verläuft sein Tunnel innerhalb des anderen: Der Server jenes VPN öffnet den äußeren Tunnel und leitet den inneren an den Server dieses VPN weiter, wo Ihr Datenverkehr ins Internet gelangt.</details>`,
+<details><summary>Bezeichnung</summary> Ein einprägsamer Name zur Identifizierung dieser VPN-Verbindung. Verwenden Sie etwas Aussagekräftiges wie „Mullvad Schweden“ oder „Arbeits-VPN“. </details> <details><summary>Verbindet sich über</summary> Wie dieses VPN seinen eigenen VPN-Server erreicht:<ul><li><b>Internet:</b> Direkt über das Internet.</li><li><b>Ein weiteres VPN:</b> Durch den Tunnel des anderen VPN, für zusätzliche Privatsphäre. Ihr Datenverkehr wird mehrfach verschlüsselt, läuft über mehrere Server und gelangt dann vom Server dieses VPN ins Internet.</li></ul><b>Hinweis:</b> Das Verketten von VPNs erhöht die Latenz und kann die Geschwindigkeit verringern. </details> <details><summary>DNS</summary> Die DNS-Server, die die über dieses VPN gerouteten Profile verwenden, wenn sie ihr DNS vom System übernehmen. Ihre Anfragen laufen immer durch den Tunnel, und fallen diese Server aus, schlagen Namensauflösungen fehl, statt an andere Server zu gehen.<ul><li>Mindestens ein Server muss eingeschaltet sein.</li><li>Wenn Sie den letzten Server entfernen, tritt 1.1.1.1 von Cloudflare über DoT an seine Stelle, oder dessen IPv6-Adresse 2606:4700:4700::1111, wenn der Tunnel keine IPv4-Adresse hat.</li><li>Die Methode, die DNSSEC-Einstellung und die Einstellungen jedes Servers funktionieren wie in WAN-Einstellungen › DNS.</li></ul> </details> <details><summary>Verbindungspfad</summary> Zeigt die verschlüsselten Tunnel, durch die Ihr Datenverkehr auf dem Weg ins Internet läuft. Jeder Tunnel beginnt am Router und endet an seinem VPN-Server. Wenn dieses VPN über ein anderes verbindet, verläuft sein Tunnel innerhalb des anderen: Der Server jenes VPN öffnet den äußeren Tunnel und leitet den inneren an den Server dieses VPN weiter, wo Ihr Datenverkehr ins Internet gelangt.</details>`,
   '/outbound/dialog': `## Ausgehende VPNs
 
 VPN-Clients stellen eine ausgehende Verbindung zu einem VPN-Server her und ermöglichen es Geräten, Daten so zu senden und zu empfangen, als wären sie direkt mit dem privaten Netzwerk verbunden. Verbirgt Ihre IP-Adresse, umgeht geografische Beschränkungen und schützt sensible Daten in öffentlichen Wi-Fi-Netzwerken.
@@ -225,6 +225,7 @@ Wie dieses VPN seinen eigenen VPN-Server erreicht: direkt über das Internet ode
 Die DNS-Server, die die über dieses VPN gerouteten Profile verwenden, wenn sie ihr DNS vom System übernehmen. Ihre Anfragen laufen immer durch den Tunnel, und fallen diese Server aus, schlagen Namensauflösungen fehl, statt an andere Server zu gehen.
 
 -   Die DNS-Server, die die \`DNS =\`-Zeile der Konfigurationsdatei nennt, füllen die Liste als unverschlüsselte DNS-Server. Sie können sie bearbeiten, Server hinzufügen und Server entfernen, wie in WAN-Einstellungen › DNS.
+-   Die Methode, die DNSSEC-Einstellung und die Einstellungen jedes Servers funktionieren wie in WAN-Einstellungen › DNS.
 -   Nennt die Konfigurationsdatei keine, oder entfernen Sie den letzten Server, füllt 1.1.1.1 von Cloudflare über DoT die Liste, oder dessen IPv6-Adresse 2606:4700:4700::1111, wenn der Tunnel keine IPv4-Adresse hat.
 -   **VPN hinzufügen** erfordert mindestens einen eingeschalteten Server.`,
   '/profiles': `## Profile
@@ -294,7 +295,8 @@ Dieser Abschnitt ist deaktiviert, wenn der WAN-Zugriff auf „Keiner“ gesetzt 
 **Benutzerdefiniert** gibt diesem Profil eine eigene Serverliste, die es anstelle der Server des Systems und des VPN verwendet. Ein Profil, das über ein VPN geroutet wird, erreicht sie durch den Tunnel.
 
 -   **Methode:** **Am schnellsten** fragt alle aktivierten Server gleichzeitig und verwendet die erste Antwort. **Der Reihe nach** fragt einen Server nach dem anderen, oben in der Liste beginnend, und wechselt zum nächsten Server, wenn ein Server ausfällt oder sein Zeitlimit abläuft. **Zufällig** fragt einen Server nach dem anderen, wie bei „Der Reihe nach“, aber für jede Anfrage in einer neuen zufälligen Reihenfolge.
--   **Server:** Wählen Sie **DNS-Server hinzufügen**, um die Server eines Anbieters, einen DNSCrypt-Server oder einen eigenen Server hinzuzufügen. Ziehen Sie einen Server, um seine Position in der Liste zu ändern, oder schalten Sie einen Server aus, um ihn zu behalten, ohne ihn zu verwenden. Protokoll, Zertifikatsname, Pfad, Relays und Zeitlimit jedes Servers funktionieren wie in WAN-Einstellungen › DNS.`,
+-   **DNS-Server:** Wählen Sie **DNS-Server hinzufügen**, um die Server eines Anbieters, einen DNSCrypt-Server oder einen eigenen Server hinzuzufügen. Ziehen Sie einen Server, um seine Position in der Liste zu ändern, oder schalten Sie einen Server aus, um ihn zu behalten, ohne ihn zu verwenden. Protokoll, Zertifikatsname, Pfad, Relays und Zeitlimit jedes Servers funktionieren wie in WAN-Einstellungen › DNS.
+-   **DNSSEC:** Ob der Router die Signaturen der Antworten dieses Profils prüft und was er tut, wenn die Prüfung fehlschlägt. Die Modi funktionieren wie in WAN-Einstellungen › DNS.`,
   '/profiles/blackout': `## Profile – Sperrzeiten
 
 Eine Sperrzeit blockiert während des angegebenen Zeitraums den WAN-Zugriff (Internet) für alle Geräte in diesem Profil. Außerhalb der Sperrzeiten gelten die normalen WAN-Zugriffsregeln des Profils.
@@ -421,7 +423,7 @@ DNS (Domain Name System) übersetzt Domainnamen in IP-Adressen.
 -   **Der Reihe nach:** Einen Server nach dem anderen fragen, oben in der Liste beginnend, und zum nächsten Server wechseln, wenn ein Server ausfällt oder sein Zeitlimit abläuft.
 -   **Zufällig:** Einen Server nach dem anderen fragen, wie bei „Der Reihe nach“, aber für jede Anfrage in einer neuen zufälligen Reihenfolge.
 
-### Server
+### DNS-Server
 
 Wählen Sie **DNS-Server hinzufügen**, um die Server von Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad oder LibreDNS oder einen eigenen Server hinzuzufügen. Ziehen Sie einen Server, um seine Position in der Liste zu ändern, oder schalten Sie einen Server aus, um ihn zu behalten, ohne ihn zu verwenden.
 
@@ -430,7 +432,17 @@ Wählen Sie **DNS-Server hinzufügen**, um die Server von Cloudflare, Google, Qu
 -   **Relays:** Bei einem DNSCrypt-Server fragt **Aus** den Server direkt. **Automatisch** sendet jede Anfrage über ein Relay aus der DNSCrypt-Relay-Liste, sodass der Server Ihre Adresse nie sieht. **Ausgewählt** verwendet nur die Relays, die Sie auswählen. Nicht jeder DNSCrypt-Server nimmt weitergeleitete Anfragen an.
 -   **Zertifikatsname:** Der Name, den das Zertifikat eines verschlüsselten Servers tragen muss. Bleibt das Feld leer, muss das Zertifikat die Adresse des Servers tragen.
 -   **Pfad:** Der DoH-Anfragepfad. Bleibt das Feld leer, ist es \`/dns-query\`.
--   **Zeitlimit (ms):** Wie lange auf den Server gewartet wird, bevor er aufgegeben wird.`,
+-   **Zeitlimit (ms):** Wie lange auf den Server gewartet wird, bevor er aufgegeben wird.
+
+### DNSSEC
+
+Mit DNSSEC signiert der Inhaber einer Domain deren DNS-Einträge, sodass der Router prüfen kann, ob eine Antwort die ist, die der Inhaber veröffentlicht hat. Viele Domains sind nicht signiert, und ihre Antworten werden nie blockiert.
+
+-   **Nicht prüfen:** Antworten werden ungeprüft weitergegeben. Geräte, die DNSSEC selbst prüfen, erhalten weiterhin die Signaturen, die sie brauchen.
+-   **Prüfen, nicht blockieren:** Der Router prüft jede Antwort. Eine Antwort, die die Prüfung nicht besteht, erreicht das Gerät trotzdem, aber ohne die Kennzeichnung als authentifiziert, und der Router schreibt den Fehler in sein Protokoll. Mit diesem Modus finden Sie heraus, welche Domains „Erzwingen“ blockieren würde, bevor Sie „Erzwingen“ einschalten.
+-   **Erzwingen:** Der Router prüft jede Antwort und blockiert eine Antwort, die die Prüfung nicht besteht oder die er nicht prüfen kann. Das Gerät erhält dann einen Fehler statt einer möglicherweise gefälschten Adresse. Eine Domain mit fehlerhaften Signaturen ist nicht erreichbar, bis ihr Inhaber sie korrigiert.
+
+Die Prüfung beginnt, sobald die Uhr des Routers synchronisiert ist, weil Signaturen nur zwischen festgelegten Daten gültig sind. Für die Prüfung fragt der Router die Server auch nach den Schlüsseln der Domain, daher dauert die erste Abfrage einer signierten Domain etwas länger. Ein Server, der DNSSEC-Einträge verwirft, lässt unter „Erzwingen“ jede Abfrage scheitern, auch die nicht signierter Domains, weil der Router dann nicht nachweisen kann, dass eine Domain nicht signiert ist. Ein Gerät, das ungeprüfte Antworten anfordert, wie DNSSEC es erlaubt, erhält sie in jedem Modus.`,
   '/wan/dynamic-dns': `## WAN – Dynamisches DNS
 
 ### Dynamisches DNS

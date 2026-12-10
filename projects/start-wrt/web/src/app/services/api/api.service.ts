@@ -376,6 +376,7 @@ export type DnsListServer = Bindings.DnsListServer
 export type DnsList = Bindings.DnsList
 
 export type DnsMethod = Bindings.DnsMethod
+export type DnsDnssec = Bindings.DnsDnssec
 
 export type DnsTransport = Bindings.DnsTransport
 

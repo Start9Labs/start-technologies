@@ -479,6 +479,19 @@ export const DiskState: z.ZodObject<{
 }).meta({
   id: 'DiskState',
 })
+
+/**
+ * What a list's forwarder does with answers whose DNSSEC signatures fail.
+ */
+export const DnsDnssec: z.ZodEnum<{
+  off: 'off'
+  check: 'check'
+  enforce: 'enforce'
+}> = /* @__PURE__ */ z.enum(['off', 'check', 'enforce']).meta({
+  id: 'DnsDnssec',
+  description:
+    "What a list's forwarder does with answers whose DNSSEC signatures fail.",
+})
 export const DnsMethod: z.ZodEnum<{
   fastest: 'fastest'
   in_order: 'in_order'
@@ -3248,10 +3261,12 @@ export const ConfigCheck: z.ZodObject<{
 export const DnsList: z.ZodObject<{
   enabled: z.ZodBoolean
   method: typeof DnsMethod
+  dnssec: z.ZodCodec<z.ZodOptional<typeof DnsDnssec>, typeof DnsDnssec>
   servers: z.ZodArray<typeof DnsListServer>
 }> = /* @__PURE__ */ object({
   enabled: z.boolean(),
   method: DnsMethod,
+  dnssec: wire(DnsDnssec.optional(), DnsDnssec),
   servers: z.array(DnsListServer),
 }).meta({
   id: 'DnsList',
@@ -3363,10 +3378,12 @@ export const VpnServers: z.ZodObject<{
 export const WanDnsResponse: z.ZodObject<{
   mode: typeof DnsMode
   method: typeof DnsMethod
+  dnssec: typeof DnsDnssec
   servers: z.ZodArray<typeof DnsListServer>
 }> = /* @__PURE__ */ object({
   mode: DnsMode,
   method: DnsMethod,
+  dnssec: DnsDnssec,
   servers: z.array(DnsListServer),
 }).meta({
   id: 'WanDnsResponse',
@@ -3375,10 +3392,12 @@ export const WanDnsResponse: z.ZodObject<{
 export const WanDnsSetRequest: z.ZodObject<{
   mode: typeof DnsMode
   method: typeof DnsMethod
+  dnssec: z.ZodCodec<z.ZodOptional<typeof DnsDnssec>, typeof DnsDnssec>
   servers: z.ZodArray<typeof DnsListServer>
 }> = /* @__PURE__ */ object({
   mode: DnsMode,
   method: DnsMethod,
+  dnssec: wire(DnsDnssec.optional(), DnsDnssec),
   servers: z.array(DnsListServer),
 }).meta({
   id: 'WanDnsSetRequest',

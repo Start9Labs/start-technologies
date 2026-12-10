@@ -745,6 +745,7 @@ async fn move_dns_to_lists(root: &Path) -> Result<(), Error> {
         let list = DnsList {
             enabled: !servers.is_empty(),
             method: Default::default(),
+            dnssec: Default::default(),
             servers,
         };
         dns_list::write_list(&mut cfgs, &name, &list)?;
