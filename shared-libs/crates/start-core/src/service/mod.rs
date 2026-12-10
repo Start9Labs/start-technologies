@@ -602,7 +602,7 @@ impl Service {
                         if let Ok(service) = Self::install(
                             ctx.clone(),
                             s9pk,
-                            &s9pk_path,
+                            &new_s9pk,
                             &None,
                             init_kind,
                             None::<Never>,
@@ -624,31 +624,31 @@ impl Service {
                 match async {
                     let s9pk = S9pk::open(s9pk_path, Some(id)).await?;
                     ctx.db
-                        .mutate({
-                            |db| {
-                                db.as_public_mut()
-                                    .as_package_data_mut()
-                                    .as_idx_mut(id)
-                                    .or_not_found(id)?
-                                    .as_state_info_mut()
-                                    .map_mutate(|s| {
-                                        if let PackageState::Updating(UpdatingState {
-                                            manifest,
-                                            ..
-                                        }) = s
-                                        {
-                                            Ok(PackageState::Installed(InstalledState { manifest }))
-                                        } else {
-                                            Err(Error::new(
-                                                eyre!(
-                                                    "{}",
-                                                    t!("service.mod.race-condition-detected")
-                                                ),
-                                                ErrorKind::Database,
-                                            ))
-                                        }
-                                    })
-                            }
+                        .mutate(|db| {
+                            let installed = db
+                                .as_public_mut()
+                                .as_package_data_mut()
+                                .as_idx_mut(id)
+                                .or_not_found(id)?
+                                .as_state_info_mut()
+                                .map_mutate(|state| {
+                                    if let PackageState::Updating(UpdatingState {
+                                        manifest, ..
+                                    }) = state
+                                    {
+                                        Ok(PackageState::Installed(InstalledState { manifest }))
+                                    } else {
+                                        Err(Error::new(
+                                            eyre!("{}", t!("service.mod.race-condition-detected")),
+                                            ErrorKind::Database,
+                                        ))
+                                    }
+                                })?;
+                            crate::smtp::finish_installation(
+                                db,
+                                id,
+                                installed.as_manifest(ManifestPreference::Old).smtp,
+                            )
                         })
                         .await
                         .result?;
@@ -678,68 +678,64 @@ impl Service {
                 }
             }
             PackageStateMatchModelRef::Removing(_) | PackageStateMatchModelRef::Restoring(_) => {
-                if let Ok(s9pk) = S9pk::open(s9pk_path, Some(id)).await.map_err(|e| {
-                    tracing::error!("Error opening s9pk for removal: {e}");
-                    tracing::debug!("{e:?}")
-                }) {
-                    let err_state = |e: Error| async move {
-                        let e = e.into();
-                        ctx.db
-                            .mutate(move |db| {
-                                if let Some(pde) =
-                                    db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
-                                {
-                                    pde.as_state_info_mut().map_mutate(|s| {
-                                        Ok(PackageState::Installed(InstalledState {
-                                            manifest: s
-                                                .as_manifest(ManifestPreference::Old)
-                                                .clone(),
-                                        }))
-                                    })?;
-                                    pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                                }
-                                Ok(())
-                            })
-                            .await
-                            .result
-                    };
-                    match Self::new(
-                        ctx.clone(),
-                        s9pk,
-                        Guid::new(),
-                        None,
-                        None::<MountGuard>,
-                        None,
-                    )
-                    .await
-                    {
-                        Ok(service) => match async {
+                let removal_error = match S9pk::open(s9pk_path, Some(id)).await {
+                    Ok(s9pk) => {
+                        let result = async {
+                            let service = Self::new(
+                                ctx.clone(),
+                                s9pk,
+                                Guid::new(),
+                                None,
+                                None::<MountGuard>,
+                                None,
+                            )
+                            .await?;
                             service
                                 .uninstall(ExitParams::uninstall(), false)
                                 .await?
                                 .await
                         }
-                        .await
-                        {
+                        .await;
+                        match result {
+                            Ok(()) => return Ok(None),
                             Err(e) => {
                                 tracing::error!("Error uninstalling service: {e}");
                                 tracing::debug!("{e:?}");
-                                err_state(e).await?;
+                                Some(e)
                             }
-                            Ok(()) => return Ok(None),
-                        },
-                        Err(e) => {
-                            tracing::error!("Error loading service for removal: {e}");
-                            tracing::debug!("{e:?}");
-                            err_state(e).await?;
                         }
                     }
-                }
+                    Err(e) => {
+                        tracing::error!("Error opening s9pk for removal: {e}");
+                        tracing::debug!("{e:?}");
+                        None
+                    }
+                };
 
                 if disposition == LoadDisposition::Retry
                     || matches!(state, PackageStateMatchModelRef::Restoring(_))
                 {
                     cleanup(ctx, id, false).await?;
+                } else if let Some(error) = removal_error {
+                    let error = error.into();
+                    ctx.db
+                        .mutate(move |db| {
+                            if let Some(pde) =
+                                db.as_public_mut().as_package_data_mut().as_idx_mut(id)
+                            {
+                                pde.as_state_info_mut().map_mutate(|state| {
+                                    Ok(PackageState::Installed(InstalledState {
+                                        manifest: state
+                                            .as_manifest(ManifestPreference::Old)
+                                            .clone(),
+                                    }))
+                                })?;
+                                pde.as_status_info_mut().as_error_mut().ser(&Some(error))?;
+                            }
+                            Ok(())
+                        })
+                        .await
+                        .result?;
                 }
 
                 Ok(None)
@@ -793,6 +789,7 @@ impl Service {
 
         ctx.db
             .mutate(|db| {
+                crate::smtp::finish_installation(db, &manifest.id, manifest.smtp)?;
                 let entry = db
                     .as_public_mut()
                     .as_package_data_mut()

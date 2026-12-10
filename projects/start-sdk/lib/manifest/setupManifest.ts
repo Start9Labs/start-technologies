@@ -43,17 +43,26 @@ export function setupManifest<
   return manifest
 }
 
-const sharedVolumeOsVersion = '0.4.3'
+/** The first StartOS release that supports each manifest opt-in. */
+const capabilityOsVersions = [
+  { field: 'sharedVolumes', label: 'Shared volumes', version: '0.4.3' },
+  { field: 'smtp', label: 'SMTP servers', version: '0.4.4' },
+] as const
+
+const isOlder = (a: string, b: string) =>
+  StartOsVersion.parse(a).compare(StartOsVersion.parse(b)) === 'less'
 
 function manifestOsVersion(manifest: SDKManifest): string {
-  const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
-  const requested = manifest.osVersion ?? required
-  if (
-    manifest.sharedVolumes &&
-    StartOsVersion.parse(requested).compare(StartOsVersion.parse(required)) ===
-      'less'
-  ) {
-    throw new Error(`Shared volumes require StartOS ${required} or later`)
+  const required = capabilityOsVersions.filter(({ field }) => manifest[field])
+  const floor = required.reduce<string>(
+    (floor, { version }) => (isOlder(floor, version) ? version : floor),
+    OSVersion,
+  )
+  const requested = manifest.osVersion ?? floor
+  for (const { label, version } of required) {
+    if (isOlder(requested, version)) {
+      throw new Error(`${label} require StartOS ${version} or later`)
+    }
   }
   return requested
 }
@@ -141,6 +150,7 @@ export function buildManifest<
     virtualNetworking: manifest.virtualNetworking ?? false,
     hardwareVirtualization: manifest.hardwareVirtualization ?? false,
     sharedVolumes: manifest.sharedVolumes ?? false,
+    smtp: manifest.smtp ?? false,
     plugins: manifest.plugins ?? [],
   }
 }

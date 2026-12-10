@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-smtp-add 1  "add "
+.SH NAME
+start\-cli\-smtp\-add \- Add an SMTP server
+.SH SYNOPSIS
+\fBstart\-cli smtp add\fR <\fB\-\-name\fR> <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-security\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] [\fB\-\-format\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Add an SMTP server
+.SH OPTIONS
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Display name for the SMTP server
+.TP
+\fB\-\-host\fR \fI<HOST>\fR
+SMTP server hostname
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+SMTP server port
+.TP
+\fB\-\-security\fR \fI<SECURITY>\fR
+Connection security mode (starttls or tls)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+starttls
+.IP \(bu 2
+tls
+.RE
+.TP
+\fB\-\-username\fR \fI<USERNAME>\fR
+SMTP authentication username
+.TP
+\fB\-\-password\fR \fI<PASSWORD>\fR
+SMTP authentication password
+.TP
+\fB\-\-format\fR
+
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

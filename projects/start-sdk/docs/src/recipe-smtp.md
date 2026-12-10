@@ -1,13 +1,9 @@
 # Set Up SMTP / Email
 
-Services that send email (notifications, password resets, invites) need SMTP configuration. The standard StartOS pattern offers three modes: disabled (no email), system (uses the StartOS system SMTP if configured), and custom (user provides their own SMTP server). The SDK provides built-in constructs for the entire flow.
+Services that send email (notifications, password resets, invites) take their SMTP server from StartOS. The user keeps a list of servers in StartOS and assigns one to each service; the package never asks for credentials itself.
 
 ## Solution
 
-Add the SDK's built-in `smtpShape` to your store.json file model. Create a `manageSmtp` action using `sdk.Action.withInput()` with `sdk.inputSpecConstants.smtpInputSpec` — this provides the standard three-mode UI (disabled/system/custom). In `setupOnInit`, default SMTP to disabled. In `setupMain`, read the SMTP config and pass credentials as environment variables or write them to the app's config file.
+Declare `smtp: true` in the manifest. Read the assigned server with `sdk.getSmtp(effects).const()` in `setupMain`, or in a reactive init handler for an app configured by file, and pass it to the app, clearing the app's own mail settings when it returns `null`. A package that stored credentials through the deprecated `smtpInputSpec` imports them once with `sdk.smtp.importLegacy` in the `up` migration of its first version that declares `smtp: true`.
 
-**Reference:** [Actions](actions.md) · [File Models](file-models.md) · [Main](main.md)
-
-## Examples
-
-See `startos/actions/` and `startos/fileModels/` in: [ghost](https://github.com/Start9Labs/ghost-startos), [gitea](https://github.com/Start9Labs/gitea-startos), [immich](https://github.com/Start9Labs/immich-startos), [synapse](https://github.com/Start9Labs/synapse-startos), [vaultwarden](https://github.com/Start9Labs/vaultwarden-startos)
+**Reference:** [SMTP](smtp.md) · [Manifest](manifest.md) · [Main](main.md)

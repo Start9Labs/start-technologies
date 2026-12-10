@@ -425,6 +425,14 @@ export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
     id: 'SmtpSecurity',
   })
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export const SmtpServerId: z.ZodString = /* @__PURE__ */ z.string().meta({
+  id: 'SmtpServerId',
+  description: 'A 32-character uppercase base32 SMTP server identity.',
+})
 export const StartStop: z.ZodEnum<{ start: 'start'; stop: 'stop' }> =
   /* @__PURE__ */ z.enum(['start', 'stop']).meta({
     id: 'StartStop',
@@ -1213,6 +1221,13 @@ export const GetSharedVolumesParams: z.ZodObject<{
 }).meta({
   id: 'GetSharedVolumesParams',
 })
+export const GetSmtpParams: z.ZodObject<{
+  callback: z.ZodDefault<z.ZodNullable<typeof CallbackId>>
+}> = /* @__PURE__ */ object({
+  callback: CallbackId.nullable().default(() => null),
+}).meta({
+  id: 'GetSmtpParams',
+})
 export const GetSslCertificateParams: z.ZodObject<{
   hostnames: z.ZodArray<z.ZodString>
   algorithm: z.ZodDefault<z.ZodNullable<typeof Algorithm>>
@@ -1241,13 +1256,6 @@ export const GetStatusParams: z.ZodObject<{
   callback: CallbackId.nullable().default(() => null),
 }).meta({
   id: 'GetStatusParams',
-})
-export const GetSystemSmtpParams: z.ZodObject<{
-  callback: z.ZodDefault<z.ZodNullable<typeof CallbackId>>
-}> = /* @__PURE__ */ object({
-  callback: CallbackId.nullable().default(() => null),
-}).meta({
-  id: 'GetSystemSmtpParams',
 })
 export const GrantedSharedVolume: z.ZodObject<{
   id: typeof SharedVolumeId
@@ -2251,6 +2259,74 @@ export const ImageConfigRepr: z.ZodObject<{
 }).meta({
   id: 'ImageConfigRepr',
 })
+export const ImportSmtpSource: z.ZodUnion<
+  readonly [
+    z.ZodObject<{
+      /**
+       * Closes the import window without assigning a server.
+       */
+      kind: z.ZodLiteral<'none'>
+    }>,
+    z.ZodObject<{
+      /**
+       * Assigns the server the server-wide setting became, while it remains.
+       */
+      kind: z.ZodLiteral<'legacySystem'>
+    }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * Assigns the server for the same account, or a new one with these values.
+         */
+        kind: z.ZodLiteral<'value'>
+      }>,
+      z.ZodObject<{
+        value: typeof SmtpValue
+        name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+      }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    object({
+      /**
+       * Closes the import window without assigning a server.
+       */
+      kind: z.literal('none').meta({
+        description: 'Closes the import window without assigning a server.',
+      }),
+    }),
+    object({
+      /**
+       * Assigns the server the server-wide setting became, while it remains.
+       */
+      kind: z.literal('legacySystem').meta({
+        description:
+          'Assigns the server the server-wide setting became, while it remains.',
+      }),
+    }),
+    z.intersection(
+      object({
+        /**
+         * Assigns the server for the same account, or a new one with these values.
+         */
+        kind: z.literal('value').meta({
+          description:
+            'Assigns the server for the same account, or a new one with these values.',
+        }),
+      }),
+      object({
+        value: SmtpValue,
+        name: z
+          .string()
+          .nullable()
+          .default(() => null),
+      }),
+    ),
+  ])
+  .meta({
+    id: 'ImportSmtpSource',
+  })
 export const MetadataSrc: z.ZodUnion<
   readonly [
     z.ZodObject<{ metadata: typeof Metadata }>,
@@ -2828,6 +2904,27 @@ export const ImageConfig: z.ZodCodec<
 ).meta({
   id: 'ImageConfig',
 })
+export const ImportSmtpParams: z.ZodObject<{
+  source: typeof ImportSmtpSource
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  source: ImportSmtpSource,
+  /**
+   * Replaces the server's sender address for this service.
+   */
+  from: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: "Replaces the server's sender address for this service.",
+    }),
+}).meta({
+  id: 'ImportSmtpParams',
+})
 export const SetBackupProgress: z.ZodObject<{ progress: typeof Progress }> =
   /* @__PURE__ */ object({ progress: Progress }).meta({
     id: 'SetBackupProgress',
@@ -2999,6 +3096,10 @@ export const Manifest: z.ZodIntersection<
      * Enables user-managed grants to shared volumes; grants default to none.
      */
     sharedVolumes: z.ZodDefault<z.ZodBoolean>
+    /**
+     * Lets the user assign the service one of the server's SMTP servers; none is assigned by default.
+     */
+    smtp: z.ZodDefault<z.ZodBoolean>
     dependencies: z.ZodCodec<
       z.ZodOptional<typeof Dependencies>,
       typeof Dependencies
@@ -3027,6 +3128,16 @@ export const Manifest: z.ZodIntersection<
         .meta({
           description:
             'Enables user-managed grants to shared volumes; grants default to none.',
+        }),
+      /**
+       * Lets the user assign the service one of the server's SMTP servers; none is assigned by default.
+       */
+      smtp: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            "Lets the user assign the service one of the server's SMTP servers; none is assigned by default.",
         }),
       dependencies: wire(Dependencies.optional(), Dependencies),
       hardwareRequirements: wire(
@@ -3387,6 +3498,18 @@ export const Api = {
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
     },
+    'get-smtp': {
+      _PARAMS: /* @__PURE__ */ z.intersection(
+        z.intersection(
+          object({ format: IoFormat.nullable().default(() => null) }),
+          empty,
+        ),
+        GetSmtpParams,
+      ),
+      _RETURN: /* @__PURE__ */ SmtpValue.nullable(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
     'get-ssl-certificate': {
       _PARAMS: /* @__PURE__ */ GetSslCertificateParams,
       _RETURN: /* @__PURE__ */ z.array(z.string()),
@@ -3417,7 +3540,7 @@ export const Api = {
           object({ format: IoFormat.nullable().default(() => null) }),
           empty,
         ),
-        GetSystemSmtpParams,
+        GetSmtpParams,
       ),
       _RETURN: /* @__PURE__ */ SmtpValue.nullable(),
       _ITEM: /* @__PURE__ */ z.never(),
@@ -3432,6 +3555,12 @@ export const Api = {
     'git-info': {
       _PARAMS: /* @__PURE__ */ empty,
       _RETURN: /* @__PURE__ */ z.string(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'import-smtp': {
+      _PARAMS: /* @__PURE__ */ ImportSmtpParams,
+      _RETURN: /* @__PURE__ */ SmtpServerId.nullable(),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
     },

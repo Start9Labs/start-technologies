@@ -572,6 +572,26 @@ export type SmbiosInfo = z.output<typeof schemas.SmbiosInfo>
 export type SmbiosInfoInput = z.input<typeof schemas.SmbiosInfo>
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSender = z.output<typeof schemas.SmtpSender>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSenderInput = z.input<typeof schemas.SmtpSender>
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export type SmtpServerId = z.output<typeof schemas.SmtpServerId>
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export type SmtpServerIdInput = z.input<typeof schemas.SmtpServerId>
 export type SshDeleteParams = z.output<typeof schemas.SshDeleteParams>
 export type SshDeleteParamsInput = z.input<typeof schemas.SshDeleteParams>
 export type SshKeyResponse = z.output<typeof schemas.SshKeyResponse>
@@ -930,6 +950,8 @@ export type GetServicePortForwardParams = z.output<
 export type GetServicePortForwardParamsInput = z.input<
   typeof schemas.GetServicePortForwardParams
 >
+export type GetSmtpParams = z.output<typeof schemas.GetSmtpParams>
+export type GetSmtpParamsInput = z.input<typeof schemas.GetSmtpParams>
 export type GetSslCertificateParams = z.output<
   typeof schemas.GetSslCertificateParams
 >
@@ -940,10 +962,6 @@ export type GetSslKeyParams = z.output<typeof schemas.GetSslKeyParams>
 export type GetSslKeyParamsInput = z.input<typeof schemas.GetSslKeyParams>
 export type GetStatusParams = z.output<typeof schemas.GetStatusParams>
 export type GetStatusParamsInput = z.input<typeof schemas.GetStatusParams>
-export type GetSystemSmtpParams = z.output<typeof schemas.GetSystemSmtpParams>
-export type GetSystemSmtpParamsInput = z.input<
-  typeof schemas.GetSystemSmtpParams
->
 export type GrantedSharedVolume = z.output<typeof schemas.GrantedSharedVolume>
 export type GrantedSharedVolumeInput = z.input<
   typeof schemas.GrantedSharedVolume
@@ -1244,6 +1262,8 @@ export type SignPackageParams = z.output<typeof schemas.SignPackageParams>
 export type SignPackageParamsInput = z.input<typeof schemas.SignPackageParams>
 export type SignerInfo = z.output<typeof schemas.SignerInfo>
 export type SignerInfoInput = z.input<typeof schemas.SignerInfo>
+export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
+export type SmtpAssignmentInput = z.input<typeof schemas.SmtpAssignment>
 export type SmtpValue = z.output<typeof schemas.SmtpValue>
 export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
 export type SshAddParams = z.output<typeof schemas.SshAddParams>
@@ -1404,6 +1424,8 @@ export type HostnameInfo = z.output<typeof schemas.HostnameInfo>
 export type HostnameInfoInput = z.input<typeof schemas.HostnameInfo>
 export type ImageConfigRepr = z.output<typeof schemas.ImageConfigRepr>
 export type ImageConfigReprInput = z.input<typeof schemas.ImageConfigRepr>
+export type ImportSmtpSource = z.output<typeof schemas.ImportSmtpSource>
+export type ImportSmtpSourceInput = z.input<typeof schemas.ImportSmtpSource>
 export type InitProgressRes = z.output<typeof schemas.InitProgressRes>
 export type InitProgressResInput = z.input<typeof schemas.InitProgressRes>
 export type InstallParams = z.output<typeof schemas.InstallParams>
@@ -1500,6 +1522,8 @@ export type SharedVolume = z.output<typeof schemas.SharedVolume>
 export type SharedVolumeInput = z.input<typeof schemas.SharedVolume>
 export type SideloadParams = z.output<typeof schemas.SideloadParams>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
+export type SmtpServer = z.output<typeof schemas.SmtpServer>
+export type SmtpServerInput = z.input<typeof schemas.SmtpServer>
 export type Task = z.output<typeof schemas.Task>
 export type TaskParams = z.input<typeof schemas.Task>
 
@@ -1584,6 +1608,8 @@ export type DiskInfo = z.output<typeof schemas.DiskInfo>
 export type DiskInfoInput = z.input<typeof schemas.DiskInfo>
 export type ImageConfig = z.output<typeof schemas.ImageConfig>
 export type ImageConfigInput = z.input<typeof schemas.ImageConfig>
+export type ImportSmtpParams = z.output<typeof schemas.ImportSmtpParams>
+export type ImportSmtpParamsInput = z.input<typeof schemas.ImportSmtpParams>
 export type Metrics = z.output<typeof schemas.Metrics>
 export type MetricsInput = z.input<typeof schemas.Metrics>
 export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>

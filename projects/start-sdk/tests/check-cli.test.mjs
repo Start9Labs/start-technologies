@@ -12,27 +12,34 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
 const checker = resolve('check-cli.mjs')
-for (const [sharedVolumes, version, succeeds, linked = false] of [
-  [false, '2.4.2', true],
-  [false, '2.7.0', true],
-  [true, '2.5.2', false],
-  [true, '2.6.0', false],
-  [true, '2.7.0', false],
-  [true, '2.8.0', false],
-  [true, '2.99.0', false],
-  [true, '3.0.0', true],
-  [true, '3.0.1', true],
-  [true, '3.0.0', true, true],
-  [true, '2.7.0', false, true],
+const volumes = { sharedVolumes: true }
+const smtp = { smtp: true }
+for (const [manifest, version, succeeds, linked = false] of [
+  [{}, '2.4.2', true],
+  [{ sharedVolumes: false, smtp: false }, '2.7.0', true],
+  [volumes, '2.5.2', false],
+  [volumes, '2.6.0', false],
+  [volumes, '2.7.0', false],
+  [volumes, '2.8.0', false],
+  [volumes, '2.99.0', false],
+  [volumes, '3.0.0', true],
+  [volumes, '3.0.1', true],
+  [volumes, '3.0.0', true, true],
+  [volumes, '2.7.0', false, true],
+  [smtp, '2.8.0', false],
+  [smtp, '3.0.0', false],
+  [smtp, '4.0.0', true],
+  [{ ...volumes, ...smtp }, '3.0.0', false],
+  [{ ...volumes, ...smtp }, '4.0.0', true],
 ]) {
-  test(`volume capability ${sharedVolumes} with CLI ${version}, linked ${linked}`, t => {
+  test(`capabilities ${JSON.stringify(manifest)} with CLI ${version}, linked ${linked}`, t => {
     const directory = mkdtempSync(join(tmpdir(), 'sdk-cli-'))
     t.after(() => rmSync(directory, { recursive: true, force: true }))
     mkdirSync(join(directory, 'javascript'))
     mkdirSync(join(directory, 'bin'))
     writeFileSync(
       join(directory, 'javascript/index.js'),
-      `exports.manifest = ${JSON.stringify({ sharedVolumes })}`,
+      `exports.manifest = ${JSON.stringify(manifest)}`,
     )
     writeFileSync(
       join(directory, 'bin/start-cli'),
@@ -51,6 +58,12 @@ for (const [sharedVolumes, version, succeeds, linked = false] of [
     })
     assert.equal(result.status === 0, succeeds, result.stderr)
     if (!succeeds)
-      assert.match(result.stderr, /Volume packages require start-cli 3\.0\.0/)
+      assert.match(
+        result.stderr,
+        manifest.smtp
+          ? /declaring smtp require start-cli 4\.0\.0 or later/
+          : /declaring sharedVolumes require start-cli 3\.0\.0 or later/,
+      )
+    if (!succeeds) assert.match(result.stderr, new RegExp(`found ${version}`))
   })
 }
