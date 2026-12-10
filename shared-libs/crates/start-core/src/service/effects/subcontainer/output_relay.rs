@@ -200,9 +200,9 @@ impl Captured<'_> {
                 .into_iter()
                 .map(|relay| scope.spawn(move || relay.run(exit)))
                 .collect();
-            workers.into_iter().fold(Ok(()), |result, worker| {
-                result.and(worker.join().unwrap())
-            })
+            workers
+                .into_iter()
+                .fold(Ok(()), |result, worker| result.and(worker.join().unwrap()))
         });
         // Reaping before forwarding finishes lets the signal target's PID be reused.
         relayed.and(self.child.wait())

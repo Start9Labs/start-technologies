@@ -1039,8 +1039,11 @@ fn copy_pty(mut source: impl Read, mut dest: impl std::io::Write) {
 
 // Linux requires the active PID namespace for thread creation.
 fn restore_child_pidns() -> Result<(), Error> {
-    nix::sched::setns(open_file_read("/proc/self/ns/pid")?, CloneFlags::CLONE_NEWPID)
-        .with_ctx(|_| (ErrorKind::Filesystem, "restore pid namespace for children"))
+    nix::sched::setns(
+        open_file_read("/proc/self/ns/pid")?,
+        CloneFlags::CLONE_NEWPID,
+    )
+    .with_ctx(|_| (ErrorKind::Filesystem, "restore pid namespace for children"))
 }
 
 fn relay_pty(
