@@ -38,7 +38,6 @@ import {
   TuiSegmented,
   TuiSelect,
   TuiStringifyPipe,
-  TuiSwitch,
 } from '@taiga-ui/kit'
 import { TuiElasticContainer, TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
@@ -47,14 +46,21 @@ import { provideHelp } from 'src/app/help/help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { PROFILE_SCHEDULE } from 'src/app/routes/profiles/schedule'
+import { DnsList } from 'src/app/components/dns-list'
 import type {
-  DnsServer,
+  DnsList as DnsListValue,
   LanAccess,
   ProfileIdOpt,
   ScheduleWindow,
   SecurityProfile,
   WanAccess,
 } from 'src/app/services/api/api.service'
+import {
+  dnsListForm,
+  fillDnsList,
+  INHERIT_MODES,
+  toDnsList,
+} from 'src/app/utils/dns'
 import { CustomValidators } from 'src/app/utils/validators'
 
 export interface ProfileDialogData {
@@ -75,7 +81,7 @@ export interface ProfileDialogResult {
   wan_access: WanAccess
   access_to_new_profiles: boolean
   owns_lan: boolean
-  dns_override?: DnsServer[]
+  dns: DnsListValue
   schedule_windows: ScheduleWindow[]
 }
 
@@ -267,40 +273,7 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
           </tui-elastic-container>
         }
         @case (2) {
-          <tui-radio-list
-            size="s"
-            formControlName="dnsMode"
-            [items]="dnsModeOptions"
-            [itemContent]="getDnsModeLabel"
-            [style.flex-direction]="'row'"
-          />
-          <tui-elastic-container>
-            @if (dnsMode() === 'custom') {
-              @for (
-                label of ['Primary', 'Secondary', 'Tertiary'];
-                track $index
-              ) {
-                <section tuiAnimated>
-                  <tui-textfield>
-                    <label tuiLabel>
-                      {{ label | i18n
-                      }}{{ $first ? '' : ' ' + ('(optional)' | i18n) }}
-                    </label>
-                    <input tuiInput [formControlName]="'dns' + ($index + 1)" />
-                  </tui-textfield>
-                  <label tuiLabel>
-                    <input
-                      type="checkbox"
-                      tuiSwitch
-                      [formControlName]="'dns' + ($index + 1) + 'Tls'"
-                    />
-                    {{ 'Secure (DoH)' | i18n }}
-                  </label>
-                </section>
-                <tui-error [formControlName]="'dns' + ($index + 1)" />
-              }
-            }
-          </tui-elastic-container>
+          <app-dns-list [form]="form.controls.dns" [modes]="dnsModes" />
         }
       }
 
@@ -376,7 +349,6 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
     TuiSelect,
     TuiChevron,
     TuiDataList,
-    TuiSwitch,
     TuiGroup,
     TuiSelectLike,
     TuiInputChip,
@@ -388,6 +360,7 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
     TuiAnimated,
     ScheduleComponent,
     TuiSegmented,
+    DnsList,
     i18nPipe,
   ],
 })
@@ -399,7 +372,6 @@ class AddProfile {
   private readonly builder = inject(NonNullableFormBuilder)
   private readonly existing = this.context.data.existing
   private readonly usedSubnets = this.context.data.usedSubnets
-  private readonly dnsConfig = this.parseDnsOverride()
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
   protected readonly tab = signal(0)
@@ -430,13 +402,7 @@ class AddProfile {
     ],
     outboundType: [this.getOutboundType()],
     outboundVpn: [this.getOutboundVpn()],
-    dnsMode: [this.dnsConfig.dnsMode],
-    dns1: [this.dnsConfig.dns1, CustomValidators.ipv4()],
-    dns1Tls: [this.dnsConfig.dns1Tls],
-    dns2: [this.dnsConfig.dns2, CustomValidators.ipv4()],
-    dns2Tls: [this.dnsConfig.dns2Tls],
-    dns3: [this.dnsConfig.dns3, CustomValidators.ipv4()],
-    dns3Tls: [this.dnsConfig.dns3Tls],
+    dns: dnsListForm(this.builder, 'inherit'),
     lanAccessType: [this.getLanAccessType()],
     lanAccessProfiles: this.builder.group(this.buildLanAccessProfiles()),
     wanAccessType: [this.getWanAccessType()],
@@ -471,10 +437,7 @@ class AddProfile {
     { initialValue: this.form.controls.outboundType.value },
   )
 
-  protected readonly dnsMode = toSignal(
-    this.form.controls.dnsMode.valueChanges,
-    { initialValue: this.form.controls.dnsMode.value },
-  )
+  protected readonly dnsModes = INHERIT_MODES
 
   constructor() {
     // Lock the subnet if devices in it have static IP reservations
@@ -487,22 +450,14 @@ class AddProfile {
       this.form.controls.subnet.updateValueAndValidity()
     }
 
-    // Update dns field validators when DNS mode changes
-    effect(() => {
-      const useCustom = this.dnsMode() === 'custom'
-      const { dns1, dns2, dns3 } = this.form.controls
-      for (const control of [dns1, dns2, dns3]) {
-        control.clearValidators()
-        if (useCustom) {
-          control.addValidators([CustomValidators.ipv4()])
-        }
-        control.updateValueAndValidity()
-      }
-      if (useCustom) {
-        dns1.addValidators([Validators.required])
-        dns1.updateValueAndValidity()
-      }
-    })
+    if (this.existing) {
+      fillDnsList(
+        this.builder,
+        this.form.controls.dns,
+        this.existing.dns,
+        'inherit',
+      )
+    }
 
     // Require a profile selection when LAN access is whitelisted
     effect(() => {
@@ -529,7 +484,6 @@ class AddProfile {
   }
 
   protected readonly outboundTypeOptions = ['direct', 'vpn'] as const
-  protected readonly dnsModeOptions = ['system', 'custom'] as const
   protected readonly lanAccessOptions = ['all', 'none', 'whitelist']
   protected readonly wanAccessOptions = [
     'all',
@@ -547,13 +501,6 @@ class AddProfile {
 
   protected readonly isOutboundTypeDisabled = (value: string): boolean =>
     value === 'vpn' && !this.outboundVpns.length
-
-  protected readonly getDnsModeLabel: TuiStringHandler<TuiContext<string>> = ({
-    $implicit,
-  }) =>
-    $implicit === 'custom'
-      ? this.i18n.transform('Custom')
-      : this.i18n.transform('Inherit from system')
 
   protected readonly getLanAccessLabel: TuiStringHandler<TuiContext<string>> =
     ({ $implicit }) => {
@@ -607,41 +554,6 @@ class AddProfile {
 
   private getOutboundVpn(): string {
     return this.existingVpn ?? this.outboundVpns[0]?.interface ?? ''
-  }
-
-  private parseDnsOverride(): {
-    dnsMode: 'system' | 'custom'
-    dns1: string
-    dns1Tls: boolean
-    dns2: string
-    dns2Tls: boolean
-    dns3: string
-    dns3Tls: boolean
-  } {
-    const servers = this.existing?.dns_override || []
-    if (servers.length === 0) {
-      return {
-        dnsMode: 'system',
-        dns1: '',
-        dns1Tls: false,
-        dns2: '',
-        dns2Tls: false,
-        dns3: '',
-        dns3Tls: false,
-      }
-    }
-
-    const s = (i: number) => servers[i] || { address: '', ssl: false }
-
-    return {
-      dnsMode: 'custom',
-      dns1: s(0).address,
-      dns1Tls: s(0).ssl,
-      dns2: s(1).address,
-      dns2Tls: s(1).ssl,
-      dns3: s(2).address,
-      dns3Tls: s(2).ssl,
-    }
   }
 
   private getLanAccessType(): string {
@@ -753,22 +665,6 @@ class AddProfile {
         wan_access = { blacklist: ips }
       }
 
-      // Build DNS override
-      let dns_override: DnsServer[] | undefined
-      if (val.dnsMode === 'custom') {
-        const servers: DnsServer[] = []
-        if (val.dns1) {
-          servers.push({ address: val.dns1, ssl: val.dns1Tls })
-        }
-        if (val.dns2) {
-          servers.push({ address: val.dns2, ssl: val.dns2Tls })
-        }
-        if (val.dns3) {
-          servers.push({ address: val.dns3, ssl: val.dns3Tls })
-        }
-        dns_override = servers.length ? servers : undefined
-      }
-
       const subnet = this.subnetBase()
       this.context.completeWith({
         fullname: val.fullname,
@@ -780,7 +676,7 @@ class AddProfile {
           lan_access === 'ALL' ||
           (typeof lan_access !== 'string' && val.accessToNewProfiles),
         owns_lan: this.existing?.owns_lan || false,
-        dns_override: dns_override?.length ? dns_override : undefined,
+        dns: toDnsList(this.form.controls.dns.getRawValue()),
         schedule_windows: this.scheduleWindows(),
       })
     }

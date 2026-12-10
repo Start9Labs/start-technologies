@@ -96,6 +96,8 @@ impl Mock {
             port: Some(self.addr.port()),
             name: None,
             path: None,
+            stamp: None,
+            relays: Vec::new(),
             timeout_ms,
         }
     }

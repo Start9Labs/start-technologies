@@ -7,6 +7,7 @@ import {
 } from '@angular/forms'
 import { FormRawValue } from 'src/app/services/form.service'
 import { OutboundVpn } from 'src/app/services/api/api.service'
+import { dnsListForm } from 'src/app/utils/dns'
 import { CustomValidators, isValidIpv4 } from 'src/app/utils/validators'
 
 export const OUTBOUND_VALIDATION_ERRORS = {
@@ -18,31 +19,22 @@ export const OUTBOUND_VALIDATION_ERRORS = {
   max: 'MTU must be at most 1500',
   notWireguard: 'This doesn’t look like a WireGuard .conf file',
   looksLikeOpenvpn: 'OpenVPN configs aren’t supported — only WireGuard',
-  dnsList: 'Enter IP addresses separated by commas',
-}
-
-/** Splits a comma-separated DNS server field. */
-export function parseDnsList(value: string): string[] {
-  return value
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean)
-}
-
-function dnsListValidator(control: AbstractControl): ValidationErrors | null {
-  const invalid = parseDnsList(control.value || '').some(
-    ip =>
-      CustomValidators.ipv4OrIpv6()({ value: ip } as AbstractControl) !== null,
-  )
-  return invalid ? { dnsList: true } : null
 }
 
 /** The address entries of a WireGuard .conf's `DNS =` line. */
 export function configDnsServers(config: string): string[] {
   const line = /^[ \t]*DNS[ \t]*=(.*)$/im.exec(config)?.[1] ?? ''
-  return parseDnsList(line).filter(
-    entry => isValidIpv4(entry) || entry.includes(':'),
-  )
+  return line
+    .split(',')
+    .map(s => s.trim())
+    .filter(entry => isValidIpv4(entry) || entry.includes(':'))
+}
+
+/** Whether a WireGuard .conf's `Address =` lines give the tunnel an IPv4 address. */
+export function configHasIpv4(config: string): boolean {
+  return [...config.matchAll(/^[ \t]*Address[ \t]*=(.*)$/gim)]
+    .flatMap(([, line]) => line!.split(','))
+    .some(entry => isValidIpv4(entry.trim().split('/')[0]!))
 }
 
 function fileExtensionValidator(
@@ -119,7 +111,7 @@ export function getOutboundVpnForm(
       Validators.min(1280),
       Validators.max(1500),
     ]),
-    dns: builder.control('', [dnsListValidator]),
+    dns: dnsListForm(builder, 'custom'),
   })
 }
 
@@ -134,7 +126,7 @@ export function getAddOutboundVpnForm(
       asyncValidators: [wireguardConfigValidator()],
     }),
     target: builder.control('Internet', [Validators.required]),
-    dns: builder.control('', [dnsListValidator]),
+    dns: dnsListForm(builder, 'custom'),
   })
 }
 

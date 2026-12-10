@@ -479,23 +479,85 @@ export const DiskState: z.ZodObject<{
 }).meta({
   id: 'DiskState',
 })
+export const DnsMethod: z.ZodEnum<{
+  fastest: 'fastest'
+  in_order: 'in_order'
+  random: 'random'
+}> = /* @__PURE__ */ z.enum(['fastest', 'in_order', 'random']).meta({
+  id: 'DnsMethod',
+})
 export const DnsMode: z.ZodEnum<{ isp: 'isp'; custom: 'custom' }> =
   /* @__PURE__ */ z.enum(['isp', 'custom']).meta({
     id: 'DnsMode',
   })
 
 /**
- * A single DNS server entry with protocol info.
- * `ssl: false` = plain UDP on port 53.
- * `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
+ * Anonymized DNSCrypt relays for a DNSCrypt server.
  */
-export const DnsServer: z.ZodObject<{
+export const DnsRelayMode: z.ZodEnum<{
+  off: 'off'
+  automatic: 'automatic'
+  chosen: 'chosen'
+}> = /* @__PURE__ */ z.enum(['off', 'automatic', 'chosen']).meta({
+  id: 'DnsRelayMode',
+  description: 'Anonymized DNSCrypt relays for a DNSCrypt server.',
+})
+export const DnsTransport: z.ZodEnum<{
+  plain: 'plain'
+  tls: 'tls'
+  https: 'https'
+  dnscrypt: 'dnscrypt'
+}> = /* @__PURE__ */ z.enum(['plain', 'tls', 'https', 'dnscrypt']).meta({
+  id: 'DnsTransport',
+})
+
+/**
+ * One resolver or relay from a list.
+ */
+export const DnscryptPreset: z.ZodObject<{
+  name: z.ZodString
+  /**
+   * The first line of the list's description.
+   */
+  description: z.ZodString
+  /**
+   * `address:port`.
+   */
   address: z.ZodString
-  ssl: z.ZodBoolean
-}> = /* @__PURE__ */ object({ address: z.string(), ssl: z.boolean() }).meta({
-  id: 'DnsServer',
-  description:
-    'A single DNS server entry with protocol info.\n`ssl: false` = plain UDP on port 53.\n`ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).',
+  /**
+   * The name that a server's certificate is published under, such as `2.dnscrypt-cert.quad9.net`.
+   */
+  providerName: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  stamp: z.ZodString
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  /**
+   * The first line of the list's description.
+   */
+  description: z.string().meta({
+    description: "The first line of the list's description.",
+  }),
+  /**
+   * `address:port`.
+   */
+  address: z.string().meta({
+    description: '`address:port`.',
+  }),
+  /**
+   * The name that a server's certificate is published under, such as `2.dnscrypt-cert.quad9.net`.
+   */
+  providerName: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The name that a server's certificate is published under, such as `2.dnscrypt-cert.quad9.net`.",
+    }),
+  stamp: z.string(),
+}).meta({
+  id: 'DnscryptPreset',
+  description: 'One resolver or relay from a list.',
 })
 export const EncryptedWire: z.ZodObject<{ encrypted: z.ZodUnknown }> =
   /* @__PURE__ */ object({ encrypted: z.unknown() }).meta({
@@ -843,39 +905,6 @@ export const MacStrategy: z.ZodEnum<{ router: 'router'; custom: 'custom' }> =
   /* @__PURE__ */ z.enum(['router', 'custom']).meta({
     id: 'MacStrategy',
   })
-export const OutboundVpnCreateRequest: z.ZodObject<{
-  label: z.ZodString
-  target: z.ZodString
-  /**
-   * Raw WireGuard .conf file contents
-   */
-  config: z.ZodString
-  /**
-   * Replaces the config's `DNS =` servers. Absent keeps them.
-   */
-  dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
-}> = /* @__PURE__ */ object({
-  label: z.string(),
-  target: z.string(),
-  /**
-   * Raw WireGuard .conf file contents
-   */
-  config: z.string().meta({
-    description: 'Raw WireGuard .conf file contents',
-  }),
-  /**
-   * Replaces the config's `DNS =` servers. Absent keeps them.
-   */
-  dns: z
-    .array(z.string())
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: "Replaces the config's `DNS =` servers. Absent keeps them.",
-    }),
-}).meta({
-  id: 'OutboundVpnCreateRequest',
-})
 export const OutboundVpnCreateResponse: z.ZodObject<{ id: z.ZodString }> =
   /* @__PURE__ */ object({ id: z.string() }).meta({
     id: 'OutboundVpnCreateResponse',
@@ -900,47 +929,6 @@ export const OutboundVpnStatus: z.ZodEnum<{
   .meta({
     id: 'OutboundVpnStatus',
   })
-export const OutboundVpnUpdateRequest: z.ZodObject<{
-  id: z.ZodString
-  label: z.ZodString
-  target: z.ZodString
-  /**
-   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
-   */
-  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
-  /**
-   * Replaces the resolvers reached through the tunnel. Absent keeps them.
-   */
-  dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
-}> = /* @__PURE__ */ object({
-  id: z.string(),
-  label: z.string(),
-  target: z.string(),
-  /**
-   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
-   */
-  mtu: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.",
-    }),
-  /**
-   * Replaces the resolvers reached through the tunnel. Absent keeps them.
-   */
-  dns: z
-    .array(z.string())
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Replaces the resolvers reached through the tunnel. Absent keeps them.',
-    }),
-}).meta({
-  id: 'OutboundVpnUpdateRequest',
-})
 
 /**
  * Response from adding a peer
@@ -2178,6 +2166,107 @@ export const DirEntry: z.ZodObject<{
 }).meta({
   id: 'DirEntry',
 })
+
+/**
+ * One upstream server of a DNS list.
+ */
+export const DnsListServer: z.ZodObject<{
+  transport: typeof DnsTransport
+  address: z.ZodString
+  /**
+   * Name that a DoT or DoH server's certificate must carry. Unset, the certificate must carry the address.
+   */
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * DoH request path. Unset is `/dns-query`.
+   */
+  path: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * `sdns://` stamp of a DNSCrypt server, whose address it sets.
+   */
+  stamp: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  relayMode: z.ZodCodec<z.ZodOptional<typeof DnsRelayMode>, typeof DnsRelayMode>
+  /**
+   * Relay stamps used when `relay_mode` is `chosen`.
+   */
+  relays: z.ZodDefault<z.ZodArray<z.ZodString>>
+  timeoutMs: z.ZodInt
+  enabled: z.ZodBoolean
+}> = /* @__PURE__ */ object({
+  transport: DnsTransport,
+  address: z.string(),
+  /**
+   * Name that a DoT or DoH server's certificate must carry. Unset, the certificate must carry the address.
+   */
+  name: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Name that a DoT or DoH server's certificate must carry. Unset, the certificate must carry the address.",
+    }),
+  /**
+   * DoH request path. Unset is `/dns-query`.
+   */
+  path: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'DoH request path. Unset is `/dns-query`.',
+    }),
+  /**
+   * `sdns://` stamp of a DNSCrypt server, whose address it sets.
+   */
+  stamp: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        '`sdns://` stamp of a DNSCrypt server, whose address it sets.',
+    }),
+  relayMode: wire(DnsRelayMode.optional(), DnsRelayMode),
+  /**
+   * Relay stamps used when `relay_mode` is `chosen`.
+   */
+  relays: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description: 'Relay stamps used when `relay_mode` is `chosen`.',
+    }),
+  timeoutMs: z.int(),
+  enabled: z.boolean(),
+}).meta({
+  id: 'DnsListServer',
+  description: 'One upstream server of a DNS list.',
+})
+export const DnscryptPresets: z.ZodObject<{
+  /**
+   * Unix seconds of the last verified download. Unset before the first.
+   */
+  fetchedAt: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  resolvers: z.ZodArray<typeof DnscryptPreset>
+  relays: z.ZodArray<typeof DnscryptPreset>
+}> = /* @__PURE__ */ object({
+  /**
+   * Unix seconds of the last verified download. Unset before the first.
+   */
+  fetchedAt: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Unix seconds of the last verified download. Unset before the first.',
+    }),
+  resolvers: z.array(DnscryptPreset),
+  relays: z.array(DnscryptPreset),
+}).meta({
+  id: 'DnscryptPresets',
+})
 export const EditArgs: z.ZodObject<{
   get: typeof ProfileIdOpt
   create: z.ZodBoolean
@@ -2374,93 +2463,6 @@ export const LogsResponse: z.ZodObject<{
 }> = /* @__PURE__ */ object({ entries: z.array(LogEntry) }).meta({
   id: 'LogsResponse',
 })
-export const OutboundVpn: z.ZodObject<{
-  id: z.ZodString
-  label: z.ZodString
-  target: z.ZodString
-  enabled: z.ZodBoolean
-  used_by: z.ZodArray<z.ZodString>
-  /**
-   * True when the VPN's WireGuard interface has at least one IPv6 address;
-   * false means profiles routed through this VPN will have IPv6 disabled
-   * (per `outbound_supports_ipv6` in profiles.rs).
-   */
-  supports_ipv6: z.ZodBoolean
-  /**
-   * The MTU the user set. `None` uses `default_mtu`.
-   */
-  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
-  /**
-   * The largest MTU whose packets fit through what this VPN connects via.
-   */
-  default_mtu: z.ZodInt
-  /**
-   * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on 1.1.1.1.
-   */
-  dns: z.ZodArray<z.ZodString>
-  status: typeof OutboundVpnStatus
-  /**
-   * Seconds since the tunnel's latest handshake, measured on the router.
-   * `None` when it has never completed one.
-   */
-  last_handshake_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
-}> = /* @__PURE__ */ object({
-  id: z.string(),
-  label: z.string(),
-  target: z.string(),
-  enabled: z.boolean(),
-  used_by: z.array(z.string()),
-  /**
-   * True when the VPN's WireGuard interface has at least one IPv6 address;
-   * false means profiles routed through this VPN will have IPv6 disabled
-   * (per `outbound_supports_ipv6` in profiles.rs).
-   */
-  supports_ipv6: z.boolean().meta({
-    description:
-      "True when the VPN's WireGuard interface has at least one IPv6 address;\nfalse means profiles routed through this VPN will have IPv6 disabled\n(per `outbound_supports_ipv6` in profiles.rs).",
-  }),
-  /**
-   * The MTU the user set. `None` uses `default_mtu`.
-   */
-  mtu: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'The MTU the user set. `None` uses `default_mtu`.',
-    }),
-  /**
-   * The largest MTU whose packets fit through what this VPN connects via.
-   */
-  default_mtu: z.int().meta({
-    description:
-      'The largest MTU whose packets fit through what this VPN connects via.',
-  }),
-  /**
-   * Resolvers reached through the tunnel. Empty leaves profiles routed through
-   * this VPN on the system DNS servers, or on 1.1.1.1.
-   */
-  dns: z.array(z.string()).meta({
-    description:
-      'Resolvers reached through the tunnel. Empty leaves profiles routed through\nthis VPN on the system DNS servers, or on 1.1.1.1.',
-  }),
-  status: OutboundVpnStatus,
-  /**
-   * Seconds since the tunnel's latest handshake, measured on the router.
-   * `None` when it has never completed one.
-   */
-  last_handshake_secs: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "Seconds since the tunnel's latest handshake, measured on the router.\n`None` when it has never completed one.",
-    }),
-}).meta({
-  id: 'OutboundVpn',
-})
 export const PasswordType: z.ZodUnion<
   readonly [typeof EncryptedWire, z.ZodString]
 > = /* @__PURE__ */ z.union([EncryptedWire, z.string()]).meta({
@@ -2522,51 +2524,6 @@ export const ProfileDeleteResult: z.ZodObject<{
   id: 'ProfileDeleteResult',
   description: 'The reservations and published ports deleted with the profile.',
 })
-export const ProfileSetRequest: z.ZodIntersection<
-  z.ZodObject<{ force: z.ZodDefault<z.ZodBoolean> }>,
-  z.ZodIntersection<
-    z.ZodObject<{
-      gateway_ip: z.ZodString
-      outbound: z.ZodString
-      lan_access: z.ZodUnion<
-        readonly [
-          z.ZodLiteral<'ALL'>,
-          z.ZodLiteral<'SAME_PROFILE'>,
-          z.ZodObject<{ other_profiles: z.ZodArray<typeof ProfileIdOpt> }>,
-        ]
-      >
-      wan_access: typeof WanAccess
-      dns_override: z.ZodDefault<z.ZodArray<typeof DnsServer>>
-      dns_source: z.ZodDefault<z.ZodString>
-      access_to_new_profiles: z.ZodBoolean
-      owns_lan: z.ZodBoolean
-    }>,
-    typeof ProfileIdOpt
-  >
-> = /* @__PURE__ */ z
-  .intersection(
-    object({ force: z.boolean().default(() => false) }),
-    z.intersection(
-      object({
-        gateway_ip: z.string(),
-        outbound: z.string(),
-        lan_access: z.union([
-          z.literal('ALL'),
-          z.literal('SAME_PROFILE'),
-          object({ other_profiles: z.array(ProfileIdOpt) }),
-        ]),
-        wan_access: WanAccess,
-        dns_override: z.array(DnsServer).default(() => []),
-        dns_source: z.string().default(() => ''),
-        access_to_new_profiles: z.boolean(),
-        owns_lan: z.boolean(),
-      }),
-      ProfileIdOpt,
-    ),
-  )
-  .meta({
-    id: 'ProfileSetRequest',
-  })
 
 /**
  * Progress state for a single phase or overall operation.
@@ -2938,27 +2895,6 @@ export const WanDdnsSetRequest: z.ZodObject<{
 }).meta({
   id: 'WanDdnsSetRequest',
 })
-export const WanDnsResponse: z.ZodObject<{
-  mode: typeof DnsMode
-  servers: z.ZodArray<typeof DnsServer>
-}> = /* @__PURE__ */ object({
-  mode: DnsMode,
-  servers: z.array(DnsServer),
-}).meta({
-  id: 'WanDnsResponse',
-})
-export const WanDnsSetRequest: z.ZodObject<{
-  mode: typeof DnsMode
-  servers: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof DnsServer>>>
-}> = /* @__PURE__ */ object({
-  mode: DnsMode,
-  servers: z
-    .array(DnsServer)
-    .nullable()
-    .default(() => null),
-}).meta({
-  id: 'WanDnsSetRequest',
-})
 export const WanIpv4Response: z.ZodObject<{
   mode: typeof WanIpv4Mode
   assigned_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -3305,6 +3241,23 @@ export const ConfigCheck: z.ZodObject<{
 }> = /* @__PURE__ */ object({ findings: z.array(ConfigFinding) }).meta({
   id: 'ConfigCheck',
 })
+
+/**
+ * A profile's or VPN's own servers. Unset `enabled` keeps the servers unused.
+ */
+export const DnsList: z.ZodObject<{
+  enabled: z.ZodBoolean
+  method: typeof DnsMethod
+  servers: z.ZodArray<typeof DnsListServer>
+}> = /* @__PURE__ */ object({
+  enabled: z.boolean(),
+  method: DnsMethod,
+  servers: z.array(DnsListServer),
+}).meta({
+  id: 'DnsList',
+  description:
+    "A profile's or VPN's own servers. Unset `enabled` keeps the servers unused.",
+})
 export const FlashParams: z.ZodObject<{
   mode: typeof FlashMode
   password: typeof PasswordType
@@ -3403,6 +3356,33 @@ export const VpnServers: z.ZodObject<{
   id: 'VpnServers',
   description: 'Response containing all VPN servers',
 })
+
+/**
+ * The WAN DNS list. Servers are kept while the mode is `isp`.
+ */
+export const WanDnsResponse: z.ZodObject<{
+  mode: typeof DnsMode
+  method: typeof DnsMethod
+  servers: z.ZodArray<typeof DnsListServer>
+}> = /* @__PURE__ */ object({
+  mode: DnsMode,
+  method: DnsMethod,
+  servers: z.array(DnsListServer),
+}).meta({
+  id: 'WanDnsResponse',
+  description: 'The WAN DNS list. Servers are kept while the mode is `isp`.',
+})
+export const WanDnsSetRequest: z.ZodObject<{
+  mode: typeof DnsMode
+  method: typeof DnsMethod
+  servers: z.ZodArray<typeof DnsListServer>
+}> = /* @__PURE__ */ object({
+  mode: DnsMode,
+  method: DnsMethod,
+  servers: z.array(DnsListServer),
+}).meta({
+  id: 'WanDnsSetRequest',
+})
 export const WifiRegulatory: z.ZodObject<{
   /**
    * ISO 3166-1 alpha-2 codes the regulatory database defines.
@@ -3443,6 +3423,226 @@ export const FullProgress: z.ZodObject<{
   id: 'FullProgress',
   description: 'Snapshot of overall + per-phase progress, sent over WebSocket.',
 })
+export const OutboundVpn: z.ZodObject<{
+  id: z.ZodString
+  label: z.ZodString
+  target: z.ZodString
+  enabled: z.ZodBoolean
+  used_by: z.ZodArray<z.ZodString>
+  /**
+   * The tunnel has an IPv4 address.
+   */
+  supports_ipv4: z.ZodBoolean
+  /**
+   * True when the VPN's WireGuard interface has at least one IPv6 address;
+   * false means profiles routed through this VPN will have IPv6 disabled
+   * (per `outbound_supports_ipv6` in profiles.rs).
+   */
+  supports_ipv6: z.ZodBoolean
+  /**
+   * The MTU the user set. `None` uses `default_mtu`.
+   */
+  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * The largest MTU whose packets fit through what this VPN connects via.
+   */
+  default_mtu: z.ZodInt
+  /**
+   * Servers reached through the tunnel by the profiles routed through this VPN
+   * that have no servers of their own. Off leaves them on the system's DNS.
+   */
+  dns: typeof DnsList
+  status: typeof OutboundVpnStatus
+  /**
+   * Seconds since the tunnel's latest handshake, measured on the router.
+   * `None` when it has never completed one.
+   */
+  last_handshake_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  id: z.string(),
+  label: z.string(),
+  target: z.string(),
+  enabled: z.boolean(),
+  used_by: z.array(z.string()),
+  /**
+   * The tunnel has an IPv4 address.
+   */
+  supports_ipv4: z.boolean().meta({
+    description: 'The tunnel has an IPv4 address.',
+  }),
+  /**
+   * True when the VPN's WireGuard interface has at least one IPv6 address;
+   * false means profiles routed through this VPN will have IPv6 disabled
+   * (per `outbound_supports_ipv6` in profiles.rs).
+   */
+  supports_ipv6: z.boolean().meta({
+    description:
+      "True when the VPN's WireGuard interface has at least one IPv6 address;\nfalse means profiles routed through this VPN will have IPv6 disabled\n(per `outbound_supports_ipv6` in profiles.rs).",
+  }),
+  /**
+   * The MTU the user set. `None` uses `default_mtu`.
+   */
+  mtu: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The MTU the user set. `None` uses `default_mtu`.',
+    }),
+  /**
+   * The largest MTU whose packets fit through what this VPN connects via.
+   */
+  default_mtu: z.int().meta({
+    description:
+      'The largest MTU whose packets fit through what this VPN connects via.',
+  }),
+  /**
+   * Servers reached through the tunnel by the profiles routed through this VPN
+   * that have no servers of their own. Off leaves them on the system's DNS.
+   */
+  dns: DnsList.meta({
+    description:
+      "Servers reached through the tunnel by the profiles routed through this VPN\nthat have no servers of their own. Off leaves them on the system's DNS.",
+  }),
+  status: OutboundVpnStatus,
+  /**
+   * Seconds since the tunnel's latest handshake, measured on the router.
+   * `None` when it has never completed one.
+   */
+  last_handshake_secs: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Seconds since the tunnel's latest handshake, measured on the router.\n`None` when it has never completed one.",
+    }),
+}).meta({
+  id: 'OutboundVpn',
+})
+export const OutboundVpnCreateRequest: z.ZodObject<{
+  label: z.ZodString
+  target: z.ZodString
+  /**
+   * Raw WireGuard .conf file contents
+   */
+  config: z.ZodString
+  /**
+   * The VPN's DNS servers. Absent uses the config's `DNS =` servers, in plain DNS.
+   */
+  dns: z.ZodDefault<z.ZodNullable<typeof DnsList>>
+}> = /* @__PURE__ */ object({
+  label: z.string(),
+  target: z.string(),
+  /**
+   * Raw WireGuard .conf file contents
+   */
+  config: z.string().meta({
+    description: 'Raw WireGuard .conf file contents',
+  }),
+  /**
+   * The VPN's DNS servers. Absent uses the config's `DNS =` servers, in plain DNS.
+   */
+  dns: DnsList.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The VPN's DNS servers. Absent uses the config's `DNS =` servers, in plain DNS.",
+    }),
+}).meta({
+  id: 'OutboundVpnCreateRequest',
+})
+export const OutboundVpnUpdateRequest: z.ZodObject<{
+  id: z.ZodString
+  label: z.ZodString
+  target: z.ZodString
+  /**
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
+   */
+  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Replaces the VPN's DNS servers. Absent keeps them.
+   */
+  dns: z.ZodDefault<z.ZodNullable<typeof DnsList>>
+}> = /* @__PURE__ */ object({
+  id: z.string(),
+  label: z.string(),
+  target: z.string(),
+  /**
+   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
+   */
+  mtu: z
+    .int()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.",
+    }),
+  /**
+   * Replaces the VPN's DNS servers. Absent keeps them.
+   */
+  dns: DnsList.nullable()
+    .default(() => null)
+    .meta({
+      description: "Replaces the VPN's DNS servers. Absent keeps them.",
+    }),
+}).meta({
+  id: 'OutboundVpnUpdateRequest',
+})
+export const ProfileSetRequest: z.ZodIntersection<
+  z.ZodObject<{ force: z.ZodDefault<z.ZodBoolean> }>,
+  z.ZodIntersection<
+    z.ZodObject<{
+      gateway_ip: z.ZodString
+      outbound: z.ZodString
+      lan_access: z.ZodUnion<
+        readonly [
+          z.ZodLiteral<'ALL'>,
+          z.ZodLiteral<'SAME_PROFILE'>,
+          z.ZodObject<{ other_profiles: z.ZodArray<typeof ProfileIdOpt> }>,
+        ]
+      >
+      wan_access: typeof WanAccess
+      /**
+       * The profile's own DNS servers.
+       */
+      dns: z.ZodCodec<z.ZodOptional<typeof DnsList>, typeof DnsList>
+      dns_source: z.ZodDefault<z.ZodString>
+      access_to_new_profiles: z.ZodBoolean
+      owns_lan: z.ZodBoolean
+    }>,
+    typeof ProfileIdOpt
+  >
+> = /* @__PURE__ */ z
+  .intersection(
+    object({ force: z.boolean().default(() => false) }),
+    z.intersection(
+      object({
+        gateway_ip: z.string(),
+        outbound: z.string(),
+        lan_access: z.union([
+          z.literal('ALL'),
+          z.literal('SAME_PROFILE'),
+          object({ other_profiles: z.array(ProfileIdOpt) }),
+        ]),
+        wan_access: WanAccess,
+        /**
+         * The profile's own DNS servers.
+         */
+        dns: wire(DnsList.optional(), DnsList).meta({
+          description: "The profile's own DNS servers.",
+        }),
+        dns_source: z.string().default(() => ''),
+        access_to_new_profiles: z.boolean(),
+        owns_lan: z.boolean(),
+      }),
+      ProfileIdOpt,
+    ),
+  )
+  .meta({
+    id: 'ProfileSetRequest',
+  })
 export const Api = {
   _PARAMS: /* @__PURE__ */ empty,
   _CHILDREN: {
@@ -3874,7 +4074,12 @@ export const Api = {
                     object({ other_profiles: z.array(ProfileIdOpt) }),
                   ]),
                   wan_access: WanAccess,
-                  dns_override: z.array(DnsServer).default(() => []),
+                  /**
+                   * The profile's own DNS servers.
+                   */
+                  dns: wire(DnsList.optional(), DnsList).meta({
+                    description: "The profile's own DNS servers.",
+                  }),
                   dns_source: z.string().default(() => ''),
                   access_to_new_profiles: z.boolean(),
                   owns_lan: z.boolean(),
@@ -3932,7 +4137,12 @@ export const Api = {
                 object({ other_profiles: z.array(ProfileId) }),
               ]),
               wan_access: WanAccess,
-              dns_override: z.array(DnsServer).default(() => []),
+              /**
+               * The profile's own DNS servers.
+               */
+              dns: wire(DnsList.optional(), DnsList).meta({
+                description: "The profile's own DNS servers.",
+              }),
               dns_source: z.string().default(() => ''),
               access_to_new_profiles: z.boolean(),
               owns_lan: z.boolean(),
@@ -4513,6 +4723,18 @@ export const Api = {
             }),
           ),
           _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'dnscrypt-presets': {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ DnscryptPresets,
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },

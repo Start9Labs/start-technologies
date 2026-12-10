@@ -29,6 +29,7 @@ pub enum Transport {
     Plain,
     Tls,
     Https,
+    Dnscrypt,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,30 +39,81 @@ pub struct Server {
     pub address: IpAddr,
     #[serde(default)]
     pub port: Option<u16>,
-    /// Name that the server's certificate must carry.
+    /// Name that the server's certificate must carry. Unset, the certificate must carry the address.
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// `sdns://` stamp of a DNSCrypt server.
+    #[serde(default)]
+    pub stamp: Option<String>,
+    /// Anonymized DNSCrypt relay stamps. Empty sends to the server directly.
+    #[serde(default)]
+    pub relays: Vec<String>,
     pub timeout_ms: u64,
 }
 
 impl Server {
     pub fn socket_addr(&self) -> SocketAddr {
+        if let Some(resolver) = self.resolver() {
+            return resolver.addr;
+        }
         let port = self.port.unwrap_or(match self.transport {
             Transport::Plain => 53,
             Transport::Tls => 853,
-            Transport::Https => 443,
+            Transport::Https | Transport::Dnscrypt => 443,
         });
         SocketAddr::new(self.address, port)
+    }
+
+    pub fn resolver(&self) -> Option<dnscrypt::Resolver> {
+        dnscrypt::Resolver::from_stamp(self.stamp.as_deref()?).ok()
+    }
+
+    pub fn relays(&self) -> Vec<dnscrypt::Relay> {
+        self.relays
+            .iter()
+            .filter_map(|stamp| dnscrypt::Relay::from_stamp(stamp).ok())
+            .collect()
     }
 
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms)
     }
 
+    pub fn tls_name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| self.address.to_string())
+    }
+
     pub fn path(&self) -> &str {
         self.path.as_deref().unwrap_or("/dns-query")
+    }
+}
+
+impl Server {
+    fn validate_dnscrypt(&self, addr: SocketAddr) -> Result<(), String> {
+        if self.name.is_some() || self.path.is_some() || self.port.is_some() {
+            return Err(format!(
+                "{addr}: DNSCrypt servers take a stamp, not a name, path or port"
+            ));
+        }
+        let stamp = self
+            .stamp
+            .as_deref()
+            .ok_or_else(|| format!("{addr}: DNSCrypt servers need a stamp"))?;
+        let resolver = dnscrypt::Resolver::from_stamp(stamp).map_err(|e| format!("{addr}: {e}"))?;
+        if resolver.addr.ip() != self.address {
+            return Err(format!(
+                "{addr}: address must match the stamp's {}",
+                resolver.addr
+            ));
+        }
+        for relay in &self.relays {
+            dnscrypt::Relay::from_stamp(relay).map_err(|e| format!("{addr}: relay {e}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -87,6 +139,15 @@ impl Config {
             if !(1..=60_000).contains(&server.timeout_ms) {
                 return Err(format!("{addr}: timeout_ms must be 1 to 60000"));
             }
+            if server.transport == Transport::Dnscrypt {
+                server.validate_dnscrypt(addr)?;
+                continue;
+            }
+            if server.stamp.is_some() || !server.relays.is_empty() {
+                return Err(format!(
+                    "{addr}: only DNSCrypt servers take a stamp or relays"
+                ));
+            }
             match server.transport {
                 Transport::Plain if server.name.is_some() || server.path.is_some() => {
                     return Err(format!("{addr}: plain servers take no name or path"));
@@ -94,10 +155,8 @@ impl Config {
                 Transport::Tls if server.path.is_some() => {
                     return Err(format!("{addr}: TLS servers take no path"));
                 }
-                Transport::Tls | Transport::Https
-                    if server.name.as_deref().is_none_or(str::is_empty) =>
-                {
-                    return Err(format!("{addr}: TLS and HTTPS servers need a name"));
+                Transport::Tls | Transport::Https if server.name.as_deref() == Some("") => {
+                    return Err(format!("{addr}: name must not be empty"));
                 }
                 Transport::Https if !server.path().starts_with('/') => {
                     return Err(format!("{addr}: path must start with /"));
@@ -140,6 +199,19 @@ mod tests {
     }
 
     #[test]
+    fn servers_without_a_name_are_checked_against_their_address() {
+        let config = Config::parse(
+            r#"{
+                "listen": "127.0.0.1:5301",
+                "method": "fastest",
+                "servers": [{ "transport": "tls", "address": "1.1.1.1", "timeout_ms": 2000 }]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.servers[0].tls_name(), "1.1.1.1");
+    }
+
+    #[test]
     fn rejects_invalid_configs() {
         let config = |method: &str, servers: &str| {
             Config::parse(&format!(
@@ -151,10 +223,6 @@ mod tests {
         for (method, servers) in [
             ("random", ""),
             ("sometimes", plain),
-            (
-                "random",
-                r#"{ "transport": "tls", "address": "9.9.9.9", "timeout_ms": 2000 }"#,
-            ),
             (
                 "random",
                 r#"{ "transport": "https", "address": "1.1.1.1", "name": "", "timeout_ms": 2000 }"#,
@@ -187,5 +255,52 @@ mod tests {
             "x".repeat(16)
         ));
         assert!(long_interface.is_err());
+    }
+
+    const QUAD9: &str = "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0";
+    const RELAY: &str = "sdns://gQ4xMzcuNzQuMjIzLjIzNA";
+
+    fn dnscrypt(address: &str, stamp: &str, extra: &str) -> Result<Config, String> {
+        Config::parse(&format!(
+            r#"{{ "listen": "127.0.0.1:5301", "method": "fastest", "servers": [
+                {{ "transport": "dnscrypt", "address": "{address}", "stamp": "{stamp}", "timeout_ms": 2000{extra} }}
+            ] }}"#
+        ))
+    }
+
+    #[test]
+    fn dnscrypt_servers_take_their_address_and_port_from_the_stamp() {
+        let config = dnscrypt("9.9.9.9", QUAD9, &format!(r#", "relays": ["{RELAY}"]"#)).unwrap();
+        let server = &config.servers[0];
+        assert_eq!(server.socket_addr(), "9.9.9.9:8443".parse().unwrap());
+        assert_eq!(server.relays().len(), 1);
+        assert_eq!(
+            server.resolver().unwrap().provider_name,
+            "2.dnscrypt-cert.quad9.net"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_dnscrypt_servers() {
+        assert!(dnscrypt("1.1.1.1", QUAD9, "").is_err(), "address differs");
+        assert!(dnscrypt("9.9.9.9", "sdns://AAAA", "").is_err(), "bad stamp");
+        assert!(dnscrypt("9.9.9.9", QUAD9, r#", "name": "x""#).is_err());
+        assert!(dnscrypt("9.9.9.9", QUAD9, r#", "port": 53"#).is_err());
+        assert!(dnscrypt("9.9.9.9", QUAD9, r#", "relays": ["sdns://AAAA"]"#).is_err());
+        assert!(
+            Config::parse(
+                r#"{ "listen": "127.0.0.1:5301", "method": "fastest", "servers": [
+                { "transport": "dnscrypt", "address": "9.9.9.9", "timeout_ms": 2000 }
+            ] }"#
+            )
+            .is_err(),
+            "no stamp"
+        );
+        assert!(Config::parse(&format!(
+            r#"{{ "listen": "127.0.0.1:5301", "method": "fastest", "servers": [
+                {{ "transport": "plain", "address": "9.9.9.9", "stamp": "{QUAD9}", "timeout_ms": 2000 }}
+            ] }}"#
+        ))
+        .is_err(), "stamp on a plain server");
     }
 }

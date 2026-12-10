@@ -1,16 +1,15 @@
 use rpc_toolkit::{from_fn_async_local, ParentHandler};
 use serde::{Deserialize, Serialize};
-use uciedit::openwrt::{
-    DdnsService, InterfaceProto, NetworkDevice, NetworkInterface, UciSystemDns,
-};
+use uciedit::openwrt::{DdnsService, InterfaceProto, NetworkDevice, NetworkInterface};
 use uciedit::{dump_all, parse_all, read_all, Arena, TypedSection};
 
-use crate::dns::{self, DnsServer};
+use crate::dns_list::{self, DnsList, DnsListServer, DnsMethod};
+use crate::dnscrypt_lists::{self, DnscryptPresets};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::{get_wan_ipv6s, has_global_ipv6};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::{profiles, vpn_client, CtrlContext};
+use crate::{dns, profiles, vpn_client, CtrlContext};
 
 /// Returns the serde-serialized string representation of an enum variant (e.g. "dhcp", "6rd").
 fn serde_name(v: &impl Serialize) -> String {
@@ -156,17 +155,20 @@ pub enum DnsMode {
 }
 rpc_toolkit::reflect_ts!(DnsMode);
 
+/// The WAN DNS list. Servers are kept while the mode is `isp`.
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanDnsResponse {
     pub mode: DnsMode,
-    pub servers: Vec<DnsServer>,
+    pub method: DnsMethod,
+    pub servers: Vec<DnsListServer>,
 }
 rpc_toolkit::reflect_ts!(WanDnsResponse);
 
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanDnsSetRequest {
     pub mode: DnsMode,
-    pub servers: Option<Vec<DnsServer>>,
+    pub method: DnsMethod,
+    pub servers: Vec<DnsListServer>,
 }
 rpc_toolkit::reflect_ts!(WanDnsSetRequest);
 
@@ -270,6 +272,10 @@ pub fn wan<C: CtrlContext + Clone>() -> ParentHandler<C> {
         .subcommand(
             "dns-set",
             from_fn_async_local(dns_set::<C>).with_display_serializable(),
+        )
+        .subcommand(
+            "dnscrypt-presets",
+            from_fn_async_local(dnscrypt_presets::<C>).with_display_serializable(),
         )
         .subcommand(
             "ddns-get",
@@ -912,19 +918,24 @@ pub async fn mac_set<C: CtrlContext>(
 pub async fn dns_get<C: CtrlContext>(ctx: C) -> Result<WanDnsResponse, Error> {
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
+    let list = dns_list::read_list(&cfgs, dns_list::WAN_LIST);
+    Ok(WanDnsResponse {
+        mode: if list.active().is_empty() {
+            DnsMode::Isp
+        } else {
+            DnsMode::Custom
+        },
+        method: list.method,
+        servers: list.servers,
+    })
+}
 
-    let servers = dns::get_system_dns_servers(&cfgs);
-    if !servers.is_empty() {
-        Ok(WanDnsResponse {
-            mode: DnsMode::Custom,
-            servers,
-        })
-    } else {
-        Ok(WanDnsResponse {
-            mode: DnsMode::Isp,
-            servers: vec![],
-        })
-    }
+/// DNSCrypt servers and relays from the verified public lists on the router.
+#[instrument(skip_all)]
+pub async fn dnscrypt_presets<C: CtrlContext>(_ctx: C) -> Result<DnscryptPresets, Error> {
+    Ok(dnscrypt_lists::load(std::path::Path::new(
+        dnscrypt_lists::DIR,
+    )))
 }
 
 #[instrument(skip_all)]
@@ -932,6 +943,13 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    let mut list = DnsList {
+        enabled: req.mode == DnsMode::Custom,
+        method: req.method,
+        servers: req.servers,
+    };
+    list.normalize();
+    list.validate()?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -942,21 +960,10 @@ pub async fn dns_set<C: CtrlContext>(
         )
         .await?;
 
-        // Remove existing system_dns section
-        cfgs["startwrt"]
-            .sections
-            .retain(|s| s.name().as_deref() != Some("system_dns"));
+        dns_list::write_list(&mut cfgs, dns_list::WAN_LIST, &list)?;
 
         match req.mode {
             DnsMode::Custom => {
-                let servers = req.servers.clone().unwrap_or_default();
-                cfgs["startwrt"].append(
-                    &UciSystemDns {
-                        servers: dns::serialize_dns_server_list(&servers),
-                    },
-                    Some("system_dns"),
-                )?;
-
                 // Set peerdns=0 on WAN/WAN6 to prevent ISP DNS from appearing in resolvfile
                 for section in &mut cfgs["network"].sections {
                     let name = section.name();
@@ -1016,10 +1023,8 @@ pub async fn dns_set<C: CtrlContext>(
                     None,
                 );
                 if ctx.effectful() {
-                    // Re-read configs to regenerate SmartDNS with the updated state
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
-                    // Use reload_system() which restarts network + smartdns + firewall + dnsmasq
+                    dns::apply_forwarders(dns::load_forwarder_groups(ctx.uci_root()).await?)
+                        .await?;
                     profiles::reload_system().await?;
                 }
                 return Ok(());
@@ -1224,6 +1229,15 @@ mod tests {
     use tokio::runtime::Runtime;
 
     use super::*;
+    use crate::dns::DnsServer;
+
+    fn srv(address: &str, ssl: bool) -> DnsListServer {
+        DnsListServer::from_legacy(&DnsServer {
+            address: address.into(),
+            ssl,
+        })
+        .unwrap()
+    }
 
     #[derive(Clone)]
     struct TestContext(PathBuf);
@@ -1688,16 +1702,8 @@ config zone
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![
-                    DnsServer {
-                        address: "1.1.1.1".into(),
-                        ssl: false,
-                    },
-                    DnsServer {
-                        address: "8.8.8.8".into(),
-                        ssl: true,
-                    },
-                ]),
+                method: DnsMethod::Fastest,
+                servers: vec![srv("1.1.1.1", false), srv("8.8.8.8", true)],
             }),
         )
         .await
@@ -1707,16 +1713,7 @@ config zone
         assert_eq!(res.mode, DnsMode::Custom);
         assert_eq!(
             res.servers,
-            vec![
-                DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false
-                },
-                DnsServer {
-                    address: "8.8.8.8".into(),
-                    ssl: true
-                },
-            ]
+            vec![srv("1.1.1.1", false), srv("8.8.8.8", true)]
         );
     }
 
@@ -2029,10 +2026,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false,
-                }]),
+                method: DnsMethod::Fastest,
+                servers: vec![srv("1.1.1.1", false)],
             }),
         )
         .await
@@ -2056,13 +2051,7 @@ config service 'wan'
 
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Custom);
-        assert_eq!(
-            res.servers,
-            vec![DnsServer {
-                address: "1.1.1.1".into(),
-                ssl: false
-            }]
-        );
+        assert_eq!(res.servers, vec![srv("1.1.1.1", false)]);
     }
 
     // ── IPv4 mode switching ──
@@ -2464,7 +2453,7 @@ config service 'wan'
     // ── DNS revert + dual interface ──
 
     #[tokio::test]
-    async fn dns_custom_to_isp_clears_servers() {
+    async fn dns_isp_keeps_the_list() {
         let dir = tempfile::tempdir().unwrap();
         setup_network(dir.path());
         setup_startwrt(dir.path());
@@ -2474,10 +2463,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false,
-                }]),
+                method: DnsMethod::Fastest,
+                servers: vec![srv("1.1.1.1", false)],
             }),
         )
         .await
@@ -2487,7 +2474,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
-                servers: None,
+                method: DnsMethod::Fastest,
+                servers: vec![srv("1.1.1.1", false)],
             }),
         )
         .await
@@ -2495,7 +2483,7 @@ config service 'wan'
 
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Isp);
-        assert!(res.servers.is_empty(), "servers should be cleared");
+        assert_eq!(res.servers, vec![srv("1.1.1.1", false)]);
     }
 
     #[tokio::test]
@@ -2510,10 +2498,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
-                    address: "9.9.9.9".into(),
-                    ssl: false,
-                }]),
+                method: DnsMethod::Fastest,
+                servers: vec![srv("9.9.9.9", false)],
             }),
         )
         .await
@@ -2561,10 +2547,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
-                    address: "9.9.9.9".into(),
-                    ssl: false,
-                }]),
+                method: DnsMethod::Fastest,
+                servers: vec![srv("9.9.9.9", false)],
             }),
         )
         .await
@@ -2575,7 +2559,8 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
-                servers: None,
+                method: DnsMethod::Fastest,
+                servers: vec![],
             }),
         )
         .await

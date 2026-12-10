@@ -203,7 +203,7 @@ Route one VPN through another for additional privacy. Your traffic passes throug
 Upload a WireGuard configuration file from your VPN provider (Mullvad, ProtonVPN, IVPN, etc.) to create a new VPN client.`,
   '/outbound/vpn': `## Outbound VPNs
 
-<details><summary>Label</summary> A friendly name to identify this VPN connection. Use something descriptive like "Mullvad Sweden" or "Work VPN". </details> <details><summary>Connects via</summary> How this VPN reaches its own VPN server:<ul><li><b>Internet:</b> Directly over the internet.</li><li><b>Another VPN:</b> Through the other VPN's tunnel, for extra privacy. Your traffic is encrypted multiple times and passes through multiple servers, then leaves for the internet from this VPN's server.</li></ul><b>Note:</b> Chaining VPNs increases latency and may reduce speeds. </details> <details><summary>DNS Servers</summary> Resolvers reached through the tunnel by profiles routed through this VPN that have no DNS servers of their own. Leave blank to use the system's custom DNS servers through the tunnel — or, when the system uses your ISP's DNS, your ISP's servers outside it. </details> <details><summary>Connection Path</summary> Shows the encrypted tunnels your traffic travels through on its way to the internet. Each tunnel starts at the router and ends at its VPN server. When this VPN connects through another, its tunnel runs inside the other one: that VPN's server opens the outer tunnel and passes the inner one on to this VPN's server, where your traffic leaves for the internet.</details>`,
+<details><summary>Label</summary> A friendly name to identify this VPN connection. Use something descriptive like "Mullvad Sweden" or "Work VPN". </details> <details><summary>Connects via</summary> How this VPN reaches its own VPN server:<ul><li><b>Internet:</b> Directly over the internet.</li><li><b>Another VPN:</b> Through the other VPN's tunnel, for extra privacy. Your traffic is encrypted multiple times and passes through multiple servers, then leaves for the internet from this VPN's server.</li></ul><b>Note:</b> Chaining VPNs increases latency and may reduce speeds. </details> <details><summary>DNS</summary> The DNS servers that the profiles routed through this VPN use when they inherit their DNS from the system. Their queries always go through the tunnel, and when these servers fail, lookups fail rather than going to other servers.<ul><li>At least one server must be on.</li><li>Removing the last server puts Cloudflare's 1.1.1.1 over DoT in its place, or its IPv6 address 2606:4700:4700::1111 when the tunnel has no IPv4 address.</li><li>The method and each server's settings work as in WAN Settings › DNS.</li></ul> </details> <details><summary>Connection Path</summary> Shows the encrypted tunnels your traffic travels through on its way to the internet. Each tunnel starts at the router and ends at its VPN server. When this VPN connects through another, its tunnel runs inside the other one: that VPN's server opens the outer tunnel and passes the inner one on to this VPN's server, where your traffic leaves for the internet.</details>`,
   '/outbound/dialog': `## Outbound VPNs
 
 VPN clients create an outbound connection to a VPN server, allowing devices to send and receive data as if they were directly connected to the private network. Masks your IP address, bypasses geographic restrictions, and protects sensitive data on public Wi-Fi networks.
@@ -220,9 +220,13 @@ Upload a WireGuard **.conf** file from your VPN provider. This file contains the
 
 How this VPN reaches its own VPN server: directly over the Internet, or through another VPN's tunnel.
 
-### DNS Servers
+### DNS
 
-Optional. Replaces the DNS servers in the config file. Profiles routed through this VPN resolve through the tunnel with these servers unless they set their own. With none here, in the config, or in the system's custom DNS, those profiles resolve through the tunnel with 1.1.1.1 (Cloudflare).`,
+The DNS servers that the profiles routed through this VPN use when they inherit their DNS from the system. Their queries always go through the tunnel, and when these servers fail, lookups fail rather than going to other servers.
+
+-   The DNS servers that the config file's \`DNS =\` line names fill the list as plain DNS servers. You can edit them, add servers and remove servers, as in WAN Settings › DNS.
+-   When the config file names none, or you remove the last server, Cloudflare's 1.1.1.1 over DoT fills the list, or its IPv6 address 2606:4700:4700::1111 when the tunnel has no IPv4 address.
+-   **Add VPN** needs at least one server that is on.`,
   '/profiles': `## Profiles
 
 Security profiles define network segments with isolated permissions. Each profile controls internet access and communication with other profiles on your local network.
@@ -233,7 +237,7 @@ A descriptive name for the security profile, such as "Guest" or "IoT Devices".
 
 ### DNS
 
-Which DNS servers devices in this profile use — the system's ("System"), the profile's own custom servers ("Custom"), or, when routing through a VPN, the VPN's ("VPN"). "Fallback (1.1.1.1)" means a VPN-routed profile has no DNS servers of its own, its VPN's, or the system's, so it resolves through the tunnel with 1.1.1.1 (Cloudflare).
+Which DNS servers devices in this profile use — the system's ("System"), the profile's own custom servers ("Custom"), or, when routing through a VPN, the VPN's ("VPN").
 
 ### Outbound
 
@@ -282,7 +286,15 @@ This section is disabled when WAN access is set to "None" — the internet is al
 
 ### DNS
 
-Choose whether this profile uses the system's DNS servers or its own. Select "Custom" to specify up to three DNS servers, each with optional DoH (DNS over HTTPS) encryption for secure lookups.`,
+**Inherit from system** uses the first of these that applies:
+
+-   **A profile that routes directly** uses the system's DNS from WAN Settings › DNS: your ISP's servers, which the WAN gets by DHCP, or the custom servers listed there.
+-   **A profile that routes through a VPN** uses the VPN's DNS servers, which are set on the VPN's page under Outbound VPNs. Its queries always go through the tunnel, so they never reach your ISP's servers, and when the VPN's servers fail, lookups fail rather than going to other servers.
+
+**Custom** gives this profile its own list of servers, which it uses instead of the system's and the VPN's. A profile that routes through a VPN reaches them through the tunnel.
+
+-   **Method:** **Fastest** asks every enabled server at once and uses the first answer. **In order** asks one server at a time, from the top of the list, moving to the next server when a server fails or its timeout passes. **Random** asks one server at a time, as In order does, in a new random order for each query.
+-   **Servers:** Choose **Add DNS server** to add a provider's servers, a DNSCrypt server or a server of your own. Drag a server to change its place in the list, or switch a server off to keep it without using it. Each server's protocol, certificate name, path, relays and timeout work as they do in WAN Settings › DNS.`,
   '/profiles/blackout': `## Profiles – Blackout times
 
 A blackout window blocks WAN (internet) access for all devices on this profile during the specified time period. The profile's normal WAN access rules apply outside of blackout windows.
@@ -401,13 +413,24 @@ The MAC address identifies your router to your ISP. Some ISPs lock service to a 
 DNS (Domain Name System) translates domain names to IP addresses.
 
 -   **Get from ISP:** Use DNS servers provided automatically by your ISP.
--   **Custom:** Specify your own DNS servers (e.g., 1.1.1.1, 8.8.8.8).
+-   **Custom:** Use your own list of DNS servers.
 
-### Secure (DoH)
+### Method
 
-Enable DNS over HTTPS (DoH) for encrypted DNS queries. This improves privacy by preventing eavesdropping on your DNS traffic.
+-   **Fastest:** Ask every enabled server at once and use the first answer.
+-   **In order:** Ask one server at a time, from the top of the list, moving to the next server when a server fails or its timeout passes.
+-   **Random:** Ask one server at a time, as In order does, in a new random order for each query.
 
-**Note:** Not all DNS servers support DoH. Common servers that do include Cloudflare (1.1.1.1), Google (8.8.8.8), and Quad9 (9.9.9.9).`,
+### Servers
+
+Choose **Add DNS server** to add the servers of Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad or LibreDNS, or a server of your own. Drag a server to change its place in the list, or switch a server off to keep it without using it.
+
+-   **Protocol:** **Plain** DNS is unencrypted. **DoT** (DNS over TLS) and **DoH** (DNS over HTTPS) encrypt each query, so others on the path can't read or change it. Changing the protocol of a provider's server moves it to that provider's server for the new protocol.
+-   **DNSCrypt:** Encrypts and signs each query with the server's own keys. Pick a server from DNSCrypt's public list, which the router downloads and checks against the list's signature, or paste a server's \`sdns://\` stamp.
+-   **Relays:** For a DNSCrypt server, **Off** asks the server directly. **Automatic** sends each query through a relay from DNSCrypt's relay list, so the server never sees your address. **Chosen** uses only the relays you pick. Not every DNSCrypt server accepts relayed queries.
+-   **Certificate name:** The name that an encrypted server's certificate must carry. Left empty, the certificate must carry the server's address.
+-   **Path:** The DoH request path. Left empty, it is \`/dns-query\`.
+-   **Timeout (ms):** How long to wait for the server before giving up on it.`,
   '/wan/dynamic-dns': `## WAN – Dynamic DNS
 
 ### Dynamic DNS

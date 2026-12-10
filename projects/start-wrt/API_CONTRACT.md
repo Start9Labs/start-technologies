@@ -27,13 +27,64 @@ struct ProfileIdOpt {
     vlan_tag: Option<u16>,
 }
 
-/// A single DNS server entry with protocol info.
 #[derive(Serialize, Deserialize)]
-struct DnsServer {
-    /// IPv4 address of the DNS server
-    address: String,
-    /// false = plain UDP (port 53), true = DNS-over-HTTPS via SmartDNS
-    ssl: bool,
+#[serde(rename_all = "snake_case")]
+enum DnsMethod {
+    Fastest, // every enabled server at once; the first final answer wins
+    InOrder, // one server at a time, in list order
+    Random,  // one server at a time, in a new random order per query
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DnsTransport {
+    Plain,
+    Tls,   // DNS over TLS, port 853
+    Https, // DNS over HTTPS, port 443
+    Dnscrypt, // DNSCrypt v2, at the address and port in `stamp`
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DnsRelayMode {
+    Off,       // a DNSCrypt server is asked directly
+    Automatic, // through any relay in DNSCrypt's verified relay list
+    Chosen,    // through the relays in `relays`
+}
+
+/// One server of a DNS list.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DnsListServer {
+    transport: DnsTransport,
+    /// IPv4 or IPv6 address
+    address: IpAddr,
+    /// Name that a DoT or DoH server's certificate must carry. Unset, the
+    /// certificate must carry the address. Plain servers take none.
+    name: Option<String>,
+    /// DoH request path, starting with `/`. Unset is `/dns-query`.
+    path: Option<String>,
+    /// `sdns://` stamp of a DNSCrypt server. The backend sets `address` from it.
+    stamp: Option<String>,
+    /// DNSCrypt servers only; `Off` otherwise.
+    relay_mode: DnsRelayMode,
+    /// Relay stamps, kept only when `relay_mode` is `Chosen`.
+    relays: Vec<String>,
+    /// 100 to 60000
+    timeout_ms: u32,
+    enabled: bool,
+}
+
+/// A profile's or VPN's own servers, stored as the `dns_list` named
+/// `profile_<interface>` or `vpn_<interface>` and its `dns_server` sections.
+#[derive(Serialize, Deserialize)]
+struct DnsList {
+    /// false keeps the servers unused: a profile inherits, and a VPN uses
+    /// its default below. A VPN request must send true.
+    enabled: bool,
+    method: DnsMethod,
+    /// At most 16. At least one must be enabled while `enabled` is true.
+    servers: Vec<DnsListServer>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -590,9 +641,11 @@ enum DnsMode {
 
 #[derive(Serialize)]
 struct WanDnsResponse {
+    /// Custom when the list is on and has an enabled server
     mode: DnsMode,
-    /// Populated when mode = Custom
-    servers: Vec<DnsServer>,
+    method: DnsMethod,
+    /// In order. Kept while mode = Isp.
+    servers: Vec<DnsListServer>,
 }
 ```
 
@@ -602,15 +655,50 @@ struct WanDnsResponse {
 #[derive(Deserialize)]
 struct WanDnsSetRequest {
     mode: DnsMode,
-    /// Required when mode = Custom. Each entry specifies address and protocol.
-    servers: Option<Vec<DnsServer>>,
+    method: DnsMethod,
+    /// At most 16. Custom needs at least one enabled server.
+    servers: Vec<DnsListServer>,
 }
 // Response: null
-// Backend: stores custom servers in the `startwrt` config (`system_dns`
-// section), sets `peerdns` on wan/wan6 (0 for Custom, 1 for Isp), rewrites
-// per-profile DNS forwarding (dnsmasq + firewall DNAT), regenerates the
-// SmartDNS config, then runs the full reload_system() (network + smartdns +
-// firewall + dnsmasq)
+// Backend: stores the list in the `startwrt` config (`config dns_list 'wan'`
+// with `enabled` and `method`, then one `config dns_server` per server with
+// `list 'wan'`, in order), sets `peerdns` on wan/wan6 (0 for Custom, 1 for
+// Isp), rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT), writes
+// the startwrt-dnsfwd configs in /etc/startwrt-dnsfwd and reloads them, then
+// runs the full reload_system() (network + firewall + dnsmasq)
+```
+
+### `wan.dnscrypt-presets`
+
+```rust
+// Request: {}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DnscryptPreset {
+    name: String,
+    /// The first line of the list's description
+    description: String,
+    /// `address:port`
+    address: String,
+    stamp: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DnscryptPresets {
+    /// Unix seconds of the last verified download; null before the first
+    fetched_at: Option<u64>,
+    /// DNSCrypt servers from `public-resolvers.md`
+    resolvers: Vec<DnscryptPreset>,
+    /// Anonymized DNSCrypt relays from `relays.md`
+    relays: Vec<DnscryptPreset>,
+}
+// Backend: reads the copies kept in /etc/startwrt/dnscrypt. The daemon downloads
+// both lists from DNSCrypt's list sites at most once a day, verifies each against
+// the project's minisign key, keeps only verified copies, and rewrites the
+// forwarder configs when they change, so `Automatic` relays follow the list.
+// A server on `Automatic` is left out of its forwarder while no relay is known.
 ```
 
 ### `wan.ddns-get`
@@ -1482,6 +1570,8 @@ struct OutboundVpn {
     /// LAN IPv6 settings, and a v4-only VPN outbound fails IPv6 closed via the
     /// kill-switch route instead (LAN devices keep local ULA IPv6).
     supports_ipv6: bool,
+    /// The tunnel has an IPv4 address.
+    supports_ipv4: bool,
     /// The MTU the user set (the vpn_client section's `mtu`), else null.
     mtu: Option<u16>,
     /// The largest MTU whose packets fit through what this VPN connects via:
@@ -1491,8 +1581,10 @@ struct OutboundVpn {
     /// WAN counts as IPv6 while the WAN carries IPv6; a chained one not yet
     /// looked up counts as IPv4 when its target has an IPv4 address.
     default_mtu: u16,
-    /// Resolvers reached through the tunnel (the interface's `list dns`).
-    dns: Vec<IpAddr>,
+    /// The VPN's DNS servers. A stored list without a server on reads as
+    /// Cloudflare's 1.1.1.1 over DoT, or 2606:4700:4700::1111 over DoT for a
+    /// tunnel without an IPv4 address.
+    dns: DnsList,
     status: OutboundVpnStatus,
     /// Seconds since the tunnel's latest handshake, measured on the router.
     /// null when it has never completed one.
@@ -1523,9 +1615,12 @@ struct OutboundVpnCreateRequest {
     target: String,
     /// Raw WireGuard .conf file contents
     config: String,
-    /// Replaces the .conf's `DNS =` servers. null/absent keeps them.
+    /// The VPN's DNS servers, on, with at least one server on (else
+    /// InvalidRequest). null/absent uses the address entries of the .conf's
+    /// `DNS =` line as plain servers, or the default above when it has none;
+    /// search-domain entries are dropped.
     #[serde(default)]
-    dns: Option<Vec<IpAddr>>,
+    dns: Option<DnsList>,
 }
 
 #[derive(Serialize)]
@@ -1538,15 +1633,11 @@ struct OutboundVpnCreateResponse {
 // An uncommented `MTU` in the .conf (1280–1500) below `default_mtu` becomes
 // the VPN's own MTU; a commented `#MTU` is ignored. The dedicated vpn_<X> egress zone also gets
 // `option mtu_fix 1` (TCP MSS clamp) as a backstop against too-high MTU.
-// The address entries of the .conf's `DNS =` line (or `dns`, when given)
-// become `list dns`; search-domain entries are dropped.
 //
-// DNS for a profile routed through the VPN, first match wins: the profile's
-// custom servers, then the VPN's `list dns`, then the system custom servers —
-// then 1.1.1.1 and 2606:4700:4700::1111 (`dns_source = "fallback"`) —
-// all reached through the tunnel and failing closed with it (dnsmasq
-// `server <ip>@<iface>` for the VPN's own servers, a per-profile SmartDNS group
-// with `-interface <iface>` upstreams otherwise).
+// DNS for a profile routed through the VPN: the profile's own list, else the
+// VPN's, reached through the tunnel and failing closed with it (a per-profile
+// startwrt-dnsfwd instance bound to <iface>). Neither falls back to other
+// servers.
 //
 // Validation (InvalidValue on failure): the config MUST be a WireGuard .conf —
 // it requires `[Interface]` + `[Peer]` headers, a valid PrivateKey/PublicKey
@@ -1612,13 +1703,14 @@ struct OutboundVpnUpdateRequest {
     /// edit form always submits the field's current value.
     #[serde(default)]
     mtu: Option<u16>,
-    /// Replaces the interface's `list dns`. null/absent keeps it.
+    /// Replaces the VPN's DNS servers, under the create rules. null/absent
+    /// keeps them.
     #[serde(default)]
-    dns: Option<Vec<IpAddr>>,
+    dns: Option<DnsList>,
 }
 // Response: null
-// Backend: updates label+target metadata and the interface `mtu` and `dns`
-// options. Bounces the WG interface when its MTU changed or it was retargeted; a DNS
+// Backend: updates label+target metadata, the interface `mtu` option and the
+// VPN's DNS list. Bounces the WG interface when its MTU changed or it was retargeted; a DNS
 // change rewrites the DNS forwarding of the profiles routed through it.
 //
 // Validation: same `target` rules as vpn-client.create, except the disabled
@@ -2097,11 +2189,10 @@ struct Profile<ProfileId> {
     wan_access: WanAccess,
     access_to_new_profiles: bool,
     owns_lan: bool,
-    /// Always present in responses — an empty array when unset, never null
+    /// The profile's own DNS servers. Always present in responses.
     #[serde(default)]
-    dns_override: Vec<DnsServer>,
-    /// "system", "custom", "vpn", or "fallback" (a VPN-routed profile
-    /// resolving through the tunnel with 1.1.1.1 and its IPv6 address)
+    dns: DnsList,
+    /// "system", "custom" or "vpn"
     dns_source: String,
 }
 // Response: Profile<ProfileId>
@@ -2126,9 +2217,10 @@ struct Profile<ProfileIdOpt> {
     wan_access: WanAccess,
     access_to_new_profiles: bool,
     owns_lan: bool,
+    /// The profile's own DNS servers. Absent inherits.
     #[serde(default)]
-    dns_override: Vec<DnsServer>,
-    /// "system", "custom", or "vpn"
+    dns: DnsList,
+    /// "system", "custom" or "vpn"
     #[serde(default)]
     dns_source: String,
 }

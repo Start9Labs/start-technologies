@@ -13,6 +13,7 @@ name = "startwrt-dnsfwd"
 path = "src/main.rs"
 
 [dependencies]
+dnscrypt = { path = "../dnscrypt", default-features = false }
 futures-util = "0.3"
 # Must match start-core's pin, like startwrt-core's hickory-server.
 hickory-net = { version = "0.26.1", features = ["tls-ring", "https-ring", "webpki-roots"] }

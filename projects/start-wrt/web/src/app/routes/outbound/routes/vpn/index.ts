@@ -31,6 +31,7 @@ import {
 } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { filter } from 'rxjs'
+import { DnsList } from 'src/app/components/dns-list'
 import { Footer } from 'src/app/components/footer'
 import { Form } from 'src/app/components/form'
 import { OutboundService } from 'src/app/routes/outbound/service'
@@ -39,6 +40,8 @@ import {
   getSafeTargets,
   OUTBOUND_VALIDATION_ERRORS,
 } from 'src/app/routes/outbound/utils'
+import { OutboundVpn } from 'src/app/services/api/api.service'
+import { fillDnsList, toDnsList, tunnelDefault } from 'src/app/utils/dns'
 import { CustomValidators } from 'src/app/utils/validators'
 import { VPNSummary } from './summary'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
@@ -112,21 +115,13 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           </small>
         </div>
       </section>
-      <section>
-        <div>
-          <tui-textfield>
-            <label tuiLabel>{{ 'DNS servers' | i18n }}</label>
-            <input tuiInput formControlName="dns" />
-          </tui-textfield>
-          <tui-error formControlName="dns" />
-          <small class="g-secondary">
-            {{
-              'Resolvers reached through the tunnel by profiles using this VPN that have no DNS of their own. Separate with commas.'
-                | i18n
-            }}
-          </small>
-        </div>
-      </section>
+      <fieldset>
+        <legend>{{ 'DNS' | i18n }}</legend>
+        <app-dns-list
+          [form]="form.controls.dns"
+          [whenEmpty]="tunnelDefault(data()?.supports_ipv4 ?? true)"
+        />
+      </fieldset>
       @if (data()) {
         <footer appFooter>
           <button
@@ -164,6 +159,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     TuiHint,
     TuiInput,
     TuiInputNumber,
+    DnsList,
     Footer,
     Form,
     VPNSummary,
@@ -183,7 +179,9 @@ export default class OutboundVPN {
     const allVpns = this.service.data() ?? []
     return allVpns.filter(v => v.id !== this.vpnId).map(v => v.label)
   })
-  readonly form = getOutboundVpnForm(inject(NonNullableFormBuilder), [])
+  private readonly builder = inject(NonNullableFormBuilder)
+  readonly form = getOutboundVpnForm(this.builder, [])
+  protected readonly tunnelDefault = tunnelDefault
   readonly data = computed(
     () => this.service.data()?.find(v => v.id === this.vpnId) ?? null,
   )
@@ -227,9 +225,14 @@ export default class OutboundVPN {
           CustomValidators.duplicateName(otherLabels),
           CustomValidators.interfaceNameLength('wg_', 15),
         ])
-        this.form.reset({ ...data, dns: data.dns.join(', ') })
+        this.fill(data)
       }
     })
+  }
+
+  private fill({ label, target, mtu, dns }: OutboundVpn) {
+    this.form.reset({ label, target, mtu })
+    fillDnsList(this.builder, this.form.controls.dns, dns, 'custom')
   }
 
   async onSave() {
@@ -238,10 +241,11 @@ export default class OutboundVPN {
       return
     }
 
-    const success = await this.service.update(
-      this.vpnId,
-      this.form.getRawValue(),
-    )
+    const { dns, ...value } = this.form.getRawValue()
+    const success = await this.service.update(this.vpnId, {
+      ...value,
+      dns: toDnsList(dns),
+    })
     if (success) {
       this.form.markAsPristine()
       this.router.navigate(['..'], { relativeTo: this.route })
@@ -250,9 +254,7 @@ export default class OutboundVPN {
 
   onCancel() {
     const data = this.data()
-    if (data) {
-      this.form.reset({ ...data, dns: data.dns.join(', ') })
-    }
+    if (data) this.fill(data)
   }
 
   onDelete() {

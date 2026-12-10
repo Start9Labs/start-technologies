@@ -2,16 +2,13 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use uciedit::openwrt::NetworkInterface;
 use uciedit::{parse_all, Arena, Configs};
 
+use crate::dns_list::{self, DnsList, DnsListServer, DnsMethod, DnsRelayMode, DnsTransport};
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
-use crate::CtrlContext;
 
-/// A single DNS server entry with protocol info.
-/// `ssl: false` = plain UDP on port 53.
-/// `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
+/// A server of a list saved before DNS lists, by the system or a profile. `ssl` selects DNS over HTTPS.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
 pub struct DnsServer {
     pub address: String,
@@ -19,20 +16,20 @@ pub struct DnsServer {
 }
 rpc_toolkit::reflect_ts!(DnsServer);
 
-/// SmartDNS bind port constants.
-pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
-pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
+pub const FORWARDER_SYSTEM_PORT: u16 = 5300;
+pub const FORWARDER_DIR: &str = "/etc/startwrt-dnsfwd";
+const FORWARDER_INIT: &str = "/etc/init.d/startwrt-dnsfwd";
 
-/// Compute the SmartDNS port for a profile's VLAN tag.
-pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
-    SMARTDNS_SYSTEM_PORT + vlan_tag
+pub fn forwarder_port_for_vlan(vlan_tag: u16) -> u16 {
+    FORWARDER_SYSTEM_PORT + vlan_tag
 }
 
-/// A SmartDNS server group with its bind address and upstream servers.
-pub struct SmartDnsGroup {
+/// One `startwrt-dnsfwd` instance.
+pub struct ForwarderGroup {
     pub name: String,
     pub port: u16,
-    pub servers: Vec<DnsServer>,
+    pub method: DnsMethod,
+    pub servers: Vec<DnsListServer>,
     /// Interface the upstream sockets are bound to. Unset follows the main table.
     pub interface: Option<String>,
 }
@@ -42,16 +39,15 @@ pub struct SmartDnsGroup {
 pub enum ProfileDns {
     /// The WAN's DHCP-supplied resolvers, through the main dnsmasq.
     Isp,
-    /// The system SmartDNS group.
+    /// The system forwarder.
     System,
-    /// A per-profile SmartDNS group, bound to the VPN interface when `via` is set.
+    /// A per-profile forwarder, bound to the VPN interface when `via` is set.
     Group {
-        servers: Vec<DnsServer>,
+        servers: Vec<DnsListServer>,
+        method: DnsMethod,
         source: &'static str,
         via: Option<String>,
     },
-    /// The VPN's own resolvers, forwarded by dnsmasq through its interface.
-    Vpn { servers: Vec<String>, via: String },
 }
 
 impl ProfileDns {
@@ -59,7 +55,6 @@ impl ProfileDns {
     pub fn source(&self) -> &'static str {
         match self {
             Self::Group { source, .. } => source,
-            Self::Vpn { .. } => "vpn",
             Self::Isp | Self::System => "system",
         }
     }
@@ -70,118 +65,107 @@ impl ProfileDns {
     }
 }
 
-/// Resolves a profile's DNS route. A VPN-routed profile never resolves through
-/// SmartDNS's WAN-bound system group.
-pub fn profile_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -> ProfileDns {
+/// Resolves the DNS route of a profile with its own list `own`, in order: that list,
+/// the VPN's list, then the system's. A VPN-routed profile never resolves through the
+/// WAN-bound system forwarder or the ISP's resolvers.
+pub fn profile_dns(cfgs: &Configs, outbound: &str, own: &DnsList) -> ProfileDns {
     let via = (outbound != DEFAULT_WAN_ZONE).then(|| outbound.to_string());
-    if !dns_override.is_empty() {
+    let servers = own.active();
+    if !servers.is_empty() {
         return ProfileDns::Group {
-            servers: dns_override.to_vec(),
+            servers,
+            method: own.method,
             source: "custom",
             via,
         };
     }
-    let system = get_system_dns_servers(cfgs);
     let Some(via) = via else {
-        return if system.is_empty() {
+        return if dns_list::read_list(cfgs, dns_list::WAN_LIST)
+            .active()
+            .is_empty()
+        {
             ProfileDns::Isp
         } else {
             ProfileDns::System
         };
     };
-    let servers = vpn_dns_servers(cfgs, &via);
-    if !servers.is_empty() {
-        return ProfileDns::Vpn { servers, via };
-    }
-    let (servers, source) = if system.is_empty() {
-        (fallback_dns_servers(), "fallback")
-    } else {
-        (system, "system")
-    };
+    let vpn = crate::vpn_client::vpn_dns(cfgs, &via);
     ProfileDns::Group {
-        servers,
-        source,
+        servers: vpn.active(),
+        method: vpn.method,
+        source: "vpn",
         via: Some(via),
     }
 }
 
-/// Resolvers through a VPN's tunnel when neither the VPN nor the system names
-/// any: Cloudflare's 1.1.1.1, by IPv4 and IPv6.
-pub fn fallback_dns_servers() -> Vec<DnsServer> {
-    ["1.1.1.1", "2606:4700:4700::1111"]
-        .into_iter()
-        .map(|address| DnsServer {
-            address: address.into(),
-            ssl: false,
-        })
-        .collect()
-}
-
 /// Addresses asked in plain DNS through a VPN's tunnel.
 pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
-    match profile_dns(cfgs, vpn_interface, &[]) {
-        ProfileDns::Group { servers, .. } => servers
-            .iter()
-            .filter_map(|server| server.address.parse().ok())
-            .collect(),
-        ProfileDns::Vpn { servers, .. } => {
-            servers.iter().filter_map(|ip| ip.parse().ok()).collect()
-        }
+    match profile_dns(cfgs, vpn_interface, &DnsList::default()) {
+        ProfileDns::Group { servers, .. } => servers.iter().map(|server| server.address).collect(),
         ProfileDns::Isp | ProfileDns::System => Vec::new(),
     }
 }
 
-/// The `list dns` entries of a VPN interface that are IP addresses.
-pub fn vpn_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<String> {
-    cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(vpn_interface))
-        .and_then(|s| s.get::<NetworkInterface>().ok())
-        .map(|iface| {
-            iface
-                .dns
-                .iter()
-                .filter(|s| s.parse::<IpAddr>().is_ok())
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+#[derive(Serialize)]
+struct ForwarderConfig<'a> {
+    listen: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<&'a str>,
+    method: DnsMethod,
+    servers: Vec<ForwarderServer<'a>>,
 }
 
-/// Generate the full `smartdns.conf` content from a list of groups.
-pub fn generate_smartdns_conf(groups: &[SmartDnsGroup]) -> String {
-    // Speed checks probe answer addresses through the main table, outside any tunnel.
-    let mut conf = String::from("# Auto-generated by StartWRT. Do not edit.\nserver-name startwrt-smartdns\nlog-level warn\nspeed-check-mode none\n");
+#[derive(Serialize)]
+struct ForwarderServer<'a> {
+    transport: DnsTransport,
+    address: IpAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stamp: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    relays: &'a [String],
+    timeout_ms: u32,
+}
 
-    for group in groups {
-        conf.push('\n');
-        for bind in ["bind", "bind-tcp"] {
-            conf.push_str(&format!(
-                "{bind} 127.0.0.1:{} -group {} -no-rule-addr -no-rule-nameserver -no-rule-ipset -no-rule-soa -no-dualstack-selection\n",
-                group.port, group.name
-            ));
-        }
-        let interface = group
-            .interface
-            .as_ref()
-            .map(|i| format!(" -interface {i}"))
-            .unwrap_or_default();
-        for server in &group.servers {
-            if server.ssl {
-                conf.push_str(&format!(
-                    "server-https https://{}/dns-query -group {} -exclude-default-group{interface}\n",
-                    server.address, group.name
-                ));
-            } else {
-                conf.push_str(&format!(
-                    "server {} -group {} -exclude-default-group{interface}\n",
-                    server.address, group.name
-                ));
-            }
-        }
+/// The `startwrt-dnsfwd` config file for one group, or none when no server can be used.
+/// A server on automatic relays is left out while no relay is known.
+pub fn forwarder_config(group: &ForwarderGroup, automatic_relays: &[String]) -> Option<String> {
+    let servers: Vec<_> = group
+        .servers
+        .iter()
+        .filter_map(|s| {
+            let relays = match s.relay_mode {
+                DnsRelayMode::Off => &[][..],
+                DnsRelayMode::Automatic if automatic_relays.is_empty() => return None,
+                DnsRelayMode::Automatic => automatic_relays,
+                DnsRelayMode::Chosen => &s.relays,
+            };
+            Some(ForwarderServer {
+                transport: s.transport,
+                address: s.address,
+                name: s.name.as_deref(),
+                path: s.path.as_deref(),
+                stamp: s.stamp.as_deref(),
+                relays,
+                timeout_ms: s.timeout_ms,
+            })
+        })
+        .collect();
+    if servers.is_empty() {
+        return None;
     }
-    conf
+    let config = ForwarderConfig {
+        listen: format!("127.0.0.1:{}", group.port),
+        interface: group.interface.as_deref(),
+        method: group.method,
+        servers,
+    };
+    let mut json = serde_json::to_string_pretty(&config).expect("serializable");
+    json.push('\n');
+    Some(json)
 }
 
 /// Parse a list of JSON-encoded DnsServer entries from UCI.
@@ -192,39 +176,18 @@ pub fn parse_dns_server_list(entries: &[String]) -> Vec<DnsServer> {
         .collect()
 }
 
-/// Serialize DnsServer entries to JSON strings for UCI storage.
-pub fn serialize_dns_server_list(servers: &[DnsServer]) -> Vec<String> {
-    servers
-        .iter()
-        .map(|s| serde_json::to_string(s).unwrap())
-        .collect()
-}
-
-/// Read system DNS servers from the `system_dns` section in `/etc/config/startwrt`.
-pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
-    use uciedit::openwrt::UciSystemDns;
-
-    for section in &cfgs["startwrt"].sections {
-        if let Ok(sys_dns) = section.get::<UciSystemDns>() {
-            if section.name().as_deref() == Some("system_dns") {
-                return parse_dns_server_list(&sys_dns.servers);
-            }
-        }
-    }
-    Vec::new()
-}
-
-/// Collect all SmartDNS groups (system + per-profile) from the current config.
-pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
+/// Collects every forwarder instance (system + per-profile) from the current config.
+pub fn collect_forwarder_groups(cfgs: &Configs) -> Vec<ForwarderGroup> {
     let mut groups = Vec::new();
 
-    // System DNS group
-    let system_servers = get_system_dns_servers(cfgs);
-    if !system_servers.is_empty() {
-        groups.push(SmartDnsGroup {
+    let wan = dns_list::read_list(cfgs, dns_list::WAN_LIST);
+    let system = wan.active();
+    if !system.is_empty() {
+        groups.push(ForwarderGroup {
             name: "system".into(),
-            port: SMARTDNS_SYSTEM_PORT,
-            servers: system_servers,
+            port: FORWARDER_SYSTEM_PORT,
+            method: wan.method,
+            servers: system,
             interface: None,
         });
     }
@@ -234,11 +197,18 @@ pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
             continue;
         };
         let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
-        let dns_override = parse_dns_server_list(&profile.dns_override);
-        if let ProfileDns::Group { servers, via, .. } = profile_dns(cfgs, outbound, &dns_override) {
-            groups.push(SmartDnsGroup {
+        let own = dns_list::read_list(cfgs, &dns_list::profile_list(&profile.interface));
+        if let ProfileDns::Group {
+            servers,
+            method,
+            via,
+            ..
+        } = profile_dns(cfgs, outbound, &own)
+        {
+            groups.push(ForwarderGroup {
                 name: format!("profile_{}", profile.interface),
-                port: smartdns_port_for_vlan(profile.vlan_tag),
+                port: forwarder_port_for_vlan(profile.vlan_tag),
+                method,
                 servers,
                 interface: via,
             });
@@ -248,273 +218,221 @@ pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     groups
 }
 
-/// Collects the SmartDNS groups from the UCI configs under `uci_root`.
-pub async fn load_smartdns_groups(uci_root: impl AsRef<Path>) -> Result<Vec<SmartDnsGroup>, Error> {
+/// Collects the forwarder instances from the UCI configs under `uci_root`.
+pub async fn load_forwarder_groups(
+    uci_root: impl AsRef<Path>,
+) -> Result<Vec<ForwarderGroup>, Error> {
     let arena = Arena::new();
     let cfgs = parse_all(uci_root.as_ref(), &arena, &["startwrt", "network"]).await?;
-    Ok(collect_smartdns_groups(&cfgs))
+    Ok(collect_forwarder_groups(&cfgs))
 }
 
-/// Regenerate `/etc/smartdns/smartdns.conf` from current config state and restart SmartDNS.
-///
-/// Collects SmartDNS groups from the given configs (sync), then writes the
-/// config file and restarts the service (async). The `Configs` reference is
-/// NOT held across any `.await` point.
-pub async fn regenerate_smartdns(ctx: &impl CtrlContext, cfgs: &Configs<'_>) -> Result<(), Error> {
-    if !ctx.effectful() {
-        return Ok(());
-    }
-    let groups = collect_smartdns_groups(cfgs);
-    apply_smartdns_groups(groups).await
+fn config_files(groups: &[ForwarderGroup]) -> Vec<(String, String)> {
+    let relays = crate::dnscrypt_lists::automatic_relays(Path::new(crate::dnscrypt_lists::DIR));
+    groups
+        .iter()
+        .filter_map(|g| Some((format!("{}.json", g.name), forwarder_config(g, &relays)?)))
+        .collect()
 }
 
-/// Write the SmartDNS config and restart the service from pre-collected groups.
-///
-/// This function does NOT borrow any `!Send` types (like `Arena` / `Configs`)
-/// across `.await` points, so it can be called from `Send` futures.
-pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Error> {
-    if groups.is_empty() {
-        // Remove the config file so the init script's `[ -f "$CONF" ]` guard
-        // prevents SmartDNS from starting. Without a bind directive, SmartDNS
-        // defaults to 0.0.0.0:53 which steals port 53 from dnsmasq.
-        let _ = tokio::fs::remove_file(SMARTDNS_CONF_PATH).await;
-        let _ = crate::run_quiet_async(
-            tokio::process::Command::new("/etc/init.d/smartdns").arg("stop"),
-        )
-        .await;
-        return Ok(());
+async fn current_files() -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let Ok(mut dir) = tokio::fs::read_dir(FORWARDER_DIR).await else {
+        return files;
+    };
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".json") {
+            let content = tokio::fs::read_to_string(entry.path())
+                .await
+                .unwrap_or_default();
+            files.push((name, content));
+        }
     }
+    files.sort();
+    files
+}
 
-    let conf = generate_smartdns_conf(&groups);
-    tokio::fs::create_dir_all("/etc/smartdns").await?;
-    tokio::fs::write(SMARTDNS_CONF_PATH, &conf).await?;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+/// Writes one config file per instance, removes the rest, and reloads the forwarders.
+///
+/// Borrows no `!Send` types across `.await`, so it can be called from `Send` futures.
+pub async fn apply_forwarders(groups: Vec<ForwarderGroup>) -> Result<(), Error> {
+    let wanted = config_files(&groups);
+    tokio::fs::create_dir_all(FORWARDER_DIR).await?;
+    for (name, _) in current_files().await {
+        if !wanted.iter().any(|(n, _)| *n == name) {
+            tokio::fs::remove_file(Path::new(FORWARDER_DIR).join(name)).await?;
+        }
+    }
+    for (name, content) in &wanted {
+        let path = Path::new(FORWARDER_DIR).join(name);
+        let tmp = path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, content).await?;
+        tokio::fs::rename(&tmp, &path).await?;
+    }
+    reload_forwarders().await;
     Ok(())
 }
 
-/// Rewrites the SmartDNS config from UCI, restarting SmartDNS only when it differs.
-/// sysupgrade does not keep the config file.
-pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    let groups = load_smartdns_groups(uci_root).await?;
-    let wanted = (!groups.is_empty()).then(|| generate_smartdns_conf(&groups));
-    let current = tokio::fs::read_to_string(SMARTDNS_CONF_PATH).await.ok();
-    if current == wanted {
+/// Restarts the instances whose config changed and stops those whose file is gone.
+pub async fn reload_forwarders() {
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new(FORWARDER_INIT).arg("reload")).await;
+}
+
+/// Rewrites the forwarder configs from UCI when they differ. sysupgrade does not keep them.
+pub async fn heal_forwarders(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let groups = load_forwarder_groups(uci_root).await?;
+    let mut wanted = config_files(&groups);
+    wanted.sort();
+    if current_files().await == wanted {
         return Ok(());
     }
-    apply_smartdns_groups(groups).await
+    apply_forwarders(groups).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_smartdns_port_for_vlan() {
-        assert_eq!(smartdns_port_for_vlan(1), 5301);
-        assert_eq!(smartdns_port_for_vlan(101), 5401);
-        assert_eq!(smartdns_port_for_vlan(0), 5300);
+    fn server(transport: DnsTransport, address: &str, name: Option<&str>) -> DnsListServer {
+        DnsListServer {
+            transport,
+            address: address.parse().unwrap(),
+            name: name.map(String::from),
+            path: None,
+            stamp: None,
+            relay_mode: DnsRelayMode::Off,
+            relays: Vec::new(),
+            timeout_ms: 3000,
+            enabled: true,
+        }
     }
 
     #[test]
-    fn test_generate_smartdns_conf_single_group_mixed() {
-        let groups = vec![SmartDnsGroup {
-            name: "system".into(),
-            port: 5300,
-            interface: None,
-            servers: vec![
-                DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false,
-                },
-                DnsServer {
-                    address: "8.8.8.8".into(),
-                    ssl: true,
-                },
-            ],
-        }];
-        let conf = generate_smartdns_conf(&groups);
-        assert!(conf.contains("bind 127.0.0.1:5300 -group system"));
-        assert!(conf.contains("bind-tcp 127.0.0.1:5300 -group system"));
-        assert!(conf.contains("server 1.1.1.1 -group system -exclude-default-group"));
-        assert!(conf.contains(
-            "server-https https://8.8.8.8/dns-query -group system -exclude-default-group"
-        ));
+    fn test_forwarder_port_for_vlan() {
+        assert_eq!(forwarder_port_for_vlan(1), 5301);
+        assert_eq!(forwarder_port_for_vlan(101), 5401);
+        assert_eq!(forwarder_port_for_vlan(0), 5300);
     }
 
     #[test]
-    fn test_generate_smartdns_conf_multiple_groups() {
-        let groups = vec![
-            SmartDnsGroup {
-                name: "system".into(),
-                port: 5300,
-                interface: None,
-                servers: vec![DnsServer {
-                    address: "9.9.9.9".into(),
-                    ssl: false,
-                }],
-            },
-            SmartDnsGroup {
-                name: "profile_guest".into(),
-                port: 5401,
-                interface: None,
-                servers: vec![
-                    DnsServer {
-                        address: "1.1.1.1".into(),
-                        ssl: false,
-                    },
-                    DnsServer {
-                        address: "8.8.8.8".into(),
-                        ssl: true,
-                    },
-                ],
-            },
-        ];
-        let conf = generate_smartdns_conf(&groups);
-        assert!(conf.contains("bind 127.0.0.1:5300 -group system"));
-        assert!(conf.contains("server 9.9.9.9 -group system"));
-        assert!(conf.contains("bind 127.0.0.1:5401 -group profile_guest"));
-        assert!(conf.contains("server 1.1.1.1 -group profile_guest"));
-        assert!(conf.contains("server-https https://8.8.8.8/dns-query -group profile_guest"));
-    }
-
-    #[test]
-    fn test_generate_smartdns_conf_empty() {
-        let groups: Vec<SmartDnsGroup> = vec![];
-        let conf = generate_smartdns_conf(&groups);
-        assert!(conf.contains("Auto-generated"));
-        assert!(!conf.contains("bind"));
-    }
-
-    #[test]
-    fn test_parse_dns_server_list() {
-        let entries = vec![
-            r#"{"address":"1.1.1.1","ssl":false}"#.to_string(),
-            r#"{"address":"8.8.8.8","ssl":true}"#.to_string(),
-        ];
-        let servers = parse_dns_server_list(&entries);
-        assert_eq!(servers.len(), 2);
-        assert_eq!(
-            servers[0],
-            DnsServer {
-                address: "1.1.1.1".into(),
-                ssl: false
-            }
-        );
-        assert_eq!(
-            servers[1],
-            DnsServer {
-                address: "8.8.8.8".into(),
-                ssl: true
-            }
-        );
-    }
-
-    #[test]
-    fn test_parse_dns_server_list_invalid() {
-        let entries = vec![
-            "not json".to_string(),
-            r#"{"address":"1.1.1.1","ssl":false}"#.to_string(),
-        ];
-        let servers = parse_dns_server_list(&entries);
-        assert_eq!(servers.len(), 1);
-        assert_eq!(
-            servers[0],
-            DnsServer {
-                address: "1.1.1.1".into(),
-                ssl: false
-            }
-        );
-    }
-
-    #[test]
-    fn test_serialize_round_trip() {
-        let servers = vec![
-            DnsServer {
-                address: "1.1.1.1".into(),
-                ssl: false,
-            },
-            DnsServer {
-                address: "8.8.8.8".into(),
-                ssl: true,
-            },
-        ];
-        let serialized = serialize_dns_server_list(&servers);
-        let parsed = parse_dns_server_list(&serialized);
-        assert_eq!(servers, parsed);
-    }
-
-    #[test]
-    fn test_smartdns_conf_output_exact() {
-        let groups = vec![
-            SmartDnsGroup {
-                name: "system".into(),
-                port: 5300,
-                interface: None,
-                servers: vec![DnsServer {
-                    address: "9.9.9.9".into(),
-                    ssl: false,
-                }],
-            },
-            SmartDnsGroup {
-                name: "profile_guest".into(),
-                port: 5401,
-                interface: None,
-                servers: vec![
-                    DnsServer {
-                        address: "1.1.1.1".into(),
-                        ssl: false,
-                    },
-                    DnsServer {
-                        address: "8.8.8.8".into(),
-                        ssl: true,
-                    },
-                ],
-            },
-        ];
-        let conf = generate_smartdns_conf(&groups);
-        let expected = "\
-# Auto-generated by StartWRT. Do not edit.
-server-name startwrt-smartdns
-log-level warn
-speed-check-mode none
-
-bind 127.0.0.1:5300 -group system -no-rule-addr -no-rule-nameserver -no-rule-ipset -no-rule-soa -no-dualstack-selection
-bind-tcp 127.0.0.1:5300 -group system -no-rule-addr -no-rule-nameserver -no-rule-ipset -no-rule-soa -no-dualstack-selection
-server 9.9.9.9 -group system -exclude-default-group
-
-bind 127.0.0.1:5401 -group profile_guest -no-rule-addr -no-rule-nameserver -no-rule-ipset -no-rule-soa -no-dualstack-selection
-bind-tcp 127.0.0.1:5401 -group profile_guest -no-rule-addr -no-rule-nameserver -no-rule-ipset -no-rule-soa -no-dualstack-selection
-server 1.1.1.1 -group profile_guest -exclude-default-group
-server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-group
-";
-        assert_eq!(conf, expected);
-    }
-
-    #[test]
-    fn test_generate_smartdns_conf_binds_vpn_group_upstreams() {
-        let groups = vec![SmartDnsGroup {
+    fn test_forwarder_config_output_exact() {
+        let group = ForwarderGroup {
             name: "profile_guest".into(),
             port: 5401,
+            method: DnsMethod::InOrder,
+            interface: Some("wg_proton".into()),
             servers: vec![
-                DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false,
-                },
-                DnsServer {
-                    address: "8.8.8.8".into(),
-                    ssl: true,
+                server(DnsTransport::Plain, "9.9.9.9", None),
+                server(DnsTransport::Tls, "1.1.1.1", Some("cloudflare-dns.com")),
+                DnsListServer {
+                    path: Some("/dns-query".into()),
+                    ..server(
+                        DnsTransport::Https,
+                        "116.202.176.26",
+                        Some("doh.libredns.gr"),
+                    )
                 },
             ],
-            interface: Some("wg_proton".into()),
-        }];
-        let conf = generate_smartdns_conf(&groups);
-        assert!(conf.contains(
-            "server 1.1.1.1 -group profile_guest -exclude-default-group -interface wg_proton\n"
-        ));
-        assert!(conf.contains(
-            "server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-group -interface wg_proton\n"
-        ));
+        };
+        let expected = r#"{
+  "listen": "127.0.0.1:5401",
+  "interface": "wg_proton",
+  "method": "in_order",
+  "servers": [
+    {
+      "transport": "plain",
+      "address": "9.9.9.9",
+      "timeout_ms": 3000
+    },
+    {
+      "transport": "tls",
+      "address": "1.1.1.1",
+      "name": "cloudflare-dns.com",
+      "timeout_ms": 3000
+    },
+    {
+      "transport": "https",
+      "address": "116.202.176.26",
+      "name": "doh.libredns.gr",
+      "path": "/dns-query",
+      "timeout_ms": 3000
+    }
+  ]
+}
+"#;
+        assert_eq!(forwarder_config(&group, &[]).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_forwarder_config_without_interface() {
+        let group = ForwarderGroup {
+            name: "system".into(),
+            port: 5300,
+            method: DnsMethod::Fastest,
+            interface: None,
+            servers: vec![server(DnsTransport::Https, "8.8.8.8", None)],
+        };
+        let conf = forwarder_config(&group, &[]).unwrap();
+        assert!(!conf.contains("interface"));
+        assert!(conf.contains(r#""method": "fastest""#));
+        assert!(!conf.contains("name"));
+    }
+
+    #[test]
+    fn test_legacy_servers_become_plain_or_doh() {
+        let legacy = parse_dns_server_list(&[
+            r#"{"address":"1.1.1.1","ssl":false}"#.to_string(),
+            r#"{"address":"8.8.8.8","ssl":true}"#.to_string(),
+            "not json".to_string(),
+        ]);
+        let servers: Vec<_> = legacy
+            .iter()
+            .filter_map(DnsListServer::from_legacy)
+            .collect();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].transport, DnsTransport::Plain);
+        assert_eq!(servers[0].timeout_ms, 2000);
+        assert_eq!(servers[1].transport, DnsTransport::Https);
+        assert_eq!(servers[1].name, None);
+    }
+
+    const QUAD9: &str = "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0";
+    const RELAY: &str = "sdns://gRAxOTguNy41OC4yMjc6NDQz";
+
+    fn dnscrypt(relay_mode: DnsRelayMode, relays: &[&str]) -> ForwarderGroup {
+        ForwarderGroup {
+            name: "system".into(),
+            port: 5300,
+            method: DnsMethod::Fastest,
+            interface: None,
+            servers: vec![DnsListServer {
+                stamp: Some(QUAD9.into()),
+                relay_mode,
+                relays: relays.iter().map(|r| r.to_string()).collect(),
+                ..server(DnsTransport::Dnscrypt, "9.9.9.9", None)
+            }],
+        }
+    }
+
+    #[test]
+    fn test_dnscrypt_servers_carry_their_stamp_and_relays() {
+        let direct = forwarder_config(&dnscrypt(DnsRelayMode::Off, &[]), &[RELAY.into()]).unwrap();
+        assert!(direct.contains(&format!(r#""stamp": "{QUAD9}""#)));
+        assert!(!direct.contains("relays"));
+
+        let chosen = forwarder_config(&dnscrypt(DnsRelayMode::Chosen, &[RELAY]), &[]).unwrap();
+        assert!(chosen.contains(RELAY));
+
+        let automatic = dnscrypt(DnsRelayMode::Automatic, &[]);
+        assert!(forwarder_config(&automatic, &[RELAY.into()])
+            .unwrap()
+            .contains(RELAY));
+        assert_eq!(
+            forwarder_config(&automatic, &[]),
+            None,
+            "automatic relays never fall back to sending directly"
+        );
     }
 }

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use hickory_net::h2::HttpsClientStream;
@@ -16,6 +17,9 @@ use crate::config::{Server, Transport};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
+/// Written by dnsmasq's NTP hotplug once the clock has been synchronized.
+const CLOCK_TRUSTED: &str = "/var/state/dnsmasqsec";
+
 /// One configured server, with the connection that it reuses between queries.
 pub struct Upstream {
     pub server: Server,
@@ -23,28 +27,69 @@ pub struct Upstream {
     tls: Arc<ClientConfig>,
     udp: Option<DnsExchange<BoundProvider>>,
     stream: Mutex<Option<DnsExchange<BoundProvider>>>,
+    dnscrypt: Option<dnscrypt::Client>,
 }
 
 impl Upstream {
-    pub fn new(server: Server, provider: BoundProvider, tls: Arc<ClientConfig>) -> Self {
+    pub fn new(
+        server: Server,
+        provider: BoundProvider,
+        tls: Arc<ClientConfig>,
+    ) -> Result<Self, Error> {
+        let dnscrypt = match server.transport {
+            Transport::Dnscrypt => {
+                let resolver = server.resolver().ok_or("invalid DNSCrypt stamp")?;
+                let mut timeouts = dnscrypt::Timeouts::default();
+                timeouts.udp = server.timeout();
+                timeouts.tcp = server.timeout();
+                Some(
+                    dnscrypt::Client::builder()
+                        .resolvers(vec![resolver])
+                        .relays(server.relays())
+                        .timeouts(timeouts)
+                        .sockets(Arc::new(provider.clone()))
+                        .clock_trusted(|| Path::new(CLOCK_TRUSTED).exists())
+                        .build(),
+                )
+            }
+            _ => None,
+        };
         let udp = (server.transport == Transport::Plain).then(|| {
             UdpClientStream::builder(server.socket_addr(), provider.clone())
                 .with_timeout(Some(server.timeout()))
                 .with_max_retries(0)
                 .exchange()
         });
-        Self {
+        Ok(Self {
             server,
             provider,
             tls,
             udp,
             stream: Mutex::new(None),
-        }
+            dnscrypt,
+        })
     }
 
     /// Sends `query` and returns the answer's wire bytes, carrying the query's ID.
     pub async fn exchange(&self, query: &Message) -> Result<Vec<u8>, Error> {
-        let mut answer = match &self.udp {
+        let mut answer = match (&self.dnscrypt, &self.udp) {
+            (Some(client), _) => client.exchange(&query.to_vec()?).await?.as_bytes().to_vec(),
+            (None, udp) => self.exchange_hickory(udp.as_ref(), query).await?,
+        };
+        let id = query.metadata.id.to_be_bytes();
+        match answer.get_mut(..2) {
+            Some(header) => header.copy_from_slice(&id),
+            None => return Err("answer shorter than an ID".into()),
+        }
+        Ok(answer)
+    }
+
+    async fn exchange_hickory(
+        &self,
+        udp: Option<&DnsExchange<BoundProvider>>,
+        query: &Message,
+    ) -> Result<Vec<u8>, Error> {
+        Ok(match udp {
             Some(udp) => {
                 let answer = send(udp, query).await?;
                 if answer.get(2).is_some_and(|flags| flags & 0x02 != 0) {
@@ -54,13 +99,7 @@ impl Upstream {
                 }
             }
             None => self.send_stream(query).await?,
-        };
-        let id = query.metadata.id.to_be_bytes();
-        match answer.get_mut(..2) {
-            Some(header) => header.copy_from_slice(&id),
-            None => return Err("answer shorter than an ID".into()),
-        }
-        Ok(answer)
+        })
     }
 
     async fn send_stream(&self, query: &Message) -> Result<Vec<u8>, Error> {
@@ -85,7 +124,7 @@ impl Upstream {
     async fn connect(&self) -> Result<DnsExchange<BoundProvider>, Error> {
         let addr = self.server.socket_addr();
         let timeout = self.server.timeout();
-        let name = self.server.name.clone().unwrap_or_default();
+        let name = self.server.tls_name();
         let provider = self.provider.clone();
         Ok(match self.server.transport {
             Transport::Plain => {
@@ -102,6 +141,7 @@ impl Upstream {
                     .exchange(addr, name.into(), self.server.path().into())
                     .await?
             }
+            Transport::Dnscrypt => return Err("DNSCrypt servers have no stream".into()),
         })
     }
 }

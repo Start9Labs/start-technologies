@@ -209,7 +209,6 @@ CONFIG_PACKAGE_rpcd-mod-luci=y
 CONFIG_PACKAGE_rpcd-mod-rrdns=y
 CONFIG_PACKAGE_rpcd-mod-ucode=y
 CONFIG_PACKAGE_sfdisk=y
-CONFIG_PACKAGE_smartdns=y
 # CONFIG_PACKAGE_tc-bpf is not set
 CONFIG_PACKAGE_tc-full=y
 # CONFIG_PACKAGE_tc-tiny is not set

@@ -251,8 +251,8 @@ async fn inner_main() -> Result<(), Error> {
         if let Err(e) = crate::system::apply_remote_access(ctx.clone()).await {
             tracing::error!("Remote access rule apply failed: {e}");
         }
-        if let Err(e) = crate::dns::heal_smartdns_conf("/etc/config").await {
-            tracing::error!("SmartDNS config repair failed: {e}");
+        if let Err(e) = crate::dns::heal_forwarders("/etc/config").await {
+            tracing::error!("DNS forwarder config repair failed: {e}");
         }
         if let Err(e) = crate::profiles::heal_dns_forwarding(ctx.clone()).await {
             tracing::error!("DNS forwarding repair failed: {e}");
@@ -376,6 +376,7 @@ async fn inner_main() -> Result<(), Error> {
     if !setup_mode {
         tokio::spawn(crate::auth::reap_idle_keys(ctx.clone()));
         tokio::spawn(crate::ssh_sessions::run());
+        tokio::spawn(crate::dnscrypt_lists::run());
     }
     let proxy_client = ProxyClient(
         reqwest::Client::builder()

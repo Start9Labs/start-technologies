@@ -2350,6 +2350,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnscrypt"
+version = "0.3.0"
+dependencies = [
+ "chacha20",
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.4.3",
+ "poly1305",
+ "rand 0.10.3",
+ "reqwest 0.13.5",
+ "salsa20",
+ "subtle",
+ "tokio",
+ "x25519-dalek 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5009,6 +5026,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6642,7 +6665,7 @@ dependencies = [
  "portable-pty",
  "pretty_assertions",
  "rand 0.9.5",
- "reqwest",
+ "reqwest 0.12.28",
  "rustc-hash",
  "rustix 1.1.5",
  "serde",
@@ -7030,6 +7053,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "reqwest"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "js-sys",
+ "log",
+ "percent-encoding",
+ "pin-project-lite",
+ "sync_wrapper",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tower-service",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "reqwest-websocket"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7038,7 +7090,7 @@ dependencies = [
  "async-tungstenite",
  "bytes",
  "futures-util",
- "reqwest",
+ "reqwest 0.12.28",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -7170,7 +7222,7 @@ dependencies = [
  "openssl",
  "patch-db",
  "pin-project",
- "reqwest",
+ "reqwest 0.12.28",
  "rmcp",
  "serde",
  "serde_cbor",
@@ -7463,6 +7515,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96b02de82ddbe1b636e6170c21be622223aea188ef2e139be0a5b219ec215323"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "salsa20"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
+dependencies = [
+ "cfg-if",
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -8489,7 +8551,7 @@ dependencies = [
  "rayon",
  "rcgen",
  "regex",
- "reqwest",
+ "reqwest 0.12.28",
  "reqwest-websocket",
  "rpassword",
  "rpc-toolkit",
@@ -8619,6 +8681,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "dirs",
+ "dnscrypt",
  "ed25519-dalek 2.2.0",
  "fd-lock-rs",
  "flate2",
@@ -8636,6 +8699,7 @@ dependencies = [
  "libc",
  "macaddr",
  "mime_guess",
+ "minisign-verify",
  "nix 0.29.0",
  "num_enum",
  "openssh-keys",
@@ -8644,7 +8708,7 @@ dependencies = [
  "pwhash",
  "rand 0.9.5",
  "regex",
- "reqwest",
+ "reqwest 0.12.28",
  "rpassword",
  "rpc-toolkit",
  "rusqlite",
@@ -8680,6 +8744,7 @@ dependencies = [
 name = "startwrt-dnsfwd"
 version = "0.1.0"
 dependencies = [
+ "dnscrypt",
  "futures-util",
  "hickory-net",
  "hickory-proto",
@@ -10708,6 +10773,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
  "curve25519-dalek 5.0.0",
+ "getrandom 0.4.3",
  "rand_core 0.10.1",
  "zeroize",
 ]
