@@ -34,6 +34,7 @@ export function setupManifest<
 }
 
 const sharedVolumeOsVersion = '0.4.3'
+const providerOsVersion = '0.4.4'
 
 function manifestOsVersion(manifest: SDKManifest): string {
   const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
@@ -102,10 +103,11 @@ export function buildManifest<
   let osVersion = manifestOsVersion(manifest)
   if (
     claimedPackages.length &&
-    ExverVersion.parse(osVersion).compare(ExverVersion.parse('0.4.3')) ===
-      'less'
+    ExverVersion.parse(osVersion).compare(
+      ExverVersion.parse(providerOsVersion),
+    ) === 'less'
   ) {
-    osVersion = '0.4.3'
+    osVersion = providerOsVersion
   }
   return {
     ...manifest,

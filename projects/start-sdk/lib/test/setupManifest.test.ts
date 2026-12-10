@@ -133,15 +133,17 @@ test('the manifest publishes current compatibility claims, not historical claims
   expect(built.defaultLocale).toBe('fr_FR')
   expect(built.satisfies).toEqual(['#fork:1.0.0:0'])
   expect(built.satisfiesPackages).toEqual({ bitcoind: ['28.0:0', '29.0:0'] })
-  expect(built.osVersion).toBe('0.4.3')
-  expect(
-    buildManifest({
-      versionGraph: graph,
-      manifest: { ...manifest(), osVersion: '0.4.0' },
-      dependencies: Dependencies.of(),
-      i18n,
-    }).osVersion,
-  ).toBe('0.4.3')
+  expect(built.osVersion).toBe('0.4.4')
+  for (const osVersion of ['0.4.0', '0.4.3', '0.4.4']) {
+    expect(
+      buildManifest({
+        versionGraph: graph,
+        manifest: { ...manifest(), osVersion },
+        dependencies: Dependencies.of(),
+        i18n,
+      }).osVersion,
+    ).toBe('0.4.4')
+  }
   expect(
     buildManifest({
       versionGraph: graph,
@@ -216,7 +218,7 @@ test('shared-volume and provider compatibility floors compose', () => {
       dependencies: Dependencies.of(),
       i18n,
     }).osVersion,
-  ).toBe('0.4.3')
+  ).toBe('0.4.4')
   expect(() =>
     buildManifest({
       versionGraph: graph,
