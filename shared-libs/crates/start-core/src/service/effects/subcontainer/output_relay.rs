@@ -340,7 +340,9 @@ mod tests {
         let result = recv.recv_timeout(PROMPT);
         drop(reader);
         relay.join().unwrap();
-        result.expect("log relay waited on a full destination").unwrap();
+        result
+            .expect("log relay waited on a full destination")
+            .unwrap();
     }
 
     #[test]
