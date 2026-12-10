@@ -10,6 +10,8 @@ use crate::prelude::*;
 use crate::volume::PKG_VOLUME_DIR;
 use crate::{DATA_DIR, PackageId};
 
+/// Uninstall cleanup uses the saved data choice, including after restart.
+/// Uninstall closes SMTP import and retains the assignment only with service data.
 pub async fn cleanup(
     ctx: &RpcContext,
     id: &PackageId,
@@ -133,6 +135,7 @@ mod tests {
             "images": {},
             "volumes": [],
             "sharedVolumes": true,
+            "smtp": true,
         }))
         .unwrap();
         let package_id = manifest.id.clone();
@@ -161,15 +164,20 @@ mod tests {
                 port: 587,
                 security: Default::default(),
                 username: "service".into(),
-                assignments: [(package_id.clone(), assignment.clone())].into(),
+                assignments: Default::default(),
             },
         );
-        database
-            .private
-            .smtp_import_pending
-            .insert(package_id.clone());
 
-        for keep_data in [true, false] {
+        for (keep_data, assigned) in [(true, true), (true, false), (false, true), (false, false)] {
+            let server = database.public.smtp_servers.get_mut(&smtp_id).unwrap();
+            server.assignments = assigned
+                .then(|| (package_id.clone(), assignment.clone()))
+                .into_iter()
+                .collect();
+            database.private.smtp_import_pending = (!assigned)
+                .then(|| package_id.clone())
+                .into_iter()
+                .collect();
             database.public.package_data.0.insert(
                 package_id.clone(),
                 PackageDataEntry {
@@ -205,7 +213,7 @@ mod tests {
             let servers = public.as_smtp_servers().de().unwrap();
             assert_eq!(
                 servers[&smtp_id].assignments.get(&package_id),
-                keep_data.then_some(&assignment)
+                (keep_data && assigned).then_some(&assignment)
             );
             let pending = db.as_private().as_smtp_import_pending().de().unwrap();
             assert!(!pending.contains(&package_id));
