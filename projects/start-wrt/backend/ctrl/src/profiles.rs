@@ -3960,20 +3960,32 @@ fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> S
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
-/// Run by cron at every WAN-schedule window boundary.
+/// Cron edges reload even when the saved rules already match the schedule.
 pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
-    evaluate_and_apply_schedules(&ctx).await
+    apply_schedule_edge(&ctx, chrono_now(), reload_schedule_firewall(&ctx)).await
+}
+
+async fn apply_schedule_edge(
+    ctx: &impl CtrlContext,
+    clock: impl Future<Output = Result<(usize, u32), Error>>,
+    reload: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    reconcile_schedule_rules(ctx, clock).await?;
+    reload.await
 }
 
 /// Reconciles active WAN blackout rules without changing schedule intent.
 pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Result<(), Error> {
-    apply_schedules(ctx, chrono_now()).await
+    if reconcile_schedule_rules(ctx, chrono_now()).await? {
+        reload_schedule_firewall(ctx).await?;
+    }
+    Ok(())
 }
 
-async fn apply_schedules(
+async fn reconcile_schedule_rules(
     ctx: &impl CtrlContext,
     clock: impl Future<Output = Result<(usize, u32), Error>>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let root = ctx.uci_root();
     // Schedule decisions sample time in firewall write order.
     let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
@@ -4011,14 +4023,15 @@ async fn apply_schedules(
     }
 
     if firewall.dump_str() == before {
-        return Ok(());
+        return Ok(false);
     }
     crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
     firewall_file.dump(&firewall).await?;
-    drop(profiles_file);
-    // fw4 takes a shared lock when reading through libuci.
-    drop(firewall_file);
+    Ok(true)
+}
 
+/// fw4 takes a shared lock on the UCI firewall file.
+async fn reload_schedule_firewall(ctx: &impl CtrlContext) -> Result<(), Error> {
     if ctx.effectful() {
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
             .await
@@ -4701,7 +4714,56 @@ config wifi-vlan
     const OUTSIDE_GUEST_WINDOW: (usize, u32) = (1, 12 * 60);
 
     async fn apply_schedules_at(ctx: &impl CtrlContext, now: (usize, u32)) -> Result<(), Error> {
-        apply_schedules(ctx, std::future::ready(Ok(now))).await
+        reconcile_schedule_rules(ctx, std::future::ready(Ok(now))).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wan_schedule_save_rejects_out_of_range_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let path = dir.path().join("startwrt");
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        for (start, end) in [("24:00", "23:00"), ("22:00", "22:60")] {
+            let error = schedule_set(
+                ctx.clone(),
+                DeserializeStdin(ScheduleWindows {
+                    interface: "guest".into(),
+                    windows: vec![ScheduleWindow {
+                        start_time: start.into(),
+                        end_time: end.into(),
+                        days: [true, false, false, false, false, false, false],
+                    }],
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidValue);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn wan_schedule_edges_reload_the_saved_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+
+        for now in [INSIDE_GUEST_WINDOW, OUTSIDE_GUEST_WINDOW] {
+            apply_schedules_at(&ctx, now).await.unwrap();
+            let reloaded = std::cell::Cell::new(false);
+            apply_schedule_edge(&ctx, std::future::ready(Ok(now)), async {
+                reloaded.set(true);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert!(reloaded.get());
+        }
     }
 
     #[tokio::test]
@@ -4715,7 +4777,7 @@ config wifi-vlan
             .await
             .unwrap();
         let clock = std::cell::Cell::new(INSIDE_GUEST_WINDOW);
-        let apply = apply_schedules(&ctx, async { Ok(clock.get()) });
+        let apply = reconcile_schedule_rules(&ctx, async { Ok(clock.get()) });
         tokio::pin!(apply);
         std::future::poll_fn(|cx| {
             assert!(apply.as_mut().poll(cx).is_pending());
