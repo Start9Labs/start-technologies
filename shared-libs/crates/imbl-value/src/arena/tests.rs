@@ -9,11 +9,27 @@ use imbl::{GenericOrdMap, GenericVector};
 use super::{ArenaK, ArenaStr, Segments, SEGMENT_SIZE};
 
 #[test]
-fn btrfs_backing_is_rejected() {
-    let error = super::check_backing_type(libc::BTRFS_SUPER_MAGIC as libc::c_long).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+fn file_backing_requires_the_ext_filesystem_type() {
     assert!(super::check_backing_type(libc::EXT4_SUPER_MAGIC as libc::c_long).is_ok());
-    assert!(super::check_backing_type(libc::TMPFS_MAGIC as libc::c_long).is_ok());
+    for fs_type in [
+        libc::BTRFS_SUPER_MAGIC,
+        libc::OVERLAYFS_SUPER_MAGIC,
+        libc::TMPFS_MAGIC,
+        0,
+    ] {
+        let error = super::check_backing_type(fs_type as libc::c_long).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
+}
+
+#[test]
+fn tmpfs_scratch_is_rejected_before_backing_is_published() {
+    let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_eq!(
+        super::open_backing(dir.path()).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]

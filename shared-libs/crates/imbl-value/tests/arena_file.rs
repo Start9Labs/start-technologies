@@ -3,6 +3,7 @@
 use imbl_value::{ord_json, OrdValue};
 
 #[test]
+#[ignore = "requires disposable ext4 scratch storage in TMPDIR"]
 fn file_backed_values_survive_writes_snapshots_and_drops() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");

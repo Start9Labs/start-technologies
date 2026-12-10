@@ -50,6 +50,7 @@ fn missing_option_uses_anonymous_memory() {
 }
 
 #[test]
+#[ignore = "requires disposable ext4 scratch storage in TMPDIR"]
 fn explicit_scratch_survives_repeated_initialization() {
     let dir = tempfile::tempdir().unwrap();
     run_worker("file", Some(dir.path()));
@@ -59,8 +60,15 @@ fn explicit_scratch_survives_repeated_initialization() {
 #[test]
 fn rejected_scratch_keeps_anonymous_memory() {
     let dir = tempfile::tempdir().unwrap();
-    run_worker("missing", Some(&dir.path().join("missing")));
-    run_worker("missing", Some(Path::new("")));
+    run_worker("rejected", Some(&dir.path().join("missing")));
+    run_worker("rejected", Some(Path::new("")));
+}
+
+#[test]
+fn tmpfs_scratch_keeps_anonymous_memory() {
+    let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+    run_worker("rejected", Some(dir.path()));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -73,7 +81,7 @@ fn initialization_worker() {
         ..Default::default()
     };
     let result = config.init_db_arena();
-    if case == "missing" {
+    if case == "rejected" {
         assert!(result.is_err());
     } else {
         result.unwrap();
@@ -86,7 +94,7 @@ fn initialization_worker() {
     } else {
         assert_eq!(backed, 0);
     }
-    if case != "missing" {
+    if case != "rejected" {
         config.init_db_arena().unwrap();
         assert_eq!(imbl_value::arena::backing_len(), backed);
     }

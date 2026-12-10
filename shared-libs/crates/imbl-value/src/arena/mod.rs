@@ -1,6 +1,6 @@
 //! A process-wide allocator for `OrdValue` nodes and strings on Linux.
 //!
-//! [`init`] selects a deleted file on disposable, non-Btrfs scratch storage. Without initialization,
+//! [`init`] selects a deleted file on a dedicated ext4 scratch volume. Without initialization,
 //! allocations use anonymous memory. The kernel can write back and evict shared file pages without
 //! swap. Each file mapping requires a successful reservation; reservation or mapping failure uses
 //! anonymous memory for that segment. Existing mappings remain subject to filesystem I/O failures.
@@ -33,8 +33,8 @@ static ARENA: talc::TalcLock<parking_lot::RawMutex, Segments> =
 ///
 /// The first successful call chooses the directory for the life of the process. Later calls
 /// reuse that file. Fails if the arena has already allocated with no backing file.
-/// The caller must supply disposable, non-Btrfs scratch storage. Initialization checks the opened
-/// file's filesystem before publishing it; inspection failure or Btrfs backing rejects the file.
+/// The caller must supply disposable storage on a separately mounted ext4 filesystem.
+/// The opened file must report the ext-family filesystem type.
 pub fn init(dir: &Path) -> io::Result<()> {
     let mut arena = ARENA.lock();
     match arena.source {
@@ -71,14 +71,14 @@ fn check_backing_file(fd: RawFd) -> io::Result<()> {
 }
 
 fn check_backing_type(fs_type: libc::c_long) -> io::Result<()> {
-    if fs_type == libc::BTRFS_SUPER_MAGIC as libc::c_long {
-        Err(io::Error::new(
+    // Overlay filesystem types can hide the writable backing.
+    if fs_type != libc::EXT4_SUPER_MAGIC as libc::c_long {
+        return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Btrfs cannot back the value arena",
-        ))
-    } else {
-        Ok(())
+            "the value arena requires a directly mounted ext4 scratch filesystem",
+        ));
     }
+    Ok(())
 }
 
 /// Bytes of file-backed segments mapped so far.
