@@ -34,6 +34,8 @@ Choosing a registry for StartOS updates trusts the keys it offers for StartOS up
 
 Package details show up to three signing keys: trusted keys first, otherwise known but untrusted keys, otherwise unknown keys with their fingerprints. **View all** opens the complete list whenever any key is hidden, including when there are more than three signers. Select a key to open its details. An unknown key needs a label before you trust it, and adding it also trusts it for packages. When no trusted signer matches, the Marketplace and the Updates tab show a warning, and installing or updating the package asks you to confirm the risks first. [Sideloading](sideloading.md) works the same way. OS updates from the UI require a signature from a key trusted for StartOS updates; otherwise the update is blocked, and the dialog links to Trusted Keys. The update dialog's **Signed by** lists every key that signed the update and whether you trust it for StartOS updates; select a key to see its details and change its trust.
 
+From 0.4.3, StartOS updates are also signed by Start9's Alpha build key, in the only signature format servers older than 0.4.0.3 can verify, so those servers can update directly. **Signed by** lists it as an unknown or untrusted key. It needs no trust: the developer key that also signs the update is the one your server checks.
+
 CLI package installs and OS updates also require trusted signers by default. To deliberately accept an untrusted signer, use `--trust`:
 
 ```sh
