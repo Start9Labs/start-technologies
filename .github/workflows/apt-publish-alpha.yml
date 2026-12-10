@@ -36,8 +36,8 @@ jobs:
     # `workflow_run.branches` filters the *head branch* of the triggering run,
     # and a pull_request run reports the PR's head branch — so a fork PR opened
     # from a branch literally named `master` satisfies it. Requiring the
-    # triggering event to be a push closes that: a push run can only originate
-    # from a ref in this repository.
+    # triggering event to be a push or a dispatch closes that: both can only
+    # originate from a ref in this repository.
     #
     # One run builds every product, so its conclusion does not gate this: a
     # product whose packaging failed has no debs in that run, and the step below
@@ -46,6 +46,7 @@ jobs:
       ${{
         github.event_name == 'workflow_dispatch'
         || github.event.workflow_run.event == 'push'
+        || github.event.workflow_run.event == 'workflow_dispatch'
       }}
     runs-on: ubuntu-latest
     steps:
@@ -69,17 +70,22 @@ jobs:
               gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" || exit 1
             done
           )
-          # event == "push" excludes fork PRs, which can report master as their
-          # head branch, and dispatched builds, which may be dev-flavoured or
-          # partial-arch.
+          # The event filter excludes fork PRs, which can report master as their
+          # head branch. A dispatched build may be dev-flavoured or partial-arch,
+          # and counts only with the alpha-debs artifact its publish-debs input adds.
           runs=$(jq -sr '[.[]
             | select(.path == ".github/workflows/build-products.yaml"
-                and .event == "push" and .status == "completed"
+                and (.event == "push" or .event == "workflow_dispatch")
+                and .status == "completed"
                 and .head_repository.full_name == env.GITHUB_REPOSITORY)]
-            | sort_by(.created_at) | reverse | .[].id' <<< "$run_metadata")
-          for run_id in $runs; do
+            | sort_by(.created_at) | reverse | .[] | "\(.id) \(.event)"' <<< "$run_metadata")
+          while read -r run_id event; do
+            [ -n "$run_id" ] || continue
             names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" \
               --jq '.artifacts[] | select(.expired | not) | .name')
+            if [ "$event" = workflow_dispatch ] && ! grep -qx alpha-debs <<< "$names"; then
+              continue
+            fi
             for product in "${products[@]}"; do
               [ -z "${chosen[$product]:-}" ] || continue
               complete=1
@@ -93,7 +99,7 @@ jobs:
               [ "$complete" = 0 ] || chosen[$product]=$run_id
             done
             [ "${#chosen[@]}" -lt "${#products[@]}" ] || break
-          done
+          done <<< "$runs"
           collected=0
           for product in "${products[@]}"; do
             run_id=${chosen[$product]:-}

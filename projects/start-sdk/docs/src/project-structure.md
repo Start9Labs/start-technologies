@@ -88,7 +88,7 @@ implementation.
 These files typically require minimal modification:
 
 - `.gitignore`
-- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, and built `.s9pk`s out of the build context that `s9pk pack` uploads on every arch
+- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, built `.s9pk`s, and `.startos` (where CI stages the signing key) out of the build context that `s9pk pack` uploads on every arch
 - `Makefile` - Includes the SDK's `s9pk.mk` from `node_modules` (see [Makefile](./makefile.md))
 - `package.json` / `package-lock.json` - the SDK is the only dependency; it supplies TypeScript, Prettier, ESLint and ncc
 - `.prettierrc` - one line naming the SDK's shared Prettier config, so editors format the way the build does
@@ -378,6 +378,8 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 ### SECURITY.md
 
 How to report a vulnerability in this package privately: an email address you read, and an OpenPGP key if you have one. Without it, a researcher who finds a flaw in your package has no channel but a public issue.
+
+Beside the email, it may link GitHub's private vulnerability reporting form (`https://github.com/<owner>/<repo>/security/advisories/new`) on a repository where you have enabled it. GitHub shows a report only to that repository's admins and security managers, so link one whose reports reach you: for a community package, your own repository, not Start9's fork of it.
 
 It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 

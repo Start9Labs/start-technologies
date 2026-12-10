@@ -43,7 +43,7 @@ node /path/to/start-technologies/projects/start-sdk/install-package-deps.mjs && 
 
 The installer restores the package's manifest and lockfile, but `node_modules` retains the preview dependencies. Run `npm ci` before building another branch in the same worktree, even if the lockfile did not change.
 
-- **Keep the pull request a draft until npm publishes the SDK it pins.** The release workflow installs with plain `npm ci` and cannot resolve an unpublished version.
+- **Keep the pull request a draft until its [lockfile records the published SDK](#pinning-an-sdk-that-npm-does-not-serve-yet).** The release workflow installs with plain `npm ci`. The relock workflow commits that lockfile once npm serves the version.
 - **Test on a StartOS built from `master`** (the alpha channel).
 - **Land siblings in dependency order once the SDK is published.** Builds of the base and of `next` use the committed lockfile. Land the siblings a package imports, then [refresh its lockfile](#track-the-iteration-branch-and-let-the-lockfile-do-the-pinning) to their new commits before merging that package.
 
@@ -137,7 +137,13 @@ node <start-technologies>/projects/start-sdk/unpublished-sdk.mjs \
   npm install --save-exact @start9labs/start-sdk@<version>
 ```
 
-Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. The missing hash tells package CI to check npm and build the SDK from `master` if the version is unpublished. Once npm publishes the version, CI installs the published tarball from the same lock. CI builds whatever `master` holds at the time, so rerun the install when that build's dependencies change.
+Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. The missing hash tells package CI to check npm and build the SDK from `master` if the version is unpublished. While the lock entry has no `integrity`, CI and `install-package-deps.mjs` resolve the SDK's dependencies afresh: against the tarball they build while the version is unpublished, and against npm once it is published. Either way they leave the committed lockfile intact.
+
+The lockfile must record the published tarball, with its `integrity`, before the pull request merges: `npm ci` uses the dependencies in the committed lockfile, even if the published tarball needs different ones. For the `preview` and `preview/<base>` branches of packages in the Start9Labs and Start9-Community organizations on GitHub, and the Start9 organization on git.start9labs.com, start-technologies does this itself. Its nightly `preview-sdk-relock.yml` workflow commits the published lock once npm serves the version. Any other branch relocks by hand once the version is published, from the package with a start-technologies checkout, then commits the lockfile:
+
+```sh
+node <start-technologies>/projects/start-sdk/relock-sdk.mjs
+```
 
 **Never edit the pin in `package.json` by hand.** The lock keeps the old SDK and its integrity hash. CI reads that lock entry to decide whether to build the unpublished tarball.
 
