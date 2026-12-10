@@ -257,9 +257,11 @@ describe('SubContainerEager.exec output', () => {
 
     const queued = Buffer.from('queued diagnostic\n')
     let cursor = 0
-    const setting = jest.mocked(readFileSync).mockImplementation(path =>
-      String(path).endsWith('/wmem_default') ? '212992' : '1',
-    )
+    const setting = jest
+      .mocked(readFileSync)
+      .mockImplementation(path =>
+        String(path).endsWith('/wmem_default') ? '212992' : '1',
+      )
     const read = jest
       .mocked(readSync)
       .mockImplementation((...args: unknown[]) => {

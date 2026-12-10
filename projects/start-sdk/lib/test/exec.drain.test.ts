@@ -50,7 +50,7 @@ async function timed<T>(promise: Promise<T>) {
 }
 
 function backgroundPid(value: string) {
-  const pid = Number(value)
+  const pid = Number(value.split('\n')[0])
   expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
   return pid
 }
