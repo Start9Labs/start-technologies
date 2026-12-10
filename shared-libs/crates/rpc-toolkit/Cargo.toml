@@ -36,16 +36,16 @@ yajrc = ["ts"]
 async-stream = "0.3"
 async-trait = "0.1"
 axum = "0.8"
+chrono = { version = "0.4", optional = true, default-features = false, features = [
+  "serde",
+] }
 clap = { version = "4", features = ["derive"] }
+exver = { path = "../exver", optional = true, features = ["serde"] }
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", optional = true }
 hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
-chrono = { version = "0.4", optional = true, default-features = false, features = [
-  "serde",
-] }
-exver = { path = "../exver", optional = true, features = ["serde"] }
 imbl = { version = "7", optional = true }
 imbl-value = { path = "../imbl-value" }
 inventory = { version = "0.3", optional = true }
@@ -93,7 +93,9 @@ hyper = { version = "1", features = ["client", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = [
+  "connect",
+] }
 
 [[example]]
 name = "generate_ts"
