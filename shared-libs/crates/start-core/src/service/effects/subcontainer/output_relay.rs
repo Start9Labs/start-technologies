@@ -42,12 +42,16 @@ impl<'a> Destination<'a> {
         mask.thread_block()?;
         Ok(Self(fd))
     }
+
+    fn write_once(&self, buf: &[u8]) -> nix::Result<usize> {
+        nix::unistd::write(self.0, buf)
+    }
 }
 
 impl Write for Destination<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         loop {
-            match nix::unistd::write(self.0, buf) {
+            match self.write_once(buf) {
                 Err(Errno::EAGAIN) => wait_ready(&mut [PollFd::new(self.0, PollFlags::POLLOUT)])?,
                 result => return result.map_err(Into::into),
             }
@@ -63,7 +67,7 @@ struct BestEffortOutput<'a>(Destination<'a>);
 
 impl Write for BestEffortOutput<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let _ = self.0.write_all(buf);
+        let _ = self.0.write_once(buf);
         Ok(buf.len())
     }
 
@@ -72,6 +76,7 @@ impl Write for BestEffortOutput<'_> {
     }
 }
 
+/// Drops log bytes when a nonblocking destination would block.
 pub(super) fn forward_logs(mut source: impl Read, dest: BorrowedFd<'_>) -> io::Result<()> {
     let dest = Destination::on_relay_thread(dest)?;
     io::copy(&mut source, &mut BestEffortOutput(dest))?;
@@ -214,6 +219,7 @@ mod tests {
     use std::io::{Seek, SeekFrom};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
+    use std::sync::mpsc;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -315,13 +321,33 @@ mod tests {
         assert!(res.stderr == expected(b'e', b'E', "END"));
     }
 
+    fn full_pipe() -> (PipeReader, PipeWriter) {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let capacity = fcntl(writer.as_fd(), FcntlArg::F_GETPIPE_SZ).unwrap() as usize;
+        writer.write_all(&vec![0; capacity]).unwrap();
+        (reader, writer)
+    }
+
+    #[test]
+    fn full_nonblocking_log_sink_does_not_block_the_relay() {
+        let (reader, writer) = full_pipe();
+        fcntl(writer.as_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        let (send, recv) = mpsc::channel();
+        let relay = std::thread::spawn(move || {
+            send.send(forward_logs(&b"diagnostic"[..], writer.as_fd()))
+                .unwrap();
+        });
+        let result = recv.recv_timeout(PROMPT);
+        drop(reader);
+        relay.join().unwrap();
+        result.expect("log relay waited on a full destination").unwrap();
+    }
+
     #[test]
     fn blocked_stdout_does_not_delay_stderr() {
-        let (out_r, mut out_w) = io::pipe().unwrap();
+        let (out_r, out_w) = full_pipe();
         let (mut err_r, err_w) = io::pipe().unwrap();
         let (in_r, in_w) = io::pipe().unwrap();
-        let capacity = fcntl(out_w.as_fd(), FcntlArg::F_GETPIPE_SZ).unwrap() as usize;
-        out_w.write_all(&vec![0; capacity]).unwrap();
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "printf out; printf ready >&2; read -r _ || :"])
             .stdin(in_r);
