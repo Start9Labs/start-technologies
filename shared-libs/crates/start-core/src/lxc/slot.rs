@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 
+use crate::PackageId;
 use crate::db::model::package::AllPackageData;
 use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::prelude::*;
@@ -73,9 +74,15 @@ impl ContainerSlot {
             .ok_or_else(service_limit)
     }
 
-    /// Refuses a new installation when every slot is taken.
-    pub fn ensure_available(package_data: &Model<AllPackageData>) -> Result<(), Error> {
-        Self::lowest_free(Self::held(package_data)?).map(|_| ())
+    /// Returns the package's slot or checks new-install capacity without reserving one.
+    pub(crate) fn check_install_capacity(
+        package_data: &Model<AllPackageData>,
+        id: &PackageId,
+    ) -> Result<Option<Self>, Error> {
+        match package_data.as_idx(id) {
+            Some(entry) => entry.as_container_slot().de().map(Some),
+            None => Self::allocate(package_data).map(|_| None),
+        }
     }
 
     pub fn allocate(package_data: &Model<AllPackageData>) -> Result<Self, Error> {
@@ -298,6 +305,29 @@ mod test {
         let all = (0..MAX_SERVICES).map(|i| ContainerSlot::new(i).unwrap());
         assert!(ContainerSlot::lowest_free(all).is_err());
         assert!(ContainerSlot::new(MAX_SERVICES).is_err());
+    }
+
+    #[test]
+    fn a_full_pool_admits_updates_to_persisted_packages() {
+        let packages = Model::from(Value::Object(
+            (0..MAX_SERVICES)
+                .map(|slot| {
+                    (
+                        InternedString::intern(format!("service-{slot}")),
+                        imbl_value::json!({ "containerSlot": slot }),
+                    )
+                })
+                .collect(),
+        ));
+        assert_eq!(
+            ContainerSlot::check_install_capacity(&packages, &"service-0".parse().unwrap())
+                .unwrap(),
+            Some(ContainerSlot::new(0).unwrap())
+        );
+        assert!(
+            ContainerSlot::check_install_capacity(&packages, &"new-service".parse().unwrap())
+                .is_err()
+        );
     }
 
     #[tokio::test]
