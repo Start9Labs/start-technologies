@@ -2242,6 +2242,24 @@ is unchanged. Runs in the CLI process against `/etc/config` (no
 // Response: null
 ```
 
+### `profiles.end-blackout-connections`
+
+Internal endpoint, **not called from the frontend**. fw4 runs it after every
+ruleset load, through the `startwrt_blackout_connections` script include. For
+each loaded `WAN-Schedule-<interface>` rule that rejects every protocol of its
+families toward an egress zone, with no earlier rule in the profile zone's
+forward chain admitting traffic toward that zone, it deletes the tracked
+connections carrying both the connection label bound to the profile zone's
+forward chain and the one bound to the egress zone's srcnat chain, with the
+connections they expected. A blackout it cannot verify ends nothing and is
+logged. Reads the loaded ruleset and the conntrack table, never UCI; always
+succeeds. Runs in the CLI process (no `with_call_remote`).
+
+```rust
+// Request: {}
+// Response: null
+```
+
 ### `profiles.wan-overlaps`
 
 ```rust
@@ -2811,6 +2829,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `profiles.schedule-get`             | Profiles        |                             |
 | `profiles.schedule-set`             | Profiles        |                             |
 | `profiles.schedule-apply`           | Profiles        | Internal, WAN-schedule cron |
+| `profiles.end-blackout-connections` | Profiles        | Internal, fw4 include       |
 | `ssh-keys.list`                     | SSH Keys        |                             |
 | `ssh-keys.add`                      | SSH Keys        |                             |
 | `ssh-keys.delete`                   | SSH Keys        |                             |
@@ -2825,7 +2844,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `adopt.status`                      | Adopt           | Dry run                     |
 | `adopt.apply`                       | Adopt           | The opt-in                  |
 
-**Totals:** 87 RPC methods across 19 categories, plus the HTTP/WebSocket routes
+**Totals:** 97 RPC methods across 19 categories, plus the HTTP/WebSocket routes
 table above and the deprecated generic endpoints below.
 
 ---

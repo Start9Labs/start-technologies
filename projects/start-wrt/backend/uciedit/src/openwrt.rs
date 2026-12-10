@@ -142,6 +142,19 @@ pub struct FirewallForwarding {
     pub dest: String,
 }
 
+#[derive(Debug, Clone, PartialEq, TypedSection, Default)]
+#[uci(ty = "include")]
+pub struct FirewallInclude {
+    pub path: String,
+    /// `script` when unset.
+    #[uci(default, rename = "type")]
+    pub kind: Option<String>,
+    #[uci(default)]
+    pub position: Option<String>,
+    #[uci(default)]
+    pub chain: Option<String>,
+}
+
 #[derive(strum::EnumString, strum::Display, Default, PartialEq, Eq, Debug)]
 #[strum(serialize_all = "lowercase")]
 pub enum InterfaceProto {

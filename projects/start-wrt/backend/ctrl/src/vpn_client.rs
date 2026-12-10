@@ -1270,6 +1270,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         // This is more robust than removing just the deleted VPN — it also
         // cleans up any previously orphaned entries.
         crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
+        crate::blackout_connections::sync(&mut cfgs)?;
 
         rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
 
@@ -1415,6 +1416,7 @@ pub async fn set_enabled(
                 )?;
             }
             crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
+            crate::blackout_connections::sync(&mut cfgs)?;
         }
 
         // Find and update the WireGuard interface disabled state

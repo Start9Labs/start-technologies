@@ -144,6 +144,12 @@ pub fn profiles<C: CtrlContext>() -> ParentHandler<C> {
                 .no_display(),
         )
         .subcommand(
+            "end-blackout-connections",
+            from_fn_async_local(crate::blackout_connections::end_blackout_connections::<C>)
+                .no_ts()
+                .no_display(),
+        )
+        .subcommand(
             "wan-overlaps",
             from_fn_async_local(crate::subnets::overlaps::<C>).with_display_serializable(),
         )
@@ -1243,6 +1249,7 @@ fn delete_config(
 
     // Clean up orphaned VPN interfaces from WAN zone
     cleanup_orphaned_vpn_zones(cfgs);
+    crate::blackout_connections::sync(cfgs)?;
 
     // The zone and its forwardings are gone; drop them from every
     // published-port/auto-forward hairpin projection, or fw4 rejects those
@@ -1814,6 +1821,7 @@ fn set_config<C: CtrlContext>(
     sync_cross_subnet_routes(cfgs)?;
     crate::vpn_server::sync_vpn_peer_cross_routes(cfgs)?;
     cleanup_orphaned_vpn_zones(cfgs);
+    crate::blackout_connections::sync(cfgs)?;
     Ok((profile.id, old_state))
 }
 
@@ -2199,6 +2207,7 @@ fn create_config(
     sync_cross_subnet_routes(cfgs)?;
     crate::vpn_server::sync_vpn_peer_cross_routes(cfgs)?;
     cleanup_orphaned_vpn_zones(cfgs);
+    crate::blackout_connections::sync(cfgs)?;
     Ok(profile.id)
 }
 
@@ -2465,7 +2474,7 @@ fn place_blackout(
 ) -> Result<(), Error> {
     let name = blackout_rule_name(interface);
     let rule = FirewallRule {
-        name: format!("WAN-Schedule-{interface}"),
+        name: format!("{BLACKOUT_RULE_NAME_PREFIX}{interface}"),
         src: src_zone.into(),
         dest: Some(outbound_zone.into()),
         proto: vec!["all".into()],
@@ -3710,6 +3719,7 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
 const SCHEDULE_TAG: &str = "# start-wrt-wan-schedule";
 const CRONTAB_PATH: &str = "/etc/crontabs/root";
 const SCHEDULE_RULE_PREFIX: &str = "sched_";
+pub(crate) const BLACKOUT_RULE_NAME_PREFIX: &str = "WAN-Schedule-";
 const SCHEDULE_APPLY: &str = "/usr/bin/startwrt-cli profiles schedule-apply";
 
 fn schedule_crontab_path(ctx: &impl CtrlContext) -> PathBuf {
@@ -3946,7 +3956,7 @@ pub(crate) async fn regenerate_schedule_crontab(ctx: &impl CtrlContext) -> Resul
     Ok(())
 }
 
-fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> String {
+pub(crate) fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> String {
     firewall
         .sections
         .iter()

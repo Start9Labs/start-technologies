@@ -65,6 +65,9 @@ define Package/startwrt/install
 		> $(1)/lib/upgrade/keep.d/startwrt
 	chmod 0644 $(1)/lib/upgrade/keep.d/startwrt
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/end-blackout-connections.sh \
+		$(1)/usr/share/startwrt/
+	$(STARTWRT_SRC)/build/stage-connection-labels.sh $(1)/usr/share/startwrt/connection-labels
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
 endef
@@ -251,9 +254,9 @@ for entry in $$dependency_configs; do
 	echo "$$arrived" | grep -qxF $$config && rm -f /etc/config/$$config
 done
 if [ -n "$$adopted" ]; then
-	# Remote Access and schedule rules need StartWRT to enforce them.
+	# Remote Access, schedule rules and connection labels need StartWRT to enforce them.
 	uci -q -X show firewall | sed -nE \
-		"s/^firewall\.([^.=]+)\.name='startwrt_remote_[^']*'$$/\1/p; s/^firewall\.(sched_[^.=]*)\.name='WAN-Schedule-[^']*'$$/\1/p" |
+		"s/^firewall\.([^.=]+)\.name='startwrt_remote_[^']*'$$/\1/p; s/^firewall\.(sched_[^.=]*)\.name='WAN-Schedule-[^']*'$$/\1/p; s/^firewall\.(startwrt_label_[0-9]+|startwrt_blackout_connections)=include$$/\1/p" |
 		sort -u | while read -r section; do uci -q delete firewall.$$section; done
 	uci -q commit firewall
 	blackout=

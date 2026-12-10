@@ -29,6 +29,12 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "firewall",
+        "connections get connection tracking labels, from label 127 down, for the profile \
+         network they come from and the zone they leave through, so a WAN blackout also ends \
+         the connections already open",
+    ),
+    (
+        "firewall",
         "Remote Access is set to Never, or to the setting a removed install left behind; \
          Never closes SSH sessions to the router's WAN address",
     ),

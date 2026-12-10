@@ -33,6 +33,7 @@ done
 # Shared with the apk. The inittab needs respawnlate; askfirst never receives
 # Enter here, and procd never restarts the entry.
 rsync -a "$PROJECT_DIR"/backend/files/ "${FILES_DIR}"/
+"$PROJECT_DIR"/build/stage-connection-labels.sh "${FILES_DIR}/usr/share/startwrt/connection-labels"
 
 # Hotplug scripts
 mkdir -p "${FILES_DIR}/etc/hotplug.d/iface"

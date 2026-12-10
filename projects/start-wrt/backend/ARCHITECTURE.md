@@ -76,7 +76,8 @@ profiles
   ├─ list / get / create / set / delete / edit
   ├─ schedule-get       # WAN access schedules per profile
   ├─ schedule-set
-  └─ schedule-apply     # Run by cron at each window boundary
+  ├─ schedule-apply     # Run by cron at each window boundary
+  └─ end-blackout-connections # Run by fw4 after each ruleset load
 
 ethernet
   ├─ get                # Port-to-profile mapping
@@ -211,6 +212,7 @@ Low-level UCI, file, and shell access. These are vestigial — all features now 
 | `wan.rs` / `lan.rs`               | WAN/LAN interface configuration                                                                                                                                                                                                                              |
 | `usb_ports.rs`                    | USB ports as LAN ports: records each physical USB port an adapter is plugged into, bridges the adapter into `br-usb_eth<N>`, joined to `br-lan` by the `usb_eth<N>` veth, and removes an empty port on request                                               |
 | `published_ports.rs`              | Port forwarding rules (firewall redirects)                                                                                                                                                                                                                   |
+| `blackout_connections.rs`         | Ends the connections a loaded WAN blackout rejects: labels connections at each profile zone and egress zone through fw4 includes, then deletes the conntrack entries carrying both labels (`conntrack.rs`, over `netlink.rs`)                                |
 | `port_control.rs`                 | Automatic port forwarding: PCP + UPnP IGD servers on the shared `start-core` protocol cores, mapping device-requested forwards onto auto-tagged UCI redirects with in-memory lease expiry; also owns the SNI demux and the port-80 redirect's admission rule |
 | `http_redirect.rs`                | HTTP→HTTPS redirect on port 80 while 443 is published: a request layer keyed on the client's subnet and the dialed address                                                                                                                                   |
 | `ssh_keys.rs`                     | SSH public key CRUD (`/etc/dropbear/authorized_keys`)                                                                                                                                                                                                        |

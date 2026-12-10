@@ -219,6 +219,9 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::device_ident::ensure_dhcp_fingerprint_hook().await {
         tracing::error!("DHCP fingerprint hook setup failed: {e}");
     }
+    if let Err(e) = crate::blackout_connections::heal("/etc/config").await {
+        tracing::error!("Connection labelling setup failed: {e}");
+    }
     // Apply WAN schedule enforcement (UCI firewall rules)
     if let Err(e) = crate::profiles::evaluate_and_apply_schedules(ctx).await {
         tracing::error!("Failed to evaluate WAN schedules at boot: {e}");

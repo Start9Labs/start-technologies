@@ -4007,6 +4007,11 @@ export const Api = {
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },
+        'end-blackout-connections': {
+          _PARAMS: /* @__PURE__ */ z.unknown(),
+          _RETURN: /* @__PURE__ */ z.unknown(),
+          _OPAQUE: true as const,
+        },
         get: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(

@@ -103,7 +103,7 @@ STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
 start-wrt-apk: $(STARTWRT_APKS)
 $(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(call ls-files, $(STARTWRT_DIR)/package) \
 		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
-		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
+		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version stage-connection-labels.sh)
 	STARTWRT_PREBUILT=$(STARTWRT_AARCH64_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
 		STARTWRT_PKGARCHES="$(STARTWRT_APK_ARCHES)" OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
 		./$(STARTWRT_DIR)/build/build-apk.sh
@@ -155,7 +155,7 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
 $(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
 		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/nftables) $(STARTWRT_DIR)/build/stage-files.sh
+		$(call ls-files, $(STARTWRT_DIR)/backend/nftables) $(addprefix $(STARTWRT_DIR)/build/,stage-files.sh stage-connection-labels.sh)
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
 	touch $(STARTWRT_OPENWRT)/files/.staged
 
