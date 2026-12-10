@@ -70,7 +70,7 @@ impl VersionT for Version {
     }
 }
 
-fn index_existing_tasks(db: &mut Value) -> Result<(), Error> {
+pub(super) fn index_existing_tasks(db: &mut Value) -> Result<(), Error> {
     let Some(packages) = db
         .get_mut("public")
         .and_then(|public| public.get_mut("packageData"))
