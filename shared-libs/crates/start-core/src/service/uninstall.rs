@@ -112,6 +112,7 @@ mod tests {
     use crate::shared_volumes::{
         SharedVolume, SharedVolumeGrant, SharedVolumeId, SharedVolumeSource,
     };
+    use crate::smtp::{SmtpAssignment, SmtpSender, SmtpServer, SmtpServerId};
     use crate::util::serde::Der64;
 
     #[test]
@@ -144,6 +145,29 @@ mod tests {
             .public
             .shared_volumes
             .insert(volume_id.clone(), volume);
+        let smtp_id = SmtpServerId::new();
+        let assignment = SmtpAssignment {
+            from: SmtpSender {
+                name: None,
+                account: "service".into(),
+                domain: "example.com".into(),
+            },
+        };
+        database.public.smtp_servers.insert(
+            smtp_id.clone(),
+            SmtpServer {
+                name: "Mail".into(),
+                host: "smtp.example.com".into(),
+                port: 587,
+                security: Default::default(),
+                username: "service".into(),
+                assignments: [(package_id.clone(), assignment.clone())].into(),
+            },
+        );
+        database
+            .private
+            .smtp_import_pending
+            .insert(package_id.clone());
 
         for keep_data in [true, false] {
             database.public.package_data.0.insert(
@@ -178,6 +202,13 @@ mod tests {
                 volumes[&volume_id].grants.get(&package_id),
                 keep_data.then_some(&grant)
             );
+            let servers = public.as_smtp_servers().de().unwrap();
+            assert_eq!(
+                servers[&smtp_id].assignments.get(&package_id),
+                keep_data.then_some(&assignment)
+            );
+            let pending = db.as_private().as_smtp_import_pending().de().unwrap();
+            assert!(!pending.contains(&package_id));
         }
     }
 }
