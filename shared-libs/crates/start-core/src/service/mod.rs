@@ -678,32 +678,9 @@ impl Service {
                 }
             }
             PackageStateMatchModelRef::Removing(_) | PackageStateMatchModelRef::Restoring(_) => {
-                if let Ok(s9pk) = S9pk::open(s9pk_path, Some(id)).await.map_err(|e| {
-                    tracing::error!("Error opening s9pk for removal: {e}");
-                    tracing::debug!("{e:?}")
-                }) {
-                    let err_state = |e: Error| async move {
-                        let e = e.into();
-                        ctx.db
-                            .mutate(move |db| {
-                                if let Some(pde) =
-                                    db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
-                                {
-                                    pde.as_state_info_mut().map_mutate(|s| {
-                                        Ok(PackageState::Installed(InstalledState {
-                                            manifest: s
-                                                .as_manifest(ManifestPreference::Old)
-                                                .clone(),
-                                        }))
-                                    })?;
-                                    pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                                }
-                                Ok(())
-                            })
-                            .await
-                            .result
-                    };
-                    match Self::new(
+                match async {
+                    let s9pk = S9pk::open(s9pk_path, Some(id)).await?;
+                    Self::new(
                         ctx.clone(),
                         s9pk,
                         Guid::new(),
@@ -711,37 +688,44 @@ impl Service {
                         None::<MountGuard>,
                         None,
                     )
+                    .await?
+                    .uninstall(ExitParams::uninstall(), false)
+                    .await?
                     .await
-                    {
-                        Ok(service) => match async {
-                            service
-                                .uninstall(ExitParams::uninstall(), false)
-                                .await?
-                                .await
-                        }
-                        .await
+                }
+                .await
+                {
+                    Ok(()) => return Ok(None),
+                    Err(e) => {
+                        tracing::error!("Error removing service: {e}");
+                        tracing::debug!("{e:?}");
+                        if disposition == LoadDisposition::Retry
+                            || matches!(state, PackageStateMatchModelRef::Restoring(_))
                         {
-                            Err(e) => {
-                                tracing::error!("Error uninstalling service: {e}");
-                                tracing::debug!("{e:?}");
-                                err_state(e).await?;
-                            }
-                            Ok(()) => return Ok(None),
-                        },
-                        Err(e) => {
-                            tracing::error!("Error loading service for removal: {e}");
-                            tracing::debug!("{e:?}");
-                            err_state(e).await?;
+                            cleanup(ctx, id, false).await?;
+                        } else {
+                            let e = e.into();
+                            ctx.db
+                                .mutate(move |db| {
+                                    if let Some(pde) =
+                                        db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
+                                    {
+                                        pde.as_state_info_mut().map_mutate(|s| {
+                                            Ok(PackageState::Installed(InstalledState {
+                                                manifest: s
+                                                    .as_manifest(ManifestPreference::Old)
+                                                    .clone(),
+                                            }))
+                                        })?;
+                                        pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
+                                    }
+                                    Ok(())
+                                })
+                                .await
+                                .result?;
                         }
                     }
                 }
-
-                if disposition == LoadDisposition::Retry
-                    || matches!(state, PackageStateMatchModelRef::Restoring(_))
-                {
-                    cleanup(ctx, id, false).await?;
-                }
-
                 Ok(None)
             }
             PackageStateMatchModelRef::Installed(_) => {
