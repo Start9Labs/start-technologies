@@ -1,10 +1,11 @@
 import {
   AbstractControl,
-  AsyncValidatorFn,
   NonNullableFormBuilder,
   ValidationErrors,
+  ValidatorFn,
   Validators,
 } from '@angular/forms'
+import { TranslatedErrors } from 'src/app/i18n/validation-errors'
 import { FormRawValue } from 'src/app/services/form.service'
 import { OutboundVpn } from 'src/app/services/api/api.service'
 import { dnsListForm } from 'src/app/utils/dns'
@@ -17,9 +18,9 @@ export const OUTBOUND_VALIDATION_ERRORS = {
   interfaceNameLength: 'Label is too long (max ~12 characters)',
   min: 'MTU must be at least 1280',
   max: 'MTU must be at most 1500',
-  notWireguard: 'This doesn’t look like a WireGuard .conf file',
+  notWireguard: 'This doesn’t look like a WireGuard config',
   looksLikeOpenvpn: 'OpenVPN configs aren’t supported — only WireGuard',
-}
+} satisfies TranslatedErrors
 
 /** The address entries of a WireGuard .conf's `DNS =` line. */
 export function configDnsServers(config: string): string[] {
@@ -37,7 +38,95 @@ export function configHasIpv4(config: string): boolean {
     .some(entry => isValidIpv4(entry.trim().split('/')[0]!))
 }
 
-function fileExtensionValidator(
+/** Whether a WireGuard .conf's `Address =` lines give the tunnel an IPv6 address. */
+export function configHasIpv6(config: string): boolean {
+  return [...config.matchAll(/^[ \t]*Address[ \t]*=(.*)$/gim)]
+    .flatMap(([, line]) => line!.split(','))
+    .some(entry => entry.includes(':'))
+}
+
+/** The entries of every `AllowedIPs =` line in a WireGuard .conf. */
+export function configAllowedIps(config: string): string[] {
+  return [...config.matchAll(/^[ \t]*AllowedIPs[ \t]*=(.*)$/gim)]
+    .flatMap(([, line]) => line!.split(','))
+    .map(entry => entry.trim())
+    .filter(Boolean)
+}
+
+/** The ranges that send every address of the tunnel's families through it. */
+export function allTraffic(ipv4: boolean, ipv6: boolean): string[] {
+  return [...(ipv4 ? ['0.0.0.0/0'] : []), ...(ipv6 ? ['::/0'] : [])]
+}
+
+/** Whether `allowed` leaves out part of the address space of a family that the tunnel has. */
+export function restrictsTraffic(
+  allowed: string[],
+  ipv4: boolean,
+  ipv6: boolean,
+): boolean {
+  return (ipv4 && !coversAll(allowed, 32)) || (ipv6 && !coversAll(allowed, 128))
+}
+
+/** The config with every `AllowedIPs =` line set to `ranges`. */
+export function withAllowedIps(config: string, ranges: string[]): string {
+  return config.replace(
+    /^([ \t]*AllowedIPs[ \t]*=).*$/gim,
+    `$1 ${ranges.join(', ')}`,
+  )
+}
+
+function coversAll(entries: string[], bits: 32 | 128): boolean {
+  const ranges = entries
+    .map(entry => range(entry, bits))
+    .filter((r): r is [bigint, bigint] => !!r)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  let next = 0n
+  for (const [start, end] of ranges) {
+    if (start > next) return false
+    if (end + 1n > next) next = end + 1n
+  }
+  return next === 1n << BigInt(bits)
+}
+
+/** The first and last address of a CIDR range of the given family, or null. */
+function range(entry: string, bits: 32 | 128): [bigint, bigint] | null {
+  const [address = '', prefixText] = entry.split('/')
+  const value = bits === 32 ? ipv4Value(address) : ipv6Value(address)
+  const prefix = prefixText === undefined ? bits : Number(prefixText)
+  if (
+    value === null ||
+    !Number.isInteger(prefix) ||
+    prefix < 0 ||
+    prefix > bits
+  )
+    return null
+  const size = 1n << BigInt(bits - prefix)
+  const start = value - (value % size)
+  return [start, start + size - 1n]
+}
+
+function ipv4Value(address: string): bigint | null {
+  if (!isValidIpv4(address)) return null
+  return address
+    .split('.')
+    .reduce((value, octet) => (value << 8n) + BigInt(octet), 0n)
+}
+
+function ipv6Value(address: string): bigint | null {
+  if (!address.includes(':')) return null
+  const [head = '', tail, extra] = address.split('::')
+  if (extra !== undefined) return null
+  const groups = (part: string) => (part ? part.split(':') : [])
+  const left = groups(head)
+  const right = tail === undefined ? [] : groups(tail)
+  const missing = 8 - left.length - right.length
+  if (missing < 0 || (tail === undefined && missing !== 0)) return null
+  const all = [...left, ...Array(missing).fill('0'), ...right]
+  if (!all.every(g => /^[0-9a-f]{1,4}$/i.test(g))) return null
+  return all.reduce((value, g) => (value << 16n) + BigInt(`0x${g}`), 0n)
+}
+
+export function fileExtensionValidator(
   allowedExtensions: string[],
 ): (control: AbstractControl) => ValidationErrors | null {
   return (control: AbstractControl): ValidationErrors | null => {
@@ -53,43 +142,28 @@ function fileExtensionValidator(
 }
 
 /**
- * Async validator that reads the dropped file and confirms it's a WireGuard
- * config. Gives the user instant feedback before submit; the backend
- * (`parse_wireguard_config`) remains the authoritative gate. A WireGuard .conf
- * is an INI file with `[Interface]` + `[Peer]` headers — OpenVPN has neither.
+ * Checks that the text is a WireGuard config, an INI file with `[Interface]` and `[Peer]`
+ * headers. The backend's `parse_wireguard_config` remains the authoritative gate.
  */
-function wireguardConfigValidator(): AsyncValidatorFn {
-  return async (control: AbstractControl): Promise<ValidationErrors | null> => {
-    const file = control.value as File | null
-    if (!file) return null
-
-    let text: string
-    try {
-      text = await file.text()
-    } catch {
-      // Unreadable file — defer to the backend rather than block on a guess.
-      return null
-    }
-
-    const hasInterface = /^[ \t]*\[interface\][ \t\r]*$/im.test(text)
-    const hasPeer = /^[ \t]*\[peer\][ \t\r]*$/im.test(text)
-    if (hasInterface && hasPeer) return null
-
-    // Distinguish OpenVPN (common mistake) for a more helpful message. These
-    // directives don't collide with any WireGuard .conf key.
-    const openvpnMarkers = [
-      /^[ \t]*client[ \t\r]*$/im,
-      /^[ \t]*dev[ \t]+(tun|tap)/im,
-      /^[ \t]*remote[ \t]+\S/im,
-      /^[ \t]*proto[ \t]+(udp|tcp)/im,
-      /^[ \t]*auth-user-pass/im,
-      /^[ \t]*cipher[ \t]/im,
-      /<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>/i,
-    ]
-    return openvpnMarkers.some(r => r.test(text))
-      ? { looksLikeOpenvpn: true }
-      : { notWireguard: true }
-  }
+const wireguardConfig: ValidatorFn = ({ value }) => {
+  const text = value as string
+  if (!text.trim()) return null
+  const hasInterface = /^[ \t]*\[interface\][ \t\r]*$/im.test(text)
+  const hasPeer = /^[ \t]*\[peer\][ \t\r]*$/im.test(text)
+  if (hasInterface && hasPeer) return null
+  // OpenVPN directives, which no WireGuard config uses.
+  const openvpnMarkers = [
+    /^[ \t]*client[ \t\r]*$/im,
+    /^[ \t]*dev[ \t]+(tun|tap)/im,
+    /^[ \t]*remote[ \t]+\S/im,
+    /^[ \t]*proto[ \t]+(udp|tcp)/im,
+    /^[ \t]*auth-user-pass/im,
+    /^[ \t]*cipher[ \t]/im,
+    /<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>/i,
+  ]
+  return openvpnMarkers.some(r => r.test(text))
+    ? { looksLikeOpenvpn: true }
+    : { notWireguard: true }
 }
 
 const labelValidators = (existingLabels: string[]) => [
@@ -121,10 +195,7 @@ export function getAddOutboundVpnForm(
 ) {
   return builder.group({
     label: builder.control('', labelValidators(existingLabels)),
-    config: builder.control<File | null>(null, {
-      validators: [Validators.required, fileExtensionValidator(['conf'])],
-      asyncValidators: [wireguardConfigValidator()],
-    }),
+    config: builder.control('', [Validators.required, wireguardConfig]),
     target: builder.control('Internet', [Validators.required]),
     dns: dnsListForm(builder, 'custom'),
   })

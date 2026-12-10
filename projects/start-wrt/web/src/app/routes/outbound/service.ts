@@ -37,16 +37,15 @@ export class OutboundService extends FormService<OutboundVpn[]> {
     )
   }
 
-  create(data: { label: string; target: string; config: File; dns: DnsList }) {
+  create(data: {
+    label: string
+    target: string
+    config: string
+    dns: DnsList
+  }) {
     return this.actions.run(
       async () => {
-        const configText = await data.config.text()
-        await this.api.vpnClientCreate({
-          label: data.label,
-          target: data.target,
-          config: configText,
-          dns: data.dns,
-        })
+        await this.api.vpnClientCreate(data)
         this.refresh()
       },
       {
