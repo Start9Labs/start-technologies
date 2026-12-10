@@ -1,6 +1,7 @@
+import type { SDKManifest } from '@start9labs/start-core/types'
 import { Backups } from '../backup/Backups'
 import type { BackupHook } from '../backup/Backups'
-import { SubContainer } from '../util/SubContainer'
+import { ExitError, SubContainer } from '../util/SubContainer'
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
@@ -33,12 +34,15 @@ function fakeSubcontainer() {
   return {
     rootfs: '/tmp/start-sdk-backup-test',
     exec,
-    execFail: jest.fn(async () => result),
+    execFail: jest.fn(async (_command: string[]) => result),
   }
 }
 
-async function runRestore(backups: Backups<any>) {
-  const fake = fakeSubcontainer()
+async function runDumpHook<M extends SDKManifest>(
+  backups: Backups<M>,
+  hook: 'preBackup' | 'postRestore',
+  fake = fakeSubcontainer(),
+) {
   jest.spyOn(SubContainer, 'withTemp').mockImplementationOnce((async (
     ...args: unknown[]
   ) => {
@@ -46,15 +50,15 @@ async function runRestore(backups: Backups<any>) {
     await fn(fake)
   }) as typeof SubContainer.withTemp)
 
-  const restore = (backups as unknown as { postRestore: BackupHook })
-    .postRestore
-  await restore({} as never, {} as never)
+  const hooks = backups as unknown as Record<typeof hook, BackupHook>
+  await hooks[hook]({} as never, {} as never)
   return fake
 }
 
 function grantSql(fake: ReturnType<typeof fakeSubcontainer>) {
-  const calls = fake.execFail.mock.calls as unknown as [string[]][]
-  const command = calls.map(([c]) => c).find(c => c.includes('-e'))
+  const command = fake.execFail.mock.calls
+    .map(([c]) => c)
+    .find(c => c.includes('-e'))
   return command?.[command.indexOf('-e') + 1] ?? ''
 }
 
@@ -62,18 +66,7 @@ async function expectLeadingHyphenImport(
   backups: Backups<any>,
   client: 'mysql' | 'mariadb',
 ) {
-  const fake = fakeSubcontainer()
-  jest.spyOn(SubContainer, 'withTemp').mockImplementationOnce((async (
-    ...args: unknown[]
-  ) => {
-    const fn = args[4] as (sub: typeof fake) => Promise<void>
-    await fn(fake)
-  }) as typeof SubContainer.withTemp)
-
-  const restore = (backups as unknown as { postRestore: BackupHook })
-    .postRestore
-  await restore({} as never, {} as never)
-
+  const fake = await runDumpHook(backups, 'postRestore')
   expect(fake.execFail).toHaveBeenCalledWith(
     [
       'sh',
@@ -173,7 +166,7 @@ describe('MySQL and MariaDB dump restore', () => {
       }),
     ],
   ])('%s restore creates TCP-reachable accounts', async (_, backups) => {
-    const sql = grantSql(await runRestore(backups))
+    const sql = grantSql(await runDumpHook(backups, 'postRestore'))
     for (const account of ["'app'@'localhost'", "'app'@'%'", "'root'@'%'"]) {
       expect(sql).toContain(`CREATE USER IF NOT EXISTS ${account}`)
     }
@@ -182,4 +175,63 @@ describe('MySQL and MariaDB dump restore', () => {
       "GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION;",
     )
   })
+})
+
+describe('PostgreSQL dump startup', () => {
+  const backups = Backups.withPgDump<SDKManifest>({
+    imageId: 'database',
+    dbVolume: 'database',
+    mountpoint: '/var/lib/postgresql',
+    pgdataPath: '/data',
+    database: 'app',
+    user: 'app',
+    password: null,
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test.each([
+    ['preBackup', 'pg_dump'],
+    ['postRestore', 'pg_restore'],
+  ] as const)('redirects PostgreSQL output in %s', async (hook, binary) => {
+    const fake = await runDumpHook(backups, hook)
+    const commands = fake.execFail.mock.calls.map(([argv]) => argv)
+    const pgCtl = commands.find(
+      ([program, action]) => program === 'pg_ctl' && action === 'start',
+    )
+    expect(pgCtl?.[pgCtl.indexOf('-l') + 1]).toBe('/tmp/postgres.log')
+    expect(commands.some(([program]) => program === binary)).toBe(true)
+  })
+
+  test.each(['could not load library', null])(
+    'preserves the startup error with log output %s',
+    async log => {
+      const fake = fakeSubcontainer()
+      const failure = new ExitError('pg_ctl', {
+        exitCode: 1,
+        exitSignal: null,
+        timedOutAfter: null,
+        stdout: '',
+        stderr: 'could not start server',
+      })
+      const message = failure.message
+      fake.execFail.mockImplementation(async ([program, action]) => {
+        if (program === 'pg_ctl' && action === 'start') throw failure
+        if (program === 'tail') {
+          if (log === null) throw new Error('log file unavailable')
+          return { ...result, stdout: Buffer.from(`${log}\n`) }
+        }
+        return result
+      })
+
+      const expected = log === null ? message : `${message}\n${log}`
+      const startup = runDumpHook(backups, 'preBackup', fake)
+      await expect(startup).rejects.toBe(failure)
+      expect(failure.message).toBe(expected)
+      expect(fake.execFail).toHaveBeenCalledWith(
+        ['tail', '-n', '20', '/tmp/postgres.log'],
+        { user: 'postgres' },
+      )
+    },
+  )
 })

@@ -304,6 +304,8 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     // rootfs and `cp` the result through. Likewise on restore, `cp` the dump
     // off the FUSE before pg_restore reads it.
     const tmpDumpFile = `/tmp/${database}-db.dump`
+    // PostgreSQL must not hold pg_ctl's output streams open.
+    const pgLogFile = '/tmp/postgres.log'
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
@@ -328,32 +330,46 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
       const pgStartOpts = pgOptions
         ? `-c listen_addresses= ${pgOptions}`
         : '-c listen_addresses='
-      await sub.execFail(
-        [
-          'pg_ctl',
-          'start',
-          '-D',
-          pgdata,
-          '-t',
-          pgCtlTimeout,
-          '-o',
-          pgStartOpts,
-        ],
-        { user: 'postgres', timeout: null },
-      )
-      for (let elapsed = 0; elapsed < readyTimeout; elapsed += 1000) {
-        const { exitCode } = await sub.exec(['pg_isready', '-U', user], {
-          user: 'postgres',
-        })
-        if (exitCode === 0) {
-          console.log(`[${label}] postgres is ready`)
-          return
+      try {
+        await sub.execFail(
+          [
+            'pg_ctl',
+            'start',
+            '-D',
+            pgdata,
+            '-t',
+            pgCtlTimeout,
+            '-l',
+            pgLogFile,
+            '-o',
+            pgStartOpts,
+          ],
+          { user: 'postgres', timeout: null },
+        )
+        for (let elapsed = 0; elapsed < readyTimeout; elapsed += 1000) {
+          const { exitCode } = await sub.exec(['pg_isready', '-U', user], {
+            user: 'postgres',
+          })
+          if (exitCode === 0) {
+            console.log(`[${label}] postgres is ready`)
+            return
+          }
+          await sleep(1000)
         }
-        await new Promise(r => setTimeout(r, 1000))
+        throw new Error(
+          `PostgreSQL failed to become ready within ${readyTimeout / 1000} seconds`,
+        )
+      } catch (e) {
+        const error = asError(e)
+        const tail = await sub
+          .execFail(['tail', '-n', '20', pgLogFile], { user: 'postgres' })
+          .then(
+            ({ stdout }) => String(stdout).trim(),
+            () => '',
+          )
+        if (tail) error.message += `\n${tail}`
+        throw error
       }
-      throw new Error(
-        `PostgreSQL failed to become ready within ${readyTimeout / 1000} seconds`,
-      )
     }
 
     return new Backups<M>()
