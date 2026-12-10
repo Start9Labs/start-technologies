@@ -24,7 +24,7 @@ use url::Url;
 
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::package::{
-    InstalledState, ManifestPreference, PackageState, PackageStateMatchModelRef, UpdatingState,
+    InstalledState, PackageState, PackageStateMatchModelRef, UpdatingState,
 };
 use crate::disk::mount::filesystem::ReadOnly;
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
@@ -602,7 +602,7 @@ impl Service {
                         if let Ok(service) = Self::install(
                             ctx.clone(),
                             s9pk,
-                            &s9pk_path,
+                            &new_s9pk,
                             &None,
                             init_kind,
                             None::<Never>,
@@ -677,9 +677,20 @@ impl Service {
                     }
                 }
             }
+            PackageStateMatchModelRef::Removing(_) if disposition == LoadDisposition::Undo => {
+                uninstall::undo_removal(&ctx.db, id).await?;
+                handle_installed(S9pk::open(s9pk_path, Some(id)).await?).await
+            }
             PackageStateMatchModelRef::Removing(_) | PackageStateMatchModelRef::Restoring(_) => {
-                match async {
-                    let s9pk = S9pk::open(s9pk_path, Some(id)).await?;
+                let Ok(s9pk) = S9pk::open(s9pk_path, Some(id)).await.map_err(|e| {
+                    tracing::error!("Error opening s9pk for removal: {e}");
+                    tracing::debug!("{e:?}");
+                }) else {
+                    cleanup(ctx, id, false).await?;
+                    return Ok(None);
+                };
+                let restoring = matches!(state, PackageStateMatchModelRef::Restoring(_));
+                let prepare_cleanup = async {
                     Self::new(
                         ctx.clone(),
                         s9pk,
@@ -690,41 +701,25 @@ impl Service {
                     )
                     .await?
                     .uninstall(ExitParams::uninstall(), false)
-                    .await?
                     .await
                 }
-                .await
-                {
-                    Ok(()) => return Ok(None),
-                    Err(e) => {
-                        tracing::error!("Error removing service: {e}");
-                        tracing::debug!("{e:?}");
-                        if disposition == LoadDisposition::Retry
-                            || matches!(state, PackageStateMatchModelRef::Restoring(_))
-                        {
-                            cleanup(ctx, id, false).await?;
-                        } else {
-                            let e = e.into();
-                            ctx.db
-                                .mutate(move |db| {
-                                    if let Some(pde) =
-                                        db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
-                                    {
-                                        pde.as_state_info_mut().map_mutate(|s| {
-                                            Ok(PackageState::Installed(InstalledState {
-                                                manifest: s
-                                                    .as_manifest(ManifestPreference::Old)
-                                                    .clone(),
-                                            }))
-                                        })?;
-                                        pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                                    }
-                                    Ok(())
-                                })
-                                .await
-                                .result?;
-                        }
+                .await;
+                let result = match prepare_cleanup {
+                    Ok(cleanup) => cleanup.await,
+                    Err(e) if !restoring => {
+                        // A failed graceful retry preserves service data for explicit removal.
+                        uninstall::undo_removal(&ctx.db, id).await?;
+                        Err(e)
                     }
+                    Err(e) => Err(e),
+                };
+                if !restoring {
+                    return result.map(|()| None);
+                }
+                if let Err(e) = result {
+                    tracing::error!("Error removing failed restore: {e}");
+                    tracing::debug!("{e:?}");
+                    cleanup(ctx, id, false).await?;
                 }
                 Ok(None)
             }
