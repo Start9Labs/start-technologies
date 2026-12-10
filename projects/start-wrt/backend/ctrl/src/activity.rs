@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::access_points::{
-    AccessPoint, Interruption, InterruptionCause, InterruptionMark, InterruptionReport, TunnelStatus,
+    AccessPoint, Interruption, InterruptionCause, InterruptionMark, InterruptionReport,
+    TunnelStatus,
 };
 use crate::prelude::*;
 use crate::utils::HandlerExtSerde;
@@ -565,7 +566,10 @@ mod tests {
             ["Access point 'garage' was not serving for 37 s: it restarted"]
         );
         let conn = open_db(path).unwrap();
-        assert!(append_ap_activity(&conn, &ap, &status).unwrap().1.is_empty());
+        assert!(append_ap_activity(&conn, &ap, &status)
+            .unwrap()
+            .1
+            .is_empty());
         status.interruptions.items.push(interruption(2));
         append_ap_activity(&conn, &ap, &status).unwrap();
         assert_eq!(activity_count(&conn), 2);
