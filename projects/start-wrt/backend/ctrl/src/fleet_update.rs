@@ -23,7 +23,7 @@ use crate::access_points::{
 use crate::prelude::*;
 
 const POLL: Duration = Duration::from_secs(5);
-/// How long an access point may stay out of contact before its turn is skipped.
+/// How long a fresh turn waits for contact and a readable status.
 const CONTACT_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long the sequence waits for an access point to return to service.
 const RETURN_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -497,7 +497,7 @@ async fn update_one<F: Fleet>(
 ) -> Result<(), Stop> {
     let name = &selected.name;
     let deadline = Instant::now() + CONTACT_WAIT;
-    let (addr, version, recovering, status) = loop {
+    let (addr, recovering, status) = loop {
         let Some(ap) = fleet
             .registry()
             .into_iter()
@@ -509,23 +509,22 @@ async fn update_one<F: Fleet>(
             .update
             .as_ref()
             .is_some_and(|u| u.state == ApUpdateState::Updating);
-        if !recovering && !behind(&ap, target) {
-            return Ok(());
-        }
-        if ap.live || recovering {
-            if let Ok(addr) = ap.mgmt_address.parse::<IpAddr>() {
-                let status = fleet.status(addr, name).await;
-                if recovering || status.is_ok() {
-                    break (addr, ap.version, recovering, status);
-                }
-            }
-        }
         if Instant::now() >= deadline {
             return Err(Stop::Skip("out of contact".into()));
         }
-        tokio::time::sleep(POLL).await;
+        let addr = ap.mgmt_address.parse::<IpAddr>().ok();
+        if let Some(addr) = addr.filter(|_| ap.live || recovering) {
+            let status = tokio::time::timeout_at(deadline, fleet.status(addr, name))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            if recovering || status.is_some() {
+                break (addr, recovering, status);
+            }
+        }
+        tokio::time::sleep_until((Instant::now() + POLL).min(deadline)).await;
     };
-    let Ok(status) = status else {
+    let Some(status) = status else {
         return await_return(fleet, selected, addr, target, Upload::MayHaveStarted).await;
     };
     let at_target = caught_up(&status.version, status.needs_update, target);
@@ -544,11 +543,6 @@ async fn update_one<F: Fleet>(
             .update
             .as_ref()
             .is_none_or(|update| update.state == ApUpdateState::Failed);
-    let platform = if status.platform.is_empty() {
-        crate::registry::device_info::detect_platform()
-    } else {
-        status.platform
-    };
     let state = if recovering {
         ApUpdateState::Updating
     } else {
@@ -560,7 +554,7 @@ async fn update_one<F: Fleet>(
         staged(target, state, ApUpdateStage::Downloading),
     )
     .await;
-    let image = match fleet.image(&platform, target, &version).await {
+    let image = match fleet.image(&status.platform, target, &status.version).await {
         Ok(image) => image,
         Err(message) if recovering => {
             fleet.log(
@@ -800,6 +794,7 @@ mod tests {
         TunnelBlip,
         /// Live by handshake, its status never readable.
         Unreadable,
+        LateStatus,
     }
 
     /// Writing the image before the reboot, then the reboot itself.
@@ -995,6 +990,12 @@ mod tests {
             if self.cut_off(ap) {
                 return Err(unreachable());
             }
+            if ap.script == Script::LateStatus {
+                if Instant::now() < self.booted + SETTLE + CONTACT_WAIT - POLL {
+                    return Err(unreachable());
+                }
+                tokio::time::sleep(POLL * 2).await;
+            }
             let mut status = TunnelStatus {
                 version: FROM.into(),
                 platform: ap.platform.clone(),
@@ -1065,8 +1066,9 @@ mod tests {
             &mut self,
             platform: &str,
             _target: &str,
-            _from: &str,
+            from: &str,
         ) -> Result<String, String> {
+            assert_eq!(from, FROM, "registry lookup must use the reported version");
             if self.broken_platforms.iter().any(|p| p == platform) {
                 return Err(format!("fetching the image for {platform}: 404 Not Found"));
             }
@@ -1401,6 +1403,38 @@ mod tests {
         assert_eq!(sim.update_of("b"), None);
         assert!(took >= CONTACT_WAIT);
         assert!(took < CONTACT_WAIT + RETURN_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_reply_after_the_contact_deadline_does_not_start_the_turn() {
+        let mut sim = Sim::new(&[("a", K1, Script::LateStatus), ("b", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert_eq!(sim.failure("a").as_deref(), Some("out of contact"));
+        assert_eq!(sim.delivered_names(), ["b"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_status_overrides_the_registry_version() {
+        for cached_version in ["1.2.0", TO] {
+            let mut sim = Sim::new(&[("a", K1, Script::Good)]);
+            sim.registry.lock().unwrap()[0].version = cached_version.into();
+            simulate(&mut sim).await;
+            assert_eq!(sim.delivered_names(), ["a"]);
+            assert_eq!(sim.update_of("a"), None);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recovering_access_point_with_unreadable_status_holds_the_turn() {
+        let mut sim = Sim::new(&[("a", K1, Script::Unreadable), ("b", K1, Script::Good)]);
+        sim.registry.lock().unwrap()[0].update =
+            staged(TO, ApUpdateState::Updating, ApUpdateStage::Sending);
+        simulate(&mut sim).await;
+        assert!(sim.delivered_names().is_empty());
+        assert_eq!(
+            sim.failure("b").as_deref(),
+            Some("not started: 'a' did not come back")
+        );
     }
 
     #[tokio::test(start_paused = true)]

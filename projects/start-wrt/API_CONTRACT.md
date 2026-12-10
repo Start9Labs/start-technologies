@@ -2644,9 +2644,11 @@ an order pending or an image in progress, `failed` on failure), `platform` its b
 `{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
 from the current daemon and adoption. `cause` is `restart`, `softwareRestart`, `lostMainRouter`,
 `notApplied` or `needsUpdate`. An adopted unit's first interval after a reboot starts at boot; after
-a daemon restart it starts at daemon startup. Activity commits each received report with its cursor,
-and the main router records there when an access point's `needsUpdate` first turns true;
-`AccessPoint.interruptionsSeen` is the last checkpoint carried in the registry),
+a daemon restart it starts at daemon startup. Activity commits received reports with their cursor
+and records one entry per observed `needsUpdate` episode, keyed by adoption. `needsUpdate` reports
+incompatibility; `dark` reports the confirmed serving state. A failed Activity transaction leaves
+its checkpoints unchanged even when the registry advances. `AccessPoint.interruptionsSeen` is the
+registry's checkpoint of received interruption reports),
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as
 `PUT /firmware` on the same port, is written to `/tmp`, checked against the asset's commitment and
@@ -2668,12 +2670,11 @@ dark with its tunnel up; the main router marks it `needsUpdate` and stops pushin
 that reads the format keeps serving. `access-point.update` queues access points (`AccessPoint.update`
 `{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
 them, starting once the main router has been up 3 minutes (`stage` reports `downloading`, `sending`, `installing` and
-`restarting` as it goes): wait up to 10 minutes for the access
-point to be in contact and answer `status`, fetch the main router's own version for the access point's platform from the
-main router's update source (eligibility checked for each access point's source version, with image bytes
-kept once per board and version per sequence and checked against the selected commitment;
-a download fails after 60 seconds without
-data), send the tunnel `update` and the image, then poll `status` until it reports that version
+`restarting` as it goes): a fresh turn waits up to 10 minutes for contact and a `status` reply.
+The main router fetches its own version from its update source, using the access point's board and
+source version from that reply. Image bytes are kept once per board and version per sequence and
+checked against the selected commitment; a download fails after 60 seconds without data. The main
+router sends the tunnel `update` and the image, then polls `status` until it reports that version
 or newer and is serving (up to 15 minutes) before starting the next. A failure the access point
 reports before rebooting marks that one failed and moves on, and unpairing one during its update
 moves on too. If it restarts on an older version or fails to return to service, the sequence fails

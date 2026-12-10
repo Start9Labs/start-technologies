@@ -596,7 +596,7 @@ pub async fn unpair<C: CtrlContext>(
         uciedit::dump_all(ctx.uci_root(), cfgs).await?;
     }
     persist_json(REGISTRY_PATH, &registry).await?;
-    crate::activity::forget_ap_cursor(&name);
+    crate::activity::forget_ap_checkpoints(&name);
     drop(_guard);
     if ctx.effectful() {
         let _ = crate::run_quiet_async(

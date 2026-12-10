@@ -35,7 +35,7 @@ If an access point stays out of contact, check its power and the cable to the ma
 
 ## Updating Access Points
 
-An access point running older firmware than the main router keeps working and shows **Update available**. One too old to carry the main router's settings shows **Update required** and stays dark until it is updated; Activity records when that begins. Click **Update** on its row, or **Update all**. The main router fetches each access point's firmware from its own update source and checks its signature. After sending an update, it waits for that access point to serve again before starting the next.
+An access point running older firmware than the main router keeps working and shows **Update available**. One too old to carry the main router's settings shows **Update required** and stays dark until it is updated. The main router records the reported update requirement in Activity. Click **Update** on its row, or **Update all**. The main router fetches each access point's firmware from its own update source and checks its signature. After sending an update, it waits for that access point to serve again before starting the next.
 
 When you update the main router from `System > Settings`, the option **Also update access points afterwards, one at a time** does the same once the main router is back on its new version.
 
