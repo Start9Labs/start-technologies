@@ -8,7 +8,7 @@ export async function validateS9pk(
   try {
     const version = await S9pk.getVersion(file)
     if (version === 1) {
-      return 'Version 1 s9pk detected. This package format is deprecated. You can sideload a V1 s9pk via start-cli if necessary.'
+      return 'Version 1 s9pk detected. This package format is no longer supported. Obtain a current version of the package.'
     }
     if (version !== 2) return 'Invalid package file'
 
@@ -17,7 +17,6 @@ export async function validateS9pk(
       ...s9pk.manifest,
       dependencyMetadata: await s9pk.dependencyMetadata(),
       icon: await s9pk.icon(),
-      sourceVersion: s9pk.manifest.canMigrateFrom,
       flavor: ExtendedVersion.parse(s9pk.manifest.version).flavor,
       fullLicense: await s9pk.license(),
       s9pks: [],

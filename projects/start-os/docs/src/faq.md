@@ -118,7 +118,7 @@ To resolve this, fully quit and restart your browser. A hard refresh or private 
 
 This warning means your server has not completed a successful time sync over the Internet (NTP) since it booted. The clock itself is usually still correct — it is set from the onboard hardware clock at boot — so services generally continue to run normally. Ongoing sync still matters (certificate validation, logs, and some services are time-sensitive), so the warning should not be ignored indefinitely.
 
-The usual cause is the network path, not the server: a router or firewall blocking outbound NTP (UDP port 123), an ISP filtering it, or the public `pool.ntp.org` servers assigned to your region being unreliable.
+The usual cause is the network path, not the server: a router or firewall blocking outbound NTP (UDP port 123), an ISP filtering it, or the `debian.pool.ntp.org` servers assigned to your region being unreliable.
 
 To diagnose, [connect via SSH](ssh.md) and run:
 
@@ -158,11 +158,17 @@ To recover:
 2. Make sure your device is on the same network as the server. If you use a VPN, disconnect it to test.
 3. Reload the page. If a plain reload still shows the saved copy, do a hard refresh — the key combinations for each browser are listed [above](#i-am-unable-to-connect-to-my-servers-server-namelocal-url). If you were using an IP address, use `https://server-name.local` instead: it follows the server even when its IP changes.
 
+## Login says there have been too many attempts
+
+StartOS limits password attempts, and someone guessing your password can use them all up. Select **Sign in from the command line** under the error. [SSH](ssh.md) into your server, run the command it shows, then select **Continue**. The command enrolls this browser without a password, so the UI works normally even while the guessing continues.
+
 ## Can I add a second drive to give a service more storage?
 
-Not yet. StartOS keeps every service's data on a single data drive, the one chosen at the Select Drives step when [installing StartOS](installing-startos.md). There is no way to attach an additional drive to one service, and a drive plugged in after setup is only recognized as a [backup](backup-create.md) target.
+Partly. StartOS keeps every service's own data on a single data drive, the one chosen at the Select Drives step when [installing StartOS](installing-startos.md), and that data cannot move to another drive. A service that supports [shared volumes](shared-volumes.md) can keep shared files, such as a media library, on an external drive or a network share. A drive plugged in after setup can also be a [backup target](backups.md#backup-targets).
 
-If a service is running low on space, you have two options today:
+If a service is running low on space, you have these options:
+
+- **Use a shared volume.** If the service supports shared volumes, add an external drive or a CIFS share as a [shared volume](shared-volumes.md) and give the service access to it. Large files the service keeps there no longer use the data drive.
 
 - **Move to a larger data drive.** Install StartOS with the new drive as the data drive, then choose **Transfer** at [initial setup](initial-setup.md) and select your old data drive to move everything across. Keep the old drive connected until the transfer completes, and never boot from it as a StartOS server again.
 
@@ -184,7 +190,17 @@ Yes, but it is not officially supported. StartOS identifies a service by its pac
 
 1. Build with `make x86` or `make arm` (see the [build guide](/packaging/makefile.html)), then [sideload](sideloading.md) the `.s9pk` or publish it to a [registry of your own](/packaging/host-registry.html). Repeat for each new release, keeping your ID.
 
-The fork is a separate service with its own settings, addresses, data and [backups](backup-create.md), and starts empty.
+The fork is a separate service with its own settings, addresses, data and [backups](backups.md), and starts empty.
+
+## Can I give someone access to my server but not to some of its services?
+
+No. StartOS has one administrator, protected by the master password, and no other accounts, roles or per-service permissions. Anyone who signs in to the web interface or `start-cli`, or connects over [SSH](ssh.md) with the master password or a key added under **System > SSH**, has full control of the server and every service on it: they can start, stop, configure, update and uninstall any service, run its actions, read its logs and restore it from a backup. Over SSH they also have `sudo`, which reaches every service's data and code. Because they can change how a service runs, they could also alter it to capture what you enter into it. Give administrative access only to someone you would trust with every service on the server.
+
+To let someone use a service without administering the server, give them the service's [address](interfaces.md) and an account in that service, never the master password.
+
+To revoke known administrative credentials, [change the master password](change-password.md) and remove their SSH keys under **System > SSH**. List web-interface and `start-cli` sessions with `start-cli auth key list` and remove unwanted ones with `start-cli auth key remove <ID>`. List bearer tokens with `start-cli auth token list` and revoke unwanted ones with `start-cli auth token remove <ID>`.
+
+An SSH connection that is already open stays open until it ends; restarting the server closes it. Revoking credentials leaves in place any change they made to the server and any data they copied. If you no longer trust someone who had administrative access, [get help](https://start9.com/help) restoring trust in the server; changing credentials alone cannot establish that.
 
 ## My server restarted on its own
 

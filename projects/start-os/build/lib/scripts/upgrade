@@ -2,6 +2,21 @@
 
 set -e
 
+preserve_server_identity() {
+    local runtime=$1 persistent=$2 identity_tmp
+    [ -f "$runtime" ] || return 0
+
+    openssl pkey -in "$runtime" -check -noout > /dev/null
+    identity_tmp=$(mktemp "${persistent}.tmp.XXXXXX")
+    # EXIT cleanup outlives function locals.
+    trap "$(printf 'rm -f -- %q' "$identity_tmp")" EXIT
+    install -m 600 -- "$runtime" "$identity_tmp"
+    sync "$identity_tmp"
+    mv -fT -- "$identity_tmp" "$persistent"
+    sync "$(dirname "$persistent")"
+    trap - EXIT
+}
+
 if [ "$UID" -ne 0 ]; then
     >&2 echo 'Must be run as root'
     exit 1
@@ -15,14 +30,14 @@ fi
 echo 'Upgrading...'
 
 hash=$(b3sum "$1" | head -c 32)
-# Gated on CHECKSUM, not on a second positional argument: every caller passes
-# only the image path, so the old `[ -n "$2" ]` guard meant the comparison never
-# ran and a corrupt-but-mountable image installed silently. $2 is still accepted
-# so callers written for the old form keep working.
+# Callers supply CHECKSUM; the optional second argument is compatibility-only.
 if [ -n "${CHECKSUM:-}" ] && [ "$hash" != "$CHECKSUM" ]; then
     >&2 echo "Checksum mismatch: expected $CHECKSUM, got $hash"
     exit 2
 fi
+
+# Must precede boot changes and image activation.
+preserve_server_identity /run/startos/id.key.pem /media/startos/config/id.key.pem
 
 unsquashfs -n -f -d / "$1" /usr/lib/startos/scripts/normalize-fstab
 if [ -f /media/startos/config/overlay/etc/fstab ]; then
@@ -90,9 +105,28 @@ umount -l /media/startos/next
 umount /media/startos/upper
 umount /media/startos/lower
 
-mv "$1" "/media/startos/images/${hash}.rootfs"
-ln -rsf "/media/startos/images/${hash}.rootfs" /media/startos/config/current.rootfs
+image="/media/startos/images/${hash}.rootfs"
+mv "$1" "$image"
+ln -rsf "$image" /media/startos/config/current.rootfs
 
 sync
+
+# TECH DEBT: remove with force-stop-service once 0.4.3 has shipped.
+# Recovery is armed only after the staged image is durable.
+case "$(cat /usr/lib/startos/VERSION.txt 2> /dev/null)" in
+    0.4.2|0.4.2.*)
+        if ! systemctl is-active --quiet startos-force-stop-watch; then
+            {
+                helper=$(mktemp /run/startos/force-stop.XXXXXX) &&
+                    unsquashfs -cat "$image" usr/lib/startos/scripts/force-stop-service > "$helper" &&
+                    chmod 700 "$helper" && mv -fT "$helper" /run/startos/force-stop-service &&
+                    systemd-run --unit=startos-force-stop-watch --collect \
+                        --property=Type=notify --property=NotifyAccess=all --property=TimeoutStartSec=30s \
+                        /bin/bash /run/startos/force-stop-service --watch
+            } || >&2 echo 'force-stop watcher not started'
+            [ -z "$helper" ] || rm -f -- "$helper" || true
+        fi
+        ;;
+esac
 
 echo 'System upgrade complete. Reboot to apply changes...'

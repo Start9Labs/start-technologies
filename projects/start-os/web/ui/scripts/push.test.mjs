@@ -11,7 +11,7 @@ loadTypeScript(
   new Map([
     [
       '@start9labs/shared',
-      'export class ErrorService {}\nexport class i18nPipe {}',
+      'export class ErrorService {}\nexport class i18nPipe {}\n',
     ],
     ['@ng-web-apis/common', 'export const WA_WINDOW = Symbol("window")'],
   ]),

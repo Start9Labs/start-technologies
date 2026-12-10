@@ -6,6 +6,7 @@ import { RouterLink } from '@angular/router'
 import { WA_WINDOW } from '@ng-web-apis/common'
 import {
   DialogService,
+  escapeHtml,
   getAllKeyboardsSorted,
   getKeyboardName,
   i18nKey,
@@ -88,7 +89,7 @@ import { UPDATE } from './update.component'
           tuiButton
           appearance="accent"
           [iconStart]="update ? '@tui.eye' : '@tui.refresh-cw'"
-          [disabled]="os.updatingOrBackingUp$ | async"
+          [disabled]="os.updateDisabled$ | async"
           (click)="onUpdate()"
         >
           {{ (update ? 'View' : 'Check for updates') | i18n }}
@@ -392,7 +393,7 @@ export default class SystemGeneralComponent {
           label: 'Hostname Changed',
           data: {
             content:
-              `${this.i18n.transform('Your server is now reachable at')} ${hostname}.local` as i18nKey,
+              `${this.i18n.transform('Your server is now reachable at')} ${escapeHtml(hostname)}.local` as i18nKey,
             yes: 'Open new address',
             no: 'Dismiss',
           },
@@ -490,7 +491,7 @@ export default class SystemGeneralComponent {
 
   private async check(): Promise<void> {
     const success = await this.tasks.run(
-      async () => await this.os.loadOS(),
+      async () => await this.os.checkForUpdates(),
       'Checking for updates',
     )
 

@@ -1,6 +1,7 @@
 import { Component, inject, Injectable } from '@angular/core'
 import {
   DialogService,
+  escapeHtml,
   Exver,
   i18nKey,
   i18nPipe,
@@ -20,6 +21,7 @@ import { MarketplaceService } from 'src/app/services/marketplace.service'
 type PreDownloadDialogData = TuiConfirmData & {
   content: PolymorpheusComponent<PreDownloadMessage>
   message: T.LocaleString
+  defaultLocale?: string | null
 }
 
 @Component({
@@ -28,7 +30,9 @@ type PreDownloadDialogData = TuiConfirmData & {
       <div
         class="g-markdown"
         safeLinks
-        [innerHTML]="message | localize | markdown | dompurify"
+        [innerHTML]="
+          data.message | localize: data.defaultLocale | markdown | dompurify
+        "
       ></div>
     </div>
   `,
@@ -41,9 +45,8 @@ type PreDownloadDialogData = TuiConfirmData & {
   ],
 })
 class PreDownloadMessage {
-  protected readonly message =
+  protected readonly data =
     injectContext<TuiDialogContext<boolean, PreDownloadDialogData>>().data
-      .message
 }
 
 const PRE_DOWNLOAD_MESSAGE = new PolymorpheusComponent(PreDownloadMessage)
@@ -63,10 +66,12 @@ export class MarketplaceAlertsService {
   ): Promise<boolean> {
     const registries = await firstValueFrom(this.marketplaceService.registries$)
     const message = originalUrl
-      ? `${this.i18n.transform('installed from')} ${registries.find(r => sameUrl(r.url, originalUrl))?.name || originalUrl}`
+      ? `${this.i18n.transform('installed from')} ${escapeHtml(registries.find(r => sameUrl(r.url, originalUrl))?.name || originalUrl)}`
       : this.i18n.transform('sideloaded')
 
-    const currentName = registries.find(h => sameUrl(h.url, url))?.name || url
+    const currentName = escapeHtml(
+      registries.find(h => sameUrl(h.url, url))?.name || url,
+    )
 
     return new Promise(async resolve => {
       this.dialog
@@ -86,7 +91,10 @@ export class MarketplaceAlertsService {
   }
 
   async alertPreDownload(
-    alert: T.PreDownloadAlert | null | undefined,
+    {
+      preDownloadAlert: alert,
+      defaultLocale,
+    }: Pick<T.PackageVersionInfo, 'preDownloadAlert' | 'defaultLocale'>,
     sourceVersion: string | null,
   ): Promise<boolean> {
     if (
@@ -100,6 +108,7 @@ export class MarketplaceAlertsService {
     const data: PreDownloadDialogData = {
       content: PRE_DOWNLOAD_MESSAGE,
       message: alert.message,
+      defaultLocale,
       yes: 'Continue',
       no: 'Cancel',
     }
@@ -114,7 +123,9 @@ export class MarketplaceAlertsService {
   async alertBreakages(breakages: string[]): Promise<boolean> {
     let content =
       `${this.i18n.transform('As a result of this update, the following services will no longer work properly and may crash')}:<ul>` as i18nKey
-    const bullets = breakages.map(title => `<li><b>${title}</b></li>`)
+    const bullets = breakages.map(
+      title => `<li><b>${escapeHtml(title)}</b></li>`,
+    )
     content = `${content}${bullets.join('')}</ul>` as i18nKey
 
     return new Promise(async resolve => {

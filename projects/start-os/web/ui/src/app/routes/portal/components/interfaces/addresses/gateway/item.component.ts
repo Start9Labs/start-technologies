@@ -1,7 +1,7 @@
 import { Component, computed, inject, input, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { i18nPipe, TaskService } from '@start9labs/shared'
-import { T } from '@start9labs/start-core'
+import { T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiDataList, TuiDropdown, TuiIcon } from '@taiga-ui/core'
 import { TuiBadge, TuiChevron, TuiSwitch, TuiTooltip } from '@taiga-ui/kit'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
@@ -13,7 +13,6 @@ import { DomainHealthService } from './domain-health.service'
   selector: 'tr[address]',
   host: {
     '[class._disabled]': '!address().enabled',
-    '[class._no-cert]': '!showCert()',
   },
   template: `
     @if (address(); as address) {
@@ -103,14 +102,17 @@ import { DomainHealthService } from './domain-health.service'
           </div>
         </td>
       }
+      <td class="transport">{{ transportLabel(address.transport) }}</td>
       <td class="url-cell">
         <div class="url">
           @if (address.masked && currentlyMasked()) {
             <span>••••••••••••••••••••••••••••••••••••••••••••••••••••</span>
           } @else {
             <span [title]="address.url">
-              @if (urlHtml(); as html) {
-                <span [innerHTML]="html"></span>
+              @if (urlParts(); as parts) {
+                <ng-container>{{ parts.prefix }}</ng-container>
+                <b>{{ parts.hostname }}</b>
+                <ng-container>{{ parts.suffix }}</ng-container>
               } @else {
                 {{ address.url }}
               }
@@ -241,25 +243,18 @@ import { DomainHealthService } from './domain-health.service'
         padding-inline: 0.5rem;
       }
 
-      .cert-cell {
-        grid-area: 2 / 1 / 2 / 3;
-
-        .cert-icon {
-          display: none;
-        }
-      }
-
+      .cert-cell,
+      .transport,
       .url-cell {
-        grid-area: 3 / 1 / 3 / 3;
+        grid-column: 1 / 3;
       }
 
-      // With no cert row, the URL takes its place directly under the header.
-      &._no-cert .url-cell {
-        grid-area: 2 / 1 / 2 / 3;
+      .cert-icon {
+        display: none;
       }
 
       td:last-child {
-        grid-area: 1 / 3 / 4 / 5;
+        grid-area: 1 / 3 / 5 / 5;
         align-self: center;
         justify-self: end;
       }
@@ -292,22 +287,18 @@ export class GatewayItemComponent {
   readonly toggling = signal(false)
   readonly currentlyMasked = signal(true)
   readonly guaOpen = signal(false)
-  // The Certificate Authority column only shows when some address is SSL; kept
-  // in sync with GatewayComponent's header (both derive from the same data).
-  readonly showCert = computed(
-    () =>
-      this.value()?.gatewayGroups.some(g =>
-        g.addresses.some(a => a.certificate !== '-'),
-      ) ?? false,
-  )
-  readonly urlHtml = computed(() => {
+  readonly showCert = input(false)
+  readonly transportLabel = utils.transportLabel
+  readonly urlParts = computed(() => {
     const { url, hostnameInfo } = this.address()
-    const idx = url.indexOf(hostnameInfo.hostname)
+    const { hostname } = hostnameInfo
+    const idx = url.indexOf(hostname)
     if (idx === -1) return null
-    const prefix = url.slice(0, idx)
-    const hostname = hostnameInfo.hostname
-    const suffix = url.slice(idx + hostname.length)
-    return `${prefix}<b>${hostname}</b>${suffix}`
+    return {
+      prefix: url.slice(0, idx),
+      hostname,
+      suffix: url.slice(idx + hostname.length),
+    }
   })
 
   typeAppearance(kind: string): string {
