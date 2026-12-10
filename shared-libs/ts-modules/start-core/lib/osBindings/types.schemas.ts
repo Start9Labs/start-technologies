@@ -1821,6 +1821,31 @@ export const SignalStrength: z.ZodInt = /* @__PURE__ */ z.int().meta({
   description:
     'So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal',
 })
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export const SmbiosInfo: z.ZodObject<{
+  productName: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  biosVendor: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  biosVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  productName: z
+    .string()
+    .nullable()
+    .default(() => null),
+  biosVendor: z
+    .string()
+    .nullable()
+    .default(() => null),
+  biosVersion: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'SmbiosInfo',
+  description: 'Board and firmware identity reported by SMBIOS.',
+})
 export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
     id: 'SmtpSecurity',
@@ -7622,6 +7647,27 @@ export const InstallingInfo: z.ZodObject<{
 }).meta({
   id: 'InstallingInfo',
 })
+export const RemovingState: z.ZodObject<{
+  manifest: typeof Manifest
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  manifest: Manifest,
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Preserves service data and shared-volume grants across an interrupted uninstall.',
+    }),
+}).meta({
+  id: 'RemovingState',
+})
 export const BindInfo: z.ZodObject<{
   enabled: z.ZodBoolean
   options: typeof BindOptions
@@ -7701,7 +7747,7 @@ export const PackageState: z.ZodUnion<
     >,
     z.ZodIntersection<
       z.ZodObject<{ state: z.ZodLiteral<'removing'> }>,
-      typeof InstalledState
+      typeof RemovingState
     >,
   ]
 > = /* @__PURE__ */ z
@@ -7710,7 +7756,7 @@ export const PackageState: z.ZodUnion<
     z.intersection(object({ state: z.literal('restoring') }), InstallingState),
     z.intersection(object({ state: z.literal('updating') }), UpdatingState),
     z.intersection(object({ state: z.literal('installed') }), InstalledState),
-    z.intersection(object({ state: z.literal('removing') }), InstalledState),
+    z.intersection(object({ state: z.literal('removing') }), RemovingState),
   ])
   .meta({
     id: 'PackageState',
@@ -7867,6 +7913,10 @@ export const ServerInfo: z.ZodObject<{
   >
   ram: z.ZodInt
   devices: z.ZodArray<typeof LshwDevice>
+  /**
+   * Rewritten on every boot.
+   */
+  smbios: z.ZodCodec<z.ZodOptional<typeof SmbiosInfo>, typeof SmbiosInfo>
   kiosk: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
   language: z.ZodDefault<z.ZodNullable<z.ZodString>>
   keyboard: z.ZodDefault<z.ZodNullable<typeof KeyboardOptions>>
@@ -7931,6 +7981,12 @@ export const ServerInfo: z.ZodObject<{
   echoipUrls: wire(z.array(z.string()).optional(), z.array(z.string())),
   ram: z.int(),
   devices: z.array(LshwDevice),
+  /**
+   * Rewritten on every boot.
+   */
+  smbios: wire(SmbiosInfo.optional(), SmbiosInfo).meta({
+    description: 'Rewritten on every boot.',
+  }),
   kiosk: z
     .boolean()
     .nullable()

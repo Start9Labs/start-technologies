@@ -49,7 +49,7 @@ pub enum PackageState {
     Restoring(InstallingState),
     Updating(UpdatingState),
     Installed(InstalledState),
-    Removing(InstalledState),
+    Removing(RemovingState),
 }
 
 rpc_toolkit::reflect_ts!(PackageState);
@@ -67,7 +67,7 @@ impl PackageState {
             )),
         }
     }
-    pub fn expect_removing(&self) -> Result<&InstalledState, Error> {
+    pub fn expect_removing(&self) -> Result<&RemovingState, Error> {
         match self {
             Self::Removing(a) => Ok(a),
             _ => Err(Error::new(
@@ -127,7 +127,7 @@ impl PackageState {
                 ..
             }) => new_manifest,
             Self::Installed(InstalledState { manifest })
-            | Self::Removing(InstalledState { manifest }) => manifest,
+            | Self::Removing(RemovingState { manifest, .. }) => manifest,
         }
     }
     pub fn as_manifest(&self, preference: ManifestPreference) -> &Manifest {
@@ -148,7 +148,7 @@ impl PackageState {
                 ..
             }) => new_manifest,
             Self::Installed(InstalledState { manifest })
-            | Self::Removing(InstalledState { manifest }) => manifest,
+            | Self::Removing(RemovingState { manifest, .. }) => manifest,
         }
     }
     pub fn as_manifest_mut(&mut self, preference: ManifestPreference) -> &mut Manifest {
@@ -169,7 +169,7 @@ impl PackageState {
                 ..
             }) => new_manifest,
             Self::Installed(InstalledState { manifest })
-            | Self::Removing(InstalledState { manifest }) => manifest,
+            | Self::Removing(RemovingState { manifest, .. }) => manifest,
         }
     }
 }
@@ -229,9 +229,8 @@ impl Model<PackageState> {
                 s.into_manifest()
             }
             PackageStateMatchModel::Updating(s) => s.into_installing_info().into_new_manifest(),
-            PackageStateMatchModel::Installed(s) | PackageStateMatchModel::Removing(s) => {
-                s.into_manifest()
-            }
+            PackageStateMatchModel::Installed(s) => s.into_manifest(),
+            PackageStateMatchModel::Removing(s) => s.into_manifest(),
             PackageStateMatchModel::Error(_) => OrdValue::Null.into(),
         }
     }
@@ -244,9 +243,8 @@ impl Model<PackageState> {
                 s.as_manifest()
             }
             PackageStateMatchModelRef::Updating(s) => s.as_installing_info().as_new_manifest(),
-            PackageStateMatchModelRef::Installed(s) | PackageStateMatchModelRef::Removing(s) => {
-                s.as_manifest()
-            }
+            PackageStateMatchModelRef::Installed(s) => s.as_manifest(),
+            PackageStateMatchModelRef::Removing(s) => s.as_manifest(),
             PackageStateMatchModelRef::Error(_) => (&OrdValue::Null).into(),
         }
     }
@@ -264,9 +262,8 @@ impl Model<PackageState> {
             PackageStateMatchModelMut::Updating(s) => {
                 s.as_installing_info_mut().as_new_manifest_mut()
             }
-            PackageStateMatchModelMut::Installed(s) | PackageStateMatchModelMut::Removing(s) => {
-                s.as_manifest_mut()
-            }
+            PackageStateMatchModelMut::Installed(s) => s.as_manifest_mut(),
+            PackageStateMatchModelMut::Removing(s) => s.as_manifest_mut(),
             PackageStateMatchModelMut::Error(_) => {
                 return Err(Error::new(
                     eyre!("could not determine package state to get manifest"),
@@ -308,6 +305,19 @@ pub struct InstalledState {
 
 rpc_toolkit::reflect_ts!(InstalledState);
 rpc_toolkit::ts_export!(InstalledState, namespaces = [""]);
+
+#[derive(Debug, Deserialize, Serialize, HasModel, VisitFields)]
+#[serde(rename_all = "camelCase")]
+#[model = "Model<Self>"]
+pub struct RemovingState {
+    pub manifest: Manifest,
+    /// Preserves service data and shared-volume grants across an interrupted uninstall.
+    #[serde(default)]
+    pub keep_data: bool,
+}
+
+rpc_toolkit::reflect_ts!(RemovingState);
+rpc_toolkit::ts_export!(RemovingState, namespaces = [""]);
 
 #[derive(Debug, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -660,6 +670,41 @@ impl Map for InterfaceAddressMap {
 pub struct InterfaceAddresses {
     pub tor_address: Option<String>,
     pub lan_address: Option<String>,
+}
+
+#[cfg(test)]
+mod package_state_model_tests {
+    use patch_db::ModelExt;
+
+    use super::*;
+
+    #[test]
+    fn removing_manifest_accessors_preserve_removal_choice() {
+        for keep_data in [true, false] {
+            for preference in [ManifestPreference::Old, ManifestPreference::New] {
+                let manifest = imbl_value::ord_json!({ "id": "service" });
+                let mut state = Model::<PackageState>::from(imbl_value::ord_json!({
+                    "state": "removing",
+                    "manifest": manifest,
+                    "keepData": keep_data,
+                }));
+                assert_eq!(state.as_manifest(preference).as_value(), &manifest);
+
+                let replacement = imbl_value::ord_json!({ "id": "updated-service" });
+                *state.as_manifest_mut(preference).unwrap().as_value_mut() = replacement.clone();
+                assert_eq!(
+                    state.as_value(),
+                    &imbl_value::ord_json!({
+                        "state": "removing",
+                        "manifest": replacement,
+                        "keepData": keep_data,
+                    })
+                );
+                assert_eq!(state.as_manifest(preference).as_value(), &replacement);
+                assert_eq!(state.into_manifest(preference).into_value(), replacement);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

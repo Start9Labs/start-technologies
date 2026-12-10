@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_upgrade_moves_legacy_keys_before_database_decode() {
+    async fn source_revision_moves_legacy_keys_before_database_decode() {
         use crate::db::model::Database;
 
         let account =
@@ -386,19 +386,26 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("sshPubkeys");
+        fixture["public"]["serverInfo"]["version"] = to_value(&Version.semver()).unwrap();
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(1);
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
         db.put(&ROOT, &fixture).await.unwrap();
-        Version.pre_init(&db).await.unwrap();
+        super::super::Current::default()
+            .pre_init(&db)
+            .await
+            .unwrap();
         let migrated = Value::from(db.dump(&ROOT).await.value);
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
         assert_eq!(
             migrated["public"]["serverInfo"]["latestMigrationRevision"],
-            json!(Version.migration_revision())
+            json!(super::super::Current::default().migration_revision())
         );
-        Version.pre_init(&db).await.unwrap();
+        super::super::Current::default()
+            .pre_init(&db)
+            .await
+            .unwrap();
         assert_eq!(Value::from(db.dump(&ROOT).await.value), migrated);
     }
 
@@ -422,6 +429,7 @@ mod tests {
             higher_id.to_string(): volume.clone(),
             lower_id.to_string(): volume,
         });
+        fixture["public"]["serverInfo"]["version"] = to_value(&Version.semver()).unwrap();
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(3);
         assert_eq!(
             &**fixture["public"]["sharedVolumes"]
@@ -441,7 +449,10 @@ mod tests {
         std::fs::write(&path, encoded).unwrap();
 
         let db = PatchDb::open(&path).await.unwrap();
-        Version.pre_init(&db).await.unwrap();
+        super::super::Current::default()
+            .pre_init(&db)
+            .await
+            .unwrap();
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(
             migrated["public"]["sharedVolumes"][lower_id]["name"].as_str(),
@@ -451,7 +462,10 @@ mod tests {
             migrated["public"]["sharedVolumes"][higher_id]["name"].as_str(),
             Some("Photos (2)")
         );
-        Version.pre_init(&db).await.unwrap();
+        super::super::Current::default()
+            .pre_init(&db)
+            .await
+            .unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
         db.close().await;
 
