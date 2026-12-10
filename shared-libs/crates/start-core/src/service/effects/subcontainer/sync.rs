@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString, c_int};
+use std::ffi::{OsString, c_int};
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -15,6 +15,7 @@ use termion::raw::IntoRawMode;
 use tokio::sync::oneshot;
 
 use crate::CAP_1_KiB;
+use crate::disk::mount::filesystem::syscall::{open_beneath, unmount_fd};
 use crate::service::effects::ContainerCliContext;
 use crate::service::effects::prelude::*;
 use crate::util::env::{parse_assignment, parse_json_env};
@@ -25,76 +26,103 @@ const FWD_SIGNALS: &[c_int] = &[
     SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGUSR2, SIGVTALRM,
 ];
 
-pub fn kill_init(procfs: &Path, chroot: &Path) -> Result<(), Error> {
-    if chroot.join("proc/1").exists() {
-        let ns_id = procfs::process::Process::new_with_root(chroot.join("proc/1"))
-            .with_ctx(|_| (ErrorKind::Filesystem, "open subcontainer procfs"))?
-            .namespaces()
-            .with_ctx(|_| (ErrorKind::Filesystem, "read subcontainer pid 1 ns"))?
-            .0
-            .get(OsStr::new("pid"))
-            .or_not_found("pid namespace")?
-            .identifier;
-        for proc in procfs::process::all_processes_with_root(procfs)
-            .with_ctx(|_| (ErrorKind::Filesystem, "open procfs"))?
-        {
-            let proc = proc.with_ctx(|_| (ErrorKind::Filesystem, "read single process details"))?;
-            let pid = proc.pid();
-            if proc
-                .namespaces()
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("read pid {} ns", pid)))?
-                .0
-                .get(OsStr::new("pid"))
-                .map_or(false, |ns| ns.identifier == ns_id)
-            {
-                let pids = proc.read::<_, NSPid>("status").with_ctx(|_| {
-                    (
-                        ErrorKind::Filesystem,
-                        lazy_format!("read pid {} NSpid", pid),
-                    )
-                })?;
-                if pids.0.len() == 2 && pids.0[1] == 1 {
-                    match nix::sys::signal::kill(
-                        Pid::from_raw(pid),
-                        Some(nix::sys::signal::SIGKILL),
-                    ) {
-                        Err(Errno::ESRCH) => Ok(()),
-                        a => a,
-                    }
-                    .with_ctx(|_| {
-                        (
-                            ErrorKind::Filesystem,
-                            lazy_format!(
-                                "kill pid {} (determined to be pid 1 in subcontainer)",
-                                pid
-                            ),
-                        )
-                    })?;
-                }
-            }
+/// Kills the subcontainer's init and detaches the procfs at its `/proc`.
+/// Refuses a pid namespace that is not a child of the owner namespace.
+pub fn kill_init(owner: BorrowedFd<'_>, chroot: &Path) -> Result<(), Error> {
+    let procfs = match open_beneath(chroot, Path::new("proc")) {
+        Ok(procfs) => procfs,
+        Err(e) if e.kind == ErrorKind::InvalidRequest => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if nix::sys::statfs::fstatfs(&procfs)
+        .with_ctx(|_| (ErrorKind::Filesystem, "statfs subcontainer /proc"))?
+        .filesystem_type()
+        != nix::sys::statfs::PROC_SUPER_MAGIC
+    {
+        return Ok(());
+    }
+    match nix::fcntl::openat(
+        &procfs,
+        "1/ns/pid",
+        nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::empty(),
+    ) {
+        Ok(pidns) => kill_pidns_init(owner, pidns.as_fd())?,
+        Err(Errno::ENOENT | Errno::ESRCH) => (),
+        Err(e) => {
+            return Err(e).with_ctx(|_| (ErrorKind::Filesystem, "open subcontainer pid namespace"));
         }
-        nix::mount::umount(&chroot.join("proc"))
-            .with_ctx(|_| (ErrorKind::Filesystem, "unmounting subcontainer procfs"))?;
+    }
+    unmount_fd(procfs.as_fd())
+}
+
+fn kill_pidns_init(owner: BorrowedFd<'_>, pidns: BorrowedFd<'_>) -> Result<(), Error> {
+    let parent = unsafe { libc::ioctl(pidns.as_raw_fd(), libc::NS_GET_PARENT) };
+    if parent < 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_ctx(|_| (ErrorKind::Filesystem, "read parent pid namespace"));
+    }
+    let parent = unsafe { OwnedFd::from_raw_fd(parent) };
+    if !same_namespace(parent.as_fd(), owner)? {
+        return Err(Error::new(
+            eyre!("subcontainer pid namespace does not belong to the service container"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    let Some(pid) = pidns_init(pidns)? else {
+        return Ok(());
+    };
+    let pidfd = match open_pidfd(pid) {
+        Ok(pidfd) => pidfd,
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+        Err(e) => {
+            return Err(e).with_ctx(|_| (ErrorKind::Filesystem, "open subcontainer init pidfd"));
+        }
+    };
+    if pidns_init(pidns)? != Some(pid) {
+        return Ok(());
+    }
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if sent < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ESRCH) {
+            return Err(e).with_ctx(|_| (ErrorKind::Filesystem, "kill subcontainer init"));
+        }
     }
     Ok(())
 }
 
-struct NSPid(Vec<i32>);
-impl procfs::FromBufRead for NSPid {
-    fn from_buf_read<R: std::io::BufRead>(r: R) -> procfs::ProcResult<Self> {
-        for line in r.lines() {
-            let line = line?;
-            if let Some(row) = line.trim().strip_prefix("NSpid:") {
-                return Ok(Self(
-                    row.trim()
-                        .split_ascii_whitespace()
-                        .map(|pid| pid.parse::<i32>())
-                        .collect::<Result<Vec<_>, _>>()?,
-                ));
-            }
+/// Pid 1 of the namespace, as numbered in the caller's. `None` once it has exited.
+fn pidns_init(pidns: BorrowedFd<'_>) -> Result<Option<Pid>, Error> {
+    let pid = unsafe {
+        libc::ioctl(
+            pidns.as_raw_fd(),
+            libc::NS_GET_TGID_FROM_PIDNS,
+            1 as libc::c_ulong,
+        )
+    };
+    if pid < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(None);
         }
-        Err(procfs::ProcError::Incomplete(None))
+        return Err(e).with_ctx(|_| (ErrorKind::Filesystem, "translate subcontainer init pid"));
     }
+    Ok(Some(Pid::from_raw(pid)))
+}
+
+fn same_namespace(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> Result<bool, Error> {
+    let a = nix::sys::stat::fstat(a).with_ctx(|_| (ErrorKind::Filesystem, "stat namespace"))?;
+    let b = nix::sys::stat::fstat(b).with_ctx(|_| (ErrorKind::Filesystem, "stat namespace"))?;
+    Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
 }
 
 fn open_pidfd(pid: Pid) -> std::io::Result<OwnedFd> {
@@ -151,6 +179,97 @@ mod parent_death_tests {
         command.args(["-c", "exit 42"]);
         unsafe { command.pre_exec(move || kill_with_launcher(parent.as_fd())) };
         assert_eq!(command.status().unwrap().code(), Some(128 + SIGKILL));
+    }
+}
+
+#[cfg(test)]
+mod kill_init_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const NAME: &str = "kills_init_of_an_owned_pid_namespace_only";
+
+    fn is_procfs(path: &Path) -> bool {
+        nix::sys::statfs::statfs(path).unwrap().filesystem_type()
+            == nix::sys::statfs::PROC_SUPER_MAGIC
+    }
+
+    #[test]
+    fn kills_init_of_an_owned_pid_namespace_only() {
+        if std::env::var_os("STARTOS_KILL_INIT_USERNS").is_none() {
+            if !StdCommand::new("unshare")
+                .args(["-rm", "true"])
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                eprintln!("skipped: needs user and mount namespaces");
+                return;
+            }
+            let test = format!("{}::{NAME}", module_path!().split_once("::").unwrap().1);
+            let output = StdCommand::new("unshare")
+                .arg("-rm")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env("STARTOS_KILL_INIT_USERNS", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            eprint!("{stderr}");
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let chroot = root.path().join("subcontainer");
+        std::fs::create_dir_all(chroot.join("proc")).unwrap();
+        kill_init(File::open("/proc/self/ns/pid").unwrap().as_fd(), &chroot).unwrap();
+
+        // A service container pid namespace with a subcontainer procfs at `chroot`.
+        let mut container = StdCommand::new("unshare")
+            .args([
+                "-pf",
+                "sh",
+                "-c",
+                r#"exec unshare -pf sh -c 'mount -t proc proc "$0/proc" && echo ready && exec sleep 300' "$0""#,
+            ])
+            .arg(&chroot)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(container.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        if ready.trim() != "ready" {
+            container.kill().ok();
+            container.wait().ok();
+            eprintln!("skipped: cannot mount procfs in a nested pid namespace");
+            return;
+        }
+        let owner = File::open(format!("/proc/{}/ns/pid_for_children", container.id())).unwrap();
+
+        assert!(kill_init(File::open("/proc/self/ns/pid").unwrap().as_fd(), &chroot).is_err());
+        assert!(container.try_wait().unwrap().is_none());
+
+        let redirected = root.path().join("redirected");
+        std::fs::create_dir(&redirected).unwrap();
+        std::os::unix::fs::symlink(chroot.join("proc"), redirected.join("proc")).unwrap();
+        kill_init(owner.as_fd(), &redirected).unwrap();
+        assert!(container.try_wait().unwrap().is_none());
+        assert!(is_procfs(&chroot.join("proc")));
+
+        kill_init(owner.as_fd(), &chroot).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while container.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "subcontainer init survived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!is_procfs(&chroot.join("proc")));
     }
 }
 
@@ -339,6 +458,8 @@ impl ExecParams {
 
 #[cfg(test)]
 mod environment_tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
     #[test]
@@ -704,7 +825,7 @@ pub fn launch(
 ) -> Result<(), Error> {
     use std::io::Write;
 
-    kill_init(Path::new("/proc"), &chroot)?;
+    kill_init(File::open("/proc/self/ns/pid")?.as_fd(), &chroot)?;
     let mut sig = signal_hook::iterator::Signals::new(FWD_SIGNALS)?;
     let (send_pid, recv_pid) = oneshot::channel();
     std::thread::spawn(move || {

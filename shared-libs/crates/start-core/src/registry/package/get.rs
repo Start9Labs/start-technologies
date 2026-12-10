@@ -17,7 +17,7 @@ use crate::prelude::*;
 use crate::progress::{FullProgressTracker, ProgressUnits};
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfo;
-use crate::registry::package::index::{PackageIndex, PackageVersionInfo, ReaderParams};
+use crate::registry::package::index::{PackageIndex, PackageVersionInfo, RequesterParams};
 use crate::s9pk::manifest::{HardwareRequirements, LocaleString};
 use crate::s9pk::merkle_archive::source::ArchiveSource;
 use crate::s9pk::v2::SIG_CONTEXT;
@@ -92,7 +92,7 @@ pub struct GetPackageParams {
     pub all_revisions: bool,
     #[command(flatten)]
     #[serde(flatten)]
-    pub reader: ReaderParams,
+    pub requester: RequesterParams,
 }
 
 rpc_toolkit::reflect_ts!(GetPackageParams);
@@ -224,14 +224,11 @@ fn get_matching_models(
                         .as_ref()
                         .map_or(true, |tv| version.satisfies(tv))
                         && source_version.as_ref().map_or(Ok(true), |source_version| {
-                            Ok::<_, Error>(
-                                source_version.satisfies(
-                                    &info
-                                        .as_source_version()
-                                        .de()?
-                                        .unwrap_or(VersionRange::any()),
-                                ),
-                            )
+                            let range = info
+                                .as_can_migrate_from()
+                                .de()?
+                                .unwrap_or(VersionRange::any());
+                            Ok::<_, Error>(source_version.satisfies(&range))
                         })?
                     {
                         let mut info = info.clone();
@@ -305,9 +302,9 @@ fn superseded_revisions(
 
 pub async fn get_package(ctx: RegistryContext, params: GetPackageParams) -> Result<Value, Error> {
     let peek = ctx.db.peek().await;
-    let reader = params.reader.reader(&peek)?;
+    let requester = params.requester.requester(&peek)?;
     let mut index = peek.as_index().as_package().clone();
-    index.retain_visible(reader.as_ref())?;
+    index.retain_visible(requester.as_ref())?;
     let result = select_packages(&index, &params)?;
     if let Some(id) = &params.id {
         if params.target_version.is_some() {
@@ -444,7 +441,7 @@ pub(crate) fn selection(
                 device_info: Some(device),
                 other_versions: None,
                 all_revisions: true,
-                reader: Default::default(),
+                requester: Default::default(),
             },
         )
     };
@@ -531,7 +528,7 @@ pub(crate) fn update_target(
         device_info: Some(device.clone()),
         other_versions: None,
         all_revisions: false,
-        reader: Default::default(),
+        requester: Default::default(),
     };
     Ok(get_matching_models(index, &params)?
         .into_iter()
@@ -755,9 +752,12 @@ pub async fn cli_download(
         )
         .await?,
     )?;
-    let PackageVersionInfo {
-        s9pks: mut s9pk, ..
-    } = match res.best.len() {
+    let (
+        version,
+        PackageVersionInfo {
+            s9pks: mut s9pk, ..
+        },
+    ) = match res.best.len() {
         0 => {
             return Err(Error::new(
                 eyre!(
@@ -771,7 +771,7 @@ pub async fn cli_download(
                 ErrorKind::NotFound,
             ));
         }
-        1 => res.best.pop_first().unwrap().1,
+        1 => res.best.pop_first().unwrap(),
         _ => {
             let choices = res.best.keys().cloned().collect::<Vec<_>>();
             let version = choose(
@@ -779,7 +779,7 @@ pub async fn cli_download(
                 &choices,
             )
             .await?;
-            res.best.remove(version).unwrap()
+            res.best.remove_entry(version).unwrap()
         }
     };
     if let Some(arch) = &arch {
@@ -870,6 +870,11 @@ pub async fn cli_download(
     let (mut parsed, source) = s9pk
         .download_to(&dest_tmp, ctx.client.clone(), download_progress)
         .await?;
+    if let Err(e) = parsed.as_manifest().ensure_identity(id, &version) {
+        drop((parsed, source));
+        delete_file(&dest_tmp).await.log_err();
+        return Err(e);
+    }
     if let Some(size) = source.size().await {
         verify_progress.set_total(size);
     }
@@ -1311,7 +1316,8 @@ fn check_matching_info_short() {
             "blake3/icon.png".into(),
         )),
         dependency_metadata: BTreeMap::new(),
-        source_version: None,
+        can_migrate_from: None,
+        can_migrate_to: None,
         s9pks: Vec::new(),
     };
     from_value::<PackageInfoShort>(to_value(&info).unwrap()).unwrap();

@@ -1,10 +1,9 @@
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::os::fd::AsFd;
 
 use chacha20::Key;
+use confined_fs::Dir;
 
 use super::{Checkpoint, Location, Source};
 use crate::atomic_file::AtomicFile;
@@ -15,21 +14,17 @@ use crate::state::Counters;
 use crate::vault::{self, Binding, EccParams};
 
 pub(crate) struct Log {
-    directory: File,
-    pub path: PathBuf,
+    pub dir: Dir,
     pub dirty: bool,
     uncertain: bool,
 }
 
 impl Log {
-    pub fn open(dir: &Path, key: &Key) -> BkfsResult<(Self, Roots, Counters)> {
-        std::fs::create_dir_all(dir)?;
-        let directory = File::open(dir)?;
-        let path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-        let mut source = Source::load(&path.join(".."), key)?;
+    pub fn open(dir: &Dir, key: &Key) -> BkfsResult<(Self, Roots, Counters)> {
+        let mut source = Source::load(dir, key)?;
         let mut locations = HashMap::new();
-        for (segment, _) in seglog::list_segments(&path)? {
-            let bytes = std::fs::read(seglog::segment_path(&path, segment))?;
+        for (segment, _) in seglog::list_segments(dir)? {
+            let bytes = dir.read(seglog::segment_path(segment))?;
             for frame in Frames::new(&bytes) {
                 let opened = match vault::open_bound(frame.payload, key, Binding::Legacy) {
                     Ok(opened) => opened,
@@ -74,8 +69,7 @@ impl Log {
         };
         Ok((
             Self {
-                directory,
-                path,
+                dir: dir.try_clone()?,
                 dirty: false,
                 uncertain: false,
             },
@@ -93,7 +87,7 @@ impl Log {
 
     pub fn sync(&mut self) -> BkfsResult<()> {
         self.check_rw()?;
-        if let Err(error) = crate::util::sync_filesystem(&self.directory) {
+        if let Err(error) = crate::util::sync_filesystem(&self.dir.as_fd()) {
             self.uncertain = true;
             return Err(error.into());
         }
@@ -132,10 +126,10 @@ impl Log {
             index: convert(&roots.index),
             content: convert(&roots.content),
             _seg_meta: meta.clone(),
-            segments: seglog::list_segments(&self.path)?,
+            segments: seglog::list_segments(&self.dir)?,
         };
         let bytes = vault::seal_legacy(&encode(&checkpoint, data_config())?, key, ecc);
-        let mut file = AtomicFile::create_buffered(self.path.join(seglog::INDEX_CACHE_NAME))?;
+        let mut file = AtomicFile::create_buffered(&self.dir, seglog::INDEX_CACHE_NAME)?;
         file.write_all(&bytes)?;
         file.save_durable()
     }

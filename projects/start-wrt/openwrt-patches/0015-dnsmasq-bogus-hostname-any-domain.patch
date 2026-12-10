@@ -1,0 +1,20 @@
+Subject: dnsmasq: refuse the bogus hostnames with a domain attached
+
+dnsmasq matches dhcp-name-match against the whole name a client sends,
+then keeps only the name's first label for the lease. A client sending
+"wpad.lan", or "wpad" under any other domain, misses the exact "wpad"
+match and still leases the name "wpad", which the CERT VU#598349 list
+exists to refuse. Match each name under any domain as well.
+
+Start9 downstream patch (start-technologies projects/start-wrt).
+Applies to: openwrt v25.12.6
+
+--- a/package/network/services/dnsmasq/files/dhcpbogushostname.conf
++++ b/package/network/services/dnsmasq/files/dhcpbogushostname.conf
+@@ -5,4 +5,6 @@
+ # file included by default, option dhcpbogushostname 0  to disable
+ 
+ dhcp-name-match=set:dhcp_bogus_hostname,localhost
++dhcp-name-match=set:dhcp_bogus_hostname,localhost.*
+ dhcp-name-match=set:dhcp_bogus_hostname,wpad
++dhcp-name-match=set:dhcp_bogus_hostname,wpad.*

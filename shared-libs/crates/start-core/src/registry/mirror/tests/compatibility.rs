@@ -29,6 +29,7 @@ async fn fixture() -> Fixture {
     for (name, icon) in [("public", &public_icon), ("secret", &private_icon)] {
         let info = &mut state["index"]["package"]["packages"][name]["versions"]["1.0.0:0"];
         info["icon"] = icon.clone();
+        info["canMigrateFrom"] = imbl_value::ord_json!(">=0.9.0:0");
         info["dependencyMetadata"] = imbl_value::ord_json!({ "dep": { "icon": icon } });
         info["s9pks"][0][1]["signatures"] = imbl_value::ord_json!({
             key().interned_der64().to_string(): AnySignature::Ed25519ph(signature),
@@ -85,12 +86,14 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
         &mirrors,
         &fixture.main,
         None,
-        IndexView::default(),
+        WireCompatibility::for_index_subscription(None)
+            .unwrap()
+            .into(),
         fixture.dir.path(),
     )
     .await
     .unwrap();
-    assert!(Arc::ptr_eq(&current, &unversioned));
+    assert!(!Arc::ptr_eq(&current, &unversioned));
     assert!(!Arc::ptr_eq(&old, &current));
     let headline = index_mirror(
         &mirrors,
@@ -102,7 +105,17 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     .await
     .unwrap();
     assert!(!Arc::ptr_eq(&headline, &current));
-    let same_headline = index_mirror(
+    let source_version = index_mirror(
+        &mirrors,
+        &fixture.main,
+        None,
+        wire("0.4.2.2").into(),
+        fixture.dir.path(),
+    )
+    .await
+    .unwrap();
+    assert!(!Arc::ptr_eq(&headline, &source_version));
+    let same_source_version = index_mirror(
         &mirrors,
         &fixture.main,
         None,
@@ -111,7 +124,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     )
     .await
     .unwrap();
-    assert!(Arc::ptr_eq(&headline, &same_headline));
+    assert!(Arc::ptr_eq(&source_version, &same_source_version));
     let own = index_mirror(
         &mirrors,
         &fixture.main,
@@ -133,7 +146,7 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     .unwrap();
     assert!(!Arc::ptr_eq(&old, &middle));
     assert!(!Arc::ptr_eq(&current, &middle));
-    assert_eq!(mirrors.lock().await.len(), 5);
+    assert_eq!(mirrors.lock().await.len(), 7);
 
     let pointer: JsonPointer = "/index".parse().unwrap();
     let (old_dump, mut old_sub) = old.db.dump_and_sub(pointer.clone()).await;
@@ -144,6 +157,18 @@ async fn equivalent_versions_share_replicas_and_versioned_privacy_survives_revis
     let mut own_view = own_dump.value;
     let middle_view = middle.db.dump(&pointer).await.value;
     let headline_view = headline.db.dump(&pointer).await.value;
+    let source_version_view = source_version.db.dump(&pointer).await.value;
+    let unversioned_view = unversioned.db.dump(&pointer).await.value;
+    for (view, expected, absent) in [
+        (&source_version_view, "sourceVersion", "canMigrateFrom"),
+        (&unversioned_view, "sourceVersion", "canMigrateFrom"),
+        (&headline_view, "canMigrateFrom", "sourceVersion"),
+        (&new_view, "canMigrateFrom", "sourceVersion"),
+    ] {
+        let info = &view["package"]["packages"]["public"]["versions"]["1.0.0:0"];
+        assert_eq!(info[expected], imbl_value::ord_json!(">=0.9.0:0"));
+        assert!(info.get(absent).is_none());
+    }
     assert_eq!(
         headline_view["os"]["versions"]["0.4.0.6"]["headline"],
         imbl_value::ord_json!("v0.4.0.6")

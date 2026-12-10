@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { FormsModule } from '@angular/forms'
-import { ErrorService, TaskService } from '@start9labs/shared'
+import { DialogService, ErrorService, TaskService } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiComparator, TuiTable } from '@taiga-ui/addon-table'
@@ -23,7 +23,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
 import { TunnelData } from 'src/app/services/patch-db/data-model'
 import { DEVICES_ADD } from './add'
-import { DEVICES_CONFIG } from './config'
+import {
+  DEFAULT_DEVICE_ENDPOINT,
+  DEVICES_CONFIG,
+  DeviceConfigData,
+} from './config'
 import { deviceIpv6, MappedDevice } from './utils'
 import { entriesByIp } from 'src/app/utils/order'
 
@@ -141,6 +145,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                     </button>
                     <button
                       tuiOption
+                      iconStart="@tui.key-round"
+                      (click)="onRotateKeys(device)"
+                    >
+                      {{ 'Rotate keys' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
                       iconStart="@tui.laptop"
                       (click)="onSetKind(device, 'client')"
                     >
@@ -244,6 +255,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                     </button>
                     <button
                       tuiOption
+                      iconStart="@tui.key-round"
+                      (click)="onRotateKeys(device)"
+                    >
+                      {{ 'Rotate keys' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
                       iconStart="@tui.server"
                       (click)="onSetKind(device, 'server')"
                     >
@@ -299,6 +317,8 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
 })
 export default class Devices {
   private readonly dialogs = inject(TuiResponsiveDialogService)
+  private readonly configDialogs = inject(DialogService)
+  private readonly defaultEndpoint = inject(DEFAULT_DEVICE_ENDPOINT)
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
   private readonly errorService = inject(ErrorService)
@@ -417,14 +437,39 @@ export default class Devices {
       .subscribe()
   }
 
-  async onConfig({ subnet, ip }: MappedDevice) {
-    this.dialogs
-      .open(DEVICES_CONFIG, {
-        data: { subnet: subnet.range, ip },
-        closable: false,
-        size: 'm',
-      })
+  protected onConfig({ subnet, ip }: MappedDevice) {
+    this.openConfig({ subnet: subnet.range, ip })
+  }
+
+  private openConfig(data: DeviceConfigData) {
+    this.configDialogs
+      .openComponent(DEVICES_CONFIG, { data, closable: false, size: 'm' })
       .subscribe()
+  }
+
+  protected onRotateKeys({ subnet, ip }: MappedDevice): void {
+    this.configDialogs
+      .openConfirm({
+        label: 'Rotate keys?',
+        data: {
+          content:
+            'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.',
+          yes: 'Rotate keys',
+          no: 'Cancel',
+        },
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() =>
+        this.tasks.run(async () => {
+          const device = { subnet: subnet.range, ip }
+          const endpoint = this.defaultEndpoint
+          const config = await this.api.rpc.device.rotateKeys({
+            ...device,
+            endpoint,
+          })
+          this.openConfig({ ...device, initial: { endpoint, config } })
+        }),
+      )
   }
 
   protected onDelete({ subnet, ip }: MappedDevice): void {

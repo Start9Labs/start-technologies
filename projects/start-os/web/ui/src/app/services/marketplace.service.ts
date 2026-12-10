@@ -5,6 +5,7 @@ import {
   MarketplacePkg,
   StoreDataWithUrl,
   StoreIdentity,
+  normalizePackageVersion,
   packageSignerPolicy,
   registryStatus,
   isRegistryLoading,
@@ -367,6 +368,7 @@ export class MarketplaceService extends AbstractMarketplaceService {
       acceptSigners: packageSignerPolicy(pkg, keys, trust),
       id: pkg.id,
       version: pkg.version,
+      sighash: pkg.s9pks[0]?.[1].commitment.rootSighash ?? null,
       registry: url,
       trust,
     })
@@ -460,7 +462,7 @@ function toPkg(
   releases: Record<string, Partial<T.PackageVersionInfo>>,
 ): MarketplacePkg {
   const selected = {
-    ...release,
+    ...normalizePackageVersion(release),
     s9pks: (versions[version]?.s9pks ?? []).flatMap(index =>
       release.s9pks.slice(index, index + 1),
     ),

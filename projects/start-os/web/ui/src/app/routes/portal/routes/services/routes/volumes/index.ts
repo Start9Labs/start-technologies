@@ -11,6 +11,7 @@ import {
   TuiNotification,
   TuiTitle,
 } from '@taiga-ui/core'
+import { TuiSkeleton } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { switchMap } from 'rxjs'
 
@@ -64,12 +65,18 @@ import { byEntryName } from 'src/app/utils/by-entry-name'
           />
         </div>
       } @empty {
-        <p>{{ 'No shared volumes' | i18n }}</p>
-        <footer>
-          <a tuiButton size="s" routerLink="/system/volumes">
-            {{ 'Manage shared volumes' | i18n }}
-          </a>
-        </footer>
+        @if (volumes()) {
+          <p>{{ 'No shared volumes' | i18n }}</p>
+          <footer>
+            <a tuiButton size="s" routerLink="/system/volumes">
+              {{ 'Manage shared volumes' | i18n }}
+            </a>
+          </footer>
+        } @else {
+          <div tuiCell>
+            <span tuiTitle [tuiSkeleton]="true">{{ 'Loading' | i18n }}</span>
+          </div>
+        }
       }
     </section>
   `,
@@ -103,6 +110,7 @@ import { byEntryName } from 'src/app/utils/by-entry-name'
     TuiIcon,
     KeyValuePipe,
     TuiNotification,
+    TuiSkeleton,
     TuiTitle,
     VolumeGrant,
   ],
@@ -118,7 +126,7 @@ export default class ServiceVolumes {
   public readonly pkgId = input.required<string>()
 
   protected readonly volumes = toSignal(this.patch.watch$('sharedVolumes'), {
-    initialValue: {},
+    initialValue: null,
   })
   protected readonly pkg = toSignal(
     toObservable(this.pkgId).pipe(
