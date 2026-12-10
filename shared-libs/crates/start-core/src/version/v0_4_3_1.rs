@@ -28,12 +28,29 @@ impl VersionT for Version {
         1
     }
     fn up(self, db: &mut Value, _: Self::PreUpRes) -> Result<Value, Error> {
-        v0_4_3::index_existing_tasks(db)?;
+        index_existing_tasks(db)?;
         Ok(Value::Null)
     }
     fn down(self, _db: &mut Value) -> Result<(), Error> {
         Ok(())
     }
+}
+
+/// Seeds missing positions before services can append tasks.
+fn index_existing_tasks(db: &mut Value) -> Result<(), Error> {
+    let Some(packages) = db
+        .get_mut("public")
+        .and_then(|public| public.get_mut("packageData"))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    for (_, package) in packages.iter_mut() {
+        if let Some(tasks) = package.get_mut("tasks").and_then(Value::as_object_mut) {
+            populate_indices(tasks.iter_mut().map(|(_, task)| task))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -47,15 +64,28 @@ mod tests {
 
     #[tokio::test]
     async fn revision_zero_seeds_existing_tasks_once_before_new_tasks() {
+        assert_tasks_seeded("0.4.3.1", 0).await;
+    }
+
+    #[tokio::test]
+    async fn released_database_seeds_tasks_without_requeueing_previous_migration() {
+        assert_tasks_seeded("0.4.3", 4).await;
+    }
+
+    async fn assert_tasks_seeded(source: &str, revision: usize) {
+        let from = from_value::<super::super::Version>(json!(source))
+            .unwrap()
+            .as_version_t()
+            .unwrap();
         let version = super::super::Version::from_exver_version(Version.semver())
             .as_version_t()
             .unwrap();
         let mut db = Value::from(OrdValue::from(json!({ "public": {
             "serverInfo": {
-                "version": "0.4.3.1",
+                "version": source,
                 "packageVersionCompat": ">=0.3.0 <0.5.0",
                 "postInitMigrationTodos": {},
-                "latestMigrationRevision": 0,
+                "latestMigrationRevision": revision,
             },
             "packageData": { "service": { "tasks": {
                 "z": { "active": true, "task": { "reason": "Later ID" } },
@@ -63,10 +93,10 @@ mod tests {
                 "kept": { "index": 7, "active": true, "task": { "reason": "Assigned" } },
             } } },
         } })));
-        let upgrade = super::super::Upgrade::load(&version, &version, 0)
+        let upgrade = super::super::Upgrade::load(&from, &version, revision)
             .await
             .unwrap();
-        upgrade.apply(&version, &version, &mut db).unwrap();
+        upgrade.apply(&from, &version, &mut db).unwrap();
         let tasks = &mut db["public"]["packageData"]["service"]["tasks"];
         assert_eq!(tasks["a"]["index"], json!(8));
         assert_eq!(tasks["z"]["index"], json!(9));
@@ -119,10 +149,7 @@ mod tests {
         let mut expected = fixture.clone();
         expected["public"]["serverInfo"]["version"] = ord_json!("0.4.3.1");
         expected["public"]["serverInfo"]["latestMigrationRevision"] = ord_json!(1);
-        expected["public"]["serverInfo"]["postInitMigrationTodos"] = ord_json!({
-            "0.4.3": null,
-            "0.4.3.1": null,
-        });
+        expected["public"]["serverInfo"]["postInitMigrationTodos"] = ord_json!({ "0.4.3.1": null });
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("database.cbor");
