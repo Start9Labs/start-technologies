@@ -16,7 +16,8 @@ use url::Url;
 use crate::DATA_DIR;
 use crate::context::RpcContext;
 use crate::db::model::package::{
-    InstallingInfo, InstallingState, PackageDataEntry, PackageState, UpdatingState,
+    InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
+    UpdatingState,
 };
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::error::ErrorData;
@@ -420,7 +421,7 @@ impl ServiceMap {
                                 &*service.seed.persistent_container.s9pk.as_manifest().version,
                             )
                         };
-                        let cleanup = service.uninstall(uninit, false, false).await?;
+                        let cleanup = service.uninstall(uninit, false).await?;
                         Some(cleanup)
                     } else {
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
@@ -487,7 +488,12 @@ impl ServiceMap {
                     .as_idx_mut(&id)
                     .or_not_found(&id)?;
                 entry.as_state_info_mut().map_mutate(|s| match s {
-                    PackageState::Installed(s) => Ok(PackageState::Removing(s)),
+                    PackageState::Installed(InstalledState { manifest }) => {
+                        Ok(PackageState::Removing(RemovingState {
+                            manifest,
+                            keep_data: soft,
+                        }))
+                    }
                     _ => Err(Error::new(
                         eyre!("Package {id} is not installed."),
                         crate::ErrorKind::NotFound,
@@ -500,14 +506,12 @@ impl ServiceMap {
             ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), "Uninstall", None)
                 .handle_last(async move {
                     if let Some(service) = guard.take() {
-                        let res = service
-                            .uninstall(ExitParams::uninstall(), soft, force)
-                            .await;
+                        let res = service.uninstall(ExitParams::uninstall(), force).await;
                         drop(guard);
                         res?.await
                     } else {
                         if force {
-                            super::uninstall::cleanup(&ctx, &id, soft).await?;
+                            super::uninstall::cleanup(&ctx, &id, false).await?;
                             Ok(())
                         } else {
                             Err(Error::new(

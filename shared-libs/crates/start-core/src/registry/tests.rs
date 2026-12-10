@@ -40,7 +40,7 @@ pub(crate) async fn fixture() -> (tempfile::TempDir, RegistryContext, Signer, Si
     let (_, info) = crate::registry::package::index::tests::version_info_signed_by(1);
     let mut version = to_value(&info).unwrap();
     version["title"] = json!("Secret");
-    version["sourceVersion"] = json!("*");
+    version["canMigrateFrom"] = json!("*");
     version["dependencyMetadata"] = json!({
         "dependency": {"title": null, "description": null, "optional": false, "icon": path}
     });
