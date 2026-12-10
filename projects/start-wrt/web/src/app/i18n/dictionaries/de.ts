@@ -624,7 +624,6 @@ export default {
   683: 'Pfad',
   684: 'Zeitlimit (ms)',
   685: 'Zum Umsortieren ziehen',
-  686: 'Server',
   687: 'Aktivieren Sie mindestens einen Server',
   688: 'Muss mit / beginnen',
   689: 'Muss mindestens 100 sein',
@@ -638,4 +637,8 @@ export default {
   697: 'Relays auswählen',
   698: 'Geben Sie einen gültigen DNSCrypt-Stempel ein',
   699: 'Wählen Sie mindestens ein Relay',
+  700: 'DNSSEC',
+  701: 'Nicht prüfen',
+  702: 'Prüfen, nicht blockieren',
+  703: 'Erzwingen',
 } satisfies i18n

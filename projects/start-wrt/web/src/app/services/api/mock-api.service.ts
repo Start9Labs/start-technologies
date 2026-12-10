@@ -133,7 +133,12 @@ function mockWidths(band: string, channel: number, listed: number[]): number[] {
   ]
 }
 
-const NO_DNS: DnsList = { enabled: false, method: 'fastest', servers: [] }
+const NO_DNS: DnsList = {
+  enabled: false,
+  method: 'fastest',
+  dnssec: 'off',
+  servers: [],
+}
 
 function fullServer(s: Bindings.DnsListServerInput): Bindings.DnsListServer {
   return {
@@ -147,7 +152,11 @@ function fullServer(s: Bindings.DnsListServerInput): Bindings.DnsListServer {
 }
 
 function fullList(dns: Bindings.DnsListInput): DnsList {
-  return { ...dns, servers: dns.servers.map(fullServer) }
+  return {
+    ...dns,
+    dnssec: dns.dnssec ?? 'off',
+    servers: dns.servers.map(fullServer),
+  }
 }
 
 @Injectable({
@@ -886,6 +895,7 @@ export class MockApiService extends ApiService {
       dns: {
         enabled: true,
         method: 'in_order',
+        dnssec: 'check',
         servers: [
           {
             transport: 'https',
@@ -1832,6 +1842,7 @@ export class MockApiService extends ApiService {
   private mockWanDns: WanDnsResponse = {
     mode: 'custom',
     method: 'fastest',
+    dnssec: 'off',
     servers: ['1.1.1.1', '1.0.0.1'].map(address => ({
       transport: 'https' as const,
       address,
@@ -1855,6 +1866,7 @@ export class MockApiService extends ApiService {
     this.mockWanDns = {
       mode: params.mode,
       method: params.method,
+      dnssec: params.dnssec ?? 'off',
       servers: params.servers.map(fullServer),
     }
     return null
@@ -2241,6 +2253,7 @@ export class MockApiService extends ApiService {
       dns: {
         enabled: true,
         method: 'fastest',
+        dnssec: 'off',
         servers: plainServers(['10.2.0.1']),
       },
       status: 'connected',
@@ -2258,6 +2271,7 @@ export class MockApiService extends ApiService {
       dns: {
         enabled: true,
         method: 'fastest',
+        dnssec: 'enforce',
         servers: plainServers(['10.64.0.1']),
       },
       status: 'connected',

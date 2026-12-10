@@ -5208,6 +5208,7 @@ config wireguard_wg_inner 'inner_peer0'
             &crate::dns_list::DnsList {
                 enabled: true,
                 method: Default::default(),
+                dnssec: Default::default(),
                 servers: vec![crate::dns_list::DnsListServer::from_legacy(
                     &crate::dns::DnsServer {
                         address: "9.9.9.9".into(),

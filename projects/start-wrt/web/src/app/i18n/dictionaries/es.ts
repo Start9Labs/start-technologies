@@ -624,7 +624,6 @@ export default {
   683: 'Ruta',
   684: 'Tiempo de espera (ms)',
   685: 'Arrastrar para reordenar',
-  686: 'Servidores',
   687: 'Active al menos un servidor',
   688: 'Debe empezar por /',
   689: 'Debe ser al menos 100',
@@ -638,4 +637,8 @@ export default {
   697: 'Elegir relés',
   698: 'Introduzca un sello DNSCrypt válido',
   699: 'Elija al menos un relé',
+  700: 'DNSSEC',
+  701: 'No comprobar',
+  702: 'Comprobar sin bloquear',
+  703: 'Exigir',
 } satisfies i18n

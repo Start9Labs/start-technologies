@@ -203,7 +203,7 @@ Kieruj jeden VPN przez drugi w celu dodatkowej prywatności. Twój ruch przechod
 Prześlij plik konfiguracyjny WireGuard od swojego dostawcy VPN (Mullvad, ProtonVPN, IVPN itp.), aby utworzyć nowego klienta VPN.`,
   '/outbound/vpn': `## Wychodzące VPN
 
-<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>DNS</summary> Serwery DNS, których używają profile kierowane przez tę sieć VPN, gdy dziedziczą DNS z systemu. Ich zapytania zawsze przechodzą przez tunel, a gdy te serwery zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.<ul><li>Co najmniej jeden serwer musi być włączony.</li><li>Usunięcie ostatniego serwera wstawia na jego miejsce 1.1.1.1 od Cloudflare przez DoT albo jego adres IPv6 2606:4700:4700::1111, gdy tunel nie ma adresu IPv4.</li><li>Metoda i ustawienia każdego serwera działają jak w Ustawienia WAN › DNS.</li></ul> </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
+<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>DNS</summary> Serwery DNS, których używają profile kierowane przez tę sieć VPN, gdy dziedziczą DNS z systemu. Ich zapytania zawsze przechodzą przez tunel, a gdy te serwery zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.<ul><li>Co najmniej jeden serwer musi być włączony.</li><li>Usunięcie ostatniego serwera wstawia na jego miejsce 1.1.1.1 od Cloudflare przez DoT albo jego adres IPv6 2606:4700:4700::1111, gdy tunel nie ma adresu IPv4.</li><li>Metoda, ustawienie DNSSEC i ustawienia każdego serwera działają jak w Ustawienia WAN › DNS.</li></ul> </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
   '/outbound/dialog': `## Wychodzące VPN
 
 Klienci VPN tworzą wychodzące połączenie z serwerem VPN, umożliwiając urządzeniom wysyłanie i odbieranie danych tak, jakby były bezpośrednio połączone z siecią prywatną. Maskuje Twój adres IP, omija ograniczenia geograficzne i chroni poufne dane w publicznych sieciach Wi-Fi.
@@ -225,6 +225,7 @@ Jak ten VPN dociera do własnego serwera VPN: bezpośrednio przez internet albo 
 Serwery DNS, których używają profile kierowane przez tę sieć VPN, gdy dziedziczą DNS z systemu. Ich zapytania zawsze przechodzą przez tunel, a gdy te serwery zawiodą, wyszukiwanie nazw kończy się niepowodzeniem zamiast trafić do innych serwerów.
 
 -   Serwery DNS, które wymienia wiersz \`DNS =\` pliku konfiguracyjnego, wypełniają listę jako serwery DNS bez szyfrowania. Możesz je edytować, dodawać serwery i usuwać serwery, jak w Ustawienia WAN › DNS.
+-   Metoda, ustawienie DNSSEC i ustawienia każdego serwera działają jak w Ustawienia WAN › DNS.
 -   Gdy plik konfiguracyjny nie wymienia żadnego albo usuniesz ostatni serwer, listę wypełnia 1.1.1.1 od Cloudflare przez DoT albo jego adres IPv6 2606:4700:4700::1111, gdy tunel nie ma adresu IPv4.
 -   **Dodaj VPN** wymaga co najmniej jednego włączonego serwera.`,
   '/profiles': `## Profile
@@ -294,7 +295,8 @@ Ta sekcja jest wyłączona, gdy dostęp WAN jest ustawiony na „Brak” — int
 **Niestandardowy** daje temu profilowi własną listę serwerów, której używa zamiast serwerów systemu i VPN. Profil kierowany przez VPN łączy się z nimi przez tunel.
 
 -   **Metoda:** **Najszybszy** pyta wszystkie włączone serwery naraz i używa pierwszej odpowiedzi. **Po kolei** pyta jeden serwer naraz, od góry listy, przechodząc do następnego, gdy serwer zawiedzie lub minie jego limit czasu. **Losowo** pyta jeden serwer naraz, jak przy opcji Po kolei, w nowej losowej kolejności dla każdego zapytania.
--   **Serwery:** Wybierz **Dodaj serwer DNS**, aby dodać serwery dostawcy, serwer DNSCrypt lub własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania. Protokół, nazwa certyfikatu, ścieżka, przekaźniki i limit czasu każdego serwera działają jak w Ustawienia WAN › DNS.`,
+-   **Serwery DNS:** Wybierz **Dodaj serwer DNS**, aby dodać serwery dostawcy, serwer DNSCrypt lub własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania. Protokół, nazwa certyfikatu, ścieżka, przekaźniki i limit czasu każdego serwera działają jak w Ustawienia WAN › DNS.
+-   **DNSSEC:** Czy router sprawdza podpisy odpowiedzi tego profilu i co robi, gdy sprawdzenie się nie powiedzie. Tryby działają jak w Ustawienia WAN › DNS.`,
   '/profiles/blackout': `## Profile – Czasy wyłączenia
 
 Okno wyłączenia blokuje dostęp WAN (internetowy) dla wszystkich urządzeń w tym profilu w określonym okresie czasu. Poza oknami wyłączenia obowiązują normalne reguły dostępu WAN profilu.
@@ -421,7 +423,7 @@ DNS (Domain Name System) tłumaczy nazwy domen na adresy IP.
 -   **Po kolei:** Pytaj jeden serwer naraz, od góry listy, przechodząc do następnego, gdy serwer zawiedzie lub minie jego limit czasu.
 -   **Losowo:** Pytaj jeden serwer naraz, jak przy opcji Po kolei, w nowej losowej kolejności dla każdego zapytania.
 
-### Serwery
+### Serwery DNS
 
 Wybierz **Dodaj serwer DNS**, aby dodać serwery Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad lub LibreDNS albo własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania.
 
@@ -430,7 +432,17 @@ Wybierz **Dodaj serwer DNS**, aby dodać serwery Cloudflare, Google, Quad9, Open
 -   **Przekaźniki:** Dla serwera DNSCrypt opcja **Wyłączone** pyta serwer bezpośrednio. **Automatyczne** wysyła każde zapytanie przez przekaźnik z listy przekaźników DNSCrypt, więc serwer nigdy nie widzi Twojego adresu. **Wybrane** używa tylko wybranych przez Ciebie przekaźników. Nie każdy serwer DNSCrypt przyjmuje zapytania przez przekaźniki.
 -   **Nazwa certyfikatu:** Nazwa, którą musi zawierać certyfikat szyfrowanego serwera. Gdy pole jest puste, certyfikat musi zawierać adres serwera.
 -   **Ścieżka:** Ścieżka zapytań DoH. Gdy pole jest puste, jest to \`/dns-query\`.
--   **Limit czasu (ms):** Jak długo czekać na serwer, zanim zostanie pominięty.`,
+-   **Limit czasu (ms):** Jak długo czekać na serwer, zanim zostanie pominięty.
+
+### DNSSEC
+
+DNSSEC pozwala właścicielowi domeny podpisywać jej rekordy DNS, dzięki czemu router może sprawdzić, czy odpowiedź jest tą, którą opublikował właściciel. Wiele domen nie jest podpisanych, a ich odpowiedzi nigdy nie są blokowane.
+
+-   **Nie sprawdzaj:** Odpowiedzi przechodzą bez sprawdzania. Urządzenia, które same sprawdzają DNSSEC, nadal otrzymują potrzebne im podpisy.
+-   **Sprawdzaj, nie blokuj:** Router sprawdza każdą odpowiedź. Odpowiedź, która nie przejdzie sprawdzenia, i tak dociera do urządzenia, ale bez oznaczenia, że została uwierzytelniona, a router zapisuje błąd w swoim dzienniku. Użyj tego trybu, aby sprawdzić, które domeny zablokowałby tryb „Wymuszaj”, zanim włączysz tryb „Wymuszaj”.
+-   **Wymuszaj:** Router sprawdza każdą odpowiedź i blokuje odpowiedź, która nie przejdzie sprawdzenia lub której nie może sprawdzić, więc urządzenie otrzymuje błąd zamiast adresu, który mógł zostać podrobiony. Domena z uszkodzonymi podpisami jest nieosiągalna, dopóki jej właściciel ich nie naprawi.
+
+Sprawdzanie zaczyna się, gdy zegar routera zostanie zsynchronizowany, ponieważ podpisy są ważne tylko między określonymi datami. Sprawdzanie pyta też serwery o klucze domeny, więc pierwsze zapytanie o podpisaną domenę trwa nieco dłużej. Serwer, który usuwa rekordy DNSSEC, sprawia, że w trybie „Wymuszaj” każde zapytanie kończy się błędem, także dla niepodpisanych domen, ponieważ router nie może wtedy wykazać, że domena nie jest podpisana. Urządzenie, które prosi o niesprawdzone odpowiedzi, na co DNSSEC pozwala, otrzymuje je w każdym trybie.`,
   '/wan/dynamic-dns': `## WAN – Dynamiczny DNS
 
 ### Dynamiczny DNS

@@ -35,6 +35,15 @@ enum DnsMethod {
     Random,  // one server at a time, in a new random order per query
 }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum DnsDnssec {
+    #[default]
+    Off,     // answers pass through unchecked
+    Check,   // failed answers reach the client without the AD bit
+    Enforce, // failed or uncheckable answers become SERVFAIL
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DnsTransport {
@@ -83,6 +92,8 @@ struct DnsList {
     /// its default below. A VPN request must send true.
     enabled: bool,
     method: DnsMethod,
+    /// Off when missing from a request.
+    dnssec: DnsDnssec,
     /// At most 16. At least one must be enabled while `enabled` is true.
     servers: Vec<DnsListServer>,
 }
@@ -644,6 +655,7 @@ struct WanDnsResponse {
     /// Custom when the list is on and has an enabled server
     mode: DnsMode,
     method: DnsMethod,
+    dnssec: DnsDnssec,
     /// In order. Kept while mode = Isp.
     servers: Vec<DnsListServer>,
 }
@@ -656,12 +668,14 @@ struct WanDnsResponse {
 struct WanDnsSetRequest {
     mode: DnsMode,
     method: DnsMethod,
+    /// Off when missing.
+    dnssec: DnsDnssec,
     /// At most 16. Custom needs at least one enabled server.
     servers: Vec<DnsListServer>,
 }
 // Response: null
 // Backend: stores the list in the `startwrt` config (`config dns_list 'wan'`
-// with `enabled` and `method`, then one `config dns_server` per server with
+// with `enabled`, `method` and `dnssec` unless off, then one `config dns_server` per server with
 // `list 'wan'`, in order), sets `peerdns` on wan/wan6 (0 for Custom, 1 for
 // Isp), rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT), writes
 // the startwrt-dnsfwd configs in /etc/startwrt-dnsfwd and reloads them, then

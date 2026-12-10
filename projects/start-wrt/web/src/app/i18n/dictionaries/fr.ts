@@ -624,7 +624,6 @@ export default {
   683: 'Chemin',
   684: 'Délai (ms)',
   685: 'Faire glisser pour réorganiser',
-  686: 'Serveurs',
   687: 'Activez au moins un serveur',
   688: 'Doit commencer par /',
   689: 'Doit être au moins 100',
@@ -638,4 +637,8 @@ export default {
   697: 'Choisir des relais',
   698: 'Saisissez un tampon DNSCrypt valide',
   699: 'Choisissez au moins un relais',
+  700: 'DNSSEC',
+  701: 'Ne pas vérifier',
+  702: 'Vérifier sans bloquer',
+  703: 'Imposer',
 } satisfies i18n

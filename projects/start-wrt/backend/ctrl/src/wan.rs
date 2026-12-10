@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{DdnsService, InterfaceProto, NetworkDevice, NetworkInterface};
 use uciedit::{dump_all, parse_all, read_all, Arena, TypedSection};
 
-use crate::dns_list::{self, DnsList, DnsListServer, DnsMethod};
+use crate::dns_list::{self, DnsDnssec, DnsList, DnsListServer, DnsMethod};
 use crate::dnscrypt_lists::{self, DnscryptPresets};
 use crate::invoke::Invoke;
 use crate::prelude::*;
@@ -160,6 +160,7 @@ rpc_toolkit::reflect_ts!(DnsMode);
 pub struct WanDnsResponse {
     pub mode: DnsMode,
     pub method: DnsMethod,
+    pub dnssec: DnsDnssec,
     pub servers: Vec<DnsListServer>,
 }
 rpc_toolkit::reflect_ts!(WanDnsResponse);
@@ -168,6 +169,8 @@ rpc_toolkit::reflect_ts!(WanDnsResponse);
 pub struct WanDnsSetRequest {
     pub mode: DnsMode,
     pub method: DnsMethod,
+    #[serde(default)]
+    pub dnssec: DnsDnssec,
     pub servers: Vec<DnsListServer>,
 }
 rpc_toolkit::reflect_ts!(WanDnsSetRequest);
@@ -926,6 +929,7 @@ pub async fn dns_get<C: CtrlContext>(ctx: C) -> Result<WanDnsResponse, Error> {
             DnsMode::Custom
         },
         method: list.method,
+        dnssec: list.dnssec,
         servers: list.servers,
     })
 }
@@ -946,6 +950,7 @@ pub async fn dns_set<C: CtrlContext>(
     let mut list = DnsList {
         enabled: req.mode == DnsMode::Custom,
         method: req.method,
+        dnssec: req.dnssec,
         servers: req.servers,
     };
     list.normalize();
@@ -1703,14 +1708,18 @@ config zone
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Enforce,
                 servers: vec![srv("1.1.1.1", false), srv("8.8.8.8", true)],
             }),
         )
         .await
         .unwrap();
 
+        let saved = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        assert!(saved.contains("option dnssec 'enforce'"), "{saved}");
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Custom);
+        assert_eq!(res.dnssec, DnsDnssec::Enforce);
         assert_eq!(
             res.servers,
             vec![srv("1.1.1.1", false), srv("8.8.8.8", true)]
@@ -2027,6 +2036,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![srv("1.1.1.1", false)],
             }),
         )
@@ -2464,6 +2474,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![srv("1.1.1.1", false)],
             }),
         )
@@ -2475,6 +2486,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![srv("1.1.1.1", false)],
             }),
         )
@@ -2499,6 +2511,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![srv("9.9.9.9", false)],
             }),
         )
@@ -2548,6 +2561,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![srv("9.9.9.9", false)],
             }),
         )
@@ -2560,6 +2574,7 @@ config service 'wan'
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
                 method: DnsMethod::Fastest,
+                dnssec: DnsDnssec::Off,
                 servers: vec![],
             }),
         )

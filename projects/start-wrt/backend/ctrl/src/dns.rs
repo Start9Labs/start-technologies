@@ -4,7 +4,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use uciedit::{parse_all, Arena, Configs};
 
-use crate::dns_list::{self, DnsList, DnsListServer, DnsMethod, DnsRelayMode, DnsTransport};
+use crate::dns_list::{
+    self, DnsDnssec, DnsList, DnsListServer, DnsMethod, DnsRelayMode, DnsTransport,
+};
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
 
@@ -29,6 +31,7 @@ pub struct ForwarderGroup {
     pub name: String,
     pub port: u16,
     pub method: DnsMethod,
+    pub dnssec: DnsDnssec,
     pub servers: Vec<DnsListServer>,
     /// Interface the upstream sockets are bound to. Unset follows the main table.
     pub interface: Option<String>,
@@ -45,6 +48,7 @@ pub enum ProfileDns {
     Group {
         servers: Vec<DnsListServer>,
         method: DnsMethod,
+        dnssec: DnsDnssec,
         source: &'static str,
         via: Option<String>,
     },
@@ -75,6 +79,7 @@ pub fn profile_dns(cfgs: &Configs, outbound: &str, own: &DnsList) -> ProfileDns 
         return ProfileDns::Group {
             servers,
             method: own.method,
+            dnssec: own.dnssec,
             source: "custom",
             via,
         };
@@ -93,6 +98,7 @@ pub fn profile_dns(cfgs: &Configs, outbound: &str, own: &DnsList) -> ProfileDns 
     ProfileDns::Group {
         servers: vpn.active(),
         method: vpn.method,
+        dnssec: vpn.dnssec,
         source: "vpn",
         via: Some(via),
     }
@@ -112,7 +118,13 @@ struct ForwarderConfig<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<&'a str>,
     method: DnsMethod,
+    #[serde(skip_serializing_if = "is_off")]
+    dnssec: DnsDnssec,
     servers: Vec<ForwarderServer<'a>>,
+}
+
+fn is_off(dnssec: &DnsDnssec) -> bool {
+    *dnssec == DnsDnssec::Off
 }
 
 #[derive(Serialize)]
@@ -161,6 +173,7 @@ pub fn forwarder_config(group: &ForwarderGroup, automatic_relays: &[String]) -> 
         listen: format!("127.0.0.1:{}", group.port),
         interface: group.interface.as_deref(),
         method: group.method,
+        dnssec: group.dnssec,
         servers,
     };
     let mut json = serde_json::to_string_pretty(&config).expect("serializable");
@@ -187,6 +200,7 @@ pub fn collect_forwarder_groups(cfgs: &Configs) -> Vec<ForwarderGroup> {
             name: "system".into(),
             port: FORWARDER_SYSTEM_PORT,
             method: wan.method,
+            dnssec: wan.dnssec,
             servers: system,
             interface: None,
         });
@@ -201,6 +215,7 @@ pub fn collect_forwarder_groups(cfgs: &Configs) -> Vec<ForwarderGroup> {
         if let ProfileDns::Group {
             servers,
             method,
+            dnssec,
             via,
             ..
         } = profile_dns(cfgs, outbound, &own)
@@ -209,6 +224,7 @@ pub fn collect_forwarder_groups(cfgs: &Configs) -> Vec<ForwarderGroup> {
                 name: format!("profile_{}", profile.interface),
                 port: forwarder_port_for_vlan(profile.vlan_tag),
                 method,
+                dnssec,
                 servers,
                 interface: via,
             });
@@ -322,6 +338,7 @@ mod tests {
             name: "profile_guest".into(),
             port: 5401,
             method: DnsMethod::InOrder,
+            dnssec: DnsDnssec::Enforce,
             interface: Some("wg_proton".into()),
             servers: vec![
                 server(DnsTransport::Plain, "9.9.9.9", None),
@@ -340,6 +357,7 @@ mod tests {
   "listen": "127.0.0.1:5401",
   "interface": "wg_proton",
   "method": "in_order",
+  "dnssec": "enforce",
   "servers": [
     {
       "transport": "plain",
@@ -371,11 +389,13 @@ mod tests {
             name: "system".into(),
             port: 5300,
             method: DnsMethod::Fastest,
+            dnssec: DnsDnssec::Off,
             interface: None,
             servers: vec![server(DnsTransport::Https, "8.8.8.8", None)],
         };
         let conf = forwarder_config(&group, &[]).unwrap();
         assert!(!conf.contains("interface"));
+        assert!(!conf.contains("dnssec"));
         assert!(conf.contains(r#""method": "fastest""#));
         assert!(!conf.contains("name"));
     }
@@ -406,6 +426,7 @@ mod tests {
             name: "system".into(),
             port: 5300,
             method: DnsMethod::Fastest,
+            dnssec: DnsDnssec::Off,
             interface: None,
             servers: vec![DnsListServer {
                 stamp: Some(QUAD9.into()),

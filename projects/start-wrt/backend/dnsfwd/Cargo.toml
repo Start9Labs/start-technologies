@@ -16,7 +16,12 @@ path = "src/main.rs"
 dnscrypt = { path = "../dnscrypt", default-features = false }
 futures-util = "0.3"
 # Must match start-core's pin, like startwrt-core's hickory-server.
-hickory-net = { version = "0.26.1", features = ["tls-ring", "https-ring", "webpki-roots"] }
+hickory-net = { version = "0.26.1", features = [
+  "dnssec-ring",
+  "https-ring",
+  "tls-ring",
+  "webpki-roots",
+] }
 hickory-proto = "0.26.1"
 rand = "0.9.1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
@@ -26,3 +31,6 @@ socket2 = { version = "0.6.0", features = ["all"] }
 tokio = { version = "1.41.1", features = ["io-util", "macros", "net", "rt", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+time = "0.3"

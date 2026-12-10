@@ -152,6 +152,16 @@ export type DeviceStatus = z.output<typeof schemas.DeviceStatus>
 export type DeviceUpdateReqInput = z.input<typeof schemas.DeviceUpdateReq>
 export type DirGetArgsInput = z.input<typeof schemas.DirGetArgs>
 export type DiskState = z.output<typeof schemas.DiskState>
+
+/**
+ * What a list's forwarder does with answers whose DNSSEC signatures fail.
+ */
+export type DnsDnssec = z.output<typeof schemas.DnsDnssec>
+
+/**
+ * What a list's forwarder does with answers whose DNSSEC signatures fail.
+ */
+export type DnsDnssecInput = z.input<typeof schemas.DnsDnssec>
 export type DnsMethod = z.output<typeof schemas.DnsMethod>
 export type DnsMethodInput = z.input<typeof schemas.DnsMethod>
 export type DnsMode = z.output<typeof schemas.DnsMode>
