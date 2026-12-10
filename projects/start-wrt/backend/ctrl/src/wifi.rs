@@ -1395,6 +1395,12 @@ pub(crate) fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
             ErrorKind::InvalidValue,
         )
     })?;
+    if h > 23 || m > 59 {
+        return Err(Error::new(
+            eyre!("time out of range: {s:?}"),
+            ErrorKind::InvalidValue,
+        ));
+    }
     Ok((h, m))
 }
 
@@ -3649,12 +3655,14 @@ config wifi-iface 'default_radio1'
     }
 
     #[test]
-    fn test_windows_to_minutes_drops_unparseable_times() {
-        let good = ("09:00".to_string(), "17:00".to_string(), mask(&[1]));
-        let bad = ("9".to_string(), "17:00".to_string(), mask(&[2]));
+    fn test_windows_to_minutes_drops_invalid_times() {
+        let good = ("00:00".to_string(), "23:59".to_string(), mask(&[1]));
+        let malformed = ("9".to_string(), "17:00".to_string(), mask(&[2]));
+        let bad_hour = ("09:00".to_string(), "24:00".to_string(), mask(&[2]));
+        let bad_minute = ("09:60".to_string(), "17:00".to_string(), mask(&[2]));
         assert_eq!(
-            windows_to_minutes(&[good, bad]),
-            vec![(9 * 60, 17 * 60, mask(&[1]))]
+            windows_to_minutes(&[good, malformed, bad_hour, bad_minute]),
+            vec![(0, 23 * 60 + 59, mask(&[1]))]
         );
     }
 
