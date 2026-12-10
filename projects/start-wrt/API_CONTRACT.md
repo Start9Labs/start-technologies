@@ -2230,26 +2230,9 @@ Internal endpoint, **not called from the frontend**. Applies every profile's
 WAN schedule for the current time, exactly as `profiles.schedule-set` does after
 saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
 rule for all protocols toward its egress zone, placed ahead of the profile's
-Whitelist and Blacklist rules, and the guard's two MARK rules after it:
-`schedmark_<interface>_out` from the profile's zone to the egress zone (mark
-`0x4000`) and `schedmark_<interface>_in` back (mark `0x8000`). fw4 drops a
-MARK rule's device match on a zone without a device, so the guard is written
-only while netifd's interface dump gives both zones one; without that dump each
-blackout keeps the guard it has. fw4 loads the MARK rules into `mangle_forward`,
-ahead of flow offload and the established accept, where
-`chain-post/mangle_forward/10-startwrt-blackout-guard.nft` ends each connection
-the profile opened at its next marked packet: TCP with a reset to that packet's
-sender, other protocols by rejecting the profile's packets and dropping the
-replies. The reload that loads the MARK rules also recreates the flowtable, so
-an offloaded connection reaches the guard at its next packet. Every other `sched_` and `schedmark_` section is removed.
-Resyncs the hairpin projections when something changed, then reloads the
-firewall when something changed or fw4's loaded ruleset does not hold the
-schedule: each blackout rule rejecting all protocols ahead of any accept toward
-its egress zone, each guard's MARK rules bound to a device on both sides, and
-no blackout rule of a profile outside its window.
-The WAN-schedule crontab runs it at every window boundary, and the
-`99-startwrt-wan-schedule` hotplug hook whenever an interface comes up, changes
-or goes down while a blackout is active. Runs in the CLI
+Whitelist and Blacklist rules; every other `sched_` rule is removed. Resyncs
+the hairpin projections and reloads the firewall only when something changed.
+The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
 process against `/etc/config` (no `with_call_remote`).
 
 ```rust
@@ -2825,7 +2808,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `profiles.edit`                     | Profiles        | CLI editor                  |
 | `profiles.schedule-get`             | Profiles        |                             |
 | `profiles.schedule-set`             | Profiles        |                             |
-| `profiles.schedule-apply`           | Profiles        | Internal, cron and hotplug  |
+| `profiles.schedule-apply`           | Profiles        | Internal, WAN-schedule cron |
 | `ssh-keys.list`                     | SSH Keys        |                             |
 | `ssh-keys.add`                      | SSH Keys        |                             |
 | `ssh-keys.delete`                   | SSH Keys        |                             |

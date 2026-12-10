@@ -76,7 +76,7 @@ profiles
   ├─ list / get / create / set / delete / edit
   ├─ schedule-get       # WAN access schedules per profile
   ├─ schedule-set
-  └─ schedule-apply     # Run by cron at each window boundary and by hotplug
+  └─ schedule-apply     # Run by cron at each window boundary
 
 ethernet
   ├─ get                # Port-to-profile mapping

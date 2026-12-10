@@ -1507,7 +1507,7 @@ const CHAIN_SECTION_PREFIXES: [&str; 8] = [
 ];
 /// The firewall mark bits holding a chain id. Disjoint from the DNAT-return
 /// mark (0x80) and the SNI divert mark (0x540001).
-pub(crate) const CHAIN_MARK_MASK: u32 = 0xff00_0000;
+const CHAIN_MARK_MASK: u32 = 0xff00_0000;
 const CHAIN_MARK_SHIFT: u32 = 24;
 /// Chain id N routes through table CHAIN_TABLE_BASE + N, clear of profile
 /// VLAN tables (≤ 4094) and the SNI divert table (5344).

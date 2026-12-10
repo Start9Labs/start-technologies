@@ -61,11 +61,4 @@ for f in "$PROJECT_DIR"/backend/nftables/chain-pre/*/*.nft; do
     cp "$f" "${FILES_DIR}/usr/share/nftables.d/chain-pre/$chain/$(basename "$f")"
 done
 
-# fw4 auto-includes these at the bottom of the fw4 chain their directory names.
-for f in "$PROJECT_DIR"/backend/nftables/chain-post/*/*.nft; do
-    chain=$(basename "$(dirname "$f")")
-    mkdir -p "${FILES_DIR}/usr/share/nftables.d/chain-post/$chain"
-    cp "$f" "${FILES_DIR}/usr/share/nftables.d/chain-post/$chain/$(basename "$f")"
-done
-
 echo "==> Staging complete."

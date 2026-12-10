@@ -40,10 +40,6 @@ const EFFECTS: &[(&str, &str)] = &[
         "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
         "stops the router sending mDNS (local device discovery) out the WAN",
     ),
-    (
-        "chain-post/mangle_forward/10-startwrt-blackout-guard.nft",
-        "ends the Internet connections a profile has open when its WAN Blackout begins",
-    ),
 ];
 
 fn effect(include: &Path) -> String {
