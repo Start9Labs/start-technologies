@@ -82,11 +82,10 @@ constructs one during deserialization.
 - **`arena`** selects arena allocations for `OrdValue` collection nodes and string values on Linux.
   `Value`, interned keys, and number strings keep their default allocation. `arena::init` selects
   file backing before the first allocation; the first successful call fixes the directory. It
-  checks the opened file's filesystem and rejects Btrfs or inspection failure before publishing
-  the file. The caller provides disposable scratch storage independently of persistent database
-  storage. Without initialization, allocation is anonymous. Each segment that cannot reserve
-  and map file space also falls back to anonymous memory. The unlinked file and its mapped
-  segments live until process exit and hold no persistent database state.
+  checks the opened file for the ext-family filesystem type before publishing it. The caller
+  provides a separately mounted, disposable ext4 volume. Without initialization, allocation is
+  anonymous. Each segment that cannot reserve and map file space also falls back to anonymous
+  memory. The unlinked file and its mapped segments live until process exit.
 
 Both features are off by default. RPC owns `Value`'s `unknown` and `InOMap`'s map bridges in its `ts`
 consumer, using a one-way dependency on this crate.

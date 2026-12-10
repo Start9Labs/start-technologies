@@ -52,9 +52,9 @@ let back: Config = from_value(v).unwrap();
 ## Features
 
 - `arbitrary` — proptest `Arbitrary` impl and value/number/array/object strategies (off by default).
-- `arena` — experimental Linux allocation for `OrdValue` collection nodes and strings. Call
-  `arena::init` with a disposable non-Btrfs scratch directory before creating values to enable
-  file backing. Omitted initialization uses anonymous memory; file admission rejects Btrfs.
+- `arena` — experimental Linux allocation for `OrdValue` collection nodes and strings (off by
+  default). Call `arena::init` with a dedicated ext4 scratch directory before creating values to
+  enable file backing. Omitted initialization uses anonymous memory.
 
 Enable `rpc-toolkit/ts` for consumer-owned `Value` and `OrdValue` (`unknown`) and `InOMap` (map)
 bridges; this crate does not depend on that consumer.

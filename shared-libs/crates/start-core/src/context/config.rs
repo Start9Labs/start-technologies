@@ -312,7 +312,7 @@ pub struct ServerConfig {
     pub socks_listen: Option<SocketAddr>,
     #[arg(long, help = "help.arg.revision-cache-size")]
     pub revision_cache_size: Option<usize>,
-    /// Disposable non-Btrfs scratch storage for experimental database value paging.
+    /// A directory on a dedicated ext4 scratch volume for experimental database value paging.
     /// Omitted or rejected storage retains anonymous allocation.
     #[cfg(all(feature = "db_arena", target_os = "linux"))]
     #[arg(long, help = "help.arg.db-arena-dir")]

@@ -70,3 +70,4 @@ cargo build -p imbl-value --features arbitrary  # build with the proptest strate
 Run `cargo test -p imbl-value --features arbitrary` when changing proptest strategies.
 Public API or serialization changes also need checks of affected consumers:
 `patch-db`, `json-patch`, `json-ptr`, `jsonpath_lib`, `rpc-toolkit`, and `start-core`.
+The ignored file-backed integration test requires `TMPDIR` on disposable ext4 storage.

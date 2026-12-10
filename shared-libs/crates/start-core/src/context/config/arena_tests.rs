@@ -50,6 +50,7 @@ fn missing_option_uses_anonymous_memory() {
 }
 
 #[test]
+#[ignore = "requires disposable ext4 scratch storage in TMPDIR"]
 fn explicit_scratch_survives_repeated_initialization() {
     let dir = tempfile::tempdir().unwrap();
     run_worker("file", Some(dir.path()));
