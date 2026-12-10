@@ -22,6 +22,7 @@ use crate::db::model::package::{
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::error::ErrorData;
 use crate::install::PKG_ARCHIVE_DIR;
+use crate::lxc::slot::ContainerSlot;
 use crate::notifications::{NotificationLevel, notify};
 use crate::prelude::*;
 use crate::progress::{FullProgressTracker, PhaseProgressTrackerHandle, ProgressTrackerWriter};
@@ -157,7 +158,7 @@ impl ServiceMap {
             shutdown_err = service.shutdown(None).await;
         }
         match Service::load(ctx, id, disposition).await {
-            Ok(s) => {
+            Ok(Some(loaded)) => {
                 ctx.db
                     .mutate(|db| {
                         if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
@@ -167,8 +168,9 @@ impl ServiceMap {
                     })
                     .await
                     .result?;
-                *service = s.into();
+                *service = Some(loaded);
             }
+            Ok(None) => {}
             Err(e) => {
                 tracing::error!("Error loading service: {e}");
                 tracing::debug!("{e:?}");
@@ -230,14 +232,20 @@ impl ServiceMap {
         }
         let developer_key = s9pk.as_archive().signer();
         let mut service = self.get_mut(&id).await;
-        if recovery_source.is_some() && service.is_some() {
+        let restoring = recovery_source.is_some();
+        let has_slot = ContainerSlot::check_install_capacity(
+            ctx.db.peek().await.as_public().as_package_data(),
+            &id,
+        )?
+        .is_some();
+        if restoring && has_slot {
             return Err(Error::new(
                 eyre!("{}", t!("backup.restore.package-installed", id = &*id)),
                 ErrorKind::InvalidRequest,
             ));
         }
         // Fail before the download and before the service is quiesced.
-        if recovery_source.is_none() {
+        if !restoring {
             if let Some(prev) = &*service {
                 if let Some(data_ver) = get_data_version(&id).await? {
                     uninit_target(
@@ -249,17 +257,14 @@ impl ServiceMap {
             }
         }
         let size = s9pk.size();
-        let op_name = if recovery_source.is_none() {
-            if service.is_none() {
-                "Installing"
-            } else {
-                "Updating"
-            }
-        } else {
+        let op_name = if restoring {
             "Restoring"
+        } else if has_slot {
+            "Updating"
+        } else {
+            "Installing"
         };
         let mut finalization_progress = progress.add_phase(op_name.into(), Some(50));
-        let restoring = recovery_source.is_some();
         if !restoring {
             crate::volume::InstallBackup::of(&id).begin().await?;
         }
@@ -304,6 +309,8 @@ impl ServiceMap {
                                         progress: install_progress,
                                     },
                                 };
+                                let container_slot =
+                                    ContainerSlot::allocate(db.as_public().as_package_data())?;
                                 db.as_public_mut().as_package_data_mut().insert(
                                     &id,
                                     &PackageDataEntry {
@@ -313,6 +320,7 @@ impl ServiceMap {
                                             PackageState::Installing(installing)
                                         },
                                         s9pk: installed_path,
+                                        container_slot,
                                         status_info: StatusInfo::default(),
                                         registry,
                                         developer_key: Der64::new(developer_key),
@@ -463,7 +471,7 @@ impl ServiceMap {
         .boxed())
     }
 
-    /// This is ran during the cleanup, so when we are uninstalling the service
+    /// Reinstall waits for managed uninstall cleanup.
     #[instrument(skip_all)]
     pub async fn uninstall(
         &self,
@@ -499,21 +507,17 @@ impl ServiceMap {
             ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), "Uninstall", None)
                 .handle_last(async move {
                     if let Some(service) = guard.take() {
-                        let res = service.uninstall(ExitParams::uninstall(), force).await;
-                        drop(guard);
-                        res?.await
+                        service
+                            .uninstall(ExitParams::uninstall(), force)
+                            .await?
+                            .await
+                    } else if force {
+                        super::uninstall::cleanup(&ctx, &id, false).await
                     } else {
-                        if force {
-                            super::uninstall::cleanup(&ctx, &id, false).await?;
-                            Ok(())
-                        } else {
-                            Err(Error::new(
-                                eyre!(
-                                    "service {id} failed to initialize - cannot remove gracefully"
-                                ),
-                                ErrorKind::Uninitialized,
-                            ))
-                        }
+                        Err(Error::new(
+                            eyre!("service {id} failed to initialize - cannot remove gracefully"),
+                            ErrorKind::Uninitialized,
+                        ))
                     }
                 })
                 .await?;

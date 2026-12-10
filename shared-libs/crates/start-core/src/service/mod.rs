@@ -24,7 +24,7 @@ use url::Url;
 
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::package::{
-    InstalledState, ManifestPreference, PackageState, PackageStateMatchModelRef, UpdatingState,
+    InstalledState, PackageState, PackageStateMatchModelRef, UpdatingState,
 };
 use crate::disk::mount::filesystem::ReadOnly;
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard};
@@ -472,9 +472,17 @@ impl Service {
         event_id: Guid,
         path: PathBuf,
     ) -> Result<(), Error> {
-        let container =
-            PersistentContainer::new_backup(&seed.ctx, seed.persistent_container.s9pk.clone())
-                .await?;
+        let namespace_owner = seed
+            .persistent_container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?;
+        let container = PersistentContainer::new_backup(
+            &seed.ctx,
+            seed.persistent_container.s9pk.clone(),
+            namespace_owner,
+        )
+        .await?;
         let backup =
             Self::from_container(seed.ctx.clone(), container, seed.backup_phase.clone(), None);
         let result = async {
@@ -678,70 +686,37 @@ impl Service {
                 }
             }
             PackageStateMatchModelRef::Removing(_) | PackageStateMatchModelRef::Restoring(_) => {
-                if let Ok(s9pk) = S9pk::open(s9pk_path, Some(id)).await.map_err(|e| {
-                    tracing::error!("Error opening s9pk for removal: {e}");
-                    tracing::debug!("{e:?}")
-                }) {
-                    let err_state = |e: Error| async move {
-                        let e = e.into();
-                        ctx.db
-                            .mutate(move |db| {
-                                if let Some(pde) =
-                                    db.as_public_mut().as_package_data_mut().as_idx_mut(&id)
-                                {
-                                    pde.as_state_info_mut().map_mutate(|s| {
-                                        Ok(PackageState::Installed(InstalledState {
-                                            manifest: s
-                                                .as_manifest(ManifestPreference::Old)
-                                                .clone(),
-                                        }))
-                                    })?;
-                                    pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                                }
-                                Ok(())
-                            })
-                            .await
-                            .result
-                    };
-                    match Self::new(
-                        ctx.clone(),
-                        s9pk,
-                        Guid::new(),
-                        None,
-                        None::<MountGuard>,
-                        None,
-                    )
+                let error = match S9pk::open(s9pk_path, Some(id)).await {
+                    Ok(s9pk) => match async {
+                        Self::new(
+                            ctx.clone(),
+                            s9pk,
+                            Guid::new(),
+                            None,
+                            None::<MountGuard>,
+                            None,
+                        )
+                        .await?
+                        .uninstall(ExitParams::uninstall(), false)
+                        .await?
+                        .await
+                    }
                     .await
                     {
-                        Ok(service) => match async {
-                            service
-                                .uninstall(ExitParams::uninstall(), false)
-                                .await?
-                                .await
-                        }
-                        .await
-                        {
-                            Err(e) => {
-                                tracing::error!("Error uninstalling service: {e}");
-                                tracing::debug!("{e:?}");
-                                err_state(e).await?;
-                            }
-                            Ok(()) => return Ok(None),
-                        },
+                        Ok(()) => return Ok(None),
                         Err(e) => {
-                            tracing::error!("Error loading service for removal: {e}");
+                            tracing::error!("Error resuming removal of {id}: {e}");
                             tracing::debug!("{e:?}");
-                            err_state(e).await?;
+                            Some(e.into())
                         }
+                    },
+                    Err(e) => {
+                        tracing::error!("Error opening s9pk for removal: {e}");
+                        tracing::debug!("{e:?}");
+                        None
                     }
-                }
-
-                if disposition == LoadDisposition::Retry
-                    || matches!(state, PackageStateMatchModelRef::Restoring(_))
-                {
-                    cleanup(ctx, id, false).await?;
-                }
-
+                };
+                uninstall::recover_failed_removal(ctx, id, disposition, error).await?;
                 Ok(None)
             }
             PackageStateMatchModelRef::Installed(_) => {

@@ -243,13 +243,20 @@ impl PersistedLayer {
             &container.s9pk.as_manifest().id,
             &self.dir.volume_id,
         );
-        self.prepare_on(&data, view)
+        let creator_id = container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .slot()
+            .host_root();
+        self.prepare_on(&data, view, creator_id)
     }
 
     fn prepare_on(
         &self,
         volume_data: &Path,
         volume_view: &Path,
+        creator_id: u32,
     ) -> Result<PersistentOverlayUpper, Error> {
         // Host root cannot create directories through the volume's idmap.
         let unmapped = confined_fs::Dir::open(volume_data)?;
@@ -259,7 +266,7 @@ impl PersistedLayer {
         Ok(PersistentOverlayUpper {
             upper: pin_volume_directory(&view, &self.dir.path)?,
             work: pin_volume_directory(&view, &self.work)?,
-            creator_id: crate::lxc::BASE_IDMAP.to_id,
+            creator_id,
         })
     }
 }
@@ -351,6 +358,7 @@ pub async fn create_subcontainer_fs(
             )
         })?;
         let container_guid = &lxc_container.guid;
+        let host_root = lxc_container.slot().host_root();
         let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
         let rel = Path::new("media/startos/subcontainers").join(guid.as_ref());
         let container_mountpoint = Path::new("/").join(&rel);
@@ -429,7 +437,7 @@ pub async fn create_subcontainer_fs(
         );
         let overlay = tokio::task::spawn_blocking(move || {
             let root = confined_fs::Dir::open(overlay.path())?;
-            let id = crate::lxc::BASE_IDMAP.to_id;
+            let id = host_root;
             let populate = move || {
                 write_identity(&root, (id, id), &hostname, &hosts).with_kind(ErrorKind::Filesystem)
             };
@@ -541,7 +549,15 @@ mod volume_path_tests {
             .persisted_layer()
             .unwrap()
         };
-        assert!(resolve("alias/upper").prepare_on(root, root).is_err());
+        assert!(
+            resolve("alias/upper")
+                .prepare_on(
+                    root,
+                    root,
+                    crate::lxc::slot::ContainerSlot::new(0).unwrap().host_root()
+                )
+                .is_err()
+        );
         assert_eq!(
             std::fs::read_dir(root.join(OVERLAY_WORK_DIR))
                 .unwrap()
@@ -551,9 +567,25 @@ mod volume_path_tests {
 
         let layer = resolve("data");
         symlink("../data", root.join(&layer.work)).unwrap();
-        assert!(layer.prepare_on(root, root).is_err());
+        assert!(
+            layer
+                .prepare_on(
+                    root,
+                    root,
+                    crate::lxc::slot::ContainerSlot::new(0).unwrap().host_root()
+                )
+                .is_err()
+        );
         std::fs::remove_file(root.join(&layer.work)).unwrap();
-        assert!(layer.prepare_on(root, root).is_ok());
+        assert!(
+            layer
+                .prepare_on(
+                    root,
+                    root,
+                    crate::lxc::slot::ContainerSlot::new(0).unwrap().host_root()
+                )
+                .is_ok()
+        );
     }
 }
 
@@ -565,7 +597,8 @@ mod tests {
     use super::*;
     use crate::disk::mount::filesystem::ReadOnly;
     use crate::disk::mount::filesystem::bind::Bind;
-    use crate::lxc::{BASE_IDMAP, service_filesystem};
+    use crate::lxc::service_filesystem;
+    use crate::lxc::slot::ContainerSlot;
 
     #[tokio::test]
     #[ignore = "requires root, a private mount namespace, BTRFS_TEST_VOLUMES_DIR and STARTOS_TEST_USERNS_HELPER"]
@@ -579,7 +612,11 @@ mod tests {
         std::fs::write(base.join("removed"), b"image").unwrap();
 
         let view = ConfinedMount::mount(
-            &service_filesystem(Bind::new(&volume), &[]),
+            &service_filesystem(
+                Bind::new(&volume),
+                ContainerSlot::new(0).unwrap().idmap(),
+                &[],
+            ),
             &root,
             Path::new("volume-view"),
             ReadWrite,
@@ -588,7 +625,11 @@ mod tests {
         .unwrap();
         let image = Arc::new(
             ConfinedMount::mount(
-                &service_filesystem(Bind::new(&base), &[]),
+                &service_filesystem(
+                    Bind::new(&base),
+                    ContainerSlot::new(0).unwrap().idmap(),
+                    &[],
+                ),
                 &root,
                 Path::new("image-view"),
                 ReadOnly,
@@ -612,7 +653,13 @@ mod tests {
         }
         .persisted_layer()
         .unwrap();
-        let upper = layer.prepare_on(&volume, view.path()).unwrap();
+        let upper = layer
+            .prepare_on(
+                &volume,
+                view.path(),
+                ContainerSlot::new(0).unwrap().host_root(),
+            )
+            .unwrap();
         let lease: MountLease = claims.claim(&package, &[], Some(&layer.dir)).unwrap();
         let writer = OverlayGuard::mount_pinned_layers::<&Path>(
             Vec::new(),
@@ -634,7 +681,7 @@ mod tests {
         .await
         .unwrap();
         let path = writer.path().to_owned();
-        let id = BASE_IDMAP.to_id;
+        let id = ContainerSlot::new(0).unwrap().host_root();
         with_fs_ids(id, id, move || {
             write_identity(
                 &confined_fs::Dir::open(&path)?,

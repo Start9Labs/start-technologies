@@ -22,6 +22,7 @@ What StartOS defends against. The positions shared by every product, and the mea
 - **A malicious or compromised service.** StartOS isolates each service in its own container. Code in a service must not:
   - gain root on the host or control of the server;
   - act on the host or on other services through the effects API beyond the permissions of the calling service;
+  - connect to another service over the container network except through a StartOS forward governed by the destination binding's policy;
   - access another service's filesystem except through a dependency mount, confined to the mounted volume path and the access mode it was mounted with;
   - obtain a new [shared-volume mount](docs/src/shared-volumes.md#grant-service-access) without an owner grant to the calling service, or exceed the granted source or access mode. Revocation does not guarantee that previously opened handles stop working.
 - **A malicious website in the owner's browser.** Cross-site requests, DNS rebinding and other browser-borne attacks must not act on the server or its services with the owner's authority.
@@ -42,4 +43,3 @@ What StartOS defends against. The positions shared by every product, and the mea
 
 - **Signed OS update metadata.** Update images are signed. Binding the signature to the version and platform it is published under is planned; until then, which signed image a registry offers as which version is not a guarantee.
 - **Owner grants for dependency mounts.** Which other package's volumes a service may mount is to be gated on an owner grant. Until then, the choice of volume is not a boundary.
-- **Network isolation between service containers.** Until it ships, a service reaching another service over the container network does not cross a boundary.
