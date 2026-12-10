@@ -257,6 +257,19 @@ impl StatusObservation {
     }
 }
 
+/// Access points reporting an unreadable payload format the earlier registry did not record.
+pub(crate) fn began_needing_update<'a>(
+    before: &'a [AccessPoint],
+    after: &'a [AccessPoint],
+) -> impl Iterator<Item = &'a AccessPoint> + 'a {
+    after.iter().filter(|ap| {
+        ap.needs_update
+            && !before
+                .iter()
+                .any(|b| b.name == ap.name && b.public_key == ap.public_key && b.needs_update)
+    })
+}
+
 fn set_observed<T: PartialEq>(field: &mut T, value: T) -> bool {
     if *field == value {
         return false;
@@ -523,6 +536,40 @@ mod tests {
         }];
         assert!(!observe().merge(&mut replaced));
         assert_eq!(replaced[0].generation_applied, 0);
+    }
+
+    #[test]
+    fn needing_an_update_is_reported_once_when_it_begins() {
+        let observe = |needs_update| StatusObservation {
+            name: "s1".into(),
+            public_key: "k".into(),
+            status: TunnelStatus {
+                needs_update,
+                ..Default::default()
+            },
+        };
+        let before = [ap()];
+        let mut after = before.clone();
+        assert!(observe(true).merge(&mut after));
+        let began: Vec<&str> = began_needing_update(&before, &after)
+            .map(|ap| ap.name.as_str())
+            .collect();
+        assert_eq!(began, ["s1"]);
+
+        let still = after.clone();
+        observe(true).merge(&mut after);
+        assert_eq!(began_needing_update(&still, &after).count(), 0);
+
+        let readopted = [AccessPoint {
+            public_key: "new".into(),
+            needs_update: true,
+            ..ap()
+        }];
+        assert_eq!(began_needing_update(&still, &readopted).count(), 1);
+
+        let updated = after.clone();
+        observe(false).merge(&mut after);
+        assert_eq!(began_needing_update(&updated, &after).count(), 0);
     }
 
     #[test]

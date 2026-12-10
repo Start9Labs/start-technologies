@@ -2644,7 +2644,8 @@ an order pending or an image in progress, `failed` on failure), `platform` its b
 `{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
 from the current daemon and adoption. `cause` is `restart`, `softwareRestart`, `lostMainRouter`,
 `notApplied` or `needsUpdate`. An adopted unit's first interval after a reboot starts at boot; after
-a daemon restart it starts at daemon startup. Activity commits each received report with its cursor;
+a daemon restart it starts at daemon startup. Activity commits each received report with its cursor,
+and the main router records there when an access point's `needsUpdate` first turns true;
 `AccessPoint.interruptionsSeen` is the last checkpoint carried in the registry),
 `release` (the main router has forgotten this access point), `update` (params `{ targetVersion, asset }`,
 the image's signed registry metadata: refused unless its signatures check; the image follows as

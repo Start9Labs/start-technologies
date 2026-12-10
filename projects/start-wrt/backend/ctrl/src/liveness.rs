@@ -353,13 +353,19 @@ impl MainSide {
         };
         let _guard = access_points::REGISTRY_LOCK.lock().await;
         let mut fresh = access_points::load_registry();
+        let before = fresh.clone();
         let mut merged = false;
         for observation in observations {
             merged |= observation.merge(&mut fresh);
         }
         if merged {
-            if let Err(e) = access_points::persist_registry(&fresh).await {
-                tracing::error!("liveness: registry not saved: {e}");
+            match access_points::persist_registry(&fresh).await {
+                Ok(()) => {
+                    for ap in crate::sync::began_needing_update(&before, &fresh) {
+                        crate::activity::record_ap_needs_update(&ap.name);
+                    }
+                }
+                Err(e) => tracing::error!("liveness: registry not saved: {e}"),
             }
         }
     }

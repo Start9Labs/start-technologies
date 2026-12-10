@@ -251,6 +251,19 @@ fn append_ap_interruptions(
     Ok((mark, summaries))
 }
 
+/// An access point's own report of this interval does not survive its update.
+pub(crate) fn record_ap_needs_update(name: &str) {
+    log(
+        AP_CATEGORY,
+        INTERRUPTION_ACTION,
+        false,
+        &format!(
+            "Access point '{name}' needs a firmware update and is not serving until it is updated"
+        ),
+        None,
+    );
+}
+
 pub(crate) fn forget_ap_cursor(name: &str) {
     if let Ok(conn) = db() {
         let _ = conn.execute("DELETE FROM ap_interruption_cursor WHERE name = ?1", [name]);
