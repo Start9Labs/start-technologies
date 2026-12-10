@@ -163,7 +163,10 @@ mod tests {
         database.public.package_data.0.insert(
             package_id.clone(),
             PackageDataEntry {
-                state_info: PackageState::Removing(RemovingState { manifest, keep_data }),
+                state_info: PackageState::Removing(RemovingState {
+                    manifest,
+                    keep_data,
+                }),
                 s9pk: Path::new("/archive/service.s9pk").into(),
                 status_info: Default::default(),
                 registry: None,
