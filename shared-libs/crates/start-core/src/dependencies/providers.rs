@@ -1278,11 +1278,12 @@ mod tests {
         let mut packages = packages();
         assert!(resolve(&packages).provider_id.is_some());
         let provider = packages.0.get_mut("provider").unwrap();
-        provider.state_info = PackageState::Removing(crate::db::model::package::InstalledState {
+        provider.state_info = PackageState::Removing(crate::db::model::package::RemovingState {
             manifest: provider
                 .state_info
                 .as_manifest(ManifestPreference::Old)
                 .clone(),
+            keep_data: false,
         });
         assert!(resolve(&packages).provider_id.is_none());
     }

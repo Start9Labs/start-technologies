@@ -1882,6 +1882,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       provider.stateInfo = {
         state: 'removing',
         manifest: getManifest(provider),
+        keepData: params.soft ?? false,
       }
       const patch: Operation<T.PackageDataEntry>[] = [
         {
