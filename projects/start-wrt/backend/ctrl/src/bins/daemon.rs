@@ -38,9 +38,8 @@ fn ndjson_error(message: &str) -> Response<Body> {
 
 async fn plaintext_continuation_handler(
     axum::extract::Path(guid): axum::extract::Path<String>,
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: rpc_toolkit::RpcWebSocketUpgrade,
     Extension(continuations): Extension<Arc<RpcContinuations>>,
-    progress: Option<Extension<rpc_toolkit::WriteProgress>>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -48,13 +47,8 @@ async fn plaintext_continuation_handler(
     let Some(guid) = continuations::Guid::from(&guid) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    startos::middleware::auth::session::redeem_plaintext_continuation(
-        &continuations,
-        guid,
-        ws,
-        progress,
-    )
-    .await
+    startos::middleware::auth::session::redeem_plaintext_continuation(&continuations, guid, ws)
+        .await
 }
 
 async fn encrypted_continuation_handler(

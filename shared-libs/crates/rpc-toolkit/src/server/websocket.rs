@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message};
 use axum::extract::{FromRequestParts, Request};
 use axum::handler::Handler;
 use axum::response::{IntoResponse, Response};
@@ -18,7 +18,7 @@ use tokio_stream::StreamMap;
 use yajrc::{Id, RpcError};
 
 use super::rpcstream::{stream_event, ResponseEvents, RPCSTREAM_CANCELLED_ERROR};
-use super::write_stall::{WriteProgress, WriteStallTimeout};
+use super::websocket_upgrade::{RpcWebSocketUpgrade, WebSocketConfig};
 use crate::util::{invalid_request, parse_error};
 use crate::{
     Context, DynMiddleware, HttpServer, RpcRequest, RpcResponse, RpcStream, Server,
@@ -37,7 +37,7 @@ pub struct WebSocketOptions {
     pub stream_buffer_capacity: NonZeroUsize,
     /// Maximum inbound logical message size; also bounds raw frames without an upgrader.
     pub max_message_size: NonZeroUsize,
-    /// Longest a socket write may go without progress; see [`WriteStallTimeout`].
+    /// Longest a socket write may go without its upgraded stream accepting bytes.
     pub send_timeout: Duration,
 }
 
@@ -172,7 +172,7 @@ impl<C: Context> WebSocketServer<C> {
                     Err(response) => return response,
                 };
             let (mut parts, _) = request.into_parts();
-            let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            let upgrade = match RpcWebSocketUpgrade::from_request_parts(&mut parts, &()).await {
                 Ok(upgrade) => upgrade,
                 Err(error) => return error.into_response(),
             };
@@ -183,12 +183,13 @@ impl<C: Context> WebSocketServer<C> {
             let wire_limit = server.upgrader.as_ref().map_or(logical_limit, |upgrader| {
                 upgrader.max_wire_message_size(logical_limit)
             });
-            let mut response = upgrade
+            let config = WebSocketConfig::default()
                 .read_buffer_size(2048)
                 .write_buffer_size(0)
-                .max_message_size(wire_limit.get())
-                .max_frame_size(wire_limit.get())
-                .on_upgrade(move |socket| {
+                .max_message_size(Some(wire_limit.get()))
+                .max_frame_size(Some(wire_limit.get()));
+            let mut response =
+                upgrade.on_upgrade(config, Some(server.options.send_timeout), move |socket| {
                     server.run_connection(socket, socket_context, parts, socket_middleware)
                 });
             HttpServer::<C>::finish_http_response(&context, &mut middleware, &mut response).await;
@@ -199,7 +200,7 @@ impl<C: Context> WebSocketServer<C> {
 
     async fn run_connection(
         self,
-        socket: WebSocket,
+        socket: BoxWebSocket,
         context: Arc<C>,
         parts: axum::http::request::Parts,
         middleware: Vector<DynMiddleware<C>>,
@@ -212,13 +213,7 @@ impl<C: Context> WebSocketServer<C> {
         let cancellation = upgrader
             .as_ref()
             .and_then(|upgrader| upgrader.cancellation(&parts));
-        let progress = parts.extensions.get::<WriteProgress>().cloned();
         let connection = async move {
-            let mut socket = WriteStallTimeout::new(socket, options.send_timeout);
-            if let Some(progress) = progress {
-                socket = socket.with_progress(progress);
-            }
-            let socket: BoxWebSocket = Box::new(socket);
             let admitted = match upgrader {
                 Some(upgrader) => {
                     let Ok(admitted) = upgrader

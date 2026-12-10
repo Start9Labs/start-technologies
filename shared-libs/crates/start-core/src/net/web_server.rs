@@ -435,7 +435,6 @@ where
             struct SwappableRouter<M> {
                 router: tokio::sync::watch::Receiver<Router>,
                 metadata: M,
-                progress: rpc_toolkit::WriteProgress,
             }
             impl<M: for<'a> Visit<ExtensionVisitor<'a>> + Send + Sync + 'static>
                 hyper::service::Service<hyper::Request<hyper::body::Incoming>>
@@ -457,7 +456,6 @@ where
                     self.metadata
                         .visit(&mut ExtensionVisitor(req.extensions_mut()));
 
-                    req.extensions_mut().insert(self.progress.clone());
                     let mut epoch = self.router.clone();
                     let mut router = epoch.borrow_and_update().clone();
                     req.extensions_mut().insert(RouterEpoch(epoch));
@@ -490,18 +488,13 @@ where
                     for _ in 0..5 {
                         if let Err(e) = async {
                             let (metadata, stream) = acceptor.accept().await?;
-                            let progress = rpc_toolkit::WriteProgress::default();
                             let conn = graceful.watch(
                                 server
                                     .serve_connection_with_upgrades(
-                                        TokioIo::new(rpc_toolkit::ProgressIo::new(
-                                            stream,
-                                            progress.clone(),
-                                        )),
+                                        TokioIo::new(stream),
                                         SwappableRouter {
                                             router: service.clone(),
                                             metadata,
-                                            progress,
                                         },
                                     )
                                     .into_owned(),
