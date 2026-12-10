@@ -125,7 +125,7 @@ fn same_namespace(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> Result<bool, Error> {
     Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
 }
 
-fn open_pidfd(pid: Pid) -> std::io::Result<OwnedFd> {
+pub(super) fn open_pidfd(pid: Pid) -> std::io::Result<OwnedFd> {
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid.as_raw(), 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
@@ -1108,9 +1108,10 @@ pub fn exec(
     let mut stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
+    let stdout_tty = stdout.is_terminal();
     let stderr_tty = force_stderr_tty || stderr.is_terminal();
 
-    let tty = force_tty || (stdin.is_terminal() && stdout.is_terminal());
+    let tty = force_tty || (stdin.is_terminal() && stdout_tty);
 
     let raw = if stdin.is_terminal() && stdout.is_terminal() {
         Some(termion::get_tty()?.into_raw_mode()?)
@@ -1247,10 +1248,14 @@ pub fn exec(
         }
         cmd.arg(&chroot);
         cmd.args(&command);
-        let mut child = cmd
-            .spawn()
-            .map_err(color_eyre::eyre::Report::msg)
-            .with_ctx(|_| (ErrorKind::Filesystem, "spawning child process"))?;
+        let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+        let child = super::output_relay::spawn_captured(
+            cmd,
+            (!stdout_tty).then(|| stdout.as_fd()),
+            (!stderr_tty).then(|| stderr.as_fd()),
+        )
+        .map_err(color_eyre::eyre::Report::msg)
+        .with_ctx(|_| (ErrorKind::Filesystem, "spawning child process"))?;
         send_pid.send(child.id() as i32).unwrap_or_default();
         let exit = child
             .wait()

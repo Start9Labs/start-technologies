@@ -27,6 +27,8 @@ pub const NVIDIA_OVERLAY_GENERIC: &str = "/var/tmp/startos/nvidia-overlay/generi
 
 mod layer_claims;
 #[cfg(target_os = "linux")]
+mod output_relay;
+#[cfg(target_os = "linux")]
 mod sync;
 
 #[cfg(not(target_os = "linux"))]
