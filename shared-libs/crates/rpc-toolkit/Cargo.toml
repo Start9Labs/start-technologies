@@ -29,7 +29,7 @@ ts = [
   "dep:yasi",
 ]
 url = ["ts", "url/serde"]
-websocket = ["axum/ws"]
+websocket = ["axum/ws", "dep:hyper", "dep:hyper-util", "dep:tokio-tungstenite"]
 yajrc = ["ts"]
 
 [dependencies]
@@ -40,7 +40,8 @@ clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"
-# hyper = { version = "1", features = ["server", "http1", "http2", "client"] }
+hyper = { version = "1", optional = true }
+hyper-util = { version = "0.1", optional = true, features = ["tokio"] }
 chrono = { version = "0.4", optional = true, default-features = false, features = [
   "serde",
 ] }
@@ -75,6 +76,9 @@ syn = { version = "=3.0.6", features = [
 thiserror = "2.0"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["io-util", "net"] }
+tokio-tungstenite = { version = "0.29", optional = true, default-features = false, features = [
+  "handshake",
+] }
 tower-service = { version = "0.3", optional = true }
 url = "2"
 visit-rs = { path = "../visit-rs", optional = true, default-features = false, features = [
@@ -84,9 +88,12 @@ yajrc = "0.1"
 yasi = { path = "../yasi", optional = true }
 
 [dev-dependencies]
+axum = { version = "0.8", features = ["http2"] }
+hyper = { version = "1", features = ["client", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 
 [[example]]
 name = "generate_ts"

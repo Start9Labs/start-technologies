@@ -3,14 +3,20 @@ use std::pin::Pin;
 use std::task::{ready, Context as TaskContext, Poll};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::Message;
-use axum::routing::get;
+use axum::routing::{any, get};
 use axum::serve::Listener;
-use axum::{Extension, Router};
+use axum::Router;
 use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
-use rpc_toolkit::{ProgressIo, WebSocketOptions, WriteProgress, WriteStallTimeout};
+use http::{Method, Request, StatusCode, Version};
+use http_body_util::Empty;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::service::TowerToHyperService;
+use rpc_toolkit::{RpcWebSocketUpgrade, WebSocketConfig, WebSocketOptions, WriteStallTimeout};
 use serde_json::json;
-use tokio::io::{duplex, DuplexStream};
+use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, Sleep};
 use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
@@ -104,10 +110,31 @@ async fn a_stalled_write_ends_a_waiting_reader() {
     assert!(read.await.unwrap());
 }
 
-struct DuplexListener(Option<ProgressIo<DuplexStream>>);
+#[tokio::test(start_paused = true)]
+async fn stall_budget_runs_from_the_last_partial_write() {
+    let (writer, mut peer) = duplex(4);
+    let mut writer = WriteStallTimeout::new(writer, TIMEOUT);
+    let sending = writer.write_all(b"abcdefghijkl");
+    tokio::pin!(sending);
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+
+    tokio::time::advance(TIMEOUT / 2).await;
+    let mut read = [0; 4];
+    peer.read_exact(&mut read).await.unwrap();
+    assert_eq!(&read, b"abcd");
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+
+    let tick = Duration::from_millis(1);
+    tokio::time::advance(TIMEOUT - tick).await;
+    assert!(futures::poll!(sending.as_mut()).is_pending());
+    tokio::time::advance(tick).await;
+    assert_eq!(sending.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+struct DuplexListener(Option<DuplexStream>);
 
 impl Listener for DuplexListener {
-    type Io = ProgressIo<DuplexStream>;
+    type Io = DuplexStream;
     type Addr = ();
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -132,14 +159,9 @@ async fn partial_writes_of_one_wire_message_outlast_the_stall_timeout() {
             send_timeout: TIMEOUT,
             ..Default::default()
         });
-    let progress = WriteProgress::default();
-    let app = Router::new()
-        .route("/rpc", get(rpc))
-        .layer(Extension(progress.clone()));
+    let app = Router::new().route("/rpc", get(rpc));
     let _server = ServerGuard(tokio::spawn(async move {
-        axum::serve(DuplexListener(Some(ProgressIo::new(server, progress))), app)
-            .await
-            .unwrap();
+        axum::serve(DuplexListener(Some(server)), app).await.unwrap();
     }));
     let (mut socket, _) = client_async("ws://in-process.test/rpc", client)
         .await
@@ -174,4 +196,78 @@ async fn partial_writes_of_one_wire_message_outlast_the_stall_timeout() {
         }
     }
     panic!("the reply did not complete with continuous write progress");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sibling_http2_responses_do_not_extend_a_stalled_websocket_write() {
+    let (client, server) = duplex(8192);
+    let (complete, mut result) = mpsc::channel(1);
+    let app = Router::new()
+        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/ws",
+            any(move |upgrade: RpcWebSocketUpgrade| async move {
+                upgrade.on_upgrade(
+                    WebSocketConfig::default().write_buffer_size(0),
+                    Some(TIMEOUT),
+                    move |mut socket| async move {
+                        let result = async {
+                            for _ in 0..8 {
+                                socket.send(Message::Binary(vec![0; 4096].into())).await?;
+                            }
+                            Ok::<_, axum::Error>(())
+                        }
+                        .await;
+                        let _ = complete.try_send(result);
+                    },
+                )
+            }),
+        );
+    let _server = ServerGuard(tokio::spawn(async move {
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .enable_connect_protocol()
+            .serve_connection(TokioIo::new(server), TowerToHyperService::new(app))
+            .await
+            .unwrap();
+    }));
+    let (mut sender, driver) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+        .initial_stream_window_size(1024)
+        .handshake(TokioIo::new(client))
+        .await
+        .unwrap();
+    let _client = ServerGuard(tokio::spawn(async move { driver.await.unwrap() }));
+    let health = || {
+        Request::builder()
+            .uri("http://in-process.test/health")
+            .body(Empty::<Bytes>::new())
+            .unwrap()
+    };
+    assert_eq!(
+        sender.send_request(health()).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    sender.ready().await.unwrap();
+    let mut upgrade = Request::builder()
+        .method(Method::CONNECT)
+        .version(Version::HTTP_2)
+        .uri("http://in-process.test/ws")
+        .header("sec-websocket-version", "13")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    upgrade
+        .extensions_mut()
+        .insert(hyper::ext::Protocol::from_static("websocket"));
+    let response = sender.send_request(upgrade).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let _peer = hyper::upgrade::on(response).await.unwrap();
+
+    for _ in 0..4 {
+        tokio::time::sleep(TIMEOUT / 3).await;
+        assert_eq!(
+            sender.send_request(health()).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let error = result.try_recv().unwrap().unwrap_err();
+    assert!(error.to_string().contains("timed out"), "{}", error);
 }

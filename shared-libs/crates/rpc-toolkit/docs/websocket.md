@@ -14,7 +14,8 @@ Ping/Pong frames provide keepalive.
 
 `WebSocketServer::with_upgrader` installs an application-owned `WebSocketUpgrader`.
 After the HTTP upgrade middleware, it receives the connection context, request
-parts, raw socket wrapped in `WriteStallTimeout`, and logical limits. No RPC is dispatched until it returns `UpgradedWebSocket`;
+parts, a socket with a write stall bound, and logical limits. No RPC is dispatched
+until it returns `UpgradedWebSocket`;
 an error drops the connection. The upgrader owns its handshake deadline and returns
 both a connection-scoped `Arc<Context>` and a `BoxWebSocket` message transport.
 RPC middleware reads that context; `request_context` creates owned handler context
@@ -175,12 +176,11 @@ Applications must also bound upstream queues such as database subscriptions.
 streams, queued events per stream, inbound message/frame size, and stalled sends.
 Defaults are 64 in-flight calls, 64 streams, 16 queued events per stream plus its
 terminal slot, 1 MiB inbound logical messages, and a 15-second `send_timeout`.
-`WriteStallTimeout` applies `send_timeout` to the raw socket beneath any upgrader: a write
-fails once the connection makes no write progress for that long. A server that serves each
-connection over `ProgressIo` and inserts its `WriteProgress` into every request's extensions
-renews the budget on each byte the transport accepts, so a slow but progressing link
-delivers a message of any size. Without that hook, progress is a completed wire message. Plain
-connections apply that same byte limit to raw messages/frames; an upgrader derives
+`RpcWebSocketUpgrade` applies `send_timeout` to the upgraded byte stream beneath
+WebSocket framing. The budget renews when that stream accepts bytes, including
+partial writes. Other HTTP/2 streams cannot extend the budget. It measures write
+acceptance, not delivery to the peer. Plain connections apply that same inbound
+byte limit to raw messages/frames; an upgrader derives
 the raw allowance for its wire format. The
 buffer limit counts serialized values, not bytes, and must fit Tokio's bounded
 channel capacity. These are resource limits, not authentication decisions. The message/frame byte limit is

@@ -2,13 +2,12 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{FromRequestParts, Request};
 use axum::response::{IntoResponse, Response};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use http::StatusCode;
-use rpc_toolkit::{UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
+use rpc_toolkit::{RpcWebSocketUpgrade, UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
 use url::Url;
 
 use super::signature::{SignatureAuthContext, request_identities};
@@ -90,16 +89,12 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let (mut parts, _) = request.into_parts();
-    let progress = parts
-        .extensions
-        .get::<rpc_toolkit::WriteProgress>()
-        .cloned();
-    let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+    let ws = match RpcWebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, Some(admission), progress),
+        Some(handler) => handler.on_upgrade(ws, guid, Some(admission)),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -108,11 +103,10 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
 pub async fn redeem_plaintext_continuation(
     continuations: &RpcContinuations,
     guid: Guid,
-    ws: WebSocketUpgrade,
-    progress: Option<axum::Extension<rpc_toolkit::WriteProgress>>,
+    ws: RpcWebSocketUpgrade,
 ) -> Response {
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, None, progress.map(|p| p.0)),
+        Some(handler) => handler.on_upgrade(ws, guid, None),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
