@@ -233,7 +233,10 @@ mod tests {
     fn failed_removal_after_restart_uses_the_persisted_choice() {
         for keep_data in [true, false] {
             let (mut db, id, volume_id) = removal_fixture(|manifest| {
-                PackageState::Removing(RemovingState { manifest, keep_data })
+                PackageState::Removing(RemovingState {
+                    manifest,
+                    keep_data,
+                })
             });
             assert_eq!(next_slot(&db), 1);
             let delete =
@@ -244,7 +247,10 @@ mod tests {
             assert_eq!(next_slot(&db), 0);
             let volumes = db.as_public().as_shared_volumes().de().unwrap();
             assert_eq!(
-                volumes[&volume_id].grants.get(&id).map(|grant| grant.readonly),
+                volumes[&volume_id]
+                    .grants
+                    .get(&id)
+                    .map(|grant| grant.readonly),
                 keep_data.then_some(true)
             );
         }
@@ -273,7 +279,10 @@ mod tests {
     #[test]
     fn undoing_a_failed_uninstall_keeps_the_package_slot_and_grants() {
         let (mut db, id, volume_id) = removal_fixture(|manifest| {
-            PackageState::Removing(RemovingState { manifest, keep_data: false })
+            PackageState::Removing(RemovingState {
+                manifest,
+                keep_data: false,
+            })
         });
         let delete =
             resolve_failed_removal(&mut db, &id, LoadDisposition::Undo, Some(runtime_error()))
