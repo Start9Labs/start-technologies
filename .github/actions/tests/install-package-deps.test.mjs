@@ -209,7 +209,7 @@ test('an integrity-pinned SDK installs without querying registry metadata', t =>
   assert.deepEqual(run.commands, ['npm ci'])
 })
 
-test('an unhashed SDK pin that is now published installs with plain npm ci', t => {
+test('an unhashed SDK pin that npm serves is re-resolved against npm', t => {
   const run = fixture(t, {
     pin: '4.1.0',
     lookup: 'echo 4.1.0',
@@ -218,8 +218,11 @@ test('an unhashed SDK pin that is now published installs with plain npm ci', t =
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.commands, [
     'npm view @start9labs/start-sdk@4.1.0 version',
-    'npm ci',
+    'npm install --package-lock-only --ignore-scripts --no-audit --no-fund',
+    'npm ci --no-audit --no-fund',
   ])
+  assert.ok(run.restored)
+  assert.ok(run.installedLast)
 })
 
 test('a lockfile without the SDK installs with plain npm ci', t => {
