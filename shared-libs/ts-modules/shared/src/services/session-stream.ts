@@ -1,5 +1,7 @@
 import { SESSION_PROFILE } from '@start9labs/start-core/osBindings/session-profile'
 
+import { pauseFor } from '../util/misc.util'
+
 const profile = SESSION_PROFILE.transport
 
 export class SessionWebSocketStream {
@@ -114,11 +116,20 @@ export class SessionWebSocketStream {
     return this.read(length, signal)
   }
 
+  /** Waits for browser buffer space; any observed drain renews the stall budget. */
   async writeRecord(bytes: Uint8Array, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
-    while (this.socket.bufferedAmount >= profile.maxWireChunkBytes) {
-      await new Promise(resolve => setTimeout(resolve, 10))
+    let buffered = this.socket.bufferedAmount
+    let deadline = performance.now() + profile.writeTimeoutMs
+    while (buffered >= profile.maxWireChunkBytes) {
+      await pauseFor(10, signal)
       signal.throwIfAborted()
+      const remaining = this.socket.bufferedAmount
+      const now = performance.now()
+      if (remaining < buffered) deadline = now + profile.writeTimeoutMs
+      else if (now >= deadline)
+        throw new DOMException('WebSocket write timed out', 'TimeoutError')
+      buffered = remaining
     }
     if (this.ended) throw new Error('Encrypted WebSocket is closed')
     const frame = new Uint8Array(profile.recordHeaderBytes + bytes.length)

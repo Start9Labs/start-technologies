@@ -76,13 +76,20 @@ impl Sink<Message> for FlushSocket {
     }
 }
 
-struct FlushUpgrader;
+#[derive(Default)]
+struct FlushUpgrader {
+    shutdown: Arc<Notify>,
+}
+
 impl WebSocketUpgrader<FlushContext> for FlushUpgrader {
     fn max_wire_message_size(&self, logical: std::num::NonZeroUsize) -> std::num::NonZeroUsize {
         logical
     }
     fn request_context(&self, context: &FlushContext) -> FlushContext {
         context.clone()
+    }
+    fn cancellation(&self, _: &axum::http::request::Parts) -> Option<BoxFuture<'static, ()>> {
+        Some(self.shutdown.clone().notified_owned().boxed())
     }
     fn upgrade(
         &self,
@@ -144,7 +151,7 @@ async fn cancellation_drops_the_handler_before_a_sibling_batch_flush_can_stall()
             ),
     )
     .for_websocket()
-    .with_upgrader(FlushUpgrader);
+    .with_upgrader(FlushUpgrader::default());
     let (url, _guard) = serve(server).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     send(
@@ -177,12 +184,19 @@ async fn cancellation_drops_the_handler_before_a_sibling_batch_flush_can_stall()
 }
 
 #[tokio::test]
-async fn terminal_receipt_resolves_after_transport_flush_and_fails_with_the_write() {
-    for fail in [false, true] {
+async fn terminal_receipt_waits_for_flush_but_not_past_connection_shutdown() {
+    enum Outcome {
+        Flush,
+        Error,
+        Shutdown,
+    }
+    for outcome in [Outcome::Flush, Outcome::Error, Outcome::Shutdown] {
         let context = FlushContext {
-            fail,
+            fail: matches!(outcome, Outcome::Error),
             ..Default::default()
         };
+        let upgrader = FlushUpgrader::default();
+        let shutdown = upgrader.shutdown.clone();
         let base = context.clone();
         let server = Server::new(
             move || {
@@ -206,7 +220,7 @@ async fn terminal_receipt_resolves_after_transport_flush_and_fails_with_the_writ
             ),
         )
         .for_websocket()
-        .with_upgrader(FlushUpgrader);
+        .with_upgrader(upgrader);
         let (url, _guard) = serve(server).await;
         let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         send(
@@ -219,13 +233,17 @@ async fn terminal_receipt_resolves_after_transport_flush_and_fails_with_the_writ
             .await
             .unwrap();
         assert!(context.result.lock().unwrap().is_none());
-        context.release.notify_one();
+        if matches!(outcome, Outcome::Shutdown) {
+            shutdown.notify_one();
+        } else {
+            context.release.notify_one();
+        }
         tokio::time::timeout(Duration::from_secs(3), context.done.notified())
             .await
             .unwrap();
         assert_eq!(
-            context.result.lock().unwrap().take().unwrap().is_err(),
-            fail
+            context.result.lock().unwrap().take().unwrap().is_ok(),
+            matches!(outcome, Outcome::Flush)
         );
     }
 }

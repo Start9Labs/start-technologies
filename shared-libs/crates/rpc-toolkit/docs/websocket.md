@@ -20,7 +20,8 @@ both a connection-scoped `Arc<Context>` and a `BoxWebSocket` message transport.
 RPC middleware reads that context; `request_context` creates owned handler context
 from it for each call. The connection's private server clone uses this factory,
 while HTTP response middleware retains its pre-handshake context. Context changes
-do not affect the original server's factory or another connection.
+do not affect the original server's factory or another connection. An upgrader's
+optional cancellation future ends admission or dispatch, including an in-progress write.
 
 `WebSocketTransport` retains text, binary and control-frame semantics. An adapter
 can authenticate or transform wire data without replacing RPC dispatch, stream

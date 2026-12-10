@@ -192,6 +192,14 @@ pub trait WebSocketUpgrader<C: Context>: Send + Sync + 'static {
     /// Creates owned handler context from the admitted connection context.
     fn request_context(&self, context: &C) -> C;
 
+    /// When this future resolves, admission or the active connection ends, even during a write.
+    fn cancellation(
+        &self,
+        _request: &axum::http::request::Parts,
+    ) -> Option<BoxFuture<'static, ()>> {
+        None
+    }
+
     /// Returns admitted context and transport; an error closes the connection.
     /// The socket already bounds stalled writes by `send_timeout`.
     fn upgrade(
@@ -276,56 +284,72 @@ impl<C: Context> WebSocketServer<C> {
             let context = Arc::new(context);
             let socket_context = context.clone();
             let socket_middleware = middleware.clone();
-            let options = server.options.clone();
+            let logical_limit = server.options.max_message_size;
             let wire_limit = server
                 .upgrader
                 .as_ref()
-                .map_or(options.max_message_size, |upgrader| {
-                    upgrader.max_wire_message_size(options.max_message_size)
+                .map_or(logical_limit, |upgrader| {
+                    upgrader.max_wire_message_size(logical_limit)
                 });
             let mut response = upgrade
                 .read_buffer_size(2048)
                 .write_buffer_size(0)
                 .max_message_size(wire_limit.get())
                 .max_frame_size(wire_limit.get())
-                .on_upgrade(move |socket: WebSocket| async move {
-                    let socket: BoxWebSocket =
-                        Box::new(WriteStallTimeout::new(socket, options.send_timeout));
-                    let mut connection_server = server.server;
-                    let admitted = match server.upgrader {
-                        Some(upgrader) => {
-                            let admitted = match upgrader
-                                .upgrade(socket_context, parts, socket, options.clone())
-                                .await
-                            {
-                                Ok(admitted) => admitted,
-                                Err(_) => return,
-                            };
-                            let context = admitted.context.clone();
-                            connection_server.inner.make_ctx = Arc::new(move || {
-                                futures::future::ready(Ok(upgrader.request_context(&context)))
-                                    .boxed()
-                            });
-                            admitted
-                        }
-                        None => UpgradedWebSocket {
-                            context: socket_context,
-                            socket,
-                        },
-                    };
-                    let mut connection = Connection::new(
-                        admitted.socket,
-                        connection_server,
-                        admitted.context,
-                        socket_middleware,
-                        options,
-                    );
-                    let _ = connection.run().await;
+                .on_upgrade(move |socket| {
+                    server.run_connection(socket, socket_context, parts, socket_middleware)
                 });
             HttpServer::<C>::finish_http_response(&context, &mut middleware, &mut response).await;
             response
         }
         .boxed()
+    }
+
+    async fn run_connection(
+        self,
+        socket: WebSocket,
+        context: Arc<C>,
+        parts: axum::http::request::Parts,
+        middleware: Vector<DynMiddleware<C>>,
+    ) {
+        let Self {
+            mut server,
+            options,
+            upgrader,
+        } = self;
+        let cancellation = upgrader
+            .as_ref()
+            .and_then(|upgrader| upgrader.cancellation(&parts));
+        let connection = async move {
+            let socket: BoxWebSocket =
+                Box::new(WriteStallTimeout::new(socket, options.send_timeout));
+            let admitted = match upgrader {
+                Some(upgrader) => {
+                    let Ok(admitted) = upgrader.upgrade(context, parts, socket, options.clone()).await
+                    else {
+                        return;
+                    };
+                    let context = admitted.context.clone();
+                    server.inner.make_ctx = Arc::new(move || {
+                        futures::future::ready(Ok(upgrader.request_context(&context))).boxed()
+                    });
+                    admitted
+                }
+                None => UpgradedWebSocket { context, socket },
+            };
+            let mut connection =
+                Connection::new(admitted.socket, server, admitted.context, middleware, options);
+            let _ = connection.run().await;
+        };
+        if let Some(cancellation) = cancellation {
+            tokio::select! {
+                biased;
+                () = cancellation => (),
+                () = connection => (),
+            }
+        } else {
+            connection.await;
+        }
     }
 }
 

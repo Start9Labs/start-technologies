@@ -358,26 +358,52 @@ test('raw writes wait for bufferedAmount and abort without a retained drain task
   raw.abort(Error('test complete'))
 })
 
-test('a message written record by record outlasts the write timeout', async context => {
-  const { socket, raw } = await framedSocket(context)
-  const writeTimeoutMs = profile.writeTimeoutMs
-  profile.writeTimeoutMs = 100
-  context.after(() => (profile.writeTimeoutMs = writeTimeoutMs))
-  const send = raw.send.bind(raw)
-  raw.send = data => {
-    send(data)
-    raw.bufferedAmount = profile.maxWireChunkBytes
-    setTimeout(() => (raw.bufferedAmount = 0), 60)
+function blockedWrite(context) {
+  const socket = new Socket('ws://server.test')
+  const raw = new SessionWebSocketStream(socket)
+  const abort = new AbortController()
+  context.after(() => {
+    abort.abort()
+    raw.abort(abort.signal.reason)
+  })
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  let now = 0
+  context.mock.method(performance, 'now', () => now)
+  return {
+    socket,
+    write: () => raw.writeRecord(Uint8Array.of(1, 2, 3), abort.signal),
+    async advance(ms) {
+      now += ms
+      context.mock.timers.tick(ms)
+    },
   }
+}
+
+test('a blocked record outlasts the timeout while the browser write buffer drains', async context => {
+  const { socket, write, advance } = blockedWrite(context)
+  socket.bufferedAmount = profile.maxWireChunkBytes + 3
+  const sending = write()
+  for (let i = 0; i < 3; i++) {
+    socket.bufferedAmount--
+    await advance(profile.writeTimeoutMs / 2)
+    assert.equal(socket.writes.length, 0)
+  }
+  socket.bufferedAmount--
+  await advance(profile.writeTimeoutMs / 2)
+  await sending
+  assert.equal(socket.writes.length, 1)
+})
+
+test('a browser write with no buffer drain times out', async context => {
+  const { socket, write, advance } = blockedWrite(context)
+  socket.bufferedAmount = profile.maxWireChunkBytes
   let error
-  socket.addEventListener('error', event => (error = event.error))
-  const records = 4
-  const start = raw.writes.length
-  socket.send(new Uint8Array(records * profile.maxPlaintextBytes - 8))
-  while (raw.writes.length - start < records && !error)
-    await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(error, undefined)
-  assert.equal(raw.writes.length - start, records)
+  const sending = write().catch(reason => (error = reason))
+  await advance(profile.writeTimeoutMs)
+  await Promise.resolve()
+  assert.equal(error?.name, 'TimeoutError')
+  await sending
+  assert.equal(socket.writes.length, 0)
 })
 
 /** Each new socket answers its one hello with the next answer; undefined drops it. */
