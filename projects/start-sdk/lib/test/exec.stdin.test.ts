@@ -17,7 +17,7 @@ jest.mock('fs/promises', () => ({
 
 beforeEach(() => jest.mocked(fs.readFile).mockReset().mockResolvedValue('{}'))
 
-function fakeChild() {
+function fakeChild(output: ['stdout' | 'stderr', Buffer][] = []) {
   const child = new EventEmitter() as any
   child.pid = 4242
   child.kill = jest.fn()
@@ -41,6 +41,7 @@ function fakeChild() {
     if (event === 'exit' || event === 'close') {
       setImmediate(() => {
         child.emit('exit', 0, null)
+        for (const [stream, chunk] of output) child[stream].emit('data', chunk)
         child.emit('close', 0, null)
       })
     }
@@ -237,24 +238,21 @@ describe('SubContainerEager.exec stdin', () => {
 })
 
 describe('SubContainerEager.exec output', () => {
-  test('decodes a character split across output chunks', async () => {
-    const child = fakeChild()
+  test('decodes split characters independently and flushes a partial character at close', async () => {
     const crab = Buffer.from('🦀')
-    const on = child.stdout.on.bind(child.stdout)
-    child.stdout.on = (event: string, listener: (...a: any[]) => void) => {
-      const result = on(event, listener)
-      if (event === 'data') {
-        process.nextTick(() => {
-          child.stdout.emit('data', crab.subarray(0, 2))
-          child.stdout.emit('data', crab.subarray(2))
-        })
-      }
-      return result
-    }
-    ;(cp.spawn as unknown as jest.Mock).mockReset().mockReturnValue(child)
+    const euro = Buffer.from('€')
+    const child = fakeChild([
+      ['stdout', crab.subarray(0, 2)],
+      ['stderr', euro.subarray(0, 1)],
+      ['stdout', crab.subarray(2)],
+      ['stderr', euro.subarray(1)],
+      ['stdout', crab.subarray(0, 2)],
+    ])
+    jest.mocked(cp.spawn).mockReset().mockReturnValue(child)
 
     await expect(subContainer().exec(['true'])).resolves.toMatchObject({
-      stdout: '🦀',
+      stdout: '🦀�',
+      stderr: '€',
     })
   })
 })

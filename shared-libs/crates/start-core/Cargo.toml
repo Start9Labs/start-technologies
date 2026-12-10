@@ -162,6 +162,7 @@ nix = { version = "0.30.1", features = [
   "hostname",
   "mount",
   "net",
+  "poll",
   "process",
   "sched",
   "signal",

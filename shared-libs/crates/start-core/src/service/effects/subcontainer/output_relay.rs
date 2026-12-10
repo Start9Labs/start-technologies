@@ -1,17 +1,20 @@
-//! Captured output of a non-interactive subcontainer command.
+//! Captures non-interactive command output on independently relayed byte streams.
 //!
-//! The command writes into pipes this process owns, never into the caller's
-//! streams. Waiting returns at the command's exit with everything the command
-//! wrote and whatever its descendants had queued by then. A descendant that
-//! writes after that point gets `EPIPE`: detached daemons must redirect their
-//! streams.
+//! Each relay forwards the bytes queued when it observes command exit, without
+//! waiting for descendant EOF. Descendants writing to closed pipes get `EPIPE`.
+//! Files and devices are inherited directly; captured streams with the same
+//! destination retain their combined write order.
 
-use std::io::{self, PipeReader, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::signal::{SigSet, Signal};
+use nix::sys::socket::{SockType, getsockopt, sockopt};
+use nix::sys::stat::{SFlag, fstat};
 use nix::unistd::Pid;
 
 use super::sync::open_pidfd;
@@ -19,174 +22,211 @@ use crate::CAP_1_KiB;
 
 const READ_CHUNK: usize = 64 * CAP_1_KiB;
 
-struct Relay<'a> {
-    source: Option<PipeReader>,
-    dest: BorrowedFd<'a>,
+fn wait_ready(fds: &mut [PollFd<'_>]) -> io::Result<()> {
+    loop {
+        match poll(fds, PollTimeout::NONE) {
+            Ok(_) => return Ok(()),
+            Err(Errno::EINTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
-impl Relay<'_> {
-    /// Bytes read, 0 at EOF or when nothing is queued.
-    fn pump(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(source) = self.source.as_mut() else {
-            return Ok(0);
-        };
-        let n = match source.read(buf) {
-            Ok(0) => {
-                self.source = None;
-                return Ok(0);
+struct Destination<'a>(BorrowedFd<'a>);
+
+impl<'a> Destination<'a> {
+    // Leaves SIGPIPE blocked for this relay thread's lifetime.
+    fn on_relay_thread(fd: BorrowedFd<'a>) -> io::Result<Self> {
+        let mut mask = SigSet::empty();
+        mask.add(Signal::SIGPIPE);
+        mask.thread_block()?;
+        Ok(Self(fd))
+    }
+}
+
+impl Write for Destination<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match nix::unistd::write(self.0, buf) {
+                Err(Errno::EAGAIN) => wait_ready(&mut [PollFd::new(self.0, PollFlags::POLLOUT)])?,
+                result => return result.map_err(Into::into),
             }
-            Ok(n) => n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                return Ok(0);
-            }
-            Err(e) => return Err(e),
-        };
-        if write_all(self.dest, &buf[..n]).is_err() {
-            // The command sees EPIPE, as it would writing to the closed stream itself.
-            self.source = None;
         }
-        Ok(n)
     }
 
-    /// Relays the bytes queued at the call, leaving later writes unread.
-    fn drain_queued(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        let Some(source) = self.source.as_ref() else {
-            return Ok(());
-        };
-        let mut queued: libc::c_int = 0;
-        if unsafe { libc::ioctl(source.as_raw_fd(), libc::FIONREAD, &mut queued) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut remaining = queued as usize;
-        while remaining > 0 {
-            let limit = remaining.min(buf.len());
-            match self.pump(&mut buf[..limit])? {
-                0 => break,
-                n => remaining -= n,
-            }
-        }
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
 
-fn write_all(fd: BorrowedFd<'_>, mut buf: &[u8]) -> io::Result<()> {
-    while !buf.is_empty() {
-        match nix::unistd::write(fd, buf) {
-            Ok(n) => buf = &buf[n..],
-            Err(Errno::EINTR) => {}
-            Err(Errno::EAGAIN) => poll(&mut [pollfd(fd, libc::POLLOUT)])?,
-            Err(e) => return Err(e.into()),
-        }
+struct BestEffortOutput<'a>(Destination<'a>);
+
+impl Write for BestEffortOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = self.0.write_all(buf);
+        Ok(buf.len())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn forward_logs(mut source: impl Read, dest: BorrowedFd<'_>) -> io::Result<()> {
+    let dest = Destination::on_relay_thread(dest)?;
+    io::copy(&mut source, &mut BestEffortOutput(dest))?;
     Ok(())
 }
 
-fn pollfd(fd: BorrowedFd<'_>, events: libc::c_short) -> libc::pollfd {
-    libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events,
-        revents: 0,
+struct Relay<'a> {
+    source: PipeReader,
+    dest: BorrowedFd<'a>,
+}
+
+impl<'a> Relay<'a> {
+    fn new(dest: BorrowedFd<'a>) -> io::Result<(Self, PipeWriter)> {
+        let (source, sink) = io::pipe()?;
+        fcntl(source.as_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+        Ok((Self { source, dest }, sink))
+    }
+
+    fn forward(mut self, exit: BorrowedFd<'_>) -> io::Result<()> {
+        let mut dest = Destination::on_relay_thread(self.dest)?;
+        let mut buf = [0; READ_CHUNK];
+        loop {
+            let mut fds = [
+                PollFd::new(exit, PollFlags::POLLIN),
+                PollFd::new(self.source.as_fd(), PollFlags::POLLIN),
+            ];
+            wait_ready(&mut fds)?;
+            if fds[0].any() == Some(true) {
+                let queued = queued_bytes(&self.source)?;
+                let mut tail = Vec::new();
+                self.source.take(queued).read_to_end(&mut tail)?;
+                return dest.write_all(&tail);
+            }
+            match self.source.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => dest.write_all(&buf[..n])?,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn run(self, exit: BorrowedFd<'_>) -> io::Result<()> {
+        match self.forward(exit) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
     }
 }
 
-fn poll(fds: &mut [libc::pollfd]) -> io::Result<()> {
-    loop {
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } >= 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::Interrupted {
-            return Err(e);
-        }
+fn queued_bytes(source: &PipeReader) -> io::Result<u64> {
+    let mut queued: libc::c_int = 0;
+    if unsafe { libc::ioctl(source.as_raw_fd(), libc::FIONREAD, &mut queued) } < 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(queued as u64)
 }
 
-/// A spawned command whose captured streams this process relays.
-pub struct Captured<'a> {
+#[derive(PartialEq, Eq)]
+struct StreamId(libc::dev_t, libc::ino_t);
+
+fn stream_dest(dest: BorrowedFd<'_>) -> io::Result<Option<StreamId>> {
+    let stat = fstat(dest)?;
+    let stream = match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {
+        SFlag::S_IFIFO => true,
+        SFlag::S_IFSOCK => getsockopt(&dest, sockopt::SockType)? == SockType::Stream,
+        _ => false,
+    };
+    Ok(stream.then_some(StreamId(stat.st_dev, stat.st_ino)))
+}
+
+pub(super) struct Captured<'a> {
     child: Child,
     relays: Vec<Relay<'a>>,
 }
 
-/// Spawns the command with each given destination replaced by a relayed pipe.
-/// An absent destination leaves that stream as the command configures it.
-pub fn spawn_captured<'a>(
+/// Relays selected pipes and stream sockets. Other stdio stays as configured.
+pub(super) fn spawn_captured<'a>(
     mut cmd: Command,
     stdout: Option<BorrowedFd<'a>>,
     stderr: Option<BorrowedFd<'a>>,
 ) -> io::Result<Captured<'a>> {
+    let mut stderr_stream = stderr.map(stream_dest).transpose()?.flatten();
     let mut relays = Vec::new();
-    for (dest, is_stdout) in [(stdout, true), (stderr, false)] {
-        let Some(dest) = dest else { continue };
-        let (source, sink) = std::io::pipe()?;
-        fcntl(source.as_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
-        if is_stdout {
-            cmd.stdout(sink);
-        } else {
-            cmd.stderr(sink);
+    if let Some(stdout) = stdout
+        && let Some(stream) = stream_dest(stdout)?
+    {
+        let (relay, sink) = Relay::new(stdout)?;
+        if stderr_stream.as_ref() == Some(&stream) {
+            cmd.stderr(Stdio::from(sink.as_fd().try_clone_to_owned()?));
+            stderr_stream = None;
         }
-        relays.push(Relay {
-            source: Some(source),
-            dest,
-        });
+        cmd.stdout(sink);
+        relays.push(relay);
+    }
+    if let Some(stderr) = stderr
+        && stderr_stream.is_some()
+    {
+        let (relay, sink) = Relay::new(stderr)?;
+        cmd.stderr(sink);
+        relays.push(relay);
     }
     let child = cmd.spawn()?;
     Ok(Captured { child, relays })
 }
 
 impl Captured<'_> {
-    pub fn id(&self) -> u32 {
+    pub(super) fn id(&self) -> u32 {
         self.child.id()
     }
 
-    /// Returns the command's exit status once it exits and its queued output is relayed.
-    pub fn wait(mut self) -> io::Result<ExitStatus> {
+    /// Reaps the command after forwarding its captured output.
+    pub(super) fn wait(mut self) -> io::Result<ExitStatus> {
+        if self.relays.is_empty() {
+            return self.child.wait();
+        }
         let pidfd = open_pidfd(Pid::from_raw(self.child.id() as i32))?;
-        let mut buf = vec![0_u8; READ_CHUNK];
-        loop {
-            let open: Vec<usize> = (0..self.relays.len())
-                .filter(|&i| self.relays[i].source.is_some())
+        let exit = pidfd.as_fd();
+        let relayed = std::thread::scope(|scope| {
+            let workers: Vec<_> = self
+                .relays
+                .into_iter()
+                .map(|relay| scope.spawn(move || relay.run(exit)))
                 .collect();
-            let mut fds = vec![pollfd(pidfd.as_fd(), libc::POLLIN)];
-            fds.extend(open.iter().map(|&i| {
-                pollfd(
-                    self.relays[i].source.as_ref().unwrap().as_fd(),
-                    libc::POLLIN,
-                )
-            }));
-            poll(&mut fds)?;
-            for (fd, &i) in fds[1..].iter().zip(&open) {
-                if fd.revents != 0 {
-                    self.relays[i].pump(&mut buf)?;
-                }
-            }
-            if fds[0].revents != 0 {
-                break;
-            }
-        }
-        let status = self.child.wait()?;
-        for relay in &mut self.relays {
-            relay.drain_queued(&mut buf)?;
-        }
-        Ok(status)
+            workers.into_iter().fold(Ok(()), |result, worker| {
+                result.and(worker.join().unwrap())
+            })
+        });
+        // Reaping before forwarding finishes lets the signal target's PID be reused.
+        relayed.and(self.child.wait())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::{Seek, SeekFrom};
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::Stdio;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     use super::*;
 
     const PROMPT: Duration = Duration::from_secs(5);
+
+    fn becomes_readable(fd: BorrowedFd<'_>) -> bool {
+        poll(
+            &mut [PollFd::new(fd, PollFlags::POLLIN)],
+            PollTimeout::try_from(PROMPT).unwrap(),
+        ) == Ok(1)
+    }
 
     fn collect(mut reader: PipeReader) -> JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
@@ -273,6 +313,66 @@ mod tests {
         };
         assert!(res.stdout == expected(b'o', b'O', "end"));
         assert!(res.stderr == expected(b'e', b'E', "END"));
+    }
+
+    #[test]
+    fn blocked_stdout_does_not_delay_stderr() {
+        let (out_r, mut out_w) = io::pipe().unwrap();
+        let (mut err_r, err_w) = io::pipe().unwrap();
+        let (in_r, in_w) = io::pipe().unwrap();
+        let capacity = fcntl(out_w.as_fd(), FcntlArg::F_GETPIPE_SZ).unwrap() as usize;
+        out_w.write_all(&vec![0; capacity]).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf out; printf ready >&2; read -r _ || :"])
+            .stdin(in_r);
+
+        let ready = std::thread::scope(|scope| {
+            let exec = scope.spawn(move || {
+                spawn_captured(cmd, Some(out_w.as_fd()), Some(err_w.as_fd()))
+                    .unwrap()
+                    .wait()
+                    .unwrap()
+            });
+            let ready = becomes_readable(err_r.as_fd());
+            drop((in_w, out_r));
+            assert!(exec.join().unwrap().success());
+            ready
+        });
+        assert!(ready, "blocked stdout prevented delivery to stderr");
+        let mut stderr = String::new();
+        err_r.read_to_string(&mut stderr).unwrap();
+        assert_eq!(stderr, "ready");
+    }
+
+    #[test]
+    fn preserves_write_order_and_reopenability_on_merged_socket_output() {
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf err >/dev/stderr; printf out >/dev/stdout"]);
+        let captured = spawn_captured(cmd, Some(writer.as_fd()), Some(writer.as_fd())).unwrap();
+        let pidfd = open_pidfd(Pid::from_raw(captured.id() as i32)).unwrap();
+        assert!(becomes_readable(pidfd.as_fd()));
+        assert!(captured.wait().unwrap().success());
+        drop(writer);
+
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+        assert_eq!(output, "errout");
+    }
+
+    #[test]
+    fn preserves_direct_file_output() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "test -f /dev/stdout && printf file"])
+            .stdout(file.try_clone().unwrap());
+        let captured = spawn_captured(cmd, Some(file.as_fd()), None).unwrap();
+        assert!(captured.wait().unwrap().success());
+
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut output = String::new();
+        file.read_to_string(&mut output).unwrap();
+        assert_eq!(output, "file");
     }
 
     #[test]

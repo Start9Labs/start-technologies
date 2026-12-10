@@ -114,6 +114,17 @@ for tty in pipe pty; do
             "$ready" || { cat "$TMP/stderr" >&2; exit 1; }
         fi
         if [ "$phase" = graceful ]; then
+            command='printf output; exit 7'
+            if [ "$tty" = pipe ]; then
+                command='/bin/busybox sleep 30 & printf output; exit 7'
+            fi
+            status=0
+            started=$SECONDS
+            output=$(timeout -k 5 5 "$START_CONTAINER" subcontainer exec "${tty_args[@]}" "$ROOT" -- /bin/sh -c "$command" </dev/null) || status=$?
+            [ "$status" -eq 7 ] && [ "$output" = output ] && (( SECONDS - started < 5 )) || {
+                echo "Exec did not return promptly with output and status 7 ($tty)" >&2
+                exit 1
+            }
             kill -TERM "$wrapper_pid"
             wait_dead "$wrapper_pid"
             wait "$wrapper_pid"

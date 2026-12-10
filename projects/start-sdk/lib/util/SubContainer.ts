@@ -4,6 +4,7 @@ import * as cp from 'child_process'
 import { promisify } from 'util'
 import { Buffer } from 'node:buffer'
 import { posix } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { once } from '@start9labs/start-core/util/once'
 import { Drop } from '@start9labs/start-core/util/Drop'
 import { logErrorOnce } from '@start9labs/start-core/util/logErrorOnce'
@@ -232,11 +233,14 @@ export interface SubContainer<
   detach(): void
 
   /**
-   * @description run a command inside this subcontainer
-   * DOES NOT THROW ON NONZERO EXIT CODE (see execFail)
-   * @param command an array representing the command and args to execute
-   * @param options env, cwd, user, stdin, `timeout` (default 30 s, `null` for no timeout), and `abort`
-   * @returns
+   * Run a command inside this subcontainer without throwing on non-zero exit.
+   * On StartOS 0.4.3.1 or later, resolves after command exit and queued output
+   * delivery without waiting for descendant EOF. Detached daemons must redirect
+   * their output. Timeout and cancellation can truncate captured output.
+   * Cancellation preserves the status once `start-container` exits.
+   *
+   * @param command Command and arguments to execute
+   * @param options Environment, user, cwd, stdin, `timeout` (default 30 s, `null` for no timeout), and `abort`
    */
   exec(
     command: string[],
@@ -275,6 +279,9 @@ export interface SubContainer<
 
   /**
    * Spawn a command inside the subcontainer as a non-init process.
+   * On StartOS 0.4.3.1 or later, piped output ends after the command exits and
+   * its queued bytes are forwarded. Detached daemons must redirect piped output.
+   *
    * @param command - The command and arguments to execute
    * @param options - Optional environment, working directory, user, and stdio overrides
    */
@@ -773,11 +780,7 @@ export class SubContainerEager<
   /**
    * Run a command inside this subcontainer.
    * Does NOT throw on non-zero exit (see {@link execFail}).
-   * Resolves when the command exits, with the output its background processes
-   * had written by then; their later writes fail with `EPIPE`, so a detached
-   * daemon must redirect its output.
-   * Timeout and cancellation close output pipes; captured output may be incomplete.
-   * A command that already exited retains its exit status.
+   * @see {@link SubContainer.exec} for output and cancellation semantics.
    *
    * @param command Argv array representing the command and its arguments
    * @param options Optional environment, user, cwd, stdin input, `timeout` (default 30 s, `null` for no timeout), and `abort`
@@ -809,8 +812,6 @@ export class SubContainerEager<
       ['subcontainer', 'exec', ...prepared.args, this.rootfs, ...command],
       prepared.options,
     )
-    const stdoutChunks: Buffer[] = []
-    const stderrChunks: Buffer[] = []
     return new Promise((resolve, reject) => {
       let killTimeout: NodeJS.Timeout | undefined
       let timedOut = false
@@ -828,12 +829,12 @@ export class SubContainerEager<
         reject(error)
       }
       child.once('error', fail)
-      child.stdout?.on('data', chunk => stdoutChunks.push(Buffer.from(chunk)))
-      child.stderr?.on('data', chunk => stderrChunks.push(Buffer.from(chunk)))
+      const collectStdout = collectUtf8(child.stdout)
+      const collectStderr = collectUtf8(child.stderr)
       child.once('close', (code, signal) => {
         cleanup()
-        const stdout = Buffer.concat(stdoutChunks).toString()
-        const stderr = Buffer.concat(stderrChunks).toString()
+        const stdout = collectStdout()
+        const stderr = collectStderr()
         const result = {
           exitCode: code,
           exitSignal: signal,
@@ -1332,6 +1333,15 @@ function commandOptions<Options extends CommandOptions>(
       env: jsonEnv({ ...image.env, ...env }),
     },
   }
+}
+
+function collectUtf8(stream: NodeJS.ReadableStream | null): () => string {
+  const decoder = new StringDecoder('utf8')
+  let text = ''
+  stream?.on('data', (chunk: Buffer) => {
+    text += decoder.write(chunk)
+  })
+  return () => text + decoder.end()
 }
 
 function wait(time: number) {

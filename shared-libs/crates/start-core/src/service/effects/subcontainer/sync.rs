@@ -4,8 +4,9 @@ use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::{ChildStderr, Command as StdCommand, Stdio};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use nix::errno::Errno;
 use nix::sched::CloneFlags;
@@ -14,6 +15,7 @@ use signal_hook::consts::signal::*;
 use termion::raw::IntoRawMode;
 use tokio::sync::oneshot;
 
+use super::output_relay::{forward_logs, spawn_captured};
 use crate::CAP_1_KiB;
 use crate::disk::mount::filesystem::syscall::{open_beneath, unmount_fd};
 use crate::service::effects::ContainerCliContext;
@@ -823,8 +825,6 @@ pub fn launch(
         command,
     }: ExecParams,
 ) -> Result<(), Error> {
-    use std::io::Write;
-
     kill_init(File::open("/proc/self/ns/pid")?.as_fd(), &chroot)?;
     let mut sig = signal_hook::iterator::Signals::new(FWD_SIGNALS)?;
     let (send_pid, recv_pid) = oneshot::channel();
@@ -843,61 +843,11 @@ pub fn launch(
         }
     });
 
-    let mut stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
-    let stderr_tty = force_stderr_tty || stderr.is_terminal();
-
-    let tty = force_tty || (stdin.is_terminal() && stdout.is_terminal());
-
-    let raw = if stdin.is_terminal() && stdout.is_terminal() {
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let stderr_tty = force_stderr_tty || std::io::stderr().is_terminal();
+    let tty = force_tty || interactive;
+    let raw = if interactive {
         Some(termion::get_tty()?.into_raw_mode()?)
-    } else {
-        None
-    };
-
-    let (stdin_send, stdin_recv) = oneshot::channel::<Box<dyn Write + Send>>();
-    std::thread::spawn(move || {
-        if let Ok(mut cstdin) = stdin_recv.blocking_recv() {
-            if tty {
-                let mut buf = [0_u8; CAP_1_KiB];
-                while let Ok(n) = stdin.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    cstdin.write_all(&buf[..n]).ok();
-                    cstdin.flush().ok();
-                }
-            } else {
-                std::io::copy(&mut stdin, &mut cstdin).unwrap();
-            }
-        }
-    });
-    let (stdout_send, stdout_recv) = oneshot::channel::<Box<dyn std::io::Read + Send>>();
-    let stdout_thread = std::thread::spawn(move || {
-        if let Ok(mut cstdout) = stdout_recv.blocking_recv() {
-            if tty {
-                let mut stdout = stdout.lock();
-                let mut buf = [0_u8; CAP_1_KiB];
-                while let Ok(n) = cstdout.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    stdout.write_all(&buf[..n]).ok();
-                    stdout.flush().ok();
-                }
-            } else {
-                std::io::copy(&mut cstdout, &mut stdout.lock()).unwrap();
-            }
-        }
-    });
-    let (stderr_send, stderr_recv) = oneshot::channel::<Box<dyn std::io::Read + Send>>();
-    let stderr_thread = if !stderr_tty {
-        Some(std::thread::spawn(move || {
-            if let Ok(mut cstderr) = stderr_recv.blocking_recv() {
-                std::io::copy(&mut cstderr, &mut stderr.lock()).unwrap();
-            }
-        }))
     } else {
         None
     };
@@ -944,21 +894,11 @@ pub fn launch(
             };
             pty.resize(size).with_kind(ErrorKind::Filesystem)?;
         }
-        let shared = ArcPty(Arc::new(pty));
-        stdin_send
-            .send(Box::new(shared.clone()))
-            .unwrap_or_default();
-        stdout_send
-            .send(Box::new(shared.clone()))
-            .unwrap_or_default();
-        if let Some(stderr) = child.stderr.take() {
-            stderr_send.send(Box::new(stderr)).unwrap_or_default();
-        }
+        let output = relay_pty(pty, child.stderr.take())?;
         let exit = child
             .wait()
             .with_ctx(|_| (ErrorKind::Filesystem, "waiting on child process"))?;
-        stdout_thread.join().unwrap();
-        stderr_thread.map(|t| t.join().unwrap());
+        output.join();
         if let Some(code) = exit.code() {
             drop(raw);
             std::process::exit(code);
@@ -1072,6 +1012,54 @@ impl std::io::Read for ArcPty {
     }
 }
 
+struct PtyOutput {
+    stdout: JoinHandle<()>,
+    stderr: Option<JoinHandle<()>>,
+}
+
+impl PtyOutput {
+    fn join(self) {
+        self.stdout.join().unwrap();
+        if let Some(stderr) = self.stderr {
+            stderr.join().unwrap();
+        }
+    }
+}
+
+fn copy_pty(mut source: impl Read, mut dest: impl std::io::Write) {
+    let mut buf = [0_u8; CAP_1_KiB];
+    while let Ok(n) = source.read(&mut buf) {
+        if n == 0 {
+            return;
+        }
+        dest.write_all(&buf[..n]).ok();
+        dest.flush().ok();
+    }
+}
+
+// Linux requires the active PID namespace for thread creation.
+fn restore_child_pidns() -> Result<(), Error> {
+    nix::sched::setns(open_file_read("/proc/self/ns/pid")?, CloneFlags::CLONE_NEWPID)
+        .with_ctx(|_| (ErrorKind::Filesystem, "restore pid namespace for children"))
+}
+
+fn relay_pty(
+    pty: pty_process::blocking::Pty,
+    stderr: Option<ChildStderr>,
+) -> Result<PtyOutput, Error> {
+    restore_child_pidns()?;
+    let pty = ArcPty(Arc::new(pty));
+    let input = pty.clone();
+    std::thread::spawn(move || copy_pty(std::io::stdin(), input));
+    let stdout = std::thread::spawn(move || copy_pty(pty, std::io::stdout().lock()));
+    let stderr = stderr.map(|mut stderr| {
+        std::thread::spawn(move || {
+            std::io::copy(&mut stderr, &mut std::io::stderr().lock()).unwrap();
+        })
+    });
+    Ok(PtyOutput { stdout, stderr })
+}
+
 pub fn exec(
     _: ContainerCliContext,
     ExecParams {
@@ -1086,8 +1074,6 @@ pub fn exec(
         command,
     }: ExecParams,
 ) -> Result<(), Error> {
-    use std::io::Write;
-
     let mut sig = signal_hook::iterator::Signals::new(FWD_SIGNALS)?;
     let (send_pid, recv_pid) = oneshot::channel();
     std::thread::spawn(move || {
@@ -1105,62 +1091,14 @@ pub fn exec(
         }
     });
 
-    let mut stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
     let stdout_tty = stdout.is_terminal();
     let stderr_tty = force_stderr_tty || stderr.is_terminal();
-
-    let tty = force_tty || (stdin.is_terminal() && stdout_tty);
-
-    let raw = if stdin.is_terminal() && stdout.is_terminal() {
+    let interactive = std::io::stdin().is_terminal() && stdout_tty;
+    let tty = force_tty || interactive;
+    let raw = if interactive {
         Some(termion::get_tty()?.into_raw_mode()?)
-    } else {
-        None
-    };
-
-    let (stdin_send, stdin_recv) = oneshot::channel::<Box<dyn Write + Send>>();
-    std::thread::spawn(move || {
-        if let Ok(mut cstdin) = stdin_recv.blocking_recv() {
-            if tty {
-                let mut buf = [0_u8; CAP_1_KiB];
-                while let Ok(n) = stdin.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    cstdin.write_all(&buf[..n]).ok();
-                    cstdin.flush().ok();
-                }
-            } else {
-                std::io::copy(&mut stdin, &mut cstdin).unwrap();
-            }
-        }
-    });
-    let (stdout_send, stdout_recv) = oneshot::channel::<Box<dyn std::io::Read + Send>>();
-    let stdout_thread = std::thread::spawn(move || {
-        if let Ok(mut cstdout) = stdout_recv.blocking_recv() {
-            if tty {
-                let mut stdout = stdout.lock();
-                let mut buf = [0_u8; CAP_1_KiB];
-                while let Ok(n) = cstdout.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    stdout.write_all(&buf[..n]).ok();
-                    stdout.flush().ok();
-                }
-            } else {
-                std::io::copy(&mut cstdout, &mut stdout.lock()).unwrap();
-            }
-        }
-    });
-    let (stderr_send, stderr_recv) = oneshot::channel::<Box<dyn std::io::Read + Send>>();
-    let stderr_thread = if !stderr_tty {
-        Some(std::thread::spawn(move || {
-            if let Ok(mut cstderr) = stderr_recv.blocking_recv() {
-                std::io::copy(&mut cstderr, &mut stderr.lock()).unwrap();
-            }
-        }))
     } else {
         None
     };
@@ -1214,21 +1152,11 @@ pub fn exec(
             };
             pty.resize(size).with_kind(ErrorKind::Filesystem)?;
         }
-        let shared = ArcPty(Arc::new(pty));
-        stdin_send
-            .send(Box::new(shared.clone()))
-            .unwrap_or_default();
-        stdout_send
-            .send(Box::new(shared.clone()))
-            .unwrap_or_default();
-        if let Some(stderr) = child.stderr.take() {
-            stderr_send.send(Box::new(stderr)).unwrap_or_default();
-        }
+        let output = relay_pty(pty, child.stderr.take())?;
         let exit = child
             .wait()
             .with_ctx(|_| (ErrorKind::Filesystem, "waiting on child process"))?;
-        stdout_thread.join().unwrap();
-        stderr_thread.map(|t| t.join().unwrap());
+        output.join();
         drop(raw);
         std::process::exit(crate::service::exec::exit_code(exit));
     } else {
@@ -1248,8 +1176,7 @@ pub fn exec(
         }
         cmd.arg(&chroot);
         cmd.args(&command);
-        let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-        let child = super::output_relay::spawn_captured(
+        let child = spawn_captured(
             cmd,
             (!stdout_tty).then(|| stdout.as_fd()),
             (!stderr_tty).then(|| stderr.as_fd()),
@@ -1257,6 +1184,7 @@ pub fn exec(
         .map_err(color_eyre::eyre::Report::msg)
         .with_ctx(|_| (ErrorKind::Filesystem, "spawning child process"))?;
         send_pid.send(child.id() as i32).unwrap_or_default();
+        restore_child_pidns()?;
         let exit = child
             .wait()
             .with_ctx(|_| (ErrorKind::Filesystem, "waiting on child process"))?;
@@ -1295,40 +1223,8 @@ pub fn pipe_wrap(
     let child_stdout = child.stdout.take().unwrap();
     let child_stderr = child.stderr.take().unwrap();
 
-    let orig_stdout_fd = std::io::stdout().as_raw_fd();
-    let orig_stderr_fd = std::io::stderr().as_raw_fd();
-
-    std::thread::spawn(move || {
-        let mut reader = child_stdout;
-        let mut buf = [0u8; 8192];
-        loop {
-            match Read::read(&mut reader, &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let _ = nix::unistd::write(
-                        unsafe { std::os::fd::BorrowedFd::borrow_raw(orig_stdout_fd) },
-                        &buf[..n],
-                    );
-                }
-            }
-        }
-    });
-
-    std::thread::spawn(move || {
-        let mut reader = child_stderr;
-        let mut buf = [0u8; 8192];
-        loop {
-            match Read::read(&mut reader, &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let _ = nix::unistd::write(
-                        unsafe { std::os::fd::BorrowedFd::borrow_raw(orig_stderr_fd) },
-                        &buf[..n],
-                    );
-                }
-            }
-        }
-    });
+    std::thread::spawn(move || forward_logs(child_stdout, std::io::stdout().as_fd()));
+    std::thread::spawn(move || forward_logs(child_stderr, std::io::stderr().as_fd()));
 
     let child_pid = child.id() as i32;
     let mut sig = signal_hook::iterator::Signals::new(FWD_SIGNALS)?;
