@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{ready, Poll, Waker};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -15,11 +13,12 @@ use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use imbl_value::imbl::Vector;
 use imbl_value::Value;
 use serde::Serialize;
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 use tokio_stream::StreamMap;
 use yajrc::{Id, RpcError};
 
 use super::rpcstream::{stream_event, ResponseEvents, RPCSTREAM_CANCELLED_ERROR};
+use super::write_stall::{WriteProgress, WriteStallTimeout};
 use crate::util::{invalid_request, parse_error};
 use crate::{
     Context, DynMiddleware, HttpServer, RpcRequest, RpcResponse, RpcStream, Server,
@@ -38,7 +37,7 @@ pub struct WebSocketOptions {
     pub stream_buffer_capacity: NonZeroUsize,
     /// Maximum inbound logical message size; also bounds raw frames without an upgrader.
     pub max_message_size: NonZeroUsize,
-    /// Longest a socket write may go without the transport accepting a wire message.
+    /// Longest a socket write may go without progress; see [`WriteStallTimeout`].
     pub send_timeout: Duration,
 }
 
@@ -70,110 +69,6 @@ impl<T> WebSocketTransport for T where
 
 /// A connection-owned transport supplied by a WebSocket upgrader.
 pub type BoxWebSocket = Box<dyn WebSocketTransport>;
-
-/// Fails a write once the transport accepts nothing for the timeout, then ends the stream.
-///
-/// Progress is a readiness, flush or close poll of the wrapped transport completing.
-/// Wrap the raw socket beneath any adapter that splits logical messages into bounded
-/// wire messages; a single wire message is bounded by its total write time.
-pub struct WriteStallTimeout<S> {
-    inner: S,
-    timeout: Duration,
-    deadline: Option<Pin<Box<Sleep>>>,
-    timed_out: bool,
-    reader: Option<Waker>,
-}
-
-fn stalled_write() -> axum::Error {
-    axum::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut))
-}
-
-impl<S> WriteStallTimeout<S> {
-    pub fn new(inner: S, timeout: Duration) -> Self {
-        Self {
-            inner,
-            timeout,
-            deadline: None,
-            timed_out: false,
-            reader: None,
-        }
-    }
-
-    fn poll_progress(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        poll: impl FnOnce(&mut S, &mut std::task::Context<'_>) -> Poll<Result<(), axum::Error>>,
-    ) -> Poll<Result<(), axum::Error>> {
-        if !self.timed_out {
-            if let Poll::Ready(result) = poll(&mut self.inner, cx) {
-                self.deadline = None;
-                return Poll::Ready(result);
-            }
-            let timeout = self.timeout;
-            ready!(self
-                .deadline
-                .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)))
-                .poll_unpin(cx));
-            self.timed_out = true;
-            if let Some(reader) = self.reader.take() {
-                reader.wake();
-            }
-        }
-        Poll::Ready(Err(stalled_write()))
-    }
-}
-
-impl<S: Stream + Unpin> Stream for WriteStallTimeout<S> {
-    type Item = S::Item;
-
-    fn poll_next(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        if this.timed_out {
-            return Poll::Ready(None);
-        }
-        this.reader = Some(cx.waker().clone());
-        this.inner.poll_next_unpin(cx)
-    }
-}
-
-impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for WriteStallTimeout<S> {
-    type Error = axum::Error;
-
-    fn poll_ready(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), Self::Error>> {
-        self.get_mut()
-            .poll_progress(cx, |inner, cx| inner.poll_ready_unpin(cx))
-    }
-
-    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
-        let this = self.get_mut();
-        if this.timed_out {
-            return Err(stalled_write());
-        }
-        this.inner.start_send_unpin(message)
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), Self::Error>> {
-        self.get_mut()
-            .poll_progress(cx, |inner, cx| inner.poll_flush_unpin(cx))
-    }
-
-    fn poll_close(
-        self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), Self::Error>> {
-        self.get_mut()
-            .poll_progress(cx, |inner, cx| inner.poll_close_unpin(cx))
-    }
-}
 
 /// The context and message transport admitted after a successful handshake.
 pub struct UpgradedWebSocket<C: Context> {
@@ -285,12 +180,9 @@ impl<C: Context> WebSocketServer<C> {
             let socket_context = context.clone();
             let socket_middleware = middleware.clone();
             let logical_limit = server.options.max_message_size;
-            let wire_limit = server
-                .upgrader
-                .as_ref()
-                .map_or(logical_limit, |upgrader| {
-                    upgrader.max_wire_message_size(logical_limit)
-                });
+            let wire_limit = server.upgrader.as_ref().map_or(logical_limit, |upgrader| {
+                upgrader.max_wire_message_size(logical_limit)
+            });
             let mut response = upgrade
                 .read_buffer_size(2048)
                 .write_buffer_size(0)
@@ -320,12 +212,18 @@ impl<C: Context> WebSocketServer<C> {
         let cancellation = upgrader
             .as_ref()
             .and_then(|upgrader| upgrader.cancellation(&parts));
+        let progress = parts.extensions.get::<WriteProgress>().cloned();
         let connection = async move {
-            let socket: BoxWebSocket =
-                Box::new(WriteStallTimeout::new(socket, options.send_timeout));
+            let mut socket = WriteStallTimeout::new(socket, options.send_timeout);
+            if let Some(progress) = progress {
+                socket = socket.with_progress(progress);
+            }
+            let socket: BoxWebSocket = Box::new(socket);
             let admitted = match upgrader {
                 Some(upgrader) => {
-                    let Ok(admitted) = upgrader.upgrade(context, parts, socket, options.clone()).await
+                    let Ok(admitted) = upgrader
+                        .upgrade(context, parts, socket, options.clone())
+                        .await
                     else {
                         return;
                     };
@@ -337,8 +235,13 @@ impl<C: Context> WebSocketServer<C> {
                 }
                 None => UpgradedWebSocket { context, socket },
             };
-            let mut connection =
-                Connection::new(admitted.socket, server, admitted.context, middleware, options);
+            let mut connection = Connection::new(
+                admitted.socket,
+                server,
+                admitted.context,
+                middleware,
+                options,
+            );
             let _ = connection.run().await;
         };
         if let Some(cancellation) = cancellation {

@@ -90,12 +90,16 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let (mut parts, _) = request.into_parts();
+    let progress = parts
+        .extensions
+        .get::<rpc_toolkit::WriteProgress>()
+        .cloned();
     let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, Some(admission)),
+        Some(handler) => handler.on_upgrade(ws, guid, Some(admission), progress),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -105,9 +109,10 @@ pub async fn redeem_plaintext_continuation(
     continuations: &RpcContinuations,
     guid: Guid,
     ws: WebSocketUpgrade,
+    progress: Option<axum::Extension<rpc_toolkit::WriteProgress>>,
 ) -> Response {
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, None),
+        Some(handler) => handler.on_upgrade(ws, guid, None, progress.map(|p| p.0)),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

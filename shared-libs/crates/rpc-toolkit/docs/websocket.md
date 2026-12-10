@@ -176,9 +176,10 @@ streams, queued events per stream, inbound message/frame size, and stalled sends
 Defaults are 64 in-flight calls, 64 streams, 16 queued events per stream plus its
 terminal slot, 1 MiB inbound logical messages, and a 15-second `send_timeout`.
 `WriteStallTimeout` applies `send_timeout` to the raw socket beneath any upgrader: a write
-fails once the transport accepts no wire message for that long. A slow but progressing
-link delivers an adapter's message split into bounded wire messages, as encrypted
-sessions do, whatever its size; on a plain connection a message is one wire message. Plain
+fails once the connection makes no write progress for that long. A server that serves each
+connection over `ProgressIo` and inserts its `WriteProgress` into every request's extensions
+renews the budget on each byte the transport accepts, so a slow but progressing link
+delivers a message of any size. Without that hook, progress is a completed wire message. Plain
 connections apply that same byte limit to raw messages/frames; an upgrader derives
 the raw allowance for its wire format. The
 buffer limit counts serialized values, not bytes, and must fit Tokio's bounded

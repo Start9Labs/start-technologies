@@ -12,7 +12,7 @@ use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{Future, FutureExt, Stream, TryStreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::WriteStallTimeout;
+use rpc_toolkit::{WriteProgress, WriteStallTimeout};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use crate::middleware::auth::session::ContinuationAdmission;
@@ -196,6 +196,7 @@ impl WebSocketHandler {
         ws: WebSocketUpgrade,
         guid: Guid,
         admission: Option<ContinuationAdmission>,
+        progress: Option<WriteProgress>,
     ) -> Response {
         let incoming = std::num::NonZeroUsize::new(match self.policy {
             WebSocketPolicy::Public => 1024,
@@ -220,7 +221,13 @@ impl WebSocketHandler {
             kill: self.kill,
             fut: async move {
                 let socket: rpc_toolkit::BoxWebSocket = match send_timeout {
-                    Some(timeout) => Box::new(WriteStallTimeout::new(socket, timeout)),
+                    Some(timeout) => {
+                        let mut socket = WriteStallTimeout::new(socket, timeout);
+                        if let Some(progress) = progress {
+                            socket = socket.with_progress(progress);
+                        }
+                        Box::new(socket)
+                    }
                     None => Box::new(socket),
                 };
                 let socket: rpc_toolkit::BoxWebSocket = match admission {
@@ -494,7 +501,7 @@ pub(crate) mod websocket_tests {
                 let guid = guid.clone();
                 async move {
                     match continuations.get_ws_handler(&guid).await {
-                        Some(handler) => handler.on_upgrade(ws, guid, None),
+                        Some(handler) => handler.on_upgrade(ws, guid, None, None),
                         None => StatusCode::NOT_FOUND.into_response(),
                     }
                 }

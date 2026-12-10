@@ -190,7 +190,9 @@ bytes beyond the handshake and validates logical declarations before reserving b
 Retained prefixes expose header-only truncation without another progress counter. JSON
 is not reserialized by the adapter, preserving numeric tokens, full-width IDs and BOMs.
 The existing actor/wrapper owns backpressure and producer lifetimes. `WriteStallTimeout` on the
-raw socket, beneath encryption, fails a write once no record is accepted for its timeout.
+raw socket, beneath encryption, fails a write once its connection makes no write progress for its
+timeout. `WebServer` serves every connection over `ProgressIo`, so each byte written renews it;
+native clients count a whole wire record as progress.
 
 Application close results are authenticated. Physical EOF or Close cannot establish
 success, and a failed acknowledgement cannot discard an already verified result.

@@ -4,13 +4,16 @@ use std::task::{ready, Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::extract::ws::Message;
-use axum::{routing::get, serve::Listener, Router};
+use axum::routing::get;
+use axum::serve::Listener;
+use axum::{Extension, Router};
 use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
-use rpc_toolkit::{WebSocketOptions, WriteStallTimeout};
+use rpc_toolkit::{ProgressIo, WebSocketOptions, WriteProgress, WriteStallTimeout};
 use serde_json::json;
 use tokio::io::{duplex, DuplexStream};
 use tokio::time::{Instant, Sleep};
-use tokio_tungstenite::{client_async, tungstenite::Message as ClientMessage};
+use tokio_tungstenite::client_async;
+use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
 use super::{rpc_server, ServerGuard, TestContext};
 
@@ -101,10 +104,10 @@ async fn a_stalled_write_ends_a_waiting_reader() {
     assert!(read.await.unwrap());
 }
 
-struct DuplexListener(Option<DuplexStream>);
+struct DuplexListener(Option<ProgressIo<DuplexStream>>);
 
 impl Listener for DuplexListener {
-    type Io = DuplexStream;
+    type Io = ProgressIo<DuplexStream>;
     type Addr = ();
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -129,11 +132,18 @@ async fn partial_writes_of_one_wire_message_outlast_the_stall_timeout() {
             send_timeout: TIMEOUT,
             ..Default::default()
         });
-    let app = Router::new().route("/rpc", get(rpc));
+    let progress = WriteProgress::default();
+    let app = Router::new()
+        .route("/rpc", get(rpc))
+        .layer(Extension(progress.clone()));
     let _server = ServerGuard(tokio::spawn(async move {
-        axum::serve(DuplexListener(Some(server)), app).await.unwrap();
+        axum::serve(DuplexListener(Some(ProgressIo::new(server, progress))), app)
+            .await
+            .unwrap();
     }));
-    let (mut socket, _) = client_async("ws://in-process.test/rpc", client).await.unwrap();
+    let (mut socket, _) = client_async("ws://in-process.test/rpc", client)
+        .await
+        .unwrap();
     let params = json!({"payload": "x".repeat(5 * CAPACITY)});
     socket
         .send(ClientMessage::Text(
