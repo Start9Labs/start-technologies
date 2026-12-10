@@ -1,6 +1,5 @@
 import * as cp from 'child_process'
 import * as fs from 'fs/promises'
-import { readFileSync } from 'node:fs'
 import { SubContainerEager } from '../util/SubContainer'
 import { FileMounts } from '../util/fileMounts'
 
@@ -50,6 +49,12 @@ async function timed<T>(promise: Promise<T>) {
   return { value, elapsed: Date.now() - start }
 }
 
+function backgroundPid(value: string) {
+  const pid = Number(value)
+  expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
+  return pid
+}
+
 function terminated(pid: number) {
   try {
     process.kill(pid, 0)
@@ -64,7 +69,7 @@ describe('SubContainerEager.exec at command exit', () => {
     const { value, elapsed } = await timed(
       sh('sleep 30 & echo $! >&2; echo done'),
     )
-    process.kill(Number(String(value.stderr).trim()), 'SIGKILL')
+    process.kill(backgroundPid(String(value.stderr)), 'SIGKILL')
     expect(elapsed).toBeLessThan(PROMPT_MS)
     expect(value).toMatchObject({ exitCode: 0, stdout: 'done\n' })
   })
@@ -76,7 +81,7 @@ describe('SubContainerEager.exec at command exit', () => {
     expect(elapsed).toBeLessThan(PROMPT_MS)
     expect(value.exitCode).toBe(3)
     expect(String(value.stdout)).toContain('done\n')
-    const pid = Number(String(value.stderr).trim())
+    const pid = backgroundPid(String(value.stderr))
     for (let i = 0; i < 100 && !terminated(pid); i++)
       await new Promise(r => setTimeout(r, 50))
     expect(terminated(pid)).toBe(true)
@@ -87,16 +92,14 @@ describe('SubContainerEager.exec at command exit', () => {
       sh(
         "head -c 300000 /dev/zero | tr '\\0' o; head -c 300000 /dev/zero | tr '\\0' e >&2; " +
           "head -c 60000 /dev/zero | tr '\\0' O; head -c 60000 /dev/zero | tr '\\0' E >&2; " +
-          'sleep 30 & echo $! >/tmp/exec-drain-test.pid; printf end; printf END >&2',
+          'sleep 30 & printf end; printf "END\n%s" "$!" >&2',
       ),
     )
-    process.kill(
-      Number(readFileSync('/tmp/exec-drain-test.pid', 'utf8')),
-      'SIGKILL',
-    )
+    const [diagnostic, pid] = String(value.stderr).split('\n')
+    process.kill(backgroundPid(pid), 'SIGKILL')
     expect(elapsed).toBeLessThan(PROMPT_MS)
     expect(value.stdout).toBe('o'.repeat(300000) + 'O'.repeat(60000) + 'end')
-    expect(value.stderr).toBe('e'.repeat(300000) + 'E'.repeat(60000) + 'END')
+    expect(diagnostic).toBe('e'.repeat(300000) + 'E'.repeat(60000) + 'END')
   })
 
   test('keeps the exit status, signal and stdin', async () => {

@@ -236,10 +236,9 @@ export interface SubContainer<
 
   /**
    * Run a command inside this subcontainer without throwing on non-zero exit.
-   * Resolves when the command exits, with its output and whatever its
-   * background processes had queued by then. Their later writes fail with
-   * `EPIPE`; a detached daemon must redirect its output.
-   * Timeout and cancellation can truncate captured output.
+   * Drains a bounded amount of queued output at command exit before resolving.
+   * Later writes to captured streams fail with `EPIPE`; a detached daemon must
+   * redirect its output. Timeout and cancellation can truncate captured output.
    *
    * @param command Command and arguments to execute
    * @param options Environment, user, cwd, stdin, `timeout` (default 30 s, `null` for no timeout), and `abort`
@@ -806,6 +805,7 @@ export class SubContainerEager<
     const { timeout = 30000, abort, ...spawnOptions } = options ?? {}
     const abortSignal = abort instanceof AbortController ? abort.signal : abort
     const prepared = commandOptions(imageMeta, this.imageId, spawnOptions)
+    const drainBudget = socketDrainBudget()
     const child = cp.spawn(
       'start-container',
       ['subcontainer', 'exec', ...prepared.args, this.rootfs, ...command],
@@ -830,10 +830,10 @@ export class SubContainerEager<
       child.once('error', fail)
       const stdout = new CapturedOutput(child.stdout)
       const stderr = new CapturedOutput(child.stderr)
-      let settled = false
-      const finish = (code: number | null, signal: NodeJS.Signals | null) => {
-        if (settled) return
-        settled = true
+      child.once('exit', () => {
+        CapturedOutput.drainAll([stdout, stderr], drainBudget)
+      })
+      child.once('close', (code, signal) => {
         cleanup()
         const result = {
           exitCode: code,
@@ -852,11 +852,7 @@ export class SubContainerEager<
                 })(),
           ...result,
         })
-      }
-      child.once('exit', (code, signal) => {
-        if (CapturedOutput.drainAll([stdout, stderr])) finish(code, signal)
       })
-      child.once('close', finish)
       child.stdin?.on('error', error => {
         kill()
         fail(error)
@@ -1344,17 +1340,13 @@ class CapturedOutput {
     return !this.stream || this.stream.destroyed || this.fd() !== null
   }
 
-  /**
-   * Reads what is queued on the descriptor without blocking, then closes it.
-   * Later writes by background processes fail with `EPIPE`.
-   */
-  private drain() {
+  private drain(budget: number) {
     const fd = this.fd()
     if (fd === null || !this.stream) return
     this.stream.pause()
     while (this.stream.read() !== null) {}
     const buf = Buffer.allocUnsafe(64 * 1024)
-    for (let left = drainLimit(); left > 0; ) {
+    for (let left = budget; left > 0; ) {
       let n: number
       try {
         n = readSync(fd, buf, 0, Math.min(buf.length, left), null)
@@ -1369,14 +1361,10 @@ class CapturedOutput {
     this.stream.destroy()
   }
 
-  /**
-   * Drains every stream once all of them expose a descriptor.
-   * Returns whether it drained them.
-   */
-  static drainAll(outputs: CapturedOutput[]): boolean {
-    if (!outputs.every(o => o.drainable)) return false
-    for (const o of outputs) o.drain()
-    return true
+  static drainAll(outputs: CapturedOutput[], budget: number) {
+    if (outputs.every(o => o.drainable)) {
+      for (const o of outputs) o.drain(budget)
+    }
   }
 
   text(): string {
@@ -1384,19 +1372,28 @@ class CapturedOutput {
   }
 }
 
-/** Bytes read per stream at exit: the most a writer can have queued on a Unix stream socket. */
-const drainLimit = once(() => {
-  const wmemMax = Number(
-    (() => {
-      try {
-        return readFileSync('/proc/sys/net/core/wmem_max', 'utf8')
-      } catch {
-        return ''
-      }
-    })(),
+function socketDrainBudget(): number {
+  const readSocketSetting = (name: string) => {
+    try {
+      const value = Number(readFileSync(`/proc/sys/net/core/${name}`, 'utf8'))
+      return Number.isSafeInteger(value) && value > 0 ? value : null
+    } catch {
+      return null
+    }
+  }
+  const initialSendBuffer = readSocketSetting('wmem_default')
+  const maxSendBufferOption = readSocketSetting('wmem_max')
+  const fallback =
+    initialSendBuffer === null || maxSendBufferOption === null
+      ? 32 * 1024 * 1024
+      : 0
+  // SO_SNDBUF doubles its input; the last queued skb can overshoot the buffer.
+  return Math.max(
+    fallback,
+    2 * (initialSendBuffer ?? 0),
+    4 * (maxSendBufferOption ?? 0),
   )
-  return wmemMax > 0 ? 2 * wmemMax : 32 * 1024 * 1024
-})
+}
 
 function commandOptions<Options extends CommandOptions>(
   image: T.ImageMetadata,
