@@ -497,7 +497,7 @@ async fn update_one<F: Fleet>(
 ) -> Result<(), Stop> {
     let name = &selected.name;
     let deadline = Instant::now() + CONTACT_WAIT;
-    let (addr, version, recovering): (IpAddr, String, bool) = loop {
+    let (addr, version, recovering, status) = loop {
         let Some(ap) = fleet
             .registry()
             .into_iter()
@@ -513,8 +513,11 @@ async fn update_one<F: Fleet>(
             return Ok(());
         }
         if ap.live || recovering {
-            if let Ok(addr) = ap.mgmt_address.parse() {
-                break (addr, ap.version, recovering);
+            if let Ok(addr) = ap.mgmt_address.parse::<IpAddr>() {
+                let status = fleet.status(addr, name).await;
+                if recovering || status.is_ok() {
+                    break (addr, ap.version, recovering, status);
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -522,32 +525,30 @@ async fn update_one<F: Fleet>(
         }
         tokio::time::sleep(POLL).await;
     };
-    let status = fleet.status(addr, name).await;
-    let at_target = status
-        .as_ref()
-        .is_ok_and(|s| caught_up(&s.version, s.needs_update, target));
-    if at_target && (!recovering || status.as_ref().is_ok_and(serving)) {
+    let Ok(status) = status else {
+        return await_return(fleet, selected, addr, target, Upload::MayHaveStarted).await;
+    };
+    let at_target = caught_up(&status.version, status.needs_update, target);
+    if at_target && (!recovering || serving(&status)) {
         return Ok(());
     }
-    let updating = status.as_ref().is_ok_and(|s| {
-        s.update
-            .as_ref()
-            .is_some_and(|u| u.state == ApUpdateState::Updating)
-    });
-    if at_target || updating || (recovering && status.is_err()) {
+    let updating = status
+        .update
+        .as_ref()
+        .is_some_and(|u| u.state == ApUpdateState::Updating);
+    if at_target || updating {
         return await_return(fleet, selected, addr, target, Upload::MayHaveStarted).await;
     }
     let no_prior_upload = !recovering
-        && status.as_ref().is_ok_and(|s| {
-            s.update
-                .as_ref()
-                .is_none_or(|update| update.state == ApUpdateState::Failed)
-        });
-    let platform = status
-        .ok()
-        .map(|s| s.platform)
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(crate::registry::device_info::detect_platform);
+        && status
+            .update
+            .as_ref()
+            .is_none_or(|update| update.state == ApUpdateState::Failed);
+    let platform = if status.platform.is_empty() {
+        crate::registry::device_info::detect_platform()
+    } else {
+        status.platform
+    };
     let state = if recovering {
         ApUpdateState::Updating
     } else {
@@ -795,12 +796,17 @@ mod tests {
         OutOfContact,
         /// Unpaired once its image is sent.
         Unpaired,
+        /// Unreachable for [`BLIP`] once the main router has settled.
+        TunnelBlip,
+        /// Live by handshake, its status never readable.
+        Unreadable,
     }
 
     /// Writing the image before the reboot, then the reboot itself.
     const FLASH: Duration = Duration::from_secs(10);
     const REBOOT: Duration = Duration::from_secs(60);
     const DARK_AFTER_BOOT: Duration = Duration::from_secs(30);
+    const BLIP: Duration = Duration::from_secs(30);
 
     struct SimAp {
         name: String,
@@ -865,6 +871,14 @@ mod tests {
 
         fn ap(&self, addr: IpAddr) -> &SimAp {
             self.aps.iter().find(|a| a.addr == addr).unwrap()
+        }
+
+        fn cut_off(&self, ap: &SimAp) -> bool {
+            match ap.script {
+                Script::Unreadable => true,
+                Script::TunnelBlip => Instant::now() < self.booted + SETTLE + BLIP,
+                _ => false,
+            }
         }
 
         fn delivered_at(&self, name: &str) -> Option<Instant> {
@@ -978,6 +992,9 @@ mod tests {
 
         async fn status(&self, addr: IpAddr, _name: &str) -> Result<TunnelStatus, Error> {
             let ap = self.ap(addr);
+            if self.cut_off(ap) {
+                return Err(unreachable());
+            }
             let mut status = TunnelStatus {
                 version: FROM.into(),
                 platform: ap.platform.clone(),
@@ -1062,7 +1079,7 @@ mod tests {
             assert!(self
                 .update_of(&ap.name)
                 .is_some_and(|u| u.state == ApUpdateState::Updating));
-            if ap.script == Script::OrderLost {
+            if ap.script == Script::OrderLost || self.cut_off(ap) {
                 return Err(unreachable());
             }
             self.orders.lock().unwrap().push(ap.name.clone());
@@ -1355,6 +1372,35 @@ mod tests {
         assert_eq!(sim.failure("a").as_deref(), Some(NOT_RECEIVED));
         assert_eq!(sim.update_of("b"), None);
         assert!(took < RETURN_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_lost_at_the_start_of_a_turn_waits_for_contact() {
+        let mut sim = Sim::new(&[("a", K1, Script::TunnelBlip), ("b", K1, Script::Good)]);
+        simulate(&mut sim).await;
+        assert_eq!(sim.delivered_names(), ["a", "b"]);
+        assert!(sim.delivered_at("a").unwrap() >= sim.booted + SETTLE + BLIP);
+        assert_eq!(sim.update_of("a"), None);
+        assert_eq!(sim.update_of("b"), None);
+        assert!(sim.log.lock().unwrap().iter().all(|(ok, _, _)| *ok));
+        sim.assert_one_at_a_time();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_whose_status_stays_unreadable_is_skipped_before_anything_is_sent() {
+        let mut sim = Sim::new(&[("a", K1, Script::Unreadable), ("b", K1, Script::Good)]);
+        let took = simulate(&mut sim).await;
+        assert_eq!(sim.failure("a").as_deref(), Some("out of contact"));
+        assert!(!sim
+            .stages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "a"));
+        assert_eq!(sim.delivered_names(), ["b"]);
+        assert_eq!(sim.update_of("b"), None);
+        assert!(took >= CONTACT_WAIT);
+        assert!(took < CONTACT_WAIT + RETURN_WAIT);
     }
 
     #[tokio::test(start_paused = true)]

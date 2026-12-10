@@ -2668,7 +2668,7 @@ that reads the format keeps serving. `access-point.update` queues access points 
 `{ target, state: "queued" | "updating" | "failed", message }`) and a single sequence works through
 them, starting once the main router has been up 3 minutes (`stage` reports `downloading`, `sending`, `installing` and
 `restarting` as it goes): wait up to 10 minutes for the access
-point to be in contact, fetch the main router's own version for the access point's platform from the
+point to be in contact and answer `status`, fetch the main router's own version for the access point's platform from the
 main router's update source (eligibility checked for each access point's source version, with image bytes
 kept once per board and version per sequence and checked against the selected commitment;
 a download fails after 60 seconds without
