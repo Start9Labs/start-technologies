@@ -161,7 +161,9 @@ async fn partial_writes_of_one_wire_message_outlast_the_stall_timeout() {
         });
     let app = Router::new().route("/rpc", get(rpc));
     let _server = ServerGuard(tokio::spawn(async move {
-        axum::serve(DuplexListener(Some(server)), app).await.unwrap();
+        axum::serve(DuplexListener(Some(server)), app)
+            .await
+            .unwrap();
     }));
     let (mut socket, _) = client_async("ws://in-process.test/rpc", client)
         .await

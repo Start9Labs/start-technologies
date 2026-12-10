@@ -214,7 +214,9 @@ impl WebSocketHandler {
         };
         if admission.is_some() {
             let wire = crate::util::net::secure::wire_chunk_size(incoming).get();
-            config = config.max_message_size(Some(wire)).max_frame_size(Some(wire));
+            config = config
+                .max_message_size(Some(wire))
+                .max_frame_size(Some(wire));
         }
         ws.on_upgrade(config, send_timeout, move |socket| WebSocketFuture {
             kill: self.kill,

@@ -15,11 +15,10 @@ use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+pub use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WireClose, Role};
 use tokio_tungstenite::tungstenite::{Message as WireMessage, Utf8Bytes as WireText};
 use tokio_tungstenite::WebSocketStream;
-
-pub use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::websocket::BoxWebSocket;
 use super::write_stall::WriteStallTimeout;
@@ -60,7 +59,10 @@ impl RpcWebSocketUpgrade {
         F: FnOnce(BoxWebSocket) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let Self { pending, accept_key } = self;
+        let Self {
+            pending,
+            accept_key,
+        } = self;
         tokio::spawn(async move {
             let Ok(io) = pending.await else {
                 return;

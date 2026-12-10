@@ -131,11 +131,8 @@ impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for WriteStall
     type Error = axum::Error;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.get_mut().poll_progress(
-            cx,
-            |inner, cx| inner.poll_ready_unpin(cx),
-            axum::Error::new,
-        )
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_ready_unpin(cx), axum::Error::new)
     }
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
@@ -147,18 +144,12 @@ impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for WriteStall
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.get_mut().poll_progress(
-            cx,
-            |inner, cx| inner.poll_flush_unpin(cx),
-            axum::Error::new,
-        )
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_flush_unpin(cx), axum::Error::new)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.get_mut().poll_progress(
-            cx,
-            |inner, cx| inner.poll_close_unpin(cx),
-            axum::Error::new,
-        )
+        self.get_mut()
+            .poll_progress(cx, |inner, cx| inner.poll_close_unpin(cx), axum::Error::new)
     }
 }
