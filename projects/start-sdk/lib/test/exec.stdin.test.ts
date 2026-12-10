@@ -236,6 +236,29 @@ describe('SubContainerEager.exec stdin', () => {
   })
 })
 
+describe('SubContainerEager.exec output', () => {
+  test('decodes a character split across output chunks', async () => {
+    const child = fakeChild()
+    const crab = Buffer.from('🦀')
+    const on = child.stdout.on.bind(child.stdout)
+    child.stdout.on = (event: string, listener: (...a: any[]) => void) => {
+      const result = on(event, listener)
+      if (event === 'data') {
+        process.nextTick(() => {
+          child.stdout.emit('data', crab.subarray(0, 2))
+          child.stdout.emit('data', crab.subarray(2))
+        })
+      }
+      return result
+    }
+    ;(cp.spawn as unknown as jest.Mock).mockReset().mockReturnValue(child)
+
+    await expect(subContainer().exec(['true'])).resolves.toMatchObject({
+      stdout: '🦀',
+    })
+  })
+})
+
 describe('SubContainerEager.exec abort', () => {
   const spawned = (child: ReturnType<typeof fakeChild>) =>
     (cp.spawn as unknown as jest.Mock).mockReset().mockReturnValue(child)

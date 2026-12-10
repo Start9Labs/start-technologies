@@ -773,6 +773,9 @@ export class SubContainerEager<
   /**
    * Run a command inside this subcontainer.
    * Does NOT throw on non-zero exit (see {@link execFail}).
+   * Resolves when the command exits, with the output its background processes
+   * had written by then; their later writes fail with `EPIPE`, so a detached
+   * daemon must redirect its output.
    * Timeout and cancellation close output pipes; captured output may be incomplete.
    * A command that already exited retains its exit status.
    *
@@ -806,16 +809,8 @@ export class SubContainerEager<
       ['subcontainer', 'exec', ...prepared.args, this.rootfs, ...command],
       prepared.options,
     )
-    const stdout = { data: '' as string }
-    const stderr = { data: '' as string }
-    const appendData =
-      (appendTo: { data: string }) => (chunk: string | Buffer | any) => {
-        if (typeof chunk === 'string' || chunk instanceof Buffer) {
-          appendTo.data += chunk.toString()
-        } else {
-          console.error('received unexpected chunk', chunk)
-        }
-      }
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
     return new Promise((resolve, reject) => {
       let killTimeout: NodeJS.Timeout | undefined
       let timedOut = false
@@ -833,22 +828,24 @@ export class SubContainerEager<
         reject(error)
       }
       child.once('error', fail)
-      child.stdout?.on('data', appendData(stdout))
-      child.stderr?.on('data', appendData(stderr))
+      child.stdout?.on('data', chunk => stdoutChunks.push(Buffer.from(chunk)))
+      child.stderr?.on('data', chunk => stderrChunks.push(Buffer.from(chunk)))
       child.once('close', (code, signal) => {
         cleanup()
+        const stdout = Buffer.concat(stdoutChunks).toString()
+        const stderr = Buffer.concat(stderrChunks).toString()
         const result = {
           exitCode: code,
           exitSignal: signal,
           // the deadline can elapse after something else already killed it
           timedOutAfter: timedOut && signal === 'SIGKILL' ? timeout : null,
-          stdout: stdout.data,
-          stderr: stderr.data,
+          stdout,
+          stderr,
         }
         resolve({
           throw: () =>
             !code && !signal
-              ? { stdout: stdout.data, stderr: stderr.data }
+              ? { stdout, stderr }
               : (() => {
                   throw new ExitError(command[0], result)
                 })(),
