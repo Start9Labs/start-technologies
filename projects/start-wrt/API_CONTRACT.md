@@ -2219,9 +2219,10 @@ struct ScheduleWindows {
 }
 // Response: null
 // Backend: persists the windows to the profile's UCI wan_schedule, then
-// regenerates the crontab projection and firewall rules. Same wrap/overlap/
-// full-week validation as wifi.blackout-set (equal startTime/endTime = full
-// 24-hour window; InvalidValue on overlap or gapless full-week coverage).
+// regenerates the crontab projection and firewall rules. Times are local
+// clock times from 00:00 through 23:59. Same wrap/overlap/full-week validation
+// as wifi.blackout-set (equal startTime/endTime = full 24-hour window;
+// InvalidValue on invalid times, overlap or gapless full-week coverage).
 ```
 
 ### `profiles.schedule-apply`
@@ -2231,9 +2232,10 @@ WAN schedule for the current time, exactly as `profiles.schedule-set` does after
 saving: a profile inside one of its windows gets a `sched_<interface>` REJECT
 rule for all protocols toward its egress zone, placed ahead of the profile's
 Whitelist and Blacklist rules; every other `sched_` rule is removed. Resyncs
-the hairpin projections and reloads the firewall only when something changed.
-The WAN-schedule crontab runs it at every window boundary. Runs in the CLI
-process against `/etc/config` (no `with_call_remote`).
+the hairpin projections when the saved rules change. The WAN-schedule crontab
+runs it at every window boundary and requests a firewall reload even when UCI
+is unchanged. Runs in the CLI process against `/etc/config` (no
+`with_call_remote`).
 
 ```rust
 // Request: {}
