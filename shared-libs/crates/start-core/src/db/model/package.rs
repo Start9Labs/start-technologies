@@ -670,6 +670,41 @@ pub struct InterfaceAddresses {
 }
 
 #[cfg(test)]
+mod package_state_model_tests {
+    use patch_db::ModelExt;
+
+    use super::*;
+
+    #[test]
+    fn removing_manifest_accessors_preserve_removal_choice() {
+        for keep_data in [true, false] {
+            for preference in [ManifestPreference::Old, ManifestPreference::New] {
+                let manifest = imbl_value::ord_json!({ "id": "service" });
+                let mut state = Model::<PackageState>::from(imbl_value::ord_json!({
+                    "state": "removing",
+                    "manifest": manifest,
+                    "keepData": keep_data,
+                }));
+                assert_eq!(state.as_manifest(preference).as_value(), &manifest);
+
+                let replacement = imbl_value::ord_json!({ "id": "updated-service" });
+                *state.as_manifest_mut(preference).unwrap().as_value_mut() = replacement.clone();
+                assert_eq!(
+                    state.as_value(),
+                    &imbl_value::ord_json!({
+                        "state": "removing",
+                        "manifest": replacement,
+                        "keepData": keep_data,
+                    })
+                );
+                assert_eq!(state.as_manifest(preference).as_value(), &replacement);
+                assert_eq!(state.into_manifest(preference).into_value(), replacement);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod task_input_tests {
     use serde_json::json;
 

@@ -1251,7 +1251,7 @@ mod tests {
             SharedVolumeId::new(),
             SharedVolumeId::new(),
         );
-        let mut db = DatabaseModel::from(imbl_value::json!({
+        let mut db = DatabaseModel::from(imbl_value::ord_json!({
             "public": { "sharedVolumes": {
                 photos_id.to_string(): to_value(&photos).unwrap(),
                 music_id.to_string(): to_value(&music).unwrap(),
