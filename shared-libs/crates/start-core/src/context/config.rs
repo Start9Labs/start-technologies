@@ -312,6 +312,11 @@ pub struct ServerConfig {
     pub socks_listen: Option<SocketAddr>,
     #[arg(long, help = "help.arg.revision-cache-size")]
     pub revision_cache_size: Option<usize>,
+    /// Disposable non-Btrfs scratch storage for experimental database value paging.
+    /// Omitted or rejected storage retains anonymous allocation.
+    #[cfg(all(feature = "db_arena", target_os = "linux"))]
+    #[arg(long, help = "help.arg.db-arena-dir")]
+    pub db_arena_dir: Option<PathBuf>,
     #[arg(long, help = "help.arg.disable-encryption")]
     pub disable_encryption: Option<bool>,
     #[arg(long, help = "help.arg.multi-arch-s9pks")]
@@ -332,6 +337,10 @@ impl ContextConfig for ServerConfig {
             .revision_cache_size
             .take()
             .or(other.revision_cache_size);
+        #[cfg(all(feature = "db_arena", target_os = "linux"))]
+        {
+            self.db_arena_dir = self.db_arena_dir.take().or(other.db_arena_dir);
+        }
         self.disable_encryption = self.disable_encryption.take().or(other.disable_encryption);
         self.multi_arch_s9pks = self.multi_arch_s9pks.take().or(other.multi_arch_s9pks);
         self.id_key_path = self.id_key_path.take().or(other.id_key_path);
@@ -351,9 +360,24 @@ impl ServerConfig {
         Ok(self)
     }
     pub async fn db(&self) -> Result<PatchDb, Error> {
+        #[cfg(all(feature = "db_arena", target_os = "linux"))]
+        if let Err(e) = self.init_db_arena() {
+            tracing::warn!("database value paging unavailable: {e}");
+        }
         crate::db::open_main().await
     }
+
+    #[cfg(all(feature = "db_arena", target_os = "linux"))]
+    fn init_db_arena(&self) -> std::io::Result<()> {
+        match self.db_arena_dir.as_deref() {
+            Some(dir) => imbl_value::arena::init(dir),
+            None => Ok(()),
+        }
+    }
 }
+
+#[cfg(all(test, feature = "db_arena", target_os = "linux"))]
+mod arena_tests;
 
 #[cfg(test)]
 mod tests {

@@ -138,7 +138,8 @@ impl SetupContext {
     }
     #[instrument(skip_all)]
     pub async fn db(&self) -> Result<PatchDb, Error> {
-        crate::db::open_main().await
+        let config = self.config.peek(Clone::clone);
+        config.db().await
     }
 
     pub(crate) fn setup_started(&self) -> bool {

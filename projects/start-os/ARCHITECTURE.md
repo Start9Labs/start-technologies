@@ -33,7 +33,11 @@ root OS image build. Sibling product crates (`start-cli`, `start-registry`,
   process, and the applet entry stays single-threaded.
 
 Cargo features (`beta`, `console`, `db_arena`, `dev`, `test`, `unstable`) forward to the
-matching `start-core` features.
+matching `start-core` features. With `db_arena` on Linux, `ServerConfig::db` admits file backing
+only when `db-arena-dir` explicitly names disposable scratch storage. Setup delegates to that same
+opener. The allocator checks the opened file's filesystem and rejects Btrfs before publication;
+omitted or rejected backing retains anonymous allocation. The persistent database stays on its
+ordinary data-drive path.
 
 The sibling product crates (`start-cli`, `start-registry`, `start-tunnel`) are
 analogous thin wrappers over the same `start-core` lib; the OS bins above are

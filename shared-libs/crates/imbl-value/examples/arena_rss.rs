@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p imbl-value --release --example arena_rss [--features arena] -- <dir> <megabytes>`
 //!
-//! The scratch directory belongs on a disposable, disk-backed filesystem.
+//! The scratch directory belongs on a disposable, disk-backed, non-Btrfs filesystem.
 
 #[cfg(target_os = "linux")]
 use std::time::Instant;

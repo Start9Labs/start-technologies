@@ -7086,6 +7086,13 @@ help.arg.db-apply-expr:
   fr_FR: "Expression de patch de base de données à appliquer"
   pl_PL: "Wyrażenie łatki bazy danych do zastosowania"
 
+help.arg.db-arena-dir:
+  en_US: "Disposable non-Btrfs scratch directory for experimental database value paging; omitted uses anonymous memory"
+  de_DE: "Entbehrliches Nicht-Btrfs-Verzeichnis für experimentelles Paging von Datenbankwerten; ohne Angabe wird anonymer Speicher verwendet"
+  es_ES: "Directorio temporal desechable que no sea Btrfs para la paginación experimental de valores de base de datos; si se omite, se usa memoria anónima"
+  fr_FR: "Répertoire temporaire jetable hors Btrfs pour la pagination expérimentale des valeurs de la base de données ; sans valeur, utilise la mémoire anonyme"
+  pl_PL: "Jednorazowy katalog roboczy poza Btrfs do eksperymentalnego stronicowania wartości bazy danych; bez tej opcji używana jest pamięć anonimowa"
+
 help.arg.db-depth:
   en_US: "Levels kept below the dumped subtree; deeper objects and arrays become empty"
   de_DE: "Beibehaltene Ebenen unterhalb des ausgegebenen Teilbaums; tiefere Objekte und Arrays werden leer"

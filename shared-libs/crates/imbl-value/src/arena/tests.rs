@@ -9,6 +9,32 @@ use imbl::{GenericOrdMap, GenericVector};
 use super::{ArenaK, ArenaStr, Segments, SEGMENT_SIZE};
 
 #[test]
+fn btrfs_backing_is_rejected() {
+    let error = super::check_backing_type(libc::BTRFS_SUPER_MAGIC as libc::c_long).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert!(super::check_backing_type(libc::EXT4_SUPER_MAGIC as libc::c_long).is_ok());
+    assert!(super::check_backing_type(libc::TMPFS_MAGIC as libc::c_long).is_ok());
+}
+
+#[test]
+fn empty_directory_does_not_select_the_working_directory() {
+    assert_eq!(
+        super::open_backing(std::path::Path::new(""))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn filesystem_inspection_failure_rejects_backing() {
+    assert_eq!(
+        super::check_backing_file(-1).unwrap_err().raw_os_error(),
+        Some(libc::EBADF)
+    );
+}
+
+#[test]
 fn falls_back_when_storage_cannot_be_reserved() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut source = Segments::File {

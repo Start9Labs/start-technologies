@@ -137,7 +137,12 @@ OS builds use the repo-wide build variables (`PLATFORM`, `ENVIRONMENT`, `PROFILE
 - `dev` — enables password SSH before setup, skips frontend compression
 - `unstable` — enables assertions and debugging with a performance penalty
 - `console` — enables tokio-console for async debugging
-- `db_arena` — enables the experimental Linux PatchDB scratch-file allocator
+- `db_arena` — enables the experimental Linux PatchDB allocator. Anonymous allocation is the default.
+  `startd --db-arena-dir <directory>` or `db-arena-dir` in the server config explicitly selects
+  disposable non-Btrfs scratch storage before opening the main database. Setup and normal startup
+  use the same setting. Missing or rejected storage retains anonymous allocation; no data-drive
+  directory is selected implicitly. File-backed experiments require independently provisioned
+  scratch storage, such as a disposable ext4 filesystem; the arena contains no persistent state.
 
 ### Building
 

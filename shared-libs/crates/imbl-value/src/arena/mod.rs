@@ -1,10 +1,10 @@
 //! A process-wide allocator for `OrdValue` nodes and strings on Linux.
 //!
-//! [`init`] selects a deleted scratch file. The kernel can write back and evict its shared pages
-//! without swap. Each file mapping requires a successful space reservation; if the reservation or
-//! mapping fails, that segment uses anonymous memory. Existing mappings still depend on the
-//! filesystem servicing page faults. Btrfs metadata exhaustion can still deliver `SIGBUS` on
-//! an existing mapping. The arena retains its segments until exit.
+//! [`init`] selects a deleted file on disposable, non-Btrfs scratch storage. Without initialization,
+//! allocations use anonymous memory. The kernel can write back and evict shared file pages without
+//! swap. Each file mapping requires a successful reservation; reservation or mapping failure uses
+//! anonymous memory for that segment. Existing mappings remain subject to filesystem I/O failures.
+//! The arena retains its segments until exit.
 
 mod ptr;
 mod str;
@@ -33,19 +33,51 @@ static ARENA: talc::TalcLock<parking_lot::RawMutex, Segments> =
 ///
 /// The first successful call chooses the directory for the life of the process. Later calls
 /// reuse that file. Fails if the arena has already allocated with no backing file.
-/// File-backed experiments require disposable scratch storage.
+/// The caller must supply disposable, non-Btrfs scratch storage. Initialization checks the opened
+/// file's filesystem before publishing it; inspection failure or Btrfs backing rejects the file.
 pub fn init(dir: &Path) -> io::Result<()> {
     let mut arena = ARENA.lock();
     match arena.source {
         Segments::Uninitialized => {
             arena.source = Segments::File {
-                file: tempfile::tempfile_in(dir)?,
+                file: open_backing(dir)?,
                 len: 0,
             };
             Ok(())
         }
         Segments::Anonymous => Err(io::Error::other("the value arena uses anonymous memory")),
         Segments::File { .. } => Ok(()),
+    }
+}
+
+fn open_backing(dir: &Path) -> io::Result<File> {
+    if dir.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the arena scratch directory is empty",
+        ));
+    }
+    let file = tempfile::tempfile_in(dir)?;
+    check_backing_file(file.as_raw_fd())?;
+    Ok(file)
+}
+
+fn check_backing_file(fd: RawFd) -> io::Result<()> {
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(fd, stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    check_backing_type(unsafe { stat.assume_init() }.f_type as libc::c_long)
+}
+
+fn check_backing_type(fs_type: libc::c_long) -> io::Result<()> {
+    if fs_type == libc::BTRFS_SUPER_MAGIC as libc::c_long {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Btrfs cannot back the value arena",
+        ))
+    } else {
+        Ok(())
     }
 }
 
