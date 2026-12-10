@@ -1,6 +1,7 @@
 import { EventEmitter, getEventListeners } from 'node:events'
 import * as cp from 'child_process'
 import * as fs from 'fs/promises'
+import { readFileSync, readSync } from 'node:fs'
 import { SubContainerEager } from '../util/SubContainer'
 import { FileMounts } from '../util/fileMounts'
 import { jsonEnv } from '../util/jsonEnv'
@@ -15,9 +16,15 @@ jest.mock('fs/promises', () => ({
   readFile: jest.fn(),
 }))
 
+jest.mock('node:fs', () => ({
+  ...jest.requireActual('node:fs'),
+  readFileSync: jest.fn(jest.requireActual('node:fs').readFileSync),
+  readSync: jest.fn(jest.requireActual('node:fs').readSync),
+}))
+
 beforeEach(() => jest.mocked(fs.readFile).mockReset().mockResolvedValue('{}'))
 
-function fakeChild() {
+function fakeChild(output: ['stdout' | 'stderr', Buffer][] = []) {
   const child = new EventEmitter() as any
   child.pid = 4242
   child.kill = jest.fn()
@@ -41,6 +48,7 @@ function fakeChild() {
     if (event === 'exit' || event === 'close') {
       setImmediate(() => {
         child.emit('exit', 0, null)
+        for (const [stream, chunk] of output) child[stream].emit('data', chunk)
         child.emit('close', 0, null)
       })
     }
@@ -233,6 +241,61 @@ describe('SubContainerEager.exec stdin', () => {
   test('does not throw when the caller inherited stdio', async () => {
     child.stdin = null
     await expect(run()).resolves.toBeDefined()
+  })
+})
+
+describe('SubContainerEager.exec output', () => {
+  test('keeps queued bytes when the default send buffer exceeds the socket option limit', async () => {
+    const child = fakeChild()
+    Object.assign(child.stdout, {
+      _handle: { fd: 42 },
+      pause: jest.fn(),
+      read: () => null,
+    })
+    child.stderr = null
+    jest.mocked(cp.spawn).mockReset().mockReturnValue(child)
+
+    const queued = Buffer.from('queued diagnostic\n')
+    let cursor = 0
+    const setting = jest
+      .mocked(readFileSync)
+      .mockImplementation(path =>
+        String(path).endsWith('/wmem_default') ? '212992' : '1',
+      )
+    const read = jest
+      .mocked(readSync)
+      .mockImplementation((...args: unknown[]) => {
+        const [, buffer, , length] = args as [number, Buffer, number, number]
+        const copied = queued.copy(buffer, 0, cursor, cursor + length)
+        cursor += copied
+        return copied
+      })
+    try {
+      await expect(subContainer().exec(['true'])).resolves.toMatchObject({
+        stdout: 'queued diagnostic\n',
+      })
+    } finally {
+      setting.mockImplementation(jest.requireActual('node:fs').readFileSync)
+      read.mockImplementation(jest.requireActual('node:fs').readSync)
+    }
+  })
+
+  test('decodes split characters per stream and flushes a partial one at close', async () => {
+    const crab = Buffer.from('🦀')
+    const euro = Buffer.from('€')
+    const child = fakeChild([
+      ['stdout', crab.subarray(0, 2)],
+      ['stderr', euro.subarray(0, 1)],
+      ['stdout', crab.subarray(2)],
+      ['stderr', euro.subarray(1)],
+      ['stdout', crab.subarray(0, 2)],
+    ])
+    jest.mocked(cp.spawn).mockReset().mockReturnValue(child)
+
+    await expect(subContainer().exec(['true'])).resolves.toMatchObject({
+      stdout: '🦀\uFFFD',
+      stderr: '€',
+    })
   })
 })
 
