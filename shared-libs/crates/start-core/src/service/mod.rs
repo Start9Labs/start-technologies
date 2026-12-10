@@ -200,7 +200,6 @@ impl ServiceRef {
     pub async fn uninstall(
         self,
         uninit: ExitParams,
-        soft: bool,
         force: bool,
     ) -> Result<BoxFuture<'static, Result<(), Error>>, Error> {
         let id = self.seed.persistent_container.s9pk.as_manifest().id.clone();
@@ -227,7 +226,7 @@ impl ServiceRef {
             }
 
             if uninit.is_uninstall() {
-                uninstall::cleanup(&ctx, &id, soft).await?;
+                uninstall::cleanup(&ctx, &id, false).await?;
             }
             Ok(())
         }
@@ -762,7 +761,7 @@ impl Service {
                     {
                         Ok(service) => match async {
                             service
-                                .uninstall(ExitParams::uninstall(), false, false)
+                                .uninstall(ExitParams::uninstall(), false)
                                 .await?
                                 .await
                         }

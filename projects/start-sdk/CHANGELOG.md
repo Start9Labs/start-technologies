@@ -1,5 +1,82 @@
 # Changelog
 
+## [5.0.1]
+
+### Fixed
+
+- Fixed backups and restores of services using `withPgDump` or `withMysqlDump` hanging while the database starts. Rebuild packages with this SDK version to receive the fix.
+
+- Fixed `SubContainer.exec` hanging, or waiting out its timeout, when the command leaves a background process running. It drains queued output at command exit without waiting for background writers to close the streams. Multibyte characters in captured output are no longer corrupted.
+
+## [5.0.0]
+
+### Added
+
+- Declare non-empty TCP/UDP protocol sets for single-port and range bindings. Arrays are deduplicated and sorted; a protocol string selects a singleton set. HTTP/HTTPS, WS/WSS, and SSH default to TCP; DNS, custom protocols, and ranges default to both. Explicit UDP with TLS or HTTP proxy options is rejected. Packages default to requiring StartOS 0.4.3 for enforcement.
+
+- `sdk.healthCheck.checkWebUrl` takes an `accept` option that decides which responses count as healthy, such as `r => r.ok` for 2xx only, and a `signal` option that aborts the request.
+
+- Declare support for shared volumes, read user-granted IDs, unique folder-safe names, source kinds (local, attached drive or network share) and access modes reactively, with renames refreshing reactive reads, and choose optional mount outcomes or essential workload mounts. The capability requires StartOS 0.4.3 and a volume-capable Start CLI 3.0.0 or later. Packaging rejects outputs that lose volume support.
+- Dynamic daemon sets refresh shared-volume consumers and their dependents when sources change, including private connection changes that leave metadata unchanged. Unrelated containers remain running; nested reactive reads reconcile in place. Optional mounts added later do not restart for earlier source changes.
+- Shared sources use host-owned staging and registered native data binds, with read-only empty placeholders beneath data mounts. Grant changes deny future unauthorized mounts and detach incompatible SDK-managed binds, including in manually managed subcontainers. Independently created aliases and open handles can retain access.
+- Services opting in run backups in an isolated runtime without shared mounts or initialization hooks; read backup configuration from persistent state.
+
+- Extend an image at runtime with volume layers, each a `VolumePath` (`{ volume: sdk.volumes.main, subpath }`): `persist` keeps a subcontainer's writes in a directory of one of the package's volumes, and `layers` stacks such directories, read-only, over the image of later subcontainers. Packages can install libraries or drivers once and reuse them. The package builds and invalidates its layers, including after restoring a package backup. `layers` and `persist` are part of a daemon's `configHash`. Requires StartOS 0.4.3.
+
+- Add `Value.acknowledgement`, a checkbox the user must tick before an action's form submits. It belongs at the top level of the input spec, the form shows it after every other field, and the input validator accepts only `true`.
+
+- New packages are scaffolded with a `SECURITY.md` telling researchers how to report a vulnerability in the package privately.
+
+### Changed
+
+- `buildManifest` takes named arguments, `{ versionGraph, manifest, dependencies, i18n }`, and now requires the package's `setupI18n` result. Its default language becomes the manifest's `defaultLocale`, the locale StartOS and registries fall back to when a reader's language is missing.
+
+- `Mounts.mountVolume` takes the volume object in place of its ID: `mountVolume({ volume: sdk.volumes.main, subpath: null, mountpoint, readonly })`.
+
+- `FileHelper.toml` and the `TOML` / `toml` exports use `smol-toml` instead of the unmaintained `@iarna/toml`. Strings with more than one control character, or with DEL, now round-trip; the old serializer wrote files it could not read back. Integers beyond `Number.MAX_SAFE_INTEGER` still parse as `bigint` and now write back exactly. Replace `TOML.JsonMap` with `TOML.TomlTable`. The `parse.async`, `parse.stream`, and `stringify.value` helpers are no longer available.
+
+- Backups no longer keep stale data: syncs with `delete` (the default) also remove paths matching `exclude` from the target, and a backup removes volumes no longer in the backup set from the target being updated.
+
+- `sdk.host.getBridgeAddress` returns `startos.internal:<port>`. A service that serves its own TLS to dependents must include `startos.internal` in its certificate.
+
+- Refresh bundled transport profiles, registry access, OS-version-aware subscription, RPC response synchronization, typed initialization/setup progress, log and metrics follow, checked log boot selectors, setup password/recovery input types, and terminal command argument compatibility.
+- Provide opaque, unpersisted request-proof signing for startup admission without WebCrypto enrollment.
+- Validate admission CBOR wire kinds before schema decoding; expose asynchronous first-object decoding with exact captured-byte boundaries.
+
+- New packages' CI builds draft pull requests too, so a draft's `.s9pk` can be installed and tested before it is marked ready.
+
+### Fixed
+
+- `Backups.addSync` accepts a `dataPath` on any volume the manifest declares, not only the first.
+
+- Reject equivalent mount destination paths instead of silently replacing an earlier declaration.
+
+- Prevent fast subcontainer commands from hanging service health checks and shutdown. Honor command deadlines and cancellation while stdin is pending, and capture output through stream closure.
+
+- Back off `FileHelper` file-watch retries when watching fails repeatedly.
+
+- Accept omitted optional fields and known built-in defaults when decoding RPC data with generated schemas.
+
+- Stopping a service no longer waits for an in-flight health check, whose result is discarded. `ready.fn` receives an `AbortSignal` that aborts when the check stops, and `exec`'s `abort` option accepts it.
+
+- Release unused timeout timers after port, URL and script health checks finish.
+
+- `merge()` rebuilds a file model's file from its schema defaults when the file cannot be parsed, after copying the broken file to `<file>.unparseable-<timestamp>`, instead of throwing, so a hand edit that breaks the syntax no longer stops the service from starting.
+
+- A database restored by `withMysqlDump` or `withMariadbDump` accepts the service's connections again, so a restored service now starts instead of waiting on its database indefinitely.
+
+- Keep processes sharing a subcontainer together when their configuration or sharing topology changes.
+
+- Text, textarea, color and datetime fields, and text list items, reject an empty string from any caller, matching the form; an optional field's empty value is `null`.
+
+### Security
+
+- An action's handler receives only the fields its input form declares; any other key in a submitted input is dropped, at every nesting level. A union field's input carries only its selected variant.
+
+- New packages keep the signing key that CI stages in `.startos` out of the Docker build context.
+
+- Packages now install `fast-xml-parser` 5.12.1 and `typescript-eslint` 8.73.0 or later, which resolve GHSA-474x-hrwr-fgx4 and GHSA-g3hv-75wg-m249.
+
 ## [4.1.0]
 
 ### Added

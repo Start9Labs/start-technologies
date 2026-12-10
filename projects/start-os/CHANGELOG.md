@@ -8,6 +8,267 @@ This file tracks notable changes since the move to the monorepo, and is what eac
 [GitHub release](https://github.com/Start9Labs/start-technologies/releases) links to
 for the detail behind its highlights.
 
+## [0.4.3]
+
+### Added
+
+- Action forms show a service's acknowledgements as checkboxes after the other fields, and do not submit until each is ticked.
+
+- When too many login attempts block the web UI, **Sign in from the command line** shows a `start-cli auth key add` command that enrolls the browser from the server without a password, so the UI keeps working during a password-guessing attack.
+
+- `start-container` inside a service container now has a command for every service effect except the callback and file-transfer plumbing, and every command has a description. Effects with structured parameters, such as `bind`, `set-health` and `export-service-interface`, read them as JSON on stdin. `get-status`, `get-dependencies` and `check-dependencies` now print their results.
+
+- While the server can't be reached, the header shows when its information was last synced.
+
+- The Marketplace lists services released in the last 30 days under New Arrivals.
+
+- The Metrics page shows the temperature of each processor, drive, memory module and network adapter, colored against that part's own safe range.
+- StartOS notifies you when a part stays hot for more than 10 minutes, or reaches its critical temperature for more than a minute.
+
+- Install private packages from registries that list this server's key as a reader; their s9pks are decrypted while downloading.
+
+- Allow reassignment of a binding's external port through the CLI while preserving address enable/disable settings and preferred ports. Keep the server UI's SSL port fixed at 443.
+- Stop listing router port forwards for disabled single-port bindings.
+
+- Services can stack directories of their own volumes as read-only layers over a subcontainer's image, and keep a subcontainer's writable layer in a volume directory after it is destroyed. Files in a kept layer keep the volume's ordinary ownership. StartOS refuses overlapping layer directories when either is writable.
+
+- Monitor a UPS from System > UPS Monitor, connected directly or through a network NUT server over IPv4 or IPv6, view its live status, and shut down StartOS automatically when the battery runs low.
+
+- Share data between services, or with other devices, using local folders, folders on external drives and CIFS shares in System → Shared Volumes, with separate No Access, Read and Read/write grants for each supported service. Every volume, including a CIFS share, has its own unique name that services can use as a folder name to find it. Format a drive while adding it as a volume, update a CIFS share's connection details, and see each volume's availability, free space and source errors on the same page. Managed local folders and backup targets survive server restarts on the data drive. Deleting a volume permanently removes managed local data but preserves external-drive and network-share contents.
+- Attached-drive lists update automatically. Shared-volume status, free space and source errors refresh after drive and network changes, with mounted shares following the kernel's connection state and periodic free-space checks. Service and backup mount requests reject disconnected shares without tearing down active mounts. Services refresh shared-volume mounts after drive replacement, older attachment cleanup leaves replacement mounts usable, and healthy idle shares avoid repeated network connections.
+- Keep unsaved names, folder edits and discard warnings while volume, backup-target or drive updates arrive. Clear vanished drive or partition choices without automatically selecting formatting; removal or changed drive details during erase confirmation require a fresh choice. CIFS connection changes notify reactive services; existing mounts keep their source until remounted or restarted.
+- Access changes deny future unauthorized mounts and detach incompatible SDK-managed mounts. Uninstalling a service without keeping its data removes its grants. Revocation is best-effort: independently created extra mounts and open files can remain usable.
+- Services can treat missing registered folders as unavailable without accepting invalid mount requests. Local shared folders and drives StartOS formats for a volume are writable by every service granted Read/write. New folders on external drives also allow writes, subject to the permissions and group they inherit from the parent folder. Local shared folders preserve service file ownership across mounts and backup restores; existing prerelease folders migrate automatically without copying file data.
+- Manage volumes and backup targets by name, with source error messages highlighted in red and a loading state while backup history is fetched. Partitions that already contain a StartOS backup are marked when adding a drive; stored CIFS targets and credentials carry forward automatically.
+- Back up volumes independently of services and restore them as new local copies without overwriting existing data, numbered when another volume already has their name. Backup destinations cannot overlap source folders through case variations or local directory aliases. Local volumes and targets support fast deletion and remain registered for retry if deletion fails.
+
+- About this server shows the server's BIOS version.
+
+### Changed
+
+- The `auth.session.list` and `auth.session.kill` API methods and MCP tools are replaced by `auth.key.list`, `auth.key.remove`, `auth.token.list`, and `auth.token.remove`.
+
+- Manage backups from a single System → Backups page: add local folders, external drives and CIFS shares as backup targets, see each target's status, last backup and free space, create and restore backups, and review past backups with their reports in a paginated history. Saved CIFS targets retain their connection details and IDs. Removing a local target deletes its folder and backups; external-drive and CIFS contents are preserved.
+- Keep network-share backup writes independent of concurrent target reads. Registered target status follows drive and network changes, including active backup-write mounts. Missing selected folders remain unavailable even when their backing filesystem is healthy. Recover target details automatically when a share returns; keep invalid backup metadata visible as an error until revalidation succeeds.
+
+- Every binding gets a `startos.internal` address on the bridge, so services reach each other by name over TLS as well as plain connections.
+
+- The Updates tab offers each installed service the newest version it can install, including the next step when a service must update in steps, and the Marketplace opens a service's page on that version.
+- The Marketplace lists versions that need a newer StartOS. Their install and update buttons are disabled with a note to update your server first, and the Marketplace explains when your installed version cannot update directly to the selected version.
+- An update in the Updates tab shows the release notes of every version since the installed one, newest first.
+
+- Reloading or reconnecting the web interface downloads only what changed since it was last open, rather than the whole server state.
+- The web interface writes less to browser storage while services and registry listings update.
+- Each page receives only the server state it shows, and a service's Marketplace details, including other versions, stay current while open.
+
+- When the network supplies no time server, StartOS falls back to Debian's NTP Pool servers (`debian.pool.ntp.org`), as the NTP Pool asks of operating systems, instead of the generic `pool.ntp.org` names.
+
+- When a service's description, release notes or alerts aren't translated into your language, StartOS shows the service's own default language instead of an arbitrary one.
+
+- Selecting a service in the Marketplace opens its details panel immediately, showing what the listing already knows with placeholders for the details still loading.
+
+- MCP clients see each tool's description and whether it only reads, changes, or destructively changes the server. Raw database writes are no longer offered as MCP tools.
+
+- Metrics shows a warning icon while the server clock is not synchronized.
+
+- On mobile, the More tab shows a colored dot instead of a count: red when something needs attention, yellow for a warning, green for available updates.
+
+- On a phone, press and hold a button or link to see its tooltip.
+
+- Speed up legacy service-package conversion on multi-core systems.
+
+- Help text, warnings, footnotes and descriptions that services supply in action forms, the action list and the marketplace render as Markdown, with links opening in a new tab.
+- Service, registry and server names, error messages and dialog titles show exactly as written, never as formatting, and error messages keep their line breaks.
+
+- Enable a private plain-HTTP address for a client that cannot trust the server's Root CA without marking an entire gateway secure. Enabling requires an explicit `--allow-insecure` acknowledgement through CLI/RPC/MCP; enabled addresses appear in the UI and can be disabled there. Plaintext traffic, including passwords, can be read and altered by devices on that network.
+
+- Publish Raspberry Pi images in gzip-compressed `.img.gz` format.
+
+- The marketplace registry picker lists registries other than the Start9 and Community registries below a divider.
+
+- Keep connected registries synchronized over one automatically authenticated, encrypted WebSocket per registry for package listings, signing-key changes, and StartOS updates. Poll registries without WebSocket RPC support every 15 minutes using their existing HTTP API. Cached listings remain available when a registry is offline.
+- Show newly published StartOS builds with the installed version number without a manual update check.
+- Registry management gives every registry's connection status a dedicated column, with a retry for an Unreachable registry. Select Unreachable to read synchronization failure details. An Unreachable registry raises a warning on System and its Registries page.
+- Show green update counts. When the registry selected in the Marketplace or Updates is unreachable, a notice says its listings may be out of date, with Retry and Manage Registries. Cached listings stay available, and an unavailable empty catalog keeps loading placeholders instead of claiming every service is up to date. In the Marketplace header, Start9's registries show only their beta and alpha testing warnings; a custom registry shows its description alongside the custom-registry warning.
+- Skip malformed saved registry URLs independently, preserving synchronization and listings from valid sources.
+- Preserve deployment URL prefixes when diagnostic updates query a registry.
+- Retrieve private package and dependency icons using the server's registry identity, limited to saved registries' content-addressed icon endpoints.
+- Refresh any saved registry from its registry-management More menu, regardless of connection status, to discover later private-access grants or poll legacy hosts immediately without changing signing-key trust; retry failed icons when refreshed listings arrive. Unsaved registry links offer an explicit connection action with the registry selector still available, and a remembered registry that is no longer saved gives way to the default.
+
+- Reject invalid encrypted-admission CBOR representations before native or browser field interpretation.
+
+- Encrypt normal browser and keyed CLI RPC, backend registry queries and WebSocket continuations redeemed at `/rpc/v2/<guid>` after signed ephemeral-DH admission, without mode-based downgrade.
+- Name the server-owned signing key `server_identity_key`, preserving its value and existing database and backup formats.
+- Preserve explicit serialized field and variant names in PatchDB accessors, including combined serde attributes.
+- Encrypt browser setup, initialization, diagnostic RPC and their progress streams without enrolling or persisting a missing device key; preserve legacy HTTP callers and invalidate old RPC sessions when the active startup context changes.
+- Retain encrypted startup on ordinary LAN HTTP without a browser secure context.
+- Send setup and recovery secrets inside encrypted RPC without duplicate password encryption; retain legacy encrypted-password compatibility.
+- Preserve HTTP resource/header, foreign-origin and legacy-client contracts, including consecutive browser RPC calls as prior connections finish closing.
+- Reject unsupported parameter shapes without dropping an authenticated connection.
+- Remember the browser's verified normal-server identity and warn on changes without blocking the connection, with fingerprint details for verification. Restarts, initialization and diagnostics keep the persisted server identity; provisional setup and temporary recovery identities neither enter that history nor receive normal requests, preserving the remembered identity when reattaching or restoring the same account.
+- Cancel pending device-key acquisition and enrollment across logout, replacement and rollback.
+- Bound replay-cache memory when clock synchronization is unavailable.
+- Preserve request IDs on middleware errors.
+- Prevent duplicate operations when a Unix RPC fails or loses its response.
+- Keep encrypted browser RPC available over HTTP/2 connections.
+- Cancel timed-out or disposed WebSocket requests without interrupting sibling calls, and release pending handlers when the socket closes.
+- Log decrypted browser RPC requests and replies to the developer console for 30 minutes after `rpcLog.enable()`, or a chosen number of minutes, until it expires or `rpcLog.disable()`.
+- Sign the browser's encrypted RPC connection with the server's clock when this device's clock is wrong, so signing in, setup and RPC still work.
+- Tell clients why the server refused an encrypted connection, so the web interface and `start-cli` show the reason instead of a generic transport failure.
+
+- A Server Pure updates its firmware to PureBoot `start9-30.1.2` on its next start.
+- After a firmware update, a notification reports whether it succeeded.
+
+- WireGuard gateways without an `MTU` setting now use 1280 instead of the automatic MTU, so pages and large TLS handshakes no longer stall when the gateway's path is narrower than usual, such as through another VPN. Existing gateways switch to 1280 on upgrade and briefly reconnect.
+
+### Removed
+
+- StartOS no longer proxies registry RPC. The UI reads the synchronized registry caches, and installing a service requires a saved registry. `start-cli server update` uses the selected update registry unless given a registry URL, which it checks once. Synchronization failures report the registry unreachable when no cached data is available.
+
+- View backup results in History instead of receiving backup notifications. Old-backup reminders remain on the backup target.
+
+### Fixed
+
+- Let's Encrypt certificate requests for a public domain go out through the gateway the domain is published on, rather than the server's outbound gateway.
+
+- Keep subcontainer bind mounts independent during cleanup and enforce read-only access on nested mounts.
+
+- Honor service-declared TCP and UDP forwarding restrictions for single ports and port ranges, including automatic router mappings. Show each StartOS-managed address’s forwarding transport on the Interfaces page; TLS and HTTP proxy listeners show TCP. Legacy ranges show both before service initialization.
+
+- CIFS share backup targets connect with their own configured credentials.
+
+- Adding, removing or reconfiguring a gateway, or switching an address off, no longer disconnects open sessions on the addresses that remain enabled. Deleting a gateway no longer reports an error after it succeeds.
+
+- List the Start9 and Community registries first and label the default and custom groups correctly in the Updates sidebar.
+
+- Re-adding an SSH key updates its existing entry, keeping its creation date, instead of duplicating its row. The SSH key list stays synchronized across browser sessions and CLI changes.
+
+- Initialization progress reports the actual initialization outcome. The initializing screen checks server state after success or failure and cancels observation when closed.
+- Retire accepted initialization observations through terminal transport flush or cancellation before changing routers, bounded by the existing RPC write deadline; reject late bindings without delaying for unopened GUIDs.
+
+- Installing StartOS with a GPT partition table onto a drive with 4096-byte sectors no longer fails. A GPT install onto a drive with a logical sector size other than 512 or 4096 bytes is refused before its partition table is rewritten.
+
+- An outbound gateway selected for StartOS or for a service that carries only IPv6 now drops outbound IPv4 instead of sending IPv4 into the tunnel.
+
+- Automatic firewall configuration (PCP) now opens IPv6 ports on routers that refused every IPv6 request from StartOS, including OpenWrt.
+
+- Setting the language or keyboard, during setup or afterwards, accepts only supported values.
+
+- A 0.4.2.x server can automatically finish restarting into 0.4.3 if a service remains stuck for 30 minutes.
+
+- Report actual journal process outcomes through typed log observations while preserving legacy log streams and reject out-of-range or fractional boot selectors.
+- Cancel portal and initialization/setup log observation and reconnect waits when their views are disposed.
+- Keep log streams active while their initial backlog waits for database synchronization.
+
+- Check login passwords without blocking other server work, and give command-line logins over localhost their own rate limit.
+
+- Fixed StartOS using more and more memory the longer it ran, until the server ran out of memory.
+
+- Stop pending and live metrics observation and reconnect attempts when leaving the metrics page or signing out.
+
+- Identify backup and volume partitions by their filesystem labels, falling back to device paths for unlabeled partitions.
+
+- Choosing "Preserve" with an installer that cannot set up the StartOS version on the drive stops before anything is changed, and names the version to install instead.
+
+- A port range's public IP address stays enabled with its plain public domain when the gateway's public IP changes, as it already did for single-port interfaces.
+
+- Converting package volume folders to subvolumes keeps file capabilities and no longer adds inherited ACLs to copied files.
+
+- Preserve removed registries when migrating already-repaired 0.4.2.1 servers to the typed registry catalog.
+
+- Show a package's release notes in full in the marketplace and Updates sidebars and on the sideload page, and open their links in a new tab.
+
+- Carry out a requested restart or shutdown when a service fails to stop cleanly, instead of entering Diagnostic Mode.
+
+- The restart banner no longer asks you to restart while the server is already restarting or shutting down.
+
+- Keep the backup password as the server's master password when skipping the new-password step during a full-server restore.
+
+- Publish per-call database synchronization metadata independently of HTTP response headers, preserving legacy HTTP clients.
+- Release pending database synchronization waits when logging out or closing a streamed observation.
+
+- Preserve floating-point RPC parameter precision when decoding requests.
+
+- A fresh install with Secure Boot no longer stages driver-key enrollment before setup. Enrollment now waits for the server password chosen during setup.
+
+- The header shows Can't reach server once StartOS stops responding and Connecting while the connection is restored. Until it is restored, service pages hide service status.
+
+- Service titles, shared-volume names and registry names in the backup progress card and the sidebars now appear exactly as written instead of having every word capitalized.
+
+- Reject invalid encrypted network-backup credentials rather than attempting anonymous access.
+- Hide network-backup passwords in diagnostic formatting.
+
+- Setup progress reports the setup operation's failure rather than completing at 100%. The setup wizard waits for the operation's result before finalizing setup and reconnects progress observation without restarting setup work. Concurrent setup requests cannot start work that was rejected.
+
+- Report late sideload installation failures instead of premature success.
+
+- Sending a test email from System > SMTP reaches the mail server over whichever of its addresses answers first, and reports a failure within 30 seconds when none do.
+
+- SSH logins reach the shell several seconds sooner.
+
+- After StartOS restarts unexpectedly, service containers from before the restart are stopped instead of running alongside the new ones.
+
+- Poll shared-volume and backup-target observation futures on one RPC-owned task using tiered loops. Preserve pending I/O and per-source backoff across observer-session retries. Bound invalidation-triggered health scans to once per second while slow CIFS probes remain pending.
+
+- Accept terminal command arguments from JSON clients while preserving native CLI arguments, including non-UTF-8 bytes.
+
+- Offer Refresh when interface syncing takes longer than expected.
+
+- Once a StartOS update finishes downloading, System no longer offers the same update again before the restart.
+
+- Confirm OS updates from their actual completion result, including diagnostic mode, instead of treating progress or a closed connection as success.
+
+- Show the actual error on the Updates tab when a service update fails, instead of `[object Object]`.
+
+- In a narrow window, Updates opens on the list of registries, and Back returns to it from a registry.
+
+- DNS servers supplied by a VPN gateway no longer bypass the StartOS resolver for host lookups such as clock synchronization.
+
+- Checking a gateway's public IP address now looks up the IP-checking service through that gateway's own DNS servers, rather than through the DNS of the outbound gateway selected for StartOS.
+
+- Changing the Wi-Fi country preserves saved Ethernet, WireGuard, and other non-wireless network profiles, and clears saved Wi-Fi networks and selection state.
+
+- Fixed a newly added or reconnected WireGuard gateway sometimes staying unrecognized, with no IP information and its pinned services blocked, until the server restarted.
+
+- WireGuard gateways now honor the `MTU` setting in their configuration, both when added and when their configuration is updated. Configurations without it still use the automatic MTU. Updating a gateway's configuration to a different MTU briefly reconnects it.
+
+### Security
+
+- Refuse to sideload packages in the legacy v1 s9pk format, whose signature did not protect the package's contents, so a tampered v1 package could pass a trusted-signer check. Services installed before upgrading from StartOS 0.3.5 still migrate. Thanks to [tcp-raw](https://github.com/tcp-raw) for reporting this.
+
+- Prevent foreign-server probe errors from logging out the local session.
+- Prevent canceled RPC replies from invalidating a replacement login.
+
+- Prevent devices on the LAN from reaching the server's internal container network, its WireGuard addresses, or the services and ports exposed only there, by routing traffic for those addresses through the server. Reported by tcp-raw.
+
+- Fix Linux networking vulnerabilities CVE-2026-99284 and CVE-2026-99288 on x86 and generic ARM servers by updating to Debian-signed Linux 7.3.4.
+
+- Stop authenticated observations, terminal connections and file continuations when their access is revoked, including during asynchronous initialization.
+
+- Update the Raspberry Pi kernel to Linux 6.18.65 to fix TCP vulnerabilities CVE-2026-98432, CVE-2026-99284, and CVE-2026-99288.
+
+- Prevent clients from passing a forged address to services in `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Forwarded` headers.
+- Refuse WebSocket connections and state-changing requests, such as form submissions, that another website sends to a service interface protected by HTTP Basic authentication.
+
+- Routes pushed by the local network, such as DHCP option 121 routes in the TunnelVision attack (CVE-2024-3661), no longer bypass a selected outbound gateway or its kill switch for public destinations outside the server's local-network exceptions. Local-network destinations remain reachable.
+
+- Installing from the Marketplace installs exactly the package shown, and refuses a downloaded package that is not the requested service and version. Thanks to tcp-raw for reporting this.
+
+- Require authentication for registry requests relayed through the server, preventing anyone who can reach its interface from directing it to connect to hosts on its own network. Thanks to EZO Labs Security for reporting this.
+- Bound registry error replies to prevent unbounded memory use.
+
+- Bound incoming JSON-RPC request bodies before authentication and decoding to prevent unbounded memory use. Oversized-request errors remain readable by browser clients.
+- Bound anonymously available WebSocket continuation input and blocked writes while preserving bulk authenticated container and terminal traffic.
+
+- Prevent startup RPC admission attempts from spawning clock-check subprocesses.
+
+- Prevent other devices on the local network from forgetting or repairing the data drive while the server is starting up, and require the server password to forget or repair the drive, rebuild, or update from Diagnostic Mode. Thanks to EZO Labs Security for reporting this.
+
+- Prevent a service from making StartOS kill unrelated system processes or unmount paths outside the service when it tears down a subcontainer.
+
+- Backing up, restoring, converting and cleaning up backups no longer follow links or open device files placed on the backup target. Reported by dritzps.
+- Strengthened service isolation when StartOS prepares container filesystems, mounts volumes, and reads container metadata and crash logs.
+
 ## [0.4.2.1]
 
 ### Changed
