@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
@@ -314,6 +314,27 @@ impl UciProfile {
             vlan_tag: self.vlan_tag,
         }
     }
+
+    pub(crate) fn wan_access(&self) -> WanAccess {
+        match self.wan_access.as_deref() {
+            Some("whitelist") => WanAccess::Whitelist(self.wan_access_list.clone()),
+            Some("blacklist") => WanAccess::Blacklist(self.wan_access_list.clone()),
+            Some("none") => WanAccess::None,
+            _ => WanAccess::All,
+        }
+    }
+}
+
+/// Interfaces of the profiles whose WAN Access is None. Unreadable profile
+/// sections are skipped.
+pub(crate) fn without_wan_access(startwrt: &uciedit::Config<'_>) -> HashSet<String> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get_typed::<UciProfile>().ok().flatten())
+        .filter(|profile| matches!(profile.wan_access(), WanAccess::None))
+        .map(|profile| profile.interface)
+        .collect()
 }
 
 fn grants_access_to_new_profiles<Id: Ord>(profile: &Profile<Id>) -> bool {
@@ -736,7 +757,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             .map(|ip| format!("{ip}@{via}"))
             .collect(),
         dns::ProfileDns::System => vec![format!("127.0.0.1#{}", dns::SMARTDNS_SYSTEM_PORT)],
-        dns::ProfileDns::Isp | dns::ProfileDns::IspOutsideVpn => vec![],
+        dns::ProfileDns::Isp => vec![],
     };
 
     // Every profile has its own instance: its addn-hosts file is where the
@@ -869,22 +890,9 @@ pub(crate) fn get_config(
             ErrorKind::CorruptedProfile,
         ));
     }
-    wip_profile.wan_access = match uciprofile.as_ref().and_then(|p| p.wan_access.as_deref()) {
-        Some("whitelist") => WanAccess::Whitelist(
-            uciprofile
-                .as_ref()
-                .map(|p| p.wan_access_list.clone())
-                .unwrap_or_default(),
-        ),
-        Some("blacklist") => WanAccess::Blacklist(
-            uciprofile
-                .as_ref()
-                .map(|p| p.wan_access_list.clone())
-                .unwrap_or_default(),
-        ),
-        Some("none") => WanAccess::None,
-        _ => WanAccess::All,
-    };
+    wip_profile.wan_access = uciprofile
+        .as_ref()
+        .map_or(WanAccess::All, UciProfile::wan_access);
     (wip_profile.lan_access, wip_profile.access_to_new_profiles) =
         read_lan_access(cfgs, &lookup, id, uciprofile.as_ref())?;
     wip_profile.dns_source = profile_dns(cfgs, &wip_profile).source().into();
@@ -966,6 +974,12 @@ pub async fn delete<C: CtrlContext>(
                     )
                     .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
+                    if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
+                        tracing::error!(
+                            "lan-guard: router-advertisement allow list not updated: {e}"
+                        );
+                    }
+                    crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
                 // Regenerate schedule crontab to remove deleted profile's entries
@@ -1028,6 +1042,7 @@ fn delete_config(
         ipv4: ip.to_string(),
     })
     .collect();
+    crate::permissions::revoke_on(&mut cfgs["dhcp"], &id.interface)?;
 
     // Remove profile and its VPN server metadata from startwrt config
     let wg_interface_name = format!("wg_{}", id.interface);
@@ -2524,41 +2539,18 @@ pub(crate) fn rewrite_routing(
     // v6 routes if present.
     let vpn_has_v6 = outbound_supports_ipv6(cfgs, &profile.outbound);
 
-    // 3. Create routing table entry:
-    //    config route 'prt_<interface>'
-    //      option interface '<outbound>'
-    //      option target '0.0.0.0/0'
-    //      option table '<vlan_tag>'
-    //      option metric '1'   (beats the kill-switch fallback below)
-    cfgs["network"].append(
-        &NetworkRoute {
-            interface: profile.outbound.clone(),
-            target: "0.0.0.0/0".to_string(),
-            gateway: None,
-            netmask: None,
-            metric: Some(VPN_DEFAULT_ROUTE_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: None,
+    // 3. The per-VLAN table's defaults: through the VPN, else unreachable.
+    append_fail_closed_defaults(
+        cfgs,
+        &profile.outbound,
+        profile.id.vlan_tag as u32,
+        vpn_has_v6,
+        FailClosedDefaults {
+            route: &route_name,
+            block: &route_block_name,
+            route6: &route6_name,
+            block6: &route6_block_name,
         },
-        Some(&route_name),
-    )?;
-
-    // 3b. IPv4 kill-switch fallback: an `unreachable` default in the per-VLAN
-    //     table, attached to loopback (always up) at a higher metric than the
-    //     `dev <wg>` route above. While the WG interface is up the dev route
-    //     wins; the moment it goes down (netifd removes interface-bound routes)
-    //     this fallback catches the traffic with ENETUNREACH instead of letting
-    //     the ip rule fall through to the main table and leak out WAN.
-    cfgs["network"].append(
-        &NetworkRoute {
-            interface: "loopback".to_string(),
-            target: "0.0.0.0/0".to_string(),
-            metric: Some(VPN_KILLSWITCH_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: Some("unreachable".to_string()),
-            ..Default::default()
-        },
-        Some(&route_block_name),
     )?;
 
     // 4. Create connected route for the profile's local subnet so LAN traffic
@@ -2587,7 +2579,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule {
             src: Some(network_addr),
-            lookup: profile.id.vlan_tag as u32,
+            lookup: Some(profile.id.vlan_tag as u32),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -2621,7 +2613,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: 254, // main
+            lookup: Some(254), // main
             suppress_prefixlength: Some(0),
             priority: Some(VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
@@ -2631,42 +2623,11 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: profile.id.vlan_tag as u32,
+            lookup: Some(profile.id.vlan_tag as u32),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
         Some(&rule6_name),
-    )?;
-
-    // When the VPN carries v6, the per-VLAN default points at the tunnel.
-    if vpn_has_v6 {
-        cfgs["network"].append(
-            &NetworkRoute6 {
-                interface: profile.outbound.clone(),
-                target: "::/0".to_string(),
-                metric: Some(VPN_DEFAULT_ROUTE_METRIC),
-                table: Some(profile.id.vlan_tag as u32),
-                ..Default::default()
-            },
-            Some(&route6_name),
-        )?;
-    }
-
-    // IPv6 kill switch / fail-closed fallback: an `unreachable` default in the
-    // per-VLAN table, attached to loopback at a higher metric. For a v4-only VPN
-    // it is the only default (v6 is always blocked); for a v6-capable VPN it
-    // backstops the `dev <wg>` route when the tunnel interface goes down — so v6
-    // never falls through to wan6.
-    cfgs["network"].append(
-        &NetworkRoute6 {
-            interface: "loopback".to_string(),
-            target: "::/0".to_string(),
-            metric: Some(VPN_KILLSWITCH_METRIC),
-            table: Some(profile.id.vlan_tag as u32),
-            kind: Some("unreachable".to_string()),
-            ..Default::default()
-        },
-        Some(&route6_block_name),
     )?;
 
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
@@ -2692,6 +2653,72 @@ pub(crate) fn rewrite_routing(
     //    VPN clients via wg_X instead of being caught by the /24 subnet route
     crate::vpn_server::sync_peer_policy_routes(cfgs, &profile.id.interface)?;
 
+    Ok(())
+}
+
+/// Section names of the defaults `append_fail_closed_defaults` writes.
+pub(crate) struct FailClosedDefaults<'a> {
+    pub route: &'a str,
+    pub block: &'a str,
+    pub route6: &'a str,
+    pub block6: &'a str,
+}
+
+/// Appends a routing table's defaults through `outbound`, above `unreachable`
+/// defaults on loopback. netifd removes the routes through `outbound` while it
+/// is down, so the table then refuses traffic rather than falling through to
+/// the main table. The IPv6 route through `outbound` needs `carries_ipv6`.
+pub(crate) fn append_fail_closed_defaults(
+    cfgs: &mut Configs,
+    outbound: &str,
+    table: u32,
+    carries_ipv6: bool,
+    names: FailClosedDefaults,
+) -> Result<(), Error> {
+    cfgs["network"].append(
+        &NetworkRoute {
+            interface: outbound.to_string(),
+            target: "0.0.0.0/0".to_string(),
+            metric: Some(VPN_DEFAULT_ROUTE_METRIC),
+            table: Some(table),
+            ..Default::default()
+        },
+        Some(names.route),
+    )?;
+    cfgs["network"].append(
+        &NetworkRoute {
+            interface: "loopback".to_string(),
+            target: "0.0.0.0/0".to_string(),
+            metric: Some(VPN_KILLSWITCH_METRIC),
+            table: Some(table),
+            kind: Some("unreachable".to_string()),
+            ..Default::default()
+        },
+        Some(names.block),
+    )?;
+    if carries_ipv6 {
+        cfgs["network"].append(
+            &NetworkRoute6 {
+                interface: outbound.to_string(),
+                target: "::/0".to_string(),
+                metric: Some(VPN_DEFAULT_ROUTE_METRIC),
+                table: Some(table),
+                ..Default::default()
+            },
+            Some(names.route6),
+        )?;
+    }
+    cfgs["network"].append(
+        &NetworkRoute6 {
+            interface: "loopback".to_string(),
+            target: "::/0".to_string(),
+            metric: Some(VPN_KILLSWITCH_METRIC),
+            table: Some(table),
+            kind: Some("unreachable".to_string()),
+            ..Default::default()
+        },
+        Some(names.block6),
+    )?;
     Ok(())
 }
 
@@ -2733,10 +2760,10 @@ fn ensure_dnat_return_rule(cfgs: &mut Configs) -> Result<(), Error> {
         .retain(|s| s.name().as_deref() != Some(DNAT_RETURN_RULE));
     cfgs["network"].append(
         &NetworkRule {
-            src: None,
-            lookup: 254, // main table
+            lookup: Some(254), // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
+            ..Default::default()
         },
         Some(DNAT_RETURN_RULE),
     )?;
@@ -2759,7 +2786,7 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
         .retain(|s| s.name().as_deref() != Some(DNAT_RETURN_RULE6));
     cfgs["network"].append(
         &NetworkRule6 {
-            lookup: 254, // main table
+            lookup: Some(254), // main table
             mark: Some(DNAT_RETURN_MARK.to_string()),
             priority: Some(DNAT_RETURN_PRIORITY),
             ..Default::default()
@@ -4790,7 +4817,7 @@ config host 'host_aabbccddee01'
 \toption mac 'AA:BB:CC:DD:EE:01'
 \toption ip '192.168.101.20'
 \toption name 'phone'
-\toption _allow_pcp '1'
+\toption _allow_pcp 'lan'
 
 config host 'host_aabbccddee01_2'
 \toption mac 'AA:BB:CC:DD:EE:01'
@@ -4801,7 +4828,7 @@ config host 'host_aabbccddee02'
 \toption mac 'AA:BB:CC:DD:EE:02'
 \toption ip '192.168.101.30'
 \toption name 'tablet'
-\toption _allow_dns_inject '1'
+\toption _allow_dns_inject 'guest'
 ",
         );
         std::fs::write(dir.join("dhcp"), dhcp).unwrap();
@@ -4870,7 +4897,7 @@ config host 'host_aabbccddee02'
         assert_eq!(phone.len(), 1);
         assert_eq!(phone[0].ip.as_deref(), Some("192.168.1.20"));
         assert_eq!(phone[0].name.as_deref(), Some("phone"));
-        assert_eq!(phone[0]._allow_pcp.as_deref(), Some("1"));
+        assert_eq!(phone[0]._allow_pcp.as_deref(), Some("lan"));
         let tablet: Vec<&uciedit::openwrt::DhcpHost> = hosts
             .iter()
             .filter(|h| h.mac == "AA:BB:CC:DD:EE:02")
@@ -4878,7 +4905,10 @@ config host 'host_aabbccddee02'
         assert_eq!(tablet.len(), 1);
         assert_eq!(tablet[0].ip, None);
         assert_eq!(tablet[0].name.as_deref(), Some("tablet"));
-        assert_eq!(tablet[0]._allow_dns_inject.as_deref(), Some("1"));
+        assert_eq!(
+            tablet[0]._allow_dns_inject, None,
+            "a grant naming the deleted profile goes with it"
+        );
 
         let names: Vec<String> = cfgs["firewall"]
             .sections
@@ -5831,7 +5861,7 @@ config dhcp 'lan'
             .expect("rule section prr_guest should exist");
         let rule_data = rule.get::<NetworkRule>().unwrap();
         assert_eq!(rule_data.src.as_deref(), Some("192.168.101.0/24"));
-        assert_eq!(rule_data.lookup, 101);
+        assert_eq!(rule_data.lookup, Some(101));
         assert_eq!(rule_data.priority, Some(200));
 
         // Verify dnat_return ip rule was created for port-forward reply routing
@@ -5842,7 +5872,7 @@ config dhcp 'lan'
             .expect("dnat_return rule should exist when VPN routing is active");
         let dnat_data = dnat_rule.get::<NetworkRule>().unwrap();
         assert_eq!(dnat_data.mark.as_deref(), Some("0x80/0x80"));
-        assert_eq!(dnat_data.lookup, 254);
+        assert_eq!(dnat_data.lookup, Some(254));
         assert_eq!(dnat_data.priority, Some(100));
         assert!(dnat_data.src.is_none());
 
@@ -6090,10 +6120,10 @@ config dhcp 'lan'
         cfgs["network"]
             .append(
                 &NetworkRule {
-                    src: None,
-                    lookup: 99,
+                    lookup: Some(99),
                     mark: Some("0xdead/0xdead".into()),
                     priority: Some(999),
+                    ..Default::default()
                 },
                 Some("dnat_return"),
             )
@@ -6128,7 +6158,7 @@ config dhcp 'lan'
         );
         let data = dnat_rules[0].get::<NetworkRule>().unwrap();
         assert_eq!(data.mark.as_deref(), Some("0x80/0x80"));
-        assert_eq!(data.lookup, 254);
+        assert_eq!(data.lookup, Some(254));
         assert_eq!(data.priority, Some(100));
         assert!(data.src.is_none());
     }
@@ -7418,7 +7448,7 @@ config dhcp 'guest'
             .expect("prl6_guest rule6 should exist");
         let escape_data = escape.get::<NetworkRule6>().unwrap();
         assert_eq!(escape_data.in_iface.as_deref(), Some("guest"));
-        assert_eq!(escape_data.lookup, 254);
+        assert_eq!(escape_data.lookup, Some(254));
         assert_eq!(escape_data.suppress_prefixlength, Some(0));
         assert_eq!(escape_data.priority, Some(150));
 
@@ -7430,7 +7460,7 @@ config dhcp 'guest'
             .expect("prr6_guest rule6 should exist");
         let rule6_data = rule6.get::<NetworkRule6>().unwrap();
         assert_eq!(rule6_data.in_iface.as_deref(), Some("guest"));
-        assert_eq!(rule6_data.lookup, 101);
+        assert_eq!(rule6_data.lookup, Some(101));
         assert_eq!(rule6_data.priority, Some(200));
         assert!(rule6_data.suppress_prefixlength.is_none());
 
@@ -7507,7 +7537,8 @@ config dhcp 'guest'
             .get::<NetworkRule6>()
             .unwrap();
         assert_eq!(
-            rule6.lookup, 254,
+            rule6.lookup,
+            Some(254),
             "dnat_return6 must look up the main table"
         );
         assert_eq!(rule6.mark.as_deref(), Some("0x80/0x80"));
@@ -8782,7 +8813,7 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
-    async fn test_vpn_profile_without_any_dns_reports_outside_vpn() {
+    async fn test_vpn_profile_without_any_dns_uses_fallback_through_tunnel() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
@@ -8797,13 +8828,14 @@ config dhcp 'guest'
         .unwrap();
         set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
 
-        assert_eq!(
-            guest_dnsmasq_servers(&cfgs),
-            Some(vec!["/use-application-dns.net/".to_string()])
-        );
-        assert!(!guest_redirected(&cfgs));
+        assert!(guest_redirected(&cfgs));
+        let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
+        assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
+        let group = guest_group(&cfgs).expect("profile SmartDNS group");
+        assert_eq!(group.interface.as_deref(), Some("wg_v4"));
+        assert_eq!(group.servers, dns::fallback_dns_servers());
         let guest = get_config(ctx, &cfgs, guest_via("wg_v4", Vec::new()).id).unwrap();
-        assert_eq!(guest.dns_source, "system-outside-vpn");
+        assert_eq!(guest.dns_source, "fallback");
     }
 
     #[tokio::test]

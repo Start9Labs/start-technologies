@@ -45,7 +45,7 @@ When users connect the registry, StartOS trusts offered keys it does not already
 
 ### Authorizing a signer for a package
 
-Before a non-admin signer can publish a package, an admin (or an already-authorized signer for the same package) must scope them to it:
+Before a non-admin signer can publish a package, an admin must scope them to it:
 
 ```sh
 start-cli registry package signer add <PACKAGE_ID> <SIGNER_ID> \
@@ -123,6 +123,8 @@ start-cli registry package remove-mirror <PACKAGE_ID> <VERSION> --url <MIRROR_UR
 ```
 
 You can't remove the last remaining URL for a package — every indexed version needs at least one reachable URL.
+
+Adding a mirror, or adding the same `.s9pk` again, records the version's `canMigrateTo` when its entry was indexed without one.
 
 ### Cosigning
 

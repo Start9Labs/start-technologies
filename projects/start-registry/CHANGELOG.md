@@ -2,6 +2,33 @@
 
 All notable changes to `start-registry` (the Start Registry server) are documented here. This project is versioned **independently** (starting at `1.0.0`); its version lives in `Cargo.toml`. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.7.0]
+
+### Added
+
+- Each package version now lists the versions its own migrations can move its data to (`canMigrateTo`), beside the versions it accepts data from.
+- A package version's source range is renamed from `sourceVersion` to `canMigrateFrom`, matching the manifest. StartOS before 0.4.3 still receives `sourceVersion`.
+
+- Index subscriptions accept an optional `language` and receive registry, category, package and OS text already translated for that locale. A language with no translation falls back to each package's declared default locale. Subscriptions restart when available languages change, letting reconnecting clients select newly published translations.
+- `start-registry info set-default-locale` sets the locale the registry's own text falls back to.
+
+- `package.get` reports when the registry first published each package, as `firstPublishedAt`.
+
+### Changed
+
+- Privacy is set per s9pk: a private s9pk is hosted encrypted, and the registry reveals it and its key only to admins, signers authorized for its version, and the reader keys it lists. Admins manage a labeled directory of reader keys with `admin reader` commands. Package-level `package access` commands are removed.
+
+- Answer an encrypted connection signed with a wrong clock with the registry's time, so clients whose clock is wrong can still connect.
+- Tell clients why the registry refused an encrypted connection, so they can show the reason.
+
+### Fixed
+
+- Visiting a public registry behind an HTTPS reverse proxy now opens that registry correctly in the marketplace.
+
+### Security
+
+- Removing an entire package requires a registry admin. A package signer can remove only versions within their authorized version range. Reported by tcp-raw.
+
 ## [1.6.0]
 
 ### Added

@@ -107,6 +107,30 @@ pub enum SharedVolumeSource {
 
 rpc_toolkit::reflect_ts!(SharedVolumeSource);
 
+impl SharedVolumeSource {
+    pub fn kind(&self) -> SharedVolumeKind {
+        match self {
+            Self::Local => SharedVolumeKind::Local,
+            Self::Disk { .. } => SharedVolumeKind::Disk,
+            Self::Cifs { .. } => SharedVolumeKind::Network,
+        }
+    }
+}
+
+/// A source's kind without its location or credentials, safe to show a granted service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedVolumeKind {
+    /// The server's data drive.
+    Local,
+    /// An attached drive.
+    Disk,
+    /// A network share of any protocol.
+    Network,
+}
+
+rpc_toolkit::reflect_ts!(SharedVolumeKind);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedVolumeDrive {
@@ -889,6 +913,21 @@ fn remove_definition(
     Ok(())
 }
 
+/// Clears a package's grants within its removal transaction.
+pub(crate) fn revoke_package_grants(
+    db: &mut crate::db::model::DatabaseModel,
+    package: &PackageId,
+) -> Result<(), Error> {
+    for (_, volume) in db
+        .as_public_mut()
+        .as_shared_volumes_mut()
+        .as_entries_mut()?
+    {
+        volume.as_grants_mut().remove(package)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, HasModel, VisitFields)]
 #[serde(default, rename_all = "camelCase")]
 #[model = "Model<Self>"]
@@ -1188,6 +1227,46 @@ mod tests {
         }
         assert_eq!(folder_name("media/photos"), "media-photos");
         assert_eq!(folder_name(".."), "Volume");
+    }
+
+    #[test]
+    fn revoking_a_package_removes_only_its_grants() {
+        use crate::db::model::DatabaseModel;
+        let removed: PackageId = "removed".parse().unwrap();
+        let kept: PackageId = "kept".parse().unwrap();
+        let mut photos = SharedVolume::new("Photos".into(), SharedVolumeSource::Local);
+        photos
+            .grants
+            .insert(removed.clone(), SharedVolumeGrant { readonly: false });
+        photos
+            .grants
+            .insert(kept.clone(), SharedVolumeGrant { readonly: true });
+        let mut music = SharedVolume::new("Music".into(), SharedVolumeSource::Local);
+        music
+            .grants
+            .insert(removed.clone(), SharedVolumeGrant { readonly: true });
+        let unrelated = SharedVolume::new("Docs".into(), SharedVolumeSource::Local);
+        let (photos_id, music_id, docs_id) = (
+            SharedVolumeId::new(),
+            SharedVolumeId::new(),
+            SharedVolumeId::new(),
+        );
+        let mut db = DatabaseModel::from(imbl_value::json!({
+            "public": { "sharedVolumes": {
+                photos_id.to_string(): to_value(&photos).unwrap(),
+                music_id.to_string(): to_value(&music).unwrap(),
+                docs_id.to_string(): to_value(&unrelated).unwrap(),
+            } }
+        }));
+        revoke_package_grants(&mut db, &removed).unwrap();
+        let volumes = db.as_public().as_shared_volumes().de().unwrap();
+        assert_eq!(
+            volumes[&photos_id].grants,
+            BTreeMap::from([(kept, SharedVolumeGrant { readonly: true })])
+        );
+        assert!(volumes[&music_id].grants.is_empty());
+        assert!(volumes[&docs_id].grants.is_empty());
+        assert_eq!(volumes.len(), 3);
     }
 
     #[test]
