@@ -641,4 +641,12 @@ export default {
   701: 'Nie sprawdzaj',
   702: 'Sprawdzaj, nie blokuj',
   703: 'Wymuszaj',
+  704: 'Konfiguracja WireGuard',
+  705: 'Ten VPN przenosi tylko {ranges}',
+  706: 'Profile kierowane przez ten VPN nie mogą dotrzeć do reszty internetu.',
+  707: 'Kieruj cały ruch przez ten VPN',
+  708: 'MTU musi wynosić co najmniej 1280',
+  709: 'MTU może wynosić najwyżej 1500',
+  710: 'To nie wygląda na konfigurację WireGuard',
+  711: 'Konfiguracje OpenVPN nie są obsługiwane – tylko WireGuard',
 } satisfies i18n

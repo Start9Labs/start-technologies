@@ -8,7 +8,7 @@ Route your network's Internet traffic through one or more WireGuard VPN provider
 
 1. Configure the VPN:
    - **Label** — A descriptive name of up to 12 characters (e.g. "Mullvad SE", "Proton US").
-   - **Config File** — Upload a WireGuard `.conf` file from your VPN provider — drop it into the dialog or click to browse. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their account dashboard.
+   - **WireGuard config** — Paste the WireGuard config from your VPN provider, or drop its `.conf` file into the dialog or click to browse. You can edit the config before adding the VPN. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their account dashboard. When the config's `AllowedIPs` leave out part of the internet, the dialog warns that profiles routed through this VPN can't reach the rest of the internet; **Route all traffic through this VPN** sets them to `0.0.0.0/0` and `::/0`, keeping only the address families that the tunnel has an address for.
    - **Connects via** — How this VPN reaches its own VPN server. The dropdown lists **Internet** along with your existing VPNs. Select **Internet** to connect over your WAN, or select another VPN to carry this one's tunnel, so traffic passes through that VPN first for additional privacy.
    - **DNS** — The DNS servers of the profiles that route through this VPN and inherit their DNS. The config file's `DNS =` line fills the list. See [DNS](#dns).
 

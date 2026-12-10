@@ -646,4 +646,12 @@ export const ENGLISH: Record<string, number> = {
   "Don't check": 701,
   "Check, don't block": 702,
   'Enforce': 703,
+  'WireGuard config': 704,
+  'This VPN carries only {ranges}': 705,
+  "Profiles routed through this VPN can't reach the rest of the internet.": 706,
+  'Route all traffic through this VPN': 707,
+  'MTU must be at least 1280': 708,
+  'MTU must be at most 1500': 709,
+  'This doesn’t look like a WireGuard config': 710,
+  'OpenVPN configs aren’t supported — only WireGuard': 711,
 }
