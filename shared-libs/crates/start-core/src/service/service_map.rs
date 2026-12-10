@@ -16,8 +16,8 @@ use url::Url;
 use crate::DATA_DIR;
 use crate::context::RpcContext;
 use crate::db::model::package::{
-    InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState,
-    RemovingState, UpdatingState,
+    InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
+    UpdatingState,
 };
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::error::ErrorData;

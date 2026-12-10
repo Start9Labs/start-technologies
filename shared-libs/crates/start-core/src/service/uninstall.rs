@@ -92,7 +92,9 @@ fn remove_package_from_db(
         Ok(None)
     } else {
         crate::shared_volumes::revoke_package_grants(db, id)?;
-        Ok(Some(pde.state_info.into_manifest(ManifestPreference::Old).id))
+        Ok(Some(
+            pde.state_info.into_manifest(ManifestPreference::Old).id,
+        ))
     }
 }
 
@@ -105,7 +107,9 @@ mod tests {
     use crate::db::model::Database;
     use crate::db::model::package::{PackageDataEntry, RemovingState};
     use crate::s9pk::manifest::Manifest;
-    use crate::shared_volumes::{SharedVolume, SharedVolumeGrant, SharedVolumeId, SharedVolumeSource};
+    use crate::shared_volumes::{
+        SharedVolume, SharedVolumeGrant, SharedVolumeId, SharedVolumeSource,
+    };
     use crate::util::serde::Der64;
 
     #[test]
@@ -134,7 +138,10 @@ mod tests {
         let grant = SharedVolumeGrant { readonly: true };
         volume.grants.insert(package_id.clone(), grant.clone());
         let mut database = Database::init(&account, false, None, None).unwrap();
-        database.public.shared_volumes.insert(volume_id.clone(), volume);
+        database
+            .public
+            .shared_volumes
+            .insert(volume_id.clone(), volume);
 
         for keep_data in [true, false] {
             database.public.package_data.0.insert(
