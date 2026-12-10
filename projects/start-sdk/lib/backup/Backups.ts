@@ -25,6 +25,22 @@ const settles = (p: Promise<unknown>, ms: number) =>
     new Promise<boolean>(r => setTimeout(() => r(false), ms)),
   ])
 
+async function withLogTail<M extends T.SDKManifest>(
+  sub: SubContainer<M>,
+  logFile: string,
+  e: unknown,
+): Promise<Error> {
+  const error = asError(e)
+  const tail = await sub
+    .execFail(['tail', '-n', '20', logFile], { user: 'root' })
+    .then(
+      ({ stdout }) => String(stdout).trim(),
+      () => '',
+    )
+  if (tail) error.message += `\n${tail}`
+  return error
+}
+
 /** A password value, or a function that returns one. Functions are resolved when a backup or restore hook runs. */
 export type LazyPassword = string | (() => string | Promise<string>) | null
 
@@ -360,15 +376,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
           `PostgreSQL failed to become ready within ${readyTimeout / 1000} seconds`,
         )
       } catch (e) {
-        const error = asError(e)
-        const tail = await sub
-          .execFail(['tail', '-n', '20', pgLogFile], { user: 'postgres' })
-          .then(
-            ({ stdout }) => String(stdout).trim(),
-            () => '',
-          )
-        if (tail) error.message += `\n${tail}`
-        throw error
+        throw await withLogTail(sub, pgLogFile, e)
       }
     }
 
@@ -496,6 +504,8 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     // silently drops mysqldump's writes, so stage the dump in the
     // subcontainer rootfs and `cp` through.
     const tmpDumpFile = '/tmp/db.sql'
+    // Daemonization alone leaves MySQL's output streams open.
+    const mysqlLogFile = '/tmp/mysqld.log'
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
@@ -526,17 +536,26 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     }
 
     async function startMysql(sub: SubContainer<M>) {
-      await sub.execFail(
-        [
-          'mysqld',
-          '--user=mysql',
-          `--datadir=${datadir}`,
-          '--bind-address=127.0.0.1',
-          '--daemonize',
-          ...mysqldOptions,
-        ],
-        { user: 'root', timeout: null },
-      )
+      try {
+        await sub.execFail(
+          [
+            'sh',
+            '-c',
+            'log=$1; shift; exec "$@" > "$log" 2>&1',
+            'sh',
+            mysqlLogFile,
+            'mysqld',
+            '--user=mysql',
+            `--datadir=${datadir}`,
+            '--bind-address=127.0.0.1',
+            '--daemonize',
+            ...mysqldOptions,
+          ],
+          { user: 'root', timeout: null },
+        )
+      } catch (e) {
+        throw await withLogTail(sub, mysqlLogFile, e)
+      }
     }
 
     async function stopMysql(sub: SubContainer<M>) {

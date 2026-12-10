@@ -21,6 +21,8 @@ jest.mock('fs/promises', () => ({
 
 const result = { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
 
+afterEach(() => jest.restoreAllMocks())
+
 function fakeSubcontainer() {
   let stopServer: (() => void) | undefined
   const server = new Promise<typeof result>(resolve => {
@@ -89,7 +91,6 @@ describe('MySQL and MariaDB dump restore', () => {
   afterEach(() => {
     jest.clearAllTimers()
     jest.useRealTimers()
-    jest.restoreAllMocks()
   })
 
   test('keeps the MySQL engine discriminator for compatibility', () => {
@@ -177,61 +178,114 @@ describe('MySQL and MariaDB dump restore', () => {
   })
 })
 
-describe('PostgreSQL dump startup', () => {
-  const backups = Backups.withPgDump<SDKManifest>({
-    imageId: 'database',
-    dbVolume: 'database',
-    mountpoint: '/var/lib/postgresql',
-    pgdataPath: '/data',
-    database: 'app',
-    user: 'app',
-    password: null,
-  })
-
-  afterEach(() => jest.restoreAllMocks())
-
-  test.each([
-    ['preBackup', 'pg_dump'],
-    ['postRestore', 'pg_restore'],
-  ] as const)('redirects PostgreSQL output in %s', async (hook, binary) => {
-    const fake = await runDumpHook(backups, hook)
-    const commands = fake.execFail.mock.calls.map(([argv]) => argv)
-    const pgCtl = commands.find(
-      ([program, action]) => program === 'pg_ctl' && action === 'start',
-    )
-    expect(pgCtl?.[pgCtl.indexOf('-l') + 1]).toBe('/tmp/postgres.log')
-    expect(commands.some(([program]) => program === binary)).toBe(true)
-  })
-
-  test.each(['could not load library', null])(
-    'preserves the startup error with log output %s',
-    async log => {
-      const fake = fakeSubcontainer()
-      const failure = new ExitError('pg_ctl', {
-        exitCode: 1,
-        exitSignal: null,
-        timedOutAfter: null,
-        stdout: '',
-        stderr: 'could not start server',
-      })
-      const message = failure.message
-      fake.execFail.mockImplementation(async ([program, action]) => {
-        if (program === 'pg_ctl' && action === 'start') throw failure
-        if (program === 'tail') {
-          if (log === null) throw new Error('log file unavailable')
-          return { ...result, stdout: Buffer.from(`${log}\n`) }
-        }
-        return result
-      })
-
-      const expected = log === null ? message : `${message}\n${log}`
-      const startup = runDumpHook(backups, 'preBackup', fake)
-      await expect(startup).rejects.toBe(failure)
-      expect(failure.message).toBe(expected)
-      expect(fake.execFail).toHaveBeenCalledWith(
-        ['tail', '-n', '20', '/tmp/postgres.log'],
-        { user: 'postgres' },
-      )
-    },
-  )
+const pgBackups = Backups.withPgDump<SDKManifest>({
+  imageId: 'database',
+  dbVolume: 'database',
+  mountpoint: '/var/lib/postgresql',
+  pgdataPath: '/data',
+  database: 'app',
+  user: 'app',
+  password: null,
 })
+
+const mysqlBackups = Backups.withMysqlDump<SDKManifest>({
+  imageId: 'database',
+  dbVolume: 'database',
+  datadir: '/var/lib/mysql',
+  database: 'app',
+  user: 'app',
+  password: null,
+  mysqldOptions: ['--skip-log-error'],
+})
+
+const pgStart = ([program, action]: string[]) =>
+  program === 'pg_ctl' && action === 'start'
+const mysqlStart = (argv: string[]) => argv.includes('--daemonize')
+
+test.each([
+  ['preBackup', 'pg_dump'],
+  ['postRestore', 'pg_restore'],
+] as const)('redirects PostgreSQL output in %s', async (hook, binary) => {
+  const fake = await runDumpHook(pgBackups, hook)
+  const commands = fake.execFail.mock.calls.map(([argv]) => argv)
+  const pgCtl = commands.find(pgStart)
+  expect(pgCtl?.[pgCtl.indexOf('-l') + 1]).toBe('/tmp/postgres.log')
+  expect(commands.some(([program]) => program === binary)).toBe(true)
+})
+
+test.each(['preBackup', 'postRestore'] as const)(
+  'redirects MySQL output without overriding its log options in %s',
+  async hook => {
+    const fake = await runDumpHook(mysqlBackups, hook)
+    const launches = fake.execFail.mock.calls
+      .map(([argv]) => argv)
+      .filter(mysqlStart)
+    expect(launches).toEqual([
+      [
+        'sh',
+        '-c',
+        'log=$1; shift; exec "$@" > "$log" 2>&1',
+        'sh',
+        '/tmp/mysqld.log',
+        'mysqld',
+        '--user=mysql',
+        '--datadir=/var/lib/mysql',
+        '--bind-address=127.0.0.1',
+        '--daemonize',
+        '--skip-log-error',
+      ],
+    ])
+  },
+)
+
+describe.each([
+  {
+    name: 'PostgreSQL',
+    backups: pgBackups,
+    startsServer: pgStart,
+    program: 'pg_ctl',
+    logFile: '/tmp/postgres.log',
+  },
+  {
+    name: 'MySQL',
+    backups: mysqlBackups,
+    startsServer: mysqlStart,
+    program: 'sh',
+    logFile: '/tmp/mysqld.log',
+  },
+])(
+  '$name dump startup failure',
+  ({ backups, startsServer, program, logFile }) => {
+    test.each(['could not load library', null])(
+      'preserves the startup error with log output %s',
+      async log => {
+        const fake = fakeSubcontainer()
+        const failure = new ExitError(program, {
+          exitCode: 1,
+          exitSignal: null,
+          timedOutAfter: null,
+          stdout: '',
+          stderr: 'could not start server',
+        })
+        const message = failure.message
+        fake.execFail.mockImplementation(async argv => {
+          if (startsServer(argv)) throw failure
+          if (argv[0] === 'tail') {
+            if (log === null) throw new Error('log file unavailable')
+            return { ...result, stdout: Buffer.from(`${log}\n`) }
+          }
+          return result
+        })
+
+        const expected = log === null ? message : `${message}\n${log}`
+        const startup = runDumpHook(backups, 'preBackup', fake)
+        await expect(startup).rejects.toBe(failure)
+        expect(failure.message).toBe(expected)
+        expect(fake.execFail).toHaveBeenCalledWith(
+          ['tail', '-n', '20', logFile],
+          { user: 'root' },
+        )
+      },
+    )
+  },
+)
