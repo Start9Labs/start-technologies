@@ -1,9 +1,12 @@
 import * as fs from 'fs/promises'
+import { readFileSync, readSync } from 'node:fs'
 import * as T from '@start9labs/start-core/types'
 import * as cp from 'child_process'
 import { promisify } from 'util'
 import { Buffer } from 'node:buffer'
 import { posix } from 'node:path'
+import { Readable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 import { once } from '@start9labs/start-core/util/once'
 import { Drop } from '@start9labs/start-core/util/Drop'
 import { logErrorOnce } from '@start9labs/start-core/util/logErrorOnce'
@@ -232,11 +235,14 @@ export interface SubContainer<
   detach(): void
 
   /**
-   * @description run a command inside this subcontainer
-   * DOES NOT THROW ON NONZERO EXIT CODE (see execFail)
-   * @param command an array representing the command and args to execute
-   * @param options env, cwd, user, stdin, `timeout` (default 30 s, `null` for no timeout), and `abort`
-   * @returns
+   * Run a command inside this subcontainer without throwing on non-zero exit.
+   * Resolves when the command exits, with its output and whatever its
+   * background processes had queued by then. Their later writes fail with
+   * `EPIPE`; a detached daemon must redirect its output.
+   * Timeout and cancellation can truncate captured output.
+   *
+   * @param command Command and arguments to execute
+   * @param options Environment, user, cwd, stdin, `timeout` (default 30 s, `null` for no timeout), and `abort`
    */
   exec(
     command: string[],
@@ -773,8 +779,7 @@ export class SubContainerEager<
   /**
    * Run a command inside this subcontainer.
    * Does NOT throw on non-zero exit (see {@link execFail}).
-   * Timeout and cancellation close output pipes; captured output may be incomplete.
-   * A command that already exited retains its exit status.
+   * @see {@link SubContainer.exec} for output and cancellation semantics.
    *
    * @param command Argv array representing the command and its arguments
    * @param options Optional environment, user, cwd, stdin input, `timeout` (default 30 s, `null` for no timeout), and `abort`
@@ -806,16 +811,6 @@ export class SubContainerEager<
       ['subcontainer', 'exec', ...prepared.args, this.rootfs, ...command],
       prepared.options,
     )
-    const stdout = { data: '' as string }
-    const stderr = { data: '' as string }
-    const appendData =
-      (appendTo: { data: string }) => (chunk: string | Buffer | any) => {
-        if (typeof chunk === 'string' || chunk instanceof Buffer) {
-          appendTo.data += chunk.toString()
-        } else {
-          console.error('received unexpected chunk', chunk)
-        }
-      }
     return new Promise((resolve, reject) => {
       let killTimeout: NodeJS.Timeout | undefined
       let timedOut = false
@@ -833,28 +828,35 @@ export class SubContainerEager<
         reject(error)
       }
       child.once('error', fail)
-      child.stdout?.on('data', appendData(stdout))
-      child.stderr?.on('data', appendData(stderr))
-      child.once('close', (code, signal) => {
+      const stdout = new CapturedOutput(child.stdout)
+      const stderr = new CapturedOutput(child.stderr)
+      let settled = false
+      const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (settled) return
+        settled = true
         cleanup()
         const result = {
           exitCode: code,
           exitSignal: signal,
           // the deadline can elapse after something else already killed it
           timedOutAfter: timedOut && signal === 'SIGKILL' ? timeout : null,
-          stdout: stdout.data,
-          stderr: stderr.data,
+          stdout: stdout.text(),
+          stderr: stderr.text(),
         }
         resolve({
           throw: () =>
             !code && !signal
-              ? { stdout: stdout.data, stderr: stderr.data }
+              ? { stdout: result.stdout, stderr: result.stderr }
               : (() => {
                   throw new ExitError(command[0], result)
                 })(),
           ...result,
         })
+      }
+      child.once('exit', (code, signal) => {
+        if (CapturedOutput.drainAll([stdout, stderr])) finish(code, signal)
       })
+      child.once('close', finish)
       child.stdin?.on('error', error => {
         kill()
         fail(error)
@@ -1315,6 +1317,86 @@ export type MountOptionsPointer = {
   readonly: boolean
   idmap: { fromId: number; toId: number; range: number }[]
 }
+
+/** Output captured from one stream of a command run by {@link SubContainerEager.exec}. */
+class CapturedOutput {
+  private readonly decoder = new StringDecoder('utf8')
+  private captured = ''
+
+  constructor(private readonly stream: Readable | null) {
+    stream?.on('data', (chunk: Buffer) => this.append(chunk))
+  }
+
+  private append(chunk: Buffer) {
+    this.captured += this.decoder.write(chunk)
+  }
+
+  /** Null for a closed stream or one without a descriptor. */
+  private fd(): number | null {
+    if (!this.stream || this.stream.destroyed) return null
+    // `_handle` is internal to Node; without it `exec` waits for `close`.
+    const fd = (this.stream as unknown as { _handle?: { fd?: unknown } })
+      ._handle?.fd
+    return typeof fd === 'number' && fd >= 0 ? fd : null
+  }
+
+  private get drainable(): boolean {
+    return !this.stream || this.stream.destroyed || this.fd() !== null
+  }
+
+  /**
+   * Reads what is queued on the descriptor without blocking, then closes it.
+   * Later writes by background processes fail with `EPIPE`.
+   */
+  private drain() {
+    const fd = this.fd()
+    if (fd === null || !this.stream) return
+    this.stream.pause()
+    while (this.stream.read() !== null) {}
+    const buf = Buffer.allocUnsafe(64 * 1024)
+    for (let left = drainLimit(); left > 0; ) {
+      let n: number
+      try {
+        n = readSync(fd, buf, 0, Math.min(buf.length, left), null)
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EINTR') continue
+        break
+      }
+      if (n === 0) break
+      this.append(buf.subarray(0, n))
+      left -= n
+    }
+    this.stream.destroy()
+  }
+
+  /**
+   * Drains every stream once all of them expose a descriptor.
+   * Returns whether it drained them.
+   */
+  static drainAll(outputs: CapturedOutput[]): boolean {
+    if (!outputs.every(o => o.drainable)) return false
+    for (const o of outputs) o.drain()
+    return true
+  }
+
+  text(): string {
+    return this.captured + this.decoder.end()
+  }
+}
+
+/** Bytes read per stream at exit: the most a writer can have queued on a Unix stream socket. */
+const drainLimit = once(() => {
+  const wmemMax = Number(
+    (() => {
+      try {
+        return readFileSync('/proc/sys/net/core/wmem_max', 'utf8')
+      } catch {
+        return ''
+      }
+    })(),
+  )
+  return wmemMax > 0 ? 2 * wmemMax : 32 * 1024 * 1024
+})
 
 function commandOptions<Options extends CommandOptions>(
   image: T.ImageMetadata,
