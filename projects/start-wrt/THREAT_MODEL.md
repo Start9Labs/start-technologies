@@ -23,6 +23,7 @@ What StartWRT defends against. The positions shared by every product, and the me
 - **Names devices claim for themselves.** A hostname the owner assigned takes priority over a name a device claims through DHCP or mDNS. The router gives a profile's remembered DHCPv4 names precedence over answers from other profiles, over both address families.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
 - **Network privacy the product promises.** While an outbound VPN's kill switch is on, traffic routed through the VPN does not leave on the WAN when the tunnel is down.
+- **Tampering with signed upstream DNS records.** A DNS list set to Enforce rejects answers that fail DNSSEC validation once the router clock is synchronized, unless the client asks to disable checking. DNSSEC authenticates signed upstream records, not locally served records or records in unsigned zones.
 
 ## Out of scope
 

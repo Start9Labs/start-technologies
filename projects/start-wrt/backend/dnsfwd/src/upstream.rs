@@ -18,7 +18,11 @@ use crate::config::{Server, Transport};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Written by dnsmasq's NTP hotplug once the clock has been synchronized.
-pub const CLOCK_TRUSTED: &str = "/var/state/dnsmasqsec";
+const CLOCK_TRUSTED: &str = "/var/state/dnsmasqsec";
+
+pub(crate) fn clock_trusted() -> bool {
+    Path::new(CLOCK_TRUSTED).exists()
+}
 
 /// One configured server, with the connection that it reuses between queries.
 pub struct Upstream {
@@ -48,7 +52,7 @@ impl Upstream {
                         .relays(server.relays())
                         .timeouts(timeouts)
                         .sockets(Arc::new(provider.clone()))
-                        .clock_trusted(|| Path::new(CLOCK_TRUSTED).exists())
+                        .clock_trusted(clock_trusted)
                         .build(),
                 )
             }

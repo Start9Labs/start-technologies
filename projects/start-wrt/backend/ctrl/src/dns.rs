@@ -43,7 +43,7 @@ pub enum ProfileDns {
     /// The WAN's DHCP-supplied resolvers, through the main dnsmasq.
     Isp,
     /// The system forwarder.
-    System,
+    System { dnssec: DnsDnssec },
     /// A per-profile forwarder, bound to the VPN interface when `via` is set.
     Group {
         servers: Vec<DnsListServer>,
@@ -59,7 +59,7 @@ impl ProfileDns {
     pub fn source(&self) -> &'static str {
         match self {
             Self::Group { source, .. } => source,
-            Self::Isp | Self::System => "system",
+            Self::Isp | Self::System { .. } => "system",
         }
     }
 
@@ -85,13 +85,11 @@ pub fn profile_dns(cfgs: &Configs, outbound: &str, own: &DnsList) -> ProfileDns 
         };
     }
     let Some(via) = via else {
-        return if dns_list::read_list(cfgs, dns_list::WAN_LIST)
-            .active()
-            .is_empty()
-        {
+        let wan = dns_list::read_list(cfgs, dns_list::WAN_LIST);
+        return if wan.active().is_empty() {
             ProfileDns::Isp
         } else {
-            ProfileDns::System
+            ProfileDns::System { dnssec: wan.dnssec }
         };
     };
     let vpn = crate::vpn_client::vpn_dns(cfgs, &via);
@@ -108,7 +106,7 @@ pub fn profile_dns(cfgs: &Configs, outbound: &str, own: &DnsList) -> ProfileDns 
 pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
     match profile_dns(cfgs, vpn_interface, &DnsList::default()) {
         ProfileDns::Group { servers, .. } => servers.iter().map(|server| server.address).collect(),
-        ProfileDns::Isp | ProfileDns::System => Vec::new(),
+        ProfileDns::Isp | ProfileDns::System { .. } => Vec::new(),
     }
 }
 
@@ -118,13 +116,9 @@ struct ForwarderConfig<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<&'a str>,
     method: DnsMethod,
-    #[serde(skip_serializing_if = "is_off")]
+    #[serde(skip_serializing_if = "DnsDnssec::is_off")]
     dnssec: DnsDnssec,
     servers: Vec<ForwarderServer<'a>>,
-}
-
-fn is_off(dnssec: &DnsDnssec) -> bool {
-    *dnssec == DnsDnssec::Off
 }
 
 #[derive(Serialize)]

@@ -93,6 +93,7 @@ impl SignedZone {
                 reply.queries = query.queries.clone();
                 reply.metadata.recursion_desired = query.metadata.recursion_desired;
                 reply.metadata.recursion_available = true;
+                reply.metadata.authentic_data = q.name() == &name("www.example.");
                 reply.answers = answers;
                 reply.edns = query.edns.clone();
                 udp.send_to(&reply.to_vec().unwrap(), peer).await.unwrap();
@@ -228,6 +229,16 @@ async fn off_and_the_cd_bit_forward_the_query_unchecked() {
             .collect();
         assert_eq!(asked, [RecordType::A], "{mode:?} fetched keys");
     }
+}
+
+#[tokio::test]
+async fn a_signed_answer_requires_the_routers_own_ad_bit() {
+    let zone = SignedZone::spawn().await;
+    let mut forwarder = zone.forwarder(Dnssec::Enforce);
+    forwarder.clock_trusted = || false;
+    let reply = ask(&forwarder, &query("www.example.", true, false)).await;
+    assert_eq!(address(&reply), Some(GOOD));
+    assert!(!reply.metadata.authentic_data);
 }
 
 #[tokio::test]

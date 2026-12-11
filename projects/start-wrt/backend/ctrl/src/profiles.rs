@@ -16,7 +16,7 @@ use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
-use crate::dns_list::{self, DnsList};
+use crate::dns_list::{self, DnsDnssec, DnsList};
 use crate::ethernet::find_lan_bridge;
 use crate::invoke::Invoke;
 use crate::prelude::*;
@@ -746,26 +746,25 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         }
     }
 
-    let servers: Vec<String> = match profile_dns(cfgs, profile) {
-        dns::ProfileDns::Group { .. } => vec![format!(
-            "127.0.0.1#{}",
-            dns::forwarder_port_for_vlan(profile.id.vlan_tag)
-        )],
-        dns::ProfileDns::System => vec![format!("127.0.0.1#{}", dns::FORWARDER_SYSTEM_PORT)],
-        dns::ProfileDns::Isp => vec![],
+    let (port, dnssec) = match profile_dns(cfgs, profile) {
+        dns::ProfileDns::Group { dnssec, .. } => (
+            Some(dns::forwarder_port_for_vlan(profile.id.vlan_tag)),
+            dnssec,
+        ),
+        dns::ProfileDns::System { dnssec } => (Some(dns::FORWARDER_SYSTEM_PORT), dnssec),
+        dns::ProfileDns::Isp => (None, DnsDnssec::Off),
     };
-
-    // Every profile has its own instance: its addn-hosts file is where the
-    // names of devices it can reach are served. With no `server` list and
-    // `noresolv` unset it forwards to resolv.conf.auto like the main one.
-    let isp = servers.is_empty();
+    let proxy_ad = !dnssec.is_off();
+    let isp = port.is_none();
     let noresolv = (!isp).then(|| "1".to_string());
     // A forwarder's servers may answer with private addresses.
     let filter_private = Some(if isp { "1" } else { "0" }.to_string());
-    let mut server = servers;
-    // Firefox's DoH canary: an NXDOMAIN here turns off its default-enabled
-    // DNS-over-HTTPS on this network.
-    server.push("/use-application-dns.net/".to_string());
+    let server = port
+        .map(|port| format!("127.0.0.1#{port}"))
+        .into_iter()
+        // Firefox disables its default DoH when its canary returns NXDOMAIN.
+        .chain(["/use-application-dns.net/".to_string()])
+        .collect();
     cfgs["dhcp"].append(
         &ProfileDnsmasq {
             noresolv,
@@ -783,7 +782,9 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             rebind_localhost: isp.then(|| "1".to_string()),
             authoritative: Some("1".to_string()),
             domainneeded: Some("1".to_string()),
-            cachesize: Some("1000".to_string()),
+            // dnsmasq's cache does not preserve proxied AD or validation state.
+            cachesize: Some(if proxy_ad { "0" } else { "1000" }.to_string()),
+            proxydnssec: proxy_ad.then_some(true),
             ednspacket_max: Some("1232".to_string()),
             localuse: Some("0".to_string()),
             leasefile: Some(format!("/tmp/dhcp.leases.{}", section_name)),
@@ -8816,6 +8817,49 @@ config dhcp 'guest'
         assert_eq!(group.servers, dns_list::tunnel_default(true).servers);
         let guest = get_config(ctx, &cfgs, guest_via("wg_v4", DnsList::default()).id).unwrap();
         assert_eq!(guest.dns_source, "vpn");
+    }
+
+    #[tokio::test]
+    async fn dnsmasq_proxies_ad_without_caching_only_for_the_selected_validating_list() {
+        use dns_list::DnsDnssec::{Check, Enforce};
+
+        let dir = tempfile::tempdir().unwrap();
+        setup_configs_with_ipv6_vpn(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            dir.path(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+        let mut wan = plain("1.1.1.1");
+        wan.dnssec = Enforce;
+        dns_list::write_list(&mut cfgs, dns_list::WAN_LIST, &wan).unwrap();
+        let mut vpn = plain("10.3.0.1");
+        vpn.dnssec = Check;
+        dns_list::write_list(&mut cfgs, &dns_list::vpn_list("wg_v4"), &vpn).unwrap();
+
+        let mut own = plain("9.9.9.9");
+        own.dnssec = Enforce;
+        for (outbound, own, proxy, cache) in [
+            ("wan", DnsList::default(), Some(true), "0"),
+            ("wan", plain("9.9.9.9"), None, "1000"),
+            ("wg_v4", DnsList::default(), Some(true), "0"),
+            ("wg_v4", plain("9.9.9.9"), None, "1000"),
+            ("wan", own, Some(true), "0"),
+        ] {
+            rewrite_dns_forwarding(&mut cfgs, &guest_via(outbound, own)).unwrap();
+            let section = cfgs["dhcp"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some("dns_guest"))
+                .unwrap()
+                .get::<ProfileDnsmasq>()
+                .unwrap();
+            assert_eq!(section.proxydnssec, proxy);
+            assert_eq!(section.cachesize.as_deref(), Some(cache));
+        }
     }
 
     #[tokio::test]

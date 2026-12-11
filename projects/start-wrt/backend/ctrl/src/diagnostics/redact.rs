@@ -122,6 +122,8 @@ static DNS_QUERY: LazyLock<Regex> = LazyLock::new(|| {
         r"((?:query|dnssec-query)\[[A-Za-z0-9_=]+\] |(?:forwarded|reply|cached|cached-stale|config|validation|DHCP|DHCPv6|auth) |/\S+ )(\S+)( (?:from|to|is) )(\S+)",
     )
 });
+static DNS_FORWARDER_LOG: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"^((?:\S+ +){6}startwrt-dnsfwd\[\d+\]:) .*$"));
 static DNS_REBIND: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(possible DNS-rebind attack detected: )(\S+)"));
 static DNS_SET: LazyLock<Regex> =
@@ -374,6 +376,10 @@ impl Redactor {
 
     /// Redacts one line; an activity line also has its quoted names replaced.
     pub fn line(&self, line: &str, activity: bool) -> String {
+        // Forwarder and library logs can contain entire DNS responses.
+        if let Some(c) = DNS_FORWARDER_LOG.captures(line) {
+            return format!("{} {REDACTED}", &c[1]);
+        }
         let mut s = line.to_owned();
         update(&mut s, |s| self.secrets(s));
         if activity {

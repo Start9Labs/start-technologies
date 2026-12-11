@@ -1,0 +1,27 @@
+Subject: dnsmasq: clear proxied AD when replacing an answer
+
+An authenticated denial does not attest to a local NODATA reply for a
+name that dnsmasq knows. Drop the upstream AD bit when replacing that
+answer or removing a rejected answer's records.
+
+Start9 downstream patch (start-technologies projects/start-wrt).
+Applies to: openwrt v25.12.6
+
+--- /dev/null
++++ b/package/network/services/dnsmasq/patches/300-clear-ad-on-local-rewrite.patch
+@@ -0,0 +1,15 @@
++--- a/src/forward.c
+++++ b/src/forward.c
++@@ -801,4 +801,5 @@ static size_t process_reply(struct dns_header *header, time_t now, struct server *server,
++ 	  header->hb3 |= HB3_AA;
+++	  header->hb4 &= ~HB4_AD;
++ 	  SET_RCODE(header, NOERROR);
++ 	  cache_secure = 0;
++ 	}
++@@ -826,5 +827,6 @@ static size_t process_reply(struct dns_header *header, time_t now, struct server *server,
++ 	  if (rc != 0)
++ 	    {
+++	      header->hb4 &= ~HB4_AD;
++ 	      header->ancount = htons(0);
++ 	      header->nscount = htons(0);
++ 	      header->arcount = htons(0);

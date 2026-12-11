@@ -598,6 +598,8 @@ pub struct ProfileDnsmasq {
     #[uci(default)]
     pub cachesize: Option<String>,
     #[uci(default)]
+    pub proxydnssec: Option<bool>,
+    #[uci(default)]
     pub ednspacket_max: Option<String>,
     #[uci(default)]
     pub localuse: Option<String>,

@@ -1,5 +1,4 @@
-//! A DNS forwarder for one StartWRT profile: it answers on a loopback port and forwards each
-//! query unchanged to the profile's servers, over sockets bound to the profile's interface.
+//! Serves one DNS server list on loopback, optionally bound to a VPN for upstream queries.
 
 mod bind;
 pub mod config;
@@ -8,7 +7,6 @@ mod methods;
 mod upstream;
 mod validate;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use hickory_net::proto::dnssec::TrustAnchors;
@@ -17,7 +15,7 @@ use hickory_net::proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
 pub use crate::bind::BoundProvider;
 use crate::config::{Config, Dnssec};
 pub use crate::listen::serve;
-use crate::upstream::{tls_config, Error, Upstream, CLOCK_TRUSTED};
+use crate::upstream::{clock_trusted, tls_config, Error, Upstream};
 use crate::validate::{Outcome, Pool, Validator};
 
 pub struct Forwarder {
@@ -31,9 +29,7 @@ const EDNS_PAYLOAD: u16 = 1232;
 
 impl Forwarder {
     pub fn new(config: &Config) -> Result<Self, Error> {
-        Self::build(config, Arc::new(TrustAnchors::default()), || {
-            Path::new(CLOCK_TRUSTED).exists()
-        })
+        Self::build(config, Arc::new(TrustAnchors::default()), clock_trusted)
     }
 
     fn build(
@@ -74,14 +70,7 @@ impl Forwarder {
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        if let Some(validator) = self.validator(&query) {
-            match validator.answer(&query).await {
-                Outcome::Answer(answer) => return encode(&query, answer, udp),
-                Outcome::ServFail => return reply(&query, ResponseCode::ServFail, false),
-                Outcome::Unchecked => {}
-            }
-        }
-        let answer = match methods::resolve(&self.pool.upstreams, self.pool.method, &query).await {
+        let answer = match self.resolve(&query).await {
             Some(answer) => answer,
             None => return reply(&query, ResponseCode::ServFail, false),
         };
@@ -91,22 +80,31 @@ impl Forwarder {
         Some(answer)
     }
 
-    /// The validator for a query, unless the client disabled checking or the clock is unsynced.
+    async fn resolve(&self, query: &Message) -> Option<Vec<u8>> {
+        if let Some(validator) = self.validator(query) {
+            match validator.answer(query).await {
+                Outcome::Answer(answer) => return answer.to_vec().ok(),
+                Outcome::ServFail => return None,
+                Outcome::Unchecked => {}
+            }
+        }
+        let mut answer = self.pool.resolve(query).await?;
+        if self.validator.is_some() {
+            // On validation-enabled lists, AD attests to this forwarder's validation.
+            const AD: u8 = 1 << 5;
+            *answer.get_mut(3)? &= !AD;
+        }
+        Some(answer)
+    }
+
     fn validator(&self, query: &Message) -> Option<&Validator> {
         let validator = self.validator.as_ref()?;
-        (!query.metadata.checking_disabled
+        (query.metadata.op_code == OpCode::Query
+            && !query.metadata.checking_disabled
             && query.queries.len() == 1
             && (self.clock_trusted)())
         .then_some(validator)
     }
-}
-
-fn encode(query: &Message, answer: Message, udp: bool) -> Option<Vec<u8>> {
-    let answer = answer.to_vec().ok()?;
-    if udp && answer.len() > usize::from(query.max_payload()) {
-        return reply(query, ResponseCode::NoError, true);
-    }
-    Some(answer)
 }
 
 fn reply(query: &Message, code: ResponseCode, truncated: bool) -> Option<Vec<u8>> {
@@ -116,13 +114,16 @@ fn reply(query: &Message, code: ResponseCode, truncated: bool) -> Option<Vec<u8>
     reply.metadata.checking_disabled = query.metadata.checking_disabled;
     reply.metadata.truncation = truncated;
     reply.queries = query.queries.clone();
-    reply.edns = query.edns.as_ref().map(|query| {
-        let mut edns = Edns::new();
-        edns.set_max_payload(EDNS_PAYLOAD);
-        edns.set_dnssec_ok(query.flags().dnssec_ok);
-        edns
-    });
+    reply.edns = reply_edns(query);
     reply.to_vec().ok()
+}
+
+fn reply_edns(query: &Message) -> Option<Edns> {
+    let dnssec_ok = query.edns.as_ref()?.flags().dnssec_ok;
+    let mut edns = Edns::new();
+    edns.set_max_payload(EDNS_PAYLOAD);
+    edns.set_dnssec_ok(dnssec_ok);
+    Some(edns)
 }
 
 #[cfg(test)]

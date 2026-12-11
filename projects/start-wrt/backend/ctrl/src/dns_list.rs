@@ -65,6 +65,12 @@ pub enum DnsDnssec {
 }
 rpc_toolkit::reflect_ts!(DnsDnssec);
 
+impl DnsDnssec {
+    pub(crate) fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// One upstream server of a DNS list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -404,7 +410,7 @@ pub fn write_list(cfgs: &mut Configs, name: &str, list: &DnsList) -> Result<(), 
         &UciDnsList {
             enabled: list.enabled,
             method: Some(to_word(&list.method)),
-            dnssec: (list.dnssec != DnsDnssec::Off).then(|| to_word(&list.dnssec)),
+            dnssec: (!list.dnssec.is_off()).then(|| to_word(&list.dnssec)),
         },
         Some(name),
     )?;

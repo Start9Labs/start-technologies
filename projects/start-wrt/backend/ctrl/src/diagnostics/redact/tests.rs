@@ -573,6 +573,17 @@ fn a_log_split_into_chunks_is_redacted_whole() {
 }
 
 #[test]
+fn forwarder_dns_details_stay_out_of_support_logs() {
+    let header = "Fri Dec  4 12:00:00 2026 daemon.err startwrt-dnsfwd[42]:";
+    let log = format!(
+        "{header} DNSSEC validation failed query=private.example.org. A\n\
+         {header} Response: private.example.org.\n"
+    );
+    let out = String::from_utf8(plain().log(log.as_bytes())).unwrap();
+    assert_eq!(out, format!("{header} [redacted]\n{header} [redacted]\n"));
+}
+
+#[test]
 fn looked_up_names_become_tokens() {
     let redactor = redactor(
         &[("dhcp", "config dnsmasq\n\toption domain 'home.example'\n")],

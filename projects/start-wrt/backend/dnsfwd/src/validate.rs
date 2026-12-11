@@ -4,7 +4,7 @@ use std::sync::Arc;
 use futures_util::stream::{self, Stream};
 use hickory_net::dnssec::DnssecDnsHandle;
 use hickory_net::proto::dnssec::{Proof, TrustAnchors};
-use hickory_net::proto::op::{DnsRequest, DnsRequestOptions, DnsResponse, Edns, Message};
+use hickory_net::proto::op::{DnsRequest, DnsRequestOptions, DnsResponse, Message};
 use hickory_net::proto::rr::{Record, RecordType};
 use hickory_net::xfer::FirstAnswer;
 use hickory_net::{DnsError, DnsHandle, NetError};
@@ -12,17 +12,20 @@ use tracing::warn;
 
 use crate::bind::BoundProvider;
 use crate::config::{Dnssec, Method};
-use crate::methods;
+use crate::reply_edns;
 use crate::upstream::Upstream;
-use crate::EDNS_PAYLOAD;
-
-const NO_ANSWER: &str = "no server answered";
 
 /// A list's servers and method, as a handle that hickory's validator sends through.
 #[derive(Clone)]
 pub struct Pool {
     pub upstreams: Arc<[Upstream]>,
     pub method: Method,
+}
+
+impl Pool {
+    pub async fn resolve(&self, query: &Message) -> Option<Vec<u8>> {
+        crate::methods::resolve(&self.upstreams, self.method, query).await
+    }
 }
 
 impl DnsHandle for Pool {
@@ -33,11 +36,9 @@ impl DnsHandle for Pool {
         let pool = self.clone();
         Box::pin(stream::once(async move {
             let (mut query, _) = request.into_parts();
-            // A validating server then returns failing answers instead of SERVFAIL.
+            // CD keeps the upstream from enforcing DNSSEC on the router's behalf.
             query.metadata.checking_disabled = true;
-            let answer = methods::resolve(&pool.upstreams, pool.method, &query)
-                .await
-                .ok_or(NetError::Msg(NO_ANSWER.into()))?;
+            let answer = pool.resolve(&query).await.ok_or(NetError::NoConnections)?;
             DnsResponse::from_buffer(answer).map_err(NetError::from)
         }))
     }
@@ -66,15 +67,12 @@ impl Validator {
 
     pub async fn answer(&self, query: &Message) -> Outcome {
         let request = DnsRequest::new(query.clone(), DnsRequestOptions::default());
-        let (response, proof) = match self.handle.send(request).first_answer().await {
-            Ok(response) => {
-                let proof = proof_of(&response);
-                (response, proof)
-            }
+        let (response, denial_proof) = match self.handle.send(request).first_answer().await {
+            Ok(response) => (response, None),
             Err(NetError::Dns(DnsError::Nsec {
                 response, proof, ..
-            })) => (*response, proof),
-            Err(NetError::Msg(msg)) if msg == NO_ANSWER => return Outcome::ServFail,
+            })) => (*response, Some(proof)),
+            Err(NetError::NoConnections) => return Outcome::ServFail,
             Err(e) => {
                 warn!(query = %describe(query), "DNSSEC validation failed: {e}");
                 return match self.mode {
@@ -83,6 +81,7 @@ impl Validator {
                 };
             }
         };
+        let proof = proof_of(&response, denial_proof);
         if matches!(proof, Proof::Bogus | Proof::Indeterminate) {
             warn!(query = %describe(query), "DNSSEC validation failed: {proof}");
             if self.mode == Dnssec::Enforce {
@@ -93,45 +92,23 @@ impl Validator {
     }
 }
 
-/// Bogus when any record fails; Secure when every answer, or for an empty answer every
-/// authority record, is proven.
-fn proof_of(response: &Message) -> Proof {
-    let checked = |records: &[Record]| -> Vec<Proof> {
-        records
-            .iter()
-            .filter(|r| r.record_type() != RecordType::RRSIG)
-            .map(|r| r.proof)
-            .collect()
-    };
-    let answers = checked(&response.answers);
-    let authorities = checked(&response.authorities);
-    if answers
+/// AD requires authentication of every answer and authority RRset.
+fn proof_of(response: &Message, denial: Option<Proof>) -> Proof {
+    response
+        .answers
         .iter()
-        .chain(&authorities)
-        .any(|p| matches!(p, Proof::Bogus | Proof::Indeterminate))
-    {
-        return Proof::Bogus;
-    }
-    let proven = if answers.is_empty() {
-        authorities
-    } else {
-        answers
-    };
-    if !proven.is_empty() && proven.iter().all(|p| *p == Proof::Secure) {
-        Proof::Secure
-    } else {
-        Proof::Insecure
-    }
+        .chain(&response.authorities)
+        .filter(|r| r.record_type() != RecordType::RRSIG)
+        .map(|r| r.proof)
+        .chain(denial)
+        .min()
+        .unwrap_or(Proof::Insecure)
 }
 
-/// The validated answer for the client, with the AD bit set only for a proven answer that
-/// the client can use, and DNSSEC records left out for a client that did not ask for them.
 fn reply(query: &Message, response: DnsResponse, secure: bool) -> Message {
     let (mut message, _) = response.into_parts();
-    let dnssec_ok = query
-        .edns
-        .as_ref()
-        .is_some_and(|edns| edns.flags().dnssec_ok);
+    let edns = reply_edns(query);
+    let dnssec_ok = edns.as_ref().is_some_and(|edns| edns.flags().dnssec_ok);
     if !dnssec_ok {
         let asked = query.queries.first().map(|q| q.query_type());
         let keep = |r: &Record| {
@@ -146,14 +123,8 @@ fn reply(query: &Message, response: DnsResponse, secure: bool) -> Message {
     message.metadata.recursion_desired = query.metadata.recursion_desired;
     message.metadata.recursion_available = true;
     message.metadata.checking_disabled = false;
-    message.metadata.authentic_data =
-        secure && (dnssec_ok || query.metadata.authentic_data);
-    message.edns = query.edns.as_ref().map(|_| {
-        let mut edns = Edns::new();
-        edns.set_max_payload(EDNS_PAYLOAD);
-        edns.set_dnssec_ok(dnssec_ok);
-        edns
-    });
+    message.metadata.authentic_data = secure && (dnssec_ok || query.metadata.authentic_data);
+    message.edns = edns;
     message
 }
 
@@ -163,4 +134,28 @@ fn describe(query: &Message) -> String {
         .first()
         .map(|q| format!("{} {}", q.name(), q.query_type()))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use hickory_net::proto::op::OpCode;
+    use hickory_net::proto::rr::rdata::A;
+    use hickory_net::proto::rr::{Name, RData};
+
+    use super::*;
+
+    #[test]
+    fn response_proof_includes_authority_and_denial() {
+        let mut response = Message::response(7, OpCode::Query);
+        let mut answer = Record::from_rdata(Name::root(), 60, RData::A(A([192, 0, 2, 1].into())));
+        answer.proof = Proof::Secure;
+        response.answers.push(answer.clone());
+        assert_eq!(proof_of(&response, None), Proof::Secure);
+        assert_eq!(proof_of(&response, Some(Proof::Insecure)), Proof::Insecure);
+
+        let mut authority = answer;
+        authority.proof = Proof::Insecure;
+        response.authorities.push(authority);
+        assert_eq!(proof_of(&response, None), Proof::Insecure);
+    }
 }
