@@ -24,6 +24,7 @@ const MOVE_MOUNT_T_EMPTY_PATH: libc::c_uint = 0x00000040;
 const MOVE_MOUNT_BENEATH: libc::c_uint = 0x00000200;
 const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
 const RESOLVE_BENEATH: u64 = 0x08;
+const RESOLVE_IN_ROOT: u64 = 0x10;
 
 // open_tree_attr(2) — added in Linux 6.15. libc 0.2 only defines
 // SYS_open_tree_attr for m68k, but the number is unified at 467 across
@@ -177,12 +178,17 @@ pub fn open_beneath(base: &Path, relative: &Path) -> Result<OwnedFd, Error> {
 
 /// Pins a directory relative to an already-open root.
 pub(crate) fn open_beneath_dir(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
-    open_beneath_with(root, relative, libc::O_DIRECTORY)
+    open_beneath_with(root, relative, libc::O_DIRECTORY, RESOLVE_BENEATH)
 }
 
 /// Pins an entry relative to an already-open root.
 pub(crate) fn open_beneath_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
-    open_beneath_with(root, relative, 0)
+    open_beneath_with(root, relative, 0, RESOLVE_BENEATH)
+}
+
+/// Pins an entry as a process chrooted at the root sees it; absolute symlinks name paths in the root.
+pub(crate) fn open_in_root_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(root, relative, 0, RESOLVE_IN_ROOT)
 }
 
 /// Creates missing components and pins the entry beneath an already-open root.
@@ -230,6 +236,7 @@ fn open_beneath_with(
     root: BorrowedFd,
     relative: &Path,
     kind: libc::c_int,
+    scope: u64,
 ) -> Result<OwnedFd, Error> {
     let path = cstr_path(if relative.as_os_str().is_empty() {
         Path::new(".")
@@ -245,7 +252,7 @@ fn open_beneath_with(
     let how = OpenHow {
         flags: (libc::O_PATH | kind | libc::O_CLOEXEC) as u64,
         mode: 0,
-        resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS,
+        resolve: scope | RESOLVE_NO_MAGICLINKS,
     };
     let mut attempts = 0;
     let raw = loop {

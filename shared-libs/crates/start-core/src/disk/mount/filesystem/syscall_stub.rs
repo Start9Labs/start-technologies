@@ -72,6 +72,10 @@ pub(crate) fn open_beneath_entry(_root: BorrowedFd, _relative: &Path) -> Result<
     unsupported()
 }
 
+pub(crate) fn open_in_root_entry(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
 pub(crate) fn create_beneath(
     _root: BorrowedFd,
     _relative: &Path,

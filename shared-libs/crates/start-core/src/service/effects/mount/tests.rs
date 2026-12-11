@@ -316,3 +316,26 @@ async fn switching_between_shared_and_package_data_leaves_one_layer() {
     drop(mounts);
     shared.unmount().await.unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn absolute_symlinks_in_a_mountpoint_resolve_inside_the_container_root() {
+    use std::os::fd::AsFd;
+
+    use crate::disk::mount::filesystem::syscall::open_beneath;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("run/app")).unwrap();
+    std::fs::create_dir(root.path().join("var")).unwrap();
+    std::os::unix::fs::symlink("/run", root.path().join("var/run")).unwrap();
+    std::os::unix::fs::symlink("/", root.path().join("var/top")).unwrap();
+    let root = open_beneath(root.path(), Path::new("")).unwrap();
+    assert_eq!(
+        super::place::resolve(root.as_fd(), Path::new("var/run/app/socket")).unwrap(),
+        PathBuf::from("run/app/socket")
+    );
+    assert_eq!(
+        super::place::resolve(root.as_fd(), Path::new("var/top/run/app")).unwrap(),
+        PathBuf::from("run/app")
+    );
+}

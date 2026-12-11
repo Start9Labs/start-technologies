@@ -424,7 +424,7 @@ pub(super) mod place {
     use super::invalid_mount_type;
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::{
-        DetachedMount, create_beneath, open_beneath_dir, open_beneath_entry,
+        DetachedMount, create_beneath, open_beneath_dir, open_beneath_entry, open_in_root_entry,
         open_tree_attr_idmap_fd, same_mount, unmount_fd,
     };
     use crate::prelude::*;
@@ -443,7 +443,7 @@ pub(super) mod place {
         let mut existing = relative.to_owned();
         let mut absent = Vec::new();
         let entry = loop {
-            match open_beneath_entry(root, &existing) {
+            match open_in_root_entry(root, &existing) {
                 Ok(entry) => break entry,
                 Err(error) if missing(&error) && existing.file_name().is_some() => {
                     absent.extend(existing.file_name().map(ToOwned::to_owned));
