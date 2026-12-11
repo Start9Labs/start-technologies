@@ -355,22 +355,24 @@ The device appears only on a server whose CPU supports virtualization and whose 
 > [!WARNING]
 > `/dev/kvm` is a direct interface to the host kernel's hypervisor, so it widens the kernel attack surface reachable from the service. Enable it only for a service that genuinely runs virtual machines.
 
-### Multiple Images
+### Devices
 
-Services can define multiple images. Each image needs its own `arch` field:
+For services that read discs, such as ripping or archiving tools, declare the kind of device at the manifest top level:
 
 ```typescript
-images: {
-  app: {
-    source: { dockerTag: 'myapp:2.4.1' },
-    arch: ['x86_64', 'aarch64'],
-  },
-  db: {
-    source: { dockerTag: 'postgres:15.10' },
-    arch: ['x86_64', 'aarch64'],
-  },
-},
+devices: ['optical'],
 ```
+
+Declaring a kind grants nothing. The user grants individual drives on the service's **Devices** page, and a granted drive gets its block node (`/dev/srN`) and SCSI generic node (`/dev/sgN`) in the container, following it as it is unplugged and plugged back in.
+
+Read the grants with `sdk.getDevices(effects)`, for example to ask the user to grant a drive. Each entry has an `id`, `kind`, `name` and `connected`. To restart the service when a grant changes but not when a drive is unplugged, watch only the ids:
+
+```typescript
+await utils.Watchable.from(effects, sdk.getDevices(effects), (a, b) => a.map(d => d.id).join() === b.map(d => d.id).join()).const()
+```
+
+> [!WARNING]
+> The SCSI generic node accepts any command the drive understands, including firmware writes. Declare `optical` only for a service that genuinely reads or writes discs.
 
 ## Volumes
 

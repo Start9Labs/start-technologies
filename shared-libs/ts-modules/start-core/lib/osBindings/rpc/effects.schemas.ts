@@ -132,6 +132,11 @@ export const DeviceFilter: z.ZodObject<{
 }).meta({
   id: 'DeviceFilter',
 })
+export const DeviceKind: z.ZodEnum<{ optical: 'optical' }> = /* @__PURE__ */ z
+  .enum(['optical'])
+  .meta({
+    id: 'DeviceKind',
+  })
 export const EchoParams: z.ZodObject<{ message: z.ZodString }> =
   /* @__PURE__ */ object({ message: z.string() }).meta({
     id: 'EchoParams',
@@ -1157,6 +1162,13 @@ export const GetContainerIpParams: z.ZodObject<{
 }).meta({
   id: 'GetContainerIpParams',
 })
+export const GetDevicesParams: z.ZodObject<{
+  callback: z.ZodDefault<z.ZodNullable<typeof CallbackId>>
+}> = /* @__PURE__ */ object({
+  callback: CallbackId.nullable().default(() => null),
+}).meta({
+  id: 'GetDevicesParams',
+})
 export const GetHostInfoParams: z.ZodObject<{
   hostId: typeof HostId
   packageId: z.ZodDefault<z.ZodNullable<typeof PackageId>>
@@ -1248,6 +1260,19 @@ export const GetSystemSmtpParams: z.ZodObject<{
   callback: CallbackId.nullable().default(() => null),
 }).meta({
   id: 'GetSystemSmtpParams',
+})
+export const GrantedDevice: z.ZodObject<{
+  id: z.ZodString
+  kind: typeof DeviceKind
+  name: z.ZodString
+  connected: z.ZodBoolean
+}> = /* @__PURE__ */ object({
+  id: z.string(),
+  kind: DeviceKind,
+  name: z.string(),
+  connected: z.boolean(),
+}).meta({
+  id: 'GrantedDevice',
 })
 export const GrantedSharedVolume: z.ZodObject<{
   id: typeof SharedVolumeId
@@ -2317,6 +2342,10 @@ export const PackageMetadata: z.ZodObject<{
    * Grants /dev/kvm when present. The opening process must run as container root.
    */
   hardwareVirtualization: z.ZodDefault<z.ZodBoolean>
+  /**
+   * Kinds of device the user may grant to the service. Declaring one grants nothing.
+   */
+  devices: z.ZodDefault<z.ZodArray<typeof DeviceKind>>
   plugins: z.ZodDefault<z.ZodArray<typeof PluginId>>
   satisfies: z.ZodDefault<z.ZodArray<typeof Version>>
 }> = /* @__PURE__ */ object({
@@ -2376,6 +2405,16 @@ export const PackageMetadata: z.ZodObject<{
     .meta({
       description:
         'Grants /dev/kvm when present. The opening process must run as container root.',
+    }),
+  /**
+   * Kinds of device the user may grant to the service. Declaring one grants nothing.
+   */
+  devices: z
+    .array(DeviceKind)
+    .default(() => [])
+    .meta({
+      description:
+        'Kinds of device the user may grant to the service. Declaring one grants nothing.',
     }),
   plugins: z.array(PluginId).default(() => []),
   satisfies: z.array(Version).default(() => []),
@@ -3294,6 +3333,18 @@ export const Api = {
         empty,
       ),
       _RETURN: /* @__PURE__ */ z.array(DependencyRequirement),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'get-devices': {
+      _PARAMS: /* @__PURE__ */ z.intersection(
+        z.intersection(
+          object({ format: IoFormat.nullable().default(() => null) }),
+          empty,
+        ),
+        GetDevicesParams,
+      ),
+      _RETURN: /* @__PURE__ */ z.array(GrantedDevice),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
     },

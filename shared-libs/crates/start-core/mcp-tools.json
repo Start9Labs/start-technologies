@@ -2066,6 +2066,104 @@
     }
   },
   {
+    "name": "devices.list",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "format": {
+          "default": null,
+          "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+        }
+      },
+      "$defs": {
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "propertyNames": { "type": "string" },
+      "additionalProperties": { "$ref": "#/$defs/Device" },
+      "$defs": {
+        "Device": {
+          "type": "object",
+          "properties": {
+            "kind": { "$ref": "#/$defs/DeviceKind" },
+            "name": { "type": "string" },
+            "connected": { "type": "boolean" },
+            "grants": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/PackageId" }
+            },
+            "connection": {
+              "default": null,
+              "anyOf": [
+                { "$ref": "#/$defs/DeviceConnection" },
+                { "type": "null" }
+              ]
+            },
+            "format": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/DiscFormat" }, { "type": "null" }]
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "connected",
+            "grants",
+            "connection",
+            "format"
+          ],
+          "additionalProperties": true
+        },
+        "DeviceKind": { "type": "string", "enum": ["optical"] },
+        "PackageId": { "type": "string" },
+        "DeviceConnection": {
+          "type": "string",
+          "enum": ["usb", "builtin"],
+          "description": "How a device is attached to the server."
+        },
+        "DiscFormat": {
+          "type": "string",
+          "enum": ["cd", "dvd", "bluray"],
+          "description": "The newest kind of disc an optical drive reads."
+        }
+      }
+    }
+  },
+  {
+    "name": "devices.set-grant",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "SetDeviceGrantParams": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "packageId": { "$ref": "#/$defs/PackageId" },
+            "granted": { "type": "boolean" }
+          },
+          "required": ["id", "packageId", "granted"],
+          "additionalProperties": true
+        },
+        "PackageId": { "type": "string" }
+      },
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "packageId": { "$ref": "#/$defs/PackageId" },
+        "granted": { "type": "boolean" }
+      },
+      "required": ["id", "packageId", "granted"],
+      "additionalProperties": true
+    }
+  },
+  {
     "name": "diagnostic.disk.forget",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

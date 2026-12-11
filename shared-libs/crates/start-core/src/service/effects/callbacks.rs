@@ -191,6 +191,7 @@ pub struct ServiceCallbacks {
     inner: SyncMutex<ServiceCallbackMap>,
     get_host_info: Arc<DbWatchedCallbacks<(PackageId, HostId)>>,
     get_status: Arc<DbWatchedCallbacks<PackageId>>,
+    get_devices: Arc<DbWatchedCallbacks<PackageId>>,
     get_service_interface: Arc<DbWatchedCallbacks<(PackageId, ServiceInterfaceId)>>,
     list_service_interfaces: Arc<DbWatchedCallbacks<PackageId>>,
     get_system_smtp: Arc<DbWatchedCallbacks<()>>,
@@ -206,6 +207,7 @@ impl Default for ServiceCallbacks {
                 Ok(vector![super::net::host::project_host_info(value)?])
             })),
             get_status: Arc::new(DbWatchedCallbacks::new("get_status")),
+            get_devices: Arc::new(DbWatchedCallbacks::invalidation("get_devices")),
             get_service_interface: Arc::new(DbWatchedCallbacks::new("get_service_interface")),
             list_service_interfaces: Arc::new(DbWatchedCallbacks::new("list_service_interfaces")),
             get_system_smtp: Arc::new(DbWatchedCallbacks::new("get_system_smtp")),
@@ -243,6 +245,7 @@ impl ServiceCallbacks {
         });
         self.get_host_info.gc();
         self.get_status.gc();
+        self.get_devices.gc();
         self.get_service_interface.gc();
         self.list_service_interfaces.gc();
         self.get_system_smtp.gc();
@@ -427,6 +430,17 @@ impl ServiceCallbacks {
                 .1
                 .push(handler);
         })
+    }
+
+    pub(super) fn add_get_devices<T: Send + 'static>(
+        &self,
+        package_id: PackageId,
+        watch: TypedDbWatch<T>,
+        relevant: impl FnMut(&Value) -> bool + Send + 'static,
+        handler: CallbackHandler,
+    ) {
+        self.get_devices
+            .add_filtered(package_id, watch, relevant, handler);
     }
 
     pub(super) fn add_get_shared_volumes<T: Send + 'static>(

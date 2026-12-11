@@ -207,6 +207,16 @@ export const mockPatchData: DataModel = {
   },
   osUpdateCache: mockOsUpdateCache(defaultRegistries.start9),
   disks: structuredClone(Mock.Disks),
+  devices: {
+    'optical-hl-dt-st-bd-re-0001': {
+      kind: 'optical',
+      name: 'HL-DT-ST BD-RE',
+      connected: true,
+      grants: [],
+      connection: 'usb',
+      format: 'bluray',
+    },
+  },
   sharedVolumes: {
     MOCKLOCALVOLUME234567ABCDEFGHIJK: {
       name: 'Shared files',
