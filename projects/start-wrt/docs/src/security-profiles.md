@@ -79,7 +79,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 
 ## WAN Blackout
 
-Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when WAN access is removed for devices on the profile. Wi-Fi connectivity and LAN access are unaffected. Outside of these windows, the profile's normal WAN access rules apply.
+Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. Connections already open when a window starts, such as a stream or a call, continue until they close. Wi-Fi connectivity and LAN access are unaffected. Outside of these windows, the profile's normal WAN access rules apply.
 
 WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** button on the **WAN / Internet** tab of the profile create/edit dialog (see [Creating a Profile](#creating-a-profile)). The dialog has its own Cancel and Save buttons — save it to keep your windows, then save the profile to apply them.
 
