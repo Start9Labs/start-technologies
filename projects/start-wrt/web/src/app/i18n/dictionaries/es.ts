@@ -609,4 +609,5 @@ export default {
   659: 'Esta conexión se firmó para otro punto de conexión',
   660: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   661: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  662: 'El router no ha vuelto a estar disponible desde la actualización. Esta página se recargará cuando responda.',
 } satisfies i18n

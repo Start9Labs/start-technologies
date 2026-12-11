@@ -614,4 +614,5 @@ export const ENGLISH: Record<string, number> = {
   "This connection was signed for a different endpoint": 659,
   "The server refused a reused connection handshake; try again": 660,
   "This device's clock no longer matches the server's; try again": 661,
+  'The router has not come back since the update. This page reloads when it does.': 662,
 }

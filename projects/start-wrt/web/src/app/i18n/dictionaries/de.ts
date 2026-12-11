@@ -609,4 +609,5 @@ export default {
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  662: 'Der Router ist seit dem Update nicht wieder erreichbar. Diese Seite wird neu geladen, sobald er antwortet.',
 } satisfies i18n

@@ -609,4 +609,5 @@ export default {
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  662: 'Router nie odpowiada od czasu aktualizacji. Ta strona odświeży się, gdy znów odpowie.',
 } satisfies i18n
