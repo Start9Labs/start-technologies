@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+
+# The image-store lease spans recovery, validation, publication and upgrade.
+receive_os_image() (
+    local volume=$1 needed=$2 checksum=$3 scripts=$4 actual
+    local output="$volume/images/next.rootfs" partial="$volume/images/next.rootfs.partial"
+    if ! [[ $needed =~ ^[1-9][0-9]{0,17}$ && $checksum =~ ^[0-9a-f]{64}$ ]]; then
+        >&2 echo 'Expected image size and complete BLAKE3 checksum'
+        return 2
+    fi
+    source "$scripts/os-image-store"
+    startos_reserve_image_store "$volume/config"
+    startos_retire_image_output "$volume" "$output"
+    trap 'rm -f -- "$partial"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    startos_prune_images "$volume" "$needed" "${MARGIN:-1073741824}"
+    "$scripts/prune-boot"
+    cat > "$partial"
+    if [[ $(stat -c %s -- "$partial") != "$needed" ]]; then
+        >&2 echo 'Image upload size mismatch'
+        return 1
+    fi
+    actual=$(b3sum --no-names -- "$partial")
+    if [[ $actual != "$checksum" ]]; then
+        >&2 echo 'Image upload checksum mismatch'
+        return 1
+    fi
+    mv -fT -- "$partial" "$output"
+    unsquashfs -n -f -d / "$output" /usr/lib/startos/scripts/upgrade
+    CHECKSUM="${checksum:0:32}" "$scripts/upgrade" "$output" "${checksum:0:32}"
+)
+
+if [[ $UID -ne 0 ]]; then
+    >&2 echo 'Must be run as root'
+    exit 1
+fi
+if [[ $# -ne 2 ]]; then
+    >&2 echo "usage: $0 <SIZE> <BLAKE3>"
+    exit 2
+fi
+receive_os_image /media/startos "$1" "$2" "$(dirname -- "${BASH_SOURCE[0]}")"

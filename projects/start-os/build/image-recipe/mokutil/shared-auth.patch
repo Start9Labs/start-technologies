@@ -1,0 +1,977 @@
+From: Start9 Labs <support@start9.com>
+Subject: Preserve shared requests and refresh their native authentication independently
+
+SPDX-License-Identifier: GPL-3.0-or-later
+Copyright (C) 2012-2020 Gary Lin <glin@suse.com>
+Copyright (C) 2012 Matthew Garrett <mjg@redhat.com>
+Copyright (C) 2026 Start9 Labs
+
+The upstream OpenSSL linking exception applies to these modifications.
+
+--- a/src/mokutil.c
++++ b/src/mokutil.c
+@@ -89,6 +89,9 @@
+ #define UNTRUST_MOK        (1 << 28)
+ #define SET_SBAT           (1 << 29)
+ #define SET_SSP            (1 << 30)
++#define REFRESH_IMPORT_AUTH (1U << 31)
++#define CANCEL_IMPORT     (1ULL << 32)
++#define TEST_IMPORT       (1ULL << 33)
+ 
+ #define DEFAULT_CRYPT_METHOD SHA512_BASED
+ #define DEFAULT_SALT_SIZE    SHA512_SALT_MAX
+@@ -121,6 +124,9 @@
+ 	printf ("  --list-delete, -D\t\t\tList the keys to be deleted\n");
+ 	printf ("  --import, -i <der file...>\t\tImport keys\n");
+ 	printf ("  --delete, -D <der file...>\t\tDelete specific keys\n");
++	printf ("  --refresh-import-auth\t\t\tRefresh the pending import password\n");
++	printf ("  --test-import <der file>\t\tTest pending import membership\n");
++	printf ("  --cancel-import <der file>\t\tCancel only this pending certificate\n");
+ 	printf ("  --revoke-import\t\t\tRevoke the import request\n");
+ 	printf ("  --revoke-delete\t\t\tRevoke the delete request\n");
+ 	printf ("  --export, -x\t\t\t\tExport keys to files\n");
+@@ -446,107 +452,108 @@
+ }
+ 
+ static int
+-update_request (void *new_list, const int list_len, const MokRequest req,
+-		const char *pw_hash_file, const int root_pw)
++prepare_request_auth (pw_crypt_t *pw_crypt, const char *pw_hash_file,
++		      const int root_pw)
+ {
+-	const char *req_name, *auth_name;
+-	pw_crypt_t pw_crypt;
+ 	char *password = NULL;
+ 	unsigned int pw_len;
+-	int auth_ret;
+ 	int ret = -1;
+-	uint32_t attributes = EFI_VARIABLE_NON_VOLATILE
+-			      | EFI_VARIABLE_BOOTSERVICE_ACCESS
+-			      | EFI_VARIABLE_RUNTIME_ACCESS;
+ 
+-	bzero (&pw_crypt, sizeof(pw_crypt_t));
+-	pw_crypt.method = DEFAULT_CRYPT_METHOD;
+-
+-	switch (req) {
+-	case ENROLL_MOK:
+-		req_name = "MokNew";
+-		auth_name = "MokAuth";
+-		break;
+-	case DELETE_MOK:
+-		req_name = "MokDel";
+-		auth_name = "MokDelAuth";
+-		break;
+-	case ENROLL_BLACKLIST:
+-		req_name = "MokXNew";
+-		auth_name = "MokXAuth";
+-		break;
+-	case DELETE_BLACKLIST:
+-		req_name = "MokXDel";
+-		auth_name = "MokXDelAuth";
+-		break;
+-	default:
+-		return -1;
+-	}
++	bzero (pw_crypt, sizeof (*pw_crypt));
++	pw_crypt->method = DEFAULT_CRYPT_METHOD;
+ 
+ 	if (pw_hash_file) {
+-		if (get_pw_hash_from_file (pw_hash_file, &pw_crypt) < 0) {
++		if (get_pw_hash_from_file (pw_hash_file, pw_crypt) < 0) {
+ 			fprintf (stderr, "Failed to read hash\n");
+-			goto error;
++			goto done;
+ 		}
+ 	} else if (root_pw) {
+-		if (get_password_from_shadow (&pw_crypt) < 0) {
++		if (get_password_from_shadow (pw_crypt) < 0) {
+ 			fprintf (stderr, "Failed to get root password hash\n");
+-			goto error;
++			goto done;
+ 		}
+ 	} else {
+ 		if (get_password (&password, &pw_len, PASSWORD_MIN, PASSWORD_MAX) < 0) {
+ 			fprintf (stderr, "Abort\n");
+-			goto error;
++			goto done;
+ 		}
+-
+-		auth_ret = generate_pw_crypt (&pw_crypt, password, pw_len);
+-		if (auth_ret < 0) {
++		if (generate_pw_crypt (pw_crypt, password, pw_len) < 0) {
+ 			fprintf (stderr, "Couldn't generate hash\n");
+-			goto error;
++			goto done;
+ 		}
+ 	}
++	ret = 0;
++done:
++	if (password)
++		free (password);
++	return ret;
++}
+ 
+-	if (new_list) {
+-		/* Write MokNew, MokDel, MokXNew, or MokXDel*/
+-		ret = efi_set_variable (efi_guid_shim, req_name,
+-					new_list, list_len, attributes,
+-					S_IRUSR | S_IWUSR);
+-		if (ret < 0) {
+-			switch (req) {
+-			case ENROLL_MOK:
+-				fprintf (stderr, "Failed to enroll new keys\n");
+-				break;
+-			case ENROLL_BLACKLIST:
+-				fprintf (stderr, "Failed to enroll blacklist\n");
+-				break;
+-			case DELETE_MOK:
+-				fprintf (stderr, "Failed to delete keys\n");
+-				break;
+-			case DELETE_BLACKLIST:
+-				fprintf (stderr, "Failed to delete blacklist\n");
+-				break;
+-			}
+-			goto error;
+-		}
+-	} else {
+-		test_and_delete_mok_var (req_name);
+-	}
++static int
++write_request_auth (const MokRequest req, const pw_crypt_t *pw_crypt)
++{
++	const char *auth_name = get_req_auth_var_name (req);
++	uint32_t attributes = EFI_VARIABLE_NON_VOLATILE
++			      | EFI_VARIABLE_BOOTSERVICE_ACCESS
++			      | EFI_VARIABLE_RUNTIME_ACCESS;
++	int ret;
+ 
+-	/* Write MokAuth, MokDelAuth, MokXAuth, or MokXDelAuth */
+-	ret = efi_set_variable (efi_guid_shim, auth_name, (void *)&pw_crypt,
++	if (!auth_name)
++		return -1;
++	ret = efi_set_variable (efi_guid_shim, auth_name, (uint8_t *)pw_crypt,
+ 				PASSWORD_CRYPT_SIZE, attributes,
+ 				S_IRUSR | S_IWUSR);
+-	if (ret < 0) {
++	if (ret < 0)
+ 		fprintf (stderr, "Failed to write %s\n", auth_name);
++	return ret;
++}
++
++static int
++update_request (void *new_list, const int list_len, const MokRequest req,
++		const char *pw_hash_file, const int root_pw)
++{
++	const char *req_name = get_req_var_name (req);
++	pw_crypt_t pw_crypt;
++	uint32_t attributes = EFI_VARIABLE_NON_VOLATILE
++			      | EFI_VARIABLE_BOOTSERVICE_ACCESS
++			      | EFI_VARIABLE_RUNTIME_ACCESS;
++
++	if (!req_name || prepare_request_auth (&pw_crypt, pw_hash_file, root_pw) < 0)
++		return -1;
++
++	if (new_list) {
++		if (efi_set_variable (efi_guid_shim, req_name,
++				      new_list, list_len, attributes,
++				      S_IRUSR | S_IWUSR) < 0) {
++			fprintf (stderr, "Failed to write %s\n", req_name);
++			return -1;
++		}
++	} else {
+ 		test_and_delete_mok_var (req_name);
+-		goto error;
+ 	}
+ 
+-	ret = 0;
+-error:
+-	if (password)
+-		free (password);
+-	return ret;
++	/* Authentication failure retains the shared request for retry. */
++	return write_request_auth (req, &pw_crypt);
++}
++
++static int
++refresh_import_auth (const char *pw_hash_file, const int root_pw)
++{
++	pw_crypt_t pw_crypt;
++	size_t size;
++
++	if (efi_get_variable_size (efi_guid_shim, get_req_var_name (ENROLL_MOK),
++				   &size) < 0) {
++		fprintf (stderr, "Failed to access pending MOK import\n");
++		return -1;
++	}
++	if (size == 0) {
++		fprintf (stderr, "Empty pending MOK import\n");
++		return -1;
++	}
++	if (prepare_request_auth (&pw_crypt, pw_hash_file, root_pw) < 0)
++		return -1;
++	return write_request_auth (ENROLL_MOK, &pw_crypt);
+ }
+ 
+ static int
+@@ -909,6 +916,10 @@
+ 			goto error;
+ 		}
+ 	} else {
++		if (validate_signature_lists (old_req_data, old_req_data_size) < 0) {
++			ret = -1;
++			goto error;
++		}
+ 		list_size += old_req_data_size;
+ 	}
+ 	ret = -1;
+@@ -985,13 +996,16 @@
+ 		if (is_valid_request (&efi_guid_x509_cert, mok, mok_size, req)) {
+ 			ptr += mok_size;
+ 			real_size += mok_size + sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t);
+-		} else if (in_reverse_pending_request (&efi_guid_x509_cert, mok, mok_size, req)) {
+-			printf ("Removed %s from %s\n", files[i],
+-				get_reverse_req_var_name (req));
+-			ptr -= sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t);
+ 		} else {
+-			printf ("SKIP: ");
+-			print_skip_message (files[i], mok, mok_size, req);
++			int reverse = in_reverse_pending_request (&efi_guid_x509_cert, mok, mok_size, req);
++			if (reverse < 0)
++				goto error;
++			if (reverse > 0)
++				printf ("Removed %s from %s\n", files[i], get_reverse_req_var_name (req));
++			else {
++				printf ("SKIP: ");
++				print_skip_message (files[i], mok, mok_size, req);
++			}
+ 			ptr -= sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t);
+ 		}
+ 
+@@ -1079,10 +1093,15 @@
+ 		printf ("Skip hash\n");
+ 		ret = 0;
+ 		goto error;
+-	} else if (in_reverse_pending_request (&hash_type, db_hash, hash_size, req)) {
+-		printf ("Removed hash from %s\n", get_reverse_req_var_name (req));
+-		ret = 0;
+-		goto error;
++	} else {
++		int reverse = in_reverse_pending_request (&hash_type, db_hash, hash_size, req);
++		if (reverse < 0)
++			goto error;
++		if (reverse > 0) {
++			printf ("Removed hash from %s\n", get_reverse_req_var_name (req));
++			ret = 0;
++			goto error;
++		}
+ 	}
+ 
+ 	list_size = sizeof(EFI_SIGNATURE_LIST) + sizeof(efi_guid_t) + hash_size;
+@@ -1099,9 +1118,10 @@
+ 		list_size += old_req_data_size;
+ 		mok_list = build_mok_list (old_req_data, old_req_data_size,
+ 					   &mok_num);
+-		if (mok_list == NULL)
++		if (mok_list == NULL && errno) {
++			ret = -1;
+ 			goto error;
+-		/* Check if there is a signature list with the same type */
++		}
+ 		for (unsigned int i = 0; i < mok_num; i++) {
+ 			efi_guid_t sigtype = mok_list[i].header->SignatureType;
+ 			if (efi_guid_cmp (&sigtype, &hash_type) == 0) {
+@@ -1142,32 +1162,19 @@
+ 			memcpy (ptr, old_req_data, old_req_data_size);
+ 		}
+ 	} else {
+-		/* Merge the hash into an existed signature list */
+-		unsigned int i;
+-
+-		for (i = 0; i < (unsigned int)merge_ind; i++) {
+-			sig_list_size = mok_list[i].header->SignatureListSize;
+-			memcpy (ptr, (void *)mok_list[i].header, sig_list_size);
+-			ptr += sig_list_size;
+-		}
+-
+-		/* Append the hash to the list */
+-		i = merge_ind;
+-		sig_list_size = mok_list[i].header->SignatureListSize;
+-		sig_size = hash_size + sizeof(efi_guid_t);
+-		mok_list[i].header->SignatureListSize += sig_size;
+-		memcpy (ptr, (void *)mok_list[i].header, sig_list_size);
+-		ptr += sig_list_size;
+-		memcpy (ptr, (void *)&hash_type, sizeof(efi_guid_t));
+-		ptr += sizeof(efi_guid_t);
+-		memcpy (ptr, db_hash, hash_size);
+-		ptr += hash_size;
+-
+-		for (i = (unsigned int)merge_ind + 1; i < mok_num; i++) {
+-			sig_list_size = mok_list[i].header->SignatureListSize;
+-			memcpy (ptr, (void *)mok_list[i].header, sig_list_size);
+-			ptr += sig_list_size;
+-		}
++		EFI_SIGNATURE_LIST *merged = mok_list[merge_ind].header;
++		size_t prefix = (uint8_t *)merged - old_req_data;
++		size_t end = prefix + merged->SignatureListSize;
++
++		sig_size = hash_size + sizeof (efi_guid_t);
++		memcpy (new_list, old_req_data, end);
++		CertList = (EFI_SIGNATURE_LIST *)((uint8_t *)new_list + prefix);
++		CertList->SignatureListSize += sig_size;
++		CertData = (EFI_SIGNATURE_DATA *)((uint8_t *)new_list + end);
++		CertData->SignatureOwner = efi_guid_shim;
++		memcpy (CertData->SignatureData, db_hash, hash_size);
++		memcpy ((uint8_t *)new_list + end + sig_size, old_req_data + end,
++			old_req_data_size - end);
+ 	}
+ 
+ 	if (update_request (new_list, list_size, req, pw_hash_file, root_pw) < 0) {
+@@ -1189,12 +1196,7 @@
+ static int
+ revoke_request (const MokRequest req)
+ {
+-	if (test_and_delete_mok_var (get_req_var_name(req)) < 0)
+-		return -1;
+-	if (test_and_delete_mok_var (get_req_auth_var_name(req)) < 0)
+-		return -1;
+-
+-	return 0;
++	return delete_mok_request (req);
+ }
+ 
+ static int
+@@ -1524,28 +1526,79 @@
+ }
+ 
+ static int
+-test_key (const MokRequest req, const char *key_file)
++read_certificate (const char *filename, void **certificate, size_t *size)
+ {
+-	void *key = NULL;
+-	size_t read_size;
+-	int fd, rc, ret = -1;
++	int fd, ret;
+ 
+-	fd = open (key_file, O_RDONLY);
++	*certificate = NULL;
++	fd = open (filename, O_RDONLY);
+ 	if (fd < 0) {
+-		fprintf (stderr, "Failed to open %s\n", key_file);
+-		goto error;
++		fprintf (stderr, "Failed to open %s\n", filename);
++		return -1;
+ 	}
+-
+-	rc = read_file (fd, &key, &read_size);
+-	if (rc < 0) {
+-		fprintf (stderr, "Failed to read %s\n", key_file);
+-		goto error;
++	ret = read_file (fd, certificate, size);
++	close (fd);
++	if (ret < 0 || *size > UINT32_MAX || !is_valid_cert (*certificate, *size)) {
++		fprintf (stderr, "Failed to read valid x509 certificate %s\n", filename);
++		free (*certificate);
++		*certificate = NULL;
++		return -1;
+ 	}
++	return 0;
++}
+ 
+-	if (!is_valid_cert (key, read_size)) {
+-		fprintf (stderr, "Not a valid x509 certificate\n");
+-		goto error;
++static int
++cancel_import (const char *filename)
++{
++	void *certificate;
++	size_t size;
++	int ret;
++
++	if (read_certificate (filename, &certificate, &size) < 0)
++		return -1;
++	ret = delete_data_from_req_var (ENROLL_MOK, &efi_guid_x509_cert, certificate, size);
++	free (certificate);
++	return ret < 0 ? -1 : 0;
++}
++
++static int
++test_import (const char *filename)
++{
++	void *certificate = NULL;
++	uint8_t *data = NULL;
++	size_t certificate_size, size;
++	uint32_t attributes;
++	int ret = -1;
++
++	if (read_certificate (filename, &certificate, &certificate_size) < 0)
++		return -1;
++	if (efi_get_variable (efi_guid_shim, "MokNew", &data, &size, &attributes) < 0) {
++		if (errno == ENOENT)
++			ret = 0;
++		else
++			fprintf (stderr, "Failed to read MokNew: %m\n");
++		goto out;
++	}
++	if (validate_signature_lists (data, size) < 0) {
++		fprintf (stderr, "Invalid MokNew signature lists\n");
++		goto out;
+ 	}
++	ret = check_one_duplicate (&efi_guid_x509_cert, certificate, certificate_size, data, size);
++out:
++	free (data);
++	free (certificate);
++	return ret;
++}
++
++static int
++test_key (const MokRequest req, const char *key_file)
++{
++	void *key = NULL;
++	size_t read_size;
++	int ret = -1;
++
++	if (read_certificate (key_file, &key, &read_size) < 0)
++		return -1;
+ 
+ 	if (check_keyring && is_in_trusted_keyring (key, read_size)) {
+ 		fprintf (stderr, "%s is already in the built-in trusted keyring\n",
+@@ -1577,9 +1630,6 @@
+ 	if (key)
+ 		free (key);
+ 
+-	if (fd >= 0)
+-		close (fd);
+-
+ 	return ret;
+ }
+ 
+@@ -1825,7 +1875,9 @@
+ 	char *timeout = NULL;
+ 	const char *option;
+ 	int c, i, f_ind, total = 0;
+-	unsigned int command = 0;
++	uint64_t command = 0;
++	const char *cancel_file = NULL;
++	const char *test_import_file = NULL;
+ 	int use_root_pw = 0;
+ 	uint8_t verbosity = 0;
+ 	uint8_t fb_verbosity = 0;
+@@ -1847,6 +1899,9 @@
+ 			{"list-delete",	       no_argument,       0, 'D'},
+ 			{"import",             required_argument, 0, 'i'},
+ 			{"delete",             required_argument, 0, 'd'},
++			{"refresh-import-auth", no_argument,       0, 0  },
++			{"cancel-import",       required_argument, 0, 0  },
++			{"test-import",         required_argument, 0, 0  },
+ 			{"revoke-import",      no_argument,       0, 0  },
+ 			{"revoke-delete",      no_argument,       0, 0  },
+ 			{"export",             no_argument,       0, 'x'},
+@@ -1898,7 +1953,19 @@
+ 		switch (c) {
+ 		case 0:
+ 			option = long_options[option_index].name;
+-			if (strcmp (option, "revoke-import") == 0) {
++			if (strcmp (option, "test-import") == 0) {
++				if (test_import_file)
++					command |= HELP;
++				test_import_file = optarg;
++				command |= TEST_IMPORT;
++			} else if (strcmp (option, "cancel-import") == 0) {
++				if (cancel_file)
++					command |= HELP;
++				cancel_file = optarg;
++				command |= CANCEL_IMPORT;
++			} else if (strcmp (option, "refresh-import-auth") == 0) {
++				command |= REFRESH_IMPORT_AUTH;
++			} else if (strcmp (option, "revoke-import") == 0) {
+ 				command |= REVOKE_IMPORT;
+ 			} else if (strcmp (option, "revoke-delete") == 0) {
+ 				command |= REVOKE_DELETE;
+@@ -2155,6 +2222,12 @@
+ 
+ 	if (pw_hash_file && use_root_pw)
+ 		command |= HELP;
++	if (((command & CANCEL_IMPORT) && command != CANCEL_IMPORT) ||
++	    ((command & TEST_IMPORT) && command != TEST_IMPORT)) {
++		print_help ();
++		ret = -1;
++		goto out;
++	}
+ 
+ 	if (!(command & HELP) && !efi_variables_supported ()) {
+ 		fprintf (stderr, "EFI variables are not supported on this system\n");
+@@ -2164,7 +2237,7 @@
+ 	if (db_name != MOK_LIST_RT && !(command & ~MOKX))
+ 		command |= LIST_ENROLLED;
+ 
+-	sb_check = !(command & HELP || command & TEST_KEY ||
++	sb_check = !(command & HELP || command & TEST_KEY || command & TEST_IMPORT ||
+ 		     command & VERBOSITY || command & TIMEOUT ||
+ 		     command & FB_VERBOSITY || command & FB_NOREBOOT);
+ 	if (sb_check) {
+@@ -2222,6 +2295,12 @@
+ 			ret = issue_hash_request (hash_str, DELETE_MOK,
+ 						  pw_hash_file, use_root_pw);
+ 			break;
++		case REFRESH_IMPORT_AUTH:
++			ret = refresh_import_auth (pw_hash_file, use_root_pw);
++			break;
++		case CANCEL_IMPORT:
++			ret = cancel_import (cancel_file);
++			break;
+ 		case REVOKE_IMPORT:
+ 			ret = revoke_request (ENROLL_MOK);
+ 			break;
+@@ -2247,6 +2326,9 @@
+ 		case SB_STATE:
+ 			ret = sb_state ();
+ 			break;
++		case TEST_IMPORT:
++			ret = test_import (test_import_file);
++			break;
+ 		case TEST_KEY:
+ 			ret = test_key (ENROLL_MOK, key_file);
+ 			break;
+--- a/src/util.c
++++ b/src/util.c
+@@ -95,102 +95,95 @@
+ 	return rc;
+ }
+ 
++static int
++next_signature_list (const uint8_t **cursor, size_t *remaining,
++		     EFI_SIGNATURE_LIST **list)
++{
++	EFI_SIGNATURE_LIST *header;
++	size_t payload;
++
++	if (*remaining == 0)
++		return 0;
++	if (*remaining < sizeof (*header))
++		goto invalid;
++	header = (EFI_SIGNATURE_LIST *)*cursor;
++	if (header->SignatureListSize < sizeof (*header) ||
++	    header->SignatureListSize > *remaining ||
++	    header->SignatureHeaderSize > header->SignatureListSize - sizeof (*header) ||
++	    header->SignatureSize <= sizeof (efi_guid_t))
++		goto invalid;
++	payload = header->SignatureListSize - sizeof (*header) - header->SignatureHeaderSize;
++	if (payload % header->SignatureSize)
++		goto invalid;
++	*cursor += header->SignatureListSize;
++	*remaining -= header->SignatureListSize;
++	*list = header;
++	return 1;
++invalid:
++	fprintf (stderr, "Corrupted signature list\n");
++	errno = EINVAL;
++	return -1;
++}
++
++int
++validate_signature_lists (const void *data, size_t size)
++{
++	const uint8_t *cursor = data;
++	EFI_SIGNATURE_LIST *header;
++	int result;
++
++	while ((result = next_signature_list (&cursor, &size, &header)) > 0)
++		;
++	return result;
++}
++
+ MokListNode*
+ build_mok_list (const void *data, const uintptr_t data_size,
+ 		uint32_t *mok_num)
+ {
++	const uint8_t *cursor = data;
++	size_t remaining = data_size;
+ 	MokListNode *list = NULL;
+-	MokListNode *list_new = NULL;
+-	EFI_SIGNATURE_LIST *CertList = (void *)data;
+-	EFI_SIGNATURE_DATA *Cert;
+-	unsigned long dbsize = data_size;
+-	unsigned long count = 0;
+-	const void *end = data + data_size;
+-
+-	while ((dbsize > 0) && (dbsize >= CertList->SignatureListSize)) {
+-		if ((void *)(CertList + 1) > end ||
+-		    CertList->SignatureListSize == 0 ||
+-		    CertList->SignatureListSize <= CertList->SignatureSize) {
+-			fprintf (stderr, "Corrupted signature list\n");
+-			if (list)
+-				free (list);
+-			return NULL;
+-		}
+-
+-		efi_guid_t sigtype = CertList->SignatureType;
+-
+-		if ((efi_guid_cmp (&sigtype, &efi_guid_x509_cert) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha1) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha224) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha256) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha384) != 0) &&
+-		    (efi_guid_cmp (&sigtype, &efi_guid_sha512) != 0)) {
+-			dbsize -= CertList->SignatureListSize;
+-			CertList = (EFI_SIGNATURE_LIST *)((uint8_t *) CertList +
+-						  CertList->SignatureListSize);
+-			continue;
+-		}
++	EFI_SIGNATURE_LIST *header;
++	uint32_t count = 0;
++	int result;
++
++	*mok_num = 0;
++	errno = 0;
++	while ((result = next_signature_list (&cursor, &remaining, &header)) > 0) {
++		efi_guid_t type = header->SignatureType;
++		int x509 = efi_guid_cmp (&type, &efi_guid_x509_cert) == 0;
++		size_t payload = header->SignatureListSize - sizeof (*header) - header->SignatureHeaderSize;
++		uint8_t *entries = (uint8_t *)(header + 1) + header->SignatureHeaderSize;
++		size_t nodes = x509 ? payload / header->SignatureSize : (payload != 0);
+ 
+-		if ((efi_guid_cmp (&sigtype, &efi_guid_x509_cert) != 0) &&
+-		    (CertList->SignatureSize != signature_size (&sigtype))) {
+-			dbsize -= CertList->SignatureListSize;
+-			CertList = (EFI_SIGNATURE_LIST *)((uint8_t *) CertList +
+-						  CertList->SignatureListSize);
++		if (!x509 && (!efi_hash_size (&type) || header->SignatureSize != signature_size (&type)))
+ 			continue;
++		for (size_t i = 0; i < nodes; i++) {
++			MokListNode *next;
++			EFI_SIGNATURE_DATA *entry = (EFI_SIGNATURE_DATA *)(entries + i * header->SignatureSize);
++			if (count == UINT32_MAX) {
++				errno = EOVERFLOW;
++				goto fail;
++			}
++			next = realloc (list, sizeof (*list) * ((size_t)count + 1));
++			if (!next)
++				goto fail;
++			list = next;
++			list[count].header = header;
++			list[count].owner = entry->SignatureOwner;
++			list[count].mok_size = x509 ? header->SignatureSize - sizeof (efi_guid_t) : payload;
++			list[count].mok = x509 ? (void *)entry->SignatureData : entries;
++			count++;
+ 		}
+-
+-		Cert = (EFI_SIGNATURE_DATA *) (((uint8_t *) CertList) +
+-		  sizeof (EFI_SIGNATURE_LIST) + CertList->SignatureHeaderSize);
+-
+-		if ((void *)(Cert + 1) > end ||
+-		    CertList->SignatureSize <= sizeof(efi_guid_t)) {
+-			if (list)
+-				free (list);
+-			fprintf (stderr, "Corrupted signature\n");
+-			return NULL;
+-		}
+-
+-		list_new = realloc(list, sizeof(MokListNode) * (count + 1));
+-		if (list_new) {
+-			list = list_new;
+-		} else {
+-			if (list)
+-				free (list);
+-			fprintf(stderr, "Unable to allocate MOK list\n");
+-			return NULL;
+-		}
+-
+-		list[count].header = CertList;
+-		list[count].owner  = Cert->SignatureOwner;
+-		if (efi_guid_cmp (&sigtype, &efi_guid_x509_cert) == 0) {
+-			/* X509 certificate */
+-			list[count].mok_size = CertList->SignatureSize -
+-					       sizeof(efi_guid_t);
+-			list[count].mok = (void *)Cert->SignatureData;
+-		} else {
+-			/* hash array */
+-			list[count].mok_size = CertList->SignatureListSize -
+-					       sizeof(EFI_SIGNATURE_LIST) -
+-					       CertList->SignatureHeaderSize;
+-			list[count].mok = (void *)Cert;
+-		}
+-
+-		if (list[count].mok_size > (unsigned long)end -
+-					   (unsigned long)list[count].mok) {
+-			fprintf (stderr, "Corrupted data\n");
+-			free (list);
+-			return NULL;
+-		}
+-
+-		count++;
+-		dbsize -= CertList->SignatureListSize;
+-		CertList = (EFI_SIGNATURE_LIST *) ((uint8_t *) CertList +
+-						  CertList->SignatureListSize);
+ 	}
+-
++	if (result < 0)
++		goto fail;
+ 	*mok_num = count;
+-
+ 	return list;
++fail:
++	free (list);
++	return NULL;
+ }
+ 
+ int
+@@ -210,132 +203,92 @@
+ 	/* Attempt to delete it no matter what, problem efi_get_variable_size()
+ 	 * had, unless it just doesn't exist anyway. */
+ 	if (!(ret < 0 && errno == ENOENT)) {
+-		if (efi_del_variable (efi_guid_shim, var_name) < 0)
++		if (efi_del_variable (efi_guid_shim, var_name) < 0) {
+ 			fprintf (stderr, "Failed to unset \"%s\": %m\n", var_name);
++			return -1;
++		}
+ 	}
+ 
+ 	return ret;
+ }
+ 
++/* Request absence with retained authentication authorizes a MOK reset. */
++int
++delete_mok_request (const MokRequest req)
++{
++	if (test_and_delete_mok_var (get_req_auth_var_name (req)) < 0)
++		return -1;
++	return test_and_delete_mok_var (get_req_var_name (req));
++}
++
+ int
+ delete_data_from_req_var (const MokRequest req, const efi_guid_t *type,
+ 			  const void *data, const uint32_t data_size)
+ {
+-	const efi_guid_t *var_guid = &efi_guid_shim;
+ 	const char *var_name = get_req_var_name (req);
+-	const char *authvar_name = get_req_auth_var_name (req);
+ 	uint8_t *var_data = NULL;
+-	size_t var_data_size = 0;
++	const uint8_t *cursor;
++	size_t remaining, original_size, total = 0;
+ 	uint32_t attributes;
+-	MokListNode *list;
+-	uint32_t mok_num, total, remain;
+-	void *end, *start = NULL;
+-	int del_ind, ret = 0;
+-	uint32_t sig_list_size, sig_size;
++	EFI_SIGNATURE_LIST *header;
++	int found = 0, result, ret = -1;
+ 
+-	if (!var_name || !data || data_size == 0)
++	if (!var_name || !type || !data || !data_size)
+ 		return 0;
+-
+-	ret = efi_get_variable (*var_guid, var_name, &var_data, &var_data_size,
+-				&attributes);
+-	if (ret < 0) {
++	if (efi_get_variable (efi_guid_shim, var_name, &var_data, &original_size, &attributes) < 0) {
+ 		if (errno == ENOENT)
+ 			return 0;
+-		fprintf (stderr, "Failed to read variable \"%s\": %m\n",
+-			 var_name);
++		fprintf (stderr, "Failed to read variable \"%s\": %m\n", var_name);
+ 		return -1;
+ 	}
+-
+-	total = var_data_size;
+-
+-	list = build_mok_list (var_data, var_data_size, &mok_num);
+-	if (list == NULL)
+-		goto done;
+-
+-	remain = total;
+-	for (unsigned int i = 0; i < mok_num; i++) {
+-		remain -= list[i].header->SignatureListSize;
+-		efi_guid_t sigtype = list[i].header->SignatureType;
+-		if (efi_guid_cmp (&sigtype, type) != 0)
+-			continue;
+-
+-		sig_list_size = list[i].header->SignatureListSize;
+-
+-		if (efi_guid_cmp (type, &efi_guid_x509_cert) == 0) {
+-			if (list[i].mok_size != data_size)
++	cursor = var_data;
++	remaining = original_size;
++	while ((result = next_signature_list (&cursor, &remaining, &header)) > 0) {
++		efi_guid_t signature_type = header->SignatureType;
++		size_t header_size = sizeof (*header) + header->SignatureHeaderSize;
++		size_t signature_size = header->SignatureSize;
++		size_t entries = (header->SignatureListSize - header_size) / signature_size;
++		size_t kept = 0;
++		uint8_t *signatures = (uint8_t *)header + header_size;
++		EFI_SIGNATURE_LIST *output = (EFI_SIGNATURE_LIST *)(var_data + total);
++
++		memmove (output, header, header_size);
++		for (size_t i = 0; i < entries; i++) {
++			uint8_t *entry = signatures + i * signature_size;
++			if (efi_guid_cmp (&signature_type, type) == 0 &&
++			    signature_size - sizeof (efi_guid_t) == data_size &&
++			    memcmp (entry + sizeof (efi_guid_t), data, data_size) == 0) {
++				found = 1;
+ 				continue;
+-
+-			if (memcmp (list[i].mok, data, data_size) == 0) {
+-				/* Remove this key */
+-				start = (void *)list[i].header;
+-				end = start + sig_list_size;
+-				total -= sig_list_size;
+-				break;
+-			}
+-		} else {
+-			del_ind = match_hash_array (type, data, list[i].mok,
+-						    list[i].mok_size);
+-			if (del_ind < 0)
+-				continue;
+-
+-			start = (void *)list[i].header;
+-			sig_size = signature_size (type);
+-			if (sig_list_size == (sizeof(EFI_SIGNATURE_LIST) + sig_size)) {
+-				/* Only one hash in the list */
+-				end = start + sig_list_size;
+-				total -= sig_list_size;
+-			} else {
+-				/* More than one hash in the list */
+-				start += sizeof(EFI_SIGNATURE_LIST) + sig_size * del_ind;
+-				end = start + sig_size;
+-				total -= sig_size;
+-				list[i].header->SignatureListSize -= sig_size;
+-				remain += sig_list_size - sizeof(EFI_SIGNATURE_LIST) -
+-					  (del_ind + 1) * sig_size;
+ 			}
+-			break;
++			memmove ((uint8_t *)output + header_size + kept * signature_size, entry, signature_size);
++			kept++;
++		}
++		if (kept || !entries) {
++			output->SignatureListSize = header_size + kept * signature_size;
++			total += output->SignatureListSize;
+ 		}
+ 	}
+-
+-	/* the key or hash is not in this list */
+-	if (start == NULL) {
++	if (result < 0)
++		goto done;
++	if (!found) {
+ 		ret = 0;
+ 		goto done;
+ 	}
+-
+-	/* all keys are removed */
+-	if (total == 0) {
+-		if (test_and_delete_mok_var (var_name) != 0)
++	if (!total) {
++		if (delete_mok_request (req) < 0)
+ 			goto done;
+-		if (test_and_delete_mok_var (authvar_name) != 0)
++	} else {
++		if (efi_set_variable (efi_guid_shim, var_name, var_data, total,
++				      attributes, S_IRUSR | S_IWUSR) < 0) {
++			fprintf (stderr, "Failed to write variable \"%s\": %m\n", var_name);
+ 			goto done;
+-		ret = 1;
+-		goto done;
+-	}
+-
+-	/* remove the key or hash  */
+-	if (remain > 0)
+-		memmove (start, end, remain);
+-
+-	attributes = EFI_VARIABLE_NON_VOLATILE
+-		     | EFI_VARIABLE_BOOTSERVICE_ACCESS
+-		     | EFI_VARIABLE_RUNTIME_ACCESS;
+-	ret = efi_set_variable (*var_guid, var_name,
+-				var_data, total, attributes,
+-				S_IRUSR | S_IWUSR);
+-	if (ret < 0) {
+-		fprintf (stderr, "Failed to write variable \"%s\": %m\n",
+-			 var_name);
+-		goto done;
++		}
++		efi_chmod_variable (efi_guid_shim, var_name, S_IRUSR | S_IWUSR);
+ 	}
+-	efi_chmod_variable(*var_guid, var_name, S_IRUSR | S_IWUSR);
+-
+ 	ret = 1;
+ done:
+-	if (list)
+-		free (list);
+ 	free (var_data);
+-
+ 	return ret;
+ }
+ 
+@@ -377,10 +330,11 @@
+ 		(void) tcsetattr (fileno (stdin), TCSAFLUSH, &old);
+ 	}
+ 
+-	/* Remove the newline */
+-	(*line)[nread-1] = '\0';
+-
+-	return nread-1;
++	if (nread <= 0)
++		return -1;
++	if ((*line)[nread - 1] == '\n')
++		(*line)[--nread] = '\0';
++	return nread;
+ }
+ 
+ const char *
+--- a/src/util.h
++++ b/src/util.h
+@@ -40,9 +40,13 @@
+ #include <fcntl.h>
+ 
+ int mok_get_variable(const char *name, uint8_t **datap, size_t *data_sizep);
++int validate_signature_lists (const void *data, size_t size);
++/* NULL with errno zero when no supported signatures exist. */
+ MokListNode *build_mok_list (const void *data, const uintptr_t data_size,
+ 			     uint32_t *mok_num);
+ int test_and_delete_mok_var (const char *var_name);
++int delete_mok_request (const MokRequest req);
++/* The caller excludes concurrent request writers through completion. */
+ int delete_data_from_req_var (const MokRequest req, const efi_guid_t *type,
+ 			      const void *data, const uint32_t data_size);
+ unsigned long efichar_from_char (efi_char16_t *dest, const char *src,
+--- a/man/mokutil.1
++++ b/man/mokutil.1
+@@ -21,6 +21,11 @@
+         ([--hash-file \fIhashfile\fR | -f \fIhashfile\fR] | [--root-pw | -P] |
+          [--mokx |- X])
+ .br
++\fBmokutil\fR [--refresh-import-auth]
++        ([--hash-file \fIhashfile\fR | -f \fIhashfile\fR] | [--root-pw | -P])
++.br
++\fBmokutil\fR [--cancel-import \fIkeyfile\fR]
++.br
+ \fBmokutil\fR [--revoke-import]
+         ([--mokx | -X])
+ .br
+@@ -109,6 +114,26 @@
+ Collect the following files and form a deleting request to shim. The files must be
+ in DER format.
+ .TP
++\fB--refresh-import-auth\fR
++Update the password for a nonempty pending import request. All pending request
++bytes remain unchanged, including unrecognized signature lists. A failed
++firmware write requires retry; pending membership does not confirm authentication.
++.TP
++\fB--test-import\fR
++Test byte-identical DER certificate membership in MokNew independently of enrolled
++or blocked keys. Exit 1 indicates membership, 0 absence, and 255 a read or format
++error. Successful observations emit no output. The caller must keep the certificate
++stable and exclude concurrent request writers through use of the observation.
++.TP
++\fB--cancel-import\fR
++Remove every byte-identical instance of the DER certificate from the pending
++import request. Other signatures, signature headers and variable attributes
++remain unchanged. Authentication remains unchanged while request bytes remain.
++An empty result retires authentication before the request through separate
++firmware writes. Failure preserves the request until authentication is absent.
++Enrolled keys and certificate files remain unchanged. The caller must exclude
++concurrent request writers throughout the operation.
++.TP
+ \fB--revoke-import\fR
+ Revoke the current import request (MokNew)
+ .TP

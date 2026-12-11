@@ -107,10 +107,7 @@ async fn erase_and_partition(
         .invoke(ErrorKind::DiskManagement)
         .await?;
     let uuid = create_backup_filesystem(&partition, &label).await?;
-    Command::new("udevadm")
-        .arg("settle")
-        .invoke(ErrorKind::DiskManagement)
-        .await?;
+    crate::disk::util::settle_udev().await?;
     initialize_volume_root(&BlockDev::by_uuid(uuid)).await?;
     Ok(partition)
 }

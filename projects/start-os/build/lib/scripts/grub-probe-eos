@@ -1,14 +1,11 @@
 #!/bin/sh
 
-ARGS=
-
-for ARG in $@; do
-  if [ -d "/media/startos/root" ] && [ "$ARG" = "/" ]; then
-   ARG=/media/startos/root
-  fi
-  ARGS="$ARGS $ARG"
+for arg do
+    if [ "$arg" = / ] && [ -d "/media/startos/root" ]; then
+        arg="/media/startos/root"
+    fi
+    set -- "$@" "$arg"
+    shift
 done
 
-grub-probe-default $ARGS
-
-exit $?
+exec grub-probe-default "$@"

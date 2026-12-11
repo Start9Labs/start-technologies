@@ -140,7 +140,7 @@ impl SetupContext {
     }
     #[instrument(skip_all)]
     pub async fn db(&self) -> Result<PatchDb, Error> {
-        let db_path = Path::new(MAIN_DATA).join("embassy.db");
+        let db_path = Path::new(MAIN_DATA).join(crate::db::DATABASE_NAME);
         let db = PatchDb::open(&db_path)
             .await
             .with_ctx(|_| (crate::ErrorKind::Filesystem, db_path.display().to_string()))?;

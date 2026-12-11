@@ -23,6 +23,7 @@ use crate::util::net::secure::{EncryptedSocket, wire_message_size};
 pub struct SecureSession {
     peer: AnyVerifyingKey,
     address: InternedString,
+    origin: crate::net::request_origin::RequestOrigin,
 }
 
 impl SecureSession {
@@ -33,6 +34,10 @@ impl SecureSession {
     /// The ingress-validated server name bound into the exchange.
     pub fn address(&self) -> &InternedString {
         &self.address
+    }
+
+    pub(crate) fn origin(&self) -> &crate::net::request_origin::RequestOrigin {
+        &self.origin
     }
 }
 
@@ -215,9 +220,13 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
             )
             .await
             .map_err(|error| axum::Error::new(error.source))?;
-            let scoped = (*context)
-                .clone()
-                .with_secure_session(SecureSession { peer, address });
+            let scoped = (*context).clone().with_secure_session(SecureSession {
+                peer,
+                address,
+                origin: crate::net::request_origin::RequestOrigin::from_extensions(
+                    request.extensions(),
+                ),
+            });
             Ok(UpgradedWebSocket {
                 context: Arc::new(scoped),
                 socket: Box::new(socket),

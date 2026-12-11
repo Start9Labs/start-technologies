@@ -15,7 +15,6 @@ use tracing::instrument;
 use super::PackageBackupReport;
 use super::target::{BackupTargetId, BackupTargetSource, PackageBackupInfo, TargetMount};
 use crate::PackageId;
-use crate::auth::LoginContext;
 use crate::backup::os::OsBackup;
 use crate::backup::{BackupReport, ServerBackupReport, volume};
 use crate::context::RpcContext;
@@ -136,12 +135,15 @@ pub async fn backup_all(
         password,
     }: BackupParams,
 ) -> Result<(), Error> {
-    let old_password_decrypted = old_password
-        .as_ref()
-        .unwrap_or(&password)
-        .clone()
-        .decrypt(&ctx)?;
-    let password = password.decrypt(&ctx)?;
+    let old_password_decrypted = zeroize::Zeroizing::new(
+        old_password
+            .as_ref()
+            .unwrap_or(&password)
+            .clone()
+            .decrypt(&ctx)?,
+    );
+    let password = zeroize::Zeroizing::new(password.decrypt(&ctx)?);
+    let verified_hash = crate::auth::verify_password::<RpcContext>(&ctx, &password).await?;
 
     let progress = FullProgressTracker::new();
     let mut init_phase = progress.add_phase(
@@ -155,7 +157,7 @@ pub async fn backup_all(
     let (fs, package_ids, shared_volume_ids, server_id) = ctx
         .db
         .mutate(|db| {
-            <RpcContext as LoginContext>::check_password(db, &password)?;
+            crate::auth::check_verified_password::<RpcContext>(db, &verified_hash)?;
             let fs = target_id.clone().load(db)?;
             let package_ids = if let Some(ids) = package_ids {
                 ids.into_iter().collect()
