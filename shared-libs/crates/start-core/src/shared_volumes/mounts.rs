@@ -113,6 +113,11 @@ pub struct PreparedSource {
     container_ids: bool,
 }
 
+pub(crate) struct PreparedAttachment {
+    detached: DetachedMount,
+    source: PreparedSource,
+}
+
 impl PreparedSource {
     pub(crate) fn mount(&self) -> &TmpMountGuard {
         &self.guard
@@ -127,20 +132,21 @@ impl PreparedSource {
         self.container_ids
     }
 
-    /// None for a view holding host ids, which CIFS cannot remap.
-    pub(crate) fn attachment_idmap(&self, custom: &[IdMap]) -> Option<Vec<IdMap>> {
-        self.container_ids.then(|| service_idmap(custom))
-    }
-
-    async fn clone_for_attachment(&self, custom: &[IdMap]) -> Result<DetachedMount, Error> {
-        let mount = match self.attachment_idmap(custom) {
-            Some(idmap) => {
-                let userns = userns_fd_from_idmap(&idmap).await?;
-                open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd(), false)?
-            }
-            None => open_tree_clone_fd(self.directory.as_fd(), false)?,
+    /// Preserves the owners of host-ID sources, including CIFS.
+    pub(crate) async fn prepare_attachment(
+        self,
+        custom: &[IdMap],
+    ) -> Result<PreparedAttachment, Error> {
+        let mount = if self.stores_container_ids() {
+            let userns = userns_fd_from_idmap(&service_idmap(custom)).await?;
+            open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd(), false)?
+        } else {
+            open_tree_clone_fd(self.directory.as_fd(), false)?
         };
-        Ok(DetachedMount::from_fd(mount))
+        Ok(PreparedAttachment {
+            detached: DetachedMount::from_fd(mount),
+            source: self,
+        })
     }
 
     pub async fn open(guard: TmpMountGuard, subpath: Option<PathBuf>) -> Result<Self, Error> {
@@ -218,18 +224,6 @@ impl StagedMount {
         self.source.unmount().await?;
         tokio::fs::remove_dir(self.directory).await?;
         Ok(())
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum MountSourceError {
-    Source(Error),
-    Attachment(Error),
-}
-
-impl From<Error> for MountSourceError {
-    fn from(error: Error) -> Self {
-        Self::Attachment(error)
     }
 }
 
@@ -338,11 +332,10 @@ impl SharedVolumeMounts {
         guid: &Guid,
         location: &Path,
         id: &SharedVolumeId,
-        source: PreparedSource,
+        PreparedAttachment { detached, source }: PreparedAttachment,
         readonly: bool,
-        idmap: &[IdMap],
         service_root: &Path,
-    ) -> Result<(), MountSourceError> {
+    ) -> Result<(), Error> {
         self.check_allowed()?;
         let root = self
             .root
@@ -350,10 +343,6 @@ impl SharedVolumeMounts {
             .or_not_found("shared-volume staging root")?;
         let key = (guid.clone(), confined_relative(location)?);
         let slot = self.slots.get_mut(&key).or_not_found("volume mountpoint")?;
-        let detached = source
-            .clone_for_attachment(idmap)
-            .await
-            .map_err(MountSourceError::Source)?;
         let relative = Path::new(id.as_ref()).join(Guid::new().to_string());
         let path = root.directory.path().join(&relative);
         tokio::fs::create_dir_all(&path)

@@ -98,17 +98,13 @@ async fn package_idmaps_remap_container_ids_and_leave_host_views_unmapped() {
     let owners = |prepared: PreparedSource, idmap: &'static [IdMap]| async move {
         let target = tempfile::tempdir().unwrap();
         let destination = open_beneath(target.path(), Path::new("")).unwrap();
-        let mount = prepared
-            .clone_for_attachment(idmap)
-            .await
-            .unwrap()
-            .attach_to_fd(destination.as_fd())
-            .unwrap();
+        let attachment = prepared.prepare_attachment(idmap).await.unwrap();
+        let attached = attachment.detached.attach_to_fd(destination.as_fd()).unwrap();
         let owners = ["by0", "by33", "by1000"].map(|name| {
             let metadata = std::fs::metadata(target.path().join(name)).unwrap();
             (metadata.uid(), metadata.gid())
         });
-        unmount_fd(mount.as_fd()).unwrap();
+        unmount_fd(attached.as_fd()).unwrap();
         owners
     };
     let prepared = || async { PreparedSource::open(source.clone(), None).await.unwrap() };
@@ -121,20 +117,25 @@ async fn package_idmaps_remap_container_ids_and_leave_host_views_unmapped() {
             (base + 1000, base + 1000)
         ]
     );
-    let container = prepared().await.storing_container_ids();
     assert_eq!(
-        container.attachment_idmap(WWW_DATA),
-        Some(crate::lxc::service_idmap(WWW_DATA))
-    );
-    assert_eq!(
-        owners(container, WWW_DATA).await,
+        owners(prepared().await.storing_container_ids(), WWW_DATA).await,
         [(base, base), (65534, 65534), (base + 33, base + 33)]
     );
-    let host = prepared().await;
-    assert_eq!(host.attachment_idmap(WWW_DATA), None);
     assert_eq!(
-        owners(host, WWW_DATA).await,
+        owners(prepared().await, WWW_DATA).await,
         [(0, 0), (33, 33), (1000, 1000)]
+    );
+    assert!(
+        prepared()
+            .await
+            .storing_container_ids()
+            .prepare_attachment(&[IdMap {
+                from_id: 0,
+                to_id: u32::MAX,
+                range: 1,
+            }])
+            .await
+            .is_err()
     );
 }
 
@@ -201,9 +202,11 @@ async fn mount_managed(
             PreparedSource::open(source.clone(), None)
                 .await
                 .unwrap()
-                .storing_container_ids(),
+                .storing_container_ids()
+                .prepare_attachment(&[])
+                .await
+                .unwrap(),
             readonly,
-            &[],
             &root,
         )
         .await

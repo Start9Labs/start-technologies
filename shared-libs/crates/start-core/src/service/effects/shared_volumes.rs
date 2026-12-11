@@ -7,7 +7,6 @@ use crate::prelude::*;
 use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
-use crate::shared_volumes::mounts::MountSourceError;
 use crate::shared_volumes::source::SourceDefinition;
 use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
@@ -215,20 +214,17 @@ async fn authorize_mount(
         )
 }
 
-/// Source preparation reports unavailability; request and attachment failures reject.
-fn mount_failure(error: MountSourceError) -> Result<SharedVolumeMountResult, Error> {
-    match error {
-        MountSourceError::Source(error) => Ok(SharedVolumeMountResult::Unavailable {
-            reason: if matches!(error.kind, ErrorKind::Timeout) {
-                SharedVolumeUnavailableReason::Timeout
-            } else {
-                SharedVolumeUnavailableReason::SourceUnavailable
-            },
-        }),
-        MountSourceError::Attachment(error) => Err(error),
+fn source_unavailable(error: Error) -> SharedVolumeMountResult {
+    SharedVolumeMountResult::Unavailable {
+        reason: if matches!(error.kind, ErrorKind::Timeout) {
+            SharedVolumeUnavailableReason::Timeout
+        } else {
+            SharedVolumeUnavailableReason::SourceUnavailable
+        },
     }
 }
 
+/// Returns unavailability only when the backing source cannot be opened.
 /// Owns authorization, placeholder installation and data attachment through cancellation.
 pub async fn mount_shared_volume(
     context: EffectContext,
@@ -274,7 +270,11 @@ async fn mount_shared_volume_owned(
     )
     .await
     {
-        Ok(source) => Ok(source.into_subpath(subpath).await),
+        Ok(source) => Ok(source
+            .into_subpath(subpath)
+            .await?
+            .prepare_attachment(&idmap)
+            .await?),
         Err(error) => Err(error),
     };
     let _admission = service
@@ -304,22 +304,13 @@ async fn mount_shared_volume_owned(
         .prepare_target(&subcontainer, &mountpoint, &service_root, root, namespace)
         .await?;
     let source = match source {
-        Ok(prepared) => prepared?,
-        Err(error) => return mount_failure(MountSourceError::Source(error)),
+        Ok(prepared) => prepared,
+        Err(error) => return Ok(source_unavailable(error)),
     };
     mounts
-        .mount_source(
-            &subcontainer,
-            &mountpoint,
-            &id,
-            source,
-            readonly,
-            &idmap,
-            &service_root,
-        )
-        .await
-        .map(|()| SharedVolumeMountResult::Mounted)
-        .or_else(mount_failure)
+        .mount_source(&subcontainer, &mountpoint, &id, source, readonly, &service_root)
+        .await?;
+    Ok(SharedVolumeMountResult::Mounted)
 }
 
 #[cfg(test)]
@@ -335,30 +326,11 @@ mod tests {
             (ErrorKind::Filesystem, "sourceUnavailable"),
             (ErrorKind::Timeout, "timeout"),
         ] {
-            let outcome = mount_failure(MountSourceError::Source(Error::new(
-                eyre!("source preparation failed"),
-                kind,
-            )))
-            .unwrap();
+            let outcome = source_unavailable(Error::new(eyre!("source preparation failed"), kind));
             assert_eq!(
                 serde_json::to_value(outcome).unwrap(),
                 serde_json::json!({"kind": "unavailable", "reason": reason})
             );
-        }
-    }
-
-    #[test]
-    fn attachment_failures_keep_their_error_even_for_source_like_kinds() {
-        for kind in [
-            ErrorKind::Authorization,
-            ErrorKind::InvalidRequest,
-            ErrorKind::Filesystem,
-            ErrorKind::Timeout,
-        ] {
-            let error =
-                mount_failure(Error::new(eyre!("attachment failed"), kind).into()).unwrap_err();
-            assert_eq!(error.kind, kind);
-            assert!(error.to_string().contains("attachment failed"));
         }
     }
 

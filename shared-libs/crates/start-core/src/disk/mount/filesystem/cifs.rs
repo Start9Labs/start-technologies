@@ -312,13 +312,17 @@ mod tests {
                 &guid,
                 Path::new("data"),
                 &SharedVolumeId::new(),
-                PreparedSource::open(source.clone(), None).await.unwrap(),
+                PreparedSource::open(source.clone(), None)
+                    .await
+                    .unwrap()
+                    .prepare_attachment(&[crate::disk::mount::filesystem::idmapped::IdMap {
+                        from_id: 0,
+                        to_id: 33,
+                        range: 1,
+                    }])
+                    .await
+                    .unwrap(),
                 true,
-                &[crate::disk::mount::filesystem::idmapped::IdMap {
-                    from_id: 0,
-                    to_id: 33,
-                    range: 1,
-                }],
                 fixture.path(),
             )
             .await

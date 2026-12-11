@@ -44,14 +44,12 @@ pub struct BindMountParams {
 
 rpc_toolkit::reflect_ts!(BindMountParams);
 
-// The concrete context type keeps this subcommand off the RPC server's tree:
-// `handler()` only retains subcommands whose context matches the serving one.
 pub async fn bind_mount(
     HandlerArgs {
         context,
         parent_method,
         method,
-        params,
+        mut params,
         ..
     }: HandlerArgs<ContainerCliContext, BindMountParams>,
 ) -> Result<(), Error> {
@@ -70,6 +68,8 @@ pub async fn bind_mount(
     }
 
     if !params.idmap.is_empty() {
+        params.source = tokio::fs::canonicalize(&params.source).await?;
+        params.target = tokio::fs::canonicalize(&params.target).await?;
         return crate::context::call_fronted::<EffectContext, ()>(
             &context,
             parent_method,
@@ -90,7 +90,7 @@ pub async fn bind_mount(
 }
 
 /// Idmapped binds need CAP_SYS_ADMIN over the source superblock, held only by the host.
-/// Paths resolve beneath the service container's root, rejecting symlinks that leave it.
+/// Both entries must exist at absolute paths beneath the service container's root.
 pub async fn bind_mount_idmapped(
     context: EffectContext,
     BindMountParams {
@@ -115,7 +115,6 @@ pub async fn bind_mount_idmapped(
     bind_idmapped_in(pid, &source, &target, &idmap, recursive, readonly, beneath).await
 }
 
-/// Binds within the mount namespace of `pid`, both paths relative to its root.
 async fn bind_idmapped_in(
     pid: u32,
     source: &Path,
@@ -129,9 +128,15 @@ async fn bind_idmapped_in(
 
     use crate::shared_volumes::mounts::confined_relative;
 
-    let userns = syscall::userns_fd_from_idmap(&crate::lxc::service_idmap(idmap)).await?;
+    if !source.is_absolute() || !target.is_absolute() {
+        return Err(Error::new(
+            eyre!("{}", t!("service.effects.bind-mount.absolute-paths")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     let source = confined_relative(source)?;
     let target = confined_relative(target)?;
+    let userns = syscall::userns_fd_from_idmap(&crate::lxc::service_idmap(idmap)).await?;
     tokio::task::spawn_blocking(move || {
         let root = open_beneath(Path::new(&format!("/proc/{pid}/root")), Path::new(""))?;
         let source = open_beneath_entry(root.as_fd(), &source)?;
@@ -160,6 +165,64 @@ mod tests {
 
     use super::*;
     use crate::lxc::BASE_IDMAP;
+
+    #[tokio::test]
+    async fn idmapped_cli_forwards_the_paths_it_resolved_locally() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        use crate::service::cli::ContainerClientConfig;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let directory = fixture.path().canonicalize().unwrap();
+        let target = directory.join("target");
+        let link = directory.join("link");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let socket = fixture.path().join("rpc.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "bind-mount");
+            let params: BindMountParams = serde_json::from_value(request["params"].clone()).unwrap();
+            assert_eq!(params.source, std::env::current_dir().unwrap());
+            assert_eq!(params.target, target);
+            stream
+                .get_mut()
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":null}\n")
+                .await
+                .unwrap();
+        });
+        bind_mount(HandlerArgs {
+            context: ContainerCliContext::init(ContainerClientConfig {
+                socket: Some(socket),
+            }),
+            parent_method: Default::default(),
+            method: ["bind-mount"].into(),
+            params: BindMountParams {
+                source: PathBuf::from("."),
+                target: link,
+                recursive: false,
+                readonly: false,
+                beneath: false,
+                file: false,
+                idmap: vec![IdMap {
+                    from_id: 0,
+                    to_id: 1000,
+                    range: 1,
+                }],
+            },
+            inherited_params: rpc_toolkit::Empty {},
+            raw_params: Value::Null,
+            rpc_stream: None,
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
