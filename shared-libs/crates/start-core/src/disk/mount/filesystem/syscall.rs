@@ -247,7 +247,9 @@ fn open_beneath_with(
         mode: 0,
         resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS,
     };
+    let mut attempts = 0;
     let raw = loop {
+        attempts += 1;
         let raw = unsafe {
             libc::syscall(
                 libc::SYS_openat2,
@@ -258,7 +260,10 @@ fn open_beneath_with(
             )
         };
         // A concurrent rename or mount anywhere fails a `..` lookup with EAGAIN.
-        if raw >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) {
+        if raw >= 0
+            || attempts == 64
+            || io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN)
+        {
             break raw;
         }
     };
