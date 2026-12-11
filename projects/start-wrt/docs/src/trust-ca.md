@@ -109,9 +109,9 @@ This guide applies to Android 13+, GrapheneOS, CalyxOS, and LineageOS.
 
 1. Open Chrome and enter `chrome://certificate-manager` in the address bar. (Equivalently: `Settings > Privacy and security > Security > Manage certificates`.)
 
-1. Under "Local certificates", select "Custom", then expand "Installed by you".
+1. Open "Local certificates", then click "Installed by you" in the "Custom" section.
 
-1. Click "Import" and select `startwrt-ca.crt` from your Downloads folder.
+1. Next to "Trusted Certificates", click "Import" and select `startwrt-ca.crt` from your Downloads folder.
 
 1. Verify that "StartWRT Local Root CA" (followed by your router's identifier) now appears in the list and is trusted for identifying websites.
 
@@ -150,6 +150,15 @@ This should work for most Debian-based systems, such as Debian, Ubuntu, Mint, Po
         sudo update-ca-certificates
 
     If successful, you will see the output `1 added`.
+
+1.  If Chrome or Brave still shows a certificate warning, import your Root CA into the browser:
+    1. Enter `chrome://certificate-manager` in the address bar, or `brave://certificate-manager` in Brave.
+
+    1. Open "Local certificates", then click "Installed by you" in the "Custom" section.
+
+    1. Next to "Trusted Certificates", click "Import" and select `startwrt-ca.crt` from your Downloads folder.
+
+    1. Verify that "StartWRT Local Root CA" (followed by your router's identifier) now appears under "Trusted Certificates".
 
 {{#endtab }}
 {{#tab name="Arch / Garuda" }}
