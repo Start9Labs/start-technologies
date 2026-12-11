@@ -1262,7 +1262,7 @@ export class MockApiService extends ApiService {
         { file: 'upnpd', what: 'miniupnpd disabled' },
         {
           file: 'wireless',
-          what: "radio0: stays off, with the off switch moved from 'default_radio0' to the radio, where the Wi-Fi page can turn it on",
+          what: "radio0: stays off, with the off switch moved from 'default_radio0' to the radio",
         },
         {
           file: 'firewall',

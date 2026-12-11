@@ -3,6 +3,7 @@
 pub mod assert;
 mod effects;
 mod includes;
+mod leases;
 
 use std::io::IsTerminal;
 use std::net::Ipv4Addr;
@@ -284,6 +285,7 @@ pub struct AdoptReport {
     pub conflicts: Vec<Conflict>,
     pub reload: ReloadSet,
     plan: PlanId,
+    lan_leases: Option<leases::LanLeaseSource>,
 }
 
 impl AdoptReport {
@@ -887,13 +889,18 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     finished.map(|()| report)
 }
 
-/// Runs once the configuration edits are written.
 async fn take_over(
     uci_root: &Path,
     marker: &Path,
     pending_includes: includes::Pending,
     report: &mut AdoptReport,
 ) -> Result<(), Error> {
+    if let Some((source, lan)) = report.lan_leases.as_ref().zip(report.lan) {
+        let running = crate::devices::dnsmasq_instance_option("dhcp-leasefile");
+        if let Err(e) = source.seed(lan, Path::new("/"), &running).await {
+            tracing::warn!("adopt: carrying the LAN's DHCP leases: {e}");
+        }
+    }
     pending_includes.apply()?;
 
     // Best-effort: the stock service may be absent.
@@ -921,11 +928,6 @@ async fn take_over(
     }
     reload_services(report).await?;
     migrated?;
-    if report.first_adopt {
-        if let Err(e) = carry_lan_leases(uci_root, Path::new("/")).await {
-            tracing::warn!("adopt: carrying the LAN's DHCP leases: {e}");
-        }
-    }
     establish_policy(uci_root).await?;
     if report.first_adopt {
         effects::start_services().await;
@@ -939,58 +941,6 @@ async fn take_over(
     // Withdraws option 114 from devices joining an adopted router.
     if let Err(e) = crate::captive::disable_guest_portal().await {
         tracing::warn!("adopt: guest portal teardown: {e}");
-    }
-    Ok(())
-}
-
-/// Starts `dns_lan` from the leases the main dnsmasq instance granted on the LAN. An
-/// existing `dns_lan` lease file is kept.
-async fn carry_lan_leases(uci_root: &Path, root: &Path) -> Result<(), Error> {
-    let under_root = |path: &str| root.join(path.trim_start_matches('/'));
-    let to = under_root(&crate::profiles::dnsmasq_leasefile(
-        crate::lan::LAN_INTERFACE,
-    ));
-    if tokio::fs::try_exists(&to).await? {
-        return Ok(());
-    }
-    let bytes = uciedit::read_all(uci_root, &["network", "dhcp"]).await?;
-    let (from, net, mask) = {
-        let arena = Arena::new();
-        let cfgs = bytes.parse(&arena)?;
-        let lan = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.ty() == "interface")
-            .find(|s| s.name().as_deref() == Some(crate::lan::LAN_INTERFACE))
-            .and_then(|s| s.get::<uciedit::openwrt::NetworkInterface>().ok());
-        let Some((addr, mask)) = lan.and_then(|lan| Some((lan.ipv4()?, lan.ipv4_netmask()?)))
-        else {
-            return Ok(());
-        };
-        let from = cfgs["dhcp"]
-            .sections
-            .iter()
-            .find(|s| s.ty() == "dnsmasq" && !s.name().is_some_and(|n| n.starts_with("dns_")))
-            .and_then(|s| s.option("leasefile").map(|f| f.into_owned()))
-            .unwrap_or_else(|| "/tmp/dhcp.leases".into());
-        (from, u32::from(addr) & u32::from(mask), u32::from(mask))
-    };
-    let Some(leases) = startos::util::io::maybe_read_file_to_string(under_root(&from)).await?
-    else {
-        return Ok(());
-    };
-    let carried: String = leases
-        .lines()
-        .filter(|line| {
-            line.split_whitespace()
-                .nth(2)
-                .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
-                .is_some_and(|ip| u32::from(ip) & mask == net)
-        })
-        .map(|line| format!("{line}\n"))
-        .collect();
-    if !carried.is_empty() {
-        tokio::fs::write(&to, carried).await?;
     }
     Ok(())
 }
@@ -3070,7 +3020,7 @@ config wifi-iface 'default_radio1'
 
     #[tokio::test]
     async fn dns_lan_starts_from_the_lans_leases() {
-        let (tmp, uci_root, _state) = setup();
+        let (tmp, uci_root, state) = setup();
         let leases = tmp.path().join("tmp");
         std::fs::create_dir_all(&leases).unwrap();
         let lan = "1893456000 aa:bb:cc:00:00:01 192.168.1.163 laptop 01:aa:bb:cc:00:00:01\n\
@@ -3084,33 +3034,104 @@ config wifi-iface 'default_radio1'
             ),
         )
         .unwrap();
-
-        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+        let source = report.lan_leases.unwrap();
+        let running = vec![("cfg01411c".into(), "/tmp/dhcp.leases".into())];
         let carried = leases.join("dhcp.leases.dns_lan");
+        source
+            .seed(report.lan.unwrap(), tmp.path(), &running)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&carried).unwrap(), lan);
 
         std::fs::write(&carried, "").unwrap();
-        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        source
+            .seed(report.lan.unwrap(), tmp.path(), &running)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&carried).unwrap(), "");
     }
 
     #[tokio::test]
-    async fn the_lan_leases_come_from_the_main_instances_lease_file() {
-        let (tmp, uci_root, _state) = setup();
-        let dhcp = read(&uci_root, "dhcp").replace("'/tmp/dhcp.leases'", "'/tmp/dhcp.leases.main'");
-        assert!(dhcp.contains("dhcp.leases.main"));
+    async fn the_lease_source_is_chosen_before_the_lan_and_its_dnsmasq_are_rewritten() {
+        let (tmp, uci_root, state) = setup();
+        let network = read(&uci_root, "network").replace("'lan'", "'inside'");
+        std::fs::write(uci_root.join("network"), network).unwrap();
+        let stock = read(&uci_root, "dhcp")
+            .replace("config dnsmasq\n", "config dnsmasq 'old_lan'\n\tlist interface 'inside'\n")
+            .replace("'/tmp/dhcp.leases'", "'/var/run/inside.leases'")
+            .replace("option interface\tlan", "option interface\tinside");
+        let dhcp = format!("config dnsmasq 'other'\n\tlist interface 'iot'\n\n{stock}");
         std::fs::write(uci_root.join("dhcp"), dhcp).unwrap();
-        let leases = tmp.path().join("tmp");
-        std::fs::create_dir_all(&leases).unwrap();
+        std::fs::create_dir_all(tmp.path().join("tmp")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("var/run")).unwrap();
         let lan = "1893456000 aa:bb:cc:00:00:01 192.168.1.163 laptop *\n";
-        std::fs::write(leases.join("dhcp.leases.main"), lan).unwrap();
-        std::fs::write(leases.join("dhcp.leases"), "").unwrap();
-
-        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        std::fs::write(tmp.path().join("var/run/inside.leases"), lan).unwrap();
+        std::fs::write(tmp.path().join("tmp/dhcp.leases"), "").unwrap();
+        let report = adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert!(!read(&uci_root, "dhcp").contains("config dnsmasq 'old_lan'"));
+        report
+            .lan_leases
+            .unwrap()
+            .seed(
+                report.lan.unwrap(),
+                tmp.path(),
+                &[
+                    ("other".into(), "/tmp/dhcp.leases".into()),
+                    ("old_lan".into(), "/var/run/inside.leases".into()),
+                ],
+            )
+            .await
+            .unwrap();
         assert_eq!(
-            std::fs::read_to_string(leases.join("dhcp.leases.dns_lan")).unwrap(),
+            std::fs::read_to_string(tmp.path().join("tmp/dhcp.leases.dns_lan")).unwrap(),
             lan
         );
+    }
+
+    #[tokio::test]
+    async fn readdressing_does_not_import_leases_from_the_destination_subnet() {
+        let (tmp, uci_root, state) = setup();
+        let network = read(&uci_root, "network").replace("'192.168.1.1'", "'100.64.0.1'");
+        std::fs::write(uci_root.join("network"), network).unwrap();
+        let leases = tmp.path().join("tmp");
+        std::fs::create_dir_all(&leases).unwrap();
+        std::fs::write(
+            leases.join("dhcp.leases"),
+            "1893456000 aa:bb:cc:00:00:01 192.168.0.120 elsewhere *\n",
+        )
+        .unwrap();
+        let report = adopt_configs(&uci_root, &state, RESOLVE).await.unwrap();
+        assert_ne!(report.lan, report.current_lan);
+        report
+            .lan_leases
+            .unwrap()
+            .seed(
+                report.lan.unwrap(),
+                tmp.path(),
+                &[("cfg01411c".into(), "/tmp/dhcp.leases".into())],
+            )
+            .await
+            .unwrap();
+        assert!(!leases.join("dhcp.leases.dns_lan").exists());
+    }
+
+    #[tokio::test]
+    async fn first_adopt_leaves_independent_access_point_switches_alone() {
+        let (_tmp, uci_root, state) = setup();
+        let wireless = format!(
+            "{STOCK_WIRELESS}\n\
+             config wifi-iface 'guest'\n\toption device 'radio0'\n\toption network 'lan'\n\
+             \toption mode 'ap'\n\toption ssid 'Guest'\n\toption disabled '1'\n"
+        )
+        .replace(
+            "option device 'radio1'\n\toption network 'lan'",
+            "option device 'radio1'\n\toption network 'iot'",
+        );
+        std::fs::write(uci_root.join("wireless"), &wireless).unwrap();
+        let report = adopt(&uci_root, &state).await;
+        assert!(report.changes.iter().all(|c| c.file != "wireless"));
+        assert_eq!(read(&uci_root, "wireless"), wireless);
     }
 
     #[tokio::test]

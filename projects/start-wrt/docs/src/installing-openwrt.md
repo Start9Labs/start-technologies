@@ -74,7 +74,7 @@ Adopting edits a few configuration files, then hands parts of how the router run
 | `firewall` | Creates a `wan` zone, or a zone covering the LAN, only if your router has none, and then a forwarding from the LAN's zone to `wan` unless one exists.                                                                                                                                                                                          |
 | `network`  | On the first adopt, sets `ip6assign` on the LAN if unset. Generates a ULA prefix if your router has none.                                                                                                                                                                                                                                      |
 | `nlbwmon`  | Points bandwidth accounting at persistent daily archives, which the Devices page reads.                                                                                                                                                                                                                                                        |
-| `wireless` | On the first adopt, a radio whose access points are all switched off is switched off at the radio instead, where the Wi-Fi page can turn it on. It stays off.                                                                                                                                                                                  |
+| `wireless` | On the first adopt, a radio with just one wireless interface, a disabled LAN access point, is switched off at the radio instead. The access point stays off.                                                                                                                                                                                   |
 
 The Admin profile takes ownership of the stock LAN-to-WAN forwarding rule. The forwarding stays enabled until you change the profile's WAN access.
 
@@ -82,7 +82,7 @@ The Admin profile takes ownership of the stock LAN-to-WAN forwarding rule. The f
 
 After you confirm, StartWRT also:
 
-- **Serves LAN DNS and DHCP** from a new dnsmasq instance, `dns_lan`, that it rebuilds at every boot. Settings on your existing dnsmasq instance, such as upstream servers, rebind exceptions and drop-in files like ad blockers, stop applying to LAN devices. Firefox's built-in DNS over HTTPS is switched off on the LAN.
+- **Serves LAN DNS and DHCP** from a new dnsmasq instance, `dns_lan`, that it rebuilds at every boot. On the first adopt, if the LAN address stays the same, it seeds `dns_lan` with compatible IPv4 leases from the old LAN instance when its lease file is available. Settings on your existing dnsmasq instance, such as upstream servers, rebind exceptions and drop-in files like ad blockers, stop applying to LAN devices. Firefox's built-in DNS over HTTPS is switched off on the LAN.
 - **Adds its firewall rules.** DHCP servers and IPv6 router advertisements from other LAN devices are blocked; a device can be allowed to advertise on its page. Connections that arrive through a port forward are accepted before your forward rules, and their replies, like those to IPv6 connections from outside the LAN, leave through the WAN when a profile routes through a VPN. Traffic for hostnames StartWRT routes is delivered to StartWRT. DNS over TCP to the router, and DNS update requests, go through StartWRT. The router's mDNS stays off the WAN.
 - **Sets Remote Access to Never**, or to the setting a removed install left behind. Never closes SSH sessions to the router's WAN address.
 - **Serves LuCI over HTTPS only**; `http://` addresses redirect.
@@ -92,7 +92,7 @@ After you confirm, StartWRT also:
 - **Recognises devices** by recording each DHCP client's fingerprint and keeping LAN devices' IPv6 addresses for 60 days.
 - **Runs its own services**: the stock SmartDNS service is stopped and disabled in favour of StartWRT's; avahi-daemon (mDNS, with dbus) is enabled and started to learn device names, and nlbwmon to count each device's bandwidth; and cron is started at every boot for StartWRT's schedules.
 
-StartWRT re-applies these at every boot, so a later change to the same setting in LuCI is undone.
+StartWRT re-applies these settings at every boot, so a later change to a managed setting in LuCI is undone. The outcome of the first adoption is logged in Activity once the configuration files have been written.
 
 ## What adopt requires
 

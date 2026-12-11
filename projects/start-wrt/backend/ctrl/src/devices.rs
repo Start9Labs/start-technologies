@@ -305,26 +305,19 @@ fn parse_arp_output(output: &str) -> Vec<ArpEntry> {
         .collect()
 }
 
+pub(crate) fn parse_dhcp_lease(line: &str) -> Option<DhcpLease> {
+    let mut fields = line.split_whitespace();
+    Some(DhcpLease {
+        expires: fields.next()?.parse().unwrap_or(0),
+        mac: fields.next()?.to_uppercase(),
+        ip: fields.next()?.to_string(),
+        hostname: fields.next()?.to_string(),
+        instance: None,
+    })
+}
+
 fn parse_dhcp_leases(output: &str) -> Vec<DhcpLease> {
-    let mut leases = Vec::new();
-    for line in output.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Format: expiry_timestamp mac_address ip_address hostname client_id
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            leases.push(DhcpLease {
-                mac: parts[1].to_uppercase(),
-                ip: parts[2].to_string(),
-                hostname: parts[3].to_string(),
-                expires: parts[0].parse().unwrap_or(0),
-                instance: None,
-            });
-        }
-    }
-    leases
+    output.lines().filter_map(parse_dhcp_lease).collect()
 }
 
 /// A lease that never expires (`0`) ranks above every other.

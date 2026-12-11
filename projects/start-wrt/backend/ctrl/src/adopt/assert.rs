@@ -4,11 +4,11 @@ use std::net::Ipv4Addr;
 
 use uciedit::openwrt::{
     DhcpHost, FirewallForwarding, FirewallTarget, FirewallZone, InterfaceProto, NetworkGlobals,
-    NetworkInterface,
+    NetworkInterface, WifiDevice, WifiInterface, WifiMode,
 };
 use uciedit::{Arena, Configs, Section};
 
-use super::AdoptReport;
+use super::{leases::LanLeaseSource, AdoptReport};
 use crate::ethernet::DEFAULT_LAN_BRIDGE as LAN_BRIDGE;
 use crate::lan::{LAN_INTERFACE, LAN_NETMASK};
 use crate::prelude::*;
@@ -63,7 +63,7 @@ fn assert_network<'a>(
     resolve: bool,
     report: &mut AdoptReport,
 ) -> Result<bool, Error> {
-    let (names, mut lan_idx, bridges, devices) = {
+    let (names, lan_idx, bridges, devices) = {
         let cfg = &cfgs["network"];
         let mut names = Vec::new();
         let mut lan_idx = None;
@@ -91,49 +91,57 @@ fn assert_network<'a>(
         (names, lan_idx, bridges, devices)
     };
 
-    if lan_idx.is_none() {
-        let candidate = lan_candidate(cfgs, &bridges);
-        report.conflict(
-            "network",
-            format!(
-                "no interface named 'lan' (found: {})",
-                if names.is_empty() {
-                    "none".into()
-                } else {
-                    names.join(", ")
-                }
-            ),
-            "an interface named 'lan' — StartWRT manages the LAN through a \
-             section with that literal name",
-            candidate.as_deref().map(|c| {
+    let (idx, renamed) = match lan_idx {
+        Some(idx) => (idx, None),
+        None => {
+            let candidate = lan_candidate(cfgs, &bridges);
+            report.conflict(
+                "network",
                 format!(
-                    "rename '{c}' to 'lan' and update its static routes and firewall, DHCP and \
-                     Wi-Fi references"
-                )
-            }),
-        );
-        match candidate {
-            Some(from) if resolve => {
-                report.note("network", format!("renamed interface '{from}' to 'lan'"));
-                for file in rename_interface(cfgs, &from, "lan") {
-                    report.note(file, format!("'{from}' → 'lan'"));
-                }
-                report.reload.network = true;
-                report.reload.firewall = true;
-                report.reload.dnsmasq = true;
-                lan_idx = cfgs["network"]
-                    .sections
-                    .iter()
-                    .position(|s| s.ty() == "interface" && s.name().as_deref() == Some("lan"));
-            }
-            _ => return Ok(false),
+                    "no interface named 'lan' (found: {})",
+                    if names.is_empty() {
+                        "none".into()
+                    } else {
+                        names.join(", ")
+                    }
+                ),
+                "an interface named 'lan' — StartWRT manages the LAN through a \
+                 section with that literal name",
+                candidate.as_deref().map(|c| {
+                    format!(
+                        "rename '{c}' to 'lan' and update its static routes and firewall, DHCP and \
+                         Wi-Fi references"
+                    )
+                }),
+            );
+            let Some(from) = candidate.filter(|_| resolve) else {
+                return Ok(false);
+            };
+            let idx = cfgs["network"]
+                .sections
+                .iter()
+                .position(|s| s.ty() == "interface" && s.name().as_deref() == Some(from.as_str()))
+                .expect("LAN candidate exists");
+            (idx, Some(from))
         }
+    };
+    let mut lan: NetworkInterface = cfgs["network"].sections[idx].get()?;
+    report.current_lan = lan.ipv4();
+    if first_adopt {
+        report.lan_leases =
+            LanLeaseSource::from_config(cfgs, renamed.as_deref().unwrap_or(LAN_INTERFACE), &lan);
     }
-    let idx = lan_idx.expect("lan interface located above");
+    if let Some(from) = renamed {
+        report.note("network", format!("renamed interface '{from}' to 'lan'"));
+        for file in rename_interface(cfgs, &from, LAN_INTERFACE) {
+            report.note(file, format!("'{from}' → 'lan'"));
+        }
+        report.reload.network = true;
+        report.reload.firewall = true;
+        report.reload.dnsmasq = true;
+    }
 
     let cfg = &mut cfgs["network"];
-    let mut lan: NetworkInterface = cfg.sections[idx].get()?;
-    report.current_lan = lan.ipv4();
 
     // In the order a user would fix them.
     let readdress = format!(
@@ -1141,8 +1149,7 @@ fn assert_upnpd(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport)
     }
 }
 
-/// The Wi-Fi page rejects unnamed wireless sections and reads a radio's off switch from the
-/// radio alone.
+/// First adoption relocates off switches only on single-interface LAN AP radios.
 fn assert_wireless(cfgs: &mut Configs<'_>, first_adopt: bool, report: &mut AdoptReport) {
     let Some(cfg) = cfgs.get_mut("wireless") else {
         return;
@@ -1161,52 +1168,34 @@ fn assert_wireless(cfgs: &mut Configs<'_>, first_adopt: bool, report: &mut Adopt
     if !first_adopt {
         return;
     }
-    let radios: Vec<String> = cfg
+    let switches: Vec<_> = cfg
         .sections
         .iter()
-        .filter(|s| s.ty() == "wifi-device")
-        .filter_map(|s| Some(s.name()?.into_owned()))
-        .collect();
-    for radio in radios {
-        let access_points: Vec<usize> = cfg
-            .sections
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
-                s.ty() == "wifi-iface" && s.option("device").as_deref() == Some(radio.as_str())
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let all_switched_off = !access_points.is_empty()
-            && access_points.iter().all(|&i| {
-                let s = &cfg.sections[i];
-                s.option("disabled").and_then(|v| uciedit::uci_bool(&v)) == Some(true)
-                    && s.option("mode").is_none_or(|mode| mode == "ap")
+        .enumerate()
+        .filter_map(|(radio_index, section)| {
+            section.get::<WifiDevice>().ok()?;
+            let radio = section.name()?;
+            let mut ifaces = cfg.sections.iter().enumerate().filter(|(_, s)| {
+                s.ty() == "wifi-iface" && s.option("device").as_deref() == Some(radio.as_ref())
             });
-        if !all_switched_off {
-            continue;
-        }
-        let mut names = Vec::new();
-        for &i in &access_points {
-            let s = &mut cfg.sections[i];
-            s.remove_option("disabled");
-            names.push(match s.name() {
-                Some(name) => format!("'{name}'"),
-                None => "an unnamed access point".into(),
-            });
-        }
-        for s in &mut cfg.sections {
-            if s.ty() == "wifi-device" && s.name().as_deref() == Some(radio.as_str()) {
-                s.set_option("disabled", "1");
+            let (iface_index, iface) = ifaces.next()?;
+            let ap = iface.name()?;
+            if ifaces.next().is_some()
+                || iface.get::<WifiInterface>().ok()?.mode != WifiMode::AP
+                || !matches!(iface.words("network").as_slice(), [network] if network == LAN_INTERFACE)
+                || iface.option("disabled").and_then(|v| uciedit::uci_bool(&v)) != Some(true)
+            {
+                return None;
             }
-        }
+            Some((radio_index, iface_index, radio.into_owned(), ap.into_owned()))
+        })
+        .collect();
+    for (radio_index, iface_index, radio, ap) in switches {
+        cfg.sections[radio_index].set_option("disabled", "1");
+        cfg.sections[iface_index].remove_option("disabled");
         report.note(
             "wireless",
-            format!(
-                "{radio}: stays off, with the off switch moved from {} to the radio, where the \
-                 Wi-Fi page can turn it on",
-                names.join(", ")
-            ),
+            format!("{radio}: stays off, with the off switch moved from '{ap}' to the radio"),
         );
     }
 }
