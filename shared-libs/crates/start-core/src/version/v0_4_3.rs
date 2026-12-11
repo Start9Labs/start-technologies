@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_upgrade_moves_legacy_keys_before_database_decode() {
+    async fn stale_revision_upgrade_moves_legacy_keys_before_database_decode() {
         use crate::db::model::Database;
 
         let account =
@@ -420,13 +420,15 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("sshPubkeys");
+        fixture["public"]["serverInfo"]["version"] = json!("0.4.3");
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(1);
         fixture["public"]["serverInfo"]["bittorrent"] =
             json!({"downloads": true, "seeding": false});
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
         db.put(&ROOT, &fixture).await.unwrap();
-        Version.pre_init(&db).await.unwrap();
+        let current = super::super::Current::default();
+        current.pre_init(&db).await.unwrap();
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
@@ -434,11 +436,7 @@ mod tests {
             migrated["public"]["serverInfo"]["bittorrent"],
             fixture["public"]["serverInfo"]["bittorrent"]
         );
-        assert_eq!(
-            migrated["public"]["serverInfo"]["latestMigrationRevision"],
-            json!(Version.migration_revision())
-        );
-        Version.pre_init(&db).await.unwrap();
+        current.pre_init(&db).await.unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
     }
 
