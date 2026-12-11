@@ -266,6 +266,55 @@ impl<'a> Until<'a> {
     }
 }
 
+/// Caller cancellation detaches the task rather than aborting it.
+pub(crate) async fn complete_on_cancel<F, T>(fut: F) -> Result<T, Error>
+where
+    F: Future<Output = Result<T, Error>> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::spawn(fut).await.with_kind(ErrorKind::Cancelled)?
+}
+
+#[tokio::test]
+async fn complete_on_cancel_outlives_its_waiter() {
+    let state = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let task_state = state.clone();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let (finished_tx, finished_rx) = oneshot::channel();
+    let waiter = tokio::spawn(complete_on_cancel(async move {
+        let mut state = task_state.lock().await;
+        state.push("started");
+        started_tx.send(()).unwrap();
+        release_rx.await.unwrap();
+        state.push("finished");
+        finished_tx.send(()).unwrap();
+        Ok(())
+    }));
+    started_rx.await.unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert!(state.try_lock().is_err());
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), finished_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*state.lock().await, ["started", "finished"]);
+}
+
+#[tokio::test]
+async fn complete_on_cancel_returns_the_operation_result() {
+    assert_eq!(complete_on_cancel(async { Ok(42) }).await.unwrap(), 42);
+    let error = complete_on_cancel(async {
+        Err::<(), _>(Error::new(eyre!("operation failed"), ErrorKind::Filesystem))
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Filesystem));
+    assert_eq!(error.source.to_string(), "operation failed");
+}
+
 pub async fn make_send<F, Fut, T>(f: F) -> Result<T, Error>
 where
     F: FnOnce() -> Fut + Send + 'static,

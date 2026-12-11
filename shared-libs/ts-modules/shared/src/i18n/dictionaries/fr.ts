@@ -1118,4 +1118,7 @@ export default {
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
   1329: 'BIOS',
+  1330: 'Forcer l’arrêt',
+  1331: 'Arrêt forcé en cours',
+  1332: 'Forcer l’arrêt peut entraîner une perte de données ou laisser le service dans un état défectueux. Voulez-vous vraiment forcer l’arrêt ?',
 } satisfies i18n
