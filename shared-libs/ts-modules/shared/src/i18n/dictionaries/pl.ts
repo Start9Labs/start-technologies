@@ -1118,4 +1118,10 @@ export default {
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
   1329: 'BIOS',
+  1330: 'Podatności',
+  1331: 'Podatne, gdy',
+  1332: 'Skutki',
+  1333: 'Zaleca się zatrzymanie tej usługi do czasu aktualizacji do poprawionej wersji.',
+  1334: 'Ta wersja StartOS ma znaną podatność',
+  1335: 'Ta wersja ma znaną podatność',
 } satisfies i18n

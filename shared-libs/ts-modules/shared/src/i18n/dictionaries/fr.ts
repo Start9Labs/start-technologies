@@ -1118,4 +1118,10 @@ export default {
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
   1329: 'BIOS',
+  1330: 'Vulnérabilités',
+  1331: 'Vulnérable lorsque',
+  1332: 'Impact',
+  1333: "Il est recommandé d'arrêter ce service jusqu'à sa mise à jour vers une version corrigée.",
+  1334: 'Cette version de StartOS présente une vulnérabilité connue',
+  1335: 'Cette version présente une vulnérabilité connue',
 } satisfies i18n
