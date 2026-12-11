@@ -93,6 +93,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use imbl_value::Value;
+use ipnet::Ipv4Net;
 use nix::net::if_::if_nametoindex;
 use nix::sys::socket::sockopt::Ipv4PacketInfo;
 use nix::sys::socket::{recvmsg, setsockopt, ControlMessageOwned, MsgFlags, SockaddrIn};
@@ -161,7 +162,7 @@ pub struct PortControl {
     /// Auto-forward section name → lease expiry. In-memory only; see module doc.
     leases: Mutex<HashMap<String, Instant>>,
     wan_cache: Mutex<Option<(Instant, Option<Ipv4Addr>)>>,
-    lan_cache: Mutex<Option<(Instant, Arc<Vec<LanAddr>>)>>,
+    lan_cache: Mutex<Option<(Instant, Arc<Vec<Ipv4Net>>)>>,
     /// Requesting IP → its neighbor entry and what that device may do there
     /// (None = no neighbor entry).
     client_cache: Mutex<HashMap<Ipv4Addr, (Instant, Option<(Client, Standing)>)>>,
@@ -256,12 +257,6 @@ impl PortPolicy {
             Standing::NotGranted
         }
     }
-}
-
-#[derive(Clone, Debug)]
-struct LanAddr {
-    addr: Ipv4Addr,
-    prefix: u8,
 }
 
 impl PortControl {
@@ -523,7 +518,7 @@ impl PortControl {
     }
 
     /// The router's own IPv4 addresses on LAN bridges (`br-*`), cached briefly.
-    async fn lan_addrs(&self) -> Arc<Vec<LanAddr>> {
+    async fn lan_addrs(&self) -> Arc<Vec<Ipv4Net>> {
         {
             let cache = self.lan_cache.lock().unwrap();
             if let Some((at, addrs)) = cache.as_ref() {
@@ -532,34 +527,33 @@ impl PortControl {
                 }
             }
         }
-        let out = tokio::process::Command::new("ip")
-            .args(["-j", "addr", "show"])
-            .invoke(ErrorKind::Network.into())
-            .await
-            .ok()
-            .and_then(|out| String::from_utf8(out).ok())
-            .unwrap_or_default();
-        let addrs = Arc::new(parse_lan_addrs(&out));
+        let addrs = Arc::new(
+            read_lan_addrs()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|addr| addr.network)
+                .collect::<Vec<_>>(),
+        );
         *self.lan_cache.lock().unwrap() = Some((Instant::now(), addrs.clone()));
         addrs
     }
 
     /// The router address on the matching bridged subnet.
-    async fn lan_addr_for(&self, ip: Ipv4Addr) -> Option<LanAddr> {
-        self.lan_addrs().await.iter().find_map(|a| {
-            let mask = prefix_mask(a.prefix);
-            (u32::from(a.addr) & mask == u32::from(ip) & mask).then(|| a.clone())
-        })
+    async fn lan_addr_for(&self, ip: Ipv4Addr) -> Option<Ipv4Net> {
+        self.lan_addrs()
+            .await
+            .iter()
+            .find(|net| net.contains(&ip))
+            .copied()
     }
 
-    /// The IGD address advertised to the peer.
     async fn lan_ip_for(&self, peer: Ipv4Addr) -> Option<Ipv4Addr> {
-        self.lan_addr_for(peer).await.map(|a| a.addr)
+        self.lan_addr_for(peer).await.map(|net| net.addr())
     }
 
-    /// The prefix length of the matching bridged subnet.
     async fn lan_prefix_for(&self, ip: Ipv4Addr) -> Option<u8> {
-        self.lan_addr_for(ip).await.map(|a| a.prefix)
+        self.lan_addr_for(ip).await.map(|net| net.prefix_len())
     }
 
     async fn add_forward_for_kind(
@@ -1926,6 +1920,7 @@ async fn reconcile_sni_rules_uci(
             )?;
             changed = true;
         }
+        changed |= crate::published_ports::sync_hairpin_rules(&mut cfgs["firewall"])?;
         if !changed {
             return Ok(false);
         }
@@ -1964,14 +1959,6 @@ fn range_string(start: u16, count: u16) -> String {
         start.to_string()
     } else {
         format!("{}-{}", start, start as u32 + count as u32 - 1)
-    }
-}
-
-fn prefix_mask(prefix: u8) -> u32 {
-    if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - prefix.min(32) as u32)
     }
 }
 
@@ -2024,40 +2011,39 @@ fn unauthorized_sni_routes(
         .collect()
 }
 
-/// The router's own `br-*` IPv4 addresses from `ip -j addr show`.
-fn parse_lan_addrs(json: &str) -> Vec<LanAddr> {
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for iface in parsed.as_array().into_iter().flatten() {
-        let Some(name) = iface.get("ifname").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if !name.starts_with("br-") {
-            continue;
-        }
-        for info in iface
-            .get("addr_info")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-        {
-            if info.get("family").and_then(|v| v.as_str()) != Some("inet") {
-                continue;
-            }
-            let Some(addr) = info
-                .get("local")
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.parse().ok())
-            else {
-                continue;
-            };
-            let prefix = info.get("prefixlen").and_then(|v| v.as_u64()).unwrap_or(24) as u8;
-            out.push(LanAddr { addr, prefix });
-        }
-    }
-    out
+pub(crate) struct LanAddr {
+    pub(crate) device: String,
+    pub(crate) network: Ipv4Net,
+}
+
+pub(crate) async fn read_lan_addrs() -> Result<Vec<LanAddr>, Error> {
+    tokio::task::spawn_blocking(|| {
+        let addrs = nix::ifaddrs::getifaddrs().with_kind(ErrorKind::Network)?;
+        addrs
+            .filter(|iface| iface.interface_name.starts_with("br-"))
+            .filter_map(|iface| {
+                let addr = iface.address?.as_sockaddr_in()?.ip();
+                let mask = iface
+                    .netmask
+                    .and_then(|mask| mask.as_sockaddr_in().map(|mask| mask.ip()));
+                let network = match mask {
+                    Some(mask) => Ipv4Net::with_netmask(addr, mask).with_kind(ErrorKind::Network),
+                    None => Err(Error::new(
+                        eyre!(
+                            "{} has an IPv4 address without a netmask",
+                            iface.interface_name
+                        ),
+                        ErrorKind::Network,
+                    )),
+                };
+                Some(network.map(|network| LanAddr {
+                    device: iface.interface_name,
+                    network,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?
 }
 
 /// Stable UPnP device UDN, derived from the router's root CA (generated once
@@ -2288,7 +2274,7 @@ async fn serve_ssdp(pc: &Arc<PortControl>) -> Result<(), Error> {
             _ = join_tick.tick() => {
                 for a in pc.lan_addrs().await.iter() {
                     // Already-joined groups error; that's fine.
-                    let _ = socket.join_multicast_v4(SSDP_MULTICAST, a.addr);
+                    let _ = socket.join_multicast_v4(SSDP_MULTICAST, a.addr());
                 }
             }
             r = socket.recv_from(&mut buf) => {
@@ -3220,27 +3206,6 @@ config host
         assert_eq!(
             (client.mac.as_str(), standing),
             ("DD:DD:DD:DD:DD:DD", Standing::Authorized)
-        );
-    }
-
-    #[test]
-    fn lan_addr_parsing_and_subnet_match() {
-        let json = r#"[
-            {"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
-            {"ifname":"br-lan","addr_info":[
-                {"family":"inet","local":"192.168.1.1","prefixlen":24},
-                {"family":"inet6","local":"fd00::1","prefixlen":64}
-            ]},
-            {"ifname":"eth1","addr_info":[{"family":"inet","local":"203.0.113.7","prefixlen":24}]}
-        ]"#;
-        let addrs = parse_lan_addrs(json);
-        assert_eq!(addrs.len(), 1);
-        assert_eq!(addrs[0].addr, Ipv4Addr::new(192, 168, 1, 1));
-        assert_eq!(addrs[0].prefix, 24);
-        let mask = prefix_mask(24);
-        assert_eq!(
-            u32::from(Ipv4Addr::new(192, 168, 1, 50)) & mask,
-            u32::from(addrs[0].addr) & mask
         );
     }
 

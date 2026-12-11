@@ -116,7 +116,7 @@ fn root_ca_response(
 }
 
 /// Sets up the CA and the HTTPS certificate store. `None` serves HTTP alone.
-async fn init_tls(ctx: ServerContext) -> Option<crate::tls::RouterTlsHandler> {
+async fn init_tls(ctx: ServerContext, setup_mode: bool) -> Option<crate::tls::RouterTlsHandler> {
     if let Err(e) = ssl::ensure_root_ca().await {
         tracing::error!("Root CA generation failed: {e}");
         return None;
@@ -125,7 +125,7 @@ async fn init_tls(ctx: ServerContext) -> Option<crate::tls::RouterTlsHandler> {
         tracing::error!("intermediate CA generation failed: {e}");
         return None;
     }
-    crate::tls::init(ctx)
+    crate::tls::init(ctx, setup_mode)
         .await
         .map_err(|e| tracing::error!("certificate store setup failed: {e}"))
         .ok()
@@ -341,7 +341,7 @@ async fn inner_main() -> Result<(), Error> {
         }
     }
 
-    let tls = init_tls(ctx.clone()).await;
+    let tls = init_tls(ctx.clone(), setup_mode).await;
 
     if !setup_mode {
         // The IGD UUID derives from the initialized root CA.
@@ -441,9 +441,14 @@ async fn inner_main() -> Result<(), Error> {
         .layer(cors)
         .layer(Extension(continuations))
         .layer(Extension(proxy_client))
-        .layer(Extension(ctx));
+        .layer(Extension(ctx.clone()));
 
     let app = crate::captive::redirect_to_router(app);
+    let app = if setup_mode {
+        app
+    } else {
+        crate::management_access::restrict_plain_http(app, ctx)
+    };
     // Must stay outermost.
     let app = crate::http_redirect::redirect_public_http(app);
 

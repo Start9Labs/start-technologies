@@ -54,6 +54,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::RestrictProfileRouterAccess,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +106,8 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases let every profile reach every router service.
+    RestrictProfileRouterAccess,
 }
 
 impl Migration {
@@ -139,6 +142,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::RestrictProfileRouterAccess => restrict_profile_router_access(root).await,
         }
     }
 
@@ -191,6 +195,9 @@ impl Migration {
             Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
+            }
+            Migration::RestrictProfileRouterAccess => {
+                "let only Admin devices open the web interface or connect over SSH"
             }
         }
     }
@@ -671,6 +678,15 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
         }
     }
     if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn restrict_profile_router_access(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "startwrt"]).await?;
+    if crate::profiles::restrict_router_access(&mut cfgs)? {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
