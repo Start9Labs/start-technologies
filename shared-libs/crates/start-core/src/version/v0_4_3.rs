@@ -323,7 +323,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrading_an_old_revision_moves_legacy_keys_before_database_decode() {
+    async fn stale_revision_upgrade_moves_legacy_keys_before_database_decode() {
         use crate::db::model::Database;
 
         let account =
