@@ -68,6 +68,10 @@ pub(crate) fn open_beneath_dir(_root: BorrowedFd, _relative: &Path) -> Result<Ow
     unsupported()
 }
 
+pub(crate) fn open_beneath_entry(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
 pub(crate) fn create_beneath(
     _root: BorrowedFd,
     _relative: &Path,
@@ -117,6 +121,9 @@ impl DetachedMount {
         unsupported()
     }
     pub fn attach_beneath(self, _mountpoint: &Path) -> Result<(), Error> {
+        unsupported()
+    }
+    pub fn attach_beneath_fd(self, _target: BorrowedFd) -> Result<(), Error> {
         unsupported()
     }
 }
