@@ -79,7 +79,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 
 ## WAN Blackout
 
-Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. A block window does not interrupt connections that are already open, such as a stream or a call. Outside of these windows, the profile's normal WAN access rules apply.
+Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. Connections already open when a window starts, such as a stream or a call, continue until they close. Outside of these windows, the profile's normal WAN access rules apply.
 
 WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** button on the **WAN / Internet** tab of the profile create/edit dialog (see [Creating a Profile](#creating-a-profile)). The dialog has its own Cancel and Save buttons — save it to keep your windows, then save the profile to apply them.
 
@@ -98,7 +98,7 @@ Overlapping windows are rejected when you save. A schedule that covers the entir
 > Click a window once to edit it. Removing a window does not ask for confirmation.
 
 > [!NOTE]
-> Devices stay connected to Wi-Fi and can still reach local resources directly, subject to the profile's LAN access rules. Access through the router's public address follows the [published port rules](published-ports.md). To turn off the Wi-Fi radio itself on a schedule, use [Wi-Fi Blackout](wifi-schedules.md).
+> During a block window, devices stay connected to Wi-Fi and can still reach local resources directly, as the profile's LAN access setting allows. Reaching a published port at its public address follows the [published port rules](published-ports.md#reaching-a-published-port-from-your-own-network). To turn off the Wi-Fi radio itself on a schedule, use [Wi-Fi Blackout](wifi-schedules.md).
 
 ## Example Profiles
 
