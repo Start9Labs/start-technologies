@@ -92,7 +92,7 @@ After you confirm, StartWRT also:
 - **Recognises devices** by recording each DHCP client's fingerprint and keeping LAN devices' IPv6 addresses for 60 days.
 - **Runs its own services**: the stock SmartDNS service is stopped and disabled in favour of StartWRT's; avahi-daemon (mDNS, with dbus) is enabled and started to learn device names, and nlbwmon to count each device's bandwidth; and cron is started at every boot for StartWRT's schedules.
 
-StartWRT re-applies these settings at every boot, so a later change to a managed setting in LuCI is undone. The outcome of the first adoption is logged in Activity once the configuration files have been written.
+StartWRT re-applies these at every boot, so a later change to the same setting in LuCI is undone.
 
 ## What adopt requires
 

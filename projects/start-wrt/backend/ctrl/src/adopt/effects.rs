@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::{AdoptReport, OWNED_SMARTDNS_INIT};
 
+/// The changes `reconcile_after_adopt` and the daemon make on every adopted router.
 const ALWAYS: &[(&str, &str)] = &[
     (
         "dhcp",
@@ -51,10 +52,6 @@ const ALWAYS: &[(&str, &str)] = &[
     (
         "usb",
         "USB Ethernet adapters and tethered phones join the LAN when plugged in",
-    ),
-    (
-        "system",
-        "the first adoption's outcome is recorded in Activity after configuration is written",
     ),
 ];
 

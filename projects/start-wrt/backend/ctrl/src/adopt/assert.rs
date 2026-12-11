@@ -8,7 +8,8 @@ use uciedit::openwrt::{
 };
 use uciedit::{Arena, Configs, Section};
 
-use super::{leases::LanLeaseSource, AdoptReport};
+use super::leases::LanLeaseSource;
+use super::AdoptReport;
 use crate::ethernet::DEFAULT_LAN_BRIDGE as LAN_BRIDGE;
 use crate::lan::{LAN_INTERFACE, LAN_NETMASK};
 use crate::prelude::*;
@@ -1172,6 +1173,7 @@ fn assert_wireless(cfgs: &mut Configs<'_>, first_adopt: bool, report: &mut Adopt
         .sections
         .iter()
         .enumerate()
+        .filter(|(_, section)| section.ty() == "wifi-device")
         .filter_map(|(radio_index, section)| {
             section.get::<WifiDevice>().ok()?;
             let radio = section.name()?;

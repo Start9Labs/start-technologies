@@ -3058,7 +3058,10 @@ config wifi-iface 'default_radio1'
         let network = read(&uci_root, "network").replace("'lan'", "'inside'");
         std::fs::write(uci_root.join("network"), network).unwrap();
         let stock = read(&uci_root, "dhcp")
-            .replace("config dnsmasq\n", "config dnsmasq 'old_lan'\n\tlist interface 'inside'\n")
+            .replace(
+                "config dnsmasq\n",
+                "config dnsmasq 'old_lan'\n\tlist interface 'inside'\n",
+            )
             .replace("'/tmp/dhcp.leases'", "'/var/run/inside.leases'")
             .replace("option interface\tlan", "option interface\tinside");
         let dhcp = format!("config dnsmasq 'other'\n\tlist interface 'iot'\n\n{stock}");
@@ -3080,6 +3083,33 @@ config wifi-iface 'default_radio1'
                     ("other".into(), "/tmp/dhcp.leases".into()),
                     ("old_lan".into(), "/var/run/inside.leases".into()),
                 ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("tmp/dhcp.leases.dns_lan")).unwrap(),
+            lan
+        );
+    }
+
+    #[tokio::test]
+    async fn leases_kept_on_flash_are_carried_although_adopt_moves_the_lease_file() {
+        let (tmp, uci_root, state) = setup();
+        let dhcp = read(&uci_root, "dhcp").replace("'/tmp/dhcp.leases'", "'/etc/dhcp.leases'");
+        std::fs::write(uci_root.join("dhcp"), dhcp).unwrap();
+        std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("tmp")).unwrap();
+        let lan = "1893456000 aa:bb:cc:00:00:01 192.168.1.163 laptop *\n";
+        std::fs::write(tmp.path().join("etc/dhcp.leases"), lan).unwrap();
+        let report = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+        assert!(!read(&uci_root, "dhcp").contains("/etc/dhcp.leases"));
+        report
+            .lan_leases
+            .unwrap()
+            .seed(
+                report.lan.unwrap(),
+                tmp.path(),
+                &[("cfg01411c".into(), "/etc/dhcp.leases".into())],
             )
             .await
             .unwrap();

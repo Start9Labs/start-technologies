@@ -90,8 +90,8 @@ pub(crate) enum DnsmasqInstance {
 impl DnsmasqInstance {
     pub(crate) fn names(&self, generated: &str) -> bool {
         match self {
-            Instance::Named(name) => name == generated,
-            Instance::Unnamed(position) => {
+            Self::Named(name) => name == generated,
+            Self::Unnamed(position) => {
                 generated
                     .strip_prefix("cfg")
                     .filter(|rest| rest.len() > 4)
@@ -149,7 +149,10 @@ pub(crate) fn dnsmasq_serving_interface(
             let listed = s.words("interface");
             match listed.is_empty() {
                 true => Some((1, instance)),
-                false => listed.iter().any(matches_interface).then_some((0, instance)),
+                false => listed
+                    .iter()
+                    .any(matches_interface)
+                    .then_some((0, instance)),
             }
         })
         .min_by_key(|(rank, _)| *rank)
