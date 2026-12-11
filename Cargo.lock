@@ -8537,7 +8537,7 @@ dependencies = [
 
 [[package]]
 name = "start-os"
-version = "0.4.3"
+version = "0.4.3-rev.1"
 dependencies = [
  "include_dir",
  "mimalloc",
@@ -8554,7 +8554,7 @@ dependencies = [
 
 [[package]]
 name = "start-tunnel"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "include_dir",
  "mimalloc",
