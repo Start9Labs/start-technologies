@@ -63,7 +63,7 @@ Chaque port attribue un profil de sécurité aux appareils qui y sont branchés,
 
 Le port physique : un port Ethernet (par ex. WAN, LAN1) ou un port USB équipé d’un adaptateur Ethernet USB (par ex. usb_eth0). Un port USB apparaît la première fois qu’un appareil réseau y est branché et conserve son profil quand rien n’y est branché. Chaque port d’un hub USB est un port USB à part entière.
 
-**WAN** indique le port relié à votre modem ou au réseau en amont. Il n’a pas de profil de sécurité. Un seul port peut être WAN à la fois, et ce doit être un port Ethernet.
+Le port configuré comme WAN est relié à votre modem ou au réseau en amont et n’a pas de profil de sécurité. Le tableau affiche un badge **WAN** si le port ne porte pas déjà le nom WAN. Les noms restent les mêmes quand vous changez le port WAN. Un seul port Ethernet peut être configuré comme WAN à la fois.
 
 **Non connecté** indique un port USB sans adaptateur branché. Supprimez-le avec le bouton corbeille ; il réapparaît, dans le profil Admin, la prochaine fois qu’un adaptateur y est branché.
 

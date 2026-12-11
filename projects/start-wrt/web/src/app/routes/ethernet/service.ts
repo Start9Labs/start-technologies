@@ -15,7 +15,6 @@ import { portLabel, portRank } from './labels'
 export interface EthernetPortView {
   name: string
   label: string
-  boardWan: boolean
   usb: UsbPortStatus | null
   profile: ProfileId | null
   profileName: string
@@ -106,7 +105,6 @@ export class EthernetService extends FormService<EthernetPortView[]> {
         return {
           name,
           label: portLabel(name, board),
-          boardWan: board.wan.includes(name),
           usb,
           profile: port.profile,
           profileName: port.trunk

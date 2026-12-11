@@ -12,7 +12,7 @@ Behind the scenes, StartWRT uses bridge VLAN filtering to isolate traffic betwee
 
 The port list names each Ethernet port as labeled on the router: WAN, and LAN or LAN1, LAN2, and so on.
 
-One Ethernet port is designated as the WAN port, which connects to your ISP modem or upstream network. It cannot be assigned a Security Profile. When you move the WAN role to another port, that port is shown with a "WAN" badge.
+The port configured for WAN connects to your ISP modem or upstream network and cannot be assigned a Security Profile. Port labels stay with the jacks when you change the WAN port. The table shows a "WAN" badge next to the configured port if it isn't already labeled "WAN".
 
 ## Assigning Profiles to Ports
 
