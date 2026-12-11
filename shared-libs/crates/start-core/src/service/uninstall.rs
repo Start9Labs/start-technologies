@@ -157,6 +157,8 @@ mod tests {
                     developer_key: Der64::new(account.server_identity_key.verifying_key()),
                     last_backup: None,
                     current_dependencies: Default::default(),
+                    dependency_selections: Default::default(),
+                    dependency_bindings: Default::default(),
                     actions: Default::default(),
                     tasks: Default::default(),
                     hosts: Default::default(),

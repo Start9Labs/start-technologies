@@ -1118,4 +1118,8 @@ export default {
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
   1329: 'BIOS',
+  1330: 'Proporcionado por',
+  1331: 'Selecciona un proveedor de dependencias',
+  1332: 'Fijar proveedor',
+  1333: 'Desfijar proveedor',
 } satisfies i18n
