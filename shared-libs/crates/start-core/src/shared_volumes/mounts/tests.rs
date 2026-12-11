@@ -180,7 +180,14 @@ async fn prepare_target(
     let root = PathBuf::from(format!("/proc/{pid}/root"));
     let namespace = Arc::new(MountNamespace::for_process(pid).unwrap());
     mounts
-        .prepare_target(guid, Path::new(location), &root, Path::new(""), namespace)
+        .prepare_target(
+            Some(guid),
+            Path::new(location),
+            &root,
+            Path::new(""),
+            true,
+            namespace,
+        )
         .await
         .unwrap();
     root
@@ -199,7 +206,7 @@ async fn mount_managed(
     let root = prepare_target(container, &mut mounts, guid, location).await;
     mounts
         .mount_source(
-            guid,
+            Some(guid),
             Path::new(location),
             id,
             PreparedSource::open(source.clone(), None)

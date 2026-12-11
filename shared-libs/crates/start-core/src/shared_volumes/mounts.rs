@@ -7,8 +7,7 @@ use std::sync::Arc;
 use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::disk::mount::filesystem::syscall::{
     DetachedMount, MountNamespace, create_beneath, open_beneath, open_beneath_entry,
-    open_tree_attr_idmap_fd, open_tree_clone_fd,
-    same_mount, unmount_fd, userns_fd_from_idmap,
+    open_tree_attr_idmap_fd, open_tree_clone_fd, same_mount, unmount_fd, userns_fd_from_idmap,
 };
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::lxc::service_idmap;
@@ -88,7 +87,10 @@ pub(crate) struct PinnedEntry {
 impl PinnedEntry {
     /// Pins a directory.
     pub(crate) fn open(root: &Path, relative: &Path) -> Result<Self, Error> {
-        Ok(Self::new(open_beneath(root, &confined_relative(relative)?)?))
+        Ok(Self::new(open_beneath(
+            root,
+            &confined_relative(relative)?,
+        )?))
     }
 
     /// Pins a directory or a file.
@@ -416,8 +418,7 @@ impl SharedVolumeMounts {
             tokio::fs::write(&path, b"").await
         }
         .with_kind(ErrorKind::Filesystem)?;
-        let destination =
-            PinnedEntry::open_entry(root.directory.path(), &relative)?.directory;
+        let destination = PinnedEntry::open_entry(root.directory.path(), &relative)?.directory;
         let mount = AttachedMount::attach(
             detached,
             &destination,

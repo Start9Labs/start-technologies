@@ -299,17 +299,18 @@ mod tests {
             );
         mounts
             .prepare_target(
-                &guid,
+                Some(&guid),
                 Path::new("data"),
                 fixture.path(),
                 Path::new(""),
+                true,
                 namespace,
             )
             .await
             .unwrap();
         mounts
             .mount_source(
-                &guid,
+                Some(&guid),
                 Path::new("data"),
                 &SharedVolumeId::new(),
                 PreparedSource::open(source.clone(), None)

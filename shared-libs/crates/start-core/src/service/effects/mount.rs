@@ -14,7 +14,11 @@ use crate::volume::data_dir;
 use crate::{DATA_DIR, PackageId, VolumeId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum MountSource {
     /// A volume of the calling package.
     Volume { id: VolumeId },
@@ -59,7 +63,9 @@ rpc_toolkit::ts_export!(MountParams, namespaces = [""]);
 pub enum MountResult {
     Mounted,
     /// Only a shared volume's backing source can be unavailable.
-    Unavailable { reason: MountUnavailableReason },
+    Unavailable {
+        reason: MountUnavailableReason,
+    },
 }
 
 rpc_toolkit::reflect_ts!(MountResult);
@@ -96,9 +102,7 @@ pub(super) async fn mount_once(
         confined_relative(subpath)?;
     }
     match &params.source {
-        MountSource::SharedVolume { id } => {
-            super::shared_volumes::mount(context, id, params).await
-        }
+        MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params).await,
         _ => {
             mount_package_data(context, params).await?;
             Ok(MountResult::Mounted)

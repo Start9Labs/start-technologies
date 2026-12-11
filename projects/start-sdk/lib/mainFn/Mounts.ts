@@ -98,7 +98,6 @@ export class Mounts<Manifest extends T.SDKManifest> {
   /**
    * Declare an essential shared volume. Unavailability rejects subcontainer construction.
    * Prefer `SubContainer.tryMountSharedVolume` for optional functionality.
-   * The mount is always a directory, like a dependency mount.
    */
   mountSharedVolume(
     this: Manifest extends { sharedVolumes: true } ? Mounts<Manifest> : never,

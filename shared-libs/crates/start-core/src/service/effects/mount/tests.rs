@@ -41,9 +41,10 @@ fn bind_replacing_refuses_paths_that_leave_their_base() {
         ("data", ""),
     ] {
         assert!(
-            bind_beneath(
+            bind_replacing(
                 &volume,
                 Path::new(subpath),
+                true,
                 &rootfs,
                 Path::new(location),
                 FileType::Infer,
@@ -111,8 +112,7 @@ async fn idmap_host_side_remaps_uids() {
     )
     .await
     .unwrap();
-    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .unwrap();
+    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     unsafe { std::env::set_var("STARTOS_TEST_USERNS_HELPER", &helper) };
 
     let base = PathBuf::from(format!("/tmp/idmap-it-{}", std::process::id()));
@@ -155,4 +155,119 @@ async fn idmap_host_side_remaps_uids() {
     );
     // collision: base target of on-disk 1000 == override target, so it drops
     assert_eq!(u1000, 65534, "colliding on-disk 1000 should drop to nobody");
+}
+
+#[test]
+fn mount_params_default_to_a_whole_directory_at_the_container_root() {
+    let params: super::MountParams = serde_json::from_value(serde_json::json!({
+        "mountpoint": "/data",
+        "source": { "kind": "dependency", "packageId": "peer", "volumeId": "main" },
+        "readonly": true,
+    }))
+    .unwrap();
+    assert_eq!(params.subcontainer, None);
+    assert_eq!(params.subpath, None);
+    assert!(matches!(params.filetype, FileType::Directory));
+    assert!(params.idmap.is_empty());
+    assert_eq!(
+        params.source,
+        super::MountSource::Dependency {
+            package_id: "peer".parse().unwrap(),
+            volume_id: "main".parse().unwrap(),
+        }
+    );
+    for (source, expected) in [
+        (
+            serde_json::json!({ "kind": "assets" }),
+            super::MountSource::Assets,
+        ),
+        (
+            serde_json::json!({ "kind": "volume", "id": "main" }),
+            super::MountSource::Volume {
+                id: "main".parse().unwrap(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<super::MountSource>(source).unwrap(),
+            expected
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn replacement_waits_for_a_rename_onto_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, b"old").unwrap();
+    let waiting = tokio::spawn({
+        let path = path.clone();
+        async move { crate::util::io::wait_for_replacement(&path).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    std::fs::write(dir.path().join("other"), b"unrelated").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    std::fs::write(dir.path().join("config.json.tmp"), b"new").unwrap();
+    std::fs::rename(dir.path().join("config.json.tmp"), &path).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
+async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let volume = fixture.path().join("volume");
+    let rootfs = fixture.path().join("rootfs");
+    std::fs::create_dir_all(&volume).unwrap();
+    std::fs::create_dir_all(&rootfs).unwrap();
+    std::fs::write(volume.join("config"), b"first").unwrap();
+    std::os::unix::fs::chown(volume.join("config"), Some(1000), Some(1000)).unwrap();
+    let userns = userns_fd_from_idmap(&crate::lxc::service_idmap(&[IdMap {
+        from_id: 1000,
+        to_id: 33,
+        range: 1,
+    }]))
+    .await
+    .unwrap();
+    let bind = || {
+        bind_replacing(
+            &volume,
+            Path::new("config"),
+            true,
+            &rootfs,
+            Path::new("etc/config"),
+            FileType::Infer,
+            true,
+            userns.as_fd(),
+        )
+    };
+    bind().unwrap();
+    let target = rootfs.join("etc/config");
+    assert_eq!(std::fs::read(&target).unwrap(), b"first");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().uid(),
+        crate::lxc::BASE_IDMAP.to_id + 33
+    );
+    std::fs::write(volume.join("config.next"), b"second").unwrap();
+    std::fs::rename(volume.join("config.next"), volume.join("config")).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"first");
+    bind().unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"second");
+    crate::disk::mount::util::unmount(&target, false)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"");
 }

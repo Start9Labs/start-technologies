@@ -241,7 +241,11 @@ pub(super) async fn mount(
         .get()
         .or_not_found("lxc container")?;
     let root = match subcontainer {
-        Some(guid) => subcontainers.get(guid).or_not_found("subcontainer")?.rel.clone(),
+        Some(guid) => subcontainers
+            .get(guid)
+            .or_not_found("subcontainer")?
+            .rel
+            .clone(),
         None => std::path::PathBuf::new(),
     };
     let pid = lxc.pid().await?;

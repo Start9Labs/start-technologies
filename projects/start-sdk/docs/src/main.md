@@ -503,7 +503,7 @@ trigger: sdk.trigger.statusTrigger(30_000, {
 
 User-managed local folders, attached drives and CIFS shares use a separate [Shared Volumes API](shared-volumes.md), with explicit user grants and optional mount outcomes. The declarations below concern package-owned storage and assets.
 
-Volume mounts declared `readonly: true` and all asset mounts are read-only; writes through them fail with `EROFS`. Copy assets that need modification into a writable volume and mount that copy. `type: 'infer'` detects existing regular files; use `type: 'file'` when the file may need to be created.
+Every `Mounts` method, and `SubContainer.tryMountSharedVolume`, takes the same options besides the resource it names: `mountpoint`, `subpath`, `readonly`, `type` and `idmap`. Asset mounts take no `readonly`; they are always read-only. Mounts declared `readonly: true` and all asset mounts reject writes with `EROFS`. Copy assets that need modification into a writable volume and mount that copy. `type: 'infer'` detects existing regular files; use `type: 'file'` when the file may need to be created. A file mount follows its source when the file is replaced, including atomic replacements by another service or by the user.
 
 ```typescript
 sdk.Mounts.of()
@@ -565,8 +565,6 @@ sdk.Mounts.of().mountDependency({
   idmap: [{ fromId: 0, toId: 1000 }], // credentials LND wrote as uid 0 appear as uid 1000 in the container
 })
 ```
-
-StartOS releases before 0.4.4 reject a non-empty `idmap` on `mountVolume` and `mountAssets` with `open_tree_attr IDMAP: Operation not permitted`, and ignore it on shared volumes. For a package that supports those releases, `chown` its own volume in a [oneshot](#oneshots-runtime) instead.
 
 ## Writing to Subcontainer Rootfs
 
