@@ -1,4 +1,4 @@
-//! The subnets the router occupies: every profile's `/24` and the WAN's networks.
+//! The networks the router occupies: profiles, WireGuard addresses and WAN.
 //!
 //! A write that adds or moves a profile or LAN gateway snapshots [`Subnets`] right
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
@@ -21,7 +21,7 @@ use crate::profiles::UciProfile;
 use crate::wan::WAN_INTERFACE;
 use crate::CtrlContext;
 
-fn overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
+pub(crate) fn overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
     a.contains(&b.addr()) || b.contains(&a.addr())
 }
 
@@ -56,6 +56,9 @@ struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Subnets {
     profiles: BTreeMap<String, Member>,
+    /// Reserved for the management tunnels provisioned on this router.
+    tunnels: Vec<Ipv4Net>,
+    wireguard: BTreeMap<String, Vec<Ipv4Net>>,
     /// `None` unless the WAN is static.
     static_wan: Option<Ipv4Net>,
 }
@@ -99,10 +102,48 @@ impl Subnets {
         let static_wan = interface(WAN_INTERFACE)
             .filter(|wan| wan.proto == InterfaceProto::STATIC)
             .and_then(|wan| Ipv4Net::with_netmask(wan.ipv4()?, wan.ipv4_netmask()?).ok());
+        let tunnels = crate::mgmt_tunnel::main_ends(cfgs)
+            .into_iter()
+            .filter_map(|end| end.address)
+            .map(|a| a.trunc())
+            .collect();
+        let wireguard = cfgs["network"]
+            .sections
+            .iter()
+            .filter_map(|s| {
+                let wg = s.get::<crate::vpn_server::WgInterface>().ok()?;
+                wg.is_wireguard().then_some((
+                    s.name()?.to_string(),
+                    wg.addresses.iter().filter_map(|a| a.parse().ok()).collect(),
+                ))
+            })
+            .collect();
         Self {
             profiles,
+            tunnels,
+            wireguard,
             static_wan,
         }
+    }
+
+    /// A management tunnel must avoid profile, WireGuard and WAN networks.
+    /// A replacement excludes its own interface's addresses.
+    pub(crate) fn occupied(
+        &self,
+        except_interface: Option<&str>,
+        live_wan: Vec<Ipv4Net>,
+    ) -> Vec<Ipv4Net> {
+        self.profiles
+            .values()
+            .map(|m| slash24(m.gateway))
+            .chain(
+                self.wireguard
+                    .iter()
+                    .filter(|(name, _)| Some(name.as_str()) != except_interface)
+                    .flat_map(|(_, addresses)| addresses.iter().copied()),
+            )
+            .chain(self.wan(live_wan))
+            .collect()
     }
 
     fn wan(&self, live: Vec<Ipv4Net>) -> Vec<Ipv4Net> {
@@ -131,8 +172,8 @@ fn invalid(message: String) -> Error {
 }
 
 /// Rejects a change from `before` to `after` that leaves any added or moved subnet
-/// outside the block, on another profile's `/24`, or that strands a DHCP
-/// reservation in the subnet it left.
+/// outside the block, on another profile's or a management tunnel's `/24`, or
+/// that strands a DHCP reservation in the subnet it left.
 fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Result<(), Error> {
     let block = after.block();
     let block_changed = before.block() != block;
@@ -163,6 +204,12 @@ fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Res
                         "subnet {subnet} is already in use by profile '{}'",
                         other.fullname
                     ),
+                    ErrorKind::SubnetCollision,
+                ));
+            }
+            if after.tunnels.iter().any(|t| overlap(*t, subnet)) {
+                return Err(Error::new(
+                    eyre!("subnet {subnet} is in use by an access point's management tunnel"),
                     ErrorKind::SubnetCollision,
                 ));
             }
@@ -453,8 +500,63 @@ mod tests {
                     )
                 })
                 .collect(),
+            tunnels: Vec::new(),
+            wireguard: BTreeMap::new(),
             static_wan: static_wan.map(net),
         }
+    }
+
+    #[test]
+    fn a_moved_subnet_must_not_take_a_management_tunnel() {
+        let mut before = subnets(&[("lan", [10, 42, 0, 1])], None);
+        before.tunnels = vec![net("10.42.1.0/24")];
+        let mut onto = subnets(&[("lan", [10, 42, 0, 1]), ("guest", [10, 42, 1, 1])], None);
+        onto.tunnels = before.tunnels.clone();
+        assert_eq!(
+            kind(validate(&before, &onto, &[])),
+            Some(ErrorKind::SubnetCollision)
+        );
+        let mut beside = subnets(&[("lan", [10, 42, 0, 1]), ("guest", [10, 42, 2, 1])], None);
+        beside.tunnels = before.tunnels.clone();
+        assert_eq!(kind(validate(&before, &beside, &[])), None);
+    }
+
+    #[tokio::test]
+    async fn a_lan_block_move_onto_a_tunnel_is_refused() {
+        let dir = router_with(&[]).await;
+        let network = dir.path().join("network");
+        let mut text = std::fs::read_to_string(&network).unwrap();
+        text.push_str(
+            "\nconfig interface 'ap_garage_1'\n\toption proto 'wireguard'\n\
+             \toption private_key 'k'\n\toption listen_port '51900'\n\
+             \tlist addresses '10.42.1.1/24'\n",
+        );
+        std::fs::write(&network, text).unwrap();
+        let ctx = TestContext(dir.path().into(), Vec::new());
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+        assert_eq!(Subnets::of(&cfgs).tunnels, [net("10.42.1.0/24")]);
+        let err = crate::lan::ipv4_set(
+            ctx.clone(),
+            DeserializeStdin(crate::lan::LanIpv4SetRequest {
+                address: "10.42.1.1".into(),
+                force: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::SubnetCollision);
+        crate::lan::ipv4_set(
+            ctx,
+            DeserializeStdin(crate::lan::LanIpv4SetRequest {
+                address: "10.42.0.1".into(),
+                force: false,
+            }),
+        )
+        .await
+        .unwrap();
     }
 
     fn kind(result: Result<(), Error>) -> Option<ErrorKind> {

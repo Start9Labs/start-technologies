@@ -93,6 +93,13 @@ import {
   BackupRestoreRes,
   DiagnosticsCreateRes,
   WanOverlap,
+  AccessPoint,
+  AccessPointAdopt,
+  AccessPointAdopted,
+  AccessPointCandidate,
+  AccessPointSetPorts,
+  AccessPointUpdate,
+  AdoptionCode,
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
@@ -341,6 +348,10 @@ export class MockApiService extends ApiService {
     await pauseFor(500, options?.signal)
     const target = params.targetVersion ?? '1.5.0'
     this.mockSystemInfo.version = target
+    this.mockAccessPoints.forEach(s => {
+      s.behind = s.needsUpdate || s.version !== target
+      s.newer = false
+    })
     return {
       initial: { target, progress: null },
       items: (async function* () {
@@ -2197,6 +2208,212 @@ export class MockApiService extends ApiService {
   }
 
   // --- Ethernet smart endpoint mocks ---
+
+  private mockAccessPoints: AccessPoint[] = [
+    {
+      name: 'garage',
+      publicKey: 'mock-key-garage=',
+      mgmtAddress: '10.42.1.2',
+      generationApplied: 4,
+      lastSeen: Math.floor(Date.now() / 1000) - 3,
+      endpoint: '[fe80::1%br-lan.4094]:51899',
+      port: 'eth2',
+      live: true,
+      ports: { eth0: 100 },
+      inventory: {
+        ports: [
+          { name: 'eth0', uplink: false, link: true },
+          { name: 'eth1', uplink: true, link: true },
+        ],
+        radios: [{ name: 'radio0', phy: 'phy0', bands: ['2g', '5g'] }],
+      },
+      clients: [
+        { mac: '6E:38:73:D3:40:A0', via: 'Wi-Fi 2.4GHz', vlan: 100 },
+        { mac: '6C:1F:F7:1D:F6:10', via: 'eth0', vlan: 100 },
+      ],
+      version: '1.4.0',
+      needsUpdate: false,
+      dark: false,
+      behind: false,
+      newer: false,
+    },
+    {
+      name: 'attic',
+      publicKey: 'mock-key-attic=',
+      mgmtAddress: '10.42.3.2',
+      generationApplied: 3,
+      lastSeen: Math.floor(Date.now() / 1000) - 2,
+      endpoint: '[fe80::2%br-lan.4094]:51899',
+      port: 'eth3',
+      live: true,
+      dark: true,
+      ports: { eth0: null },
+      inventory: {
+        ports: [
+          { name: 'eth0', uplink: false, link: false },
+          { name: 'eth1', uplink: true, link: true },
+        ],
+        radios: [{ name: 'radio0', phy: 'phy0', bands: ['2g', '5g'] }],
+      },
+      clients: [],
+      version: '1.3.0',
+      needsUpdate: true,
+      behind: true,
+      newer: false,
+    },
+    {
+      name: 'shed',
+      publicKey: 'mock-key-shed=',
+      mgmtAddress: '10.42.2.2',
+      generationApplied: 2,
+      lastSeen: Math.floor(Date.now() / 1000) - 86400 * 3,
+      live: false,
+      ports: { eth0: 1 },
+      clients: [],
+      version: '1.3.0',
+      needsUpdate: true,
+      behind: true,
+      newer: false,
+    },
+  ]
+
+  private mockCandidates: AccessPointCandidate[] = [
+    {
+      address: 'fe80::ff:fe00:1%br-lan.4094',
+      interface: 'br-lan.4094',
+      accessPointKey: 'mock-candidate-key=',
+      version: '1.3.0',
+      hasSticker: false,
+      model: 'spacemit k1-x deb1 board',
+      lanMac: '02:00:00:00:00:02',
+      lastSeenSecs: 2,
+    },
+  ]
+
+  async accessPointList(): Promise<AccessPoint[]> {
+    await pauseFor(250)
+    return structuredClone(this.mockAccessPoints)
+  }
+
+  async accessPointUnpair(params: { name: string }): Promise<null> {
+    await pauseFor(250)
+    this.mockAccessPoints = this.mockAccessPoints.filter(
+      s => s.name !== params.name,
+    )
+    return null
+  }
+
+  async accessPointSetPorts(params: AccessPointSetPorts): Promise<null> {
+    await pauseFor(250)
+    const ap = this.mockAccessPoints.find(s => s.name === params.name)
+    if (!ap) throw new Error(`no adopted access point named '${params.name}'`)
+    ap.ports = Object.fromEntries(
+      params.ports.map(p => {
+        const [port, vlan] = p.split('=')
+        return [port, vlan === 'off' ? null : Number(vlan)]
+      }),
+    )
+    return null
+  }
+
+  async accessPointUpdate(params: AccessPointUpdate): Promise<string[]> {
+    await pauseFor(250)
+    const target = this.mockSystemInfo.version
+    const queued = this.mockAccessPoints.filter(
+      s =>
+        (!params.names?.length || params.names.includes(s.name)) &&
+        s.behind &&
+        s.update?.state !== 'queued' &&
+        s.update?.state !== 'updating',
+    )
+    queued.forEach(s => (s.update = { target, state: 'queued' }))
+    this.runMockFleetUpdate(target)
+    return queued.map(s => s.name)
+  }
+
+  private mockFleetUpdating = false
+
+  private async runMockFleetUpdate(target: string) {
+    if (this.mockFleetUpdating) return
+    this.mockFleetUpdating = true
+    let next
+    while (
+      (next = this.mockAccessPoints.find(s => s.update?.state === 'queued'))
+    ) {
+      next.update = { target, state: 'queued', stage: 'downloading' }
+      await pauseFor(2000)
+      for (const stage of ['sending', 'installing', 'restarting'] as const) {
+        next.update = { target, state: 'updating', stage }
+        await pauseFor(2000)
+      }
+      if (next.live) {
+        next.version = target
+        next.needsUpdate = false
+        next.dark = false
+        next.behind = false
+        delete next.update
+      } else {
+        next.update = { target, state: 'failed', message: 'out of contact' }
+      }
+    }
+    this.mockFleetUpdating = false
+  }
+
+  async accessPointCandidates(): Promise<AccessPointCandidate[]> {
+    await pauseFor(250)
+    return structuredClone(this.mockCandidates)
+  }
+
+  async accessPointAdoptionCode(): Promise<AdoptionCode> {
+    await pauseFor(100)
+    return {
+      waiting: false,
+      hasSticker: false,
+      code: null,
+      heardMain: false,
+      link: false,
+      internet: false,
+    }
+  }
+
+  async accessPointAdopt(
+    params: AccessPointAdopt,
+  ): Promise<AccessPointAdopted> {
+    await pauseFor(1500)
+    const candidate = this.mockCandidates.find(
+      c => c.address === params.address,
+    )
+    if (!candidate) throw new Error('no answer from that address within 5 s')
+    if (params.secret === 'wrong') {
+      throw new RpcError({
+        code: 7,
+        message: 'Incorrect Password',
+        data: { details: 'Wrong adoption code. 4 attempts left.' },
+      } as RPCErrorDetails)
+    }
+    this.mockCandidates = this.mockCandidates.filter(c => c !== candidate)
+    this.mockAccessPoints = this.mockAccessPoints
+      .filter(s => s.name !== params.name)
+      .concat({
+        name: params.name,
+        publicKey: candidate.accessPointKey,
+        mgmtAddress: `10.42.${this.mockAccessPoints.length + 2}.2`,
+        generationApplied: 0,
+        lastSeen: 0,
+        live: false,
+        ports: {},
+        clients: [],
+        version: '',
+        needsUpdate: false,
+        behind: false,
+        newer: false,
+      })
+    return {
+      name: params.name,
+      accessPointKey: candidate.accessPointKey,
+      interface: `ap_${params.name}`,
+    }
+  }
 
   private mockEthernet: EthernetConfig = {
     wan_ipv6: true,

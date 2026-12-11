@@ -144,7 +144,40 @@ export abstract class ApiService {
     params: RpcParamType<Api, 'backup.restore'>,
   ): Promise<BackupRestoreRes>
   abstract diagnosticsCreate(): Promise<DiagnosticsCreateRes>
+  abstract accessPointList(): Promise<AccessPoint[]>
+  abstract accessPointUnpair(params: { name: string }): Promise<null>
+  abstract accessPointSetPorts(params: AccessPointSetPorts): Promise<null>
+  abstract accessPointUpdate(params: AccessPointUpdate): Promise<string[]>
+  abstract accessPointCandidates(): Promise<AccessPointCandidate[]>
+  abstract accessPointAdopt(
+    params: AccessPointAdopt,
+  ): Promise<AccessPointAdopted>
+  abstract accessPointAdoptionCode(): Promise<AdoptionCode>
 }
+
+export type AdoptionCode = RpcReturnType<Api, 'access-point.adoption.code'>
+
+export type AccessPoint = RpcReturnType<Api, 'access-point.list'>[number]
+
+export type ApUpdateStage = NonNullable<
+  NonNullable<AccessPoint['update']>['stage']
+>
+
+export type AccessPointSetPorts = RpcParamType<Api, 'access-point.set-ports'>
+
+export type AccessPointUpdate = RpcParamType<Api, 'access-point.update'>
+
+export type AccessPointCandidate = RpcReturnType<
+  Api,
+  'access-point.adoption.candidates'
+>[number]
+
+export type AccessPointAdopt = RpcParamType<Api, 'access-point.adoption.adopt'>
+
+export type AccessPointAdopted = RpcReturnType<
+  Api,
+  'access-point.adoption.adopt'
+>
 
 export type BackupCreateRes = RpcReturnType<Api, 'backup.create'>
 

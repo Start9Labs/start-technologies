@@ -917,11 +917,12 @@ pub async fn delete<C: CtrlContext>(
 
     // Resolve the profile interface name before the retry loop so we can
     // use it for ifdown after dump_all succeeds (delete_config consumes the query).
-    let interface_name = {
+    let (interface_name, deleted_vlan) = {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
         let lookup = Lookup::parse(ctx.clone(), &cfgs)?;
-        lookup.resolve(&id)?.interface.clone()
+        let resolved = lookup.resolve(&id)?;
+        (resolved.interface.clone(), resolved.vlan_tag)
     };
     let wg_interface_name = format!("wg_{}", interface_name);
 
@@ -961,6 +962,11 @@ pub async fn delete<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                if let Err(e) = unassign_access_point_ports(deleted_vlan).await {
+                    tracing::error!(
+                        "Failed to unassign access point ports after profile delete: {e}"
+                    );
+                }
                 if ctx.effectful() {
                     // Regenerate SmartDNS config after UCI dump so the deleted
                     // profile's group is removed.
@@ -1005,6 +1011,29 @@ pub async fn delete<C: CtrlContext>(
             }
         }
     }
+}
+
+/// Unassigns every access point port on a deleted profile's VLAN. A profile
+/// that later takes the tag inherits none of them.
+async fn unassign_access_point_ports(vlan: u16) -> Result<(), Error> {
+    let _guard = crate::access_points::REGISTRY_LOCK.lock().await;
+    let mut registry = crate::access_points::load_registry();
+    if unassign_vlan_ports(&mut registry, vlan) {
+        crate::access_points::persist_registry(&registry).await?;
+    }
+    Ok(())
+}
+
+/// Returns whether any port was on the VLAN.
+fn unassign_vlan_ports(registry: &mut [crate::access_points::AccessPoint], vlan: u16) -> bool {
+    let mut changed = false;
+    for tag in registry.iter_mut().flat_map(|ap| ap.ports.values_mut()) {
+        if *tag == Some(vlan) {
+            *tag = None;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Returns the reservations and published ports deleted with the profile,
@@ -4025,6 +4054,30 @@ mod tests {
     use rpc_toolkit::Context;
 
     use super::*;
+
+    #[test]
+    fn deleting_a_profile_unassigns_only_its_access_point_ports() {
+        use crate::access_points::AccessPoint;
+        let ap = |name: &str, ports: &[(&str, Option<u16>)]| AccessPoint {
+            name: name.into(),
+            ports: ports.iter().map(|(p, t)| (p.to_string(), *t)).collect(),
+            ..Default::default()
+        };
+        let mut registry = vec![
+            ap(
+                "Den",
+                &[("eth0", Some(102)), ("eth2", Some(101)), ("eth3", None)],
+            ),
+            ap("Attic", &[("eth0", Some(102))]),
+        ];
+        assert!(unassign_vlan_ports(&mut registry, 102));
+        assert_eq!(
+            registry[0].ports,
+            ap("", &[("eth0", None), ("eth2", Some(101)), ("eth3", None)]).ports
+        );
+        assert_eq!(registry[1].ports, ap("", &[("eth0", None)]).ports);
+        assert!(!unassign_vlan_ports(&mut registry, 102));
+    }
 
     /// Write a network/dhcp/startwrt fixture, run the config half of the IPv6
     /// heal over it, and hand back what it changed plus the resulting files.

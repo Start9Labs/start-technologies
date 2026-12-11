@@ -27,7 +27,7 @@ A device plugged into the switch gets its profile from the switch port it is on,
 
 Everywhere else, StartWRT decides which profile a port belongs to. On a managed-switch port it hands that decision to the switch and trusts it. Before you decide anything, know the main ways this can go wrong and what stands in the way of each.
 
-- **Untagged traffic reaches the trunk.** Traffic that reaches the router without a lane number gets no address and no access. An ordinary laptop plugged straight into the trunk cable, or sending untagged traffic through a factory-reset switch, gets no connection.
+- **Untagged traffic reaches the trunk.** Traffic that reaches the router without a lane number gets no address and no access. The router keeps it for [StartWRT access points](#an-access-point-behind-the-switch), which must prove themselves before it answers them. An ordinary laptop plugged straight into the trunk cable, or sending untagged traffic through a factory-reset switch, gets no connection.
 
 - **Someone reaches a trunk cable.** A device configured to send VLAN-tagged traffic can choose any profile, Admin included, without logging in to the switch. Keep the router's trunk port and the switches' uplink and downlink ports and cables physically protected.
 
@@ -95,7 +95,7 @@ Decide everything in advance before you open the switch's settings. The example 
 
    Keep at least one Admin port, even if nothing lives on it permanently. It is where you plug in to manage the switch later. Keeping the uplink on port 1 and cables to other switches on the highest-numbered ports makes every switch in the house read the same way.
 
-1. Add two **parking** VLANs that no profile uses. These exist because many switches insist that every port is untagged in some VLAN; a VLAN the router does not carry makes that harmless. In the example, VLAN **4000** holds only the uplink and VLAN **4001** holds the unused ports. StartWRT numbers profile VLANs upward from 101, so choose high numbers that will never collide.
+1. Add two **parking** VLANs that no profile uses. These exist because many switches insist that every port is untagged in some VLAN; a VLAN the router does not carry makes that harmless. In the example, VLAN **4000** holds only the uplink, and later any [access point's](#an-access-point-behind-the-switch) port, and VLAN **4001** holds the unused ports. StartWRT numbers profile VLANs upward from 101, so choose high numbers that will never collide.
 
 1. Choose a fixed address for the switch's own settings page. It must be in the Admin subnet, `192.168.0.x` unless you changed the [LAN network block](lan.md), and outside the range the router hands out by DHCP, `.2` to `.199`. The router keeps `.200` to `.253` for the Admin profile's [Inbound VPN](inbound-vpn.md) clients and `.254` for its VPN server, so pick an address from `.200` to `.253` that no Admin VPN client holds yet. Counting down from `.250` keeps switches clear of VPN clients, which are given the lowest free address from `.200` up. The example uses `192.168.0.250`. The gateway is the router's Admin address, `192.168.0.1`. Once the switch is connected you will reserve this address for it in StartWRT, which keeps it from ever being given to a VPN client.
 
@@ -192,6 +192,26 @@ Everything a profile allows applies to the device as usual: its Internet access,
 
 - **Replacing an ordinary switch with a managed one.** Set up the new switch on its own, then test it on the first switch's downlink port with a short cable and a laptop, as in [Testing With a Laptop](#testing-with-a-laptop). For the swap, take the ordinary switch out before the other end of its cable goes onto the downlink port: a downlink port feeding an ordinary switch passes every profile's traffic, Admin included, to every device behind it. The devices behind the new switch stay offline until both ends of the cable are moved, so test only once both are done. If that cable is on a device port you want to turn into the downlink, move it to a spare port on the same profile first, convert the original port, and move the cable back during the swap.
 
+## An Access Point Behind the Switch
+
+A second StartWRT router can serve as an access point for this one: it broadcasts your Wi-Fi and carries your profiles on its own ports, and every setting it runs comes from this router. It can hang from a switch port instead of a router port. It needs one thing an ordinary device does not: the router and the access point find each other and stay in touch over plain, untagged traffic, which the switch has to carry between them. The uplink parking VLAN does that.
+
+1. **Pick a port for the access point** and set it up exactly like the uplink: tagged in every profile VLAN, untagged in the uplink parking VLAN, with that VLAN as its PVID. If it was an unused port, take it out of the unused parking VLAN and enable it. Nothing on the uplink changes. In the example, with the access point on port 7:
+
+   | VLAN ID | Purpose                  | Tagged | Untagged |
+   | ------- | ------------------------ | ------ | -------- |
+   | 1       | Admin                    | 1, 7   | 2, 3, 4  |
+   | 101     | Guests                   | 1, 7   | 6        |
+   | 102     | Family                   | 1, 7   | 5        |
+   | 4000    | Uplink and access points | –      | 1, 7     |
+   | 4001    | Unused ports             | –      | 8        |
+
+   Port 7's PVID is 4000. Check both tables against this, then save and download a new backup.
+
+1. **Connect the access point's WAN port to that switch port.** A new or factory-reset StartWRT router listens there for a main router; adopt it under `Points of Entry > Access Points` once it has started.
+
+Devices on the switch's own ports do not depend on the access point: they keep their connection while it restarts or is unplugged. The access point is the one that stops: if it loses contact with this router, it stops broadcasting and cuts its own ports until contact is back. When you add a profile later, tag its VLAN on the access point's port as well as on the uplink.
+
 ## If Something Is Wrong
 
 | What you see                                            | Likely cause                                                                                           | What to do                                                                                                                          |
@@ -203,6 +223,7 @@ Everything a profile allows applies to the device as usual: its Internet access,
 | Small things work but downloads and page loads stall    | A switch along the path is not passing full-size tagged packets                                        | Check for a "jumbo frame" or "frame size" setting on the switch; every 802.1Q switch should pass 1522-byte frames.                  |
 | The switch's settings page cannot be opened             | Your computer is on a profile that cannot reach Admin, or the switch's address is not what you planned | Plug into an Admin port. If the address is wrong, give your computer a fixed Admin-subnet address and look for the switch that way. |
 | Admin devices lose the router briefly after a power cut | The switch is on DHCP and fell back to the router's own address while the router was starting          | Give the switch a fixed address with DHCP off, and reserve that address on the Devices page.                                        |
+| An access point behind the switch never appears         | Its port is not untagged in the uplink parking VLAN, or its PVID is not that VLAN                      | Set the port up like the uplink, as in [An Access Point Behind the Switch](#an-access-point-behind-the-switch).                     |
 | The network crawls or stops after plugging in a cable   | A loop: two cables between the same boxes, or a cable from one switch port to another                  | Unplug the last cable you connected. Turn on loop protection and disable unused ports.                                              |
 
 ## Undoing It

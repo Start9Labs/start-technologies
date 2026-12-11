@@ -1,6 +1,50 @@
 // prettier-ignore
 /** Spanish help content (lazy-loaded on language switch). */
 const HELP_ES: Record<string, string> = {
+  '/access-points': `## Puntos de acceso
+
+Otros routers StartWRT adoptados como puntos de acceso amplían tu Wi-Fi y tus perfiles. Cada ajuste de un punto de acceso procede de este router: la red Wi-Fi y sus contraseñas, el país, los perfiles, sus asignaciones de puertos, la zona horaria y el acceso de administrador.
+
+### En espera de adopción
+
+Un router StartWRT nuevo o restablecido de fábrica aparece aquí cuando su puerto WAN está cableado a un puerto en **Delegar**, directamente o a través de un switch gestionado. Haz clic en **Adoptar**, dale un nombre corto e introduce la contraseña Wi-Fi de su etiqueta o el código de adopción que muestra su página de configuración.
+
+### Estado
+
+**En contacto** significa que atiende tu red. **Inactivo** significa que está en contacto pero con el Wi-Fi apagado y los puertos cortados: está arrancando, aplicando un cambio o necesita una actualización. **Sin contacto** significa que no responde desde hace unos 45 segundos, y apaga su Wi-Fi y corta sus puertos hasta que vuelve. \`Ajustes > Actividad\` registra cada interrupción, con su duración y su causa.
+
+### Puertos
+
+Elige un perfil para cada uno de sus puertos Ethernet, o **Apagado**. Su puerto WAN es el cable a este router y no se puede asignar.
+
+### Dispositivos
+
+Los dispositivos conectados a través de él, por perfil. En un punto de acceso sin contacto, las cifras son de la última vez que se vio.
+
+### Actualizaciones
+
+Un punto de acceso con un firmware más antiguo que este router muestra **Actualización disponible**. Uno demasiado antiguo para recibir los ajustes de este router muestra **Actualización necesaria** y permanece apagado hasta que se actualiza. Las actualizaciones se hacen de una en una, y la fila muestra cada etapa.
+
+### SSH
+
+Un punto de acceso acepta la contraseña de administrador y las claves SSH de este router. Solo se llega a él a través de este router: conéctate con \`ssh -J root@<dirección de este router> root@<dirección del punto de acceso>\`, usando la dirección que aparece bajo su nombre.
+
+### Eliminar
+
+Deja de atender y espera a ser adoptado de nuevo con el mismo código de adopción o con la contraseña Wi-Fi de su etiqueta. Para usarlo como router principal, restablécelo de fábrica.`,
+  '/access-points/dialog': `## Adoptar punto de acceso
+
+### Nombre
+
+Un nombre corto: hasta 11 letras minúsculas, dígitos y guiones. Aparece junto a los dispositivos conectados a través del punto de acceso, por ejemplo \`Wi-Fi 2.4GHz (garage)\`.
+
+### Retomar una configuración guardada
+
+Para sustituir un punto de acceso sin contacto, elige su nombre en **O retomar una configuración guardada**: el nuevo punto de acceso conserva ese nombre y sus asignaciones de puertos. Cualquier otro nombre adopta un punto de acceso nuevo. La línea junto a **Adoptar** indica qué ocurrirá.
+
+### Contraseña Wi-Fi de la etiqueta o código de adopción
+
+Introduce la contraseña Wi-Fi impresa en la etiqueta del router o, en una placa sin etiqueta, el código que muestra su página de configuración. Un router que ya fue punto de acceso conserva el código que tenía entonces; restablécelo de fábrica para que muestre uno nuevo. Cinco intentos fallidos pausan la adopción durante un minuto.`,
   '/devices': `## Dispositivos
 
 Consulta y gestiona todos los dispositivos de tu red. Los dispositivos en línea están conectados actualmente; los dispositivos sin conexión se han conectado antes pero no están activos ahora.

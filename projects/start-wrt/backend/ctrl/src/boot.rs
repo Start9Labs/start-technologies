@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 /// The daemon's own account of its run, kept across reboots.
 const RUN_STATE: &str = "/var/lib/startwrt/run-state";
@@ -12,6 +13,14 @@ const BOOT_LOGGED: &str = "/var/run/startwrt-boot-logged";
 pub(crate) async fn id() -> std::io::Result<String> {
     let id = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id").await?;
     Ok(id.trim().to_owned())
+}
+
+pub(crate) fn uptime() -> Duration {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,13 +67,14 @@ impl RunState {
     }
 }
 
-/// Logs `system.boot` on the daemon's first start in a boot, then marks the
-/// run as starting. An applied firmware update takes precedence over the
-/// recorded state.
-pub fn record_start(update_applied: bool) {
-    if let Some(summary) = start_at(Path::new(RUN_STATE), Path::new(BOOT_LOGGED), update_applied) {
-        crate::activity::log("system", "boot", true, &summary, None);
-    }
+/// Marks the run as starting. Returns whether this is the first start since boot.
+pub fn record_start(update_applied: bool) -> bool {
+    let Some(summary) = start_at(Path::new(RUN_STATE), Path::new(BOOT_LOGGED), update_applied)
+    else {
+        return false;
+    };
+    crate::activity::log("system", "boot", true, &summary, None);
+    true
 }
 
 /// Marks the run as fully started.

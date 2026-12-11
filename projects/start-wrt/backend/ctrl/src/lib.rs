@@ -2,15 +2,21 @@ pub mod error;
 pub mod invoke;
 pub mod prelude;
 
+pub mod access_points;
 pub mod activity;
+pub mod adoption;
+pub mod ap;
 pub mod auth;
+pub mod backhaul;
 pub mod backup;
 pub mod bins;
 pub mod boot;
 pub mod boot0;
+pub mod bridge_filters;
 pub mod captive;
 pub mod config_check;
 pub mod continuations;
+pub mod control;
 pub mod device_ident;
 pub mod device_names;
 pub mod devices;
@@ -24,13 +30,16 @@ pub mod exec;
 pub mod fdl_button;
 pub mod files;
 pub mod flash;
+pub mod fleet_update;
 pub mod http_redirect;
 pub mod init;
 pub mod ipv6_tracker;
 pub mod lan;
 pub mod lan_guard;
+pub mod liveness;
 pub mod logs;
 pub mod luci_proxy;
+pub mod mgmt_tunnel;
 pub mod migrate;
 pub mod peer;
 pub mod permissions;
@@ -48,6 +57,7 @@ pub mod ssh_keys;
 pub mod ssh_sessions;
 pub mod ssl;
 pub mod subnets;
+pub mod sync;
 pub mod system;
 pub mod tls;
 pub mod trunk;
@@ -588,6 +598,7 @@ pub fn main_api<C: CtrlContext + Clone>() -> ParentHandler<C> {
         .subcommand("lan", lan::lan::<C>())
         .subcommand("published-ports", published_ports::published_ports::<C>())
         .subcommand("ssh-keys", ssh_keys::ssh_keys::<C>())
+        .subcommand("access-point", access_points::access_point::<C>())
         .subcommand("activity", activity::activity::<C>())
         .subcommand("backup", backup::backup::<C>())
         .subcommand("diagnostics", diagnostics::diagnostics::<C>())
@@ -613,6 +624,21 @@ pub async fn run_quiet_async(
         .spawn()?
         .wait()
         .await
+}
+
+pub(crate) async fn run_quiet_checked(
+    cmd: &mut tokio::process::Command,
+    kind: ErrorKind,
+) -> Result<(), Error> {
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+    let status = run_quiet_async(cmd)
+        .await
+        .map_err(|e| Error::new(eyre!("{program}: {e}"), kind))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::new(eyre!("{program}: {status}"), kind))
+    }
 }
 
 /// Make odhcpd re-read its config, and give it a moment to act on the change,
