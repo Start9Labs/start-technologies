@@ -13,10 +13,6 @@ import {
   TuiTitle,
 } from '@taiga-ui/core'
 import {
-  fill,
-  provideTranslatedValidationErrors,
-} from 'src/app/i18n/validation-errors'
-import {
   TuiChevron,
   TuiDataListWrapper,
   TuiFiles,
@@ -25,11 +21,25 @@ import {
 } from '@taiga-ui/kit'
 import { TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
-import { filter, map, startWith, switchMap } from 'rxjs'
+import {
+  catchError,
+  defer,
+  EMPTY,
+  map,
+  merge,
+  startWith,
+  switchMap,
+} from 'rxjs'
+
+import { DnsList } from 'src/app/components/dns-list'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
-import { DnsList } from 'src/app/components/dns-list'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import {
+  fill,
+  provideTranslatedValidationErrors,
+} from 'src/app/i18n/validation-errors'
+import { OutboundVpnCreateRequest } from 'src/app/services/api/api.service'
 import {
   fillDnsList,
   plainServers,
@@ -39,17 +49,10 @@ import {
 } from 'src/app/utils/dns'
 import {
   AddClientDialogData,
-  allTraffic,
-  configAllowedIps,
-  configDnsServers,
-  configHasIpv4,
-  configHasIpv6,
-  fileExtensionValidator,
   getAddOutboundVpnForm,
   OUTBOUND_VALIDATION_ERRORS,
-  restrictsTraffic,
-  withAllowedIps,
 } from './utils'
+import { readWireGuardDraft } from './wireguard-config'
 
 @Component({
   template: `
@@ -80,8 +83,8 @@ import {
             </div>
           </ng-template>
         </label>
+        <tui-error [formControl]="file" />
       }
-      <tui-error [formControl]="file" />
       <tui-textfield>
         <label tuiLabel>{{ 'WireGuard config' | i18n }}</label>
         <textarea
@@ -95,10 +98,10 @@ import {
         ></textarea>
       </tui-textfield>
       <tui-error formControlName="config" />
-      @if (restricted()) {
+      @if (restriction(); as warning) {
         <div tuiNotification appearance="warning" tuiAnimated>
           <div tuiTitle>
-            {{ restrictedTitle() }}
+            <b>{{ warning.title }}</b>
             <div tuiSubtitle>
               {{
                 "Profiles routed through this VPN can't reach the rest of the internet."
@@ -111,7 +114,7 @@ import {
             type="button"
             size="s"
             appearance="secondary"
-            (click)="allowAll()"
+            (click)="form.controls.config.setValue(warning.routeAll())"
           >
             {{ 'Route all traffic through this VPN' | i18n }}
           </button>
@@ -171,9 +174,10 @@ import {
 })
 class AddClient {
   private readonly i18n = inject(i18nPipe)
-  protected readonly context =
-    injectContext<TuiDialogContext<any, AddClientDialogData>>()
   private readonly builder = inject(NonNullableFormBuilder)
+  protected readonly context = injectContext<
+    TuiDialogContext<OutboundVpnCreateRequest, AddClientDialogData>
+  >()
   protected readonly form = getAddOutboundVpnForm(
     this.builder,
     this.context.data.existingLabels,
@@ -184,10 +188,7 @@ class AddClient {
     { initialValue: true },
   )
 
-  protected readonly file = this.builder.control<File | null>(
-    null,
-    fileExtensionValidator(['conf']),
-  )
+  protected readonly file = this.builder.control<File | null>(null)
   protected readonly placeholder =
     '[Interface]\nPrivateKey = …\nAddress = …\n\n[Peer]\nPublicKey = …\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = …'
 
@@ -198,33 +199,67 @@ class AddClient {
     { requireSync: true },
   )
 
-  protected readonly ipv4 = computed(
-    () => !this.config() || configHasIpv4(this.config()),
-  )
-  private readonly ipv6 = computed(() => configHasIpv6(this.config()))
-  private readonly allowedIps = computed(() => configAllowedIps(this.config()))
-  protected readonly restricted = computed(
-    () =>
-      restrictsTraffic(this.allowedIps(), this.ipv4(), this.ipv6()) &&
-      this.form.controls.config.valid,
-  )
-  protected readonly restrictedTitle = computed(() =>
-    fill(this.i18n.transform('This VPN carries only {ranges}'), {
-      ranges: this.allowedIps().join(', ') || '—',
+  private readonly draft = computed(() => readWireGuardDraft(this.config()))
+  protected readonly ipv4 = computed(() => this.draft()?.preferIpv4 ?? true)
+  protected readonly restriction = computed(() => {
+    const restriction = this.draft()?.routingRestriction()
+    if (!restriction) return null
+    const ranges = restriction.allowedIps.join(', ')
+    return {
+      title: ranges
+        ? fill(this.i18n.transform('This VPN carries only {ranges}'), { ranges })
+        : this.i18n.transform('This VPN has no allowed destinations'),
+      routeAll: restriction.routeAll,
+    }
+  })
+
+  // Preserves DNS edits while the imported servers and fallback stay unchanged.
+  private readonly dnsSeed = computed(
+    (servers = this.draft()?.dnsServers ?? []) => ({
+      servers,
+      ipv4: !servers.length && this.ipv4(),
     }),
-  )
-  /** The servers that the config's `DNS =` line names, as a key that changes only with them. */
-  private readonly dnsSeed = computed(() =>
-    JSON.stringify([configDnsServers(this.config()), this.ipv4()]),
+    {
+      equal: (a, b) =>
+        a.ipv4 === b.ipv4 &&
+        a.servers.length === b.servers.length &&
+        a.servers.every((server, index) => server === b.servers[index]),
+    },
   )
 
-  // Translates the 'Internet' option; user VPN labels pass through unchanged.
+  // Editing the draft cancels the read and clears the file selection.
+  private readonly fileImport = merge(
+    this.file.valueChanges,
+    this.form.controls.config.valueChanges.pipe(map(() => null)),
+  )
+    .pipe(
+      switchMap(file => {
+        if (!file) {
+          if (this.file.value) this.file.reset()
+          return EMPTY
+        }
+        this.file.markAsTouched()
+        if (!this.file.valid) return EMPTY
+        return defer(() => file.text()).pipe(
+          catchError(() => {
+            this.file.setErrors({ unreadableFile: true })
+            return EMPTY
+          }),
+        )
+      }),
+      takeUntilDestroyed(),
+    )
+    .subscribe(text => {
+      this.form.controls.config.setValue(text)
+      this.form.controls.config.markAsTouched()
+    })
+
   protected readonly stringifyTarget = (v: string): string =>
     this.i18n.transform(v)
 
   constructor() {
     effect(() => {
-      const [servers, ipv4] = JSON.parse(this.dnsSeed()) as [string[], boolean]
+      const { servers, ipv4 } = this.dnsSeed()
       fillDnsList(
         this.builder,
         this.form.controls.dns,
@@ -232,24 +267,6 @@ class AddClient {
         'custom',
       )
     })
-    this.file.valueChanges
-      .pipe(
-        filter((file): file is File => !!file && this.file.valid),
-        switchMap(file => file.text()),
-        takeUntilDestroyed(),
-      )
-      .subscribe(text => {
-        this.form.controls.config.setValue(text)
-        this.form.controls.config.markAsTouched()
-        this.file.reset()
-      })
-  }
-
-  protected allowAll() {
-    const control = this.form.controls.config
-    control.setValue(
-      withAllowedIps(control.value, allTraffic(this.ipv4(), this.ipv6())),
-    )
   }
 
   protected save(): void {

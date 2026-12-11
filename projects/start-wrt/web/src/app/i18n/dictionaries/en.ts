@@ -654,4 +654,6 @@ export const ENGLISH: Record<string, number> = {
   'MTU must be at most 1500': 709,
   'This doesn’t look like a WireGuard config': 710,
   'OpenVPN configs aren’t supported — only WireGuard': 711,
+  'This VPN has no allowed destinations': 712,
+  'The file is too large': 713,
 }

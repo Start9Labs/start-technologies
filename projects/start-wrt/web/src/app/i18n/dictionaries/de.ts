@@ -649,4 +649,6 @@ export default {
   709: 'Die MTU darf höchstens 1500 betragen',
   710: 'Das sieht nicht nach einer WireGuard-Konfiguration aus',
   711: 'OpenVPN-Konfigurationen werden nicht unterstützt – nur WireGuard',
+  712: 'Dieses VPN hat keine erlaubten Ziele',
+  713: 'Die Datei ist zu groß',
 } satisfies i18n

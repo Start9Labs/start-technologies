@@ -1657,8 +1657,12 @@ struct OutboundVpnCreateResponse {
 // it requires `[Interface]` + `[Peer]` headers, a valid PrivateKey/PublicKey
 // (base64 32-byte), at least one interface `Address`, and a peer `Endpoint`.
 // OpenVPN configs (no INI headers) are rejected with an OpenVPN-specific
-// message. The web UI mirrors this with an async file-content check before
-// submit, but the backend is the authoritative gate.
+// message. Add VPN checks the draft's format before submit; the backend is
+// authoritative.
+//
+// In [Interface], the last Address and DNS directives apply. In [Peer], the
+// last AllowedIPs directive applies to the stored peer. With no AllowedIPs,
+// that peer has no destinations.
 //
 // `target` must be "Internet" or an existing VPN's label (else InvalidValue),
 // must not close a chain cycle (VpnChainCycle), and must not name a VPN that

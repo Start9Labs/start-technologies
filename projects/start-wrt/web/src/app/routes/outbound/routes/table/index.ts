@@ -10,7 +10,10 @@ import { filter } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { ADD_CLIENT } from 'src/app/routes/outbound/dialog'
 import { OutboundService } from 'src/app/routes/outbound/service'
-import { OutboundVpn } from 'src/app/services/api/api.service'
+import {
+  OutboundVpn,
+  OutboundVpnCreateRequest,
+} from 'src/app/services/api/api.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { fill } from 'src/app/i18n/validation-errors'
 
@@ -168,12 +171,10 @@ export default class OutboundTable {
     }
 
     this.dialogs
-      .open<any>(ADD_CLIENT, {
+      .open<OutboundVpnCreateRequest>(ADD_CLIENT, {
         label: this.i18n.transform('Add Outbound VPN'),
         data,
       })
-      .subscribe(async ({ label, target, config, dns }) => {
-        await this.service.create({ label, target, config, dns })
-      })
+      .subscribe(result => this.service.create(result))
   }
 }
