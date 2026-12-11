@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use hickory_net::h2::HttpsClientStream;
-use hickory_net::proto::op::{DnsRequest, DnsRequestOptions, Message};
+use hickory_net::proto::op::{DnsRequest, DnsRequestOptions, DnsResponse, Message};
 use hickory_net::tcp::TcpClientStream;
 use hickory_net::tls::{client_config, tls_exchange};
-use hickory_net::udp::UdpClientStream;
+use hickory_net::udp::{UdpClientStream, MAX_RECEIVE_BUFFER_SIZE};
 use hickory_net::xfer::{DnsExchange, FirstAnswer};
 use hickory_net::{DnsHandle, NetError};
 use rustls::pki_types::ServerName;
@@ -16,13 +16,16 @@ use crate::config::{Server, Transport};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
+type StreamExchange = Arc<DnsExchange<BoundProvider>>;
+
 /// One configured server, with the connection that it reuses between queries.
 pub struct Upstream {
     pub server: Server,
     provider: BoundProvider,
     tls: Arc<ClientConfig>,
     udp: Option<DnsExchange<BoundProvider>>,
-    stream: Mutex<Option<DnsExchange<BoundProvider>>>,
+    /// The lock covers connection setup, not DNS sends.
+    stream: Mutex<Option<StreamExchange>>,
 }
 
 impl Upstream {
@@ -42,42 +45,56 @@ impl Upstream {
         }
     }
 
-    /// Sends `query` and returns the answer's wire bytes, carrying the query's ID.
-    pub async fn exchange(&self, query: &Message) -> Result<Vec<u8>, Error> {
-        let mut answer = match &self.udp {
-            Some(udp) => {
-                let answer = send(udp, query).await?;
-                if answer.get(2).is_some_and(|flags| flags & 0x02 != 0) {
-                    self.send_stream(query).await?
-                } else {
-                    answer
-                }
+    /// An upstream reply with its decoded metadata and original wire bytes.
+    pub async fn exchange(&self, query: &Message) -> Result<DnsResponse, Error> {
+        if let Some(udp) = &self.udp {
+            let mut udp_query = query.clone();
+            if let Some(edns) = &mut udp_query.edns {
+                edns.set_max_payload(edns.max_payload().min(MAX_RECEIVE_BUFFER_SIZE as u16));
             }
-            None => self.send_stream(query).await?,
-        };
-        let id = query.metadata.id.to_be_bytes();
-        match answer.get_mut(..2) {
-            Some(header) => header.copy_from_slice(&id),
-            None => return Err("answer shorter than an ID".into()),
+            let answer = send(udp, udp_query).await?;
+            if !answer.metadata.truncation {
+                return Ok(answer);
+            }
         }
-        Ok(answer)
+        self.send_stream(query).await
     }
 
-    async fn send_stream(&self, query: &Message) -> Result<Vec<u8>, Error> {
-        let reused = self.stream.lock().await.clone();
-        if let Some(exchange) = reused {
-            match send(&exchange, query).await {
-                Ok(answer) => return Ok(answer),
-                // The server may have closed the idle connection.
-                Err(_) => {
-                    self.stream.lock().await.take();
-                }
+    async fn send_stream(&self, query: &Message) -> Result<DnsResponse, Error> {
+        let (exchange, reused) = self.stream().await?;
+        match self.send_on_stream(&exchange, query).await {
+            Err(_) if reused => {
+                let (exchange, _) = self.stream().await?;
+                Ok(self.send_on_stream(&exchange, query).await?)
             }
+            result => Ok(result?),
         }
-        let exchange = self.connect().await?;
-        let result = send(&exchange, query).await;
-        if result.is_ok() {
-            *self.stream.lock().await = Some(exchange);
+    }
+
+    async fn stream(&self) -> Result<(StreamExchange, bool), Error> {
+        let mut current = self.stream.lock().await;
+        if let Some(exchange) = current.as_ref() {
+            return Ok((exchange.clone(), true));
+        }
+        let exchange = Arc::new(self.connect().await?);
+        *current = Some(exchange.clone());
+        Ok((exchange, false))
+    }
+
+    async fn send_on_stream(
+        &self,
+        exchange: &StreamExchange,
+        query: &Message,
+    ) -> Result<DnsResponse, NetError> {
+        let result = send(exchange, query.clone()).await;
+        if result.is_err() {
+            let mut current = self.stream.lock().await;
+            if current
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(cached, exchange))
+            {
+                *current = None;
+            }
         }
         result
     }
@@ -110,12 +127,10 @@ pub fn tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     Ok(Arc::new(client_config()?))
 }
 
-async fn send(exchange: &DnsExchange<BoundProvider>, query: &Message) -> Result<Vec<u8>, Error> {
-    let request = DnsRequest::new(query.clone(), DnsRequestOptions::default());
-    let answer = exchange
-        .send(request)
-        .first_answer()
-        .await
-        .map_err(|e: NetError| Box::new(e) as Error)?;
-    Ok(answer.into_buffer())
+async fn send(
+    exchange: &DnsExchange<BoundProvider>,
+    query: Message,
+) -> Result<DnsResponse, NetError> {
+    let request = DnsRequest::new(query, DnsRequestOptions::default());
+    exchange.send(request).first_answer().await
 }

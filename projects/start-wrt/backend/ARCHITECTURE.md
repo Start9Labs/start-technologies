@@ -318,7 +318,7 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 
 ## DNS forwarder (dnsfwd)
 
-`startwrt-dnsfwd <config.json>` answers DNS on one loopback address over UDP and TCP and forwards each query to the servers that the JSON file lists, over plain DNS, DNS over TLS or DNS over HTTPS. It has no `start-core` dependency and builds in its own cargo invocation, so its dependency features never reach `startwrt`.
+`startwrt-dnsfwd <config.json>` answers DNS on one loopback address and fixed port over UDP and TCP. It forwards queries to the configured servers over plain DNS, DNS over TLS or DNS over HTTPS. It has no `start-core` dependency and builds in its own Cargo invocation to isolate the forwarder's dependency features from `startwrt`.
 
 | Module        | Holds                                                                                                                          |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -326,10 +326,10 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 | `listen.rs`   | The UDP and TCP listeners                                                                                                      |
 | `lib.rs`      | `Forwarder::answer`: decodes a query, picks the answer, writes SERVFAIL, FORMERR and truncated replies itself                  |
 | `methods.rs`  | `fastest` (every server at once), `in_order`, and `random` (a shuffled `in_order`), each with per-server timeouts              |
-| `upstream.rs` | One hickory-net exchange per server; plain DNS retries a truncated UDP answer over TCP; every answer gets the client's ID back |
+| `upstream.rs` | Hickory exchanges: UDP with TCP fallback for plain DNS, and one reusable connection per stream transport                       |
 | `bind.rs`     | `BoundProvider`, the hickory `RuntimeProvider` that binds every upstream socket to the configured interface                    |
 
-A query reaches the servers with its flags and EDNS record intact. NOERROR and NXDOMAIN are final; any other answer, an error or a timeout moves on to the next server. When no server gives a final answer, the client gets the last answer received, else SERVFAIL. A missing interface fails the socket, so nothing is sent unbound.
+Queries retain their flags and EDNS options. Plain DNS caps the advertised upstream UDP payload to its receive buffer. Replies carry the client's ID. NOERROR and NXDOMAIN are final; any other answer, an error or a timeout moves on to the next server. When no server gives a final answer, the client gets the last answer received, else SERVFAIL. A configured interface is mandatory for every upstream socket; a failed bind prevents the query from going out on that socket.
 
 ## Error Types
 

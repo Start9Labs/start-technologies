@@ -2,27 +2,37 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use hickory_net::runtime::iocompat::AsyncIoTokioAsStd;
 use hickory_net::runtime::{RuntimeProvider, TokioHandle, TokioRuntimeProvider, TokioTime};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
-/// Opens every upstream socket bound to one network device, or unbound without one.
+use crate::config::InterfaceName;
+
+/// Opens each upstream socket on the configured device. A failed bind fails the socket.
 #[derive(Clone, Default)]
 pub struct BoundProvider {
     runtime: TokioRuntimeProvider,
-    device: Option<Arc<str>>,
+    device: Option<InterfaceName>,
 }
 
 impl BoundProvider {
-    pub fn new(device: Option<&str>) -> Self {
+    pub fn new(device: Option<InterfaceName>) -> Self {
         Self {
             runtime: TokioRuntimeProvider::new(),
-            device: device.map(Arc::from),
+            device,
         }
+    }
+
+    fn socket(&self, addr: SocketAddr, kind: Type) -> io::Result<Socket> {
+        let socket = Socket::new(Domain::for_address(addr), kind, None)?;
+        if let Some(device) = &self.device {
+            socket.bind_device(Some(device.as_bytes()))?;
+        }
+        socket.set_nonblocking(true)?;
+        Ok(socket)
     }
 }
 
@@ -44,20 +54,14 @@ impl RuntimeProvider for BoundProvider {
         bind_addr: Option<SocketAddr>,
         timeout: Option<Duration>,
     ) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Tcp>>>> {
-        let device = self.device.clone();
+        let provider = self.clone();
         Box::pin(async move {
-            let socket = if server_addr.is_ipv4() {
-                TcpSocket::new_v4()?
-            } else {
-                TcpSocket::new_v6()?
-            };
-            if let Some(device) = &device {
-                socket.bind_device(Some(device.as_bytes()))?;
-            }
+            let socket = provider.socket(server_addr, Type::STREAM)?;
             if let Some(bind_addr) = bind_addr {
-                socket.bind(bind_addr)?;
+                socket.bind(&bind_addr.into())?;
             }
-            socket.set_nodelay(true)?;
+            socket.set_tcp_nodelay(true)?;
+            let socket = TcpSocket::from_std_stream(socket.into());
             match tokio::time::timeout(
                 timeout.unwrap_or(CONNECT_TIMEOUT),
                 socket.connect(server_addr),
@@ -75,17 +79,9 @@ impl RuntimeProvider for BoundProvider {
         local_addr: SocketAddr,
         _server_addr: SocketAddr,
     ) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Udp>>>> {
-        let device = self.device.clone();
+        let provider = self.clone();
         Box::pin(async move {
-            let socket = Socket::new(
-                Domain::for_address(local_addr),
-                Type::DGRAM,
-                Some(Protocol::UDP),
-            )?;
-            if let Some(device) = &device {
-                socket.bind_device(Some(device.as_bytes()))?;
-            }
-            socket.set_nonblocking(true)?;
+            let socket = provider.socket(local_addr, Type::DGRAM)?;
             socket.bind(&local_addr.into())?;
             UdpSocket::from_std(socket.into())
         })

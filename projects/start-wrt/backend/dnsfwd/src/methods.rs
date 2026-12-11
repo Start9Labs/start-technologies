@@ -1,13 +1,16 @@
-use futures_util::stream::{FuturesUnordered, StreamExt};
-use hickory_net::proto::op::Message;
+use std::future::ready;
+use std::pin::pin;
+
+use futures_util::stream::{self, FuturesUnordered, Stream, StreamExt};
+use hickory_net::proto::op::{DnsResponse, Message, ResponseCode};
 use rand::seq::SliceRandom;
 use tracing::debug;
 
 use crate::config::Method;
 use crate::upstream::Upstream;
 
-/// The first final answer that `method` gets, else the last answer of any kind.
-pub async fn resolve(upstreams: &[Upstream], method: Method, query: &Message) -> Option<Vec<u8>> {
+/// The first final answer, else the last answer received.
+pub async fn resolve(upstreams: &[Upstream], method: Method, query: &Message) -> Option<DnsResponse> {
     match method {
         Method::InOrder => in_order(upstreams.iter(), query).await,
         Method::Random => {
@@ -16,17 +19,9 @@ pub async fn resolve(upstreams: &[Upstream], method: Method, query: &Message) ->
             in_order(shuffled.into_iter(), query).await
         }
         Method::Fastest => {
-            let mut pending: FuturesUnordered<_> =
+            let pending: FuturesUnordered<_> =
                 upstreams.iter().map(|u| attempt(u, query)).collect();
-            let mut fallback = None;
-            while let Some(answer) = pending.next().await {
-                match answer {
-                    Some(answer) if is_final(&answer) => return Some(answer),
-                    Some(answer) => fallback = Some(answer),
-                    None => {}
-                }
-            }
-            fallback
+            select_answer(pending).await
         }
     }
 }
@@ -34,19 +29,26 @@ pub async fn resolve(upstreams: &[Upstream], method: Method, query: &Message) ->
 async fn in_order<'a>(
     upstreams: impl Iterator<Item = &'a Upstream>,
     query: &Message,
-) -> Option<Vec<u8>> {
+) -> Option<DnsResponse> {
+    select_answer(stream::iter(upstreams).then(|upstream| attempt(upstream, query))).await
+}
+
+async fn select_answer(answers: impl Stream<Item = Option<DnsResponse>>) -> Option<DnsResponse> {
+    let mut answers = pin!(answers.filter_map(ready));
     let mut fallback = None;
-    for upstream in upstreams {
-        match attempt(upstream, query).await {
-            Some(answer) if is_final(&answer) => return Some(answer),
-            Some(answer) => fallback = Some(answer),
-            None => {}
+    while let Some(answer) = answers.next().await {
+        if matches!(
+            answer.metadata.response_code,
+            ResponseCode::NoError | ResponseCode::NXDomain
+        ) {
+            return Some(answer);
         }
+        fallback = Some(answer);
     }
     fallback
 }
 
-async fn attempt(upstream: &Upstream, query: &Message) -> Option<Vec<u8>> {
+async fn attempt(upstream: &Upstream, query: &Message) -> Option<DnsResponse> {
     let addr = upstream.server.socket_addr();
     match tokio::time::timeout(upstream.server.timeout(), upstream.exchange(query)).await {
         Ok(Ok(answer)) => Some(answer),
@@ -59,9 +61,4 @@ async fn attempt(upstream: &Upstream, query: &Message) -> Option<Vec<u8>> {
             None
         }
     }
-}
-
-/// NOERROR and NXDOMAIN end the search; every other code tries the next server.
-fn is_final(answer: &[u8]) -> bool {
-    matches!(answer.get(3).map(|flags| flags & 0x0F), Some(0 | 3))
 }

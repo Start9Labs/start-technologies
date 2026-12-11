@@ -1,5 +1,5 @@
-//! A DNS forwarder for one StartWRT profile: it answers on a loopback port and forwards each
-//! query unchanged to the profile's servers, over sockets bound to the profile's interface.
+//! A loopback DNS forwarder for one StartWRT profile. Upstream sockets use the profile's
+//! interface when configured.
 
 mod bind;
 pub mod config;
@@ -9,11 +9,12 @@ mod upstream;
 
 use hickory_net::proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
 
-pub use crate::bind::BoundProvider;
+use crate::bind::BoundProvider;
 use crate::config::{Config, Method};
 pub use crate::listen::serve;
 use crate::upstream::{tls_config, Error, Upstream};
 
+/// The upstream policy and connections for one profile.
 pub struct Forwarder {
     upstreams: Vec<Upstream>,
     method: Method,
@@ -24,7 +25,7 @@ const EDNS_PAYLOAD: u16 = 1232;
 
 impl Forwarder {
     pub fn new(config: &Config) -> Result<Self, Error> {
-        let provider = BoundProvider::new(config.interface.as_deref());
+        let provider = BoundProvider::new(config.interface.clone());
         let tls = tls_config()?;
         Ok(Self {
             upstreams: config
@@ -36,7 +37,7 @@ impl Forwarder {
         })
     }
 
-    /// The reply to one query, or `None` for a message that gets no reply.
+    /// Reply bytes for a query. DNS responses are ignored.
     pub async fn answer(&self, query: &[u8], udp: bool) -> Option<Vec<u8>> {
         let query = match Message::from_vec(query) {
             Ok(query) => query,
@@ -54,10 +55,12 @@ impl Forwarder {
             Some(answer) => answer,
             None => return reply(&query, ResponseCode::ServFail, false),
         };
-        if udp && answer.len() > usize::from(query.max_payload()) {
-            return reply(&query, ResponseCode::NoError, true);
+        if udp && answer.as_buffer().len() > usize::from(query.max_payload()) {
+            return reply(&query, answer.metadata.response_code, true);
         }
-        Some(answer)
+        let mut bytes = answer.into_buffer();
+        bytes[..2].copy_from_slice(&query.metadata.id.to_be_bytes());
+        Some(bytes)
     }
 }
 

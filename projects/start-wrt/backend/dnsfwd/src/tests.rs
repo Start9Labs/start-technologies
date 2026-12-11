@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use hickory_net::proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use crate::config::{Config, Method, Server, Transport};
+use crate::config::{Config, InterfaceName, Method, Server, Transport};
 use crate::Forwarder;
 
 #[derive(Clone, Default)]
@@ -19,8 +20,7 @@ struct Behavior {
     rcode: Option<ResponseCode>,
     delay: Duration,
     silent: bool,
-    /// Answers with enough records to exceed 512 bytes.
-    big: bool,
+    txt_records: usize,
     /// Answers over UDP with the TC bit and no records.
     truncate_udp: bool,
     /// Closes each TCP connection after its first answer.
@@ -33,6 +33,7 @@ type Log = Arc<Mutex<Vec<(Message, bool)>>>;
 struct Mock {
     addr: SocketAddr,
     queries: Log,
+    tcp_connections: Arc<AtomicUsize>,
 }
 
 impl Mock {
@@ -41,6 +42,7 @@ impl Mock {
         let addr = udp.local_addr().unwrap();
         let tcp = TcpListener::bind(addr).await.unwrap();
         let queries = Arc::new(Mutex::new(Vec::new()));
+        let tcp_connections = Arc::new(AtomicUsize::new(0));
         let state = Arc::new((behavior, queries.clone()));
 
         let udp_state = state.clone();
@@ -57,8 +59,10 @@ impl Mock {
                 });
             }
         });
+        let accepted = tcp_connections.clone();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = tcp.accept().await {
+                accepted.fetch_add(1, Ordering::Relaxed);
                 let state = state.clone();
                 tokio::spawn(async move {
                     loop {
@@ -82,7 +86,11 @@ impl Mock {
                 });
             }
         });
-        Self { addr, queries }
+        Self {
+            addr,
+            queries,
+            tcp_connections,
+        }
     }
 
     fn queries(&self) -> Vec<(Message, bool)> {
@@ -115,6 +123,9 @@ async fn respond(
     let mut reply = Message::response(query.metadata.id, OpCode::Query);
     reply.queries = query.queries.clone();
     reply.metadata.response_code = behavior.rcode.unwrap_or(ResponseCode::NoError);
+    if reply.metadata.response_code.high() != 0 {
+        reply.edns = Some(Edns::new());
+    }
     let name = query.queries[0].name().clone();
     if behavior.truncate_udp && !tcp {
         reply.metadata.truncation = true;
@@ -123,13 +134,11 @@ async fn respond(
         reply
             .answers
             .push(Record::from_rdata(name.clone(), 60, RData::A(A(marker))));
-        if behavior.big {
-            for _ in 0..8 {
-                let txt = TXT::new(vec!["x".repeat(100)]);
-                reply
-                    .answers
-                    .push(Record::from_rdata(name.clone(), 60, RData::TXT(txt)));
-            }
+        for _ in 0..behavior.txt_records {
+            let txt = TXT::new(vec!["x".repeat(100)]);
+            reply
+                .answers
+                .push(Record::from_rdata(name.clone(), 60, RData::TXT(txt)));
         }
     }
     let bytes = reply.to_vec().unwrap();
@@ -155,7 +164,7 @@ fn query(id: u16) -> Message {
 fn forwarder(method: Method, interface: Option<&str>, servers: Vec<Server>) -> Forwarder {
     Forwarder::new(&Config {
         listen: "127.0.0.1:0".parse().unwrap(),
-        interface: interface.map(String::from),
+        interface: interface.map(|name| InterfaceName::try_from(name.to_owned()).unwrap()),
         method,
         servers,
     })
@@ -254,6 +263,28 @@ async fn in_order_skips_silent_and_failing_servers_and_stops_at_nxdomain() {
 }
 
 #[tokio::test]
+async fn an_extended_error_code_is_not_a_final_answer() {
+    let bad_version = Mock::spawn(Behavior {
+        rcode: Some(ResponseCode::BADVERS),
+        ..Default::default()
+    })
+    .await;
+    let healthy = Mock::spawn(Behavior {
+        marker: 2,
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(
+        Method::InOrder,
+        None,
+        vec![bad_version.server(1000), healthy.server(1000)],
+    );
+    let reply = ask(&forwarder, &query(8), true).await;
+    assert_eq!(marker(&reply), Some(2));
+    assert_eq!(bad_version.queries().len(), 1);
+}
+
+#[tokio::test]
 async fn random_reaches_every_server() {
     let mut mocks = Vec::new();
     for marker in 1..=3 {
@@ -349,7 +380,7 @@ async fn failing_servers_give_servfail_or_their_last_answer() {
 async fn oversized_udp_answers_are_truncated_for_the_client() {
     let mock = Mock::spawn(Behavior {
         marker: 1,
-        big: true,
+        txt_records: 8,
         ..Default::default()
     })
     .await;
@@ -371,6 +402,25 @@ async fn oversized_udp_answers_are_truncated_for_the_client() {
 }
 
 #[tokio::test]
+async fn an_answer_larger_than_the_upstream_udp_buffer_reaches_the_client() {
+    let mock = Mock::spawn(Behavior {
+        marker: 5,
+        txt_records: 48,
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(Method::InOrder, None, vec![mock.server(1000)]);
+    let mut query = query(14);
+    query.edns.as_mut().unwrap().set_max_payload(8192);
+
+    let reply = ask(&forwarder, &query, true).await;
+    assert!(!reply.metadata.truncation);
+    assert_eq!(reply.answers.len(), 49);
+    let transports: Vec<_> = mock.queries().into_iter().map(|(_, tcp)| tcp).collect();
+    assert_eq!(transports, [false, true]);
+}
+
+#[tokio::test]
 async fn truncated_upstream_answers_are_retried_over_tcp() {
     let mock = Mock::spawn(Behavior {
         marker: 5,
@@ -384,6 +434,27 @@ async fn truncated_upstream_answers_are_retried_over_tcp() {
     assert_eq!(marker(&reply), Some(5));
     let transports: Vec<_> = mock.queries().into_iter().map(|(_, tcp)| tcp).collect();
     assert_eq!(transports, [false, true]);
+}
+
+#[tokio::test]
+async fn concurrent_queries_share_the_first_stream_connection() {
+    let mock = Mock::spawn(Behavior {
+        marker: 7,
+        truncate_udp: true,
+        delay: Duration::from_millis(50),
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(Method::InOrder, None, vec![mock.server(2000)]);
+    let first = query(17);
+    let second = query(18);
+    let (first, second) = tokio::join!(
+        ask(&forwarder, &first, true),
+        ask(&forwarder, &second, true)
+    );
+    assert_eq!((first.metadata.id, marker(&first)), (17, Some(7)));
+    assert_eq!((second.metadata.id, marker(&second)), (18, Some(7)));
+    assert_eq!(mock.tcp_connections.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

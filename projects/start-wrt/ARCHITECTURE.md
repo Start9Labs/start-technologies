@@ -124,16 +124,16 @@ or by hand stay as they are.
 ## Build Pipeline
 
 Targets live in `build.mk` (included by the root `Makefile`) and run from the **monorepo
-root**. The Rust crates are members of the root Cargo workspace, so the binary lands in the
-workspace-root `target/`. The riscv64 binary is cross-compiled in a dockerized cargo-zigbuild
+root**. The Rust crates are members of the root Cargo workspace, so the binaries land in the
+workspace-root `target/`. The riscv64 binaries are cross-compiled in a dockerized cargo-zigbuild
 toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1.sh`).
 
 ### Build Steps
 
 ```
 1. npm run build:wrt               →  web/dist/startwrt/browser/ (Angular production build, embedded next)
-2. build/build-rust.sh             →  target/riscv64gc-unknown-linux-musl/release/startwrt
-3. build/stage-files.sh            →  openwrt/files/ (binary + configs + init scripts)
+2. build/build-rust.sh             →  target/riscv64gc-unknown-linux-musl/release/{startwrt,startwrt-dnsfwd}
+3. build/stage-files.sh            →  openwrt/files/ (binaries + configs + init scripts)
 4. make -C openwrt                 →  openwrt/bin/targets/spacemit/ (sdcard .img + sysupgrade .img.gz)
 5. gzip/cp to results/             →  release-named startwrt-<ver>-<hash>_spacemit-k1-{sdcard,sysupgrade}.img.gz
 ```
@@ -142,22 +142,22 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 
 | Target                                          | Description                                                                        |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `make start-wrt`                                | web → Rust binary (embeds the UI)                                                  |
+| `make start-wrt`                                | Rust binaries and web UI embedded in `startwrt`                                    |
 | `make start-wrt-image`                          | Full build: stage → OpenWrt image → `results/`                                     |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
-| `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
+| `make start-wrt-update STARTWRT_REMOTE=root@IP` | Replace both binaries over SSH, then restart the daemon                            |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 
 ### Deployment
 
-The `start-wrt-update` target pipes the binary over SSH with atomic replacement:
+The `start-wrt-update` target replaces each binary atomically over SSH:
 
 ```bash
 make start-wrt-update                        # Default: root@192.168.0.1
 make start-wrt-update STARTWRT_REMOTE=root@10.0.0.1   # Custom target
 ```
 
-The binary is self-contained — the web UI is embedded via `include_dir`. Factory-default UCI configs from `firstboot_config/` are staged into the OpenWrt image at build time by `build/stage-files.sh`.
+The web UI is embedded in `startwrt` via `include_dir`. Factory-default UCI configs from `firstboot_config/` are staged into the OpenWrt image at build time by `build/stage-files.sh`.
 
 ## Key Design Decisions
 
@@ -171,7 +171,7 @@ The binary is self-contained — the web UI is embedded via `include_dir`. Facto
 
 5. **Typed UCI parsing.** `#[derive(TypedSection)]` eliminates runtime parsing errors. Define a struct, annotate with `#[uci(ty = "...")]`, derive, done.
 
-6. **Single binary.** `startwrt` is symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI). Both share handler code via the `CtrlContext` trait.
+6. **Shared daemon and CLI.** `startwrt` is symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI). Both share handler code via the `CtrlContext` trait.
 
 ## Further Reading
 

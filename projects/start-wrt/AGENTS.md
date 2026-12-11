@@ -313,8 +313,8 @@ previous rootfs; the check verifies its certificates, not image freshness.
 The OpenWrt image build needs a consistent environment — Docker is recommended; native builds
 on some distros fail silently.
 
-Deployment is atomic (temp file → sync → rename → daemon restart). The web UI is embedded in
-the binary, so deploying the binary updates everything.
+Deployment replaces each binary atomically (temp file → sync → rename) and then restarts
+the daemon. The web UI is embedded in `startwrt`.
 
 ## Cutting a release
 

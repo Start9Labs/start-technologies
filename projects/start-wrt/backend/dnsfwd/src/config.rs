@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -7,12 +8,35 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Loopback endpoint shared by UDP and TCP; requires a fixed port.
     pub listen: SocketAddr,
     /// Network device that every upstream socket is bound to.
     #[serde(default)]
-    pub interface: Option<String>,
+    pub interface: Option<InterfaceName>,
     pub method: Method,
     pub servers: Vec<Server>,
+}
+
+/// A Linux interface name suitable for socket binding.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct InterfaceName(Arc<str>);
+
+impl TryFrom<String> for InterfaceName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.is_empty() || name.len() >= 16 || name.as_bytes().contains(&0) {
+            return Err(format!("invalid interface name {name:?}"));
+        }
+        Ok(Self(name.into()))
+    }
+}
+
+impl InterfaceName {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -73,14 +97,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if !self.listen.ip().is_loopback() || self.listen.port() == 0 {
+            return Err("listen must be a loopback address with a nonzero port".into());
+        }
         if self.servers.is_empty() {
             return Err("no servers".into());
-        }
-        if let Some(interface) = &self.interface {
-            // IFNAMSIZ less its terminating NUL.
-            if interface.is_empty() || interface.len() > 15 {
-                return Err(format!("invalid interface name {interface:?}"));
-            }
         }
         for server in &self.servers {
             let addr = server.socket_addr();
@@ -129,7 +150,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.method, Method::InOrder);
-        assert_eq!(config.interface.as_deref(), Some("wg0"));
+        assert_eq!(config.interface.unwrap().as_bytes(), b"wg0");
         let ports: Vec<_> = config
             .servers
             .iter()
@@ -182,10 +203,28 @@ mod tests {
         ] {
             assert!(config(method, servers).is_err(), "{method} {servers}");
         }
-        let long_interface = Config::parse(&format!(
-            r#"{{ "listen": "127.0.0.1:5301", "interface": "{}", "method": "random", "servers": [{plain}] }}"#,
-            "x".repeat(16)
-        ));
-        assert!(long_interface.is_err());
+    }
+
+    #[test]
+    fn requires_a_fixed_loopback_endpoint() {
+        let config = |listen: &str| {
+            Config::parse(&format!(
+                r#"{{ "listen": "{listen}", "method": "in_order", "servers": [
+                    {{ "transport": "plain", "address": "192.0.2.1", "timeout_ms": 1000 }}
+                ] }}"#,
+            ))
+        };
+        assert!(config("127.0.0.1:5301").is_ok());
+        assert!(config("[::1]:5301").is_ok());
+        for listen in ["0.0.0.0:5301", "[::]:5301", "127.0.0.1:0"] {
+            assert!(config(listen).is_err(), "{listen}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_interface_names() {
+        for name in ["", "1234567890123456", "invalid\0name"] {
+            assert!(InterfaceName::try_from(name.to_owned()).is_err());
+        }
     }
 }
