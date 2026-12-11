@@ -123,7 +123,10 @@ mod test {
             } });
             let pre_ups = PreUps::load(&previous, &current).await.unwrap();
             migrate_from_unchecked(&previous, &current, pre_ups, &mut db).unwrap();
-            assert_eq!(db["public"]["serverInfo"]["version"], json!("0.4.3"));
+            assert_eq!(
+                db["public"]["serverInfo"]["version"],
+                json!(current.semver().to_string())
+            );
             assert_eq!(
                 db["public"]["serverInfo"]["postInitMigrationTodos"]["0.4.0"],
                 json!(eligible),

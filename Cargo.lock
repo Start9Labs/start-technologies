@@ -8537,7 +8537,7 @@ dependencies = [
 
 [[package]]
 name = "start-os"
-version = "0.4.3"
+version = "0.4.3-rev.1"
 dependencies = [
  "include_dir",
  "mimalloc",
@@ -8554,7 +8554,7 @@ dependencies = [
 
 [[package]]
 name = "start-tunnel"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "include_dir",
  "mimalloc",
@@ -8602,7 +8602,7 @@ dependencies = [
 
 [[package]]
 name = "startwrt-core"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "async_cell",
  "axum",
@@ -8623,6 +8623,7 @@ dependencies = [
  "http",
  "imbl-value",
  "include_dir",
+ "inotify",
  "ipnet",
  "itertools 0.14.0",
  "josekit",
@@ -9621,6 +9622,7 @@ dependencies = [
  "inpt",
  "serde",
  "strum",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "typed-arena",

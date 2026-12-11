@@ -54,6 +54,7 @@ import {
 import { ConfigService } from 'src/app/services/config.service'
 import { PATCH_CACHE } from 'src/app/services/patch-db/patch-db-source'
 import { toAuthorityUrl } from 'src/app/utils/acme'
+import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
 import { getCurrentManifest, getManifest } from 'src/app/utils/get-package-data'
 import { getDriveName } from 'src/app/utils/get-drive-name'
 import { parsePemPublicKey, parsePublicKeys } from 'src/app/utils/public-keys'
@@ -1393,7 +1394,9 @@ export class MockApiService extends ApiService implements StartupApiService {
             phases: [
               ...ids.map(id => ({ name: id, progress: null })),
               ...volumes.map(id => ({
-                name: this.mockData(`/sharedVolumes/${id}`)?.name ?? id,
+                name:
+                  BACKUP_VOLUME_PHASE_PREFIX +
+                  (this.mockData(`/sharedVolumes/${id}`)?.name ?? id),
                 progress: null,
               })),
               { name: 'OS Data', progress: null },

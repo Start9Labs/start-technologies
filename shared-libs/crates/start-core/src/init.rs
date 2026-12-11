@@ -450,6 +450,7 @@ pub async fn init(
     }
     let ram = get_mem_info().await?.total.0 as u64 * 1024 * 1024;
     let devices = lshw().await?;
+    let smbios = crate::firmware::SmbiosInfo::read(system_product_name).await;
     let status_info = ServerStatus {
         update_progress: None,
         backup_progress: None,
@@ -464,6 +465,7 @@ pub async fn init(
         server_info.as_ntp_synced_mut().ser(&ntp_synced)?;
         server_info.as_ram_mut().ser(&ram)?;
         server_info.as_devices_mut().ser(&devices)?;
+        server_info.as_smbios_mut().ser(&smbios)?;
         server_info.as_status_info_mut().ser(&status_info)?;
         Ok(())
     })
