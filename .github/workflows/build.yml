@@ -119,6 +119,7 @@ jobs:
         uses: Start9Labs/start-technologies/.github/actions/build-s9pk@master
         with:
           target: ${{ matrix.target }}
+          branch: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}
 
       - name: Upload each s9pk as its own artifact
         uses: Start9Labs/start-technologies/.github/actions/upload-each@master

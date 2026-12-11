@@ -178,10 +178,11 @@ export class MarketplaceControlsComponent {
   )
   protected readonly migrates = computed((pkg = this.localPkg()) => {
     if (!pkg || !this.sameFlavor()) return true
-    const installed = getManifest(pkg).version
+    const manifest = getManifest(pkg)
+    const installed = manifest.version
     return (
       this.exver.compareExver(installed, this.pkg().version) !== -1 ||
-      canMigrateFrom(this.exver, this.pkg(), installed)
+      canMigrateFrom(this.exver, this.pkg(), manifest.dataVersion ?? installed)
     )
   })
   protected readonly trusted = computed(() =>

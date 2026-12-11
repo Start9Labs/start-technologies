@@ -54,6 +54,17 @@ test('defaults to the binding transport enforcement compatibility floor', () => 
   ).toBe('0.4.3')
 })
 
+test('offers a preview label without replacing the authored version', () => {
+  const built = buildManifest({
+    versionGraph: versions,
+    manifest: manifest(),
+    dependencies: Dependencies.of(),
+    i18n,
+  })
+  expect(built.version).toBe('1.0.0:0')
+  expect(built.buildPreviewVersion).toBe('1.0.0:0-pre')
+})
+
 test('pre-download alert is included in the built manifest', () => {
   expect(
     buildManifest({

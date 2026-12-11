@@ -521,7 +521,13 @@ fn set_status(
     sync_os_default_locale(db)
 }
 
-fn installed_versions(db: &DatabaseModel) -> Result<BTreeMap<PackageId, VersionString>, Error> {
+#[derive(Clone, PartialEq, Eq)]
+struct InstalledVersion {
+    version: VersionString,
+    data_version: VersionString,
+}
+
+fn installed_versions(db: &DatabaseModel) -> Result<BTreeMap<PackageId, InstalledVersion>, Error> {
     let mut installed = BTreeMap::new();
     for (id, entry) in db.as_public().as_package_data().as_entries()? {
         if matches!(
@@ -529,7 +535,13 @@ fn installed_versions(db: &DatabaseModel) -> Result<BTreeMap<PackageId, VersionS
             PackageStateMatchModelRef::Installed(_) | PackageStateMatchModelRef::Updating(_)
         ) {
             let manifest = entry.as_state_info().as_manifest(ManifestPreference::Old);
-            installed.insert(id, manifest.as_version().de()?);
+            installed.insert(
+                id,
+                InstalledVersion {
+                    version: manifest.as_version().de()?,
+                    data_version: manifest.data_version()?,
+                },
+            );
         }
     }
     Ok(installed)
@@ -593,7 +605,15 @@ fn refresh_selections(
         .map(|id| {
             let target = installed
                 .get(&id)
-                .map(|version| update_target(&index, &id, version, &device))
+                .map(|installed| {
+                    update_target(
+                        &index,
+                        &id,
+                        &installed.version,
+                        &installed.data_version,
+                        &device,
+                    )
+                })
                 .transpose()?
                 .flatten();
             Ok((selection(&index, &id, &device, target.as_ref())?, id))
