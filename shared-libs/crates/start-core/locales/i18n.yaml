@@ -281,11 +281,11 @@ about.container-list-service-interfaces:
   pl_PL: "Wyświetl interfejsy usługi"
 
 about.container-mount:
-  en_US: "Mount a dependency's volume (JSON parameters on stdin)"
-  de_DE: "Ein Volume einer Abhängigkeit einhängen (JSON-Parameter über stdin)"
-  es_ES: "Montar un volumen de una dependencia (parámetros JSON por stdin)"
-  fr_FR: "Monter un volume d'une dépendance (paramètres JSON sur stdin)"
-  pl_PL: "Zamontuj wolumin zależności (parametry JSON na stdin)"
+  en_US: "Mount a volume, the assets, a dependency's volume or a shared volume (JSON parameters on stdin)"
+  de_DE: "Ein Volume, die Assets, ein Volume einer Abhängigkeit oder ein geteiltes Volume einhängen (JSON-Parameter über stdin)"
+  es_ES: "Montar un volumen, los recursos, un volumen de una dependencia o un volumen compartido (parámetros JSON por stdin)"
+  fr_FR: "Monter un volume, les ressources, un volume d'une dépendance ou un volume partagé (paramètres JSON sur stdin)"
+  pl_PL: "Zamontuj wolumin, zasoby, wolumin zależności lub wolumin współdzielony (parametry JSON na stdin)"
 
 about.container-notification-create:
   en_US: "Send a notification from this service"
