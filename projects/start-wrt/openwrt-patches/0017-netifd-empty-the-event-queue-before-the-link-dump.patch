@@ -1,0 +1,22 @@
+Subject: netifd: empty the event queue before the link dump
+
+Backport of netifd 8a268294c8ebdd1aaf7acf2e6eae0eabcf8563da for
+openwrt-25.12, with its package patch in
+openwrt-overlay/package/network/config/netifd/patches/. OpenWrt main
+carries it since its netifd 2026-11-23 update. Drop both once the pinned
+release carries that fix.
+
+Start9 downstream patch (start-technologies projects/start-wrt).
+Applies to: openwrt v25.12.6
+
+--- a/package/network/config/netifd/Makefile
++++ b/package/network/config/netifd/Makefile
+@@ -1,7 +1,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=netifd
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/netifd.git

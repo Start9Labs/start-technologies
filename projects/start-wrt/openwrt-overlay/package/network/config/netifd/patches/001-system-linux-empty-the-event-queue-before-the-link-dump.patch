@@ -1,0 +1,66 @@
+From 8a268294c8ebdd1aaf7acf2e6eae0eabcf8563da Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Tue, 20 Oct 2026 16:00:00 +0200
+Subject: [PATCH] system-linux: empty the event queue before the link dump
+
+After an overrun the kernel reports ENOBUFS once and then drops further
+messages without a report until the receive queue is empty
+(netlink_overrun() and netlink_rcv_wake() in af_netlink.c). netifd
+requested the RTM_GETLINK dump right after the error, with the queue
+still full. When netifd then blocked again, for example in the wifi
+setup at first boot, the kernel dropped the next link events silently
+and no new ENOBUFS asked for another dump: wan and lan1 kept carrier
+false although the kernel had them up.
+
+Read the queue until it is empty before the dump, so that a later
+overrun is reported again. A new overrun while the queue is read does
+not stop the loop.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ system-linux.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/system-linux.c b/system-linux.c
+index 9a4d850..56d52c1 100644
+--- a/system-linux.c
++++ b/system-linux.c
+@@ -173,6 +173,24 @@ static const struct netdev_type netdev_types[] = {
+ 	{ARPHRD_NONE, "none"}
+ };
+ 
++static void
++event_socket_drain(struct event_socket *ev)
++{
++	char c;
++	int ret;
++
++	for (;;) {
++		/* the peek can return a new overrun, the queue is then full */
++		if (recv(ev->uloop.fd, &c, sizeof(c), MSG_PEEK | MSG_DONTWAIT) < 0 &&
++		    errno != ENOBUFS)
++			return;
++
++		ret = nl_recvmsgs_default(ev->sock);
++		if (ret < 0 && ret != -NLE_NOMEM)
++			return;
++	}
++}
++
+ static void
+ handler_nl_event(struct uloop_fd *u, unsigned int events)
+ {
+@@ -190,6 +208,10 @@ handler_nl_event(struct uloop_fd *u, unsigned int events)
+ 		if (nl_socket_set_buffer_size(ev->sock, ev->bufsize, 0))
+ 			goto abort;
+ 
++		/* until the queue is empty, the kernel drops messages without
++		 * reporting another overrun */
++		event_socket_drain(ev);
++
+ 		/* Request full dump since some info got dropped */
+ 		struct rtgenmsg msg = { .rtgen_family = AF_UNSPEC };
+ 		nl_send_simple(ev->sock, RTM_GETLINK, NLM_F_DUMP, &msg, sizeof(msg));
+-- 
+2.47.3
+
