@@ -282,6 +282,9 @@ export function makeEffects(context: EffectContext): Effects {
     getSslKey(options: Parameters<T.Effects['getSslKey']>[0]) {
       return rpcRound('get-ssl-key', options)
     },
+    getSystemMetrics(...[]: Parameters<T.Effects['getSystemMetrics']>) {
+      return rpcRound('get-system-metrics', {})
+    },
     getSystemSmtp(...[options]: Parameters<T.Effects['getSystemSmtp']>) {
       return rpcRound('get-system-smtp', {
         ...options,

@@ -2999,6 +2999,10 @@ export const Manifest: z.ZodIntersection<
      * Enables user-managed grants to shared volumes; grants default to none.
      */
     sharedVolumes: z.ZodDefault<z.ZodBoolean>
+    /**
+     * Lets the package read host, service and UPS metrics through `get-system-metrics`.
+     */
+    systemMetrics: z.ZodDefault<z.ZodBoolean>
     dependencies: z.ZodCodec<
       z.ZodOptional<typeof Dependencies>,
       typeof Dependencies
@@ -3027,6 +3031,16 @@ export const Manifest: z.ZodIntersection<
         .meta({
           description:
             'Enables user-managed grants to shared volumes; grants default to none.',
+        }),
+      /**
+       * Lets the package read host, service and UPS metrics through `get-system-metrics`.
+       */
+      systemMetrics: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            'Lets the package read host, service and UPS metrics through `get-system-metrics`.',
         }),
       dependencies: wire(Dependencies.optional(), Dependencies),
       hardwareRequirements: wire(
@@ -3408,6 +3422,18 @@ export const Api = {
         GetStatusParams,
       ),
       _RETURN: /* @__PURE__ */ StatusInfo.nullable(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'get-system-metrics': {
+      _PARAMS: /* @__PURE__ */ z.intersection(
+        z.intersection(
+          object({ format: IoFormat.nullable().default(() => null) }),
+          empty,
+        ),
+        empty,
+      ),
+      _RETURN: /* @__PURE__ */ z.string(),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
     },

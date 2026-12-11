@@ -259,6 +259,13 @@ about.container-get-status:
   fr_FR: "Afficher l'état d'un service"
   pl_PL: "Wyświetl stan usługi"
 
+about.container-get-system-metrics:
+  en_US: "Display host, service and UPS metrics in the Prometheus text format"
+  de_DE: "Host-, Dienst- und USV-Metriken im Prometheus-Textformat anzeigen"
+  es_ES: "Mostrar las métricas del host, los servicios y el SAI en el formato de texto de Prometheus"
+  fr_FR: "Afficher les métriques de l'hôte, des services et de l'onduleur au format texte Prometheus"
+  pl_PL: "Wyświetl metryki hosta, usług i UPS-a w formacie tekstowym Prometheus"
+
 about.container-get-system-smtp:
   en_US: "Display the server's SMTP settings"
   de_DE: "Die SMTP-Einstellungen des Servers anzeigen"
