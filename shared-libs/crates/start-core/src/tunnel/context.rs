@@ -517,7 +517,7 @@ impl TunnelContext {
         edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send,
     ) -> Result<(), Error> {
         let _guard = self.wireguard_write_lock.lock().await;
-        self.persist_wireguard(edit).await?;
+        self.db.mutate(edit).await.result?;
         self.dns_proxy.sync_injection().await
     }
 
