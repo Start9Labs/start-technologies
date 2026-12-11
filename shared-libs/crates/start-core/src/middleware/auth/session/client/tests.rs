@@ -575,7 +575,12 @@ async fn registry_cli_websocket_keeps_socks_remote_dns() {
     let (_temp, registry, admin, _, _) = crate::registry::tests::fixture().await;
     let (mut url, _task) = server(crate::registry::registry_router(registry)).await;
     let port = url.port().unwrap();
-    url.set_host(Some("localhost")).unwrap();
+    let hostname = if cfg!(target_os = "macos") {
+        "proxy-only.local"
+    } else {
+        "localhost"
+    };
+    url.set_host(Some(hostname)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy: Url = format!("socks5h://{}", listener.local_addr().unwrap())
         .parse()
@@ -588,7 +593,7 @@ async fn registry_cli_websocket_keeps_socks_remote_dns() {
             .read_command()
             .await
             .unwrap();
-        assert_eq!(target, TargetAddr::Domain("localhost".into(), port));
+        assert_eq!(target, TargetAddr::Domain(hostname.into(), port));
         let mut downstream = protocol
             .reply_success("127.0.0.1:0".parse().unwrap())
             .await
@@ -602,6 +607,7 @@ async fn registry_cli_websocket_keeps_socks_remote_dns() {
     let ctx = CliContext::init(ClientConfig {
         id_key_path: Some(_temp.path().join("id.pem")),
         registry: Some(url.as_str().parse().unwrap()),
+        registry_hostname: cfg!(target_os = "macos").then(|| vec!["localhost".into()]),
         proxy: Some(proxy),
         ..Default::default()
     })

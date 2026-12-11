@@ -147,6 +147,10 @@ impl CliContext {
             .collect::<Result<Vec<_>, Error>>()?;
         let client_builder = || {
             let mut builder = Client::builder();
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.dns_resolver(Arc::new(crate::net::mdns::DarwinMdnsResolver));
+            }
             if let Some(proxy) = &proxy {
                 builder = builder.proxy(proxy.clone());
             }
