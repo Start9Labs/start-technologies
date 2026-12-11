@@ -1261,6 +1261,10 @@ export class MockApiService extends ApiService {
         { file: 'nlbwmon', what: 'daily archives in a persistent directory' },
         { file: 'upnpd', what: 'miniupnpd disabled' },
         {
+          file: 'wireless',
+          what: "radio0: stays off, with the off switch moved from 'default_radio0' to the radio, where the Wi-Fi page can turn it on",
+        },
+        {
           file: 'firewall',
           what: 'blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a device can be allowed to advertise on its page',
         },
@@ -1520,14 +1524,12 @@ export class MockApiService extends ApiService {
     this.mockDeviceHosts = [
       ...this.mockDeviceHosts.filter(h => !owned(h)),
       settings,
-      ...rest.map(
-        (ip, i): DhcpHostSection => ({
-          type: 'host',
-          name: settings.name && `${settings.name}_${i + 2}`,
-          options: { mac: params.mac, ip, name: settings.options.name },
-          lists: {},
-        }),
-      ),
+      ...rest.map((ip, i): DhcpHostSection => ({
+        type: 'host',
+        name: settings.name && `${settings.name}_${i + 2}`,
+        options: { mac: params.mac, ip, name: settings.options.name },
+        lists: {},
+      })),
     ]
     this.logActivity(
       'device',

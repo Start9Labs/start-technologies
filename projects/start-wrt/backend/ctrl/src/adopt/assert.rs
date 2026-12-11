@@ -48,7 +48,7 @@ pub fn assert_all<'a>(
     assert_luci_proxy(cfgs, report);
     assert_nlbwmon(cfgs, report);
     assert_upnpd(cfgs, resolve, report);
-    assert_wireless(cfgs, report);
+    assert_wireless(cfgs, first_adopt, report);
     if first_adopt {
         assert_user_settings(cfgs, resolve, report)?;
     }
@@ -1141,9 +1141,10 @@ fn assert_upnpd(cfgs: &mut Configs<'_>, resolve: bool, report: &mut AdoptReport)
     }
 }
 
-/// The Wi-Fi page rejects unnamed wireless sections; nothing here is written.
-fn assert_wireless(cfgs: &Configs<'_>, report: &mut AdoptReport) {
-    let Some(cfg) = cfgs.get("wireless") else {
+/// The Wi-Fi page rejects unnamed wireless sections and reads a radio's off switch from the
+/// radio alone.
+fn assert_wireless(cfgs: &mut Configs<'_>, first_adopt: bool, report: &mut AdoptReport) {
+    let Some(cfg) = cfgs.get_mut("wireless") else {
         return;
     };
     let anonymous = cfg
@@ -1156,6 +1157,57 @@ fn assert_wireless(cfgs: &Configs<'_>, report: &mut AdoptReport) {
             "{anonymous} unnamed wireless section(s) — the Wi-Fi page cannot load them; \
              name each one (`uci rename wireless.@wifi-iface[0]=wifinet0`)"
         ));
+    }
+    if !first_adopt {
+        return;
+    }
+    let radios: Vec<String> = cfg
+        .sections
+        .iter()
+        .filter(|s| s.ty() == "wifi-device")
+        .filter_map(|s| Some(s.name()?.into_owned()))
+        .collect();
+    for radio in radios {
+        let access_points: Vec<usize> = cfg
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.ty() == "wifi-iface" && s.option("device").as_deref() == Some(radio.as_str())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let all_switched_off = !access_points.is_empty()
+            && access_points.iter().all(|&i| {
+                let s = &cfg.sections[i];
+                s.option("disabled").and_then(|v| uciedit::uci_bool(&v)) == Some(true)
+                    && s.option("mode").is_none_or(|mode| mode == "ap")
+            });
+        if !all_switched_off {
+            continue;
+        }
+        let mut names = Vec::new();
+        for &i in &access_points {
+            let s = &mut cfg.sections[i];
+            s.remove_option("disabled");
+            names.push(match s.name() {
+                Some(name) => format!("'{name}'"),
+                None => "an unnamed access point".into(),
+            });
+        }
+        for s in &mut cfg.sections {
+            if s.ty() == "wifi-device" && s.name().as_deref() == Some(radio.as_str()) {
+                s.set_option("disabled", "1");
+            }
+        }
+        report.note(
+            "wireless",
+            format!(
+                "{radio}: stays off, with the off switch moved from {} to the radio, where the \
+                 Wi-Fi page can turn it on",
+                names.join(", ")
+            ),
+        );
     }
 }
 

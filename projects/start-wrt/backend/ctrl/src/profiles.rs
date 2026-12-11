@@ -748,6 +748,10 @@ pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
     format!("dns_{interface}")
 }
 
+pub(crate) fn dnsmasq_leasefile(interface: &str) -> String {
+    format!("/tmp/dhcp.leases.{}", dnsmasq_section_name(interface))
+}
+
 pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> Result<(), Error> {
     let section_name = dnsmasq_section_name(&profile.id.interface);
 
@@ -817,7 +821,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             cachesize: Some("1000".to_string()),
             ednspacket_max: Some("1232".to_string()),
             localuse: Some("0".to_string()),
-            leasefile: Some(format!("/tmp/dhcp.leases.{}", section_name)),
+            leasefile: Some(dnsmasq_leasefile(&profile.id.interface)),
             domain: Some("lan".to_string()),
             expandhosts: Some("1".to_string()),
             boguspriv: filter_private,

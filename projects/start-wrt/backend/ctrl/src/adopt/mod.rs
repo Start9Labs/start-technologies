@@ -865,6 +865,35 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     if opts.dry_run {
         return Ok(report);
     }
+    let finished = take_over(uci_root, marker, pending_includes, &mut report).await;
+    if report.first_adopt {
+        match &finished {
+            Ok(()) => crate::activity::log(
+                "system",
+                "adopt",
+                true,
+                "Set up StartWRT on this router",
+                None,
+            ),
+            Err(e) => crate::activity::log(
+                "system",
+                "adopt",
+                false,
+                "Setting up StartWRT failed",
+                Some(&e.to_string()),
+            ),
+        }
+    }
+    finished.map(|()| report)
+}
+
+/// Runs once the configuration edits are written.
+async fn take_over(
+    uci_root: &Path,
+    marker: &Path,
+    pending_includes: includes::Pending,
+    report: &mut AdoptReport,
+) -> Result<(), Error> {
     pending_includes.apply()?;
 
     // Best-effort: the stock service may be absent.
@@ -890,8 +919,13 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
         report.reload.dnsmasq = true;
         report.reload.odhcpd = true;
     }
-    reload_services(&report).await?;
+    reload_services(report).await?;
     migrated?;
+    if report.first_adopt {
+        if let Err(e) = carry_lan_leases(uci_root, Path::new("/")).await {
+            tracing::warn!("adopt: carrying the LAN's DHCP leases: {e}");
+        }
+    }
     establish_policy(uci_root).await?;
     if report.first_adopt {
         effects::start_services().await;
@@ -906,7 +940,59 @@ pub async fn apply(opts: Options) -> Result<AdoptReport, Error> {
     if let Err(e) = crate::captive::disable_guest_portal().await {
         tracing::warn!("adopt: guest portal teardown: {e}");
     }
-    Ok(report)
+    Ok(())
+}
+
+/// Starts `dns_lan` from the leases the main dnsmasq instance granted on the LAN. An
+/// existing `dns_lan` lease file is kept.
+async fn carry_lan_leases(uci_root: &Path, root: &Path) -> Result<(), Error> {
+    let under_root = |path: &str| root.join(path.trim_start_matches('/'));
+    let to = under_root(&crate::profiles::dnsmasq_leasefile(
+        crate::lan::LAN_INTERFACE,
+    ));
+    if tokio::fs::try_exists(&to).await? {
+        return Ok(());
+    }
+    let bytes = uciedit::read_all(uci_root, &["network", "dhcp"]).await?;
+    let (from, net, mask) = {
+        let arena = Arena::new();
+        let cfgs = bytes.parse(&arena)?;
+        let lan = cfgs["network"]
+            .sections
+            .iter()
+            .filter(|s| s.ty() == "interface")
+            .find(|s| s.name().as_deref() == Some(crate::lan::LAN_INTERFACE))
+            .and_then(|s| s.get::<uciedit::openwrt::NetworkInterface>().ok());
+        let Some((addr, mask)) = lan.and_then(|lan| Some((lan.ipv4()?, lan.ipv4_netmask()?)))
+        else {
+            return Ok(());
+        };
+        let from = cfgs["dhcp"]
+            .sections
+            .iter()
+            .find(|s| s.ty() == "dnsmasq" && !s.name().is_some_and(|n| n.starts_with("dns_")))
+            .and_then(|s| s.option("leasefile").map(|f| f.into_owned()))
+            .unwrap_or_else(|| "/tmp/dhcp.leases".into());
+        (from, u32::from(addr) & u32::from(mask), u32::from(mask))
+    };
+    let Some(leases) = startos::util::io::maybe_read_file_to_string(under_root(&from)).await?
+    else {
+        return Ok(());
+    };
+    let carried: String = leases
+        .lines()
+        .filter(|line| {
+            line.split_whitespace()
+                .nth(2)
+                .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                .is_some_and(|ip| u32::from(ip) & mask == net)
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if !carried.is_empty() {
+        tokio::fs::write(&to, carried).await?;
+    }
+    Ok(())
 }
 
 /// The profile policy an adopted router reports, live before adoption is recorded.
@@ -2888,6 +2974,168 @@ mod tests {
         assert!(read(&uci_root, "firewall").contains("'lan'"));
         assert!(!read(&uci_root, "dhcp").contains("home"));
         assert!(read(&uci_root, "wireless").contains("option network 'lan'"));
+    }
+
+    /// What OpenWrt 25.12's first boot writes for a board without Wi-Fi defaults.
+    const STOCK_WIRELESS: &str = "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption path 'platform/soc/18000000.wifi'
+\toption band '2g'
+\toption channel '1'
+\toption htmode 'HE20'
+
+config wifi-iface 'default_radio0'
+\toption device 'radio0'
+\toption network 'lan'
+\toption mode 'ap'
+\toption ssid 'OpenWrt'
+\toption encryption 'none'
+\toption disabled '1'
+
+config wifi-device 'radio1'
+\toption type 'mac80211'
+\toption path 'platform/soc/18000000.wifi+1'
+\toption band '5g'
+\toption channel '36'
+\toption htmode 'HE80'
+
+config wifi-iface 'default_radio1'
+\toption device 'radio1'
+\toption network 'lan'
+\toption mode 'ap'
+\toption ssid 'OpenWrt'
+\toption encryption 'none'
+\toption disabled '1'
+";
+
+    fn wifi_findings(uci_root: &Path) -> Vec<crate::config_check::ConfigFinding> {
+        let arena = uciedit::Arena::new();
+        let text: &str = arena.alloc(read(uci_root, "wireless"));
+        crate::config_check::check_configs(vec![(
+            "wireless".into(),
+            uciedit::Config::parse_str(&arena, text),
+        )])
+    }
+
+    #[tokio::test]
+    async fn stock_wifi_switched_off_at_its_access_points_is_switched_off_at_the_radio() {
+        let (_tmp, uci_root, state) = setup();
+        std::fs::write(uci_root.join("wireless"), STOCK_WIRELESS).unwrap();
+        assert!(!wifi_findings(&uci_root).is_empty());
+
+        let preview = adopt_configs(&uci_root, &state, Options::PREVIEW)
+            .await
+            .unwrap();
+        let notes: Vec<&str> = preview
+            .changes
+            .iter()
+            .filter(|c| c.file == "wireless")
+            .map(|c| c.what.as_str())
+            .collect();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].starts_with("radio0: stays off"), "{notes:?}");
+        assert!(notes[1].contains("'default_radio1'"), "{notes:?}");
+
+        adopt(&uci_root, &state).await;
+        let wireless = read(&uci_root, "wireless");
+        assert_eq!(
+            wireless.matches("option disabled '1'").count(),
+            2,
+            "{wireless}"
+        );
+        for radio in ["radio0", "radio1"] {
+            let section = wireless
+                .split("\n\n")
+                .find(|s| s.starts_with(&format!("config wifi-device '{radio}'")))
+                .unwrap();
+            assert!(section.contains("option disabled '1'"), "{wireless}");
+        }
+        assert_eq!(wifi_findings(&uci_root), Vec::new());
+
+        // A repair keeps an access point the user switched off afterwards.
+        let luci_off = wireless.replace(
+            "config wifi-iface 'default_radio0'\n",
+            "config wifi-iface 'default_radio0'\n\toption disabled '1'\n",
+        );
+        std::fs::write(uci_root.join("wireless"), &luci_off).unwrap();
+        let repair = adopt_configs(&uci_root, &state, APPLY).await.unwrap();
+        assert!(
+            repair.changes.iter().all(|c| c.file != "wireless"),
+            "{:?}",
+            repair.changes
+        );
+        assert_eq!(read(&uci_root, "wireless"), luci_off);
+    }
+
+    #[tokio::test]
+    async fn dns_lan_starts_from_the_lans_leases() {
+        let (tmp, uci_root, _state) = setup();
+        let leases = tmp.path().join("tmp");
+        std::fs::create_dir_all(&leases).unwrap();
+        let lan = "1893456000 aa:bb:cc:00:00:01 192.168.1.163 laptop 01:aa:bb:cc:00:00:01\n\
+                   1893456000 aa:bb:cc:00:00:02 192.168.1.120 * *\n";
+        std::fs::write(
+            leases.join("dhcp.leases"),
+            format!(
+                "{lan}1893456000 aa:bb:cc:00:00:03 192.168.8.20 elsewhere *\n\
+                 duid 00:01:00:01:2c:5f:aa:bb:cc:dd:ee:ff\n\
+                 1893456000 1234 fd00::20 phone 00:01:00:01\n"
+            ),
+        )
+        .unwrap();
+
+        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        let carried = leases.join("dhcp.leases.dns_lan");
+        assert_eq!(std::fs::read_to_string(&carried).unwrap(), lan);
+
+        std::fs::write(&carried, "").unwrap();
+        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&carried).unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn the_lan_leases_come_from_the_main_instances_lease_file() {
+        let (tmp, uci_root, _state) = setup();
+        let dhcp = read(&uci_root, "dhcp").replace("'/tmp/dhcp.leases'", "'/tmp/dhcp.leases.main'");
+        assert!(dhcp.contains("dhcp.leases.main"));
+        std::fs::write(uci_root.join("dhcp"), dhcp).unwrap();
+        let leases = tmp.path().join("tmp");
+        std::fs::create_dir_all(&leases).unwrap();
+        let lan = "1893456000 aa:bb:cc:00:00:01 192.168.1.163 laptop *\n";
+        std::fs::write(leases.join("dhcp.leases.main"), lan).unwrap();
+        std::fs::write(leases.join("dhcp.leases"), "").unwrap();
+
+        carry_lan_leases(&uci_root, tmp.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(leases.join("dhcp.leases.dns_lan")).unwrap(),
+            lan
+        );
+    }
+
+    #[tokio::test]
+    async fn a_radio_with_something_still_switched_on_keeps_its_switches() {
+        let (_tmp, uci_root, state) = setup();
+        let wireless = format!(
+            "{STOCK_WIRELESS}\n\
+             config wifi-iface 'guest'\n\toption device 'radio0'\n\toption network 'lan'\n\
+             \toption mode 'ap'\n\toption ssid 'Guest'\n\toption encryption 'none'\n"
+        )
+        .replace(
+            "config wifi-iface 'default_radio1'\n\toption device 'radio1'\n\toption network 'lan'\n\
+             \toption mode 'ap'",
+            "config wifi-iface 'default_radio1'\n\toption device 'radio1'\n\toption network 'lan'\n\
+             \toption mode 'sta'",
+        );
+        assert!(wireless.contains("option mode 'sta'"));
+        std::fs::write(uci_root.join("wireless"), &wireless).unwrap();
+        let report = adopt(&uci_root, &state).await;
+        assert!(
+            report.changes.iter().all(|c| c.file != "wireless"),
+            "{:?}",
+            report.changes
+        );
+        assert_eq!(read(&uci_root, "wireless"), wireless);
     }
 
     #[tokio::test]

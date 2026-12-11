@@ -74,6 +74,7 @@ Adopting edits a few configuration files, then hands parts of how the router run
 | `firewall` | Creates a `wan` zone, or a zone covering the LAN, only if your router has none, and then a forwarding from the LAN's zone to `wan` unless one exists.                                                                                                                                                                                          |
 | `network`  | On the first adopt, sets `ip6assign` on the LAN if unset. Generates a ULA prefix if your router has none.                                                                                                                                                                                                                                      |
 | `nlbwmon`  | Points bandwidth accounting at persistent daily archives, which the Devices page reads.                                                                                                                                                                                                                                                        |
+| `wireless` | On the first adopt, a radio whose access points are all switched off is switched off at the radio instead, where the Wi-Fi page can turn it on. It stays off.                                                                                                                                                                                  |
 
 The Admin profile takes ownership of the stock LAN-to-WAN forwarding rule. The forwarding stays enabled until you change the profile's WAN access.
 
@@ -126,7 +127,7 @@ The first adopt also asks before overriding settings of your own:
 
 ## Wi-Fi
 
-Your board's radio definitions are kept, apart from the channel repairs described under [How StartWRT runs the router](#how-startwrt-runs-the-router). Configure the access point (SSID and password) from the StartWRT UI after installing.
+Your board's radio definitions are kept, apart from the off switch moved under [Configuration edits](#configuration-edits) and the channel repairs described under [How StartWRT runs the router](#how-startwrt-runs-the-router). Configure the access point (SSID and password) from the StartWRT UI after installing.
 
 ## Updating
 
