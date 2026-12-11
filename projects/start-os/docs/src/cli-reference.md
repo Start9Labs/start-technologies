@@ -86,7 +86,7 @@ Revoke one or more bearer tokens by the ID `auth token list` shows.
 
 Restart, shut down, update, and configure the server.
 
-Backup-safe restart and shutdown require StartOS 0.4.3 or later. The `--force` flag and `cancel-deferred-power` command require start-cli 3.0.0 or later.
+Backup-safe restart and shutdown require StartOS 0.4.4 or later. The `--force` flag and `cancel-deferred-power` command require start-cli 3.1.0 or later.
 
 ### `start-cli server restart`
 

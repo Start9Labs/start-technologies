@@ -71,6 +71,27 @@ test('another product release does not publish the pending 0.4.3 book', () => {
   assert.equal(reconcile(TAGGED, TAGGED, 'start-wrt', '1.4.1', NEXT), TAGGED)
 })
 
+const AFTER_RELEASE = `start-os=0.4.4.x
+start-os=0.4.3.x@start-os/v0.4.3
+start-os=0.4.2.x@start-os/v0.4.2.1
+start-os=0.4.1.x@start-os/v0.4.1.2
+start-os=0.4.0.x@start-os/v0.4.0.4
+start-tunnel=1.6.x
+start-wrt=1.4.x
+packaging
+`
+
+test('a StartOS 0.4.4 tag archives the shipped 0.4.3 book', () => {
+  assert.equal(
+    reconcile(AFTER_RELEASE, NEXT, 'start-os', '0.4.4'),
+    AFTER_RELEASE,
+  )
+})
+
+test('another product release keeps the published 0.4.3 book current', () => {
+  assert.equal(reconcile(NEXT, NEXT, 'start-wrt', '1.4.1', AFTER_RELEASE), NEXT)
+})
+
 test('a hand-labelled book uses its current entry', () => {
   const tunnel = `start-tunnel=1.6.x
 start-tunnel=1.5.x@start-tunnel/v1.5.0
