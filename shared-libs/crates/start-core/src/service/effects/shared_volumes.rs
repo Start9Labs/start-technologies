@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
+use rust_i18n::t;
+
 use crate::PackageId;
 use crate::db::model::DatabaseModel;
 use crate::prelude::*;
+use crate::service::effects::PlacedFile;
 use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::mount::{MountParams, MountResult, MountUnavailableReason};
 use crate::service::effects::prelude::*;
@@ -175,8 +178,23 @@ fn source_unavailable(error: Error) -> MountResult {
     }
 }
 
+/// Rejects a file mount of a source whose replacements startd cannot observe.
+fn check_file_mount(definition: &SourceDefinition) -> Result<(), Error> {
+    if definition.observes_replacements() {
+        return Ok(());
+    }
+    Err(Error::new(
+        eyre!(
+            "{}",
+            t!("service.effects.shared-volumes.unobservable-file-mount")
+        ),
+        ErrorKind::InvalidRequest,
+    ))
+}
+
 /// Returns unavailability only when the backing source cannot be opened.
 /// Owns authorization, placeholder installation and data attachment.
+/// Detaches a package-data bind at the mountpoint before installing the placeholder.
 pub(super) async fn mount(
     context: &EffectContext,
     id: &SharedVolumeId,
@@ -189,7 +207,8 @@ pub(super) async fn mount(
         idmap,
         ..
     }: &MountParams,
-) -> Result<MountResult, Error> {
+    package_data: &mut bool,
+) -> Result<(MountResult, Option<PlacedFile>), Error> {
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
@@ -225,6 +244,12 @@ pub(super) async fn mount(
         (FileType::Infer, Ok(source)) => source.is_directory()?,
         _ => true,
     };
+    if !directory {
+        check_file_mount(&SourceDefinition::read(
+            &service.seed.ctx.db.peek().await,
+            id,
+        )?)?;
+    }
     let _admission = service
         .seed
         .ctx
@@ -251,6 +276,13 @@ pub(super) async fn mount(
     let pid = lxc.pid().await?;
     let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
+    if *package_data {
+        super::mount::detach_package_data(
+            super::mount::host_target_root(container, &subcontainers, subcontainer.as_ref())?,
+            mountpoint,
+        )?;
+        *package_data = false;
+    }
     mounts
         .prepare_target(
             subcontainer.as_ref(),
@@ -263,9 +295,14 @@ pub(super) async fn mount(
         .await?;
     let source = match source {
         Ok(prepared) => prepared,
-        Err(error) => return Ok(source_unavailable(error)),
+        Err(error) => {
+            mounts
+                .show_unavailable(subcontainer.as_ref(), mountpoint)
+                .await?;
+            return Ok((source_unavailable(error), None));
+        }
     };
-    mounts
+    let file = mounts
         .mount_source(
             subcontainer.as_ref(),
             mountpoint,
@@ -275,21 +312,7 @@ pub(super) async fn mount(
             &service_root,
         )
         .await?;
-    Ok(MountResult::Mounted)
-}
-
-/// The staged source's host path at a mountpoint, while one is mounted there.
-pub(super) async fn mounted_source_path(
-    service: &crate::service::Service,
-    params: &MountParams,
-) -> Option<std::path::PathBuf> {
-    service
-        .seed
-        .persistent_container
-        .shared_volumes
-        .lock()
-        .await
-        .source_path(params.subcontainer.as_ref(), &params.mountpoint)
+    Ok((MountResult::Mounted, file))
 }
 
 #[cfg(test)]

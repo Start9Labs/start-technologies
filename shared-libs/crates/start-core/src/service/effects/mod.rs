@@ -21,6 +21,7 @@ mod files;
 mod health;
 mod init;
 mod mount;
+pub(crate) use mount::{Mountpoints, PlacedFile};
 mod net;
 pub mod notification;
 pub mod plugin;

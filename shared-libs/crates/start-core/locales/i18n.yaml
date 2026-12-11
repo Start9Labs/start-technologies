@@ -4505,6 +4505,14 @@ service.effects.mount.volume-missing:
   fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
   pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
 
+# service/effects/shared_volumes.rs
+service.effects.shared-volumes.unobservable-file-mount:
+  en_US: 'A single file on a network shared volume cannot be mounted; mount its folder instead'
+  de_DE: 'Eine einzelne Datei auf einem freigegebenen Netzwerk-Volume kann nicht eingehängt werden; hängen Sie stattdessen ihren Ordner ein'
+  es_ES: 'No se puede montar un solo archivo de un volumen compartido de red; monte su carpeta en su lugar'
+  fr_FR: "Un fichier seul d'un volume partagé réseau ne peut pas être monté ; montez plutôt son dossier"
+  pl_PL: 'Nie można zamontować pojedynczego pliku z sieciowego woluminu współdzielonego; zamiast tego zamontuj jego folder'
+
 # service/service_actor.rs
 service.service-actor.error-synchronizing-state:
   en_US: "error synchronizing state of service: %{error}"

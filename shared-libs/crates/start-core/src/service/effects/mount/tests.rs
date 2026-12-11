@@ -204,29 +204,6 @@ fn mount_params_default_to_a_whole_directory_at_the_container_root() {
 }
 
 #[tokio::test]
-async fn replacement_waits_for_a_rename_onto_the_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.json");
-    std::fs::write(&path, b"old").unwrap();
-    let waiting = tokio::spawn({
-        let path = path.clone();
-        async move { crate::util::io::wait_for_replacement(&path).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(!waiting.is_finished());
-    std::fs::write(dir.path().join("other"), b"unrelated").unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(!waiting.is_finished());
-    std::fs::write(dir.path().join("config.json.tmp"), b"new").unwrap();
-    std::fs::rename(dir.path().join("config.json.tmp"), &path).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
 #[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
 async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     use std::os::unix::fs::MetadataExt;
@@ -277,4 +254,65 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"");
+}
+
+fn mounts_at(path: &Path) -> usize {
+    let path = std::fs::canonicalize(path).unwrap();
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .unwrap()
+        .lines()
+        .filter(|line| line.split(' ').nth(4).map(Path::new) == Some(path.as_path()))
+        .count()
+}
+
+#[tokio::test]
+#[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
+async fn switching_between_shared_and_package_data_leaves_one_layer() {
+    use crate::disk::mount::guard::GenericMountGuard;
+    use crate::shared_volumes::mounts::SharedVolumeMounts;
+    use crate::shared_volumes::mounts::tests::{bind_source, mount_in_host_root};
+
+    let (_shared_fixture, shared) = bind_source("shared").await;
+    let volume = tempfile::tempdir().unwrap();
+    std::fs::write(volume.path().join("sentinel"), b"package").unwrap();
+    let rootfs = tempfile::tempdir().unwrap();
+    let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
+    let source = open_beneath(volume.path(), Path::new("")).unwrap();
+    let root = open_beneath(rootfs.path(), Path::new("")).unwrap();
+    let userns = crate::disk::mount::filesystem::syscall::userns_fd_from_idmap(
+        &crate::lxc::service_idmap(&[]),
+    )
+    .await
+    .unwrap();
+    let target = rootfs.path().join("data");
+    let sentinel = target.join("sentinel");
+    let place_package_data = || {
+        bind_replacing(
+            source.as_fd(),
+            Path::new(""),
+            false,
+            root.as_fd(),
+            Path::new("data"),
+            FileType::Directory,
+            false,
+            userns.as_fd(),
+        )
+        .unwrap()
+    };
+    mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
+    mounts.remove(None, Path::new("data")).await.unwrap();
+    place_package_data();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
+    assert_eq!(mounts_at(&target), 1);
+    super::detach_package_data(rootfs.path(), Path::new("data")).unwrap();
+    assert_eq!(mounts_at(&target), 0);
+    mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
+    assert_eq!(mounts_at(&target), 2);
+    mounts.remove(None, Path::new("data")).await.unwrap();
+    assert_eq!(mounts_at(&target), 0);
+    mounts.clear().await.unwrap();
+    drop(mounts);
+    shared.unmount().await.unwrap();
 }

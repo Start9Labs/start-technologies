@@ -1794,10 +1794,7 @@ fn wait_for_created<'a>(
         let parent_path = path.parent().unwrap_or("/".as_ref());
         let parent;
         loop {
-            match stream
-                .watches()
-                .add(parent_path, WatchMask::CREATE | WatchMask::MOVED_TO)
-            {
+            match stream.watches().add(parent_path, CREATED) {
                 Ok(desc) => {
                     parent = desc;
                     break;
@@ -1809,9 +1806,7 @@ fn wait_for_created<'a>(
             }
         }
         while let Some(e) = stream.try_next().await? {
-            if e.mask & (EventMask::CREATE | EventMask::MOVED_TO) != EventMask::empty()
-                && e.name.as_deref() == path.file_name()
-            {
+            if creates(&e, path) {
                 break;
             }
         }
@@ -1821,19 +1816,85 @@ fn wait_for_created<'a>(
     .boxed()
 }
 
-/// Waits until a new entry is created or renamed onto the path.
 #[cfg(target_os = "linux")]
-pub async fn wait_for_replacement(path: &Path) -> Result<(), Error> {
-    let mut stream = Inotify::init()?.into_event_stream([0; 1024])?;
-    wait_for_created(&mut stream, path).await
+const CREATED: WatchMask = WatchMask::CREATE.union(WatchMask::MOVED_TO);
+
+#[cfg(target_os = "linux")]
+fn creates(event: &inotify::Event<std::ffi::OsString>, path: &Path) -> bool {
+    event.mask & (EventMask::CREATE | EventMask::MOVED_TO) != EventMask::empty()
+        && event.name.as_deref() == path.file_name()
+}
+
+/// One inotify subscription reporting entries created or renamed onto a path.
+/// Events stay queued while the caller is busy.
+#[cfg(target_os = "linux")]
+pub struct ReplacementWatch {
+    stream: EventStream<[u8; 1024]>,
+    armed: Option<(PathBuf, inotify::WatchDescriptor)>,
+}
+
+#[cfg(target_os = "linux")]
+impl ReplacementWatch {
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            stream: Inotify::init()?.into_event_stream([0; 1024])?,
+            armed: None,
+        })
+    }
+
+    /// Follows the path. Events for an earlier path are dropped.
+    pub fn arm(&mut self, path: &Path) -> Result<(), Error> {
+        if self.armed.as_ref().is_some_and(|(armed, _)| armed == path) {
+            return Ok(());
+        }
+        let watch = self
+            .stream
+            .watches()
+            .add(path.parent().unwrap_or("/".as_ref()), CREATED)?;
+        if let Some((_, previous)) = self.armed.take() {
+            if previous != watch {
+                self.stream.watches().remove(previous).log_err();
+            }
+        }
+        self.armed = Some((path.to_owned(), watch));
+        Ok(())
+    }
+
+    /// Waits for a new entry at the armed path, including one created since the previous wait.
+    pub async fn replaced(&mut self) -> Result<(), Error> {
+        loop {
+            let event =
+                self.stream.try_next().await?.ok_or_else(|| {
+                    Error::new(eyre!("inotify stream ended"), ErrorKind::Filesystem)
+                })?;
+            if let Some((path, watch)) = &self.armed {
+                if event.wd == *watch && creates(&event, path) {
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn wait_for_replacement(_: &Path) -> Result<(), Error> {
-    Err(Error::new(
-        eyre!("file watches require Linux"),
-        ErrorKind::Filesystem,
-    ))
+pub struct ReplacementWatch;
+
+#[cfg(not(target_os = "linux"))]
+impl ReplacementWatch {
+    pub fn new() -> Result<Self, Error> {
+        Err(Error::new(
+            eyre!("file watches require Linux"),
+            ErrorKind::Filesystem,
+        ))
+    }
+
+    pub fn arm(&mut self, _: &Path) -> Result<(), Error> {
+        Ok(())
+    }
+
+    pub async fn replaced(&mut self) -> Result<(), Error> {
+        futures::future::pending().await
+    }
 }
 
 #[cfg(target_os = "linux")]

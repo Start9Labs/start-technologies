@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileMounts, hasFileMounts } from '../util/fileMounts'
 import { FileHelper } from '../util/fileHelper'
+import { PathQueue } from '../util/PathQueue'
 
 let dir: string
 let source: string
@@ -159,4 +160,59 @@ test('teardown waits for in-flight refreshes', async () => {
   await Promise.all([syncing, closing])
   expect(rebind).toHaveBeenCalledTimes(1)
   expect(hasFileMounts(source)).toBe(false)
+})
+
+test('retargeting a mountpoint stops refreshes from its previous source', async () => {
+  const queue = new PathQueue()
+  const retargeted = new FileMounts(queue)
+  const view = join(dir, 'view')
+  const other = join(dir, 'other')
+  await fs.writeFile(other, 'other')
+  await fs.link(source, view)
+  const rebindSource = jest.fn(() => relink(source, view))
+  const rebindOther = jest.fn(() => relink(other, view))
+  try {
+    await queue.run(view, () => retargeted.add(source, view, rebindSource))
+    await queue.run(view, async () => {
+      await relink(other, view)
+      await retargeted.add(other, view, rebindOther)
+    })
+    await FileHelper.string(source).write({} as any, 'new')
+    expect(rebindSource).not.toHaveBeenCalled()
+    expect(await fs.readFile(view, 'utf8')).toBe('other')
+    await FileHelper.string(other).write({} as any, 'updated')
+    expect(rebindOther).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(view, 'utf8')).toBe('updated')
+    await queue.run(view, async () => retargeted.retire(view))
+    await FileHelper.string(other).write({} as any, 'detached')
+    expect(rebindOther).toHaveBeenCalledTimes(1)
+    expect(hasFileMounts(other)).toBe(false)
+  } finally {
+    await retargeted.close()
+  }
+})
+
+test('refreshes wait for the mount running at their target', async () => {
+  const queue = new PathQueue()
+  const sequenced = new FileMounts(queue)
+  const view = join(dir, 'view')
+  await fs.link(source, view)
+  const rebindView = jest.fn(() => relink(source, view))
+  await queue.run(view, () => sequenced.add(source, view, rebindView))
+  let release!: () => void
+  const mounting = queue.run(
+    view,
+    () =>
+      new Promise<void>(resolve => {
+        release = resolve
+      }),
+  )
+  const writing = FileHelper.string(source).write({} as any, 'new')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(rebindView).not.toHaveBeenCalled()
+  release()
+  await Promise.all([mounting, writing])
+  expect(rebindView).toHaveBeenCalledTimes(1)
+  expect(await fs.readFile(view, 'utf8')).toBe('new')
+  await sequenced.close()
 })

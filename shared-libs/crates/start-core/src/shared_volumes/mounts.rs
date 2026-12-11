@@ -13,6 +13,7 @@ use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::lxc::service_idmap;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::service::effects::PlacedFile;
 use crate::shared_volumes::{SharedVolumeGrant, SharedVolumeId};
 use crate::util::io::TmpDir;
 
@@ -58,10 +59,38 @@ impl AttachedMount {
         recursive: bool,
         namespace: Arc<MountNamespace>,
     ) -> Result<Self, Error> {
+        Self::clone_in_namespace(source, readonly, recursive, namespace, |detached| {
+            detached.attach_to_fd(destination)
+        })
+    }
+
+    /// Inserts a bind beneath the top mount, which still covers it.
+    fn bind_beneath_in_namespace(
+        source: BorrowedFd,
+        top: &Self,
+        readonly: bool,
+        recursive: bool,
+    ) -> Result<Self, Error> {
+        Self::clone_in_namespace(
+            source,
+            readonly,
+            recursive,
+            top.namespace.clone(),
+            |detached| detached.attach_beneath_fd(top.mount.as_fd()),
+        )
+    }
+
+    fn clone_in_namespace(
+        source: BorrowedFd,
+        readonly: bool,
+        recursive: bool,
+        namespace: Arc<MountNamespace>,
+        attach: impl FnOnce(DetachedMount) -> Result<OwnedFd, Error> + Send,
+    ) -> Result<Self, Error> {
         let mount = namespace.run(|| {
             let detached = DetachedMount::from_fd(open_tree_clone_fd(source, recursive)?);
             detached.configure_bind(readonly)?;
-            detached.attach_to_fd(destination)
+            attach(detached)
         })?;
         Ok(Self { mount, namespace })
     }
@@ -171,6 +200,18 @@ impl PreparedSource {
         self.guard.path().join(&self.relative)
     }
 
+    /// The pinned file and its host path. None for a directory.
+    fn placed_file(&self) -> Result<Option<PlacedFile>, Error> {
+        if self.is_directory()? {
+            return Ok(None);
+        }
+        let stat = nix::sys::stat::fstat(&self.directory).with_kind(ErrorKind::Filesystem)?;
+        Ok(Some(PlacedFile {
+            path: self.host_path(),
+            inode: (stat.st_dev as u64, stat.st_ino as u64),
+        }))
+    }
+
     /// Preserves the owners of host-ID sources, including CIFS.
     pub(crate) async fn prepare_attachment(
         self,
@@ -243,6 +284,15 @@ struct StagingRoot {
 struct MountSlot {
     stage: Option<StagedMount>,
     placeholder: AttachedMount,
+}
+
+impl MountSlot {
+    fn top(&self) -> &AttachedMount {
+        self.stage
+            .as_ref()
+            .and_then(|stage| stage.target.as_ref())
+            .unwrap_or(&self.placeholder)
+    }
 }
 
 struct StagedMount {
@@ -338,6 +388,7 @@ impl SharedVolumeMounts {
 
     /// The caller holds the management gate and subcontainer lifetime through mounting.
     /// Remounts follow the requested path after parent-directory moves.
+    /// An existing slot keeps its staged data mounted.
     pub(crate) async fn prepare_target(
         &mut self,
         guid: Option<&Guid>,
@@ -350,22 +401,17 @@ impl SharedVolumeMounts {
         self.check_allowed()?;
         let relative = confined_relative(location)?;
         let key = (guid.cloned(), relative.clone());
-        if let Some(slot) = self.slots.get_mut(&key) {
-            if let Some(stage) = slot.stage.take() {
-                stage.retire().await?;
-            }
-        }
         let root = open_beneath(service_root, container_root)?;
         let destination = match open_beneath_entry(root.as_fd(), &relative) {
             Ok(destination) => destination,
             Err(_) => create_beneath(root.as_fd(), &relative, directory)?,
         };
         if let Some(slot) = self.slots.get(&key) {
-            if same_mount(slot.placeholder.mount.as_fd(), destination.as_fd())? {
+            if same_mount(slot.top().mount.as_fd(), destination.as_fd())? {
                 return Ok(());
             }
         }
-        self.slots.remove(&key);
+        self.remove(guid, location).await?;
         let root = open_beneath(service_root, Path::new(""))?;
         let source = open_beneath_entry(
             root.as_fd(),
@@ -393,6 +439,8 @@ impl SharedVolumeMounts {
     }
 
     /// Cross-namespace staging supplies the read-only lock; service-owned targets remain detachable.
+    /// A replaced stage stays mounted until the new one is beneath it.
+    /// Returns the file a file source shows.
     pub(crate) async fn mount_source(
         &mut self,
         guid: Option<&Guid>,
@@ -401,7 +449,7 @@ impl SharedVolumeMounts {
         PreparedAttachment { detached, source }: PreparedAttachment,
         readonly: bool,
         service_root: &Path,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<PlacedFile>, Error> {
         self.check_allowed()?;
         let root = self
             .root
@@ -418,6 +466,7 @@ impl SharedVolumeMounts {
             tokio::fs::write(&path, b"").await
         }
         .with_kind(ErrorKind::Filesystem)?;
+        let file = source.placed_file()?;
         let destination = PinnedEntry::open_entry(root.directory.path(), &relative)?.directory;
         let mount = AttachedMount::attach(
             detached,
@@ -425,7 +474,7 @@ impl SharedVolumeMounts {
             readonly,
             root._mount.namespace.clone(),
         )?;
-        slot.stage = Some(StagedMount {
+        let mut stage = StagedMount {
             id: id.clone(),
             readonly,
             mount,
@@ -433,25 +482,49 @@ impl SharedVolumeMounts {
             directory: path,
             path: Path::new("/").join(SERVICE_ROOT).join(relative),
             target: None,
-        });
-        let stage = slot.stage.as_mut().unwrap();
+        };
         let service_root = open_beneath(service_root, Path::new(""))?;
-        let source = open_beneath_entry(service_root.as_fd(), &confined_relative(&stage.path)?)?;
-        let namespace = slot.placeholder.namespace.clone();
-        stage.target = Some(AttachedMount::bind_in_namespace(
-            source.as_fd(),
-            slot.placeholder.mount.as_fd(),
-            readonly,
-            true,
-            namespace,
-        )?);
-        Ok(())
+        let staged = open_beneath_entry(service_root.as_fd(), &confined_relative(&stage.path)?)?;
+        stage.target = Some(
+            match slot.stage.as_ref().and_then(|stage| stage.target.as_ref()) {
+                Some(top) => {
+                    AttachedMount::bind_beneath_in_namespace(staged.as_fd(), top, readonly, true)?
+                }
+                None => AttachedMount::bind_in_namespace(
+                    staged.as_fd(),
+                    slot.placeholder.mount.as_fd(),
+                    readonly,
+                    true,
+                    slot.placeholder.namespace.clone(),
+                )?,
+            },
+        );
+        if let Some(previous) = slot.stage.replace(stage) {
+            previous.retire().await?;
+        }
+        Ok(file)
     }
 
-    /// The staged source's host path at a mountpoint.
-    pub(crate) fn source_path(&self, guid: Option<&Guid>, location: &Path) -> Option<PathBuf> {
-        let key = (guid.cloned(), confined_relative(location).ok()?);
-        Some(self.slots.get(&key)?.stage.as_ref()?.source.host_path())
+    /// Retires the staged data at a mountpoint, exposing its placeholder.
+    pub(crate) async fn show_unavailable(
+        &mut self,
+        guid: Option<&Guid>,
+        location: &Path,
+    ) -> Result<(), Error> {
+        let key = (guid.cloned(), confined_relative(location)?);
+        self.retire_stages(vec![key]).await
+    }
+
+    /// Detaches a mountpoint's staged data and placeholder.
+    pub(crate) async fn remove(
+        &mut self,
+        guid: Option<&Guid>,
+        location: &Path,
+    ) -> Result<(), Error> {
+        let key = (guid.cloned(), confined_relative(location)?);
+        let result = self.retire_stages(vec![key.clone()]).await;
+        self.slots.remove(&key);
+        result
     }
 
     pub async fn remove_subcontainer(&mut self, guid: &Guid) -> Result<(), Error> {
@@ -523,4 +596,4 @@ pub fn confined_relative(path: &Path) -> Result<PathBuf, Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

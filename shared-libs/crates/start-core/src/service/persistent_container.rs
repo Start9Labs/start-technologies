@@ -122,9 +122,7 @@ pub struct PersistentContainer {
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
     pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
-    /// Source watches re-placing file mounts, keyed by subcontainer and mountpoint.
-    pub(crate) file_mounts:
-        Arc<Mutex<BTreeMap<(Option<Guid>, std::path::PathBuf), NonDetachingJoinHandle<()>>>>,
+    pub(crate) mountpoints: Arc<crate::service::effects::Mountpoints>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
     net_service: Option<NetService>,
     destroyed: bool,
@@ -344,7 +342,7 @@ impl PersistentContainer {
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
-            file_mounts: Arc::new(Mutex::new(BTreeMap::new())),
+            mountpoints: Default::default(),
             shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
             net_service: None,
@@ -489,6 +487,7 @@ impl PersistentContainer {
         let images = std::mem::take(&mut self.images);
         let subcontainers = self.subcontainers.clone();
         let shared_volumes = self.shared_volumes.clone();
+        let mountpoints = self.mountpoints.clone();
         let lxc_container = self.lxc_container.take();
         let net_service = self.net_service.take();
         self.destroyed = true;
@@ -507,6 +506,7 @@ impl PersistentContainer {
                 )
                 .await;
             }
+            mountpoints.clear().await;
             errs.handle(shared_volumes.lock().await.clear().await);
             if let Some(net_service) = net_service {
                 net_service.remove_all().await.log_err();

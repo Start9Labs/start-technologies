@@ -123,7 +123,7 @@ impl DetachedMount {
     pub fn attach_beneath(self, _mountpoint: &Path) -> Result<(), Error> {
         unsupported()
     }
-    pub fn attach_beneath_fd(self, _target: BorrowedFd) -> Result<(), Error> {
+    pub fn attach_beneath_fd(self, _target: BorrowedFd) -> Result<OwnedFd, Error> {
         unsupported()
     }
 }

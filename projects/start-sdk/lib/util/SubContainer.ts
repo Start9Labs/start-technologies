@@ -376,10 +376,10 @@ export class SubContainerEager<
    * outstanding holds.
    */
   private releaseContextCleanup = () => {}
-  private readonly fileMounts = new FileMounts()
+  private readonly mountQueue = new PathQueue()
+  private readonly fileMounts = new FileMounts(this.mountQueue)
   private sharedMounts = false
   private sharedVolumeDependency = false
-  private readonly mountQueue = new PathQueue()
 
   private leader: cp.ChildProcess
   private leaderExited: boolean = false
@@ -564,6 +564,7 @@ export class SubContainerEager<
     const target = posix.join(this.rootfs, mountpoint)
     try {
       return await this.mountQueue.run(target, async () => {
+        this.fileMounts.retire(target)
         await this.shareMounts()
         const params = { ...options, subcontainer: this.guid, mountpoint }
         const result = await this.effects.mount(params)

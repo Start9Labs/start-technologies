@@ -154,6 +154,103 @@ async fn backup_restore_scope_blocks_staging_until_explicitly_reenabled() {
     assert!(mounts.check_allowed().is_err());
 }
 
+/// Mounts a shared source at a location below a host directory standing in for a service root.
+#[cfg(target_os = "linux")]
+pub(crate) async fn mount_in_host_root(
+    mounts: &mut SharedVolumeMounts,
+    service_root: &Path,
+    location: &str,
+    source: &TmpMountGuard,
+) {
+    let namespace = Arc::new(MountNamespace::for_process(std::process::id()).unwrap());
+    mounts
+        .prepare_target(
+            None,
+            Path::new(location),
+            service_root,
+            Path::new(""),
+            true,
+            namespace,
+        )
+        .await
+        .unwrap();
+    mounts
+        .mount_source(
+            None,
+            Path::new(location),
+            &SharedVolumeId::new(),
+            PreparedSource::open(source.clone(), None)
+                .await
+                .unwrap()
+                .prepare_attachment(&[])
+                .await
+                .unwrap(),
+            false,
+            service_root,
+        )
+        .await
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn bind_source(contents: &str) -> (tempfile::TempDir, TmpMountGuard) {
+    use crate::disk::mount::filesystem::ReadWrite;
+    use crate::disk::mount::filesystem::bind::Bind;
+
+    tokio::fs::create_dir_all(crate::disk::mount::guard::TMP_MOUNTPOINT)
+        .await
+        .unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    std::fs::write(fixture.path().join("sentinel"), contents).unwrap();
+    let guard = TmpMountGuard::mount(&Bind::new(fixture.path()), ReadWrite)
+        .await
+        .unwrap();
+    (fixture, guard)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
+async fn replacing_a_staged_source_never_exposes_the_placeholder() {
+    let (_first_fixture, first) = bind_source("first").await;
+    let (_second_fixture, second) = bind_source("second").await;
+    let rootfs = tempfile::tempdir().unwrap();
+    let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
+    mount_in_host_root(&mut mounts, rootfs.path(), "data", &first).await;
+    let sentinel = rootfs.path().join("data/sentinel");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = std::thread::spawn({
+        let stop = stop.clone();
+        let sentinel = sentinel.clone();
+        move || {
+            let mut exposed = 0;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                match std::fs::read_to_string(&sentinel).as_deref() {
+                    Ok("first" | "second") => {}
+                    _ => exposed += 1,
+                }
+            }
+            exposed
+        }
+    });
+    for round in 0..20 {
+        let source = if round % 2 == 0 { &second } else { &first };
+        mount_in_host_root(&mut mounts, rootfs.path(), "data", source).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(reader.join().unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "first");
+    mounts
+        .show_unavailable(None, Path::new("data"))
+        .await
+        .unwrap();
+    assert!(std::fs::read_to_string(&sentinel).is_err());
+    mounts.clear().await.unwrap();
+    drop(mounts);
+    first.unmount().await.unwrap();
+    second.unmount().await.unwrap();
+}
+
 async fn grows(path: &Path, previous: u64) -> u64 {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -442,6 +539,10 @@ async fn real_lxc_best_effort_revocation_preserves_aliases_and_locks_readonly_st
     {
         let mut mounts = second_mounts.lock().await;
         prepare_target(&second, &mut mounts, &second_guid, "/optional").await;
+        mounts
+            .show_unavailable(Some(&second_guid), Path::new("/optional"))
+            .await
+            .unwrap();
     }
     second.command(&["sh", "-ec", "test ! -e /optional/sentinel; if touch /optional/forbidden 2>/dev/null; then exit 107; fi; if mount -o remount,bind,rw /optional 2>/dev/null; then exit 112; fi"]).await.unwrap();
     mount_managed(
