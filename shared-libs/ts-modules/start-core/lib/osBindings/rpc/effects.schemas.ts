@@ -932,6 +932,86 @@ export const BindId: z.ZodObject<{
 }> = /* @__PURE__ */ object({ id: HostId, internalPort: z.int() }).meta({
   id: 'BindId',
 })
+export const BindMountParams: z.ZodObject<{
+  /**
+   * Path to bind, in the service container.
+   */
+  source: z.ZodString
+  /**
+   * Mountpoint in the service container. Created if missing, as a directory unless `--file` is set.
+   */
+  target: z.ZodString
+  /**
+   * Apply the bind recursively (the `--rbind` semantic).
+   */
+  recursive: z.ZodBoolean
+  /**
+   * Mount read-only.
+   */
+  readonly: z.ZodBoolean
+  /**
+   * Insert beneath the top mount; detaching the top reveals this mount.
+   */
+  beneath: z.ZodBoolean
+  /**
+   * Create a missing target as a regular file.
+   */
+  file: z.ZodBoolean
+  /**
+   * Idmap entries remapping on-disk ids before the container's base map; repeat the flag
+   * for each entry. Format `from:to[:range]` (range defaults to 1).
+   */
+  idmap: z.ZodArray<typeof IdMap>
+}> = /* @__PURE__ */ object({
+  /**
+   * Path to bind, in the service container.
+   */
+  source: z.string().meta({
+    description: 'Path to bind, in the service container.',
+  }),
+  /**
+   * Mountpoint in the service container. Created if missing, as a directory unless `--file` is set.
+   */
+  target: z.string().meta({
+    description:
+      'Mountpoint in the service container. Created if missing, as a directory unless `--file` is set.',
+  }),
+  /**
+   * Apply the bind recursively (the `--rbind` semantic).
+   */
+  recursive: z.boolean().meta({
+    description: 'Apply the bind recursively (the `--rbind` semantic).',
+  }),
+  /**
+   * Mount read-only.
+   */
+  readonly: z.boolean().meta({
+    description: 'Mount read-only.',
+  }),
+  /**
+   * Insert beneath the top mount; detaching the top reveals this mount.
+   */
+  beneath: z.boolean().meta({
+    description:
+      'Insert beneath the top mount; detaching the top reveals this mount.',
+  }),
+  /**
+   * Create a missing target as a regular file.
+   */
+  file: z.boolean().meta({
+    description: 'Create a missing target as a regular file.',
+  }),
+  /**
+   * Idmap entries remapping on-disk ids before the container's base map; repeat the flag
+   * for each entry. Format `from:to[:range]` (range defaults to 1).
+   */
+  idmap: z.array(IdMap).meta({
+    description:
+      "Idmap entries remapping on-disk ids before the container's base map; repeat the flag\nfor each entry. Format `from:to[:range]` (range defaults to 1).",
+  }),
+}).meta({
+  id: 'BindMountParams',
+})
 export const CheckDependenciesParam: z.ZodObject<{
   packageIds: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof PackageId>>>
 }> = /* @__PURE__ */ object({
@@ -3228,9 +3308,10 @@ export const Api = {
       _FINAL: /* @__PURE__ */ z.null(),
     },
     'bind-mount': {
-      _PARAMS: /* @__PURE__ */ z.unknown(),
-      _RETURN: /* @__PURE__ */ z.unknown(),
-      _OPAQUE: true as const,
+      _PARAMS: /* @__PURE__ */ BindMountParams,
+      _RETURN: /* @__PURE__ */ z.null(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
     },
     'bind-range': {
       _PARAMS: /* @__PURE__ */ BindRangeParams,

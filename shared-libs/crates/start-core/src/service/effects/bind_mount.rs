@@ -18,25 +18,22 @@ use crate::service::effects::context::EffectContext;
 #[command(rename_all = "kebab-case")]
 #[serde(rename_all = "camelCase")]
 pub struct BindMountParams {
-    /// Source path. May be any path on the filesystem; the kernel produces
-    /// a detached bind clone via `open_tree(OPEN_TREE_CLONE)`.
+    /// Path to bind, in the service container.
     #[arg(long)]
     pub source: PathBuf,
-    /// Mountpoint to attach to. Created if it doesn't exist (as a directory,
-    /// unless `--file` is set).
+    /// Mountpoint in the service container. Created if missing, as a directory unless `--file` is set.
     #[arg(long)]
     pub target: PathBuf,
     /// Apply the bind recursively (the `--rbind` semantic).
     #[arg(long, default_value_t = false)]
     pub recursive: bool,
-    /// Mark the mount read-only via `mount_setattr(MOUNT_ATTR_RDONLY)`.
+    /// Mount read-only.
     #[arg(long, default_value_t = false)]
     pub readonly: bool,
     /// Insert beneath the top mount; detaching the top reveals this mount.
     #[arg(long, default_value_t = false, help = "help.arg.mount-beneath")]
     pub beneath: bool,
-    /// Treat the target as a regular file rather than a directory when
-    /// creating it.
+    /// Create a missing target as a regular file.
     #[arg(long, default_value_t = false)]
     pub file: bool,
     /// Idmap entries remapping on-disk ids before the container's base map; repeat the flag

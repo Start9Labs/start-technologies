@@ -245,6 +245,7 @@ export type AlpnInfo = z.output<typeof schemas.AlpnInfo>
  */
 export type AlpnInfoInput = z.input<typeof schemas.AlpnInfo>
 export type BindIdInput = z.input<typeof schemas.BindId>
+export type BindMountParamsInput = z.input<typeof schemas.BindMountParams>
 export type CheckDependenciesParamInput = z.input<
   typeof schemas.CheckDependenciesParam
 >
