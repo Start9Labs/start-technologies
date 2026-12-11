@@ -979,6 +979,9 @@ pub async fn delete<C: CtrlContext>(
                             "lan-guard: router-advertisement allow list not updated: {e}"
                         );
                     }
+                    crate::vpn_server::warn_guard(
+                        crate::vpn_server::sync_vpn_peer_guard(ctx.uci_root()).await,
+                    );
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
@@ -1200,6 +1203,8 @@ fn delete_config(
 
     // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
     crate::vpn_server::remove_wireguard_firewall_rule(cfgs, &wg_interface_name)?;
+    // With the profile gone, this only drops its server's routes and rules.
+    crate::vpn_server::sync_peer_policy_routes(cfgs, &id.interface)?;
 
     // Rebuild cross-subnet routes (the deleted profile's subnet is removed,
     // and remaining VPN profiles no longer need a route to it)
@@ -2649,8 +2654,7 @@ pub(crate) fn rewrite_routing(
     //    egress while wan6's GUA path and inbound port-forwards stay intact.
     ensure_vpn_outbound_zone(cfgs, &profile.outbound)?;
 
-    // 8. Add /32 peer routes so locally-generated responses (DNS, HTTP) reach
-    //    VPN clients via wg_X instead of being caught by the /24 subnet route
+    // 8. The inbound server's routes and rule in this table.
     crate::vpn_server::sync_peer_policy_routes(cfgs, &profile.id.interface)?;
 
     Ok(())

@@ -32,6 +32,7 @@ use hickory_server::proto::rr::{DNSClass, LowerName, Name, RData, Record, Record
 use hickory_server::server::Server;
 use hickory_server::zone_handler::Catalog;
 use inotify::{EventMask, EventStream, Inotify, WatchMask};
+use ipnet::Ipv4Net;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use startos::net::dns_update::derive_tsig_key;
@@ -174,6 +175,7 @@ struct ProfileNet {
     zone: String,
     /// The inbound-VPN device (`wg_<interface>`), when one is configured.
     wg_device: Option<String>,
+    peer_subnet: Option<Ipv4Net>,
 }
 
 /// State the injector's synchronous hooks read. A refresher task rebuilds it
@@ -1068,16 +1070,19 @@ fn host_names(
     hosts
 }
 
-/// Which profile's /24 contains `ip`. Every profile subnet is a /24, and
-/// inbound-VPN peers are allocated inside their profile's.
+/// LAN membership for DHCP leases and device names excludes routed peer subnets.
 fn profile_for(profiles: &[ProfileNet], ip: Ipv4Addr) -> Option<&ProfileNet> {
     profiles
         .iter()
-        .find(|p| p.gateway.octets()[..3] == ip.octets()[..3])
+        .find(|p| crate::subnets::slash24(p.gateway).contains(&ip))
 }
 
 fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
     let mut snapshot = NetSnapshot::default();
+    let peer_subnets: BTreeMap<_, _> = crate::vpn_server::peer_subnets(cfgs)
+        .into_iter()
+        .map(|(subnet, profile)| (profile, subnet))
+        .collect();
 
     // Profile → interface section, zone, inbound-VPN interface.
     let mut zones: Vec<(String, Vec<String>)> = Vec::new();
@@ -1108,12 +1113,14 @@ fn read_snapshot(cfgs: &Configs) -> Result<NetSnapshot, Error> {
             .sections
             .iter()
             .find(|s| s.name().as_deref() == Some(wg_name.as_str()));
+        let peer_subnet = wg_section.and_then(|_| peer_subnets.get(&iface).copied());
         snapshot.profiles.push(ProfileNet {
             interface: iface,
             device,
             gateway,
             zone,
-            wg_device: wg_section.map(|_| wg_name.clone()),
+            wg_device: wg_section.map(|_| wg_name),
+            peer_subnet,
         });
     })?;
 
@@ -1461,10 +1468,16 @@ async fn serve_tcp(
     }
 }
 
-/// The dnsmasq serving the source's profile. `None` outside every profile.
+/// Selects the source profile's resolver for LAN devices and inbound peers.
 fn upstream_for(profiles: &[ProfileNet], src: IpAddr) -> Option<SocketAddr> {
     let IpAddr::V4(src) = src else { return None };
-    profile_for(profiles, src).map(|p| SocketAddr::from((p.gateway, 53)))
+    profile_for(profiles, src)
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|p| p.peer_subnet.is_some_and(|net| net.contains(&src)))
+        })
+        .map(|p| SocketAddr::from((p.gateway, 53)))
 }
 
 /// Answers UPDATEs itself and relays every other message to `upstream`.
@@ -2671,6 +2684,7 @@ mod tests {
             gateway: Ipv4Addr::new(192, 168, third_octet, 1),
             zone: zone.into(),
             wg_device: None,
+            peer_subnet: None,
         }
     }
 
@@ -2684,16 +2698,20 @@ mod tests {
         let psk_b64 = base64::engine::general_purpose::STANDARD.encode(psk);
         std::fs::write(
             dir.path().join("startwrt"),
-            "config profile lan\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            "config profile lan\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n\n\
+             config vpn_server 'wg_lan'\n\toption interface 'wg_lan'\n\toption profile_interface 'lan'\n\
+             \toption label 'Admin VPN'\n\toption listen_port '51820'\n\
+             \toption endpoint 'vpn.example.com'\n\toption peer_subnet '192.168.255.0/24'\n",
         )
         .unwrap();
         std::fs::write(
             dir.path().join("network"),
             format!(
                 "config interface 'lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n\toption device 'br-lan.1'\n\n\
-                 config interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\tlist addresses '192.168.1.254/32'\n\tlist addresses 'fd00::1/128'\n\n\
-                 config wireguard_wg_lan\n\toption public_key 'peer-pub'\n\toption preshared_key '{psk_b64}'\n\toption _allow_dns_inject '1'\n\tlist allowed_ips '10.59.0.2/32'\n\n\
-                 config wireguard_wg_lan\n\toption public_key 'broken'\n\toption preshared_key 'not-base64!'\n\toption _allow_dns_inject '1'\n\tlist allowed_ips '10.59.0.3/32'\n"
+                 config interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\tlist addresses '192.168.255.1/24'\n\tlist addresses 'fd00::1/128'\n\n\
+                 config wireguard_wg_lan\n\toption public_key 'peer-pub'\n\toption preshared_key '{psk_b64}'\n\toption _allow_dns_inject '1'\n\tlist allowed_ips '192.168.255.2/32'\n\n\
+                 config wireguard_wg_lan\n\toption public_key 'broken'\n\toption preshared_key 'not-base64!'\n\toption _allow_dns_inject '1'\n\tlist allowed_ips '192.168.255.3/32'\n\n\
+                 config wireguard_wg_lan\n\toption public_key 'unpermitted'\n\toption preshared_key '{psk_b64}'\n\tlist allowed_ips '192.168.255.4/32'\n"
             ),
         )
         .unwrap();
@@ -2718,22 +2736,30 @@ mod tests {
         assert_eq!(p.device, "br-lan.1");
         assert_eq!(p.wg_device.as_deref(), Some("wg_lan"));
 
+        let permitted = Ipv4Addr::new(192, 168, 255, 2);
         let (pubkey, profile) = snapshot
             .wg_peers
-            .get(&Ipv4Addr::new(10, 59, 0, 2))
+            .get(&permitted)
             .expect("peer keyed by its tunnel /32");
         assert_eq!(pubkey, "peer-pub");
         assert_eq!(profile, "lan");
         assert_eq!(
-            snapshot.wg_keys.get(&Ipv4Addr::new(10, 59, 0, 2)),
+            snapshot.wg_keys.get(&permitted),
             Some(&derive_tsig_key(&psk)),
             "the key the listener verifies against derives from the peer's PSK \
              exactly as the client derives its signing key"
         );
-        let broken = Ipv4Addr::new(10, 59, 0, 3);
+        let broken = Ipv4Addr::new(192, 168, 255, 3);
         assert!(
             !snapshot.wg_peers.contains_key(&broken) && !snapshot.wg_keys.contains_key(&broken),
             "a peer whose PSK cannot decode contributes no key"
+        );
+        let unpermitted = Ipv4Addr::new(192, 168, 255, 4);
+        assert!(!snapshot.wg_peers.contains_key(&unpermitted));
+        assert!(profile_for(&snapshot.profiles, unpermitted).is_none());
+        assert_eq!(
+            upstream_for(&snapshot.profiles, unpermitted.into()),
+            Some(SocketAddr::from((lan_ip(1), 53)))
         );
     }
 
