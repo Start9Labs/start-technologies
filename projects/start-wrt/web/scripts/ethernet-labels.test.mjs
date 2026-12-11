@@ -11,6 +11,12 @@ test('numbers the K1 LAN jacks in board order', () => {
   assert.equal(portLabel('usb_eth0', board), 'usb_eth0')
 })
 
+test('leaves a lone LAN jack unnumbered', () => {
+  const board = { wan: ['eth1'], lan: ['eth0'] }
+  assert.equal(portLabel('eth1', board), 'WAN')
+  assert.equal(portLabel('eth0', board), 'LAN')
+})
+
 test('keeps the numbers in device-tree labels', () => {
   const board = { wan: ['sfp1', 'wan'], lan: ['lan3', 'lan2', 'lan0', 'sfp2'] }
   assert.equal(portLabel('wan', board), 'WAN')
@@ -19,9 +25,15 @@ test('keeps the numbers in device-tree labels', () => {
   assert.equal(portLabel('sfp1', board), 'sfp1')
 })
 
-test('keeps board-listed VLAN and SFP interface names', () => {
-  const board = { wan: ['sfp1'], lan: ['eth0.1', 'eth0.2'] }
-  assert.equal(portLabel('sfp1', board), 'sfp1')
+test('keeps the VLAN devices a switch board lists', () => {
+  const board = { wan: ['eth1'], lan: ['eth0.1', 'eth0.2', 'eth0.3'] }
   assert.equal(portLabel('eth0.1', board), 'eth0.1')
-  assert.equal(portLabel('eth0.2', board), 'eth0.2')
+  assert.equal(portLabel('eth0.3', board), 'eth0.3')
+  assert.equal(portLabel('eth1', board), 'WAN')
+})
+
+test('keeps a lone SFP WAN cage name', () => {
+  const board = { wan: ['sfp1'], lan: ['eth0'] }
+  assert.equal(portLabel('sfp1', board), 'sfp1')
+  assert.equal(portLabel('eth0', board), 'LAN')
 })
