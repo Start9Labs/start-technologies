@@ -138,6 +138,14 @@ pub async fn add_package(
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
+            ensure_code!(
+                db.as_index()
+                    .as_package()
+                    .as_categories()
+                    .contains_key(&id)?,
+                ErrorKind::InvalidRequest,
+                "unknown category {id}"
+            );
             db.as_index_mut()
                 .as_package_mut()
                 .as_packages_mut()
