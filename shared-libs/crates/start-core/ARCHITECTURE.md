@@ -112,6 +112,11 @@ Volume confinement uses retained directory descriptors and no-follow traversal. 
 
 Patch-DB provides diff-based state synchronization. Changes under `db/model/public.rs` sync when selected by the frontend's database subscription.
 
+With the experimental Linux `db_arena` feature, `ServerConfig::db` passes an explicit
+`db-arena-dir` to the [arena](../imbl-value/ARCHITECTURE.md#optional-features); setup reuses the same
+opener. Missing or rejected scratch storage retains anonymous allocation. Scratch storage holds
+no persistent database state.
+
 **Key patterns:**
 
 - `db.peek().await` — Get a read-only snapshot of the database state

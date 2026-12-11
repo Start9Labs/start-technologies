@@ -1,6 +1,5 @@
 use imbl_value::imbl::ordmap::DiffItem;
-use imbl_value::imbl::Vector;
-use imbl_value::OrdValue;
+use imbl_value::{OrdArray, OrdValue};
 use json_ptr::JsonPointer;
 
 use crate::{AddOperation, PatchOperation, RemoveOperation, ReplaceOperation};
@@ -155,12 +154,7 @@ fn diff_mut(differ: &mut PatchDiffer, from: &OrdValue, to: &OrdValue) {
     }
 }
 
-fn shared_ahead(
-    value: &OrdValue,
-    array: &Vector<OrdValue>,
-    start: usize,
-    budget: &mut usize,
-) -> bool {
+fn shared_ahead(value: &OrdValue, array: &OrdArray, start: usize, budget: &mut usize) -> bool {
     let mut index = start;
     while *budget > 0 && index < array.len() {
         *budget -= 1;
@@ -273,7 +267,7 @@ mod tests {
     fn array_alignment_shares_a_bounded_lookahead_budget() {
         let from = ord_json!([{ "t": 1 }, { "t": 2 }]);
         let from = from.as_array().unwrap();
-        let to: imbl_value::imbl::Vector<OrdValue> = vec![
+        let to: imbl_value::OrdArray = vec![
             OrdValue::Null,
             OrdValue::Null,
             from[0].clone(),
@@ -357,7 +351,7 @@ mod tests {
             from in proptest::collection::vec(proptest::prelude::any::<OrdValue>(), 0..12),
             edits in proptest::collection::vec((0usize..3, 0usize..16, proptest::prelude::any::<OrdValue>()), 0..8),
         ) {
-            let from: imbl_value::imbl::Vector<OrdValue> = from.into_iter().collect();
+            let from: imbl_value::OrdArray = from.into_iter().collect();
             let mut to = from.clone();
             for (kind, at, value) in edits {
                 match kind {

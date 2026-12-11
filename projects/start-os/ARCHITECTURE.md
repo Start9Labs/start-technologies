@@ -32,8 +32,10 @@ root OS image build. Sibling product crates (`start-cli`, `start-registry`,
   `unshare(CLONE_NEWUSER)`, which the kernel rejects on a multi-threaded
   process, and the applet entry stays single-threaded.
 
-Cargo features (`beta`, `console`, `dev`, `test`, `unstable`) forward to the
-matching `start-core` features.
+Cargo features (`beta`, `console`, `db_arena`, `dev`, `test`, `unstable`) forward to the
+matching `start-core` features. With `db_arena` on Linux, the
+[PatchDB opener](../../shared-libs/crates/start-core/ARCHITECTURE.md#patch-db-patterns) uses configured
+scratch storage for allocations. The persistent database stays on its ordinary data-drive path.
 
 The sibling product crates (`start-cli`, `start-registry`, `start-tunnel`) are
 analogous thin wrappers over the same `start-core` lib; the OS bins above are

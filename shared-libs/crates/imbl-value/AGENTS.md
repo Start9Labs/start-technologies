@@ -8,14 +8,13 @@ not that one. See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works.
 
 ## Layout
 
-- `src/lib.rs` — the `GenericValue<K>` enum (`Null`, `Bool`, `Number`, `String(Arc<String>)`,
-  `Array(Vector<GenericValue<K>>)`, `Object(K::Map)`), its aliases `Value` (`InOMap` objects) and `OrdValue`
-  (`imbl::OrdMap` objects), and its core surface: `get`/`get_mut`, the `as_*` checkers/accessors,
-  JSON-pointer ops, `Index`-trait indexing, `Display`/`Debug`, `Eq`/`Ord`/`Hash`, and the
-  `to_value`/`to_ord_value`/`from_value` helpers. Re-exports `imbl`, `InOMap`,
-  `serde_json::{Number, Error as ErrorSource}`, and `yasi::InternedString`.
-- `src/object.rs` — `ObjectKind` (selects a value's object map: `InOrder` or `Sorted`) and `ObjectMap`, the map
-  operations the rest of the crate uses on objects.
+- `src/lib.rs` — `GenericValue<K>`, its aliases `Value` and `OrdValue`, accessors, JSON-pointer
+  operations, indexing, formatting, comparisons, hashing and serde conversion helpers.
+  Re-exports `imbl`, `InOMap`, `serde_json::{Number, Error as ErrorSource}`, and
+  `yasi::InternedString`.
+- `src/object.rs` — `ObjectKind` selects the map, shared pointer kind, and string type;
+  `ObjectMap` and `ValueStr` supply the operations used by `GenericValue<K>`.
+- `src/arena/` — the Linux `arena` feature's allocator, pointer kind and string implementation.
 - `src/ser.rs` — `Serialize` impl for `GenericValue` plus a custom `Serializer<K>` that turns any `T: Serialize`
   into a `GenericValue<K>`.
 - `src/de.rs` — `Deserialize` impl for `GenericValue`, and one by-reference `Deserializer` that both
@@ -46,9 +45,8 @@ cargo build -p imbl-value --features arbitrary  # build with the proptest strate
   O(n), not O(1). It exists to keep object keys in insertion order through deserialize → serialize round-trips.
 - **`Value::String` is `Arc<String>`** — clones are cheap (refcount bump). The same cheap-clone property
   holds for `Array`/`Object` via `imbl`'s structural sharing.
-- **Object keys are `yasi::InternedString`, not `String`.** `Value`'s objects are `InOMap<InternedString, Value>`
-  and `OrdValue`'s are `OrdMap<InternedString, OrdValue>`; use the re-exported `imbl_value::InternedString`
-  for keys.
+- **Object keys are `yasi::InternedString`, not `String`.** Use `OrdObject` and `OrdArray` for
+  `OrdValue` collections; their pointer kind depends on the `arena` feature on Linux.
 - **Deserializing an owned value never takes it apart.** `from_value` walks the value by reference, so a
   value shared with another (a database snapshot, a clone) costs the same as `T::deserialize(&value)`.
   Both forms fall back to `deserialize_any` when asked for a number they don't hold.
@@ -72,3 +70,4 @@ cargo build -p imbl-value --features arbitrary  # build with the proptest strate
 Run `cargo test -p imbl-value --features arbitrary` when changing proptest strategies.
 Public API or serialization changes also need checks of affected consumers:
 `patch-db`, `json-patch`, `json-ptr`, `jsonpath_lib`, `rpc-toolkit`, and `start-core`.
+The ignored file-backed integration test requires `TMPDIR` on disposable ext4 storage.

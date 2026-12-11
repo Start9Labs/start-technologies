@@ -4,8 +4,8 @@ A JSON `Value` type built on `imbl`.
 
 `imbl-value` mirrors `serde_json::Value` but backs its collections with the persistent immutable data
 structures from the [`imbl`](https://crates.io/crates/imbl) crate: arrays are `imbl::Vector`, objects are an
-insertion-order-preserving `InOMap`, and strings are `Arc<String>`. `OrdValue` is the same type with
-key-sorted `imbl::OrdMap` objects. Cloning a value is therefore cheap, and
+insertion-order-preserving `InOMap`, and strings are `Arc<String>`. `OrdValue` uses key-sorted
+`OrdObject` objects. Cloning a value is therefore cheap, and
 snapshots structurally share memory. Numbers reuse `serde_json::Number`, so numeric behavior matches
 `serde_json` exactly. The crate ships its own serde (de)serialization, a `json!` macro and optional proptest
 integration. RPC owns the TypeScript bridges for `Value`, `OrdValue` and `InOMap`.
@@ -52,6 +52,9 @@ let back: Config = from_value(v).unwrap();
 ## Features
 
 - `arbitrary` — proptest `Arbitrary` impl and value/number/array/object strategies (off by default).
+- `arena` — experimental Linux allocation for `OrdValue` collection nodes and strings (off by
+  default). Call `arena::init` with a dedicated ext4 scratch directory before creating values to
+  enable file backing. Omitted initialization uses anonymous memory.
 
 Enable `rpc-toolkit/ts` for consumer-owned `Value` and `OrdValue` (`unknown`) and `InOMap` (map)
 bridges; this crate does not depend on that consumer.

@@ -171,7 +171,7 @@ impl Model<PackageVersionInfo> {
         if s9pks.is_empty() {
             return Ok(true);
         }
-        let mut visible = imbl::Vector::new();
+        let mut visible = imbl_value::OrdArray::new();
         for mut entry in std::mem::take(s9pks) {
             if S9pkAccess::of(&entry)?.visible_to(requester, tier) {
                 if tier < Tier::Publisher {

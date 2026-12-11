@@ -8,6 +8,7 @@ version = "0.5.0"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [features]
 arbitrary = ["proptest", "proptest-derive", "imbl/proptest"]
+arena = ["dep:libc", "dep:parking_lot", "dep:talc", "dep:tempfile"]
 default = []
 
 [dependencies]
@@ -17,3 +18,13 @@ proptest-derive = { version = "0.6", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 yasi = { path = "../yasi", features = ["serde"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
+parking_lot = { version = "0.12", optional = true }
+talc = { version = "5.1", optional = true }
+tempfile = { version = "3", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+tempfile = "3"
