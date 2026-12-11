@@ -9164,7 +9164,7 @@ dependencies = [
 
 [[package]]
 name = "start-cli"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "start-core",
  "tracing",
@@ -9172,7 +9172,7 @@ dependencies = [
 
 [[package]]
 name = "start-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
@@ -9336,7 +9336,7 @@ dependencies = [
 
 [[package]]
 name = "start-os"
-version = "0.4.3-rev.1"
+version = "0.4.4"
 dependencies = [
  "include_dir",
  "mimalloc",
@@ -9345,7 +9345,7 @@ dependencies = [
 
 [[package]]
 name = "start-registry"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "mimalloc",
  "start-core",

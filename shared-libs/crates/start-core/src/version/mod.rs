@@ -90,10 +90,11 @@ mod v0_4_2_1;
 mod v0_4_2_2;
 mod v0_4_3;
 mod v0_4_3_1;
+mod v0_4_4;
 #[cfg(test)]
 pub(crate) use v0_4_1_2::retired_alpha_keys;
 
-pub type Current = v0_4_3_1::Version; // VERSION_BUMP
+pub type Current = v0_4_4::Version; // VERSION_BUMP
 
 impl Current {
     #[instrument(skip(self, db))]
@@ -253,7 +254,8 @@ enum Version {
     V0_4_2_1(Wrapper<v0_4_2_1::Version>),
     V0_4_2_2(Wrapper<v0_4_2_2::Version>),
     V0_4_3(Wrapper<v0_4_3::Version>),
-    V0_4_3_1(Wrapper<v0_4_3_1::Version>), // VERSION_BUMP
+    V0_4_3_1(Wrapper<v0_4_3_1::Version>),
+    V0_4_4(Wrapper<v0_4_4::Version>), // VERSION_BUMP
     Other(exver::Version),
 }
 
@@ -345,7 +347,8 @@ impl Version {
             Self::V0_4_2_1(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_2(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_3(v) => DynVersion(Box::new(v.0)),
-            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
+            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)),
+            Self::V0_4_4(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
             Self::Other(v) => {
                 return Err(Error::new(
                     eyre!("unknown version {v}"),
@@ -429,7 +432,8 @@ impl Version {
             Version::V0_4_2_1(Wrapper(x)) => x.semver(),
             Version::V0_4_2_2(Wrapper(x)) => x.semver(),
             Version::V0_4_3(Wrapper(x)) => x.semver(),
-            Version::V0_4_3_1(Wrapper(x)) => x.semver(), // VERSION_BUMP
+            Version::V0_4_3_1(Wrapper(x)) => x.semver(),
+            Version::V0_4_4(Wrapper(x)) => x.semver(), // VERSION_BUMP
             Version::Other(x) => x.clone(),
         }
     }
@@ -975,11 +979,21 @@ mod tests {
         for (from, expected_todos) in [
             (
                 "0.4.1.2",
-                vec!["0.4.1.3", "0.4.2", "0.4.2.1", "0.4.2.2", "0.4.3"],
+                vec![
+                    "0.4.1.3", "0.4.2", "0.4.2.1", "0.4.2.2", "0.4.3", "0.4.3.1", "0.4.4",
+                ],
             ),
-            ("0.4.1.3", vec!["0.4.2", "0.4.2.1", "0.4.2.2", "0.4.3"]),
-            ("0.4.2", vec!["0.4.2.1", "0.4.2.2", "0.4.3"]),
-            ("0.4.2.1", vec!["0.4.2.2", "0.4.3"]),
+            (
+                "0.4.1.3",
+                vec!["0.4.2", "0.4.2.1", "0.4.2.2", "0.4.3", "0.4.3.1", "0.4.4"],
+            ),
+            (
+                "0.4.2",
+                vec!["0.4.2.1", "0.4.2.2", "0.4.3", "0.4.3.1", "0.4.4"],
+            ),
+            ("0.4.2.1", vec!["0.4.2.2", "0.4.3", "0.4.3.1", "0.4.4"]),
+            ("0.4.3", vec!["0.4.3.1", "0.4.4"]),
+            ("0.4.3.1", vec!["0.4.4"]),
         ] {
             let previous = from_value::<Version>(json!(from))
                 .unwrap()
@@ -998,7 +1012,7 @@ mod tests {
                 .unwrap();
             upgrade.apply(&previous, &current, &mut db).unwrap();
             let info = &db["public"]["serverInfo"];
-            assert_eq!(info["version"], json!("0.4.3"));
+            assert_eq!(info["version"], json!("0.4.4"));
             assert_eq!(
                 info["latestMigrationRevision"],
                 json!(current.migration_revision())
@@ -1057,14 +1071,14 @@ mod tests {
             let upgrade = Upgrade::load(&previous, &current, revision).await.unwrap();
             upgrade.apply(&previous, &current, &mut db).unwrap();
             let info = &db["public"]["serverInfo"];
-            assert_eq!(info["version"], json!("0.4.3"));
+            assert_eq!(info["version"], json!("0.4.4"));
             assert_eq!(
                 info["latestMigrationRevision"],
                 json!(current.migration_revision())
             );
             assert_eq!(
                 info["postInitMigrationTodos"],
-                json!({"0.4.2.1": null, "0.4.2.2": null, "0.4.3": null})
+                json!({"0.4.2.1": null, "0.4.2.2": null, "0.4.3": null, "0.4.3.1": null, "0.4.4": null})
             );
             assert_eq!(
                 info["bittorrent"],
@@ -1104,7 +1118,7 @@ mod tests {
         assert_eq!(info["bittorrent"], preferences);
         assert_eq!(
             info["postInitMigrationTodos"],
-            json!({"0.4.2.2": null, "0.4.3": null})
+            json!({"0.4.2.2": null, "0.4.3": null, "0.4.3.1": null, "0.4.4": null})
         );
         assert_eq!(db["public"]["ui"], ui);
     }
