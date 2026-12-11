@@ -5,7 +5,7 @@ import {
   Validators,
 } from '@angular/forms'
 import { FormRawValue } from 'src/app/services/form.service'
-import { CustomValidators } from 'src/app/utils/validators'
+import { CustomValidators, isValidIpv4 } from 'src/app/utils/validators'
 import { tpl } from 'src/app/i18n/validation-errors'
 
 export const IPV4_MODES = ['dhcp', 'pppoe', 'static'] as const
@@ -72,23 +72,20 @@ export function updateIpv4Validators(
 ): void {
   const ip = form.controls.ip.controls
 
-  // Clear all mode-specific required validators first
   ip.wan.clearValidators()
   ip.prefix.clearValidators()
   ip.gateway.clearValidators()
   ip.username.clearValidators()
   ip.password.clearValidators()
 
-  // Re-add format validators
-  ip.wan.addValidators([CustomValidators.ipv4()])
-  ip.prefix.addValidators([CustomValidators.prefix(0, 32)])
-  ip.gateway.addValidators([CustomValidators.ipv4()])
-
-  // Add required validators based on mode
+  // Fields the mode hides go unchecked.
   if (mode === 'static') {
-    ip.wan.addValidators([Validators.required])
-    ip.prefix.addValidators([Validators.required])
-    ip.gateway.addValidators([Validators.required])
+    ip.wan.addValidators([Validators.required, CustomValidators.ipv4()])
+    ip.prefix.addValidators([
+      Validators.required,
+      CustomValidators.prefix(0, 32),
+    ])
+    ip.gateway.addValidators([Validators.required, CustomValidators.ipv4()])
   } else if (mode === 'pppoe') {
     ip.username.addValidators([Validators.required])
     ip.password.addValidators([Validators.required])
@@ -103,10 +100,8 @@ export function updateIpv4Validators(
 }
 
 function ipv4ToNumber(ip: string): number | null {
-  const match = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!match) return null
-  const octets = [match[1], match[2], match[3], match[4]].map(Number)
-  if (octets.some(o => o > 255)) return null
+  if (!isValidIpv4(ip)) return null
+  const octets = ip.split('.').map(Number)
   return (
     ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0
   )

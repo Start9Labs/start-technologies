@@ -54,6 +54,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::RepairStaticWanDns,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +106,8 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases could leave a static WAN without DNS servers.
+    RepairStaticWanDns,
 }
 
 impl Migration {
@@ -139,6 +142,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::RepairStaticWanDns => repair_static_wan_dns(root).await,
         }
     }
 
@@ -192,6 +196,7 @@ impl Migration {
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
+            Migration::RepairStaticWanDns => "resolve through the gateway of a static WAN with no DNS servers",
         }
     }
 }
@@ -668,6 +673,36 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
                 section.set(&odhcpd)?;
                 changed = true;
             }
+        }
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn repair_static_wan_dns(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let wan_dns = crate::wan::WanDns::read(&cfgs);
+    if wan_dns.custom {
+        return Ok(());
+    }
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        if section.name().as_deref() != Some(WAN_INTERFACE) {
+            continue;
+        }
+        let Some(mut iface) = section.get_typed::<NetworkInterface>()? else {
+            continue;
+        };
+        if iface.proto == InterfaceProto::STATIC
+            && iface.gateway.is_some()
+            && iface.dns.is_empty()
+            && wan_dns.apply(&mut iface)
+        {
+            section.set(&iface)?;
+            changed = true;
         }
     }
     if changed {
@@ -1399,6 +1434,91 @@ config route 'vcrb_wg_child'
         write(&dir, "etc/config/dhcp", shipped);
         scope_ipv6_names(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/dhcp"), shipped);
+    }
+
+    #[tokio::test]
+    async fn static_wan_without_dns_resolves_through_its_gateway() {
+        const ADDRESS: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'static'\n\toption ipaddr '192.168.10.69'\n\toption netmask '255.255.255.0'\n";
+        const GATEWAY: &str = "\toption gateway '192.168.10.1'\n";
+        const DHCP: &str =
+            "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
+        const WAN6: &str =
+            "config interface 'wan6'\n\toption device '@wan'\n\toption proto 'dhcpv6'\n";
+        const CUSTOM: &str = "config system_dns 'system_dns'\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n";
+        let wan_resolvers = |dir: &tempfile::TempDir| {
+            let network = read(dir, "etc/config/network");
+            let arena = Arena::new();
+            let config = uciedit::Config::parse_str(&arena, &network).unwrap();
+            let iface = config
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(WAN_INTERFACE))
+                .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+                .unwrap();
+            (iface.peerdns, iface.dns)
+        };
+
+        for peerdns in ["\toption peerdns '1'\n", "\toption peerdns '0'\n", ""] {
+            let dir = router(None, true);
+            write(
+                &dir,
+                "etc/config/network",
+                &format!("{ADDRESS}{GATEWAY}{peerdns}{WAN6}"),
+            );
+            write(&dir, "etc/config/startwrt", "");
+            repair_static_wan_dns(dir.path()).await.unwrap();
+            let repaired = read(&dir, "etc/config/network");
+            assert_eq!(
+                wan_resolvers(&dir),
+                (Some("1".into()), vec!["192.168.10.1".to_string()]),
+                "{repaired}"
+            );
+            assert!(repaired.ends_with(WAN6), "{repaired}");
+            repair_static_wan_dns(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), repaired);
+        }
+
+        for (network, startwrt) in [
+            (
+                format!("{ADDRESS}{GATEWAY}\toption peerdns '0'\n\tlist dns '9.9.9.9'\n{WAN6}"),
+                "",
+            ),
+            (format!("{ADDRESS}\toption peerdns '0'\n{WAN6}"), ""),
+            (
+                format!("{DHCP}\toption peerdns '0'\n\tlist dns '192.168.10.1'\n{WAN6}"),
+                "",
+            ),
+            (
+                format!("{ADDRESS}{GATEWAY}\toption peerdns '1'\n{WAN6}"),
+                CUSTOM,
+            ),
+        ] {
+            let dir = router(None, true);
+            write(&dir, "etc/config/network", &network);
+            write(&dir, "etc/config/startwrt", startwrt);
+            repair_static_wan_dns(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), network, "{startwrt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn wan_dns_leaves_a_stock_dhcp_wan_alone() {
+        let network = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../firstboot_config/network"
+        ))
+        .unwrap();
+        let dir = router(None, true);
+        write(&dir, "etc/config/network", &network);
+        write(&dir, "etc/config/startwrt", "");
+
+        let arena = Arena::new();
+        let mut cfgs = parse_all(uci_root(dir.path()), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert!(!crate::wan::sync_wan_dns(&mut cfgs).unwrap());
+        repair_static_wan_dns(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
     }
 
     #[tokio::test]

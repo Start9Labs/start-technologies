@@ -463,7 +463,7 @@ export default {
   496: 'Un profil portant ce nom existe déjà',
   497: 'Ce sous-réseau est déjà utilisé par un autre profil',
   498: 'Impossible de changer de sous-réseau tant que des appareils ont des réservations d’IP statiques dans ce sous-réseau',
-  499: 'Saisissez des adresses IPv4 ou des CIDR valides (p. ex. 1.1.1.1, 8.8.8.8/24)',
+  499: 'Saisissez des adresses IP ou des CIDR valides (p. ex. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)',
   500: 'Format de clé publique invalide',
   501: 'L’appareil n’a pas d’adresse IPv4',
   502: 'L’appareil n’a pas d’adresse IPv6',

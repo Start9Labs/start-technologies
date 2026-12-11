@@ -41,6 +41,7 @@ import {
   PublishedPortDialogResult,
 } from './types'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { CustomValidators } from 'src/app/utils/validators'
 import { i18nKey } from 'src/app/i18n/i18n.providers'
 
 function uuid4(): string {
@@ -240,6 +241,7 @@ const IP: Record<string, string> = {
     provideTranslatedValidationErrors({
       required: 'This field is required',
       pattern: 'Invalid format',
+      ipv4Network: 'Invalid format',
       missingDeviceAddress: ({ message }: { message: string }) => message,
     }),
   ],
@@ -273,8 +275,6 @@ export class PublishPortDialog implements OnInit {
   // Port pattern: single port (1-65535) or range (port-port)
   private readonly portPattern =
     /^([1-9]\d{0,4}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])(-([1-9]\d{0,4}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5]))?$/
-  // CIDR pattern: IP address with optional /prefix
-  private readonly cidrPattern = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/
 
   protected readonly form = inject(NonNullableFormBuilder).group({
     label: ['', Validators.required],
@@ -429,7 +429,7 @@ export class PublishPortDialog implements OnInit {
       if (type === 'custom') {
         sourceValueControl.setValidators([
           Validators.required,
-          Validators.pattern(this.cidrPattern),
+          CustomValidators.ipv4Network(),
         ])
       } else {
         sourceValueControl.clearValidators()
@@ -483,7 +483,7 @@ export class PublishPortDialog implements OnInit {
     if (this.form.value.sourceType === 'custom') {
       this.form.controls.sourceValue.setValidators([
         Validators.required,
-        Validators.pattern(this.cidrPattern),
+        CustomValidators.ipv4Network(),
       ])
       this.form.controls.sourceValue.updateValueAndValidity()
     }

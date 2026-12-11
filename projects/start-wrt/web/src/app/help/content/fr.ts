@@ -378,14 +378,7 @@ Le numéro de port visible depuis l’extérieur. Utilisez « Identique à l’a
 
 ### Préfixe IPv6
 
-Pour SLAAC et DHCPv6, le préfixe spécifie la longueur de préfixe demandée pour la délégation de préfixe (par ex. /48, /56, /64). Laissez vide pour laisser votre ISP décider automatiquement.
-
-### DNS
-
-Le DNS (Domain Name System) traduit les noms de domaine en adresses IP.
-
--   **Obtenir de l’ISP :** Utilisez les serveurs DNS fournis automatiquement par votre ISP.
--   **Personnalisé :** Spécifiez vos propres serveurs DNS. Les adresses IPv4 et IPv6 sont prises en charge.`,
+Pour SLAAC et DHCPv6, le préfixe spécifie la longueur de préfixe demandée pour la délégation de préfixe (par ex. /48, /56, /64). Laissez vide pour laisser votre ISP décider automatiquement.`,
   '/wan/mac-address': `## WAN – Adresse MAC
 
 ### Adresse MAC

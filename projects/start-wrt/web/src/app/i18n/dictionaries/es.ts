@@ -463,7 +463,7 @@ export default {
   496: 'Ya existe un perfil con este nombre',
   497: 'Esta subred ya está en uso por otro perfil',
   498: 'No se puede cambiar la subred mientras haya dispositivos con reservas de IP estática en esta subred',
-  499: 'Introduce direcciones IPv4 o CIDR válidas (p. ej. 1.1.1.1, 8.8.8.8/24)',
+  499: 'Introduce direcciones IP o CIDR válidas (p. ej. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)',
   500: 'Formato de clave pública no válido',
   501: 'El dispositivo no tiene dirección IPv4',
   502: 'El dispositivo no tiene dirección IPv6',

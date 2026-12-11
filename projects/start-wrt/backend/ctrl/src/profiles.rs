@@ -494,6 +494,36 @@ fn wan_access_destinations(wa: &WanAccess) -> Vec<String> {
     }
 }
 
+/// Rejects an empty whitelist or blacklist, or an entry that is not an IP address or network
+/// with IPv6 in hex groups.
+fn check_wan_access(wa: &WanAccess) -> Result<(), Error> {
+    let (WanAccess::Whitelist(destinations) | WanAccess::Blacklist(destinations)) = wa else {
+        return Ok(());
+    };
+    if destinations.is_empty() {
+        return Err(Error::new(
+            eyre!("A WAN access list needs at least one destination"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if let Some(destination) = destinations.iter().find(|d| {
+        !crate::utils::parse_rule_network(d)
+            .is_some_and(|network| network.addr().is_ipv4() || !d.contains('.'))
+    }) {
+        return Err(Error::new(
+            eyre!("WAN access destination {destination:?} is not an IP address or network"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a requested profile's DNS servers and WAN access entries.
+fn check_profile_request(profile: &Profile<ProfileIdOpt>) -> Result<(), Error> {
+    dns::check_dns_servers(&profile.dns_override)?;
+    check_wan_access(&profile.wan_access)
+}
+
 fn profile_dns(cfgs: &Configs, profile: &Profile) -> dns::ProfileDns {
     dns::profile_dns(cfgs, &profile.outbound, &profile.dns_override)
 }
@@ -1462,7 +1492,9 @@ pub async fn set<C: CtrlContext>(
             None
         };
 
-        let (out, old_state) = match set_config(ctx.clone(), &mut cfgs, &profile) {
+        let (out, old_state) = match check_profile_request(&profile)
+            .and_then(|()| set_config(ctx.clone(), &mut cfgs, &profile))
+        {
             Ok(result) => result,
             Err(e) => {
                 crate::activity::log(
@@ -1846,13 +1878,16 @@ pub async fn create<C: CtrlContext>(
         )
         .await?;
         let before = crate::subnets::Subnets::of(&cfgs);
-        let out = match create_config(
-            ctx.clone(),
-            &mut cfgs,
-            &profile,
-            pre_allocated_interface.clone(),
-        )
-        .and_then(|out| crate::subnets::check(&before, &cfgs).map(|()| out))
+        let out = match check_profile_request(&profile)
+            .and_then(|()| {
+                create_config(
+                    ctx.clone(),
+                    &mut cfgs,
+                    &profile,
+                    pre_allocated_interface.clone(),
+                )
+            })
+            .and_then(|out| crate::subnets::check(&before, &cfgs).map(|()| out))
         {
             Ok(out) => out,
             Err(e) => {
@@ -8084,6 +8119,179 @@ config dhcp 'guest'
         )
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::DuplicateVlanTag);
+    }
+
+    #[test]
+    fn check_wan_access_takes_ip_addresses_and_networks() {
+        let list = |entries: &[&str]| entries.iter().map(|e| e.to_string()).collect::<Vec<_>>();
+        let accepted = list(&[
+            "1.2.3.4",
+            "10.0.0.0/8",
+            "0.0.0.0/0",
+            "192.168.1.7/32",
+            "10.0.0.0/08",
+            "10.0.0.0/+8",
+            "::1",
+            "::/0",
+            "2001:db8::/32",
+            "2001:db8::/032",
+            "2001:db8::1/128",
+            "::ffff:102:304",
+        ]);
+        for wan_access in [
+            WanAccess::All,
+            WanAccess::None,
+            WanAccess::Whitelist(accepted.clone()),
+            WanAccess::Blacklist(accepted),
+        ] {
+            check_wan_access(&wan_access).unwrap();
+        }
+
+        let mut refused = vec![WanAccess::Whitelist(vec![]), WanAccess::Blacklist(vec![])];
+        for entry in [
+            "",
+            "example.com",
+            "010.0.0.1",
+            "1.2.3",
+            " 1.2.3.4",
+            "1.2.3.4/",
+            "1.2.3.4/33",
+            "1.2.3.4/8x",
+            "1.2.3.4/8/9",
+            "1.2.3.4/8 ",
+            "2001:db8::/129",
+            "2001:db8:::1",
+            "[2001:db8::1]",
+            "fe80::1%eth0",
+            "2001:db8::/32/1",
+            "::ffff:1.2.3.4",
+            "64:ff9b::1.2.3.0/120",
+        ] {
+            refused.push(WanAccess::Whitelist(list(&["1.1.1.1", entry])));
+            refused.push(WanAccess::Blacklist(list(&[entry])));
+        }
+        for wan_access in refused {
+            let err = check_wan_access(&wan_access).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{wan_access:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn set_and_create_reject_settings_the_form_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        let server = |address: &str| DnsServer {
+            address: address.into(),
+            ssl: false,
+        };
+        let destinations =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|d| d.to_string()).collect() };
+
+        for (dns_override, wan_access, message) in [
+            (
+                vec![server("dns.quad9.net")],
+                WanAccess::All,
+                "\"dns.quad9.net\" is not an IP address",
+            ),
+            (
+                vec![server("1.1.1.1"); 4],
+                WanAccess::All,
+                "At most 3 DNS servers",
+            ),
+            (
+                vec![],
+                WanAccess::Whitelist(vec![]),
+                "at least one destination",
+            ),
+            (
+                vec![],
+                WanAccess::Blacklist(destinations(&["example.com"])),
+                "\"example.com\" is not an IP address or network",
+            ),
+            (
+                vec![],
+                WanAccess::Blacklist(destinations(&["10.0.0.0/8", "010.0.0.1"])),
+                "\"010.0.0.1\" is not an IP address or network",
+            ),
+        ] {
+            let err = set(
+                ctx.clone(),
+                DeserializeStdin(ProfileSetRequest {
+                    profile: Profile {
+                        id: ProfileIdOpt {
+                            fullname: Some("Guest".into()),
+                            interface: Some("guest".into()),
+                            vlan_tag: Some(101),
+                        },
+                        gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
+                        outbound: "wan".into(),
+                        lan_access: LanAccess::SameProfile,
+                        wan_access: wan_access.clone(),
+                        dns_override: dns_override.clone(),
+                        dns_source: String::new(),
+                        access_to_new_profiles: false,
+                        owns_lan: false,
+                    },
+                    force: false,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+            assert!(err.source.to_string().contains(message), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+                startwrt
+            );
+
+            let err = create(
+                ctx.clone(),
+                DeserializeStdin(Profile {
+                    dns_override,
+                    wan_access,
+                    ..profile_with_tag(Some(4094))
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+            assert!(err.source.to_string().contains(message), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+                startwrt
+            );
+        }
+
+        let dns_override = vec![server("2606:4700:4700::1111")];
+        let allowed = destinations(&["2001:db8::/32", "1.1.1.1"]);
+        create(
+            ctx.clone(),
+            DeserializeStdin(Profile {
+                dns_override: dns_override.clone(),
+                wan_access: WanAccess::Whitelist(allowed.clone()),
+                ..profile_with_tag(Some(4094))
+            }),
+        )
+        .await
+        .unwrap();
+        let created = get(
+            ctx.clone(),
+            ProfileIdOpt {
+                fullname: None,
+                interface: None,
+                vlan_tag: Some(4094),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.dns_override, dns_override);
+        assert!(
+            matches!(&created.wan_access, WanAccess::Whitelist(list) if *list == allowed),
+            "{:?}",
+            created.wan_access
+        );
     }
 
     #[tokio::test]
