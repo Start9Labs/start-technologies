@@ -564,10 +564,10 @@ export class SubContainerEager<
     const target = posix.join(this.rootfs, mountpoint)
     try {
       return await this.mountQueue.run(target, async () => {
-        this.fileMounts.retire(target)
         await this.shareMounts()
         const params = { ...options, subcontainer: this.guid, mountpoint }
         const result = await this.effects.mount(params)
+        this.fileMounts.retire(target)
         if (
           options.source.kind === 'volume' &&
           result.kind === 'mounted' &&

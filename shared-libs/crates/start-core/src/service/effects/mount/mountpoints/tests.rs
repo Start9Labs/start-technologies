@@ -61,21 +61,50 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
     let key = (None, PathBuf::from("etc/config"));
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
-    let mut first = mountpoints.supersede(key.clone()).await;
-    first.file = Some(placed(&path));
+    let mut first = mountpoints.lock(key.clone()).await;
     first
-        .follow(recorder(&path, calls.clone(), shown, |_| {}))
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, calls.clone(), shown, |_| {}),
+        )
         .await
         .unwrap();
     let generation = first.generation;
     let entry = first.entry.clone();
     drop(first);
-    let second = mountpoints.supersede(key).await;
+    let mut second = mountpoints.lock(key).await;
+    second
+        .replace(None, Box::new(|| async { Ok(None) }.boxed()))
+        .await
+        .unwrap();
     replace(&path, "second");
     drop(second);
     assert!(current(&entry, generation).await.is_none());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn an_uncommitted_replacement_keeps_following_the_active_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let mountpoints = Mountpoints::default();
+    let key = (None, PathBuf::from("etc/config"));
+    let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
+    let mut attachment = mountpoints.lock(key.clone()).await;
+    attachment
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, Arc::new(AtomicUsize::new(0)), shown.clone(), |_| {}),
+        )
+        .await
+        .unwrap();
+    drop(attachment);
+
+    drop(mountpoints.lock(key).await);
+    replace(&path, "second");
+    eventually(|| *shown.lock().unwrap() == placed(&path)).await;
 }
 
 #[tokio::test]
@@ -86,17 +115,17 @@ async fn a_replacement_during_a_rebind_is_followed() {
     let mountpoints = Mountpoints::default();
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
-    let mut attachment = mountpoints
-        .supersede((None, PathBuf::from("etc/config")))
-        .await;
-    attachment.file = Some(placed(&path));
+    let mut attachment = mountpoints.lock((None, PathBuf::from("etc/config"))).await;
     let during = path.clone();
     attachment
-        .follow(recorder(&path, calls.clone(), shown.clone(), move |call| {
-            if call == 0 {
-                replace(&during, "third");
-            }
-        }))
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, calls.clone(), shown.clone(), move |call| {
+                if call == 0 {
+                    replace(&during, "third");
+                }
+            }),
+        )
         .await
         .unwrap();
     drop(attachment);
@@ -117,11 +146,13 @@ async fn an_explicit_mount_reconciles_a_replacement_before_returning() {
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(before.clone()));
     let mut attachment = mountpoints
-        .supersede((Some(Guid::new()), PathBuf::from("config")))
+        .lock((Some(Guid::new()), PathBuf::from("config")))
         .await;
-    attachment.file = Some(before);
     attachment
-        .follow(recorder(&path, calls.clone(), shown.clone(), |_| {}))
+        .replace(
+            Some(before),
+            recorder(&path, calls.clone(), shown.clone(), |_| {}),
+        )
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -138,11 +169,13 @@ async fn removing_a_subcontainer_stops_its_watches() {
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
     let mut attachment = mountpoints
-        .supersede((Some(guid.clone()), PathBuf::from("config")))
+        .lock((Some(guid.clone()), PathBuf::from("config")))
         .await;
-    attachment.file = Some(placed(&path));
     attachment
-        .follow(recorder(&path, calls.clone(), shown, |_| {}))
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, calls.clone(), shown, |_| {}),
+        )
         .await
         .unwrap();
     drop(attachment);

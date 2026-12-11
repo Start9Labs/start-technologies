@@ -7,16 +7,21 @@ use rust_i18n::t;
 
 use crate::disk::mount::filesystem::bind::FileType;
 use crate::disk::mount::filesystem::idmapped::IdMap;
+#[cfg(target_os = "linux")]
 use crate::disk::mount::filesystem::syscall::{open_beneath, userns_fd_from_idmap};
 use crate::disk::mount::guard::GenericMountGuard;
+#[cfg(target_os = "linux")]
 use crate::lxc::service_idmap;
 use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::SharedVolumeId;
 use crate::shared_volumes::mounts::confined_relative;
+#[cfg(target_os = "linux")]
 use crate::volume::data_dir;
-use crate::{DATA_DIR, PackageId, VolumeId};
+#[cfg(target_os = "linux")]
+use crate::DATA_DIR;
+use crate::{PackageId, VolumeId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
 #[serde(
@@ -99,7 +104,7 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
         let container = &service.seed.persistent_container;
         let mut attachment = container
             .mountpoints
-            .supersede((params.subcontainer.clone(), params.mountpoint.clone()))
+            .lock((params.subcontainer.clone(), params.mountpoint.clone()))
             .await;
         let (result, file) = match &params.source {
             MountSource::SharedVolume { id } => {
@@ -107,22 +112,15 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
                     .await?
             }
             _ => {
-                container
-                    .shared_volumes
-                    .lock()
-                    .await
-                    .remove(params.subcontainer.as_ref(), &params.mountpoint)
-                    .await?;
                 let file = mount_package_data(&context, &params).await?;
                 attachment.package_data = true;
                 (MountResult::Mounted, file)
             }
         };
         drop(service);
-        attachment.file = file;
         let params = Arc::new(params);
         attachment
-            .follow(Box::new(move || {
+            .replace(file, Box::new(move || {
                 let context = context.clone();
                 let params = params.clone();
                 async move { refresh(&context, &params).await }.boxed()
@@ -149,6 +147,7 @@ async fn refresh(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn package_volume_root(
     service: &crate::service::Service,
     source: &MountSource,
@@ -176,6 +175,7 @@ fn package_volume_root(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn volume_missing(package: &PackageId, volume: &VolumeId) -> Error {
     Error::new(
         eyre!(
@@ -210,18 +210,30 @@ pub(super) fn host_target_root<'a>(
     })
 }
 
-pub(super) fn detach_package_data(target_root: &Path, mountpoint: &Path) -> Result<(), Error> {
+pub(super) fn invalid_mount_type() -> Error {
+    Error::new(
+        eyre!("{}", t!("service.effects.mount.invalid-mount-type")),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+pub(super) fn detach_package_data(
+    target_root: &Path,
+    mountpoint: &Path,
+    directory: bool,
+) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsFd;
         place::detach(
             open_beneath(target_root, Path::new(""))?.as_fd(),
             mountpoint,
+            directory,
         )
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (target_root, mountpoint);
+        let _ = (target_root, mountpoint, directory);
         Err(Error::new(
             eyre!("mounts require Linux"),
             ErrorKind::Filesystem,
@@ -229,18 +241,23 @@ pub(super) fn detach_package_data(target_root: &Path, mountpoint: &Path) -> Resu
     }
 }
 
-/// Places a package-data source, returning the file it shows.
+/// Prepares the detached bind before retiring a shared-volume mountpoint.
+#[cfg(target_os = "linux")]
 async fn mount_package_data(
     context: &EffectContext,
     params: &MountParams,
 ) -> Result<Option<PlacedFile>, Error> {
+    use std::os::fd::AsFd;
+
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
-    let subcontainers = container.subcontainers.lock().await;
-    let rootfs = open_beneath(
-        host_target_root(container, &subcontainers, params.subcontainer.as_ref())?,
-        Path::new(""),
-    )?;
+    let rootfs = {
+        let subcontainers = container.subcontainers.lock().await;
+        open_beneath(
+            host_target_root(container, &subcontainers, params.subcontainer.as_ref())?,
+            Path::new(""),
+        )?
+    };
     let userns = userns_fd_from_idmap(&service_idmap(&params.idmap)).await?;
     let source = params.source.clone();
     let subpath = params.subpath.clone().unwrap_or_default();
@@ -248,67 +265,77 @@ async fn mount_package_data(
     let filetype = params.filetype.clone();
     let readonly = params.readonly || matches!(source, MountSource::Assets);
     let worker_service = service.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsFd;
-
-            let volume;
-            let (source_root, create_source, path) = match &source {
-                MountSource::Assets => (
-                    worker_service
-                        .seed
-                        .persistent_container
-                        .assets_root
-                        .as_ref()
-                        .or_not_found("assets")?
-                        .as_fd(),
-                    false,
-                    None,
-                ),
-                source => {
-                    let path = package_volume_root(&worker_service, source)?;
-                    volume = open_beneath(&path, Path::new(""))?;
-                    (
-                        volume.as_fd(),
-                        matches!(source, MountSource::Volume { .. }) || !readonly,
-                        Some(path.join(&subpath)),
-                    )
-                }
-            };
-            let inode = place::bind_replacing(
-                source_root,
-                &subpath,
-                create_source,
-                rootfs.as_fd(),
-                &mountpoint,
-                filetype,
-                readonly,
-                userns.as_fd(),
-            )?;
-            Ok(path
-                .zip(inode)
-                .map(|(path, inode)| PlacedFile { path, inode }))
-        }
-        #[cfg(not(target_os = "linux"))]
-        Err::<Option<PlacedFile>, _>(Error::new(
-            eyre!("mounts require Linux"),
-            ErrorKind::Filesystem,
-        ))
+    let (prepared, path) = tokio::task::spawn_blocking(move || {
+        let volume;
+        let (source_root, create_source, path) = match &source {
+            MountSource::Assets => (
+                worker_service
+                    .seed
+                    .persistent_container
+                    .assets_root
+                    .as_ref()
+                    .or_not_found("assets")?
+                    .as_fd(),
+                false,
+                None,
+            ),
+            source => {
+                let path = package_volume_root(&worker_service, source)?;
+                volume = open_beneath(&path, Path::new(""))?;
+                (
+                    volume.as_fd(),
+                    matches!(source, MountSource::Volume { .. }) || !readonly,
+                    Some(path.join(&subpath)),
+                )
+            }
+        };
+        let prepared = place::prepare_bind(
+            source_root,
+            &subpath,
+            create_source,
+            rootfs,
+            mountpoint,
+            filetype,
+            readonly,
+            userns.as_fd(),
+        )?;
+        Ok::<_, Error>((prepared, path))
     })
     .await
-    .with_kind(ErrorKind::Unknown)?;
+    .with_kind(ErrorKind::Unknown)??;
+    let mut mounts = container.shared_volumes.lock().await;
+    let subcontainers = container.subcontainers.lock().await;
+    host_target_root(container, &subcontainers, params.subcontainer.as_ref())?;
+    mounts
+        .remove(params.subcontainer.as_ref(), &params.mountpoint)
+        .await?;
+    drop(mounts);
+    let inode = tokio::task::spawn_blocking(move || prepared.attach())
+        .await
+        .with_kind(ErrorKind::Unknown)??;
     drop(subcontainers);
-    result
+    Ok(path.zip(inode).map(|(path, inode)| PlacedFile { path, inode }))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn mount_package_data(
+    _: &EffectContext,
+    _: &MountParams,
+) -> Result<Option<PlacedFile>, Error> {
+    Err(Error::new(
+        eyre!("mounts require Linux"),
+        ErrorKind::Filesystem,
+    ))
 }
 
 #[cfg(target_os = "linux")]
 pub(super) mod place {
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use rust_i18n::t;
 
+    use super::invalid_mount_type;
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::{
         DetachedMount, create_beneath, open_beneath_dir, open_beneath_entry,
@@ -335,13 +362,6 @@ pub(super) mod place {
         )
     }
 
-    fn invalid_mount_type() -> Error {
-        Error::new(
-            eyre!("{}", t!("service.effects.mount.invalid-mount-type")),
-            ErrorKind::InvalidRequest,
-        )
-    }
-
     /// A mount target must resolve strictly below the container root.
     pub(crate) fn require_descendant(root: BorrowedFd, target: BorrowedFd) -> Result<(), Error> {
         let root_stat = nix::sys::stat::fstat(root).with_kind(ErrorKind::Filesystem)?;
@@ -360,10 +380,13 @@ pub(super) mod place {
     }
 
     /// Detaches the top mount at a location below the container root.
-    pub(crate) fn detach(rootfs: BorrowedFd, location: &Path) -> Result<(), Error> {
-        let target = match open_beneath_entry(rootfs, location) {
-            Err(error) if missing(&error) => return Ok(()),
-            target => target?,
+    pub(crate) fn detach(
+        rootfs: BorrowedFd,
+        location: &Path,
+        directory: bool,
+    ) -> Result<(), Error> {
+        let Some(target) = target_of_kind(rootfs, location, directory)? else {
+            return Ok(());
         };
         if mounted(rootfs, location, &target)? {
             unmount_fd(target.as_fd())?;
@@ -371,9 +394,94 @@ pub(super) mod place {
         Ok(())
     }
 
-    /// Binds a pinned source entry onto a pinned location below the container root.
-    /// A mount of the same kind already there is replaced without exposing the path below it.
-    /// Returns the (device, inode) of a file source.
+    fn target_of_kind(
+        rootfs: BorrowedFd,
+        location: &Path,
+        directory: bool,
+    ) -> Result<Option<OwnedFd>, Error> {
+        location.file_name().ok_or_else(invalid_mount_location)?;
+        let target = match open_beneath_entry(rootfs, location) {
+            Err(error) if missing(&error) => return Ok(None),
+            target => target?,
+        };
+        require_descendant(rootfs, target.as_fd())?;
+        if is_directory(&target)? != directory {
+            return Err(invalid_mount_type());
+        }
+        Ok(Some(target))
+    }
+
+    pub(crate) struct PreparedBind {
+        detached: DetachedMount,
+        rootfs: OwnedFd,
+        location: PathBuf,
+        directory: bool,
+        inode: Option<(u64, u64)>,
+    }
+
+    /// Checks the mountpoint and prepares a bind without modifying the active mount.
+    pub(crate) fn prepare_bind(
+        source_root: BorrowedFd,
+        subpath: &Path,
+        create_source: bool,
+        rootfs: OwnedFd,
+        location: PathBuf,
+        filetype: FileType,
+        readonly: bool,
+        userns: BorrowedFd,
+    ) -> Result<PreparedBind, Error> {
+        let source = match open_beneath_entry(source_root, subpath) {
+            Err(error) if missing(&error) && create_source => {
+                create_beneath(source_root, subpath, !matches!(filetype, FileType::File))?
+            }
+            source => source?,
+        };
+        let directory = is_directory(&source)?;
+        if matches!(filetype, FileType::File) && directory
+            || matches!(filetype, FileType::Directory) && !directory
+        {
+            return Err(invalid_mount_type());
+        }
+        target_of_kind(rootfs.as_fd(), &location, directory)?;
+        let inode = (!directory)
+            .then(|| nix::sys::stat::fstat(&source).with_kind(ErrorKind::Filesystem))
+            .transpose()?
+            .map(|stat| (stat.st_dev as u64, stat.st_ino as u64));
+        let detached =
+            DetachedMount::from_fd(open_tree_attr_idmap_fd(source.as_fd(), userns, true)?);
+        detached.configure_bind(readonly)?;
+        Ok(PreparedBind {
+            detached,
+            rootfs,
+            location,
+            directory,
+            inode,
+        })
+    }
+
+    impl PreparedBind {
+        /// Replaces a same-type mount without exposing the entry beneath it.
+        pub(crate) fn attach(self) -> Result<Option<(u64, u64)>, Error> {
+            let rootfs = self.rootfs.as_fd();
+            let location = &self.location;
+            let target = if let Some(existing) = target_of_kind(rootfs, location, self.directory)? {
+                if mounted(rootfs, location, &existing)? {
+                    self.detached.attach_beneath_fd(existing.as_fd())?;
+                    unmount_fd(existing.as_fd())?;
+                    return Ok(self.inode);
+                }
+                existing
+            } else {
+                let target = create_beneath(rootfs, location, self.directory)?;
+                require_descendant(rootfs, target.as_fd())?;
+                target
+            };
+            self.detached.attach_to_fd(target.as_fd())?;
+            Ok(self.inode)
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn bind_replacing(
         source_root: BorrowedFd,
         subpath: &Path,
@@ -384,50 +492,17 @@ pub(super) mod place {
         readonly: bool,
         userns: BorrowedFd,
     ) -> Result<Option<(u64, u64)>, Error> {
-        location.file_name().ok_or_else(invalid_mount_location)?;
-        let target = match open_beneath_entry(rootfs, location) {
-            Ok(target) => {
-                require_descendant(rootfs, target.as_fd())?;
-                Some(target)
-            }
-            Err(error) if missing(&error) => None,
-            Err(error) => return Err(error),
-        };
-        let source = match open_beneath_entry(source_root, subpath) {
-            Err(error) if missing(&error) && create_source => {
-                create_beneath(source_root, subpath, !matches!(filetype, FileType::File))?
-            }
-            source => source?,
-        };
-        let directory = is_directory(&source)?;
-        let target_directory = target.as_ref().map(is_directory).transpose()?;
-        if matches!(filetype, FileType::File) && directory
-            || matches!(filetype, FileType::Directory) && !directory
-            || target_directory.is_some_and(|kind| kind != directory)
-        {
-            return Err(invalid_mount_type());
-        }
-        let inode = (!directory)
-            .then(|| nix::sys::stat::fstat(&source).with_kind(ErrorKind::Filesystem))
-            .transpose()?
-            .map(|stat| (stat.st_dev as u64, stat.st_ino as u64));
-        let detached =
-            DetachedMount::from_fd(open_tree_attr_idmap_fd(source.as_fd(), userns, true)?);
-        detached.configure_bind(readonly)?;
-        let target = if let Some(existing) = target {
-            if mounted(rootfs, location, &existing)? {
-                detached.attach_beneath_fd(existing.as_fd())?;
-                unmount_fd(existing.as_fd())?;
-                return Ok(inode);
-            }
-            existing
-        } else {
-            let target = create_beneath(rootfs, location, directory)?;
-            require_descendant(rootfs, target.as_fd())?;
-            target
-        };
-        detached.attach_to_fd(target.as_fd())?;
-        Ok(inode)
+        prepare_bind(
+            source_root,
+            subpath,
+            create_source,
+            rootfs.try_clone_to_owned()?,
+            location.to_owned(),
+            filetype,
+            readonly,
+            userns,
+        )?
+        .attach()
     }
 }
 

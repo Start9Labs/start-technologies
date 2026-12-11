@@ -31,7 +31,7 @@ pub(crate) struct Attachment {
     generation: u64,
     /// Whether a package-data bind is the mountpoint's top layer.
     pub(crate) package_data: bool,
-    pub(crate) file: Option<PlacedFile>,
+    file: Option<PlacedFile>,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -44,17 +44,15 @@ impl Attachment {
 }
 
 /// Serializes explicit mounts and source refreshes per mountpoint.
-/// A refresh never runs after a later explicit mount of its mountpoint.
+/// A failed preparation leaves the current attachment and watch intact.
 #[derive(Default)]
 pub(crate) struct Mountpoints(std::sync::Mutex<BTreeMap<MountKey, Arc<Mutex<Attachment>>>>);
 
 impl Mountpoints {
-    /// Waits for earlier work at the mountpoint and retires its source watch.
-    pub(crate) async fn supersede(&self, key: MountKey) -> Superseding {
+    pub(crate) async fn lock(&self, key: MountKey) -> AttachmentGuard {
         let entry = self.0.lock().unwrap().entry(key).or_default().clone();
-        let mut attachment = entry.clone().lock_owned().await;
-        attachment.supersede();
-        Superseding {
+        let attachment = entry.clone().lock_owned().await;
+        AttachmentGuard {
             attachment,
             entry: Arc::downgrade(&entry),
         }
@@ -88,29 +86,34 @@ async fn retire(entries: Vec<Arc<Mutex<Attachment>>>) {
 }
 
 /// Exclusive access to a mountpoint for one explicit mount.
-pub(crate) struct Superseding {
+pub(crate) struct AttachmentGuard {
     attachment: OwnedMutexGuard<Attachment>,
     entry: Weak<Mutex<Attachment>>,
 }
 
-impl Deref for Superseding {
+impl Deref for AttachmentGuard {
     type Target = Attachment;
     fn deref(&self) -> &Attachment {
         &self.attachment
     }
 }
 
-impl DerefMut for Superseding {
+impl DerefMut for AttachmentGuard {
     fn deref_mut(&mut self) -> &mut Attachment {
         &mut self.attachment
     }
 }
 
-impl Superseding {
-    /// Arms a watch on the placed file's source and reconciles it before returning.
-    /// The watch re-places the attachment on every replacement until superseded.
-    pub(crate) async fn follow(&mut self, mut place: Place) -> Result<(), Error> {
-        if self.file.is_none() {
+impl AttachmentGuard {
+    /// Retires the previous watch after placement and starts following the new file.
+    pub(crate) async fn replace(
+        &mut self,
+        file: Option<PlacedFile>,
+        mut place: Place,
+    ) -> Result<(), Error> {
+        self.attachment.supersede();
+        self.attachment.file = file;
+        if self.attachment.file.is_none() {
             return Ok(());
         }
         let mut watch = ReplacementWatch::new()?;
@@ -130,7 +133,7 @@ impl Superseding {
     }
 }
 
-/// The attachment, unless a later explicit mount superseded the generation.
+/// The attachment if the watch still owns its generation.
 async fn current(
     entry: &Weak<Mutex<Attachment>>,
     generation: u64,

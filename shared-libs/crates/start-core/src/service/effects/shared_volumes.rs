@@ -7,7 +7,9 @@ use crate::db::model::DatabaseModel;
 use crate::prelude::*;
 use crate::service::effects::PlacedFile;
 use crate::service::effects::callbacks::CallbackHandler;
-use crate::service::effects::mount::{MountParams, MountResult, MountUnavailableReason};
+use crate::service::effects::mount::{
+    MountParams, MountResult, MountUnavailableReason, invalid_mount_type,
+};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::shared_volumes::source::SourceDefinition;
@@ -239,11 +241,19 @@ pub(super) async fn mount(
             .await?),
         Err(error) => Err(error),
     };
-    let directory = match (filetype, &source) {
-        (FileType::File, _) => false,
-        (FileType::Infer, Ok(source)) => source.is_directory()?,
-        _ => true,
+    let source_directory = source
+        .as_ref()
+        .ok()
+        .map(|source| source.is_directory())
+        .transpose()?;
+    let directory = match filetype {
+        FileType::File => false,
+        FileType::Directory => true,
+        FileType::Infer => source_directory.unwrap_or(true),
     };
+    if source_directory.is_some_and(|kind| kind != directory) {
+        return Err(invalid_mount_type());
+    }
     if !directory {
         check_file_mount(&SourceDefinition::read(
             &service.seed.ctx.db.peek().await,
@@ -280,6 +290,7 @@ pub(super) async fn mount(
         super::mount::detach_package_data(
             super::mount::host_target_root(container, &subcontainers, subcontainer.as_ref())?,
             mountpoint,
+            directory,
         )?;
         *package_data = false;
     }

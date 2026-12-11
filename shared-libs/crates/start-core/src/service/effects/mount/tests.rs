@@ -305,7 +305,7 @@ async fn switching_between_shared_and_package_data_leaves_one_layer() {
     place_package_data();
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
     assert_eq!(mounts_at(&target), 1);
-    super::detach_package_data(rootfs.path(), Path::new("data")).unwrap();
+    super::detach_package_data(rootfs.path(), Path::new("data"), true).unwrap();
     assert_eq!(mounts_at(&target), 0);
     mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
