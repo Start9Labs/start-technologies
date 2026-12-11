@@ -108,7 +108,11 @@ export type Effects = {
   checkDependencies(options: {
     packageIds?: PackageId[]
   }): Promise<CheckDependenciesResult[]>
-  /** mount a volume of a dependency */
+  /**
+   * Mounts a volume, the assets, a dependency's volume or a granted shared volume, replacing
+   * any mount at the mountpoint. Only a shared volume's source can be unavailable; authorization
+   * and invalid paths reject.
+   */
   mount(options: MountParams): Promise<RPC.RpcReturnType<RPC.Effects, 'mount'>>
   /** Returns a list of the ids of all installed packages */
   getInstalledPackages(): Promise<string[]>
@@ -122,10 +126,6 @@ export type Effects = {
   getSharedVolumes(options: {
     callback?: () => void
   }): Promise<RPC.RpcReturnType<RPC.Effects, 'get-shared-volumes'>>
-  /** Mounts and tracks user-granted storage; authorization and invalid paths reject. */
-  mountSharedVolume(
-    options: RPC.RpcParamType<RPC.Effects, 'mount-shared-volume'>,
-  ): Promise<RPC.RpcReturnType<RPC.Effects, 'mount-shared-volume'>>
 
   // backup
   /**

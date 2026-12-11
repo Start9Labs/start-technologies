@@ -1,7 +1,6 @@
-import { watch, type FSWatcher, type Stats } from 'node:fs'
+import { type Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
-import { outsideFileLocks, withFileQueue } from './fileAccess'
+import { withFileQueue } from './fileAccess'
 
 const mounts = new Map<string, Set<FileMount>>()
 const MAX_REBINDS = 3
@@ -46,7 +45,6 @@ export class FileMounts {
   private readonly registrations: {
     path: string
     mount: FileMount
-    watcher: FSWatcher
   }[] = []
 
   async add(
@@ -76,31 +74,13 @@ export class FileMounts {
           await track(mount, pending)
         },
       }
-      const watcher = outsideFileLocks(() =>
-        watch(dirname(path), { persistent: false }, (_, name) => {
-          if (
-            !mount.active ||
-            (name !== null && name.toString() !== basename(path))
-          )
-            return
-          void track(
-            mount,
-            withFileQueue(path, async (_, signal) => {
-              if (mount.active) await mount.refresh(signal)
-            }),
-          ).catch(error => {
-            if (mount.active) console.error(error)
-          })
-        }),
-      )
-      watcher.on('error', error => console.error(error))
       let set = mounts.get(path)
       if (!set) {
         set = new Set()
         mounts.set(path, set)
       }
       set.add(mount)
-      this.registrations.push({ path, mount, watcher })
+      this.registrations.push({ path, mount })
       await mount.refresh(signal)
     })
   }
@@ -118,9 +98,8 @@ export class FileMounts {
 
   async close(): Promise<void> {
     const registrations = this.registrations.splice(0)
-    for (const { path, mount, watcher } of registrations) {
+    for (const { path, mount } of registrations) {
       mount.active = false
-      watcher.close()
       const set = mounts.get(path)
       set?.delete(mount)
       if (!set?.size) mounts.delete(path)

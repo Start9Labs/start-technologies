@@ -1127,14 +1127,13 @@ export class SystemForEmbassy implements System {
     if (!status) return
     try {
       await effects.mount({
-        location: `/media/embassy/${id}`,
-        target: {
-          packageId: id,
-          volumeId: 'embassy',
-          subpath: null,
-          readonly: true,
-          idmap: [],
-        },
+        subcontainer: null,
+        mountpoint: `/media/embassy/${id}`,
+        source: { kind: 'dependency', packageId: id, volumeId: 'embassy' },
+        subpath: null,
+        readonly: true,
+        filetype: 'directory',
+        idmap: [],
       })
     } catch (e) {
       console.error(
@@ -1300,14 +1299,13 @@ async function updateConfig(
           continue
         }
         await effects.mount({
-          location: `/media/embassy/${depId}`,
-          target: {
-            packageId: depId,
-            volumeId: 'embassy',
-            subpath: null,
-            readonly: true,
-            idmap: [],
-          },
+          subcontainer: null,
+          mountpoint: `/media/embassy/${depId}`,
+          source: { kind: 'dependency', packageId: depId, volumeId: 'embassy' },
+          subpath: null,
+          readonly: true,
+          filetype: 'directory',
+          idmap: [],
         })
         const remoteConfig = configFile
           .withPath(`/media/embassy/${depId}/config.json`)

@@ -42,20 +42,6 @@ test('writes await refresh and repeated replacements update every mounted view',
   expect(rebind).toHaveBeenCalledTimes(3)
 })
 
-test('the directory watch follows external source replacements', async () => {
-  const temp = join(dir, 'temp')
-  await fs.writeFile(temp, 'external')
-  await fs.rename(temp, source)
-  for (
-    let i = 0;
-    i < 100 && (await fs.readFile(target, 'utf8')) !== 'external';
-    i++
-  ) {
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-  expect(await fs.readFile(target, 'utf8')).toBe('external')
-})
-
 test('reads reconcile before emitting a changed const', async () => {
   const context = {
     isInContext: true,
@@ -132,7 +118,7 @@ test('mount reconciliation gives up when rebinding makes no progress', async () 
   }
 })
 
-test('teardown unregisters watches and sync skips unchanged mounts', async () => {
+test('teardown unregisters mounts and sync skips unchanged mounts', async () => {
   await mounts.sync()
   expect(rebind).not.toHaveBeenCalled()
   expect(hasFileMounts(source)).toBe(true)
@@ -144,7 +130,7 @@ test('teardown unregisters watches and sync skips unchanged mounts', async () =>
   expect(await fs.readFile(target, 'utf8')).toBe('old')
 })
 
-test('teardown waits for in-flight refreshes and queued watch callbacks', async () => {
+test('teardown waits for in-flight refreshes', async () => {
   let enter!: () => void
   let finish!: () => void
   const entered = new Promise<void>(resolve => {

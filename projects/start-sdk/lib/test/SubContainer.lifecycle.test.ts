@@ -54,7 +54,7 @@ function context() {
       createFs: jest.fn(async () => ['/rootfs', 'guid']),
       destroyFs: jest.fn(async () => null),
     },
-    mount: jest.fn(async () => null),
+    mount: jest.fn(async (): Promise<T.MountResult> => ({ kind: 'mounted' })),
   } as unknown as T.Effects
   return { effects, leave }
 }
@@ -106,7 +106,7 @@ describe('SubContainer context ownership during materialization', () => {
         .spyOn(effects.subcontainer, 'createFs')
         .mockReturnValue(created.promise)
       const mounting = deferred<void>()
-      const mounted = deferred<null>()
+      const mounted = deferred<T.MountResult>()
       jest.spyOn(effects, 'mount').mockImplementation(async () => {
         mounting.resolve()
         return mounted.promise
@@ -123,7 +123,7 @@ describe('SubContainer context ownership during materialization', () => {
         await tick()
         expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
       }
-      mounted.resolve(null)
+      mounted.resolve({ kind: 'mounted' })
       const eager = await materialized
       if (timing === 'after mounts') {
         sub.detach()
@@ -146,7 +146,7 @@ describe('SubContainer context ownership during materialization', () => {
   it('preserves a pending destroy when detached during mounting', async () => {
     const { effects, leave } = context()
     const mounting = deferred<void>()
-    const mounted = deferred<null>()
+    const mounted = deferred<T.MountResult>()
     jest.spyOn(effects, 'mount').mockImplementation(async () => {
       mounting.resolve()
       return mounted.promise
@@ -160,7 +160,7 @@ describe('SubContainer context ownership during materialization', () => {
     await tick()
     expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
     await release()
-    mounted.resolve(null)
+    mounted.resolve({ kind: 'mounted' })
     await destroyed
     expect(effects.subcontainer.destroyFs).toHaveBeenCalledTimes(1)
   })
@@ -195,7 +195,7 @@ describe('SubContainer context ownership during materialization', () => {
   it('keeps a dynamic oneshot alive through a mid-mount reconcile until term', async () => {
     const { effects } = context()
     const mounting = deferred<void>()
-    const mounted = deferred<null>()
+    const mounted = deferred<T.MountResult>()
     const reran = deferred<void>()
     const executing = deferred<void>()
     const finished = deferred<null>()
@@ -232,7 +232,7 @@ describe('SubContainer context ownership during materialization', () => {
     await reran.promise
     await tick()
     expect(firstEffects.subcontainer.destroyFs).not.toHaveBeenCalled()
-    mounted.resolve(null)
+    mounted.resolve({ kind: 'mounted' })
     await executing.promise
     expect(await firstSub.rootfs).toBe('/rootfs')
     expect(firstEffects.subcontainer.createFs).toHaveBeenCalledTimes(1)
