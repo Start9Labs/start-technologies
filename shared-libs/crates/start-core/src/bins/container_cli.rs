@@ -73,7 +73,6 @@ fn effects_without_callbacks_or_streams_have_commands() {
         &["set-init-progress"],
         &["set-backup-progress"],
         &["mount"],
-        &["mount-shared-volume"],
         &["get-shared-volumes"],
         &["get-host-info"],
         &["get-service-interface"],

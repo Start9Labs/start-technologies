@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::disk::mount::filesystem::syscall::{
-    DetachedMount, MountNamespace, open_beneath, open_tree_attr_idmap_fd, open_tree_clone_fd,
+    DetachedMount, MountNamespace, create_beneath, open_beneath, open_beneath_entry,
+    open_tree_attr_idmap_fd, open_tree_clone_fd,
     same_mount, unmount_fd, userns_fd_from_idmap,
 };
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
@@ -17,6 +18,7 @@ use crate::shared_volumes::{SharedVolumeGrant, SharedVolumeId};
 use crate::util::io::TmpDir;
 
 const SERVICE_ROOT: &str = "media/startos/shared-volumes";
+const UNAVAILABLE_FILE: &str = "unavailable-file";
 
 struct AttachedMount {
     mount: OwnedFd,
@@ -76,22 +78,40 @@ impl Drop for AttachedMount {
     }
 }
 
-/// Pins directory identity without retaining mount-cache ownership.
+/// Pins entry identity without retaining mount-cache ownership.
 #[derive(Debug)]
-pub(crate) struct PinnedDirectory {
+pub(crate) struct PinnedEntry {
     directory: OwnedFd,
     path: PathBuf,
 }
 
-impl PinnedDirectory {
+impl PinnedEntry {
+    /// Pins a directory.
     pub(crate) fn open(root: &Path, relative: &Path) -> Result<Self, Error> {
-        let directory = open_beneath(root, &confined_relative(relative)?)?;
+        Ok(Self::new(open_beneath(root, &confined_relative(relative)?)?))
+    }
+
+    /// Pins a directory or a file.
+    pub(crate) fn open_entry(root: &Path, relative: &Path) -> Result<Self, Error> {
+        let root = open_beneath(root, Path::new(""))?;
+        Ok(Self::new(open_beneath_entry(
+            root.as_fd(),
+            &confined_relative(relative)?,
+        )?))
+    }
+
+    fn new(directory: OwnedFd) -> Self {
         let path = PathBuf::from(format!(
             "/proc/{}/fd/{}",
             std::process::id(),
             directory.as_raw_fd()
         ));
-        Ok(Self { directory, path })
+        Self { directory, path }
+    }
+
+    pub(crate) fn is_directory(&self) -> Result<bool, Error> {
+        let stat = nix::sys::stat::fstat(&self.directory).with_kind(ErrorKind::Filesystem)?;
+        Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -99,7 +119,7 @@ impl PinnedDirectory {
     }
 }
 
-impl AsFd for PinnedDirectory {
+impl AsFd for PinnedEntry {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.directory.as_fd()
     }
@@ -107,7 +127,9 @@ impl AsFd for PinnedDirectory {
 
 #[derive(Debug)]
 pub struct PreparedSource {
-    directory: PinnedDirectory,
+    directory: PinnedEntry,
+    /// The pinned entry's path below the source mount.
+    relative: PathBuf,
     guard: TmpMountGuard,
     /// The host view holds container ids; attaching applies the container's map.
     container_ids: bool,
@@ -116,6 +138,12 @@ pub struct PreparedSource {
 pub(crate) struct PreparedAttachment {
     detached: DetachedMount,
     source: PreparedSource,
+}
+
+impl PreparedAttachment {
+    pub(crate) fn is_directory(&self) -> Result<bool, Error> {
+        self.source.is_directory()
+    }
 }
 
 impl PreparedSource {
@@ -130,6 +158,15 @@ impl PreparedSource {
 
     pub(crate) fn stores_container_ids(&self) -> bool {
         self.container_ids
+    }
+
+    pub(crate) fn is_directory(&self) -> Result<bool, Error> {
+        self.directory.is_directory()
+    }
+
+    /// The pinned entry's host path, which follows replacements of the entry.
+    pub(crate) fn host_path(&self) -> PathBuf {
+        self.guard.path().join(&self.relative)
     }
 
     /// Preserves the owners of host-ID sources, including CIFS.
@@ -151,10 +188,11 @@ impl PreparedSource {
 
     pub async fn open(guard: TmpMountGuard, subpath: Option<PathBuf>) -> Result<Self, Error> {
         tokio::task::spawn_blocking(move || {
-            let directory =
-                PinnedDirectory::open(guard.path(), subpath.as_deref().unwrap_or(Path::new("")))?;
+            let relative = confined_relative(subpath.as_deref().unwrap_or(Path::new("")))?;
+            let directory = PinnedEntry::open(guard.path(), &relative)?;
             Ok(Self {
                 directory,
+                relative,
                 guard,
                 container_ids: false,
             })
@@ -168,9 +206,10 @@ impl PreparedSource {
             return Ok(self);
         };
         tokio::task::spawn_blocking(move || {
-            let directory = PinnedDirectory::open(self.path(), &subpath)?;
+            let directory = PinnedEntry::open_entry(self.path(), &subpath)?;
             Ok(Self {
                 directory,
+                relative: self.relative.join(confined_relative(&subpath)?),
                 guard: self.guard,
                 container_ids: self.container_ids,
             })
@@ -193,7 +232,8 @@ impl GenericMountGuard for PreparedSource {
 
 struct StagingRoot {
     _unavailable: AttachedMount,
-    directory: PinnedDirectory,
+    _unavailable_file: AttachedMount,
+    directory: PinnedEntry,
     _mount: AttachedMount,
     _backing: TmpDir,
 }
@@ -222,7 +262,11 @@ impl StagedMount {
         self.mount.detach()?;
         drop(self.mount);
         self.source.unmount().await?;
-        tokio::fs::remove_dir(self.directory).await?;
+        if tokio::fs::metadata(&self.directory).await?.is_dir() {
+            tokio::fs::remove_dir(self.directory).await?;
+        } else {
+            tokio::fs::remove_file(self.directory).await?;
+        }
         Ok(())
     }
 }
@@ -232,7 +276,7 @@ impl StagedMount {
 #[derive(Default)]
 pub struct SharedVolumeMounts {
     blocked: bool,
-    slots: BTreeMap<(Guid, PathBuf), MountSlot>,
+    slots: BTreeMap<(Option<Guid>, PathBuf), MountSlot>,
     root: Option<StagingRoot>,
 }
 
@@ -242,22 +286,29 @@ impl SharedVolumeMounts {
         let backing = TmpDir::new().await?;
         tokio::fs::set_permissions(&*backing, std::fs::Permissions::from_mode(0o755)).await?;
         std::os::unix::fs::chown(&*backing, Some(0), Some(0))?;
-        let source = PinnedDirectory::open(&backing, Path::new(""))?;
+        let source = PinnedEntry::open(&backing, Path::new(""))?;
         let target = rootfs.join(SERVICE_ROOT);
         tokio::fs::create_dir_all(&target).await?;
         let destination = open_beneath(rootfs, Path::new(SERVICE_ROOT))?;
         let namespace = Arc::new(MountNamespace::for_process(std::process::id())?);
         let mount = AttachedMount::bind(&source, &destination, false, namespace.clone())?;
-        let directory = PinnedDirectory::open(&target, Path::new(""))?;
+        let directory = PinnedEntry::open(&target, Path::new(""))?;
         let empty = directory.path().join("unavailable");
         tokio::fs::create_dir(&empty).await?;
         tokio::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0)).await?;
         let empty = open_beneath(directory.path(), Path::new("unavailable"))?;
-        let unavailable = AttachedMount::bind(&empty, &empty, true, namespace)?;
+        let unavailable = AttachedMount::bind(&empty, &empty, true, namespace.clone())?;
+        let empty_file = directory.path().join(UNAVAILABLE_FILE);
+        tokio::fs::write(&empty_file, b"").await?;
+        tokio::fs::set_permissions(&empty_file, std::fs::Permissions::from_mode(0)).await?;
+        let empty_file = PinnedEntry::open_entry(directory.path(), Path::new(UNAVAILABLE_FILE))?;
+        let unavailable_file =
+            AttachedMount::bind(&empty_file, &empty_file.directory, true, namespace)?;
         Ok(Self {
             blocked: false,
             root: Some(StagingRoot {
                 _unavailable: unavailable,
+                _unavailable_file: unavailable_file,
                 directory,
                 _mount: mount,
                 _backing: backing,
@@ -287,28 +338,41 @@ impl SharedVolumeMounts {
     /// Remounts follow the requested path after parent-directory moves.
     pub(crate) async fn prepare_target(
         &mut self,
-        guid: &Guid,
+        guid: Option<&Guid>,
         location: &Path,
         service_root: &Path,
         container_root: &Path,
+        directory: bool,
         namespace: Arc<MountNamespace>,
     ) -> Result<(), Error> {
         self.check_allowed()?;
         let relative = confined_relative(location)?;
-        let key = (guid.clone(), relative.clone());
+        let key = (guid.cloned(), relative.clone());
         if let Some(slot) = self.slots.get_mut(&key) {
             if let Some(stage) = slot.stage.take() {
                 stage.retire().await?;
             }
         }
-        let destination = open_beneath(&service_root.join(container_root), &relative)?;
+        let root = open_beneath(&service_root.join(container_root), Path::new(""))?;
+        let destination = match open_beneath_entry(root.as_fd(), &relative) {
+            Ok(destination) => destination,
+            Err(_) => create_beneath(root.as_fd(), &relative, directory)?,
+        };
         if let Some(slot) = self.slots.get(&key) {
             if same_mount(slot.placeholder.mount.as_fd(), destination.as_fd())? {
                 return Ok(());
             }
         }
         self.slots.remove(&key);
-        let source = open_beneath(service_root, &Path::new(SERVICE_ROOT).join("unavailable"))?;
+        let root = open_beneath(service_root, Path::new(""))?;
+        let source = open_beneath_entry(
+            root.as_fd(),
+            &Path::new(SERVICE_ROOT).join(if directory {
+                "unavailable"
+            } else {
+                UNAVAILABLE_FILE
+            }),
+        )?;
         let placeholder = AttachedMount::bind_in_namespace(
             source.as_fd(),
             destination.as_fd(),
@@ -329,7 +393,7 @@ impl SharedVolumeMounts {
     /// Cross-namespace staging supplies the read-only lock; service-owned targets remain detachable.
     pub(crate) async fn mount_source(
         &mut self,
-        guid: &Guid,
+        guid: Option<&Guid>,
         location: &Path,
         id: &SharedVolumeId,
         PreparedAttachment { detached, source }: PreparedAttachment,
@@ -341,14 +405,19 @@ impl SharedVolumeMounts {
             .root
             .as_ref()
             .or_not_found("shared-volume staging root")?;
-        let key = (guid.clone(), confined_relative(location)?);
+        let key = (guid.cloned(), confined_relative(location)?);
         let slot = self.slots.get_mut(&key).or_not_found("volume mountpoint")?;
         let relative = Path::new(id.as_ref()).join(Guid::new().to_string());
         let path = root.directory.path().join(&relative);
-        tokio::fs::create_dir_all(&path)
-            .await
-            .with_kind(ErrorKind::Filesystem)?;
-        let destination = open_beneath(root.directory.path(), &relative)?;
+        if source.is_directory()? {
+            tokio::fs::create_dir_all(&path).await
+        } else {
+            tokio::fs::create_dir_all(root.directory.path().join(id.as_ref())).await?;
+            tokio::fs::write(&path, b"").await
+        }
+        .with_kind(ErrorKind::Filesystem)?;
+        let destination =
+            PinnedEntry::open_entry(root.directory.path(), &relative)?.directory;
         let mount = AttachedMount::attach(
             detached,
             &destination,
@@ -365,7 +434,8 @@ impl SharedVolumeMounts {
             target: None,
         });
         let stage = slot.stage.as_mut().unwrap();
-        let source = open_beneath(service_root, &confined_relative(&stage.path)?)?;
+        let service_root = open_beneath(service_root, Path::new(""))?;
+        let source = open_beneath_entry(service_root.as_fd(), &confined_relative(&stage.path)?)?;
         let namespace = slot.placeholder.namespace.clone();
         stage.target = Some(AttachedMount::bind_in_namespace(
             source.as_fd(),
@@ -377,15 +447,22 @@ impl SharedVolumeMounts {
         Ok(())
     }
 
+    /// The staged source's host path at a mountpoint.
+    pub(crate) fn source_path(&self, guid: Option<&Guid>, location: &Path) -> Option<PathBuf> {
+        let key = (guid.cloned(), confined_relative(location).ok()?);
+        Some(self.slots.get(&key)?.stage.as_ref()?.source.host_path())
+    }
+
     pub async fn remove_subcontainer(&mut self, guid: &Guid) -> Result<(), Error> {
         let keys = self
             .slots
             .keys()
-            .filter(|(container, _)| container == guid)
+            .filter(|(container, _)| container.as_ref() == Some(guid))
             .cloned()
             .collect::<Vec<_>>();
         let result = self.retire_stages(keys).await;
-        self.slots.retain(|(container, _), _| container != guid);
+        self.slots
+            .retain(|(container, _), _| container.as_ref() != Some(guid));
         result
     }
 
@@ -407,7 +484,7 @@ impl SharedVolumeMounts {
         self.retire_stages(keys).await
     }
 
-    async fn retire_stages(&mut self, keys: Vec<(Guid, PathBuf)>) -> Result<(), Error> {
+    async fn retire_stages(&mut self, keys: Vec<(Option<Guid>, PathBuf)>) -> Result<(), Error> {
         let mut errors = ErrorCollection::new();
         for key in keys {
             if let Some(stage) = self.slots.get_mut(&key).and_then(|slot| slot.stage.take()) {

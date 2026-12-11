@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::PackageId;
 use crate::db::model::DatabaseModel;
-use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::prelude::*;
 use crate::service::effects::callbacks::CallbackHandler;
+use crate::service::effects::mount::{MountParams, MountResult, MountUnavailableReason};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::shared_volumes::source::SourceDefinition;
@@ -137,55 +137,6 @@ pub async fn get_shared_volumes(
     Ok(result)
 }
 
-#[derive(Serialize, Deserialize, VisitFields, Parser)]
-#[group(skip)]
-#[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
-pub struct MountSharedVolumeParams {
-    #[arg(help = "help.arg.shared-volume-id", value_parser = crate::shared_volumes::parse_id)]
-    pub id: SharedVolumeId,
-    #[arg(help = "help.arg.subcontainer-id")]
-    pub subcontainer: crate::rpc_continuations::Guid,
-    #[arg(help = "help.arg.mountpoint")]
-    pub mountpoint: std::path::PathBuf,
-    #[arg(long, help = "help.arg.shared-volume-subpath")]
-    pub subpath: Option<std::path::PathBuf>,
-    #[arg(long, help = "help.arg.mount-readonly")]
-    pub readonly: bool,
-    /// Remaps on-disk ids before the container's base map. CIFS sources ignore it.
-    #[arg(
-        long,
-        help = "help.arg.shared-volume-idmap",
-        value_parser = <IdMap as clap::builder::ValueParserFactory>::value_parser()
-    )]
-    #[serde(default)]
-    pub idmap: Vec<IdMap>,
-}
-
-rpc_toolkit::reflect_ts!(MountSharedVolumeParams);
-rpc_toolkit::ts_export!(MountSharedVolumeParams, namespaces = [""]);
-
-#[derive(Debug, Clone, Serialize, Deserialize, VisitVariants)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum SharedVolumeMountResult {
-    Mounted,
-    Unavailable {
-        reason: SharedVolumeUnavailableReason,
-    },
-}
-
-rpc_toolkit::reflect_ts!(SharedVolumeMountResult);
-rpc_toolkit::ts_export!(SharedVolumeMountResult, namespaces = [""]);
-
-#[derive(Debug, Clone, Serialize, Deserialize, VisitVariants)]
-#[serde(rename_all = "camelCase")]
-pub enum SharedVolumeUnavailableReason {
-    SourceUnavailable,
-    Timeout,
-}
-
-rpc_toolkit::reflect_ts!(SharedVolumeUnavailableReason);
-
 async fn authorize_mount(
     service: &crate::service::Service,
     id: &SharedVolumeId,
@@ -214,68 +165,65 @@ async fn authorize_mount(
         )
 }
 
-fn source_unavailable(error: Error) -> SharedVolumeMountResult {
-    SharedVolumeMountResult::Unavailable {
+fn source_unavailable(error: Error) -> MountResult {
+    MountResult::Unavailable {
         reason: if matches!(error.kind, ErrorKind::Timeout) {
-            SharedVolumeUnavailableReason::Timeout
+            MountUnavailableReason::Timeout
         } else {
-            SharedVolumeUnavailableReason::SourceUnavailable
+            MountUnavailableReason::SourceUnavailable
         },
     }
 }
 
 /// Returns unavailability only when the backing source cannot be opened.
-/// Owns authorization, placeholder installation and data attachment through cancellation.
-pub async fn mount_shared_volume(
-    context: EffectContext,
-    params: MountSharedVolumeParams,
-) -> Result<SharedVolumeMountResult, Error> {
-    tokio::spawn(mount_shared_volume_owned(context, params))
-        .await
-        .with_kind(ErrorKind::Cancelled)?
-}
-
-async fn mount_shared_volume_owned(
-    context: EffectContext,
-    MountSharedVolumeParams {
-        id,
+/// Owns authorization, placeholder installation and data attachment.
+pub(super) async fn mount(
+    context: &EffectContext,
+    id: &SharedVolumeId,
+    MountParams {
         subcontainer,
         mountpoint,
         subpath,
         readonly,
+        filetype,
         idmap,
-    }: MountSharedVolumeParams,
-) -> Result<SharedVolumeMountResult, Error> {
+        ..
+    }: &MountParams,
+) -> Result<MountResult, Error> {
+    use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
-    use crate::shared_volumes::mounts::confined_relative;
+    let readonly = *readonly;
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
     container.shared_volumes.lock().await.check_allowed()?;
-    authorize_mount(&service, &id, readonly).await?;
-    confined_relative(&mountpoint)?;
-    if let Some(subpath) = &subpath {
-        confined_relative(subpath)?;
+    authorize_mount(&service, id, readonly).await?;
+    if let Some(guid) = subcontainer {
+        container
+            .subcontainers
+            .lock()
+            .await
+            .get(guid)
+            .or_not_found("subcontainer")?;
     }
-    container
-        .subcontainers
-        .lock()
-        .await
-        .get(&subcontainer)
-        .or_not_found("subcontainer")?;
     let source = match crate::shared_volumes::source::open_source(
         &service.seed.ctx,
-        &id,
+        id,
         if readonly { ReadOnly } else { ReadWrite },
     )
     .await
     {
         Ok(source) => Ok(source
-            .into_subpath(subpath)
+            .into_subpath(subpath.clone())
             .await?
-            .prepare_attachment(&idmap)
+            .prepare_attachment(idmap)
             .await?),
         Err(error) => Err(error),
+    };
+    let directory = match (filetype, &source) {
+        (FileType::File, _) => false,
+        (FileType::Infer, Ok(source)) => source.is_directory()?,
+        _ => true,
     };
     let _admission = service
         .seed
@@ -286,22 +234,28 @@ async fn mount_shared_volume_owned(
         .await;
     let mut mounts = container.shared_volumes.lock().await;
     mounts.check_allowed()?;
-    authorize_mount(&service, &id, readonly).await?;
+    authorize_mount(&service, id, readonly).await?;
     let subcontainers = container.subcontainers.lock().await;
     let lxc = container
         .lxc_container
         .get()
         .or_not_found("lxc container")?;
-    let root = subcontainers
-        .get(&subcontainer)
-        .or_not_found("subcontainer")?
-        .rel
-        .as_path();
+    let root = match subcontainer {
+        Some(guid) => subcontainers.get(guid).or_not_found("subcontainer")?.rel.clone(),
+        None => std::path::PathBuf::new(),
+    };
     let pid = lxc.pid().await?;
     let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
     mounts
-        .prepare_target(&subcontainer, &mountpoint, &service_root, root, namespace)
+        .prepare_target(
+            subcontainer.as_ref(),
+            mountpoint,
+            &service_root,
+            &root,
+            directory,
+            namespace,
+        )
         .await?;
     let source = match source {
         Ok(prepared) => prepared,
@@ -309,15 +263,29 @@ async fn mount_shared_volume_owned(
     };
     mounts
         .mount_source(
-            &subcontainer,
-            &mountpoint,
-            &id,
+            subcontainer.as_ref(),
+            mountpoint,
+            id,
             source,
             readonly,
             &service_root,
         )
         .await?;
-    Ok(SharedVolumeMountResult::Mounted)
+    Ok(MountResult::Mounted)
+}
+
+/// The staged source's host path at a mountpoint, while one is mounted there.
+pub(super) async fn mounted_source_path(
+    service: &crate::service::Service,
+    params: &MountParams,
+) -> Result<Option<std::path::PathBuf>, Error> {
+    Ok(service
+        .seed
+        .persistent_container
+        .shared_volumes
+        .lock()
+        .await
+        .source_path(params.subcontainer.as_ref(), &params.mountpoint))
 }
 
 #[cfg(test)]

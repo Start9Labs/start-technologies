@@ -1794,7 +1794,10 @@ fn wait_for_created<'a>(
         let parent_path = path.parent().unwrap_or("/".as_ref());
         let parent;
         loop {
-            match stream.watches().add(parent_path, WatchMask::CREATE) {
+            match stream
+                .watches()
+                .add(parent_path, WatchMask::CREATE | WatchMask::MOVED_TO)
+            {
                 Ok(desc) => {
                     parent = desc;
                     break;
@@ -1806,7 +1809,7 @@ fn wait_for_created<'a>(
             }
         }
         while let Some(e) = stream.try_next().await? {
-            if e.mask & EventMask::CREATE != EventMask::empty()
+            if e.mask & (EventMask::CREATE | EventMask::MOVED_TO) != EventMask::empty()
                 && e.name.as_deref() == path.file_name()
             {
                 break;
@@ -1816,6 +1819,21 @@ fn wait_for_created<'a>(
         Ok(())
     }
     .boxed()
+}
+
+/// Waits until a new entry is created or renamed onto the path.
+#[cfg(target_os = "linux")]
+pub async fn wait_for_replacement(path: &Path) -> Result<(), Error> {
+    let mut stream = Inotify::init()?.into_event_stream([0; 1024])?;
+    wait_for_created(&mut stream, path).await
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn wait_for_replacement(_: &Path) -> Result<(), Error> {
+    Err(Error::new(
+        eyre!("file watches require Linux"),
+        ErrorKind::Filesystem,
+    ))
 }
 
 #[cfg(target_os = "linux")]

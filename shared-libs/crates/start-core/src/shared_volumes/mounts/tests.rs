@@ -7,7 +7,7 @@ async fn pinned_directory_keeps_identity_after_name_replacement() {
     let selected = root.path().join("selected");
     std::fs::create_dir(&selected).unwrap();
     std::fs::write(selected.join("marker"), b"original").unwrap();
-    let directory = PinnedDirectory::open(root.path(), Path::new("selected")).unwrap();
+    let directory = PinnedEntry::open(root.path(), Path::new("selected")).unwrap();
     std::fs::rename(&selected, root.path().join("old")).unwrap();
     std::fs::create_dir(&selected).unwrap();
     std::fs::write(selected.join("marker"), b"replacement").unwrap();

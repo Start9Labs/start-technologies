@@ -86,6 +86,13 @@ pub async fn destroy_subcontainer_fs(
         context
             .seed
             .persistent_container
+            .file_mounts
+            .lock()
+            .await
+            .retain(|(subcontainer, _), _| subcontainer.as_ref() != Some(&guid));
+        context
+            .seed
+            .persistent_container
             .shared_volumes
             .lock()
             .await

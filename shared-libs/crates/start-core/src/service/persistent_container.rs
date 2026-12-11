@@ -118,6 +118,9 @@ pub struct PersistentContainer {
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
     pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
+    /// Source watches re-placing file mounts, keyed by subcontainer and mountpoint.
+    pub(crate) file_mounts:
+        Arc<Mutex<BTreeMap<(Option<Guid>, std::path::PathBuf), NonDetachingJoinHandle<()>>>>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
     net_service: Option<NetService>,
     destroyed: bool,
@@ -330,6 +333,7 @@ impl PersistentContainer {
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
+            file_mounts: Arc::new(Mutex::new(BTreeMap::new())),
             shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
             net_service: None,

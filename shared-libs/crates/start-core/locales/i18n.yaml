@@ -287,13 +287,6 @@ about.container-mount:
   fr_FR: "Monter un volume d'une dépendance (paramètres JSON sur stdin)"
   pl_PL: "Zamontuj wolumin zależności (parametry JSON na stdin)"
 
-about.container-mount-shared-volume:
-  en_US: "Mount a granted shared volume into a subcontainer"
-  de_DE: "Ein gewährtes gemeinsames Volume in einen Subcontainer einhängen"
-  es_ES: "Montar un volumen compartido concedido en un subcontenedor"
-  fr_FR: "Monter un volume partagé accordé dans un sous-conteneur"
-  pl_PL: "Zamontuj przyznany współdzielony wolumin w podkontenerze"
-
 about.container-notification-create:
   en_US: "Send a notification from this service"
   de_DE: "Eine Benachrichtigung von diesem Dienst senden"
@@ -4427,35 +4420,13 @@ service.effects.action.input-not-matches-requires-input:
   fr_FR: "le déclencheur input-not-matches nécessite une entrée spécifiée"
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
-# service/effects/bind_mount.rs
-service.effects.bind-mount.absolute-paths:
-  en_US: 'An idmapped bind requires absolute paths inside the service container'
-  de_DE: 'Ein Bind-Mount mit ID-Zuordnung erfordert absolute Pfade im Dienstcontainer'
-  es_ES: 'Un montaje enlazado con reasignación de ID requiere rutas absolutas dentro del contenedor del servicio'
-  fr_FR: "Un montage bind avec mappage d’identifiants exige des chemins absolus dans le conteneur du service"
-  pl_PL: 'Montowanie typu bind z mapowaniem identyfikatorów wymaga ścieżek bezwzględnych w kontenerze usługi'
-
 # service/effects/dependency.rs
-service.effects.dependency.invalid-mount-location:
-  en_US: 'The mount location must resolve below the container root'
-  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
-  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
-  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
-  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
-
 service.effects.dependency.unknown-dependency-kind:
   en_US: "unknown dependency kind %{kind}"
   de_DE: "unbekannter Abhängigkeitstyp %{kind}"
   es_ES: "tipo de dependencia desconocido %{kind}"
   fr_FR: "type de dépendance inconnu %{kind}"
   pl_PL: "nieznany rodzaj zależności %{kind}"
-service.effects.dependency.volume-missing:
-  en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
-  de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"
-  es_ES: "el volumen %{volume} de %{package} no existe — ¿está instalado %{package}?"
-  fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
-  pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
-
 service.effects.subcontainer.invalid-layer-path:
   en_US: "%{path} cannot be a layer: it lies in the reserved .startos-overlay-work directory"
   de_DE: "%{path} kann keine Ebene sein: Es liegt im reservierten Verzeichnis .startos-overlay-work"
@@ -4511,6 +4482,21 @@ service.effects.subcontainer.volume-not-found:
   es_ES: "el volumen %{volume} no está declarado por este paquete"
   fr_FR: "le volume %{volume} n'est pas déclaré par ce paquet"
   pl_PL: "wolumin %{volume} nie jest zadeklarowany przez ten pakiet"
+
+# service/effects/mount.rs
+service.effects.mount.invalid-mount-location:
+  en_US: 'The mount location must resolve below the container root'
+  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
+  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
+  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
+  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
+
+service.effects.mount.volume-missing:
+  en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
+  de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"
+  es_ES: "el volumen %{volume} de %{package} no existe — ¿está instalado %{package}?"
+  fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
+  pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
 
 # service/service_actor.rs
 service.service-actor.error-synchronizing-state:
@@ -6162,20 +6148,6 @@ help.arg.mount-beneath:
   fr_FR: "Insérer sous le montage supérieur ; son démontage révèle ce montage"
   pl_PL: "Umieść pod najwyższym montowaniem; jego odmontowanie odsłoni to montowanie"
 
-help.arg.mount-readonly:
-  en_US: "Mount read-only"
-  de_DE: "Schreibgeschützt einhängen"
-  es_ES: "Montar en solo lectura"
-  fr_FR: "Monter en lecture seule"
-  pl_PL: "Zamontuj tylko do odczytu"
-
-help.arg.mountpoint:
-  en_US: "Path to mount at inside the subcontainer"
-  de_DE: "Einhängepfad im Subcontainer"
-  es_ES: "Ruta de montaje dentro del subcontenedor"
-  fr_FR: "Chemin de montage dans le sous-conteneur"
-  pl_PL: "Ścieżka montowania wewnątrz podkontenera"
-
 help.arg.multi-arch-s9pks:
   en_US: "Enable multi-architecture s9pk support"
   de_DE: "Multi-Architektur-s9pk-Unterstützung aktivieren"
@@ -6611,13 +6583,6 @@ help.arg.shared-volume-id:
   fr_FR: "Identifiant du volume partagé"
   pl_PL: "Identyfikator współdzielonego woluminu"
 
-help.arg.shared-volume-idmap:
-  en_US: "Remap an on-disk id for this mount as `from:to[:range]`; repeat for each entry"
-  de_DE: "Eine ID auf dem Datenträger für dieses Einhängen als `from:to[:range]` umordnen; für jeden Eintrag wiederholen"
-  es_ES: "Reasignar un ID en disco para este montaje como `from:to[:range]`; repetir para cada entrada"
-  fr_FR: "Réassigner un ID sur disque pour ce montage sous la forme `from:to[:range]` ; répéter pour chaque entrée"
-  pl_PL: "Przemapuj identyfikator na dysku dla tego montowania jako `from:to[:range]`; powtórz dla każdego wpisu"
-
 help.arg.shared-volume-logicalname:
   en_US: "Partition device path, e.g. /dev/sdb1"
   de_DE: "Gerätepfad der Partition, z. B. /dev/sdb1"
@@ -6631,13 +6596,6 @@ help.arg.shared-volume-name:
   es_ES: "Nombre del volumen compartido"
   fr_FR: "Nom du volume partagé"
   pl_PL: "Nazwa współdzielonego woluminu"
-
-help.arg.shared-volume-subpath:
-  en_US: "Directory within the volume to mount"
-  de_DE: "Zu einhängendes Verzeichnis innerhalb des Volumes"
-  es_ES: "Directorio del volumen que se montará"
-  fr_FR: "Répertoire du volume à monter"
-  pl_PL: "Katalog woluminu do zamontowania"
 
 help.arg.signature-hash:
   en_US: "Hash for signature verification"
@@ -6750,13 +6708,6 @@ help.arg.squashfs-image-path:
   es_ES: "Ruta al archivo de imagen squashfs"
   fr_FR: "Chemin vers le fichier image squashfs"
   pl_PL: "Ścieżka do pliku obrazu squashfs"
-
-help.arg.subcontainer-id:
-  en_US: "Subcontainer identifier"
-  de_DE: "Kennung des Subcontainers"
-  es_ES: "Identificador del subcontenedor"
-  fr_FR: "Identifiant du sous-conteneur"
-  pl_PL: "Identyfikator podkontenera"
 
 help.arg.subcontainer-layer:
   en_US: "Read-only layer over the image, as <volume>:<subpath>; repeat to stack, topmost first"

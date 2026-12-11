@@ -1007,6 +1007,12 @@ export const ModifyNotificationParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ ids: z.array(z.int()) }).meta({
   id: 'ModifyNotificationParams',
 })
+export const MountUnavailableReason: z.ZodEnum<{
+  sourceUnavailable: 'sourceUnavailable'
+  timeout: 'timeout'
+}> = /* @__PURE__ */ z.enum(['sourceUnavailable', 'timeout']).meta({
+  id: 'MountUnavailableReason',
+})
 export const NamedHealthCheckResultKind: z.ZodUnion<
   readonly [
     z.ZodIntersection<
@@ -1780,12 +1786,6 @@ export const SharedVolumeKind: z.ZodEnum<{
   id: 'SharedVolumeKind',
   description:
     "A source's kind without its location or credentials, safe to show a granted service.",
-})
-export const SharedVolumeUnavailableReason: z.ZodEnum<{
-  sourceUnavailable: 'sourceUnavailable'
-  timeout: 'timeout'
-}> = /* @__PURE__ */ z.enum(['sourceUnavailable', 'timeout']).meta({
-  id: 'SharedVolumeUnavailableReason',
 })
 export const ShutdownParams: z.ZodObject<{
   /**
@@ -3713,71 +3713,121 @@ export const MetricsSummary: z.ZodObject<{
 }).meta({
   id: 'MetricsSummary',
 })
-export const MountSharedVolumeParams: z.ZodObject<{
-  id: typeof SharedVolumeId
-  subcontainer: typeof Guid
-  mountpoint: z.ZodString
-  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  readonly: z.ZodBoolean
-  /**
-   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
-   */
-  idmap: z.ZodDefault<z.ZodArray<typeof IdMap>>
-}> = /* @__PURE__ */ object({
-  id: SharedVolumeId,
-  subcontainer: Guid,
-  mountpoint: z.string(),
-  subpath: z
-    .string()
-    .nullable()
-    .default(() => null),
-  readonly: z.boolean(),
-  /**
-   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
-   */
-  idmap: z
-    .array(IdMap)
-    .default(() => [])
-    .meta({
-      description:
-        "Remaps on-disk ids before the container's base map. CIFS sources ignore it.",
+export const MountResult: z.ZodUnion<
+  readonly [
+    z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * Only a shared volume's backing source can be unavailable.
+         */
+        kind: z.ZodLiteral<'unavailable'>
+      }>,
+      z.ZodObject<{ reason: typeof MountUnavailableReason }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    object({ kind: z.literal('mounted') }),
+    z.intersection(
+      object({
+        /**
+         * Only a shared volume's backing source can be unavailable.
+         */
+        kind: z.literal('unavailable').meta({
+          description:
+            "Only a shared volume's backing source can be unavailable.",
+        }),
+      }),
+      object({ reason: MountUnavailableReason }),
+    ),
+  ])
+  .meta({
+    id: 'MountResult',
+  })
+export const MountSource: z.ZodUnion<
+  readonly [
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A volume of the calling package.
+         */
+        kind: z.ZodLiteral<'volume'>
+      }>,
+      z.ZodObject<{ id: typeof VolumeId }>
+    >,
+    z.ZodObject<{
+      /**
+       * The calling package's static assets. Always read-only.
+       */
+      kind: z.ZodLiteral<'assets'>
+    }>,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A volume of another installed package.
+         */
+        kind: z.ZodLiteral<'dependency'>
+      }>,
+      z.ZodObject<{ packageId: typeof PackageId; volumeId: typeof VolumeId }>
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{
+        /**
+         * A shared volume granted to the calling package.
+         */
+        kind: z.ZodLiteral<'sharedVolume'>
+      }>,
+      z.ZodObject<{ id: typeof SharedVolumeId }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    z.intersection(
+      object({
+        /**
+         * A volume of the calling package.
+         */
+        kind: z.literal('volume').meta({
+          description: 'A volume of the calling package.',
+        }),
+      }),
+      object({ id: VolumeId }),
+    ),
+    object({
+      /**
+       * The calling package's static assets. Always read-only.
+       */
+      kind: z.literal('assets').meta({
+        description: "The calling package's static assets. Always read-only.",
+      }),
     }),
-}).meta({
-  id: 'MountSharedVolumeParams',
-})
-export const MountTarget: z.ZodCodec<
-  z.ZodObject<{
-    packageId: typeof PackageId
-    volumeId: typeof VolumeId
-    subpath: z.ZodOptional<z.ZodNullable<z.ZodString>>
-    readonly: z.ZodBoolean
-    idmap: z.ZodOptional<z.ZodArray<typeof IdMap>>
-  }>,
-  z.ZodObject<{
-    packageId: typeof PackageId
-    volumeId: typeof VolumeId
-    subpath: z.ZodNullable<z.ZodString>
-    readonly: z.ZodBoolean
-    idmap: z.ZodArray<typeof IdMap>
-  }>
-> = /* @__PURE__ */ wire(
-  object({
-    packageId: PackageId,
-    volumeId: VolumeId,
-    subpath: z.string().nullable().optional(),
-    readonly: z.boolean(),
-    idmap: z.array(IdMap).optional(),
-  }),
-  object({
-    packageId: PackageId,
-    volumeId: VolumeId,
-    subpath: z.string().nullable(),
-    readonly: z.boolean(),
-    idmap: z.array(IdMap),
-  }),
-).meta({
-  id: 'MountTarget',
-})
+    z.intersection(
+      object({
+        /**
+         * A volume of another installed package.
+         */
+        kind: z.literal('dependency').meta({
+          description: 'A volume of another installed package.',
+        }),
+      }),
+      object({ packageId: PackageId, volumeId: VolumeId }),
+    ),
+    z.intersection(
+      object({
+        /**
+         * A shared volume granted to the calling package.
+         */
+        kind: z.literal('sharedVolume').meta({
+          description: 'A shared volume granted to the calling package.',
+        }),
+      }),
+      object({ id: SharedVolumeId }),
+    ),
+  ])
+  .meta({
+    id: 'MountSource',
+  })
 export const Notification: z.ZodObject<{
   packageId: z.ZodDefault<z.ZodNullable<typeof PackageId>>
   createdAt: z.ZodString
@@ -4545,25 +4595,6 @@ export const SharedVolumeInspection: z.ZodObject<{
 }).meta({
   id: 'SharedVolumeInspection',
 })
-export const SharedVolumeMountResult: z.ZodUnion<
-  readonly [
-    z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
-    z.ZodIntersection<
-      z.ZodObject<{ kind: z.ZodLiteral<'unavailable'> }>,
-      z.ZodObject<{ reason: typeof SharedVolumeUnavailableReason }>
-    >,
-  ]
-> = /* @__PURE__ */ z
-  .union([
-    object({ kind: z.literal('mounted') }),
-    z.intersection(
-      object({ kind: z.literal('unavailable') }),
-      object({ reason: SharedVolumeUnavailableReason }),
-    ),
-  ])
-  .meta({
-    id: 'SharedVolumeMountResult',
-  })
 export const SharedVolumeSource: z.ZodUnion<
   readonly [
     z.ZodObject<{
@@ -5555,13 +5586,60 @@ export const MetricsGeneral: z.ZodObject<{
   id: 'MetricsGeneral',
 })
 export const MountParams: z.ZodObject<{
-  location: z.ZodString
-  target: typeof MountTarget
-}> = /* @__PURE__ */ object({ location: z.string(), target: MountTarget }).meta(
-  {
-    id: 'MountParams',
-  },
-)
+  /**
+   * Unset places the mountpoint relative to the service container's root.
+   */
+  subcontainer: z.ZodDefault<z.ZodNullable<typeof Guid>>
+  mountpoint: z.ZodString
+  source: typeof MountSource
+  /**
+   * The path within the source to mount. Unset mounts the whole source.
+   */
+  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  readonly: z.ZodBoolean
+  filetype: z.ZodCodec<z.ZodOptional<typeof FileType>, typeof FileType>
+  /**
+   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
+   */
+  idmap: z.ZodDefault<z.ZodArray<typeof IdMap>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Unset places the mountpoint relative to the service container's root.
+   */
+  subcontainer: Guid.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Unset places the mountpoint relative to the service container's root.",
+    }),
+  mountpoint: z.string(),
+  source: MountSource,
+  /**
+   * The path within the source to mount. Unset mounts the whole source.
+   */
+  subpath: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The path within the source to mount. Unset mounts the whole source.',
+    }),
+  readonly: z.boolean(),
+  filetype: wire(FileType.optional(), FileType),
+  /**
+   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
+   */
+  idmap: z
+    .array(IdMap)
+    .default(() => [])
+    .meta({
+      description:
+        "Remaps on-disk ids before the container's base map. CIFS sources ignore it.",
+    }),
+}).meta({
+  id: 'MountParams',
+})
 export const NamedHealthCheckResult: z.ZodCodec<
   z.ZodIntersection<
     z.ZodObject<{ name: z.ZodString }>,

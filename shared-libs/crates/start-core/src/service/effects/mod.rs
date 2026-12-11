@@ -20,6 +20,7 @@ pub(super) mod dependency;
 mod files;
 mod health;
 mod init;
+mod mount;
 mod net;
 pub mod notification;
 pub mod plugin;
@@ -157,23 +158,17 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<ContainerCliContext>(),
         )
         .subcommand(
-            "mount-shared-volume",
-            from_fn_async(shared_volumes::mount_shared_volume)
+            "mount",
+            from_fn_async(mount::mount)
                 .with_display_serializable()
-                .with_about("about.container-mount-shared-volume")
-                .with_call_remote::<ContainerCliContext>(),
+                .no_cli(),
         )
-        .subcommand("mount", from_fn_async(dependency::mount).no_cli())
         .subcommand(
             "mount",
             from_fn_async(forward_stdin)
                 .no_ts()
                 .no_display()
                 .with_about("about.container-mount"),
-        )
-        .subcommand(
-            "bind-mount",
-            from_fn_async(bind_mount::bind_mount_idmapped).no_cli(),
         )
         .subcommand(
             "bind-mount",
