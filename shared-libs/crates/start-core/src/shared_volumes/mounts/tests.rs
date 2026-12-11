@@ -99,7 +99,10 @@ async fn package_idmaps_remap_container_ids_and_leave_host_views_unmapped() {
         let target = tempfile::tempdir().unwrap();
         let destination = open_beneath(target.path(), Path::new("")).unwrap();
         let attachment = prepared.prepare_attachment(idmap).await.unwrap();
-        let attached = attachment.detached.attach_to_fd(destination.as_fd()).unwrap();
+        let attached = attachment
+            .detached
+            .attach_to_fd(destination.as_fd())
+            .unwrap();
         let owners = ["by0", "by33", "by1000"].map(|name| {
             let metadata = std::fs::metadata(target.path().join(name)).unwrap();
             (metadata.uid(), metadata.gid())

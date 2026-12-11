@@ -308,7 +308,14 @@ async fn mount_shared_volume_owned(
         Err(error) => return Ok(source_unavailable(error)),
     };
     mounts
-        .mount_source(&subcontainer, &mountpoint, &id, source, readonly, &service_root)
+        .mount_source(
+            &subcontainer,
+            &mountpoint,
+            &id,
+            source,
+            readonly,
+            &service_root,
+        )
         .await?;
     Ok(SharedVolumeMountResult::Mounted)
 }

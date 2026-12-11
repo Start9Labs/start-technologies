@@ -4427,6 +4427,7 @@ service.effects.action.input-not-matches-requires-input:
   fr_FR: "le déclencheur input-not-matches nécessite une entrée spécifiée"
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
+# service/effects/bind_mount.rs
 service.effects.bind-mount.absolute-paths:
   en_US: 'An idmapped bind requires absolute paths inside the service container'
   de_DE: 'Ein Bind-Mount mit ID-Zuordnung erfordert absolute Pfade im Dienstcontainer'

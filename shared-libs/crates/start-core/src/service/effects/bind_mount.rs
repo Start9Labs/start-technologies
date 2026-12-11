@@ -44,6 +44,8 @@ pub struct BindMountParams {
 
 rpc_toolkit::reflect_ts!(BindMountParams);
 
+// The concrete context type keeps this subcommand off the RPC server's tree:
+// `handler()` only retains subcommands whose context matches the serving one.
 pub async fn bind_mount(
     HandlerArgs {
         context,
@@ -187,7 +189,8 @@ mod tests {
             stream.read_line(&mut line).await.unwrap();
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["method"], "bind-mount");
-            let params: BindMountParams = serde_json::from_value(request["params"].clone()).unwrap();
+            let params: BindMountParams =
+                serde_json::from_value(request["params"].clone()).unwrap();
             assert_eq!(params.source, std::env::current_dir().unwrap());
             assert_eq!(params.target, target);
             stream
