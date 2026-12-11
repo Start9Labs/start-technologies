@@ -4,6 +4,7 @@ use std::time::Duration;
 use futures::FutureExt;
 
 use super::*;
+use crate::disk::mount::filesystem::syscall::open_beneath;
 
 fn replace(path: &Path, contents: &str) {
     let next = path.with_extension("next");
@@ -287,29 +288,120 @@ async fn a_replaced_symlink_target_is_followed() {
     eventually(|| *shown.lock().unwrap() == placed(&path)).await;
 }
 
+fn aliased_root(rootfs: &Path) -> std::os::fd::OwnedFd {
+    std::fs::create_dir_all(rootfs.join("etc")).unwrap();
+    std::fs::create_dir_all(rootfs.join("opt/app")).unwrap();
+    std::fs::write(rootfs.join("opt/conf"), "").unwrap();
+    std::os::unix::fs::symlink("../opt/app", rootfs.join("etc/app")).unwrap();
+    std::os::unix::fs::symlink("../opt/conf", rootfs.join("etc/conf")).unwrap();
+    open_beneath(rootfs, Path::new("")).unwrap()
+}
+
+fn key(root: &std::os::fd::OwnedFd, mountpoint: &str) -> MountKey {
+    use std::os::fd::AsFd;
+    owner_key(root.as_fd(), [], None, Path::new(mountpoint)).unwrap()
+}
+
+#[tokio::test]
+async fn a_mount_at_an_alias_is_superseded_at_its_real_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = aliased_root(&dir.path().join("rootfs"));
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let mountpoints = Mountpoints::default();
+    let alias = key(&root, "/etc/app/config");
+    let direct = key(&root, "/opt/app/config");
+    let stale_calls = Arc::new(AtomicUsize::new(0));
+    let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
+    let mut first = mountpoints.lock(alias.clone()).await;
+    let stale = first
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, stale_calls.clone(), shown.clone(), |_| {}),
+        )
+        .await
+        .unwrap();
+    let entry = first.entry.clone();
+    drop(first);
+    let id = mountpoints
+        .lock(direct.clone())
+        .await
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, Arc::new(AtomicUsize::new(0)), shown, |_| {}),
+        )
+        .await
+        .unwrap();
+    assert!(current(&entry, &stale).await.is_none());
+    replace(&path, "second");
+    assert!(!mountpoints.refresh(&alias, &stale).await.unwrap());
+    assert!(mountpoints.refresh(&direct, &id).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stale_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_alias_and_its_real_name_share_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = aliased_root(dir.path());
+    for (alias, direct) in [
+        ("/etc/app/config", "opt/app/config"),
+        ("etc/app/missing/config", "opt/app/missing/config"),
+        ("etc/app", "opt/app"),
+        ("etc/conf", "opt/conf"),
+    ] {
+        assert_eq!(key(&root, alias), (None, PathBuf::from(direct)), "{alias}");
+        assert_eq!(key(&root, direct), key(&root, alias), "{direct}");
+    }
+    assert!(
+        owner_key(
+            std::os::fd::AsFd::as_fd(&root),
+            [],
+            None,
+            Path::new("etc/../opt")
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
+    use std::os::fd::AsFd;
+    let dir = tempfile::tempdir().unwrap();
     let guid = Guid::new();
     let rel = PathBuf::from("media/startos/subcontainers").join(guid.as_ref());
+    let subroot = aliased_root(&dir.path().join(&rel));
+    let root = open_beneath(dir.path(), Path::new("")).unwrap();
     let subcontainers = [(&guid, rel.as_path())];
-    assert_eq!(
-        owner_key(subcontainers, None, rel.join("etc/config")),
-        (Some(guid.clone()), PathBuf::from("etc/config"))
-    );
+    let expected = (Some(guid.clone()), PathBuf::from("opt/app/config"));
+    for mountpoint in [rel.join("etc/app/config"), rel.join("opt/app/config")] {
+        assert_eq!(
+            owner_key(root.as_fd(), subcontainers, None, &mountpoint).unwrap(),
+            expected
+        );
+    }
     assert_eq!(
         owner_key(
+            subroot.as_fd(),
             subcontainers,
             Some(guid.clone()),
-            PathBuf::from("etc/config")
-        ),
-        (Some(guid.clone()), PathBuf::from("etc/config"))
+            Path::new("etc/app/config")
+        )
+        .unwrap(),
+        expected
     );
     assert_eq!(
-        owner_key(subcontainers, None, rel.clone()),
+        owner_key(root.as_fd(), subcontainers, None, &rel).unwrap(),
         (None, rel.clone())
     );
     assert_eq!(
-        owner_key(subcontainers, None, PathBuf::from("media/startos/other")),
+        owner_key(
+            root.as_fd(),
+            subcontainers,
+            None,
+            Path::new("media/startos/other")
+        )
+        .unwrap(),
         (None, PathBuf::from("media/startos/other"))
     );
 }

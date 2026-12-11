@@ -8,31 +8,42 @@ use std::sync::{Arc, Weak};
 use futures::future::BoxFuture;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
+#[cfg(target_os = "linux")]
+use super::place::{fd_path, resolve};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::shared_volumes::mounts::confined_relative;
 use crate::util::io::ReplacementWatch;
 
-/// A subcontainer, or the service container root, and a normalized mountpoint.
+/// A subcontainer, or the service container root, and a resolved mountpoint.
 pub(crate) type MountKey = (Option<Guid>, PathBuf);
 
-/// The single key of a mountpoint.
-/// A service-root mountpoint strictly inside a subcontainer belongs to that subcontainer.
+/// The key of the destination a mountpoint resolves to beneath its root.
+/// Every in-root alias of one target shares its key.
+/// A service-root destination strictly inside a subcontainer belongs to that subcontainer.
 pub(crate) fn owner_key<'a>(
+    root: BorrowedFd,
     subcontainers: impl IntoIterator<Item = (&'a Guid, &'a Path)>,
     subcontainer: Option<Guid>,
-    mountpoint: PathBuf,
-) -> MountKey {
+    mountpoint: &Path,
+) -> Result<MountKey, Error> {
+    let mountpoint = resolve(root, &confined_relative(mountpoint)?)?;
     if subcontainer.is_some() {
-        return (subcontainer, mountpoint);
+        return Ok((subcontainer, mountpoint));
     }
     for (guid, rel) in subcontainers {
         if let Ok(inner) = mountpoint.strip_prefix(rel) {
             if !inner.as_os_str().is_empty() {
-                return (Some(guid.clone()), inner.to_owned());
+                return Ok((Some(guid.clone()), inner.to_owned()));
             }
         }
     }
-    (None, mountpoint)
+    Ok((None, mountpoint))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve(_: BorrowedFd, _: &Path) -> Result<PathBuf, Error> {
+    Err(super::mounts_require_linux())
 }
 
 /// The source of a file mount.
@@ -50,21 +61,17 @@ impl PlacedFile {
     /// The file a lookup of the path opened.
     #[cfg(target_os = "linux")]
     pub(crate) fn opened(path: PathBuf, file: BorrowedFd) -> Result<Self, Error> {
-        use std::os::fd::AsRawFd;
         let stat = nix::sys::stat::fstat(file).with_kind(ErrorKind::Filesystem)?;
         Ok(Self {
             path,
-            resolved: std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?,
+            resolved: fd_path(file)?,
             inode: (stat.st_dev as u64, stat.st_ino as u64),
         })
     }
 
     #[cfg(not(target_os = "linux"))]
     pub(crate) fn opened(_: PathBuf, _: BorrowedFd) -> Result<Self, Error> {
-        Err(Error::new(
-            eyre!("mounts require Linux"),
-            ErrorKind::Filesystem,
-        ))
+        Err(super::mounts_require_linux())
     }
 }
 
@@ -214,7 +221,10 @@ impl AttachmentGuard {
     }
 }
 
-async fn current(entry: &Weak<Mutex<Attachment>>, id: &Guid) -> Option<OwnedMutexGuard<Attachment>> {
+async fn current(
+    entry: &Weak<Mutex<Attachment>>,
+    id: &Guid,
+) -> Option<OwnedMutexGuard<Attachment>> {
     let attachment = entry.upgrade()?.lock_owned().await;
     attachment.identifies(id).then_some(attachment)
 }

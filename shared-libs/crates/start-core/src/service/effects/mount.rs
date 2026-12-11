@@ -9,8 +9,9 @@ use rust_i18n::t;
 use crate::DATA_DIR;
 use crate::disk::mount::filesystem::bind::FileType;
 use crate::disk::mount::filesystem::idmapped::IdMap;
+use crate::disk::mount::filesystem::syscall::open_beneath;
 #[cfg(target_os = "linux")]
-use crate::disk::mount::filesystem::syscall::{open_beneath, userns_fd_from_idmap};
+use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
 use crate::disk::mount::guard::GenericMountGuard;
 #[cfg(target_os = "linux")]
 use crate::lxc::service_idmap;
@@ -110,15 +111,33 @@ async fn owner_key(
     subcontainer: Option<Guid>,
     mountpoint: &Path,
 ) -> Result<MountKey, Error> {
-    let mountpoint = confined_relative(mountpoint)?;
-    let subcontainers = container.subcontainers.lock().await;
-    Ok(mountpoints::owner_key(
-        subcontainers
-            .iter()
-            .map(|(guid, subcontainer)| (guid, subcontainer.rel.as_path())),
-        subcontainer,
-        mountpoint,
-    ))
+    let (root, subcontainers) = {
+        let subcontainers = container.subcontainers.lock().await;
+        (
+            open_beneath(
+                host_target_root(container, &subcontainers, subcontainer.as_ref())?,
+                Path::new(""),
+            )?,
+            subcontainers
+                .iter()
+                .map(|(guid, subcontainer)| (guid.clone(), subcontainer.rel.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mountpoint = mountpoint.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use std::os::fd::AsFd;
+        mountpoints::owner_key(
+            root.as_fd(),
+            subcontainers
+                .iter()
+                .map(|(guid, rel)| (guid, rel.as_path())),
+            subcontainer,
+            &mountpoint,
+        )
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 /// Mounts a package resource in the service container.
@@ -183,7 +202,10 @@ pub async fn refresh_mount(
     tokio::spawn(async move {
         let service = context.deref()?;
         let container = &service.seed.persistent_container;
-        let key = owner_key(container, subcontainer, &mountpoint).await?;
+        let key = match owner_key(container, subcontainer, &mountpoint).await {
+            Err(error) if matches!(error.kind, ErrorKind::NotFound) => return Ok(false),
+            key => key?,
+        };
         let mountpoints = container.mountpoints.clone();
         drop(service);
         mountpoints.refresh(&key, &attachment).await
@@ -295,10 +317,7 @@ pub(super) fn detach_package_data(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (target_root, mountpoint, directory);
-        Err(Error::new(
-            eyre!("mounts require Linux"),
-            ErrorKind::Filesystem,
-        ))
+        Err(mounts_require_linux())
     }
 }
 
@@ -387,15 +406,17 @@ async fn mount_package_data(
     _: &EffectContext,
     _: &MountParams,
 ) -> Result<Option<PlacedFile>, Error> {
-    Err(Error::new(
-        eyre!("mounts require Linux"),
-        ErrorKind::Filesystem,
-    ))
+    Err(mounts_require_linux())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mounts_require_linux() -> Error {
+    Error::new(eyre!("mounts require Linux"), ErrorKind::Filesystem)
 }
 
 #[cfg(target_os = "linux")]
 pub(super) mod place {
-    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
     use std::path::{Path, PathBuf};
 
     use rust_i18n::t;
@@ -407,6 +428,37 @@ pub(super) mod place {
         open_tree_attr_idmap_fd, same_mount, unmount_fd,
     };
     use crate::prelude::*;
+
+    /// The host path of an open descriptor.
+    pub(crate) fn fd_path(file: BorrowedFd) -> Result<PathBuf, Error> {
+        Ok(std::fs::read_link(format!(
+            "/proc/self/fd/{}",
+            file.as_raw_fd()
+        ))?)
+    }
+
+    /// The path an entry resolves to beneath the root, relative to it.
+    /// Missing trailing components keep their names.
+    pub(crate) fn resolve(root: BorrowedFd, relative: &Path) -> Result<PathBuf, Error> {
+        let mut existing = relative.to_owned();
+        let mut absent = Vec::new();
+        let entry = loop {
+            match open_beneath_entry(root, &existing) {
+                Ok(entry) => break entry,
+                Err(error) if missing(&error) && existing.file_name().is_some() => {
+                    absent.extend(existing.file_name().map(ToOwned::to_owned));
+                    existing.pop();
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let mut resolved = fd_path(entry.as_fd())?
+            .strip_prefix(fd_path(root)?)
+            .with_kind(ErrorKind::Filesystem)?
+            .to_owned();
+        resolved.extend(absent.into_iter().rev());
+        Ok(resolved)
+    }
 
     fn missing(error: &Error) -> bool {
         error

@@ -247,14 +247,20 @@ fn open_beneath_with(
         mode: 0,
         resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS,
     };
-    let raw = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            &how,
-            std::mem::size_of::<OpenHow>(),
-        )
+    let raw = loop {
+        let raw = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                root.as_raw_fd(),
+                path.as_ptr(),
+                &how,
+                std::mem::size_of::<OpenHow>(),
+            )
+        };
+        // A concurrent rename or mount anywhere fails a `..` lookup with EAGAIN.
+        if raw >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) {
+            break raw;
+        }
     };
     if raw < 0 {
         let error = io::Error::last_os_error();
