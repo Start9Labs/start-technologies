@@ -1698,6 +1698,19 @@ export const SharedVolumeId: z.ZodString = /* @__PURE__ */ z.string().meta({
   id: 'SharedVolumeId',
   description: 'A 32-character uppercase base32 volume identity.',
 })
+
+/**
+ * A source's kind without its location or credentials, safe to show a granted service.
+ */
+export const SharedVolumeKind: z.ZodEnum<{
+  local: 'local'
+  disk: 'disk'
+  network: 'network'
+}> = /* @__PURE__ */ z.enum(['local', 'disk', 'network']).meta({
+  id: 'SharedVolumeKind',
+  description:
+    "A source's kind without its location or credentials, safe to show a granted service.",
+})
 export const SharedVolumeUnavailableReason: z.ZodEnum<{
   sourceUnavailable: 'sourceUnavailable'
   timeout: 'timeout'
@@ -1737,6 +1750,31 @@ export const SignalStrength: z.ZodInt = /* @__PURE__ */ z.int().meta({
   id: 'SignalStrength',
   description:
     'So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal',
+})
+
+/**
+ * Board and firmware identity reported by SMBIOS.
+ */
+export const SmbiosInfo: z.ZodObject<{
+  productName: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  biosVendor: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  biosVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  productName: z
+    .string()
+    .nullable()
+    .default(() => null),
+  biosVendor: z
+    .string()
+    .nullable()
+    .default(() => null),
+  biosVersion: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'SmbiosInfo',
+  description: 'Board and firmware identity reported by SMBIOS.',
 })
 export const SmtpSecurity: z.ZodEnum<{ starttls: 'starttls'; tls: 'tls' }> =
   /* @__PURE__ */ z.enum(['starttls', 'tls']).meta({
@@ -2700,18 +2738,6 @@ export const CreateNotificationParams: z.ZodObject<{
 }).meta({
   id: 'CreateNotificationParams',
 })
-export const CreateSubcontainerFsParams: z.ZodObject<{
-  imageId: typeof ImageId
-  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  imageId: ImageId,
-  name: z
-    .string()
-    .nullable()
-    .default(() => null),
-}).meta({
-  id: 'CreateSubcontainerFsParams',
-})
 export const CurrentDependencyKind: z.ZodUnion<
   readonly [
     z.ZodObject<{ kind: z.ZodLiteral<'exists'> }>,
@@ -3293,11 +3319,13 @@ export const GrantedSharedVolume: z.ZodObject<{
   name: z.ZodString
   readonly: z.ZodBoolean
   availability: typeof SharedVolumeAvailability
+  kind: typeof SharedVolumeKind
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   name: z.string(),
   readonly: z.boolean(),
   availability: SharedVolumeAvailability,
+  kind: SharedVolumeKind,
 }).meta({
   id: 'GrantedSharedVolume',
 })
@@ -5030,6 +5058,32 @@ export const VolumeBackupReport: z.ZodIntersection<
   .meta({
     id: 'VolumeBackupReport',
   })
+
+/**
+ * A path within one of the package's own volumes.
+ */
+export const VolumePath: z.ZodObject<{
+  volumeId: typeof VolumeId
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  volumeId: VolumeId,
+  /**
+   * Relative to the volume root. None for the whole volume.
+   */
+  subpath: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Relative to the volume root. None for the whole volume.',
+    }),
+}).meta({
+  id: 'VolumePath',
+  description: "A path within one of the package's own volumes.",
+})
 export const WifiInfo: z.ZodObject<{
   enabled: z.ZodBoolean
   interface: z.ZodDefault<z.ZodNullable<typeof GatewayId>>
@@ -5294,6 +5348,44 @@ export const ConversionJob: z.ZodObject<{
   description:
     'Latest observed conversion attempt for one target/server backup.',
 })
+export const CreateSubcontainerFsParams: z.ZodObject<{
+  imageId: typeof ImageId
+  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z.ZodDefault<z.ZodArray<typeof VolumePath>>
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: z.ZodDefault<z.ZodNullable<typeof VolumePath>>
+}> = /* @__PURE__ */ object({
+  imageId: ImageId,
+  name: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * Read-only layers over the image, top to bottom.
+   */
+  layers: z
+    .array(VolumePath)
+    .default(() => [])
+    .meta({
+      description: 'Read-only layers over the image, top to bottom.',
+    }),
+  /**
+   * Writable top layer kept after the subcontainer is destroyed. Unset discards writes.
+   */
+  persist: VolumePath.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Writable top layer kept after the subcontainer is destroyed. Unset discards writes.',
+    }),
+}).meta({
+  id: 'CreateSubcontainerFsParams',
+})
 export const CurrentDependencyInfo: z.ZodIntersection<
   z.ZodObject<{
     title: z.ZodDefault<z.ZodNullable<typeof LocaleString>>
@@ -5441,6 +5533,10 @@ export const InstallParams: z.ZodObject<{
   id: typeof PackageId
   version: typeof Version
   /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: z.ZodDefault<z.ZodNullable<typeof literal_0>>
+  /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
   trust: z.ZodDefault<z.ZodBoolean>
@@ -5449,6 +5545,16 @@ export const InstallParams: z.ZodObject<{
   registry: z.string(),
   id: PackageId,
   version: Version,
+  /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: literal_0
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Root sighash of the registry asset to install. Unset installs the asset preferred for this device.',
+    }),
   /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
@@ -6781,40 +6887,127 @@ export const OsIndex: z.ZodObject<{ versions: typeof OsVersionInfoMap }> =
   /* @__PURE__ */ object({ versions: OsVersionInfoMap }).meta({
     id: 'OsIndex',
   })
-export const PackageVersionInfo: z.ZodIntersection<
-  z.ZodObject<{
-    icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
-    dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
-    sourceVersion: z.ZodDefault<z.ZodNullable<z.ZodString>>
-    s9pks: z.ZodArray<
-      z.ZodTuple<
-        [
-          typeof HardwareRequirements,
-          ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
-        ],
-        null
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
+export const PackageVersionInfo: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
+      dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      sourceVersion: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      s9pks: z.ZodArray<
+        z.ZodTuple<
+          [
+            typeof HardwareRequirements,
+            ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
+          ],
+          null
+        >
       >
-    >
-  }>,
-  typeof PackageMetadata
-> = /* @__PURE__ */ z
-  .intersection(
+    }>,
+    typeof PackageMetadata
+  >,
+  z.ZodIntersection<
+    z.ZodObject<{
+      icon: z.ZodOptional<z.ZodNullable<typeof PackageIcon>>
+      dependencyMetadata: z.ZodRecord<z.ZodString, typeof DependencyMetadata>
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.ZodNullable<z.ZodString>
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.ZodOptional<z.ZodNullable<z.ZodString>>
+      s9pks: z.ZodArray<
+        z.ZodTuple<
+          [
+            typeof HardwareRequirements,
+            ReturnType<typeof RegistryAsset<typeof MerkleArchiveCommitment>>,
+          ],
+          null
+        >
+      >
+    }>,
+    typeof PackageMetadata
+  >
+> = /* @__PURE__ */ wire(
+  z.intersection(
     object({
       icon: PackageIcon.nullable().optional(),
       dependencyMetadata: z.record(z.string(), DependencyMetadata),
-      sourceVersion: z
-        .string()
-        .nullable()
-        .default(() => null),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      sourceVersion: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
+      }),
       s9pks: z.array(
         z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
       ),
     }),
     PackageMetadata,
-  )
-  .meta({
-    id: 'PackageVersionInfo',
-  })
+  ),
+  z.intersection(
+    object({
+      icon: PackageIcon.nullable().optional(),
+      dependencyMetadata: z.record(z.string(), DependencyMetadata),
+      /**
+       * The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.
+       */
+      canMigrateFrom: z.string().nullable().meta({
+        description:
+          "The manifest's `canMigrateFrom`. Clients before 0.4.3 read it as `sourceVersion`.",
+      }),
+      /**
+       * The manifest's `canMigrateTo`: versions this release's own migrations can carry its data
+       * to. Omitted from the registry response until recorded.
+       */
+      canMigrateTo: z.string().nullable().optional().meta({
+        description:
+          "The manifest's `canMigrateTo`: versions this release's own migrations can carry its data\nto. Omitted from the registry response until recorded.",
+      }),
+      s9pks: z.array(
+        z.tuple([HardwareRequirements, RegistryAsset(MerkleArchiveCommitment)]),
+      ),
+    }),
+    PackageMetadata,
+  ),
+).meta({
+  id: 'PackageVersionInfo',
+  description: "A field taken from the manifest keeps the manifest's name.",
+})
 
 /**
  * A saved registry's synchronization state and what this server can run from its index.
@@ -7403,6 +7596,27 @@ export const InstallingInfo: z.ZodObject<{
 }).meta({
   id: 'InstallingInfo',
 })
+export const RemovingState: z.ZodObject<{
+  manifest: typeof Manifest
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  manifest: Manifest,
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Preserves service data and shared-volume grants across an interrupted uninstall.',
+    }),
+}).meta({
+  id: 'RemovingState',
+})
 export const BindInfo: z.ZodObject<{
   enabled: z.ZodBoolean
   options: typeof BindOptions
@@ -7482,7 +7696,7 @@ export const PackageState: z.ZodUnion<
     >,
     z.ZodIntersection<
       z.ZodObject<{ state: z.ZodLiteral<'removing'> }>,
-      typeof InstalledState
+      typeof RemovingState
     >,
   ]
 > = /* @__PURE__ */ z
@@ -7491,7 +7705,7 @@ export const PackageState: z.ZodUnion<
     z.intersection(object({ state: z.literal('restoring') }), InstallingState),
     z.intersection(object({ state: z.literal('updating') }), UpdatingState),
     z.intersection(object({ state: z.literal('installed') }), InstalledState),
-    z.intersection(object({ state: z.literal('removing') }), InstalledState),
+    z.intersection(object({ state: z.literal('removing') }), RemovingState),
   ])
   .meta({
     id: 'PackageState',
@@ -7648,6 +7862,10 @@ export const ServerInfo: z.ZodObject<{
   >
   ram: z.ZodInt
   devices: z.ZodArray<typeof LshwDevice>
+  /**
+   * Rewritten on every boot.
+   */
+  smbios: z.ZodCodec<z.ZodOptional<typeof SmbiosInfo>, typeof SmbiosInfo>
   kiosk: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
   language: z.ZodDefault<z.ZodNullable<z.ZodString>>
   keyboard: z.ZodDefault<z.ZodNullable<typeof KeyboardOptions>>
@@ -7712,6 +7930,12 @@ export const ServerInfo: z.ZodObject<{
   echoipUrls: wire(z.array(z.string()).optional(), z.array(z.string())),
   ram: z.int(),
   devices: z.array(LshwDevice),
+  /**
+   * Rewritten on every boot.
+   */
+  smbios: wire(SmbiosInfo.optional(), SmbiosInfo).meta({
+    description: 'Rewritten on every boot.',
+  }),
   kiosk: z
     .boolean()
     .nullable()

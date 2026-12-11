@@ -22,6 +22,7 @@ backup-fs-protocol = { path = "../../../shared-libs/crates/backup-fs-protocol" }
 bincode = { version = "2", features = ["serde"] }
 chacha20 = { version = "0.10.1", features = ["zeroize"] }
 clap = { version = "4.5.7", optional = true, features = ["derive", "cargo"] }
+confined-fs = { path = "../../../shared-libs/crates/confined-fs" }
 crc32fast = "1"
 crossbeam-channel = "0.5"
 ctrlc = "3.4.4"

@@ -74,6 +74,22 @@ sets all of them once.
 the header above. A `margin-inline: -0.5rem` on the list paired with padding on every row is
 the same thing done by hand.
 
+**iOS zooms the page into a focused field whose text is under 16px**, and Taiga's `m` and `s`
+textfields are 14px. Load this rule once per app, whatever field size it uses. Share the rule
+across apps in the same workspace without pulling in their themes:
+
+```scss
+@supports (-webkit-touch-callout: none) {
+  :root body :is(input, textarea):not(:where([type='checkbox'], [type='file'], [type='radio'], [type='range'])) {
+    font-size: max(16px, 1em);
+  }
+}
+```
+
+`:root body` outranks Taiga's `font: inherit` on its inputs, which loads later. Never stop the zoom
+with `maximum-scale` or `user-scalable=no` in the viewport tag: an app installed to the Home Screen
+honours them for pinch-zoom too, and Android Chrome does everywhere.
+
 Responsive: **no `@media` for the app-standard mobile swap.** CSS: `tui-root._mobile &` /
 `:host-context(tui-root._mobile)`. TS/template: `inject(TUI_BREAKPOINT)` / `WA_IS_MOBILE` +
 `@if` — render **one DOM**, restyled or swapped per breakpoint; duplicated `.desktop`/`.mobile`

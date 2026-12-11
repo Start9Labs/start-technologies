@@ -210,7 +210,7 @@ async fn subscription_start(
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeIndexParams {
     pub pointer: Option<JsonPointer>,
-    /// Client StartOS version. Omission preserves the canonical index format.
+    /// Client StartOS version. Omission preserves `sourceVersion` for registry mirrors.
     pub os_version: Option<Version>,
     /// Locale to resolve localized text to; one the index lacks gets the fallback. Omission keeps every translation.
     pub language: Option<InternedString>,
@@ -228,11 +228,7 @@ async fn visible_mirror(
     language: Option<InternedString>,
     requester: RequesterParams,
 ) -> Result<Arc<IndexMirror>, Error> {
-    let wire = os_version
-        .as_ref()
-        .map(WireCompatibility::for_startos)
-        .transpose()?
-        .unwrap_or_default();
+    let wire = WireCompatibility::for_index_subscription(os_version.as_ref())?;
     let (key, view) = match language.as_deref() {
         None => (
             mirror_key(&ctx.db.peek().await, requester.signer)?,
