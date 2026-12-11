@@ -8,7 +8,7 @@ use rpc_toolkit::{from_fn_async, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
     Dhcp, FirewallForwarding, FirewallZone, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
-    WifiDevice, WifiInterface, WifiMode,
+    WifiChannel, WifiDevice, WifiInterface, WifiMode,
 };
 use uciedit::{read_all, Arena, Config, Line, Section, Token, TypedSection};
 
@@ -67,6 +67,8 @@ pub enum ConfigProblem {
     Extra,
     /// A value beyond the one the page manages, left as written.
     Unmanaged,
+    /// A channel list, set outside StartWRT, that automatic selection picks from.
+    ChannelList,
 }
 rpc_toolkit::reflect_ts!(ConfigProblem);
 
@@ -349,7 +351,7 @@ fn list<'a>(section: &Section<'a>, name: &str) -> Vec<Token<'a>> {
 }
 
 /// The values libuci ends with: an `option` replaces the earlier lines of its name.
-fn effective<'a>(section: &Section<'a>, name: &str) -> Vec<Token<'a>> {
+pub(crate) fn effective<'a>(section: &Section<'a>, name: &str) -> Vec<Token<'a>> {
     let mut values = Vec::new();
     for line in &section.lines {
         match line {
@@ -497,11 +499,15 @@ fn check_wireless(cfg: &Config, out: &mut Findings) {
     const C: &str = "wireless";
     const VIEWS: &[ConfigView] = &[Wifi, Profiles];
     let mut devices = BTreeSet::new();
+    let mut automatic = Vec::new();
     for section in cfg.sections.iter().filter(|s| s.ty() == WifiDevice::TY) {
         if section.name().is_none() {
             out.section(C, section, VIEWS, ConfigProblem::Unnamed);
-        } else if out.read::<WifiDevice>(C, section, VIEWS).is_some() {
+        } else if let Some(device) = out.read::<WifiDevice>(C, section, VIEWS) {
             devices.extend(section.name().map(Cow::into_owned));
+            if device.channel == WifiChannel::Auto && !device.disabled {
+                automatic.push(section);
+            }
         }
     }
     let mut access_points = BTreeSet::new();
@@ -572,6 +578,36 @@ fn check_wireless(cfg: &Config, out: &mut Findings) {
             }
         }
     }
+    for section in automatic {
+        if section
+            .name()
+            .is_some_and(|name| access_points.contains(&*name))
+        {
+            custom_channel_list(C, section, out);
+        }
+    }
+}
+
+/// A channel list other than the default, which Auto picks from instead.
+fn custom_channel_list(config: &str, section: &Section, out: &mut Findings) {
+    let Some((name, values)) = crate::wifi::channel_list(section) else {
+        return;
+    };
+    let entries = crate::wifi::channel_list_entries(&values);
+    if entries.is_empty() || entries == crate::wifi::default_channel_list() {
+        return;
+    }
+    out.value(
+        config,
+        section,
+        &[Wifi],
+        ConfigProblem::ChannelList,
+        name,
+        values[0],
+    );
+    let finding = out.0.last_mut().unwrap();
+    finding.found = Some(entries.join(" "));
+    finding.notice = true;
 }
 
 fn check_dhcp(cfg: &Config, profiles: &BTreeSet<String>, out: &mut Findings) {
@@ -792,6 +828,81 @@ mod tests {
         assert!(found[0].notice);
         assert_eq!(found[0].found.as_deref(), Some("10.0.0.1/24"));
         assert_eq!(found[0].line, Some(7));
+    }
+
+    #[test]
+    fn channel_list_set_outside_startwrt() {
+        const DEFAULT: &str = "\tlist chanlist '1-11'\n\tlist chanlist '36-161'\n";
+        let check = |radio1: &str, extra: &str| {
+            let mut files = stock();
+            let wireless = &mut files.iter_mut().find(|(n, _)| *n == "wireless").unwrap().1;
+            *wireless = wireless.replacen(
+                &format!("\toption channel 'auto'\n\toption htmode 'HE80'\n\toption disabled '1'\n{DEFAULT}"),
+                radio1,
+                1,
+            ) + extra;
+            let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+            findings(&files)
+        };
+        const AUTO: &str = "\toption channel 'auto'\n\toption disabled '0'\n";
+        for (lists, option, expected) in [
+            (
+                "\tlist channels '36-48'\n\tlist channels '149'\n".to_string(),
+                "channels",
+                "36-48 149",
+            ),
+            (
+                format!("{DEFAULT}\tlist channels '149'\n"),
+                "channels",
+                "149",
+            ),
+            (
+                format!("{DEFAULT}\toption chanlist '149-161'\n"),
+                "chanlist",
+                "149-161",
+            ),
+            (
+                "\tlist channels '1-11'\n\toption channels '36-161'\n".to_string(),
+                "channels",
+                "36-161",
+            ),
+            (
+                format!("{DEFAULT}\tlist channel_list '36-48'\n\tlist channels '149'\n"),
+                "channel_list",
+                "36-48",
+            ),
+        ] {
+            let found = check(&format!("{AUTO}{lists}"), "");
+            assert_eq!(found.len(), 1, "{lists}: {found:#?}");
+            let f = &found[0];
+            assert_eq!(f.problem, ConfigProblem::ChannelList);
+            assert_eq!(f.views, vec![Wifi]);
+            assert!(f.notice);
+            assert_eq!(f.section.as_deref(), Some("radio1"));
+            assert_eq!(f.option.as_deref(), Some(option), "{lists}");
+            assert_eq!(f.found.as_deref(), Some(expected), "{lists}");
+        }
+        for (radio1, extra) in [
+            (format!("{AUTO}{DEFAULT}"), ""),
+            (format!("{AUTO}\toption chanlist '1-11 36-161'\n"), ""),
+            (AUTO.to_string(), ""),
+            (
+                "\toption channel '36'\n\toption disabled '0'\n\tlist channels '36-48'\n".into(),
+                "",
+            ),
+            (
+                "\toption channel 'auto'\n\toption disabled '1'\n\tlist channels '36-48'\n".into(),
+                "",
+            ),
+            (
+                format!("{AUTO}{DEFAULT}"),
+                "\nconfig wifi-device 'radio2'\n\toption type 'mac80211'\n\toption band '5g'\n\
+                 \toption channel 'auto'\n\toption disabled '0'\n\tlist channels '36-48'\n",
+            ),
+        ] {
+            let found = check(&radio1, extra);
+            assert!(found.is_empty(), "{radio1}{extra}: {found:#?}");
+        }
     }
 
     #[test]

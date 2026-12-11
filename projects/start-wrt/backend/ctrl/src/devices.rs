@@ -727,11 +727,10 @@ async fn get_wifi_clients() -> (HashMap<String, String>, std::collections::HashS
         // hostapd.phy0-ap0 → phy0-ap0
         let wlan_name = hostapd.strip_prefix("hostapd.").unwrap_or(hostapd);
         wifi_ports.insert(wlan_name.to_string());
-        let status = run_cmd("ubus", &["call", hostapd, "get_status"]).await;
         let band = wifi_band_label(
-            serde_json::from_str::<serde_json::Value>(&status)
-                .ok()
-                .and_then(|s| s.get("freq")?.as_u64()),
+            crate::wifi::hostapd_status(wlan_name)
+                .await
+                .map(|status| status.freq.into()),
         )
         .to_string();
 

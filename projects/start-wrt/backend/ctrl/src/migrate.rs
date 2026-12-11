@@ -54,6 +54,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::AddDefaultChannelLists,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +106,9 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases let automatic channel selection pick any channel the
+    /// country permits.
+    AddDefaultChannelLists,
 }
 
 impl Migration {
@@ -139,6 +143,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::AddDefaultChannelLists => add_default_channel_lists(root).await,
         }
     }
 
@@ -191,6 +196,9 @@ impl Migration {
             Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
+            }
+            Migration::AddDefaultChannelLists => {
+                "keep automatic Wi-Fi channel selection on channels nearly every device supports"
             }
         }
     }
@@ -676,6 +684,15 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn add_default_channel_lists(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["wireless"]).await?;
+    if crate::wifi::fit_default_channel_lists(&mut cfgs) {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
@@ -897,6 +914,31 @@ config uhttpd 'main'
 
 config cert 'defaults'
 \toption days '397'
+";
+
+    const LEGACY_WIRELESS: &str = "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '6'
+\toption htmode 'HE20'
+
+config wifi-device 'radio1'
+\toption type 'mac80211'
+\toption band '5g'
+\toption channel 'auto'
+\toption htmode 'HE80'
+
+config wifi-device 'radio2'
+\toption type 'mac80211'
+\toption band '5g'
+\toption channel 'auto'
+\tlist chanlist '36-48'
+
+config wifi-device 'radio3'
+\toption type 'mac80211'
+\toption band '6g'
+\toption channel 'auto'
 ";
 
     const PPPOE_WAN: &str = "\
@@ -1148,6 +1190,7 @@ config forwarding
         write(&dir, "etc/config/system", SHIPPED_SYSTEM);
         write(&dir, "etc/config/dhcp", LEGACY_DHCP);
         write(&dir, "etc/config/uhttpd", LEGACY_UHTTPD);
+        write(&dir, "etc/config/wireless", LEGACY_WIRELESS);
         for migration in MIGRATIONS {
             migration.apply(dir.path()).await.unwrap();
         }
@@ -1158,6 +1201,7 @@ config forwarding
             read(&dir, "etc/config/system"),
             read(&dir, "etc/config/dhcp"),
             read(&dir, "etc/config/uhttpd"),
+            read(&dir, "etc/config/wireless"),
         ];
         for migration in MIGRATIONS {
             migration.apply(dir.path()).await.unwrap();
@@ -1168,6 +1212,7 @@ config forwarding
         assert_eq!(read(&dir, "etc/config/system"), migrated[3]);
         assert_eq!(read(&dir, "etc/config/dhcp"), migrated[4]);
         assert_eq!(read(&dir, "etc/config/uhttpd"), migrated[5]);
+        assert_eq!(read(&dir, "etc/config/wireless"), migrated[6]);
         assert_eq!(wan_ipv6(&dir).as_deref(), Some("1"));
         assert!(migrated[1].contains("option dest 'vlan_guest'"));
         assert!(!migrated[1].contains("flow_offloading"));
@@ -1399,6 +1444,21 @@ config route 'vcrb_wg_child'
         write(&dir, "etc/config/dhcp", shipped);
         scope_ipv6_names(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/dhcp"), shipped);
+    }
+
+    #[tokio::test]
+    async fn radios_without_a_channel_list_get_the_default() {
+        let dir = router(None, true);
+        write(&dir, "etc/config/wireless", LEGACY_WIRELESS);
+        add_default_channel_lists(dir.path()).await.unwrap();
+        add_default_channel_lists(dir.path()).await.unwrap();
+        let default = "\tlist chanlist '1-11'\n\tlist chanlist '36-161'\n";
+        assert_eq!(
+            read(&dir, "etc/config/wireless"),
+            LEGACY_WIRELESS
+                .replacen("'HE20'\n", &format!("'HE20'\n{default}"), 1)
+                .replacen("'HE80'\n", &format!("'HE80'\n{default}"), 1)
+        );
     }
 
     #[tokio::test]
