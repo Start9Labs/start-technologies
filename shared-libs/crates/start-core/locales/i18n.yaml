@@ -98,6 +98,13 @@ about.container-clear-bindings:
   fr_FR: "Supprimer les liaisons de ce service"
   pl_PL: "Usuń powiązania tej usługi"
 
+about.container-clear-health:
+  en_US: "Remove this service's health check results"
+  de_DE: "Die Ergebnisse der Zustandsprüfungen dieses Dienstes entfernen"
+  es_ES: "Eliminar los resultados de las comprobaciones de estado de este servicio"
+  fr_FR: "Supprimer les résultats des vérifications de santé de ce service"
+  pl_PL: "Usuń wyniki kontroli stanu tej usługi"
+
 about.container-clear-service-interfaces:
   en_US: "Remove this service's exported interfaces"
   de_DE: "Die exportierten Schnittstellen dieses Dienstes entfernen"
@@ -5782,6 +5789,13 @@ help.arg.destination-path:
   es_ES: "Ruta de destino para la descarga"
   fr_FR: "Chemin de destination pour le téléchargement"
   pl_PL: "Ścieżka docelowa do pobrania"
+
+help.arg.health-check-ids:
+  en_US: "Health check IDs whose results to remove"
+  de_DE: "Zustandsprüfungs-IDs, deren Ergebnisse entfernt werden"
+  es_ES: "IDs de comprobaciones de estado cuyos resultados se eliminan"
+  fr_FR: "IDs des vérifications de santé dont les résultats sont supprimés"
+  pl_PL: "Identyfikatory kontroli stanu, których wyniki zostaną usunięte"
 
 help.arg.id-key-gpg:
   en_US: "GnuPG key (fingerprint, key ID, or user ID) to sign with through gpg-agent instead of the identity key file"

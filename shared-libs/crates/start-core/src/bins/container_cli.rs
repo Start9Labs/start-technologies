@@ -70,6 +70,7 @@ fn effects_without_callbacks_or_streams_have_commands() {
         &["bind"][..],
         &["bind-range"],
         &["set-health"],
+        &["clear-health"],
         &["set-init-progress"],
         &["set-backup-progress"],
         &["mount"],
@@ -106,6 +107,37 @@ fn effects_without_callbacks_or_streams_have_commands() {
     ] {
         assert!(cmd.find_subcommand(hidden).is_none(), "{hidden}");
     }
+}
+
+#[test]
+fn clear_health_command_parses_ids_and_translates_help() {
+    let cmd = app().into_command();
+    let sub = cmd
+        .find_subcommand("clear-health")
+        .expect("missing start-container clear-health");
+    assert_ne!(
+        sub.get_about().map(ToString::to_string).as_deref(),
+        Some("about.container-clear-health")
+    );
+    let help = sub
+        .get_arguments()
+        .find(|a| a.get_id() == "ids")
+        .and_then(|a| a.get_help())
+        .map(ToString::to_string);
+    assert!(help.is_some(), "missing help for ids");
+    assert_ne!(help.as_deref(), Some("help.arg.health-check-ids"));
+
+    let matches = cmd
+        .clone()
+        .try_get_matches_from(["start-container", "clear-health", "worker-a", "worker-b"])
+        .unwrap();
+    let (_, clear_matches) = matches.subcommand().unwrap();
+    let ids: Vec<_> = clear_matches
+        .get_many::<crate::HealthCheckId>("ids")
+        .unwrap()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ids, vec!["worker-a", "worker-b"]);
 }
 
 #[test]
