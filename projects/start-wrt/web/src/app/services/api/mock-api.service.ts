@@ -1524,12 +1524,14 @@ export class MockApiService extends ApiService {
     this.mockDeviceHosts = [
       ...this.mockDeviceHosts.filter(h => !owned(h)),
       settings,
-      ...rest.map((ip, i): DhcpHostSection => ({
-        type: 'host',
-        name: settings.name && `${settings.name}_${i + 2}`,
-        options: { mac: params.mac, ip, name: settings.options.name },
-        lists: {},
-      })),
+      ...rest.map(
+        (ip, i): DhcpHostSection => ({
+          type: 'host',
+          name: settings.name && `${settings.name}_${i + 2}`,
+          options: { mac: params.mac, ip, name: settings.options.name },
+          lists: {},
+        }),
+      ),
     ]
     this.logActivity(
       'device',
