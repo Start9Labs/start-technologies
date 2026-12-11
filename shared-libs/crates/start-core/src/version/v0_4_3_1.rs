@@ -24,6 +24,9 @@ impl VersionT for Version {
     fn compat(self) -> &'static VersionRange {
         &V0_3_0_COMPAT
     }
+    fn up(self, _db: &mut Value, _: Self::PreUpRes) -> Result<Value, Error> {
+        Ok(Value::Null)
+    }
     fn down(self, _db: &mut Value) -> Result<(), Error> {
         Ok(())
     }
