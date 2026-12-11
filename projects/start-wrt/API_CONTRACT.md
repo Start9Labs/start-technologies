@@ -1368,7 +1368,7 @@ leave the port open with nothing serving it.
 
 #[derive(Serialize)]
 struct AutomaticPortUse {
-    /// Stable per automatic port use.
+    /// Opaque row ID, stable when the mapping gains or loses a transport.
     id: String,
     /// "PCP", "UPnP", or "SNI" for a hostname route.
     kind: String,
@@ -1381,16 +1381,18 @@ struct AutomaticPortUse {
     ports: String,
     /// External (WAN) port or range.
     public_ports: String,
-    /// Seconds until the lease expires if the device stops renewing it. None
-    /// right after a daemon restart, before the first grace lease is granted.
+    /// "tcp", "udp", or "tcp+udp"; always "tcp" for an SNI route.
+    protocol: Protocol,
+    /// Seconds until the last lease expires if not renewed. None if any lease
+    /// is untracked, including before a grace lease is assigned after restart.
     expires_secs: Option<u64>,
     /// TLS-SNI hostname for an SNI route; None for plain forwards.
     hostname: Option<String>,
 }
 // Response: Vec<AutomaticPortUse>
-// Backend: reads automatic firewall redirects plus the SNI demux's live
-// routes; names enriched from DHCP host entries and the persistent
-// device-name cache.
+// Backend: redirects with the same kind, device, target IP, internal ports,
+// and public ports share a row. SNI routes are listed individually. Names are
+// enriched from DHCP host entries and the persistent device-name cache.
 ```
 
 ### `published-ports.wan-changed`

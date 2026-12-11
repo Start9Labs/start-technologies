@@ -5,6 +5,7 @@ use imbl_value::Value;
 use ipnet::IpNet;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::net::transport::TransportProtocol::{Tcp, Udp};
 use uciedit::openwrt::{
     DhcpHost, FirewallForwarding, FirewallRedirect, FirewallRule, FirewallTarget, FirewallZone,
     InterfaceProto, NetworkInterface,
@@ -14,6 +15,7 @@ use uciedit::{dump_all, parse_all, Arena, Configs};
 use crate::devices::{self, Device, DeviceStatus};
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
+use crate::port_control::uci_includes_transport;
 use crate::prelude::*;
 use crate::profiles::Lookup;
 use crate::reservations::{self, ProfileNetwork};
@@ -83,7 +85,7 @@ pub(crate) fn may_affect_v6_rules(mac: &str) -> bool {
 
 // ── Types ──────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Tcp,
@@ -92,6 +94,27 @@ pub enum Protocol {
     TcpUdp,
 }
 rpc_toolkit::reflect_ts!(Protocol);
+
+impl Protocol {
+    pub(crate) fn from_uci(protocols: &[String]) -> Self {
+        match (
+            uci_includes_transport(protocols, Tcp),
+            uci_includes_transport(protocols, Udp),
+        ) {
+            (true, true) => Self::TcpUdp,
+            (false, true) => Self::Udp,
+            _ => Self::Tcp,
+        }
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::TcpUdp
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitVariants)]
 #[serde(rename_all = "lowercase")]
@@ -389,17 +412,6 @@ pub(crate) fn is_pp_v6_rule(rule: &FirewallRule) -> bool {
         && matches!(rule.target, FirewallTarget::ACCEPT)
 }
 
-/// Convert UCI proto list to our Protocol enum
-fn uci_to_protocol(proto: &[String]) -> Protocol {
-    let has_tcp = proto.iter().any(|p| p == "tcp");
-    let has_udp = proto.iter().any(|p| p == "udp");
-    match (has_tcp, has_udp) {
-        (true, true) => Protocol::TcpUdp,
-        (false, true) => Protocol::Udp,
-        _ => Protocol::Tcp,
-    }
-}
-
 // ── Validation ──────────────────────────────────────────
 
 fn validate_port_or_range(s: &str) -> bool {
@@ -593,17 +605,16 @@ fn sections_to_raw_port(
     redirect: Option<&FirewallRedirect>,
     rule: Option<&FirewallRule>,
 ) -> RawPort {
-    // Determine enabled/protocol/label from whichever section exists
     let (enabled, label, protocol, ports, source, device_mac) = if let Some(r) = redirect {
         let enabled = r.enabled.as_deref() != Some("0");
-        let protocol = uci_to_protocol(&r.proto);
+        let protocol = Protocol::from_uci(&r.proto);
         let ports = r.dest_port.clone().unwrap_or_default();
         let source = r.src_ip.clone().unwrap_or_else(|| "any".into());
         let mac = r._pp_mac.clone().unwrap_or_default();
         (enabled, r.name.clone(), protocol, ports, source, mac)
     } else if let Some(r) = rule {
         let enabled = r.enabled.as_deref() != Some("0");
-        let protocol = uci_to_protocol(&r.proto);
+        let protocol = Protocol::from_uci(&r.proto);
         let ports = r.dest_port.clone().unwrap_or_default();
         let source = r.src_ip.clone().unwrap_or_else(|| "any".into());
         let mac = r._pp_mac.clone().unwrap_or_default();
@@ -840,7 +851,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
                 label: raw.label.clone(),
                 device_mac: raw.device_mac.clone(),
                 ports: raw.ports.clone(),
-                protocol: raw.protocol.clone(),
+                protocol: raw.protocol,
                 ipv4: raw.ipv4,
                 ipv6: raw.ipv6,
                 ipv4_public_port: raw.ipv4_public_port.clone(),
