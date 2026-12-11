@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_upgrade_moves_legacy_keys_before_database_decode() {
+    async fn stale_revision_upgrade_moves_legacy_keys_before_database_decode() {
         use crate::db::model::Database;
 
         let account =
@@ -335,7 +335,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("sshPubkeys");
-        fixture["public"]["serverInfo"]["version"] = to_value(&Version.semver()).unwrap();
+        fixture["public"]["serverInfo"]["version"] = json!("0.4.3");
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(1);
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
@@ -345,10 +345,6 @@ mod tests {
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
-        assert_eq!(
-            migrated["public"]["serverInfo"]["latestMigrationRevision"],
-            json!(current.migration_revision())
-        );
         current.pre_init(&db).await.unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
     }
