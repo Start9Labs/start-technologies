@@ -6603,6 +6603,13 @@ help.arg.shared-volume-id:
   fr_FR: "Identifiant du volume partagé"
   pl_PL: "Identyfikator współdzielonego woluminu"
 
+help.arg.shared-volume-idmap:
+  en_US: "Remap an on-disk id for this mount as `from:to[:range]`; repeat for each entry"
+  de_DE: "Eine ID auf dem Datenträger für dieses Einhängen als `from:to[:range]` umordnen; für jeden Eintrag wiederholen"
+  es_ES: "Reasignar un ID en disco para este montaje como `from:to[:range]`; repetir para cada entrada"
+  fr_FR: "Réassigner un ID sur disque pour ce montage sous la forme `from:to[:range]` ; répéter pour chaque entrée"
+  pl_PL: "Przemapuj identyfikator na dysku dla tego montowania jako `from:to[:range]`; powtórz dla każdego wpisu"
+
 help.arg.shared-volume-logicalname:
   en_US: "Partition device path, e.g. /dev/sdb1"
   de_DE: "Gerätepfad der Partition, z. B. /dev/sdb1"

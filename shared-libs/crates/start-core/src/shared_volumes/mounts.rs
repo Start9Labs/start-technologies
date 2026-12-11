@@ -4,11 +4,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::disk::mount::filesystem::syscall::{
     DetachedMount, MountNamespace, open_beneath, open_tree_attr_idmap_fd, open_tree_clone_fd,
     same_mount, unmount_fd, userns_fd_from_idmap,
 };
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
+use crate::lxc::service_idmap;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::shared_volumes::{SharedVolumeGrant, SharedVolumeId};
@@ -125,12 +127,18 @@ impl PreparedSource {
         self.container_ids
     }
 
-    async fn clone_for_attachment(&self) -> Result<DetachedMount, Error> {
-        let mount = if self.container_ids {
-            let userns = userns_fd_from_idmap(&[crate::lxc::BASE_IDMAP]).await?;
-            open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd(), false)?
-        } else {
-            open_tree_clone_fd(self.directory.as_fd(), false)?
+    /// None for a view holding host ids, which CIFS cannot remap.
+    pub(crate) fn attachment_idmap(&self, custom: &[IdMap]) -> Option<Vec<IdMap>> {
+        self.container_ids.then(|| service_idmap(custom))
+    }
+
+    async fn clone_for_attachment(&self, custom: &[IdMap]) -> Result<DetachedMount, Error> {
+        let mount = match self.attachment_idmap(custom) {
+            Some(idmap) => {
+                let userns = userns_fd_from_idmap(&idmap).await?;
+                open_tree_attr_idmap_fd(self.directory.as_fd(), userns.as_fd(), false)?
+            }
+            None => open_tree_clone_fd(self.directory.as_fd(), false)?,
         };
         Ok(DetachedMount::from_fd(mount))
     }
@@ -332,6 +340,7 @@ impl SharedVolumeMounts {
         id: &SharedVolumeId,
         source: PreparedSource,
         readonly: bool,
+        idmap: &[IdMap],
         service_root: &Path,
     ) -> Result<(), MountSourceError> {
         self.check_allowed()?;
@@ -342,7 +351,7 @@ impl SharedVolumeMounts {
         let key = (guid.clone(), confined_relative(location)?);
         let slot = self.slots.get_mut(&key).or_not_found("volume mountpoint")?;
         let detached = source
-            .clone_for_attachment()
+            .clone_for_attachment(idmap)
             .await
             .map_err(MountSourceError::Source)?;
         let relative = Path::new(id.as_ref()).join(Guid::new().to_string());

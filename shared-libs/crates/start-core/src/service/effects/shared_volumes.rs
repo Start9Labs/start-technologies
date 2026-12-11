@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::PackageId;
 use crate::db::model::DatabaseModel;
+use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::prelude::*;
 use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::prelude::*;
@@ -152,6 +153,14 @@ pub struct MountSharedVolumeParams {
     pub subpath: Option<std::path::PathBuf>,
     #[arg(long, help = "help.arg.mount-readonly")]
     pub readonly: bool,
+    /// Remaps on-disk ids before the container's base map. CIFS sources ignore it.
+    #[arg(
+        long,
+        help = "help.arg.shared-volume-idmap",
+        value_parser = <IdMap as clap::builder::ValueParserFactory>::value_parser()
+    )]
+    #[serde(default)]
+    pub idmap: Vec<IdMap>,
 }
 
 rpc_toolkit::reflect_ts!(MountSharedVolumeParams);
@@ -238,6 +247,7 @@ async fn mount_shared_volume_owned(
         mountpoint,
         subpath,
         readonly,
+        idmap,
     }: MountSharedVolumeParams,
 ) -> Result<SharedVolumeMountResult, Error> {
     use crate::disk::mount::filesystem::syscall::MountNamespace;
@@ -304,6 +314,7 @@ async fn mount_shared_volume_owned(
             &id,
             source,
             readonly,
+            &idmap,
             &service_root,
         )
         .await

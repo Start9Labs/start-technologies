@@ -173,6 +173,12 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
         )
         .subcommand(
             "bind-mount",
+            from_fn_async(bind_mount::bind_mount_idmapped)
+                .no_cli()
+                .no_ts(),
+        )
+        .subcommand(
+            "bind-mount",
             from_fn_async(bind_mount::bind_mount)
                 .no_display()
                 .with_about("about.container-bind-mount"),

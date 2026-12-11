@@ -314,10 +314,23 @@ mod tests {
                 &SharedVolumeId::new(),
                 PreparedSource::open(source.clone(), None).await.unwrap(),
                 true,
+                &[crate::disk::mount::filesystem::idmapped::IdMap {
+                    from_id: 0,
+                    to_id: 33,
+                    range: 1,
+                }],
                 fixture.path(),
             )
             .await
             .unwrap();
+        assert_eq!(
+            tokio::fs::metadata(fixture.path().join("data/sentinel"))
+                .await
+                .unwrap()
+                .uid(),
+            0,
+            "CIFS attachment ignores the package idmap"
+        );
         assert!(
             tokio::fs::write(fixture.path().join("data/forbidden"), b"no")
                 .await

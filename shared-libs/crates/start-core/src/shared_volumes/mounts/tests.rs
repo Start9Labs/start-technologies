@@ -71,6 +71,73 @@ fn mount_identity_distinguishes_mounts_not_directories() {
     assert!(!same_mount(parent.as_fd(), procfs.as_fd()).unwrap());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
+async fn package_idmaps_remap_container_ids_and_leave_host_views_unmapped() {
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::disk::mount::filesystem::ReadWrite;
+    use crate::disk::mount::filesystem::bind::Bind;
+    use crate::disk::mount::filesystem::idmapped::IdMap;
+    use crate::lxc::BASE_IDMAP;
+
+    let fixture = tempfile::tempdir().unwrap();
+    for (name, id) in [("by0", 0), ("by33", 33), ("by1000", 1000)] {
+        std::fs::write(fixture.path().join(name), b"x").unwrap();
+        std::os::unix::fs::chown(fixture.path().join(name), Some(id), Some(id)).unwrap();
+    }
+    let source = TmpMountGuard::mount(&Bind::new(fixture.path()), ReadWrite)
+        .await
+        .unwrap();
+    const WWW_DATA: &[IdMap] = &[IdMap {
+        from_id: 1000,
+        to_id: 33,
+        range: 1,
+    }];
+    let owners = |prepared: PreparedSource, idmap: &'static [IdMap]| async move {
+        let target = tempfile::tempdir().unwrap();
+        let destination = open_beneath(target.path(), Path::new("")).unwrap();
+        let mount = prepared
+            .clone_for_attachment(idmap)
+            .await
+            .unwrap()
+            .attach_to_fd(destination.as_fd())
+            .unwrap();
+        let owners = ["by0", "by33", "by1000"].map(|name| {
+            let metadata = std::fs::metadata(target.path().join(name)).unwrap();
+            (metadata.uid(), metadata.gid())
+        });
+        unmount_fd(mount.as_fd()).unwrap();
+        owners
+    };
+    let prepared = || async { PreparedSource::open(source.clone(), None).await.unwrap() };
+    let base = BASE_IDMAP.to_id;
+    assert_eq!(
+        owners(prepared().await.storing_container_ids(), &[]).await,
+        [
+            (base, base),
+            (base + 33, base + 33),
+            (base + 1000, base + 1000)
+        ]
+    );
+    let container = prepared().await.storing_container_ids();
+    assert_eq!(
+        container.attachment_idmap(WWW_DATA),
+        Some(crate::lxc::service_idmap(WWW_DATA))
+    );
+    assert_eq!(
+        owners(container, WWW_DATA).await,
+        [(base, base), (65534, 65534), (base + 33, base + 33)]
+    );
+    let host = prepared().await;
+    assert_eq!(host.attachment_idmap(WWW_DATA), None);
+    assert_eq!(
+        owners(host, WWW_DATA).await,
+        [(0, 0), (33, 33), (1000, 1000)]
+    );
+}
+
 #[tokio::test]
 async fn backup_restore_scope_blocks_staging_until_explicitly_reenabled() {
     let mut mounts = SharedVolumeMounts::default();
@@ -136,6 +203,7 @@ async fn mount_managed(
                 .unwrap()
                 .storing_container_ids(),
             readonly,
+            &[],
             &root,
         )
         .await

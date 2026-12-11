@@ -595,6 +595,15 @@ impl DetachedMount {
     pub fn attach_beneath(self, mountpoint: &Path) -> Result<(), Error> {
         move_mount(self.fd.as_fd(), mountpoint, MOVE_MOUNT_BENEATH)
     }
+    /// Inserts beneath the pinned top mount. Requires Linux 6.5+.
+    pub fn attach_beneath_fd(self, target: BorrowedFd) -> Result<(), Error> {
+        move_mount_at(
+            self.fd.as_fd(),
+            target.as_raw_fd(),
+            Path::new(""),
+            MOVE_MOUNT_T_EMPTY_PATH | MOVE_MOUNT_BENEATH,
+        )
+    }
 }
 
 /// Build a userns whose uid_map/gid_map describes `idmap` and return an owned

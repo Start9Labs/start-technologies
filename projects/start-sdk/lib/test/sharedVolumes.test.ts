@@ -96,7 +96,13 @@ test('shared mounts are immutable, preserve IDs and access mode, and survive oth
   expect(shared.build()).toEqual([
     {
       mountpoint: options.mountpoint,
-      options: { type: 'shared', id, subpath: 'albums', readonly: true },
+      options: {
+        type: 'shared',
+        id,
+        subpath: 'albums',
+        readonly: true,
+        idmap: [],
+      },
     },
   ])
   expect(built.map(m => m.options.type)).toEqual([
@@ -112,7 +118,7 @@ test('shared mounts are immutable, preserve IDs and access mode, and survive oth
 
 test('shared-volume declarations participate in daemon config hashes without materialization', () => {
   const effects = context()
-  const hash = (mountOptions: typeof options) => {
+  const hash = (mountOptions: subcontainers.SharedVolumeMountOptions) => {
     const subcontainer = SubContainer.of<Manifest>(
       effects,
       { imageId: 'main' },
@@ -135,6 +141,7 @@ test('shared-volume declarations participate in daemon config hashes without mat
     { readonly: false },
     { subpath: 'other' },
     { id: 'another' },
+    { idmap: [{ fromId: 1000, toId: 33 }] },
   ]) {
     expect(hash({ ...options, ...changed })).not.toBe(hash(options))
   }
@@ -152,6 +159,81 @@ test('essential shared mounts materialize through the same optional mount primit
   try {
     expect(effects.mountSharedVolume).toHaveBeenCalledWith({
       ...options,
+      idmap: [],
+      subcontainer: 'guid',
+    })
+  } finally {
+    await sub.destroy()
+  }
+})
+
+test('every mount builder defaults an omitted subpath to the whole resource', () => {
+  const built = Mounts.of<Manifest>()
+    .mountVolume({
+      volume: new Volume('main'),
+      mountpoint: '/data',
+      readonly: false,
+    })
+    .mountAssets({ mountpoint: '/assets' })
+    .mountDependency({
+      dependencyId: 'peer',
+      volumeId: 'main',
+      mountpoint: '/peer',
+      readonly: true,
+    })
+    .mountSharedVolume({ id, mountpoint: '/media', readonly: true })
+    .build()
+  expect(built.map(m => m.options.subpath)).toEqual([null, null, null, null])
+})
+
+test('shared-volume idmaps reach the mount effect with dependency-mount defaults', async () => {
+  const idmap = [{ fromId: 1000, toId: 33 }]
+  const normalized = [{ fromId: 1000, toId: 33, range: 1 }]
+  expect(
+    Mounts.of<Manifest>()
+      .mountSharedVolume({ ...options, idmap })
+      .build()[0].options,
+  ).toEqual({
+    type: 'shared',
+    id,
+    subpath: 'albums',
+    readonly: true,
+    idmap: normalized,
+  })
+  expect(
+    Mounts.of<Manifest>()
+      .mountDependency({
+        dependencyId: 'peer',
+        volumeId: 'main',
+        mountpoint: '/peer',
+        subpath: null,
+        readonly: true,
+        idmap,
+      })
+      .build()[0].options,
+  ).toMatchObject({ idmap: normalized })
+  const effects = context()
+  const sub = await SubContainer.eager(
+    effects,
+    { imageId: 'main' },
+    Mounts.of<Manifest>().mountSharedVolume({ ...options, idmap }),
+    'test',
+  )
+  try {
+    expect(effects.mountSharedVolume).toHaveBeenCalledWith({
+      ...options,
+      idmap: normalized,
+      subcontainer: 'guid',
+    })
+    await sub.tryMountSharedVolume({
+      ...options,
+      mountpoint: '/media/other',
+      idmap: [{ fromId: 1000, toId: 33, range: 2 }],
+    })
+    expect(effects.mountSharedVolume).toHaveBeenLastCalledWith({
+      ...options,
+      mountpoint: '/media/other',
+      idmap: [{ fromId: 1000, toId: 33, range: 2 }],
       subcontainer: 'guid',
     })
   } finally {
@@ -233,6 +315,7 @@ test.each(['eager', 'lazy'] as const)(
       })
       expect(effects.mountSharedVolume).toHaveBeenCalledWith({
         ...options,
+        idmap: [],
         subcontainer: 'guid',
       })
       expect(effects.mount).not.toHaveBeenCalled()
@@ -276,6 +359,7 @@ test('shared data and placeholders are owned by one host request, unlike package
     expect(effects.mountSharedVolume).toHaveBeenCalledTimes(1)
     expect(effects.mountSharedVolume).toHaveBeenCalledWith({
       ...options,
+      idmap: [],
       subcontainer: 'guid',
     })
   } finally {
@@ -520,10 +604,12 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
     expect(effects.subcontainer.createFs).toHaveBeenCalledTimes(2)
     expect(effects.mountSharedVolume).toHaveBeenNthCalledWith(1, {
       ...options,
+      idmap: [],
       subcontainer: 'guid-1',
     })
     expect(effects.mountSharedVolume).toHaveBeenNthCalledWith(2, {
       ...options,
+      idmap: [],
       subcontainer: 'guid-2',
     })
     expect(effects.subcontainer.destroyFs).toHaveBeenCalledWith({

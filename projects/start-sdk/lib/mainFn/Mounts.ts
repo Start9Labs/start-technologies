@@ -1,13 +1,18 @@
 import * as T from '@start9labs/start-core/types'
 import { posix } from 'path'
-import { MountOptions, SharedVolumeMountOptions } from '../util/SubContainer'
+import {
+  IdMapInput,
+  MountOptions,
+  normalizeIdmap,
+  SharedVolumeMountOptions,
+} from '../util/SubContainer'
 import { Volume } from '../util/Volume'
 
 type MountArray = { mountpoint: string; options: MountOptions }[]
 
 type SharedOptions = {
-  /** The path within the resource to mount. Use `null` to mount the entire resource */
-  subpath: string | null
+  /** The path within the resource to mount. `null` or omitted mounts the entire resource */
+  subpath?: string | null
   /** Where to mount the resource. e.g. /data */
   mountpoint: string
   /**
@@ -21,32 +26,10 @@ type SharedOptions = {
    * perspective of this container — `fromId` is the id seen on the
    * filesystem and `toId` is the id mounted processes see. The base
    * LXC mapping is applied automatically; do not include it here.
-   * Inside a service container, only dependency mounts support non-empty mappings.
    *
    * https://www.kernel.org/doc/html/latest/filesystems/idmappings.html
    */
-  idmap?: {
-    /** The (starting) id of the data on the filesystem (u) */
-    fromId: number
-    /** The (starting) id of the data in the mount point (k) */
-    toId: number
-    /**
-     * Optional: the number of incremental ids to map (r)
-     *
-     * defaults to 1
-     * */
-    range?: number
-  }[]
-}
-
-function normalizeIdmap(
-  idmap: NonNullable<SharedOptions['idmap']> | undefined,
-): { fromId: number; toId: number; range: number }[] {
-  return (idmap ?? []).map(i => ({
-    fromId: i.fromId,
-    toId: i.toId,
-    range: i.range ?? 1,
-  }))
+  idmap?: IdMapInput[]
 }
 
 type VolumeOpts<Manifest extends T.SDKManifest> = {
@@ -140,6 +123,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
   /**
    * Declare an essential shared volume. Unavailability rejects subcontainer construction.
    * Prefer `SubContainer.tryMountSharedVolume` for optional functionality.
+   * The mount is always a directory, like a dependency mount.
    */
   mountSharedVolume(
     this: Manifest extends { sharedVolumes: true } ? Mounts<Manifest> : never,
@@ -180,7 +164,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
           options: {
             type: 'volume',
             volumeId: v.volume.id,
-            subpath: v.subpath,
+            subpath: v.subpath ?? null,
             readonly: v.readonly,
             filetype: v.type ?? 'directory',
             idmap: normalizeIdmap(v.idmap),
@@ -192,7 +176,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
           mountpoint: a.mountpoint,
           options: {
             type: 'assets',
-            subpath: a.subpath,
+            subpath: a.subpath ?? null,
             filetype: a.type ?? 'directory',
             idmap: normalizeIdmap(a.idmap),
           },
@@ -206,6 +190,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
             id: v.id,
             subpath: v.subpath ?? null,
             readonly: v.readonly,
+            idmap: normalizeIdmap(v.idmap),
           },
         })),
       )
@@ -216,7 +201,7 @@ export class Mounts<Manifest extends T.SDKManifest> {
             type: 'pointer',
             packageId: d.dependencyId,
             volumeId: d.volumeId,
-            subpath: d.subpath,
+            subpath: d.subpath ?? null,
             readonly: d.readonly,
             idmap: normalizeIdmap(d.idmap),
           },

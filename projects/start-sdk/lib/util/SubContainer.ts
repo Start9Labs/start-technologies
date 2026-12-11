@@ -631,6 +631,7 @@ export class SubContainerEager<
           mountpoint,
           subpath: options.subpath,
           readonly: options.readonly,
+          idmap: options.idmap,
         })
         if (result.kind === 'unavailable') {
           throw new Error(
@@ -686,6 +687,7 @@ export class SubContainerEager<
         await this.shareMounts()
         return this.effects.mountSharedVolume({
           ...options,
+          idmap: normalizeIdmap(options.idmap),
           subcontainer: this.guid,
         })
       })
@@ -1265,6 +1267,29 @@ export type StdioOptions = {
 /** UID/GID mapping for mount id-remapping (see kernel idmappings docs) */
 export type IdMap = { fromId: number; toId: number; range: number }
 
+/** An {@link IdMap} as packages write it. */
+export type IdMapInput = {
+  /** The (starting) id of the data on the filesystem (u) */
+  fromId: number
+  /** The (starting) id of the data in the mount point (k) */
+  toId: number
+  /**
+   * Optional: the number of incremental ids to map (r)
+   *
+   * defaults to 1
+   * */
+  range?: number
+}
+
+/** @internal */
+export function normalizeIdmap(idmap: IdMapInput[] | undefined): IdMap[] {
+  return (idmap ?? []).map(i => ({
+    fromId: i.fromId,
+    toId: i.toId,
+    range: i.range ?? 1,
+  }))
+}
+
 /** Union of all mount option types supported by the subcontainer runtime */
 export type MountOptions =
   | MountOptionsVolume
@@ -1275,15 +1300,24 @@ export type MountOptions =
 /** A shared-volume directory mount. Names are editable; select by the granted ID. */
 export type SharedVolumeMountOptions = Omit<
   Parameters<T.Effects['mountSharedVolume']>[0],
-  'subcontainer'
->
+  'subcontainer' | 'idmap'
+> & {
+  /**
+   * Optional UID/GID remapping, as for a dependency mount: `fromId` is the id
+   * on disk and `toId` the id this container sees. Shared-volume files are
+   * owned by 1000 on disk; a consumer running as another uid maps 1000 to it.
+   * Network (CIFS) volumes ignore it.
+   */
+  idmap?: IdMapInput[]
+}
 
 /** An essential shared-volume mount declared by `Mounts`. */
 export type MountOptionsShared = Omit<
   SharedVolumeMountOptions,
-  'mountpoint'
+  'mountpoint' | 'idmap'
 > & {
   type: 'shared'
+  idmap: IdMap[]
 }
 
 /** Mount options for binding a service volume into a subcontainer */
@@ -1301,7 +1335,7 @@ export type MountOptionsAssets = {
   type: 'assets'
   subpath: string | null
   filetype: 'file' | 'directory' | 'infer'
-  idmap: { fromId: number; toId: number; range: number }[]
+  idmap: IdMap[]
 }
 
 /** Mount options for binding a dependency package's volume into a subcontainer */
@@ -1311,7 +1345,7 @@ export type MountOptionsPointer = {
   volumeId: string
   subpath: string | null
   readonly: boolean
-  idmap: { fromId: number; toId: number; range: number }[]
+  idmap: IdMap[]
 }
 
 /** Output captured from one stream of a command run by {@link SubContainerEager.exec}. */

@@ -1450,6 +1450,10 @@ export const MountSharedVolumeParams: z.ZodObject<{
   mountpoint: z.ZodString
   subpath: z.ZodDefault<z.ZodNullable<z.ZodString>>
   readonly: z.ZodBoolean
+  /**
+   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
+   */
+  idmap: z.ZodDefault<z.ZodArray<typeof IdMap>>
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   subcontainer: Guid,
@@ -1459,6 +1463,16 @@ export const MountSharedVolumeParams: z.ZodObject<{
     .nullable()
     .default(() => null),
   readonly: z.boolean(),
+  /**
+   * Remaps on-disk ids before the container's base map. CIFS sources ignore it.
+   */
+  idmap: z
+    .array(IdMap)
+    .default(() => [])
+    .meta({
+      description:
+        "Remaps on-disk ids before the container's base map. CIFS sources ignore it.",
+    }),
 }).meta({
   id: 'MountSharedVolumeParams',
 })
@@ -3212,6 +3226,11 @@ export const Api = {
       _RETURN: /* @__PURE__ */ z.null(),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'bind-mount': {
+      _PARAMS: /* @__PURE__ */ z.unknown(),
+      _RETURN: /* @__PURE__ */ z.unknown(),
+      _OPAQUE: true as const,
     },
     'bind-range': {
       _PARAMS: /* @__PURE__ */ BindRangeParams,

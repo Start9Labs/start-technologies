@@ -86,6 +86,25 @@ StartOS checks the manifest capability, current grant, access mode and confined 
 
 Revocation is best-effort. Grant changes govern future mount requests and detach incompatible SDK-managed binds and staging sources, including in manually managed subcontainers. Independently created aliases and open handles can remain usable. Persisted grants describe authorization intent, not proof that earlier access has ended. Reactive consumers refresh through the ordinary workload lifecycle described above. Removing a volume detaches its SDK-managed binds and stages across its consumers.
 
+## File ownership
+
+By convention, services store shared-volume files as uid and gid 1000. Local and attached-drive mounts present on-disk owners through the same mapping as package-owned volumes, so a file a service writes as uid 1000 appears owned by uid 1000 in every consumer. A consumer running as another user maps 1000 to its own uid with `idmap`, written as for a dependency mount: `fromId` is the id on disk, `toId` the id the service sees, and `range` defaults to 1.
+
+```ts
+export function webServerVolumeMount(grant: T.GrantedSharedVolume) {
+  return sdk.Mounts.of().mountSharedVolume({
+    id: grant.id,
+    mountpoint: '/media',
+    readonly: grant.readonly,
+    idmap: [{ fromId: 1000, toId: 33 }], // www-data
+  })
+}
+```
+
+`tryMountSharedVolume` accepts the same option. With this map, files stored as 1000 appear owned by 33, and files the service creates as 33 are stored as 1000. A mapped id takes precedence: files stored as 33 appear owned by `nobody`. The map applies to that mount alone; other consumers and on-disk owners are unchanged.
+
+CIFS volumes ignore `idmap`. Their files appear owned by `nobody`, with modes every user can read and write. StartOS releases before 0.4.4 also ignore `idmap`.
+
 ## Backup ownership
 
 Shared volumes are independent backup items. A service's backup must describe its package-owned state, including saved volume IDs where appropriate, rather than copy shared contents.

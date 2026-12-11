@@ -553,7 +553,7 @@ sdk.Mounts.of()
 
 ### Remapping Ownership (`idmap`)
 
-**`mountDependency`** takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files the dependency stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
+Every `Mounts` builder method, and `tryMountSharedVolume`, takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here. A mapped id takes precedence: with `{ fromId: 0, toId: 1000 }`, files stored as 1000 appear owned by `nobody`. Network (CIFS) shared volumes ignore `idmap`; see [File ownership](shared-volumes.md#file-ownership).
 
 ```typescript
 sdk.Mounts.of().mountDependency({
@@ -566,7 +566,7 @@ sdk.Mounts.of().mountDependency({
 })
 ```
 
-**Leave `idmap` unset or empty on `mountVolume` and `mountAssets`.** A non-empty idmap there fails with `open_tree_attr IDMAP: Operation not permitted` and the subcontainer never starts. To give a non-root image your own volume, `chown` it in a [oneshot](#oneshots-runtime) instead; that data is yours to re-own, while a dependency's is not.
+StartOS releases before 0.4.4 reject a non-empty `idmap` on `mountVolume` and `mountAssets` with `open_tree_attr IDMAP: Operation not permitted`, and ignore it on shared volumes. For a package that supports those releases, `chown` its own volume in a [oneshot](#oneshots-runtime) instead.
 
 ## Writing to Subcontainer Rootfs
 
