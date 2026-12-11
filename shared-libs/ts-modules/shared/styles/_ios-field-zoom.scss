@@ -1,0 +1,10 @@
+/* iOS zooms into a focused field whose text is under 16px. */
+@supports (-webkit-touch-callout: none) {
+  :root
+    body
+    :is(input, textarea):not(
+      :where([type='checkbox'], [type='file'], [type='radio'], [type='range'])
+    ) {
+    font-size: max(16px, 1em);
+  }
+}
