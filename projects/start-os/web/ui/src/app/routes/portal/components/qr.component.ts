@@ -5,6 +5,7 @@ import {
   input,
 } from '@angular/core'
 import { i18nPipe } from '@start9labs/shared'
+// Pulls in qrcode, which is CommonJS only; allowed in angular.json's allowedCommonJsDependencies
 import { QrCodeComponent, QrCodeErrorCorrectionLevel } from 'ng-qrcode'
 import { PlaceholderComponent } from './placeholder.component'
 
