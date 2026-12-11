@@ -1,27 +1,14 @@
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::place::{bind_replacing, relative_components, require_descendant};
+use super::place::{bind_replacing, require_descendant};
 use crate::disk::mount::filesystem::bind::{Bind, FileType};
 use crate::disk::mount::filesystem::idmapped::IdMap;
+use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
 use crate::prelude::*;
 
 #[test]
-fn relative_components_drops_roots_and_dots() {
-    assert_eq!(
-        relative_components(Path::new("/a/b/./c")),
-        PathBuf::from("a/b/c")
-    );
-    assert_eq!(relative_components(Path::new("")), PathBuf::new());
-    assert_eq!(
-        relative_components(Path::new("a/../b")),
-        PathBuf::from("a/../b")
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
 fn bind_replacing_refuses_paths_that_leave_their_base() {
-    use std::os::fd::AsFd;
     let tmp = tempfile::tempdir().unwrap();
     let volume = tmp.path().join("volume");
     let rootfs = tmp.path().join("rootfs");
@@ -33,6 +20,8 @@ fn bind_replacing_refuses_paths_that_leave_their_base() {
     std::os::unix::fs::symlink(&outside, rootfs.join("link")).unwrap();
     std::os::unix::fs::symlink(&outside, volume.join("link")).unwrap();
     let userns = std::fs::File::open("/dev/null").unwrap();
+    let volume = open_beneath(&volume, Path::new("")).unwrap();
+    let root = open_beneath(&rootfs, Path::new("")).unwrap();
     for (subpath, location) in [
         ("data", "link/mnt"),
         ("link", "mnt"),
@@ -42,10 +31,10 @@ fn bind_replacing_refuses_paths_that_leave_their_base() {
     ] {
         assert!(
             bind_replacing(
-                &volume,
+                volume.as_fd(),
                 Path::new(subpath),
                 true,
-                &rootfs,
+                root.as_fd(),
                 Path::new(location),
                 FileType::Infer,
                 false,
@@ -59,13 +48,32 @@ fn bind_replacing_refuses_paths_that_leave_their_base() {
     assert!(!rootfs.join("mnt").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_mount_does_not_replace_an_existing_file() {
+    let volume = tempfile::tempdir().unwrap();
+    let rootfs = tempfile::tempdir().unwrap();
+    let target = rootfs.path().join("settings");
+    std::fs::write(&target, b"configured").unwrap();
+    let source = open_beneath(volume.path(), Path::new("")).unwrap();
+    let root = open_beneath(rootfs.path(), Path::new("")).unwrap();
+    let userns = std::fs::File::open("/dev/null").unwrap();
+    let error = bind_replacing(
+        source.as_fd(),
+        Path::new(""),
+        false,
+        root.as_fd(),
+        Path::new("settings"),
+        FileType::Directory,
+        true,
+        userns.as_fd(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidRequest);
+    assert_eq!(std::fs::read(&target).unwrap(), b"configured");
+}
+
 #[test]
 fn mount_locations_must_resolve_strictly_below_the_root() {
-    use std::os::fd::AsFd;
-
-    use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
-
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("child")).unwrap();
     std::os::unix::fs::symlink("child", tmp.path().join("child-name")).unwrap();
@@ -195,7 +203,6 @@ fn mount_params_default_to_a_whole_directory_at_the_container_root() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn replacement_waits_for_a_rename_onto_the_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -219,11 +226,9 @@ async fn replacement_waits_for_a_rename_onto_the_path() {
         .unwrap();
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
 async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
-    use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
 
     use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
@@ -242,12 +247,14 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     }]))
     .await
     .unwrap();
+    let source = open_beneath(&volume, Path::new("")).unwrap();
+    let root = open_beneath(&rootfs, Path::new("")).unwrap();
     let bind = || {
         bind_replacing(
-            &volume,
+            source.as_fd(),
             Path::new("config"),
             true,
-            &rootfs,
+            root.as_fd(),
             Path::new("etc/config"),
             FileType::Infer,
             true,

@@ -534,16 +534,18 @@ describe('generated effects RPC boundary', () => {
   test('translates a pre-5.1 dependency mount into one host mount at the container path', async () => {
     const effects = makeEffects({ eventId: null })
     reply = { result: { kind: 'mounted' } }
-    await effects.mount({
-      location: '/media/startos/subcontainers/guid/peer',
-      target: {
-        packageId: 'peer',
-        volumeId: 'main',
-        subpath: 'public',
-        readonly: true,
-        idmap: [{ fromId: 0, toId: 1000, range: 1 }],
-      },
-    })
+    await expect(
+      effects.mount({
+        location: '/media/startos/subcontainers/guid/peer',
+        target: {
+          packageId: 'peer',
+          volumeId: 'main',
+          subpath: 'public',
+          readonly: true,
+          idmap: [{ fromId: 0, toId: 1000, range: 1 }],
+        },
+      }),
+    ).resolves.toBeNull()
     expect(requests).toEqual([
       {
         id: expect.any(Number),

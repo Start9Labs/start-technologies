@@ -355,7 +355,7 @@ impl SharedVolumeMounts {
                 stage.retire().await?;
             }
         }
-        let root = open_beneath(&service_root.join(container_root), Path::new(""))?;
+        let root = open_beneath(service_root, container_root)?;
         let destination = match open_beneath_entry(root.as_fd(), &relative) {
             Ok(destination) => destination,
             Err(_) => create_beneath(root.as_fd(), &relative, directory)?,

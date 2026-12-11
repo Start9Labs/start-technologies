@@ -282,14 +282,14 @@ pub(super) async fn mount(
 pub(super) async fn mounted_source_path(
     service: &crate::service::Service,
     params: &MountParams,
-) -> Result<Option<std::path::PathBuf>, Error> {
-    Ok(service
+) -> Option<std::path::PathBuf> {
+    service
         .seed
         .persistent_container
         .shared_volumes
         .lock()
         .await
-        .source_path(params.subcontainer.as_ref(), &params.mountpoint))
+        .source_path(params.subcontainer.as_ref(), &params.mountpoint)
 }
 
 #[cfg(test)]

@@ -4491,6 +4491,13 @@ service.effects.mount.invalid-mount-location:
   fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
   pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
 
+service.effects.mount.invalid-mount-type:
+  en_US: 'The source and mountpoint must match the requested file or directory type'
+  de_DE: 'Quelle und Einhängepunkt müssen dem angeforderten Datei- oder Verzeichnistyp entsprechen'
+  es_ES: 'El origen y el punto de montaje deben coincidir con el tipo de archivo o directorio solicitado'
+  fr_FR: 'La source et le point de montage doivent correspondre au type de fichier ou de répertoire demandé'
+  pl_PL: 'Źródło i punkt montowania muszą odpowiadać żądanemu typowi pliku lub katalogu'
+
 service.effects.mount.volume-missing:
   en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
   de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"

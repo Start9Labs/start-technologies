@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::loop_dev::LoopDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
+use crate::disk::mount::filesystem::syscall::open_beneath;
 use crate::disk::mount::filesystem::{MountType, ReadOnly};
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::lxc::{BASE_IDMAP, HOST_RPC_SERVER_SOCKET, LxcConfig, LxcContainer, service_filesystem};
@@ -114,6 +116,8 @@ pub struct PersistentContainer {
     pub(super) rpc_server: watch::Sender<Option<(NonDetachingJoinHandle<()>, ShutdownHandle)>>,
     js_mount: Option<ConfinedMount>,
     pub(super) volumes: BTreeMap<VolumeId, ConfinedMount>,
+    /// Pinned before package code can change paths inside its root.
+    pub(super) assets_root: Option<OwnedFd>,
     assets: Vec<ConfinedMount>,
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
@@ -272,6 +276,12 @@ impl PersistentContainer {
             Vec::new()
         };
 
+        let assets_root = if assets.is_empty() {
+            None
+        } else {
+            Some(open_beneath(lxc_container.rootfs_dir(), assets_rel)?)
+        };
+
         let mut images = BTreeMap::new();
         let image_path = lxc_container.rootfs_dir().join("media/startos/images");
         tokio::fs::create_dir_all(&image_path).await?;
@@ -330,6 +340,7 @@ impl PersistentContainer {
             // procedures: Default::default(),
             js_mount: Some(js_mount),
             volumes,
+            assets_root,
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),

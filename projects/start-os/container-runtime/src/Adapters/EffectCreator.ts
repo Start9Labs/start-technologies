@@ -139,12 +139,33 @@ type LegacySharedVolumeMount = {
 
 /** Effects that packages built with older SDKs still call. */
 type LegacyEffects = {
-  mount(options: LegacyDependencyMount): Promise<T.MountResult>
+  mount(options: LegacyDependencyMount): Promise<null>
   mountSharedVolume(options: LegacySharedVolumeMount): Promise<T.MountResult>
 }
 
 export function makeEffects(context: EffectContext): Effects & LegacyEffects {
   const rpcRound = rpcRoundFor(context.eventId)
+
+  function mount(options: LegacyDependencyMount): Promise<null>
+  function mount(options: T.MountParams): Promise<T.MountResult>
+  async function mount(options: LegacyDependencyMount | T.MountParams) {
+    if (!('location' in options)) return rpcRound('mount', options)
+    await rpcRound('mount', {
+      subcontainer: null,
+      mountpoint: options.location,
+      source: {
+        kind: 'dependency',
+        packageId: options.target.packageId,
+        volumeId: options.target.volumeId,
+      },
+      subpath: options.target.subpath,
+      readonly: options.target.readonly,
+      filetype: 'directory',
+      idmap: options.target.idmap ?? [],
+    })
+    return null
+  }
+
   const self: Effects & LegacyEffects = {
     eventId: context.eventId,
     child: name =>
@@ -338,26 +359,7 @@ export function makeEffects(context: EffectContext): Effects & LegacyEffects {
         callback: context.callbacks?.addCallback(options.callback) || null,
       })
     },
-    mount(options: Parameters<T.Effects['mount']>[0] | LegacyDependencyMount) {
-      return rpcRound(
-        'mount',
-        'location' in options
-          ? {
-              subcontainer: null,
-              mountpoint: options.location,
-              source: {
-                kind: 'dependency',
-                packageId: options.target.packageId,
-                volumeId: options.target.volumeId,
-              },
-              subpath: options.target.subpath,
-              readonly: options.target.readonly,
-              filetype: 'directory',
-              idmap: options.target.idmap ?? [],
-            }
-          : options,
-      )
-    },
+    mount,
     restart(...[]: Parameters<T.Effects['restart']>) {
       console.log('Restarting service...')
       return rpcRound('restart', {})
