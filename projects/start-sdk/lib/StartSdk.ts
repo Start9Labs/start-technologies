@@ -178,6 +178,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       checkDependencies: (effects, ...args) =>
         effects.checkDependencies(...args),
       mount: (effects, ...args) => effects.mount(...args),
+      refreshMount: (effects, ...args) => effects.refreshMount(...args),
       getInstalledPackages: (effects, ...args) =>
         effects.getInstalledPackages(...args),
       getServicePortForward: (effects, ...args) =>

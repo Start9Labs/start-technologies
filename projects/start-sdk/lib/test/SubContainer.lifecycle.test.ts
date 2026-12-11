@@ -54,7 +54,12 @@ function context() {
       createFs: jest.fn(async () => ['/rootfs', 'guid']),
       destroyFs: jest.fn(async () => null),
     },
-    mount: jest.fn(async (): Promise<T.MountResult> => ({ kind: 'mounted' })),
+    mount: jest.fn(
+      async (): Promise<T.MountResult> => ({
+        kind: 'mounted',
+        attachment: 'attachment',
+      }),
+    ),
   } as unknown as T.Effects
   return { effects, leave }
 }
@@ -123,7 +128,7 @@ describe('SubContainer context ownership during materialization', () => {
         await tick()
         expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
       }
-      mounted.resolve({ kind: 'mounted' })
+      mounted.resolve({ kind: 'mounted', attachment: 'attachment' })
       const eager = await materialized
       if (timing === 'after mounts') {
         sub.detach()
@@ -160,7 +165,7 @@ describe('SubContainer context ownership during materialization', () => {
     await tick()
     expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
     await release()
-    mounted.resolve({ kind: 'mounted' })
+    mounted.resolve({ kind: 'mounted', attachment: 'attachment' })
     await destroyed
     expect(effects.subcontainer.destroyFs).toHaveBeenCalledTimes(1)
   })
@@ -232,7 +237,7 @@ describe('SubContainer context ownership during materialization', () => {
     await reran.promise
     await tick()
     expect(firstEffects.subcontainer.destroyFs).not.toHaveBeenCalled()
-    mounted.resolve({ kind: 'mounted' })
+    mounted.resolve({ kind: 'mounted', attachment: 'attachment' })
     await executing.promise
     expect(await firstSub.rootfs).toBe('/rootfs')
     expect(firstEffects.subcontainer.createFs).toHaveBeenCalledTimes(1)

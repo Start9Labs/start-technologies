@@ -329,6 +329,13 @@ about.container-rebuild:
   fr_FR: "Reconstruire le conteneur de ce service"
   pl_PL: "Odbuduj kontener tej usługi"
 
+about.container-refresh-mount:
+  en_US: "Remount a file mount whose source was replaced, unless a later mount superseded it (JSON parameters on stdin)"
+  de_DE: "Eine Dateieinhängung, deren Quelle ersetzt wurde, neu einhängen, sofern keine spätere Einhängung sie abgelöst hat (JSON-Parameter über stdin)"
+  es_ES: "Volver a montar un montaje de archivo cuyo origen fue reemplazado, salvo que un montaje posterior lo haya sustituido (parámetros JSON por stdin)"
+  fr_FR: "Remonter un montage de fichier dont la source a été remplacée, sauf si un montage ultérieur l'a remplacé (paramètres JSON sur stdin)"
+  pl_PL: "Ponownie zamontuj montaż pliku, którego źródło zostało zastąpione, chyba że późniejszy montaż go zastąpił (parametry JSON na stdin)"
+
 about.container-restart:
   en_US: "Restart this service"
   de_DE: "Diesen Dienst neu starten"

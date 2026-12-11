@@ -56,7 +56,12 @@ function context() {
       createFs: jest.fn(async () => ['/rootfs', 'guid']),
       destroyFs: jest.fn(async () => null),
     },
-    mount: jest.fn(async (): Promise<T.MountResult> => ({ kind: 'mounted' })),
+    mount: jest.fn(
+      async (): Promise<T.MountResult> => ({
+        kind: 'mounted',
+        attachment: 'attachment',
+      }),
+    ),
     getSharedVolumes: jest.fn(),
   } as unknown as T.Effects
 }
@@ -312,6 +317,7 @@ test.each(['eager', 'lazy'] as const)(
       expect(sub.dependsOnSharedVolumes).toBe(false)
       await expect(sub.tryMountSharedVolume(options)).resolves.toEqual({
         kind: 'mounted',
+        attachment: 'attachment',
       })
       expect(effects.mount).toHaveBeenCalledTimes(1)
       expect(effects.mount).toHaveBeenCalledWith(mountCall('guid'))
@@ -367,9 +373,9 @@ test('each shared remount delegates once without SDK binds or unmounts', async (
   const effects = context()
   jest
     .mocked(effects.mount)
-    .mockResolvedValueOnce({ kind: 'mounted' })
+    .mockResolvedValueOnce({ kind: 'mounted', attachment: 'attachment' })
     .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sourceUnavailable' })
-    .mockResolvedValueOnce({ kind: 'mounted' })
+    .mockResolvedValueOnce({ kind: 'mounted', attachment: 'attachment' })
   const sub = await SubContainer.eager<Manifest>(
     effects,
     { imageId: 'main' },
@@ -415,7 +421,7 @@ test('an in-flight shared bind holds the subcontainer until it completes', async
   await ready
   await sub.destroy()
   expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
-  release({ kind: 'mounted' })
+  release({ kind: 'mounted', attachment: 'attachment' })
   await mounting
   expect(effects.subcontainer.destroyFs).toHaveBeenCalledWith({ guid: 'guid' })
 })
@@ -554,7 +560,7 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
   jest
     .mocked(effects.mount)
     .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sourceUnavailable' })
-    .mockResolvedValue({ kind: 'mounted' })
+    .mockResolvedValue({ kind: 'mounted', attachment: 'attachment' })
   const reconciler = Daemons.dynamic<Manifest>(effects, async ({ effects }) => {
     await getSharedVolumes(effects).const()
     const sub = SubContainer.of<Manifest>(

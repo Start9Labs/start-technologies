@@ -205,11 +205,7 @@ impl PreparedSource {
         if self.is_directory()? {
             return Ok(None);
         }
-        let stat = nix::sys::stat::fstat(&self.directory).with_kind(ErrorKind::Filesystem)?;
-        Ok(Some(PlacedFile {
-            path: self.host_path(),
-            inode: (stat.st_dev as u64, stat.st_ino as u64),
-        }))
+        PlacedFile::opened(self.host_path(), self.directory.as_fd()).map(Some)
     }
 
     /// Preserves the owners of host-ID sources, including CIFS.

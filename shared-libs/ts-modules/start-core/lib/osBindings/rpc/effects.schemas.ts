@@ -1453,7 +1453,15 @@ export const Metadata: z.ZodObject<{
 })
 export const MountResult: z.ZodUnion<
   readonly [
-    z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
+    z.ZodIntersection<
+      z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
+      z.ZodObject<{
+        /**
+         * Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.
+         */
+        attachment: typeof Guid
+      }>
+    >,
     z.ZodIntersection<
       z.ZodObject<{
         /**
@@ -1466,7 +1474,18 @@ export const MountResult: z.ZodUnion<
   ]
 > = /* @__PURE__ */ z
   .union([
-    object({ kind: z.literal('mounted') }),
+    z.intersection(
+      object({ kind: z.literal('mounted') }),
+      object({
+        /**
+         * Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.
+         */
+        attachment: Guid.meta({
+          description:
+            'Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.',
+        }),
+      }),
+    ),
     z.intersection(
       object({
         /**
@@ -1908,6 +1927,25 @@ export const RangeServiceInterface: z.ZodObject<{
   id: 'RangeServiceInterface',
   description:
     "The single restricted service interface a port-range binding may export.\n\nUnlike [`ServiceInterface`], a range interface is always `api`-typed and\ncarries no `masked` / `username` / `path` / `query` and no per-address\n[`AddressInfo`] — its address is the host plus the range's external port\nspan, taken from the [`RangeBindInfo`](crate::net::host::binding::RangeBindInfo)\nit lives under. `scheme` is an optional transport prefix (e.g. `tcp` for\nbitcoin ZMQ endpoints); most ranges (coturn RTP, FTP data) omit it.",
+})
+export const RefreshMountParams: z.ZodObject<{
+  subcontainer: z.ZodDefault<z.ZodNullable<typeof Guid>>
+  mountpoint: z.ZodString
+  /**
+   * The identity the mount returned.
+   */
+  attachment: typeof Guid
+}> = /* @__PURE__ */ object({
+  subcontainer: Guid.nullable().default(() => null),
+  mountpoint: z.string(),
+  /**
+   * The identity the mount returned.
+   */
+  attachment: Guid.meta({
+    description: 'The identity the mount returned.',
+  }),
+}).meta({
+  id: 'RefreshMountParams',
 })
 export const ResolveUploadParams: z.ZodObject<{ id: typeof Guid }> =
   /* @__PURE__ */ object({ id: Guid }).meta({
@@ -3612,6 +3650,18 @@ export const Api = {
     rebuild: {
       _PARAMS: /* @__PURE__ */ empty,
       _RETURN: /* @__PURE__ */ z.null(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'refresh-mount': {
+      _PARAMS: /* @__PURE__ */ z.intersection(
+        z.intersection(
+          object({ format: IoFormat.nullable().default(() => null) }),
+          empty,
+        ),
+        RefreshMountParams,
+      ),
+      _RETURN: /* @__PURE__ */ z.boolean(),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),
     },

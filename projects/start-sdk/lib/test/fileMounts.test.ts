@@ -9,11 +9,15 @@ let dir: string
 let source: string
 let target: string
 let mounts: FileMounts
-let rebind: jest.Mock<Promise<void>, []>
+let rebind: jest.Mock<Promise<boolean>, []>
 async function relink(from: string, to: string) {
   const temp = `${to}.next`
   await fs.link(from, temp)
   await fs.rename(temp, to)
+}
+const relinking = (from: string, to: string) => async () => {
+  await relink(from, to)
+  return true
 }
 beforeEach(async () => {
   dir = await fs.mkdtemp(join(tmpdir(), 'file-mount-'))
@@ -22,7 +26,7 @@ beforeEach(async () => {
   await fs.writeFile(source, 'old')
   await fs.link(source, target)
   mounts = new FileMounts()
-  rebind = jest.fn(() => relink(source, target))
+  rebind = jest.fn(relinking(source, target))
   await mounts.add(source, target, rebind)
 })
 afterEach(async () => {
@@ -33,7 +37,7 @@ afterEach(async () => {
 test('writes await refresh and repeated replacements update every mounted view', async () => {
   const second = join(dir, 'second')
   await fs.link(source, second)
-  await mounts.add(source, second, () => relink(source, second))
+  await mounts.add(source, second, relinking(source, second))
   const file = FileHelper.string(source)
   for (const value of ['one', 'two', 'three']) {
     await file.write({} as any, value)
@@ -69,6 +73,7 @@ test('refresh failures block commands until a retry succeeds', async () => {
   rebind.mockImplementation(async () => {
     if (fail) throw new Error('rebind failed')
     await relink(source, target)
+    return true
   })
   try {
     const file = FileHelper.string(source)
@@ -105,13 +110,13 @@ test('reads and mount sync inside update reenter the queue', async () => {
 
 test('mount reconciliation gives up when rebinding makes no progress', async () => {
   const errors = jest.spyOn(console, 'error').mockImplementation(() => {})
-  rebind.mockImplementation(async () => {})
+  rebind.mockImplementation(async () => true)
   try {
     const file = FileHelper.string(source)
     await expect(file.write({} as any, 'new')).rejects.toThrow(
       'does not follow',
     )
-    rebind.mockImplementation(() => relink(source, target))
+    rebind.mockImplementation(relinking(source, target))
     await mounts.sync()
     expect(await fs.readFile(target, 'utf8')).toBe('new')
   } finally {
@@ -144,6 +149,7 @@ test('teardown waits for in-flight refreshes', async () => {
     enter()
     await blocked
     await relink(source, target)
+    return true
   })
   const temp = join(dir, 'temp')
   await fs.writeFile(temp, 'new')
@@ -169,8 +175,8 @@ test('retargeting a mountpoint stops refreshes from its previous source', async 
   const other = join(dir, 'other')
   await fs.writeFile(other, 'other')
   await fs.link(source, view)
-  const rebindSource = jest.fn(() => relink(source, view))
-  const rebindOther = jest.fn(() => relink(other, view))
+  const rebindSource = jest.fn(relinking(source, view))
+  const rebindOther = jest.fn(relinking(other, view))
   try {
     await queue.run(view, () => retargeted.add(source, view, rebindSource))
     await queue.run(view, async () => {
@@ -197,7 +203,7 @@ test('refreshes wait for the mount running at their target', async () => {
   const sequenced = new FileMounts(queue)
   const view = join(dir, 'view')
   await fs.link(source, view)
-  const rebindView = jest.fn(() => relink(source, view))
+  const rebindView = jest.fn(relinking(source, view))
   await queue.run(view, () => sequenced.add(source, view, rebindView))
   let release!: () => void
   const mounting = queue.run(
@@ -215,4 +221,35 @@ test('refreshes wait for the mount running at their target', async () => {
   expect(rebindView).toHaveBeenCalledTimes(1)
   expect(await fs.readFile(view, 'utf8')).toBe('new')
   await sequenced.close()
+})
+
+test('a write does not remount a source whose mount another mount replaced', async () => {
+  const view = join(dir, 'view')
+  const other = join(dir, 'other')
+  await fs.writeFile(other, 'other')
+  await fs.link(source, view)
+  let current = 'first'
+  const refreshMount = jest.fn(
+    async ({ attachment }: { attachment: string }) => {
+      if (attachment !== current) return false
+      await relink(source, view)
+      return true
+    },
+  )
+  const replaced = new FileMounts()
+  try {
+    await replaced.add(source, view, () =>
+      refreshMount({ attachment: 'first' }),
+    )
+    await relink(other, view)
+    current = 'second'
+    await FileHelper.string(source).write({} as any, 'new')
+    expect(refreshMount).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(view, 'utf8')).toBe('other')
+    await FileHelper.string(source).write({} as any, 'newer')
+    expect(refreshMount).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(view, 'utf8')).toBe('other')
+  } finally {
+    await replaced.close()
+  }
 })

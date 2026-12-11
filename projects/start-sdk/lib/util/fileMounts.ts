@@ -70,12 +70,13 @@ export class FileMounts {
 
   /**
    * Replaces the target's registration and reconciles it.
+   * `refresh` resolves false once another mount superseded this one, which retires the registration.
    * The caller must hold the target's queue.
    */
   async add(
     source: string,
     target: string,
-    rebind: (signal: AbortSignal) => Promise<void>,
+    refresh: (signal: AbortSignal) => Promise<boolean>,
   ): Promise<void> {
     this.retire(target)
     const path = await filePath(source)
@@ -99,7 +100,11 @@ export class FileMounts {
         if (rebinds === MAX_REBINDS) {
           throw new Error(`File mount ${target} does not follow ${path}`)
         }
-        await rebind(signal)
+        if (!(await refresh(signal))) {
+          if (this.registrations.get(target)?.mount === mount)
+            this.retire(target)
+          return
+        }
       }
     }
     let set = mounts.get(path)

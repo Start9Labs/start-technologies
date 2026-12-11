@@ -12,11 +12,8 @@ fn replace(path: &Path, contents: &str) {
 }
 
 fn placed(path: &Path) -> PlacedFile {
-    let metadata = std::fs::metadata(path).unwrap();
-    PlacedFile {
-        path: path.to_owned(),
-        inode: (metadata.dev(), metadata.ino()),
-    }
+    use std::os::fd::AsFd;
+    PlacedFile::opened(path.to_owned(), std::fs::File::open(path).unwrap().as_fd()).unwrap()
 }
 
 fn recorder(
@@ -192,7 +189,7 @@ async fn a_replacement_watch_queues_events_while_its_owner_is_busy() {
     let path = dir.path().join("config.json");
     std::fs::write(&path, b"old").unwrap();
     let mut watch = ReplacementWatch::new().unwrap();
-    watch.arm(&path).unwrap();
+    watch.arm(&[&path]).unwrap();
     std::fs::write(dir.path().join("other"), b"unrelated").unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), watch.replaced())
@@ -207,7 +204,7 @@ async fn a_replacement_watch_queues_events_while_its_owner_is_busy() {
     let elsewhere = tempfile::tempdir().unwrap();
     let moved = elsewhere.path().join("config.json");
     std::fs::write(&moved, b"old").unwrap();
-    watch.arm(&moved).unwrap();
+    watch.arm(&[&moved]).unwrap();
     replace(&path, "ignored");
     assert!(
         tokio::time::timeout(Duration::from_millis(100), watch.replaced())
@@ -219,4 +216,101 @@ async fn a_replacement_watch_queues_events_while_its_owner_is_busy() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_refresh_reconciles_only_the_current_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let mountpoints = Mountpoints::default();
+    let key = (None, PathBuf::from("etc/config"));
+    let stale_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
+    let stale = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, stale_calls.clone(), shown.clone(), |_| {}),
+        )
+        .await
+        .unwrap();
+    let id = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, calls.clone(), shown.clone(), |_| {}),
+        )
+        .await
+        .unwrap();
+    assert!(!mountpoints.refresh(&key, &stale).await.unwrap());
+    assert!(
+        !mountpoints
+            .refresh(&(None, PathBuf::from("etc/other")), &id)
+            .await
+            .unwrap()
+    );
+    replace(&path, "second");
+    assert!(mountpoints.refresh(&key, &id).await.unwrap());
+    assert_eq!(*shown.lock().unwrap(), placed(&path));
+    assert_eq!(stale_calls.load(Ordering::SeqCst), 0);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn a_replaced_symlink_target_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let links = dir.path().join("links");
+    let targets = dir.path().join("targets");
+    std::fs::create_dir(&links).unwrap();
+    std::fs::create_dir(&targets).unwrap();
+    let target = targets.join("config");
+    std::fs::write(&target, "first").unwrap();
+    let path = links.join("config");
+    std::os::unix::fs::symlink("../targets/config", &path).unwrap();
+    let mountpoints = Mountpoints::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
+    let mut attachment = mountpoints.lock((None, PathBuf::from("etc/config"))).await;
+    attachment
+        .replace(
+            Some(placed(&path)),
+            recorder(&path, calls.clone(), shown.clone(), |_| {}),
+        )
+        .await
+        .unwrap();
+    drop(attachment);
+    replace(&target, "second");
+    eventually(|| calls.load(Ordering::SeqCst) >= 1).await;
+    eventually(|| *shown.lock().unwrap() == placed(&path)).await;
+}
+
+#[test]
+fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
+    let guid = Guid::new();
+    let rel = PathBuf::from("media/startos/subcontainers").join(guid.as_ref());
+    let subcontainers = [(&guid, rel.as_path())];
+    assert_eq!(
+        owner_key(subcontainers, None, rel.join("etc/config")),
+        (Some(guid.clone()), PathBuf::from("etc/config"))
+    );
+    assert_eq!(
+        owner_key(
+            subcontainers,
+            Some(guid.clone()),
+            PathBuf::from("etc/config")
+        ),
+        (Some(guid.clone()), PathBuf::from("etc/config"))
+    );
+    assert_eq!(
+        owner_key(subcontainers, None, rel.clone()),
+        (None, rel.clone())
+    );
+    assert_eq!(
+        owner_key(subcontainers, None, PathBuf::from("media/startos/other")),
+        (None, PathBuf::from("media/startos/other"))
+    );
 }

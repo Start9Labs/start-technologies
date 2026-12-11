@@ -497,7 +497,7 @@ describe('generated effects RPC boundary', () => {
   })
 
   test.each([
-    { kind: 'mounted' },
+    { kind: 'mounted', attachment: 'attachment' },
     { kind: 'unavailable', reason: 'sourceUnavailable' },
     { kind: 'unavailable', reason: 'timeout' },
   ])(
@@ -533,7 +533,7 @@ describe('generated effects RPC boundary', () => {
 
   test('translates a pre-5.1 dependency mount into one host mount at the container path', async () => {
     const effects = makeEffects({ eventId: null })
-    reply = { result: { kind: 'mounted' } }
+    reply = { result: { kind: 'mounted', attachment: 'attachment' } }
     await expect(
       effects.mount({
         location: '/media/startos/subcontainers/guid/peer',
@@ -560,6 +560,20 @@ describe('generated effects RPC boundary', () => {
           idmap: [{ fromId: 0, toId: 1000, range: 1 }],
         },
       },
+    ])
+  })
+
+  test('refreshes a mount by its attachment identity', async () => {
+    const effects = makeEffects({ eventId: null })
+    const options = {
+      subcontainer: 'guid',
+      mountpoint: '/etc/config.json',
+      attachment: 'attachment',
+    }
+    reply = { result: false }
+    await expect(effects.refreshMount(options)).resolves.toBe(false)
+    expect(requests).toEqual([
+      { id: expect.any(Number), method: 'refresh-mount', params: options },
     ])
   })
 

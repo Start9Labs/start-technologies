@@ -1825,12 +1825,12 @@ fn creates(event: &inotify::Event<std::ffi::OsString>, path: &Path) -> bool {
         && event.name.as_deref() == path.file_name()
 }
 
-/// One inotify subscription reporting entries created or renamed onto a path.
+/// One inotify subscription reporting entries created or renamed onto any of a set of paths.
 /// Events stay queued while the caller is busy.
 #[cfg(target_os = "linux")]
 pub struct ReplacementWatch {
     stream: EventStream<[u8; 1024]>,
-    armed: Option<(PathBuf, inotify::WatchDescriptor)>,
+    armed: Vec<(PathBuf, inotify::WatchDescriptor)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1838,39 +1838,50 @@ impl ReplacementWatch {
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
             stream: Inotify::init()?.into_event_stream([0; 1024])?,
-            armed: None,
+            armed: Vec::new(),
         })
     }
 
-    /// Follows the path. Events for an earlier path are dropped.
-    pub fn arm(&mut self, path: &Path) -> Result<(), Error> {
-        if self.armed.as_ref().is_some_and(|(armed, _)| armed == path) {
+    /// Follows the paths. Events for earlier paths are dropped.
+    pub fn arm(&mut self, paths: &[&Path]) -> Result<(), Error> {
+        if self.armed.len() == paths.len()
+            && self
+                .armed
+                .iter()
+                .zip(paths)
+                .all(|((armed, _), path)| armed == path)
+        {
             return Ok(());
         }
-        let watch = self
-            .stream
-            .watches()
-            .add(path.parent().unwrap_or("/".as_ref()), CREATED)?;
-        if let Some((_, previous)) = self.armed.take() {
-            if previous != watch {
+        let mut armed = Vec::with_capacity(paths.len());
+        for path in paths {
+            let watch = self
+                .stream
+                .watches()
+                .add(path.parent().unwrap_or("/".as_ref()), CREATED)?;
+            armed.push((path.to_path_buf(), watch));
+        }
+        for (_, previous) in std::mem::replace(&mut self.armed, armed) {
+            if self.armed.iter().all(|(_, watch)| *watch != previous) {
                 self.stream.watches().remove(previous).log_err();
             }
         }
-        self.armed = Some((path.to_owned(), watch));
         Ok(())
     }
 
-    /// Waits for a new entry at the armed path, including one created since the previous wait.
+    /// Waits for a new entry at an armed path, including one created since the previous wait.
     pub async fn replaced(&mut self) -> Result<(), Error> {
         loop {
             let event =
                 self.stream.try_next().await?.ok_or_else(|| {
                     Error::new(eyre!("inotify stream ended"), ErrorKind::Filesystem)
                 })?;
-            if let Some((path, watch)) = &self.armed {
-                if event.wd == *watch && creates(&event, path) {
-                    return Ok(());
-                }
+            if self
+                .armed
+                .iter()
+                .any(|(path, watch)| event.wd == *watch && creates(&event, path))
+            {
+                return Ok(());
             }
         }
     }
@@ -1888,7 +1899,7 @@ impl ReplacementWatch {
         ))
     }
 
-    pub fn arm(&mut self, _: &Path) -> Result<(), Error> {
+    pub fn arm(&mut self, _: &[&Path]) -> Result<(), Error> {
         Ok(())
     }
 

@@ -578,9 +578,14 @@ export class SubContainerEager<
             options.source.id,
             options.subpath ?? '',
           )
-          await this.fileMounts.add(from, target, async () => {
-            await this.effects.mount(params)
-          })
+          const attachment = {
+            subcontainer: this.guid,
+            mountpoint,
+            attachment: result.attachment,
+          }
+          await this.fileMounts.add(from, target, () =>
+            this.effects.refreshMount(attachment),
+          )
         }
         return result
       })

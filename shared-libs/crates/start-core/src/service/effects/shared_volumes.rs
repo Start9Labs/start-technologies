@@ -7,9 +7,7 @@ use crate::db::model::DatabaseModel;
 use crate::prelude::*;
 use crate::service::effects::PlacedFile;
 use crate::service::effects::callbacks::CallbackHandler;
-use crate::service::effects::mount::{
-    MountParams, MountResult, MountUnavailableReason, invalid_mount_type,
-};
+use crate::service::effects::mount::{MountParams, MountUnavailableReason, invalid_mount_type};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::shared_volumes::source::SourceDefinition;
@@ -170,13 +168,11 @@ async fn authorize_mount(
         )
 }
 
-fn source_unavailable(error: Error) -> MountResult {
-    MountResult::Unavailable {
-        reason: if matches!(error.kind, ErrorKind::Timeout) {
-            MountUnavailableReason::Timeout
-        } else {
-            MountUnavailableReason::SourceUnavailable
-        },
+fn source_unavailable(error: Error) -> MountUnavailableReason {
+    if matches!(error.kind, ErrorKind::Timeout) {
+        MountUnavailableReason::Timeout
+    } else {
+        MountUnavailableReason::SourceUnavailable
     }
 }
 
@@ -194,7 +190,7 @@ fn check_file_mount(definition: &SourceDefinition) -> Result<(), Error> {
     ))
 }
 
-/// Returns unavailability only when the backing source cannot be opened.
+/// Returns the placed file, or unavailability when the backing source cannot be opened.
 /// Owns authorization, placeholder installation and data attachment.
 /// Detaches a package-data bind at the mountpoint before installing the placeholder.
 pub(super) async fn mount(
@@ -210,7 +206,7 @@ pub(super) async fn mount(
         ..
     }: &MountParams,
     package_data: &mut bool,
-) -> Result<(MountResult, Option<PlacedFile>), Error> {
+) -> Result<Result<Option<PlacedFile>, MountUnavailableReason>, Error> {
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
@@ -310,10 +306,10 @@ pub(super) async fn mount(
             mounts
                 .show_unavailable(subcontainer.as_ref(), mountpoint)
                 .await?;
-            return Ok((source_unavailable(error), None));
+            return Ok(Err(source_unavailable(error)));
         }
     };
-    let file = mounts
+    Ok(Ok(mounts
         .mount_source(
             subcontainer.as_ref(),
             mountpoint,
@@ -322,13 +318,13 @@ pub(super) async fn mount(
             readonly,
             &service_root,
         )
-        .await?;
-    Ok((MountResult::Mounted, file))
+        .await?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::effects::mount::MountResult;
     use crate::shared_volumes::{
         SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeGrant, SharedVolumeSource,
     };
@@ -339,7 +335,9 @@ mod tests {
             (ErrorKind::Filesystem, "sourceUnavailable"),
             (ErrorKind::Timeout, "timeout"),
         ] {
-            let outcome = source_unavailable(Error::new(eyre!("source preparation failed"), kind));
+            let outcome = MountResult::Unavailable {
+                reason: source_unavailable(Error::new(eyre!("source preparation failed"), kind)),
+            };
             assert_eq!(
                 serde_json::to_value(outcome).unwrap(),
                 serde_json::json!({"kind": "unavailable", "reason": reason})

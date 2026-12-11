@@ -21,6 +21,7 @@ import {
   ServiceInterface,
   CreateTaskParamsInput as CreateTaskParams,
   MountParamsInput as MountParams,
+  RefreshMountParamsInput as RefreshMountParams,
   CreateSubcontainerFsParamsInput as CreateSubcontainerFsParams,
   StatusInfo,
   Manifest,
@@ -114,6 +115,13 @@ export type Effects = {
    * and invalid paths reject.
    */
   mount(options: MountParams): Promise<RPC.RpcReturnType<RPC.Effects, 'mount'>>
+  /**
+   * Remounts a mount's source file if it was replaced. Resolves false, changing nothing, when a later
+   * mount at the mountpoint superseded the attachment.
+   */
+  refreshMount(
+    options: RefreshMountParams,
+  ): Promise<RPC.RpcReturnType<RPC.Effects, 'refresh-mount'>>
   /** Returns a list of the ids of all installed packages */
   getInstalledPackages(): Promise<string[]>
   /** Returns the manifest of a service, or null if it is not installed */

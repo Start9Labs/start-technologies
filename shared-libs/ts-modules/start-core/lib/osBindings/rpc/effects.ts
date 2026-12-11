@@ -381,6 +381,7 @@ export type PublicDomainConfig = z.output<typeof schemas.PublicDomainConfig>
 export type RangeServiceInterface = z.output<
   typeof schemas.RangeServiceInterface
 >
+export type RefreshMountParamsInput = z.input<typeof schemas.RefreshMountParams>
 export type ResolveUploadParamsInput = z.input<
   typeof schemas.ResolveUploadParams
 >

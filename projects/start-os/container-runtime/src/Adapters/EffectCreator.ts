@@ -360,6 +360,9 @@ export function makeEffects(context: EffectContext): Effects & LegacyEffects {
       })
     },
     mount,
+    refreshMount(...[options]: Parameters<T.Effects['refreshMount']>) {
+      return rpcRound('refresh-mount', options)
+    },
     restart(...[]: Parameters<T.Effects['restart']>) {
       console.log('Restarting service...')
       return rpcRound('restart', {})

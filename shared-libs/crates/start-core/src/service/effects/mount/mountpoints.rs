@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
-use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
@@ -14,32 +14,75 @@ use crate::util::io::ReplacementWatch;
 /// A subcontainer, or the service container root, and a normalized mountpoint.
 pub(crate) type MountKey = (Option<Guid>, PathBuf);
 
-/// The source path of a file mount and the (device, inode) it shows.
+/// The single key of a mountpoint.
+/// A service-root mountpoint strictly inside a subcontainer belongs to that subcontainer.
+pub(crate) fn owner_key<'a>(
+    subcontainers: impl IntoIterator<Item = (&'a Guid, &'a Path)>,
+    subcontainer: Option<Guid>,
+    mountpoint: PathBuf,
+) -> MountKey {
+    if subcontainer.is_some() {
+        return (subcontainer, mountpoint);
+    }
+    for (guid, rel) in subcontainers {
+        if let Ok(inner) = mountpoint.strip_prefix(rel) {
+            if !inner.as_os_str().is_empty() {
+                return (Some(guid.clone()), inner.to_owned());
+            }
+        }
+    }
+    (None, mountpoint)
+}
+
+/// The source of a file mount.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlacedFile {
+    /// The host path the source is looked up by.
     pub(crate) path: PathBuf,
+    /// The host path of the file that lookup reached.
+    pub(crate) resolved: PathBuf,
+    /// The (device, inode) the mount shows.
     pub(crate) inode: (u64, u64),
+}
+
+impl PlacedFile {
+    /// The file a lookup of the path opened.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn opened(path: PathBuf, file: std::os::fd::BorrowedFd) -> Result<Self, Error> {
+        use std::os::fd::AsRawFd;
+        let stat = nix::sys::stat::fstat(file).with_kind(ErrorKind::Filesystem)?;
+        Ok(Self {
+            path,
+            resolved: std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?,
+            inode: (stat.st_dev as u64, stat.st_ino as u64),
+        })
+    }
 }
 
 /// Re-places the current attachment, yielding the file it then shows.
 pub(crate) type Place =
     Box<dyn FnMut() -> BoxFuture<'static, Result<Option<PlacedFile>, Error>> + Send>;
 
+type RefreshRequest = oneshot::Sender<Result<(), Error>>;
+
 /// The current attachment at one mountpoint.
 #[derive(Default)]
 pub(crate) struct Attachment {
     generation: u64,
+    id: Option<Guid>,
     /// Whether a package-data bind is the mountpoint's top layer.
     pub(crate) package_data: bool,
     file: Option<PlacedFile>,
-    stop: Option<oneshot::Sender<()>>,
+    /// Dropping it stops the attachment's follower.
+    refresh: Option<mpsc::UnboundedSender<RefreshRequest>>,
 }
 
 impl Attachment {
     fn supersede(&mut self) {
         self.generation += 1;
+        self.id = None;
         self.file = None;
-        self.stop = None;
+        self.refresh = None;
     }
 }
 
@@ -55,6 +98,30 @@ impl Mountpoints {
         AttachmentGuard {
             attachment,
             entry: Arc::downgrade(&entry),
+        }
+    }
+
+    /// Reconciles the attachment with its source.
+    /// False when the identity is not the mountpoint's current attachment.
+    pub(crate) async fn refresh(&self, key: &MountKey, id: &Guid) -> Result<bool, Error> {
+        let Some(entry) = self.0.lock().unwrap().get(key).cloned() else {
+            return Ok(false);
+        };
+        let attachment = entry.lock().await;
+        if attachment.id.as_ref() != Some(id) {
+            return Ok(false);
+        }
+        let Some(refresh) = &attachment.refresh else {
+            return Ok(true);
+        };
+        let (reply, replied) = oneshot::channel();
+        if refresh.send(reply).is_err() {
+            return Ok(false);
+        }
+        drop(attachment);
+        match replied.await {
+            Ok(reconciled) => reconciled.map(|()| true),
+            Err(_) => Ok(false),
         }
     }
 
@@ -106,30 +173,33 @@ impl DerefMut for AttachmentGuard {
 
 impl AttachmentGuard {
     /// Retires the previous watch after placement and starts following the new file.
+    /// Returns the new attachment's identity.
     pub(crate) async fn replace(
         &mut self,
         file: Option<PlacedFile>,
         mut place: Place,
-    ) -> Result<(), Error> {
+    ) -> Result<Guid, Error> {
         self.attachment.supersede();
+        let id = Guid::new();
+        self.attachment.id = Some(id.clone());
         self.attachment.file = file;
         if self.attachment.file.is_none() {
-            return Ok(());
+            return Ok(id);
         }
         let mut watch = ReplacementWatch::new()?;
         let reconciled = reconcile(&mut self.attachment, &mut watch, &mut place).await;
         if self.file.is_some() {
-            let (stop, stopped) = oneshot::channel();
-            self.attachment.stop = Some(stop);
+            let (refresh, requests) = mpsc::unbounded_channel();
+            self.attachment.refresh = Some(refresh);
             tokio::spawn(follow(
                 self.entry.clone(),
                 self.generation,
                 watch,
-                stopped,
+                requests,
                 place,
             ));
         }
-        reconciled
+        reconciled.map(|()| id)
     }
 }
 
@@ -142,29 +212,44 @@ async fn current(
     (attachment.generation == generation).then_some(attachment)
 }
 
+/// Reconciles on each replacement and refresh request until superseded.
 async fn follow(
     entry: Weak<Mutex<Attachment>>,
     generation: u64,
     mut watch: ReplacementWatch,
-    mut stopped: oneshot::Receiver<()>,
+    mut requests: mpsc::UnboundedReceiver<RefreshRequest>,
     mut place: Place,
 ) {
+    let mut watching = true;
     loop {
-        tokio::select! {
-            replaced = watch.replaced() => if let Err(error) = replaced {
-                tracing::warn!("{error}");
-                return;
+        let reply = tokio::select! {
+            replaced = watch.replaced(), if watching => {
+                if let Err(error) = replaced {
+                    tracing::warn!("{error}");
+                    watching = false;
+                    continue;
+                }
+                None
+            }
+            request = requests.recv() => match request {
+                Some(reply) => Some(reply),
+                None => return,
             },
-            _ = &mut stopped => return,
-        }
+        };
         let Some(mut attachment) = current(&entry, generation).await else {
             return;
         };
-        if let Err(error) = reconcile(&mut attachment, &mut watch, &mut place).await {
-            tracing::warn!("{error}");
-        }
-        if attachment.file.is_none() {
-            return;
+        let reconciled = reconcile(&mut attachment, &mut watch, &mut place).await;
+        watching &= attachment.file.is_some();
+        match reply {
+            Some(reply) => {
+                reply.send(reconciled).ok();
+            }
+            None => {
+                if let Err(error) = reconciled {
+                    tracing::warn!("{error}");
+                }
+            }
         }
     }
 }
@@ -177,7 +262,7 @@ async fn reconcile(
     place: &mut Place,
 ) -> Result<(), Error> {
     while let Some(file) = &attachment.file {
-        watch.arm(&file.path)?;
+        watch.arm(&[&file.path, &file.resolved])?;
         match file_inode(&file.path).await? {
             Some(inode) if inode != file.inode => attachment.file = place().await?,
             _ => return Ok(()),

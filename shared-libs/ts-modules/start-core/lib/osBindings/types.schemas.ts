@@ -3715,7 +3715,15 @@ export const MetricsSummary: z.ZodObject<{
 })
 export const MountResult: z.ZodUnion<
   readonly [
-    z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
+    z.ZodIntersection<
+      z.ZodObject<{ kind: z.ZodLiteral<'mounted'> }>,
+      z.ZodObject<{
+        /**
+         * Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.
+         */
+        attachment: typeof Guid
+      }>
+    >,
     z.ZodIntersection<
       z.ZodObject<{
         /**
@@ -3728,7 +3736,18 @@ export const MountResult: z.ZodUnion<
   ]
 > = /* @__PURE__ */ z
   .union([
-    object({ kind: z.literal('mounted') }),
+    z.intersection(
+      object({ kind: z.literal('mounted') }),
+      object({
+        /**
+         * Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.
+         */
+        attachment: Guid.meta({
+          description:
+            'Identifies the attachment to `refresh-mount` until the mountpoint is mounted again.',
+        }),
+      }),
+    ),
     z.intersection(
       object({
         /**
@@ -4346,6 +4365,25 @@ export const RebuildParams: z.ZodObject<{ id: typeof PackageId }> =
   /* @__PURE__ */ object({ id: PackageId }).meta({
     id: 'RebuildParams',
   })
+export const RefreshMountParams: z.ZodObject<{
+  subcontainer: z.ZodDefault<z.ZodNullable<typeof Guid>>
+  mountpoint: z.ZodString
+  /**
+   * The identity the mount returned.
+   */
+  attachment: typeof Guid
+}> = /* @__PURE__ */ object({
+  subcontainer: Guid.nullable().default(() => null),
+  mountpoint: z.string(),
+  /**
+   * The identity the mount returned.
+   */
+  attachment: Guid.meta({
+    description: 'The identity the mount returned.',
+  }),
+}).meta({
+  id: 'RefreshMountParams',
+})
 export const RegistryIdentity: z.ZodObject<{
   name: z.ZodDefault<z.ZodNullable<z.ZodString>>
   icon: z.ZodDefault<z.ZodNullable<typeof DataUrl>>
