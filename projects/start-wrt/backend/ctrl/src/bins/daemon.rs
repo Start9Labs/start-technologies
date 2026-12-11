@@ -38,7 +38,7 @@ fn ndjson_error(message: &str) -> Response<Body> {
 
 async fn plaintext_continuation_handler(
     axum::extract::Path(guid): axum::extract::Path<String>,
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: rpc_toolkit::RpcWebSocketUpgrade,
     Extension(continuations): Extension<Arc<RpcContinuations>>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;

@@ -63,7 +63,7 @@ pub(crate) fn browser_profile() -> serde_json::Value {
         "rpcStreamVersion": rpc_toolkit::RPCSTREAM_VERSION,
         "rpcStreamCancelledCode": rpc_toolkit::RPCSTREAM_CANCELLED_ERROR.code,
         "handshakeTimeoutMs": HANDSHAKE_TIMEOUT.as_millis(),
-        "writeTimeoutMs": Duration::from_secs(15).as_millis(),
+        "writeTimeoutMs": rpc_toolkit::WebSocketOptions::default().send_timeout.as_millis(),
         "maxIncomingBytes": logical.get(),
         "maxWireBytes": wire_message_size(logical).get(),
         "maxWireChunkBytes": wire_chunk_size(logical).get(),

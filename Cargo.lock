@@ -7152,6 +7152,8 @@ dependencies = [
  "futures",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "imbl",
  "imbl-value",
  "inventory",
@@ -8546,7 +8548,7 @@ dependencies = [
 
 [[package]]
 name = "start-registry"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "mimalloc",
  "start-core",

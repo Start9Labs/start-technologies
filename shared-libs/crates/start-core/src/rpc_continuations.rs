@@ -6,12 +6,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::extract::ws::{WebSocket as AxumWebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use clap::builder::ValueParserFactory;
 use futures::future::BoxFuture;
 use futures::{Future, FutureExt, Stream, TryStreamExt};
 use imbl_value::InternedString;
+use rpc_toolkit::{RpcWebSocketUpgrade, WebSocketConfig};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use crate::middleware::auth::session::ContinuationAdmission;
@@ -192,7 +192,7 @@ impl WebSocketHandler {
     /// The redeemed GUID must identify this handler. Admission terms select an encrypted socket.
     pub fn on_upgrade(
         self,
-        ws: WebSocketUpgrade,
+        ws: RpcWebSocketUpgrade,
         guid: Guid,
         admission: Option<ContinuationAdmission>,
     ) -> Response {
@@ -201,35 +201,36 @@ impl WebSocketHandler {
             WebSocketPolicy::Authenticated => 64 * 1024 * 1024,
         })
         .unwrap();
-        let (mut ws, send_timeout) = match self.policy {
+        let config = WebSocketConfig::default().max_message_size(Some(incoming.get()));
+        let (mut config, send_timeout) = match self.policy {
             WebSocketPolicy::Public => (
-                ws.read_buffer_size(2048)
+                config
+                    .read_buffer_size(2048)
                     .write_buffer_size(0)
-                    .max_frame_size(incoming.get()),
-                Some(Duration::from_secs(15)),
+                    .max_frame_size(Some(incoming.get())),
+                Some(rpc_toolkit::WebSocketOptions::default().send_timeout),
             ),
-            WebSocketPolicy::Authenticated => (ws, None),
+            WebSocketPolicy::Authenticated => (config, None),
         };
-        ws = ws.max_message_size(incoming.get());
         if admission.is_some() {
             let wire = crate::util::net::secure::wire_chunk_size(incoming).get();
-            ws = ws.max_message_size(wire).max_frame_size(wire);
+            config = config
+                .max_message_size(Some(wire))
+                .max_frame_size(Some(wire));
         }
-        ws.on_upgrade(move |socket: AxumWebSocket| WebSocketFuture {
+        ws.on_upgrade(config, send_timeout, move |socket| WebSocketFuture {
             kill: self.kill,
             fut: async move {
                 let socket: rpc_toolkit::BoxWebSocket = match admission {
-                    Some(admission) => {
-                        match admission.accept(Box::new(socket), incoming, &guid).await {
-                            Ok(socket) => Box::new(socket),
-                            Err(_) => return,
-                        }
-                    }
-                    None => Box::new(socket),
+                    Some(admission) => match admission.accept(socket, incoming, &guid).await {
+                        Ok(socket) => Box::new(socket),
+                        Err(_) => return,
+                    },
+                    None => socket,
                 };
                 let mut socket = WebSocket::new(socket);
                 if let Some(timeout) = send_timeout {
-                    socket.set_send_timeout(timeout);
+                    socket.set_close_timeout(timeout);
                 }
                 (self.callback)(socket).await;
             }
@@ -486,7 +487,7 @@ pub(crate) mod websocket_tests {
         let url = format!("ws://{}/ws/{guid}", listener.local_addr().unwrap());
         let router = Router::new().route(
             &format!("/ws/{guid}"),
-            get(move |ws: WebSocketUpgrade| {
+            get(move |ws: RpcWebSocketUpgrade| {
                 let continuations = continuations.clone();
                 let guid = guid.clone();
                 async move {
