@@ -231,7 +231,7 @@ impl Model<PackageState> {
             PackageStateMatchModel::Updating(s) => s.into_installing_info().into_new_manifest(),
             PackageStateMatchModel::Installed(s) => s.into_manifest(),
             PackageStateMatchModel::Removing(s) => s.into_manifest(),
-            PackageStateMatchModel::Error(_) => Value::Null.into(),
+            PackageStateMatchModel::Error(_) => OrdValue::Null.into(),
         }
     }
     pub fn as_manifest(&self, preference: ManifestPreference) -> &Model<Manifest> {
@@ -245,7 +245,7 @@ impl Model<PackageState> {
             PackageStateMatchModelRef::Updating(s) => s.as_installing_info().as_new_manifest(),
             PackageStateMatchModelRef::Installed(s) => s.as_manifest(),
             PackageStateMatchModelRef::Removing(s) => s.as_manifest(),
-            PackageStateMatchModelRef::Error(_) => (&Value::Null).into(),
+            PackageStateMatchModelRef::Error(_) => (&OrdValue::Null).into(),
         }
     }
     pub fn as_manifest_mut(
@@ -667,6 +667,41 @@ impl Map for InterfaceAddressMap {
 pub struct InterfaceAddresses {
     pub tor_address: Option<String>,
     pub lan_address: Option<String>,
+}
+
+#[cfg(test)]
+mod package_state_model_tests {
+    use patch_db::ModelExt;
+
+    use super::*;
+
+    #[test]
+    fn removing_manifest_accessors_preserve_removal_choice() {
+        for keep_data in [true, false] {
+            for preference in [ManifestPreference::Old, ManifestPreference::New] {
+                let manifest = imbl_value::ord_json!({ "id": "service" });
+                let mut state = Model::<PackageState>::from(imbl_value::ord_json!({
+                    "state": "removing",
+                    "manifest": manifest,
+                    "keepData": keep_data,
+                }));
+                assert_eq!(state.as_manifest(preference).as_value(), &manifest);
+
+                let replacement = imbl_value::ord_json!({ "id": "updated-service" });
+                *state.as_manifest_mut(preference).unwrap().as_value_mut() = replacement.clone();
+                assert_eq!(
+                    state.as_value(),
+                    &imbl_value::ord_json!({
+                        "state": "removing",
+                        "manifest": replacement,
+                        "keepData": keep_data,
+                    })
+                );
+                assert_eq!(state.as_manifest(preference).as_value(), &replacement);
+                assert_eq!(state.into_manifest(preference).into_value(), replacement);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
