@@ -587,8 +587,7 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
   const built = await reconciler.build()
   const waitForMounts = async (count: number) => {
     for (let i = 0; i < 100; i++) {
-      if (jest.mocked(effects.mount).mock.calls.length >= count)
-        return
+      if (jest.mocked(effects.mount).mock.calls.length >= count) return
       await new Promise(resolve => setImmediate(resolve))
     }
     throw new Error(`expected ${count} shared-volume mount attempts`)

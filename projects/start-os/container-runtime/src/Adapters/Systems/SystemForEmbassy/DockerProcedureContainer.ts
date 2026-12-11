@@ -119,7 +119,11 @@ export class DockerProcedureContainer extends Drop {
           await effects.mount({
             subcontainer: null,
             mountpoint: path,
-            source: { kind: 'dependency', packageId: volumeMount['package-id'], volumeId: volumeMount['volume-id'] },
+            source: {
+              kind: 'dependency',
+              packageId: volumeMount['package-id'],
+              volumeId: volumeMount['volume-id'],
+            },
             subpath: volumeMount.path,
             readonly: volumeMount.readonly,
             filetype: 'directory',
