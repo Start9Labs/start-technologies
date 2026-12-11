@@ -61,7 +61,7 @@ Chaque port attribue un profil de sécurité aux appareils qui y sont branchés,
 
 ### Port
 
-Le port physique : un port Ethernet (par ex. eth0, eth1) ou un port USB équipé d’un adaptateur Ethernet USB (par ex. usb_eth0). Un port USB apparaît la première fois qu’un appareil réseau y est branché et conserve son profil quand rien n’y est branché. Chaque port d’un hub USB est un port USB à part entière.
+Le port physique : un port Ethernet (par ex. WAN, LAN1) ou un port USB équipé d’un adaptateur Ethernet USB (par ex. usb_eth0). Un port USB apparaît la première fois qu’un appareil réseau y est branché et conserve son profil quand rien n’y est branché. Chaque port d’un hub USB est un port USB à part entière.
 
 **WAN** indique le port relié à votre modem ou au réseau en amont. Il n’a pas de profil de sécurité. Un seul port peut être WAN à la fois, et ce doit être un port Ethernet.
 

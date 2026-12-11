@@ -10,7 +10,9 @@ Behind the scenes, StartWRT uses bridge VLAN filtering to isolate traffic betwee
 
 ## WAN Port
 
-One Ethernet port is designated as the WAN port, which connects to your ISP modem or upstream network. The WAN port is shown with a "WAN" badge in the port list and cannot be assigned a Security Profile.
+The port list names each Ethernet port as labeled on the router: WAN, and LAN or LAN1, LAN2, and so on.
+
+One Ethernet port is designated as the WAN port, which connects to your ISP modem or upstream network. It cannot be assigned a Security Profile. When you move the WAN role to another port, that port is shown with a "WAN" badge.
 
 ## Assigning Profiles to Ports
 
@@ -60,7 +62,7 @@ If you need to use a different physical port for your ISP connection:
 
 | Port | Profile | Use Case                                                                                                |
 | ---- | ------- | ------------------------------------------------------------------------------------------------------- |
-| eth1 | _(WAN)_ | Connected to ISP modem                                                                                  |
-| eth0 | Admin   | The included switch, with a desktop computer and a StartOS server that get full LAN and Internet access |
+| WAN  | _(WAN)_ | Connected to ISP modem                                                                                  |
+| LAN  | Admin   | The included switch, with a desktop computer and a StartOS server that get full LAN and Internet access |
 
-To put devices behind the included switch on different profiles, choose **Delegate** for eth0 and connect a VLAN-capable switch instead; each of its ports then carries its own profile. See [Connecting a Managed Switch](managed-switch.md).
+To put devices behind the included switch on different profiles, choose **Delegate** for LAN and connect a VLAN-capable switch instead; each of its ports then carries its own profile. See [Connecting a Managed Switch](managed-switch.md).

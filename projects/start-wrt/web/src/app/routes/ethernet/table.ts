@@ -35,7 +35,7 @@ const TRUNK = ''
   template: `
     <thead>
       <tr>
-        <th tuiTh [sorter]="'name' | tuiSorter">{{ 'Port' | i18n }}</th>
+        <th tuiTh [sorter]="'label' | tuiSorter">{{ 'Port' | i18n }}</th>
         <th tuiTh [sorter]="'profileName' | tuiSorter">
           {{ 'Security Profile' | i18n }}
         </th>
@@ -46,8 +46,8 @@ const TRUNK = ''
       @for (item of ethernetTable() | tuiTableSort; track $index) {
         <tr>
           <td tuiTd>
-            {{ item.name }}
-            @if (item.wan) {
+            {{ item.label }}
+            @if (item.wan && !item.boardWan) {
               <span tuiBadge size="s" appearance="primary">WAN</span>
             }
             @if (item.usb?.active === false) {
@@ -186,7 +186,7 @@ export class EthernetTable {
     this.dialogs
       .open(VLANS_DIALOG, {
         size: 's',
-        data: { port: item.name, profiles: this.service.profiles() },
+        data: { port: item.label, profiles: this.service.profiles() },
       })
       .subscribe()
   }
@@ -200,7 +200,7 @@ export class EthernetTable {
             this.i18n.transform(
               'Removing {port} briefly restarts the network. The port appears again, in the Admin profile, the next time a USB Ethernet adapter is plugged into it.',
             ),
-            { port: item.name },
+            { port: item.label },
           ),
           yes: this.i18n.transform('Remove'),
           no: this.i18n.transform('Cancel'),
@@ -237,19 +237,19 @@ export class EthernetTable {
           this.i18n.transform(
             'Every security profile will be sent to {port} as a tagged VLAN, and a managed switch connected to it decides which profile each of its own ports belongs to. Anyone who can log in to the switch can reach every profile, so protect its password and finish its VLAN setup before connecting it.',
           ),
-          { port: item.name },
+          { port: item.label },
         )
       : fill(
           this.i18n.transform(
             'Devices on {port} will move to the {profile} profile. Most reconnect within a few seconds. If a device then has no Internet access or cannot reach other devices, which is common behind a switch, unplug and replug its cable, or restart the device or the switch. Otherwise it reconnects on its own within 12 hours.',
           ),
-          { port: item.name, profile: value },
+          { port: item.label, profile: value },
         )
     const kept = leavingProfileMessage(this.i18n, leaving)
     const confirmed = await firstValueFrom(
       this.dialogs.open<boolean>(TUI_CONFIRM, {
         label: trunk
-          ? fill(this.i18n.transform('Delegate {port}?'), { port: item.name })
+          ? fill(this.i18n.transform('Delegate {port}?'), { port: item.label })
           : this.i18n.transform('Change Security Profile?'),
         data: {
           content: kept ? `${summary} ${kept}` : summary,

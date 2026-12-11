@@ -61,7 +61,7 @@ Jeder Port weist den daran angeschlossenen Geräten ein Sicherheitsprofil zu ode
 
 ### Port
 
-Der physische Port: ein Ethernet-Port (z. B. eth0, eth1) oder ein USB-Port mit einem USB-Ethernet-Adapter (z. B. usb_eth0). Ein USB-Port erscheint, sobald zum ersten Mal ein Netzwerkgerät daran angeschlossen wird, und behält sein Profil, auch wenn nichts angeschlossen ist. Jeder Anschluss eines USB-Hubs ist ein eigener USB-Port.
+Der physische Port: ein Ethernet-Port (z. B. WAN, LAN1) oder ein USB-Port mit einem USB-Ethernet-Adapter (z. B. usb_eth0). Ein USB-Port erscheint, sobald zum ersten Mal ein Netzwerkgerät daran angeschlossen wird, und behält sein Profil, auch wenn nichts angeschlossen ist. Jeder Anschluss eines USB-Hubs ist ein eigener USB-Port.
 
 **WAN** kennzeichnet den Port, der mit Ihrem Modem oder dem vorgelagerten Netzwerk verbunden ist. Er hat kein Sicherheitsprofil. Es kann jeweils nur ein Port WAN sein, und es muss ein Ethernet-Port sein.
 

@@ -61,7 +61,7 @@ Każdy port przypisuje podłączonym do niego urządzeniom profil bezpieczeństw
 
 ### Port
 
-Fizyczny port: port Ethernet (np. eth0, eth1) lub port USB z adapterem USB–Ethernet (np. usb_eth0). Port USB pojawia się, gdy po raz pierwszy zostanie do niego podłączone urządzenie sieciowe, i zachowuje swój profil, gdy nic nie jest podłączone. Każdy port koncentratora USB jest osobnym portem USB.
+Fizyczny port: port Ethernet (np. WAN, LAN1) lub port USB z adapterem USB–Ethernet (np. usb_eth0). Port USB pojawia się, gdy po raz pierwszy zostanie do niego podłączone urządzenie sieciowe, i zachowuje swój profil, gdy nic nie jest podłączone. Każdy port koncentratora USB jest osobnym portem USB.
 
 **WAN** oznacza port połączony z modemem lub siecią nadrzędną. Nie ma on profilu bezpieczeństwa. Tylko jeden port może być jednocześnie portem WAN i musi to być port Ethernet.
 

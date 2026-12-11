@@ -57,8 +57,66 @@ pub struct EthernetInfo {
     pub ethernet: Ethernet,
     /// The USB ports among `ports`.
     pub usb_ports: BTreeMap<String, crate::usb_ports::UsbPortStatus>,
+    pub board_ports: BoardPorts,
 }
 rpc_toolkit::reflect_ts!(EthernetInfo);
+
+const BOARD_JSON: &str = "/etc/board.json";
+
+/// The board's own wired ports by factory role, in the order its board file lists them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, visit_rs::VisitFields)]
+pub struct BoardPorts {
+    pub wan: Vec<String>,
+    pub lan: Vec<String>,
+}
+rpc_toolkit::reflect_ts!(BoardPorts);
+
+#[derive(Deserialize)]
+struct BoardJson {
+    #[serde(default)]
+    network: BTreeMap<String, BoardNetwork>,
+}
+
+#[derive(Deserialize)]
+struct BoardNetwork {
+    device: Option<String>,
+    #[serde(default)]
+    ports: Vec<String>,
+}
+
+impl BoardPorts {
+    fn parse(json: &str) -> Result<Self, serde_json::Error> {
+        let board: BoardJson = serde_json::from_str(json)?;
+        let role = |name: &str| -> Vec<String> {
+            board
+                .network
+                .get(name)
+                .map(|net| {
+                    net.ports
+                        .iter()
+                        .chain(&net.device)
+                        .filter(|p| is_wired_port(p))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Ok(Self {
+            wan: role("wan"),
+            lan: role("lan"),
+        })
+    }
+
+    async fn read() -> Self {
+        let Ok(json) = tokio::fs::read_to_string(BOARD_JSON).await else {
+            return Self::default();
+        };
+        Self::parse(&json).unwrap_or_else(|e| {
+            tracing::warn!("Unreadable {BOARD_JSON}: {e}");
+            Self::default()
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct RemoveUsbPortRequest {
@@ -140,6 +198,7 @@ pub async fn info<C: CtrlContext>(ctx: C) -> Result<EthernetInfo, Error> {
     Ok(EthernetInfo {
         ethernet: get_config(ctx, &cfgs)?,
         usb_ports: crate::usb_ports::statuses(&crate::usb_ports::Sys::host(), &cfgs)?,
+        board_ports: BoardPorts::read().await,
     })
 }
 
@@ -877,6 +936,33 @@ mod tests {
     use uciedit::{parse_all, Arena};
 
     use super::*;
+
+    #[test]
+    fn board_ports_keep_board_order_and_drop_wireless() {
+        let ports = BoardPorts::parse(
+            r#"{
+                "model": { "id": "spacemit,k1-x", "name": "spacemit k1-x dc_router board" },
+                "network": {
+                    "lan": { "ports": ["eth0", "eth2", "eth3", "eth4", "wlan0"], "protocol": "static" },
+                    "wan": { "device": "eth1", "protocol": "dhcp" }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ports,
+            BoardPorts {
+                wan: vec!["eth1".into()],
+                lan: vec!["eth0".into(), "eth2".into(), "eth3".into(), "eth4".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn board_ports_are_empty_without_a_network_layout() {
+        let ports = BoardPorts::parse(r#"{ "model": { "id": "spacemit,k1-x" } }"#).unwrap();
+        assert_eq!(ports, BoardPorts::default());
+    }
 
     #[tokio::test]
     async fn renumbered_interfaces_select_wired_memberships_without_the_wan() {

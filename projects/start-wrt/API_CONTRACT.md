@@ -803,11 +803,22 @@ struct UsbPortStatus {
 }
 
 #[derive(Serialize)]
+struct BoardPorts {
+    wan: Vec<String>,
+    lan: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct EthernetInfo {
     #[serde(flatten)]
     ethernet: Ethernet,
     /// The USB ports among `ports`
     usb_ports: BTreeMap<String, UsbPortStatus>,
+    /// The board's own wired ports by factory role, in `/etc/board.json` order.
+    /// The UI shows a port named `lanN` or `wan` by that name in capitals, and
+    /// otherwise labels a role's ports WAN or LAN, numbered in this order when
+    /// the role has several.
+    board_ports: BoardPorts,
 }
 // Response: EthernetInfo
 // Backend: a USB port is a `usb_eth<N>` veth on the LAN bridge, recorded in

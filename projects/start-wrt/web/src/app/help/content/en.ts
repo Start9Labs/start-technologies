@@ -61,7 +61,7 @@ Each port puts the devices plugged into it on a security profile, or delegates t
 
 ### Port
 
-The physical port: an Ethernet port (e.g., eth0, eth1), or a USB port with a USB Ethernet adapter (e.g., usb_eth0). A USB port appears the first time a network device is plugged into it, and keeps its profile while nothing is plugged in. Each port of a USB hub is a USB port of its own.
+The physical port: an Ethernet port (e.g., WAN, LAN1), or a USB port with a USB Ethernet adapter (e.g., usb_eth0). A USB port appears the first time a network device is plugged into it, and keeps its profile while nothing is plugged in. Each port of a USB hub is a USB port of its own.
 
 **WAN** marks the port that connects to your modem or upstream network. It has no security profile. Only one port can be WAN at a time, and it must be an Ethernet port.
 

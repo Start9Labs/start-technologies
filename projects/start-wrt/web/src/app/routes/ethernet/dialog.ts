@@ -28,7 +28,7 @@ import type { EthernetPortView } from './service'
       </hgroup>
     </header>
     <tui-radio-list
-      [itemContent]="'name' | tuiStringify | tuiStringifyContent"
+      [itemContent]="'label' | tuiStringify | tuiStringifyContent"
       [items]="context.data"
       [(ngModel)]="selected"
     />

@@ -158,6 +158,8 @@ export type EthernetConfig = RpcReturnType<Api, 'ethernet.get'>
 
 export type UsbPortStatus = EthernetConfig['usb_ports'][string]
 
+export type BoardPorts = EthernetConfig['board_ports']
+
 export type EthernetSetPort = RpcParamType<Api, 'ethernet.set'>['ports'][string]
 
 export type EthernetSetConfig = RpcParamType<Api, 'ethernet.set'>
