@@ -63,7 +63,7 @@ Jeder Port weist den daran angeschlossenen Geräten ein Sicherheitsprofil zu ode
 
 Der physische Port: ein Ethernet-Port (z. B. WAN, LAN1) oder ein USB-Port mit einem USB-Ethernet-Adapter (z. B. usb_eth0). Ein USB-Port erscheint, sobald zum ersten Mal ein Netzwerkgerät daran angeschlossen wird, und behält sein Profil, auch wenn nichts angeschlossen ist. Jeder Anschluss eines USB-Hubs ist ein eigener USB-Port.
 
-**WAN** kennzeichnet den Port, der mit Ihrem Modem oder dem vorgelagerten Netzwerk verbunden ist. Er hat kein Sicherheitsprofil. Es kann jeweils nur ein Port WAN sein, und es muss ein Ethernet-Port sein.
+Der als WAN konfigurierte Port ist mit Ihrem Modem oder dem vorgelagerten Netzwerk verbunden und hat kein Sicherheitsprofil. In der Tabelle erscheint die Markierung **WAN**, wenn der Port nicht bereits mit WAN beschriftet ist. Die Beschriftungen bleiben beim Wechsel des WAN-Ports unverändert. Es kann jeweils nur ein Ethernet-Port als WAN konfiguriert sein.
 
 **Nicht verbunden** kennzeichnet einen USB-Port, an dem kein Adapter angeschlossen ist. Entfernen Sie ihn mit der Papierkorb-Schaltfläche; er erscheint wieder im Admin-Profil, sobald erneut ein Adapter daran angeschlossen wird.
 

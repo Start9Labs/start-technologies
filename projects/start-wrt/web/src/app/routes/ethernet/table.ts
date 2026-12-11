@@ -43,12 +43,13 @@ const TRUNK = ''
       </tr>
     </thead>
     <tbody>
-      @for (item of ethernetTable() | tuiTableSort; track $index) {
+      @let wanBadge = 'WAN';
+      @for (item of ethernetTable() | tuiTableSort; track item.name) {
         <tr>
           <td tuiTd>
             {{ item.label }}
-            @if (item.wan && !item.boardWan) {
-              <span tuiBadge size="s" appearance="primary">WAN</span>
+            @if (item.wan && item.label !== wanBadge) {
+              <span tuiBadge size="s" appearance="primary">{{ wanBadge }}</span>
             }
             @if (item.usb?.active === false) {
               <span tuiBadge size="s" appearance="neutral">

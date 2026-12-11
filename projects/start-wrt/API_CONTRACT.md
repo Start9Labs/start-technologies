@@ -815,9 +815,9 @@ struct EthernetInfo {
     /// The USB ports among `ports`
     usb_ports: BTreeMap<String, UsbPortStatus>,
     /// The board's own wired ports by factory role, in `/etc/board.json` order.
-    /// The UI shows a port named `lanN` or `wan` by that name in capitals, and
-    /// otherwise labels a role's ports WAN or LAN, numbered in this order when
-    /// the role has several.
+    /// The UI capitalizes names like `lan1` and `wan`. It labels an `ethN`-only
+    /// role WAN or LAN, with board-order numbers for multiple ports.
+    /// Other interface names stay unchanged.
     board_ports: BoardPorts,
 }
 // Response: EthernetInfo
