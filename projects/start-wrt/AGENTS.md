@@ -333,9 +333,10 @@ Releases stage through a beta registry before promotion to production, mirroring
    root rules, including each fragment's explicit `release-notes` selection. The release
    manager may add necessary `## Important` notices at `release-notes/<version>.md`;
    Highlights compile from selected fragments. Land release inputs on `master`.
-2. Run the **start-wrt** workflow with `deploy: release`. It builds the OpenWrt image, uploads
-   the images to `s3://startwrt-images`, and registers + indexes the version into the **beta
-   registry** (signing with the `DEV_KEY` repo secret). Beta routers — any router whose UCI
+2. Run the **start-wrt** workflow with `deploy: release`. It builds the OpenWrt image and the
+   OpenWrt packages (`startwrt-*.apk`, kept 90 days as run artifacts), uploads the images to
+   `s3://startwrt-images`, and registers + indexes the version into the **beta registry**
+   (signing with the `DEV_KEY` repo secret). It deploys only once both builds pass. Beta routers — any router whose UCI
    `startwrt.system.registry` points at the beta registry (`uci set startwrt.system=system;
 uci set startwrt.system.registry=<beta url>; uci commit startwrt`) — now soak the version as a
    normal OTA update. (If the register step failed or must be redone, the manual fallback is
@@ -346,12 +347,14 @@ uci set startwrt.system.registry=<beta url>; uci commit startwrt`) — now soak 
    Start9 org key, `b3sum`, `start-cli`, and `~/.startos/id.key.pem`):
 
    ```
-   ./scripts/manage-release.sh release start-wrt
+   RUN_ID=<the deploy run> COMMIT=<the commit it built> ./scripts/manage-release.sh release start-wrt
    ```
 
-   This runs pre-check → pull the images from the beta registry (signature-verified) → draft the
-   GitHub release with the picked, edited, and translated notes (needs the `claude` CLI unless
-   `NO_TRANSLATE=1`) → tag → publish the GitHub release → set those notes and promote beta →
+   This runs pre-check → pull the images from the beta registry (signature-verified), and one
+   package per architecture `build.mk` lists — from the GitHub release once it carries them all,
+   otherwise from the deploy run, which must have built both the registered images and the tagged
+   commit → attach the packages to a draft GitHub release carrying the picked, edited, and
+   translated notes (needs the `claude` CLI unless `NO_TRANSLATE=1`) → tag → publish the GitHub release → set those notes and promote beta →
    production → sign. See `manage-release.sh --help`
    for the individual subcommands (`pull-gha`, `register`, `index`, `sign`, `cosign`, …) and env
    vars (`STARTWRT_SOURCE_REGISTRY`, `STARTWRT_TARGET_REGISTRY`, `STARTWRT_COMPAT_FLOOR`,

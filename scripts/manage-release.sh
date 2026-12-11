@@ -78,6 +78,10 @@ STARTWRT_S3_CDN="https://startwrt-images.nyc3.cdn.digitaloceanspaces.com"
 STARTWRT_PLATFORM="spacemit,k1-x"
 # The CI artifacts (start-wrt.yaml `image` job), one per image.
 STARTWRT_BUILD_ARTIFACTS='startwrt-*.img.gz'
+# The CI artifacts (start-wrt.yaml `apk` job), one per OpenWrt package architecture.
+# They have no registry slot: a release takes them from the run that built its images
+# until its GitHub release carries them.
+STARTWRT_PACKAGE_ARTIFACTS='startwrt-*.apk'
 # Compat floor for `registry os version add`: the oldest installed version
 # allowed to upgrade to this one. An explicit beta floor (not a `^` caret) keeps
 # beta prerelease tags in range. The upper bound (<=$VERSION) is added in
@@ -124,9 +128,15 @@ registry_notes() (
         ${NOTES_FILE:+--notes "$NOTES_FILE"}
 )
 
-# Fetch the release's edited notes into <file>. Fails when it has none.
+# GitHub can retain empty starter assets after failed uploads.
+release_with_uploaded_assets() {
+    jq -c '.assets |= map(select(.state == "uploaded"))'
+}
+
+# An empty download does not supply release notes.
 download_notes_bundle() {
-    gh release download -R "$REPO" "$TAG" --pattern "$NOTES_ASSET" --output "$1" --clobber 2>/dev/null
+    gh release download -R "$REPO" "$TAG" --pattern "$NOTES_ASSET" --output "$1" --clobber 2>/dev/null \
+        && [ -s "$1" ]
 }
 
 translation_locales() {
@@ -182,7 +192,8 @@ previous_prerelease() {
     local name
     while read -r name; do
         [ "$name" != "$TAG" ] || continue
-        if gh release view -R "$REPO" "$name" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$NOTES_ASSET"; then
+        if gh release view -R "$REPO" "$name" --json assets 2>/dev/null \
+            | release_with_uploaded_assets | jq -r '.assets[].name' | grep -qxF "$NOTES_ASSET"; then
             echo "$name"
             return 0
         fi
@@ -196,7 +207,8 @@ reusable_os_release() {
     while read -r name; do
         [ "$name" != "$TAG" ] || continue
         [ "$(git -C "$REPO_ROOT" rev-parse "${name}^{commit}")" = "$sha" ] || continue
-        release=$(gh release view -R "$REPO" "$name" --json tagName,isDraft,isPrerelease,assets,body) || continue
+        release=$(gh release view -R "$REPO" "$name" --json tagName,isDraft,isPrerelease,assets,body \
+            | release_with_uploaded_assets) || continue
         if jq -e --arg notes "$NOTES_ASSET" --arg heading "$IMAGE_DOWNLOADS_HEADING" '
             .isDraft == false and .isPrerelease == true and
             any(.assets[]; .name == $notes) and
@@ -340,6 +352,9 @@ OS_DOWNLOAD_ROWS=(
     "RISC-V servers and boards|RISC-V (RVA23), standard|riscv64-nonfree"
     "RISC-V hardware that runs without proprietary firmware|RISC-V (RVA23), slim|riscv64"
 )
+
+WRT_PACKAGES_HEADING="## OpenWrt Packages"
+WRT_PACKAGES_GUIDE="https://docs.start9.com/start-wrt/installing-openwrt.html"
 
 # One row of the StartWRT download table: hardware | image | asset slot |
 # tooltip. The K1 is the only platform it builds for, so the rows differ by slot
@@ -492,9 +507,17 @@ parse_run_id() {
 # The commit the tag will point at ($COMMIT, default HEAD), as a full sha.
 tag_commit_sha() { (cd "$REPO_ROOT" && git rev-parse --verify "${COMMIT:-HEAD}^{commit}"); }
 
+# The commit the local tag names; fails without one, and under FORCE.
+existing_tag_sha() {
+    [ -z "${FORCE:-}" ] && git -C "$REPO_ROOT" rev-parse -q --verify "refs/tags/${TAG}^{commit}"
+}
+
+# The commit the release names: the existing tag's, otherwise tag_commit_sha.
+release_commit_sha() { existing_tag_sha || tag_commit_sha; }
+
 release_dir() { echo "$HOME/Downloads/${TAG//\//_}"; }
 
-# Marker recording which commit the release dir's GHA artifacts were built from.
+# Marker recording which commit the release dir's assets were built from.
 gha_commit_file() { echo "$(release_dir)/.gha-commit"; }
 
 ensure_release_dir() {
@@ -539,8 +562,22 @@ release_files() {
         os) for f in *.iso *.img.gz *.squashfs; do [ -f "$f" ] && echo "$f"; done ;;
         cli) cli_binaries; deb_files ;;
         deb) deb_files ;;
-        wrt) for f in *-sdcard.img.gz *-sysupgrade.img.gz; do [ -f "$f" ] && echo "$f"; done ;;
+        wrt) wrt_images; wrt_packages ;;
     esac
+}
+
+# List the StartWRT images in the (current) release dir, one per line.
+wrt_images() {
+    local f
+    for f in *-sdcard.img.gz *-sysupgrade.img.gz; do [ -f "$f" ] && echo "$f"; done
+}
+
+# List the StartWRT OpenWrt packages in the (current) release dir, one per line.
+wrt_packages() {
+    local f
+    for f in $STARTWRT_PACKAGE_ARTIFACTS; do
+        if [ -f "$f" ]; then echo "$f"; fi
+    done
 }
 
 resolve_gh_user() {
@@ -882,23 +919,34 @@ declare -A DONE=()
 REMOTE_TAG_SHA=""
 
 detect_progress() {
-    local release assets="" arch triple platform url published=1
+    local release uploaded assets="" arch triple published=1
     DONE=()
     REMOTE_TAG_SHA=$(git -C "$REPO_ROOT" ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | awk 'END { print $1 }')
     [ -z "$REMOTE_TAG_SHA" ] || DONE[tag]=1
 
     if release=$(gh release view -R "$REPO" "$TAG" --json assets,isDraft,isPrerelease,body 2>/dev/null); then
-        assets=$(jq -r '.assets[].name' <<< "$release")
-        if jq -e --arg summary "$CHANGELOG_SUMMARY" --arg notes "$NOTES_ASSET" --argjson prerelease "${PRERELEASE:-0}" '
+        uploaded=$(release_with_uploaded_assets <<< "$release")
+        assets=$(jq -r '.assets[].name' <<< "$uploaded")
+        local packages_ready=true
+        if [ "$KIND" = wrt ]; then
+            local sha expected
+            sha=$(release_commit_sha) || return
+            expected=$(wrt_expected_packages "$sha") || return
+            wrt_release_packages_complete "$expected" "$release" "$assets" || packages_ready=false
+        fi
+        if [ "$packages_ready" = true ] && jq -e --arg summary "$CHANGELOG_SUMMARY" --arg notes "$NOTES_ASSET" --argjson prerelease "${PRERELEASE:-0}" '
             ($prerelease != 1 or .isPrerelease == true) and
             any(.assets[]; .name == "CHANGELOG.md") and
             any(.assets[]; .name == $notes) and
             (.body | contains($summary))
-        ' <<< "$release" >/dev/null; then
+        ' <<< "$uploaded" >/dev/null; then
             DONE[create-gh-release]=1
             if [ "$(jq -r .isDraft <<< "$release")" = false ]; then DONE[publish-gh-release]=1; fi
         fi
-        if grep -qxF signatures.tar.gz <<< "$assets"; then DONE[sign]=1; fi
+        if { [ "$KIND" != wrt ] || [ -n "${DONE[create-gh-release]:-}" ]; } \
+            && grep -qxF signatures.tar.gz <<< "$assets"; then
+            DONE[sign]=1
+        fi
     fi
 
     case "$KIND" in
@@ -1201,9 +1249,9 @@ cmd_pre_check() {
     echo "Pre-check passed."
 }
 
-# Resolve RUN_ID (prompting when unset), assert the run built the commit being
-# tagged, and stage the release dir. Sets RUN_ID and RUN_SHA for the caller.
+# Stages the release directory from a run for the expected commit.
 resolve_gha_run() {
+    local expected_sha=$1
     if [ -z "${RUN_ID:-}" ]; then
         read -rp "RUN_ID (GitHub Actions run for ${PROJECT}): " RUN_ID
     fi
@@ -1213,14 +1261,10 @@ resolve_gha_run() {
         exit 2
     fi
 
-    # The tag must point at the commit these artifacts were built from.
-    local tag_sha
     RUN_SHA=$("$SCRIPT_DIR/gha-run-commit.sh" "$REPO" "$RUN_ID") || exit 1
-    tag_sha=$(tag_commit_sha)
-    if [ "$RUN_SHA" != "$tag_sha" ]; then
-        >&2 echo "Run ${RUN_ID} built commit ${RUN_SHA},"
-        >&2 echo "but tag ${TAG} would be cut at ${COMMIT:-HEAD} (${tag_sha})."
-        >&2 echo "Pass the run for that commit, or set COMMIT=${RUN_SHA}."
+    if [ "$RUN_SHA" != "$expected_sha" ]; then
+        >&2 echo "Run ${RUN_ID} built commit ${RUN_SHA}, not the release commit ${expected_sha}."
+        >&2 echo "Pass the run for commit ${expected_sha}."
         exit 1
     fi
 
@@ -1244,7 +1288,7 @@ pull_gha_cli_binaries() {
 cmd_pull_gha() {
     require_kind os cli deb wrt
 
-    resolve_gha_run
+    resolve_gha_run "$(tag_commit_sha)"
     echo "Downloading ${PROJECT} artifacts from run ${RUN_ID} (commit ${RUN_SHA})..."
 
     case "$KIND" in
@@ -1267,6 +1311,16 @@ cmd_pull_gha() {
         wrt)
             echo "  ${STARTWRT_BUILD_ARTIFACTS} (sdcard + sysupgrade)"
             "$SCRIPT_DIR/gha-artifact-download.sh" "$REPO" "$RUN_ID" "$STARTWRT_BUILD_ARTIFACTS" "$(pwd)"
+            local expected
+            expected=$(wrt_expected_packages "$RUN_SHA") || exit 1
+            rm -f $STARTWRT_PACKAGE_ARTIFACTS
+            if [ -n "$expected" ]; then
+                if "$SCRIPT_DIR/gha-artifact-download.sh" "$REPO" "$RUN_ID" "$STARTWRT_PACKAGE_ARTIFACTS" "$(pwd)"; then
+                    assert_wrt_packages "$expected"
+                elif [ "$?" -ne 3 ]; then
+                    exit 1
+                fi
+            fi
             ;;
     esac
 }
@@ -1306,7 +1360,7 @@ cmd_pull_alpha() {
     if [ "$KIND" = cli ]; then
         # Resolved after adoption, so the run is validated against the commit
         # actually being tagged and both halves really are pinned to it.
-        resolve_gha_run
+        resolve_gha_run "$(tag_commit_sha)"
         echo "Downloading start-cli binaries from run ${RUN_ID} (commit ${RUN_SHA})..."
         pull_gha_cli_binaries
     fi
@@ -1322,7 +1376,7 @@ matches_commitment() {
 
 cmd_pull() {
     ensure_release_dir
-    # Released assets replace any GHA-pulled ones, so the marker no longer applies.
+    # Released assets replace any GHA-pulled ones; a pull of StartWRT packages records their commit again.
     rm -f "$(gha_commit_file)"
     echo "Downloading released ${PROJECT} v${VERSION} from its official location..."
 
@@ -1383,8 +1437,24 @@ cmd_pull() {
             # startos-<ver>_<platform>.<ext>, so move each into place under its
             # published basename (the basename of the indexed URL) to match
             # release_files().
-            local slot url published tmp
+            local slot url published tmp build builds="" sha expected
+            sha=$(release_commit_sha)
+            expected=$(wrt_expected_packages "$sha") || exit 1
             load_registry_index "$STARTWRT_SOURCE_REGISTRY"
+            if [ -n "$expected" ]; then
+                for slot in img squashfs; do
+                    url=$(asset_url "$STARTWRT_SOURCE_REGISTRY" "$slot" "$STARTWRT_PLATFORM")
+                    [ -n "$url" ] || continue
+                    build=$(wrt_build_hash "$(basename "$url")")
+                    if [ -z "$build" ]; then
+                        >&2 echo "  ✗ The registered '$slot' asset ($(basename "$url")) names no build commit."
+                        exit 1
+                    fi
+                    case " $builds " in *" $build "*) ;; *) builds="${builds:+$builds }$build" ;; esac
+                done
+            fi
+            # Stage the packages before the images when CLEAN resets the release directory.
+            pull_wrt_packages "$builds" "$sha" "$expected"
             for slot in img squashfs; do
                 url=$(asset_url "$STARTWRT_SOURCE_REGISTRY" "$slot" "$STARTWRT_PLATFORM")
                 if [ -z "$url" ]; then
@@ -1404,6 +1474,141 @@ cmd_pull() {
             done
             ;;
     esac
+}
+
+# The commit hash a published StartWRT asset name carries: startwrt-<version>-<hash>_<rest>.
+# Prints nothing for any other name.
+wrt_build_hash() {
+    local name=${1#"startwrt-${VERSION}-"} hash
+    hash=${name%%_*}
+    if [ "$name" != "$1" ] && [ "$hash" != "$name" ] && [[ $hash =~ ^[0-9a-f]{7,40}$ ]]; then
+        echo "$hash"
+    fi
+}
+
+# Empty for commits before APK packaging.
+wrt_package_arches() {
+    local mk arches
+    if ! mk=$(git -C "$REPO_ROOT" show "$1:projects/start-wrt/build.mk"); then
+        >&2 echo "  ✗ Cannot read projects/start-wrt/build.mk at $1."
+        return 1
+    fi
+    arches=$(sed -nE 's/^STARTWRT_APK_ARCHES[[:space:]]*:=[[:space:]]*//p' <<< "$mk")
+    if [ -z "$arches" ] && grep -q '^start-wrt-apk:' <<< "$mk"; then
+        >&2 echo "  ✗ projects/start-wrt/build.mk at $1 builds packages but has no 'STARTWRT_APK_ARCHES :=' line listing them."
+        return 1
+    fi
+    echo "$arches"
+}
+
+wrt_package_prefix() { printf 'startwrt-%s-%.7s_' "$VERSION" "$1"; }
+
+wrt_expected_packages() {
+    local sha=$1 arches prefix arch
+    local -a labels
+    arches=$(wrt_package_arches "$sha") || return
+    prefix=$(wrt_package_prefix "$sha")
+    read -r -a labels <<< "$arches"
+    for arch in "${labels[@]}"; do printf '%s%s.apk\n' "$prefix" "$arch"; done
+}
+
+wrt_filter_packages() {
+    local name
+    while IFS= read -r name; do
+        if [[ $name == $STARTWRT_PACKAGE_ARTIFACTS ]]; then echo "$name"; fi
+    done
+}
+
+asset_names_difference() {
+    comm -23 <(printf '%s' "$1" | sort -u) <(printf '%s' "$2" | sort -u)
+}
+
+# A StartWRT draft needs its exact APK set fully uploaded.
+wrt_release_packages_complete() {
+    local expected=$1 release=$2 uploaded_names=$3 apks
+    apks=$(jq -r '.assets[].name' <<< "$release" | wrt_filter_packages) || return
+    [ -z "$(asset_names_difference "$expected" "$uploaded_names")" ] \
+        && [ -z "$(asset_names_difference "$apks" "$expected")" ]
+}
+
+assert_wrt_packages() {
+    local expected=$1 present missing extra
+    present=$(wrt_packages)
+    missing=$(asset_names_difference "$expected" "$present")
+    extra=$(asset_names_difference "$present" "$expected")
+    if [ -n "$missing$extra" ]; then
+        >&2 echo "  ✗ The StartWRT OpenWrt packages in $(pwd) are not the release's set."
+        [ -z "$missing" ] || >&2 printf '    missing %s\n' $missing
+        [ -z "$extra" ] || >&2 printf '    unexpected %s\n' $extra
+        exit 1
+    fi
+}
+
+# The GitHub release supplies uploaded packages; an incomplete set falls back to CI.
+pull_wrt_packages() {
+    local build=$1 sha=$2 expected=$3 release uploaded='' name
+    rm -f $STARTWRT_PACKAGE_ARTIFACTS
+    [ -n "$expected" ] || return 0
+    case "$build" in
+        "" | *" "*)
+            >&2 echo "  ✗ The registered StartWRT images name ${build:-no build commit}; the packages must come from one build."
+            exit 1
+            ;;
+    esac
+    if [ "${sha#"$build"}" = "$sha" ]; then
+        >&2 echo "  ✗ The registered StartWRT images were built from ${build}, but ${TAG} names commit ${sha}."
+        >&2 echo "    Fetch the tag (git fetch --tags origin), or set COMMIT to the commit that built them."
+        exit 1
+    fi
+    if release=$(gh release view -R "$REPO" "$TAG" --json assets 2>/dev/null); then
+        uploaded=$(release_with_uploaded_assets <<< "$release" | jq -r '.assets[].name')
+    fi
+    if [ -z "$(asset_names_difference "$expected" "$uploaded")" ]; then
+        echo "Downloading StartWRT OpenWrt packages from GitHub release ${TAG}..."
+        while IFS= read -r name; do
+            gh release download -R "$REPO" "$TAG" -p "$name" --clobber
+        done <<< "$expected"
+        echo "$sha" > "$(gha_commit_file)"
+    else
+        resolve_gha_run "$sha"
+        echo "Downloading StartWRT OpenWrt packages from run ${RUN_ID} (commit ${RUN_SHA})..."
+        "$SCRIPT_DIR/gha-artifact-download.sh" "$REPO" "$RUN_ID" "$(wrt_package_prefix "$sha")*.apk" "$(pwd)"
+    fi
+    assert_wrt_packages "$expected"
+}
+
+reconcile_wrt_release_packages() {
+    local expected=$1 api_url release assets uploaded stale name digest uploads=()
+    # Older gh releases omit asset digests from release view.
+    api_url=$(gh release view -R "$REPO" "$TAG" --json apiUrl --jq .apiUrl)
+    release=$(gh api "$api_url")
+    assets=$(jq -r '.assets[].name' <<< "$release")
+    uploaded=$(release_with_uploaded_assets <<< "$release")
+    stale=$(asset_names_difference "$(wrt_filter_packages <<< "$assets")" "$expected")
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        digest="sha256:$(sha256_of "$name")"
+        if ! jq -e --arg name "$name" --arg digest "$digest" '
+            any(.assets[]; .name == $name and .digest == $digest)
+        ' <<< "$uploaded" >/dev/null; then
+            uploads+=("$name")
+        fi
+    done <<< "$expected"
+    [ -n "$stale" ] || [ "${#uploads[@]}" -gt 0 ] || return 0
+
+    # Retire published signatures before changing APKs.
+    if grep -qxF signatures.tar.gz <<< "$assets"; then
+        gh release delete-asset -R "$REPO" "$TAG" signatures.tar.gz -y
+    fi
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        echo "Removing stale package ${name} from GitHub release ${TAG}..."
+        gh release delete-asset -R "$REPO" "$TAG" "$name" -y
+    done <<< "$stale"
+    if [ "${#uploads[@]}" -gt 0 ]; then
+        echo "Uploading StartWRT OpenWrt packages to GitHub release ${TAG}..."
+        gh release upload -R "$REPO" "$TAG" "${uploads[@]}" --clobber
+    fi
 }
 
 cmd_tag() {
@@ -1436,7 +1641,7 @@ cmd_create_gh_release() (
     require_kind os cli deb npm wrt
     local changelog_dir notes_ref prerelease_args=() title_version="$VERSION" sha
     # Notes describe the tagged build, or the build FORCE will tag.
-    if [ -z "${FORCE:-}" ] && sha=$(git -C "$REPO_ROOT" rev-parse --verify "${TAG}^{commit}" 2>/dev/null); then
+    if sha=$(existing_tag_sha); then
         if [ -n "${COMMIT:-}" ] && [ "$(tag_commit_sha)" != "$sha" ]; then
             >&2 echo "  ✗ COMMIT=${COMMIT} differs from the commit ${TAG} already names (${sha})."
             return 1
@@ -1452,6 +1657,14 @@ cmd_create_gh_release() (
     fi
     if [ "$KIND" != npm ] && [ -z "${REUSED_OS_RELEASE:-}" ]; then
         enter_release_dir
+    fi
+    local expected_apks
+    if [ "$KIND" = wrt ]; then
+        expected_apks=$(wrt_expected_packages "$sha") || return 1
+        (assert_wrt_packages "$expected_apks") || {
+            >&2 echo "    Run pull first."
+            return 1
+        }
     fi
     notes_ref=$sha
     if [ "${PRERELEASE:-}" = 1 ]; then
@@ -1473,6 +1686,7 @@ cmd_create_gh_release() (
         echo "Drafting GitHub release ${TAG} at ${sha}..."
         gh release create -R "$REPO" "$TAG" --draft --target "$sha" "${prerelease_args[@]}" --title "$(project_display_name "$PROJECT") v${title_version}" --notes-file "$changelog_dir/notes.md"
     fi
+    if [ "$KIND" = wrt ]; then reconcile_wrt_release_packages "$expected_apks"; fi
     gh release upload -R "$REPO" "$TAG" "$changelog_dir/CHANGELOG.md" "$bundle" --clobber
 )
 
@@ -1521,7 +1735,7 @@ cmd_push() {
             enter_release_dir
             echo "Uploading StartWRT images to ${STARTWRT_S3_BUCKET}/v${VERSION}/ ..."
             local file
-            for file in $(release_files); do
+            for file in $(wrt_images); do
                 echo "  $file"
                 s3cmd put -P "$file" "${STARTWRT_S3_BUCKET}/v${VERSION}/$file"
             done
@@ -1596,7 +1810,7 @@ cmd_register() {
     # .img.gz files on S3 (the registry only requires the URL's bytes to match
     # the signed blake3 commitment, which the hardlinks share).
     local file index_file
-    for file in $(release_files); do
+    for file in $(wrt_images); do
         case "$file" in
             *-sdcard.img.gz) index_file="${file%.img.gz}.img" ;;
             *-sysupgrade.img.gz) index_file="${file%.img.gz}.squashfs" ;;
@@ -1795,7 +2009,7 @@ generated_sections() {
             echo
             echo "| Hardware | Image | Download |"
             echo "| --- | --- | --- |"
-            local row hardware image slot tip url imgs
+            local row hardware image slot tip url imgs apks
             load_registry_index "$STARTWRT_SOURCE_REGISTRY"
             for row in "${WRT_DOWNLOAD_ROWS[@]}"; do
                 IFS='|' read -r hardware image slot tip <<< "$row"
@@ -1804,8 +2018,16 @@ generated_sections() {
                 echo "| ${hardware} | ${image} | [IMG](${url}${tip:+ \"${tip}\"}) |"
             done
             echo
-            mapfile -t imgs < <(release_files)
+            mapfile -t apks < <(wrt_packages)
+            if [ "${#apks[@]}" -gt 0 ]; then
+                echo "$WRT_PACKAGES_HEADING"
+                echo
+                echo "For a 64-bit ARM router already running OpenWrt 25.12 or newer, the \`startwrt-*.apk\` packages are attached to this release, one per OpenWrt package architecture. The [install guide](${WRT_PACKAGES_GUIDE}) says which one a router takes."
+                echo
+            fi
+            mapfile -t imgs < <(wrt_images)
             checksum_block "StartWRT" "${imgs[@]}"
+            checksum_block "StartWRT packages" "${apks[@]}"
             ;;
     esac
 }
@@ -1922,7 +2144,8 @@ Projects:
   start-sdk       npm package -> npm + GitHub release
   start-wrt       flashable images (sdcard + sysupgrade .img.gz) -> S3 +
                   StartWRT registries (CI's deploy indexes into beta; `release`
-                  promotes beta -> production)
+                  promotes beta -> production); OpenWrt packages (.apk) from
+                  the deploy run (RUN_ID) -> GitHub release
 
 Version is read from the project's manifest (Cargo.toml — for start-wrt the ctrl
 crate's — or package.json for start-sdk); the git tag / GitHub release is
@@ -1956,7 +2179,8 @@ Subcommands:
                      no channel to promote from. (cli/deb.)
   pull-gha           Download build artifacts from a GitHub Actions run.
                      Fails unless the run built the commit being tagged
-                     (COMMIT, default HEAD).
+                     (COMMIT, default HEAD). StartWRT image-only runs stage
+                     images without packages; release still requires every APK.
                      (os/cli/deb/wrt; set RUN_ID or you'll be prompted.)
   pull               Download the released assets from their official location
                      (registry / apt repo / GitHub release / npm).
@@ -2018,7 +2242,8 @@ Environment variables:
   VERSION                  Override the version (default: read from the manifest)
   CHANGELOG_REF            Link to change fragments at this ref (CI passes the
                            built commit). Unset links to the GitHub release.
-  RUN_ID                   GitHub Actions run id/url for pull-gha
+  RUN_ID                   GitHub Actions run id/url for pull-gha, and for
+                           start-wrt's pull (the deploy run of its images)
   COMMIT                   Commit to tag (default: HEAD)
   FORCE                    Set to 1 to re-release an already-released version:
                            run every step even if published, force-move the tag,

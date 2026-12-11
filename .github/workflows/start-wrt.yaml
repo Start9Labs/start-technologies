@@ -54,6 +54,7 @@ jobs:
       actions: read
     outputs:
       start-wrt: ${{ steps.classify.outputs.start-wrt }}
+      wrt-apk: ${{ steps.classify.outputs.wrt-apk }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -96,6 +97,72 @@ jobs:
           name: startwrt-riscv64
           path: target/riscv64gc-unknown-linux-musl/release/startwrt
           retention-days: 14
+
+  # The apk packages for stock OpenWrt routers: the aarch64 binary, packaged by
+  # the pinned upstream OpenWrt SDK once per package architecture. A release
+  # takes them from the dispatch that deployed its images, so that run keeps
+  # them for 90 days. Pull requests build them when they touch the packages'
+  # inputs beyond the Rust and web sources (WRT_APK_PATHS); `compile` covers the Rust.
+  apk:
+    name: Build OpenWrt packages
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.start-wrt == 'true'
+        && (
+          (github.event_name == 'workflow_dispatch' && (github.event.inputs.build-image == 'true' || github.event.inputs.deploy == 'release'))
+          || (
+            github.event_name == 'pull_request'
+            && github.event.pull_request.draft != true
+            && (
+              needs.changes.outputs.wrt-apk == 'true'
+              || (
+                github.base_ref == 'master'
+                && startsWith(github.head_ref, 'integration/')
+                && github.event.pull_request.head.repo.full_name == github.repository
+              )
+            )
+          )
+        )
+      }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-build
+        with:
+          nodejs-version: ${{ env.NODEJS_VERSION }}
+          swap-size: ${{ env.BUILD_SWAP_SIZE }}
+
+      - name: Install OpenWrt SDK dependencies
+        run: |
+          # The runner image's Microsoft apt sources 403 intermittently, and one failing source fails the whole update.
+          grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync swig unzip \
+            zlib1g-dev file wget zstd
+
+      - name: Cache the OpenWrt SDK
+        uses: actions/cache@v4
+        with:
+          path: projects/start-wrt/sdk/dl
+          key: openwrt-sdk-${{ hashFiles('projects/start-wrt/build/openwrt-sdk-version') }}
+
+      - name: Build the packages
+        run: make start-wrt-apk
+        env:
+          SCCACHE_GHA_ENABLED: on
+          SCCACHE_GHA_VERSION: 0
+
+      # Mirrors build.mk's STARTWRT_APK_PREFIX: startwrt-<version>-<githash7>_<architecture>.apk.
+      - uses: ./.github/actions/upload-each
+        with:
+          pattern: results/startwrt-*.apk
+          archive: false
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 14 }}
+          if-no-files-found: error
 
   # Heavy path: full flashable OpenWrt image. It downloads the pinned upstream
   # OpenWrt tarball (build/openwrt-version, patched from openwrt-patches/ +
@@ -196,10 +263,12 @@ jobs:
   # the `image` job it needs.
   deploy:
     name: Deploy
-    needs: [image]
+    # A release dispatch builds the packages too, and its release takes them from this run.
+    needs: [image, apk]
     if: >-
       ${{
         !cancelled() && needs.image.result == 'success'
+        && (needs.apk.result == 'success' || needs.apk.result == 'skipped')
         && (
           (github.event_name == 'workflow_dispatch' && github.event.inputs.deploy == 'release')
           || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.STARTWRT_ALPHA_REGISTRY != '')
