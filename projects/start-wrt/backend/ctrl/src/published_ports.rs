@@ -2225,10 +2225,8 @@ fn uci_name_fragment(s: &str) -> String {
 }
 
 /// Rewrites the hairpin projections and nothing else; the caller reloads the
-/// firewall. Run by the WAN-schedule crontab between its `uci commit` and
-/// its firewall reload, where the blackout REJECT it just wrote must also
-/// take the hairpin away, and by the `wan` hotplug hook, where a new WAN
-/// address changes which Whitelist and Blacklist entries cover it.
+/// firewall. Run by the `wan` hotplug hook, where a new WAN address changes
+/// which Whitelist and Blacklist entries cover it.
 pub async fn sync_hairpin_cmd<C: CtrlContext>(ctx: C) -> Result<Value, Error> {
     let wan_v4 = ctx.wan_ipv4_addrs();
     let mut retries = 4;

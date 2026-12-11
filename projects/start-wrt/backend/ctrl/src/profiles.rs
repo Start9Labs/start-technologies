@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,8 @@ use uciedit::openwrt::{
     ProfileDnsmasq, WifiStation, WifiVlan,
 };
 use uciedit::{
-    dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
+    dump_all, parse_all, Arena, Configs, Line, LineComment, LockedConfig, Section, Token,
+    TypedSection,
 };
 
 use crate::dns::{self, DnsServer};
@@ -22,6 +24,7 @@ use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
+use crate::wifi::parse_hhmm;
 use crate::CtrlContext;
 
 pub const DEFAULT_WAN_ZONE: &str = "wan";
@@ -133,6 +136,12 @@ pub fn profiles<C: CtrlContext>() -> ParentHandler<C> {
         .subcommand(
             "schedule-set",
             from_fn_async_local(schedule_set::<C>).no_display(),
+        )
+        .subcommand(
+            "schedule-apply",
+            from_fn_async_local(schedule_apply::<C>)
+                .no_ts()
+                .no_display(),
         )
         .subcommand(
             "wan-overlaps",
@@ -623,7 +632,7 @@ pub(crate) fn sections_snapshot(config: &uciedit::Config<'_>) -> Vec<String> {
 /// Rewrite the DNS-Override DNAT redirect rule for a single profile.
 /// Adds or removes the redirect based on whether the profile needs DNS hijacking.
 fn rewrite_dns_redirect(cfgs: &mut Configs, profile: &Profile) -> Result<(), Error> {
-    let zone_name = find_zone_for_interface(cfgs, &profile.id.interface);
+    let zone_name = find_zone_for_interface(&cfgs["firewall"], &profile.id.interface);
     reconcile_dns_redirect(cfgs, profile, zone_name)
 }
 
@@ -1593,22 +1602,6 @@ pub async fn set<C: CtrlContext>(
                     }
                     removed_vpns.apply_post_reload().await;
                 }
-                // Keep the schedule crontab in sync: its window-start commands
-                // embed the egress zone ("wan" vs "vpn_<X>"), which depends on
-                // this profile's outbound — so an outbound change must rewrite
-                // them, or the next blackout boundary would REJECT toward the
-                // stale zone.
-                if let Err(e) = regenerate_schedule_crontab(&ctx).await {
-                    tracing::error!(
-                        "Failed to regenerate schedule crontab after profile update: {e}"
-                    );
-                }
-                if ctx.effectful() {
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("/etc/init.d/cron").arg("restart"),
-                    )
-                    .await;
-                }
                 let mut changes = Vec::new();
                 if let Some(ref old) = old_state {
                     if old.outbound.as_deref() != Some(&profile.outbound) {
@@ -1871,7 +1864,7 @@ pub(crate) fn rewrite_admin_egress<C: CtrlContext>(
     reconcile_profile_wan_rules(&mut cfgs["firewall"], &profile, lan_zone, &outbound_zone)?;
     rewrite_routing(ctx, cfgs, &profile)?;
     let firewall = &mut cfgs["firewall"];
-    retarget_active_blackout(firewall, interface, lan_zone, &outbound_zone);
+    retarget_active_blackout(firewall, interface, lan_zone, &outbound_zone)?;
     crate::published_ports::sync_hairpin(firewall, &ctx.wan_ipv4_addrs())?;
     Ok(profile)
 }
@@ -2284,12 +2277,6 @@ fn rewrite_firewall(
     let interface = &profile.id.interface;
     let fullname = firewall_profile_label(&profile.id);
 
-    // The schedule evaluator re-adds a blackout rule toward the new egress.
-    let schedule_rule = format!("{SCHEDULE_RULE_PREFIX}{interface}");
-    cfgs["firewall"]
-        .sections
-        .retain(|s| s.name().as_deref() != Some(schedule_rule.as_str()));
-
     let dhcp_dns = owned_name(interface, "dhcp_dns");
     reconcile_owned(
         &mut cfgs["firewall"],
@@ -2383,6 +2370,12 @@ fn rewrite_firewall(
         &this_zone_name,
         &outbound_zone,
     )?;
+    retarget_active_blackout(
+        &mut cfgs["firewall"],
+        interface,
+        &this_zone_name,
+        &outbound_zone,
+    )?;
     crate::published_ports::sync_hairpin(&mut cfgs["firewall"], &ctx.wan_ipv4_addrs())?;
     Ok(())
 }
@@ -2463,33 +2456,64 @@ fn reconcile_profile_wan_rules(
     reconcile_owned(firewall, &owned_name(interface, "wan_"), &wan_rules)
 }
 
-/// A restored blackout precedes the profile's destination rules.
+fn blackout_rule_name(interface: &str) -> String {
+    format!("{SCHEDULE_RULE_PREFIX}{interface}")
+}
+
+/// Writes the blackout ahead of the profile's destination rules.
+fn place_blackout(
+    firewall: &mut uciedit::Config<'_>,
+    interface: &str,
+    src_zone: &str,
+    outbound_zone: &str,
+) -> Result<(), Error> {
+    let name = blackout_rule_name(interface);
+    let rule = FirewallRule {
+        name: format!("WAN-Schedule-{interface}"),
+        src: src_zone.into(),
+        dest: Some(outbound_zone.into()),
+        proto: vec!["all".into()],
+        target: FirewallTarget::REJECT,
+        ..Default::default()
+    };
+    let prefix = owned_name(interface, "wan_");
+    let first_wan_rule = firewall
+        .sections
+        .iter()
+        .position(|s| s.ty() == "rule" && s.name().is_some_and(|n| n.starts_with(&prefix)));
+    let existing = firewall
+        .sections
+        .iter()
+        .position(|s| s.name().as_deref() == Some(name.as_str()));
+    match (existing, first_wan_rule) {
+        (Some(index), Some(before)) if before < index => {
+            let mut section = firewall.sections.remove(index);
+            section.set(&rule)?;
+            firewall.sections.insert(before, section);
+        }
+        (Some(index), _) => firewall.sections[index].set(&rule)?,
+        (None, Some(before)) => firewall.insert(before, &rule, Some(&name))?,
+        (None, None) => firewall.append(&rule, Some(&name))?,
+    }
+    Ok(())
+}
+
+/// Leaves a profile outside its blackout untouched.
 fn retarget_active_blackout(
     firewall: &mut uciedit::Config<'_>,
     interface: &str,
     src_zone: &str,
     outbound_zone: &str,
-) {
-    let schedule = format!("{SCHEDULE_RULE_PREFIX}{interface}");
-    let Some(index) = firewall
+) -> Result<(), Error> {
+    let name = blackout_rule_name(interface);
+    if firewall
         .sections
         .iter()
-        .position(|s| s.name().as_deref() == Some(schedule.as_str()))
-    else {
-        return;
-    };
-    let rule = &mut firewall.sections[index];
-    rule.set_option("src", src_zone);
-    rule.set_option("dest", outbound_zone);
-
-    let prefix = owned_name(interface, "wan_");
-    if let Some(before) = firewall.sections[..index]
-        .iter()
-        .position(|s| s.ty() == "rule" && s.name().is_some_and(|n| n.starts_with(&prefix)))
+        .any(|s| s.name().as_deref() == Some(name.as_str()))
     {
-        let rule = firewall.sections.remove(index);
-        firewall.sections.insert(before, rule);
+        place_blackout(firewall, interface, src_zone, outbound_zone)?;
     }
+    Ok(())
 }
 
 pub(crate) fn is_ipv6_enabled(cfgs: &Configs) -> bool {
@@ -3443,7 +3467,7 @@ pub(crate) fn name_profile_firewall_sections(cfgs: &mut Configs) -> Result<bool,
     let mut owners = BTreeMap::new();
     for section in &cfgs["startwrt"].sections {
         if let Some(profile) = section.get_typed::<UciProfile>()? {
-            let zone = find_zone_for_interface(cfgs, &profile.interface);
+            let zone = find_zone_for_interface(&cfgs["firewall"], &profile.interface);
             let egress = resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan"));
             let lan_zones: BTreeSet<String> = match profile.lan_access {
                 Some(LanAccessMode::SameProfile) => BTreeSet::new(),
@@ -3690,6 +3714,7 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
 const SCHEDULE_TAG: &str = "# start-wrt-wan-schedule";
 const CRONTAB_PATH: &str = "/etc/crontabs/root";
 const SCHEDULE_RULE_PREFIX: &str = "sched_";
+const SCHEDULE_APPLY: &str = "/usr/bin/startwrt-cli profiles schedule-apply";
 
 fn schedule_crontab_path(ctx: &impl CtrlContext) -> PathBuf {
     if ctx.effectful() {
@@ -3697,32 +3722,6 @@ fn schedule_crontab_path(ctx: &impl CtrlContext) -> PathBuf {
     } else {
         ctx.uci_root().join("crontab_root")
     }
-}
-
-fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() != 2 {
-        return Err(Error::new(
-            eyre!("invalid time format: {s:?}"),
-            ErrorKind::InvalidValue,
-        ));
-    }
-    let h: u32 = parts[0]
-        .parse()
-        .map_err(|_| Error::new(eyre!("invalid hour: {}", parts[0]), ErrorKind::InvalidValue))?;
-    let m: u32 = parts[1].parse().map_err(|_| {
-        Error::new(
-            eyre!("invalid minute: {}", parts[1]),
-            ErrorKind::InvalidValue,
-        )
-    })?;
-    if h > 23 || m > 59 {
-        return Err(Error::new(
-            eyre!("time out of range: {s:?}"),
-            ErrorKind::InvalidValue,
-        ));
-    }
-    Ok((h, m))
 }
 
 /// Is `(day, minute)` inside the window described by `start_min`/`end_min` and
@@ -3917,64 +3916,31 @@ pub(crate) async fn regenerate_schedule_crontab(ctx: &impl CtrlContext) -> Resul
         new_content.push('\n');
     }
 
-    // Read profiles and firewall config (for zone name resolution)
     let arena = Arena::new();
-    let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt", "firewall"]).await?;
+    let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
 
+    // Every run applies all profiles' schedules.
+    let mut edges: BTreeMap<u32, [bool; 7]> = BTreeMap::new();
     for section in &cfgs["startwrt"].sections {
         if let Some(profile) = section.get_typed::<UciProfile>()? {
             let windows = crate::wifi::parse_windows(&profile.wan_schedule);
-            if windows.is_empty() {
-                continue;
-            }
-            let iface = &profile.interface;
-            let zone = find_zone_for_interface(&cfgs, iface);
-            // Block traffic toward the profile's egress zone — "wan" for
-            // wan-routed profiles, "vpn_<wg_X>" for VPN-routed ones (else the
-            // blackout wouldn't cover VPN egress).
-            let egress = resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan"));
-            let sec = format!("{SCHEDULE_RULE_PREFIX}{iface}");
-
-            // Project this profile's windows into deconflicted block/unblock cron
-            // edges so adjacent/consecutive windows never race at a shared tick.
-            // (Overlap and full-week-no-gap coverage are rejected in schedule_set;
-            // the unblock day-shift for wrap/24h windows happens inside
-            // deconflict_edges. Windows with unparseable times are dropped + logged
-            // by windows_to_minutes.)
             let minute_windows = crate::wifi::windows_to_minutes(&windows);
             let (downs, ups) = crate::wifi::deconflict_edges(&minute_windows);
-
-            for (&min, mask) in &downs {
-                let (start_m, start_h) = (min % 60, min / 60);
-                let days_str = crate::wifi::days_to_cron(mask);
-                // Block at start_time: add UCI firewall rule + reload
-                new_content.push_str(&format!(
-                    "{start_m} {start_h} * * {days_str} \
-                     uci set firewall.{sec}=rule; \
-                     uci set firewall.{sec}.name='WAN-Schedule-{iface}'; \
-                     uci set firewall.{sec}.src='{zone}'; \
-                     uci set firewall.{sec}.dest='{egress}'; \
-                     uci set firewall.{sec}.target='REJECT'; \
-                     uci commit firewall; \
-                     /usr/bin/startwrt-cli published-ports sync-hairpin; \
-                     /etc/init.d/firewall reload \
-                     {SCHEDULE_TAG}\n"
-                ));
-            }
-            for (&min, mask) in &ups {
-                let (end_m, end_h) = (min % 60, min / 60);
-                let days_str = crate::wifi::days_to_cron(mask);
-                // Unblock at end_time: remove UCI section + reload
-                new_content.push_str(&format!(
-                    "{end_m} {end_h} * * {days_str} \
-                     uci -q delete firewall.{sec}; \
-                     uci commit firewall; \
-                     /usr/bin/startwrt-cli published-ports sync-hairpin; \
-                     /etc/init.d/firewall reload \
-                     {SCHEDULE_TAG}\n"
-                ));
+            for (&min, mask) in downs.iter().chain(&ups) {
+                let days = edges.entry(min).or_default();
+                for (day, on) in days.iter_mut().zip(mask) {
+                    *day |= on;
+                }
             }
         }
+    }
+    for (min, days) in &edges {
+        new_content.push_str(&format!(
+            "{} {} * * {} {SCHEDULE_APPLY} {SCHEDULE_TAG}\n",
+            min % 60,
+            min / 60,
+            crate::wifi::days_to_cron(days),
+        ));
     }
 
     if let Some(parent) = path.parent() {
@@ -3984,9 +3950,8 @@ pub(crate) async fn regenerate_schedule_crontab(ctx: &impl CtrlContext) -> Resul
     Ok(())
 }
 
-/// Find the firewall zone name for a profile's interface.
-fn find_zone_for_interface(cfgs: &Configs, interface: &str) -> String {
-    cfgs["firewall"]
+fn find_zone_for_interface(firewall: &uciedit::Config<'_>, interface: &str) -> String {
+    firewall
         .sections
         .iter()
         .find_map(|s| {
@@ -3999,109 +3964,78 @@ fn find_zone_for_interface(cfgs: &Configs, interface: &str) -> String {
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
-/// Evaluate current time against all profile schedules and manage UCI firewall
-/// REJECT rules for currently-blocked profiles. Adds/removes named `sched_*`
-/// sections in the firewall config, then reloads fw3 if anything changed.
+/// Cron edges reload even when the saved rules already match the schedule.
+pub async fn schedule_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
+    apply_schedule_edge(&ctx, chrono_now(), reload_schedule_firewall(&ctx)).await
+}
+
+async fn apply_schedule_edge(
+    ctx: &impl CtrlContext,
+    clock: impl Future<Output = Result<(usize, u32), Error>>,
+    reload: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    reconcile_schedule_rules(ctx, clock).await?;
+    reload.await
+}
+
+/// Reconciles active WAN blackout rules without changing schedule intent.
 pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Result<(), Error> {
-    let now = chrono_now().await;
+    if reconcile_schedule_rules(ctx, chrono_now()).await? {
+        reload_schedule_firewall(ctx).await?;
+    }
+    Ok(())
+}
 
+async fn reconcile_schedule_rules(
+    ctx: &impl CtrlContext,
+    clock: impl Future<Output = Result<(usize, u32), Error>>,
+) -> Result<bool, Error> {
+    let root = ctx.uci_root();
+    // Schedule decisions sample time in firewall write order.
+    let mut firewall_file = LockedConfig::open(root.join("firewall")).await?;
+    let mut profiles_file = LockedConfig::open(root.join("startwrt")).await?;
+    let (day, minute) = clock.await?;
     let arena = Arena::new();
-    let mut cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt", "firewall"]).await?;
-    let current_day = now.0; // 0=Sun..6=Sat
-    let current_minutes = now.1; // minutes since midnight
+    let profiles = profiles_file.parse(&arena).await?;
+    let mut firewall = firewall_file.parse(&arena).await?;
+    let before = firewall.dump_str();
 
-    // Collect interfaces that should be blocked right now
-    let mut should_block: BTreeSet<String> = BTreeSet::new();
-    // Map each profile interface to its egress zone so the REJECT rule blocks
-    // the right zone ("wan" or "vpn_<wg_X>").
-    let mut iface_egress: BTreeMap<String, String> = BTreeMap::new();
-
-    for section in &cfgs["startwrt"].sections {
-        if let Some(profile) = section.get_typed::<UciProfile>()? {
-            iface_egress.insert(
-                profile.interface.clone(),
+    let mut blocked: BTreeMap<String, String> = BTreeMap::new();
+    for section in &profiles.sections {
+        let Some(profile) = section.get_typed::<UciProfile>()? else {
+            continue;
+        };
+        let windows = crate::wifi::parse_windows(&profile.wan_schedule);
+        if crate::wifi::windows_contain_now(&windows, day, minute) {
+            blocked.insert(
+                profile.interface,
                 resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan")),
             );
-            let windows = parse_schedule_windows(&profile.wan_schedule);
-
-            for window in &windows {
-                if let (Ok((sh, sm)), Ok((eh, em))) =
-                    (parse_hhmm(&window.start_time), parse_hhmm(&window.end_time))
-                {
-                    let start_min = sh * 60 + sm;
-                    let end_min = eh * 60 + em;
-                    // Wrap-aware: a window crossing midnight blocks on its own day
-                    // (>= start) and the following day (< end), so the after-midnight
-                    // tail must be gated on the previous day's mask — not today's.
-                    if window_contains(
-                        start_min,
-                        end_min,
-                        &window.days,
-                        current_day,
-                        current_minutes,
-                    ) {
-                        should_block.insert(profile.interface.clone());
-                        break;
-                    }
-                }
-            }
         }
     }
 
-    // Determine which sched_ sections already exist
-    let existing: BTreeSet<String> = cfgs["firewall"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let name = s.name()?;
-            name.strip_prefix(SCHEDULE_RULE_PREFIX)
-                .map(|iface| iface.to_string())
-        })
-        .collect();
-
-    let to_add: BTreeSet<&String> = should_block.difference(&existing).collect();
-    let to_remove: BTreeSet<&String> = existing.difference(&should_block).collect();
-
-    if to_add.is_empty() && to_remove.is_empty() {
-        return Ok(());
+    firewall.sections.retain(|s| {
+        let Some(name) = s.name() else {
+            return true;
+        };
+        name.strip_prefix(SCHEDULE_RULE_PREFIX)
+            .is_none_or(|interface| blocked.contains_key(interface))
+    });
+    for (interface, egress) in &blocked {
+        let zone = find_zone_for_interface(&firewall, interface);
+        place_blackout(&mut firewall, interface, &zone, egress)?;
     }
 
-    // Remove stale schedule rules
-    if !to_remove.is_empty() {
-        cfgs["firewall"].sections.retain(|s| {
-            s.name()
-                .and_then(|n| n.strip_prefix(SCHEDULE_RULE_PREFIX).map(String::from))
-                .map(|iface| !to_remove.contains(&iface))
-                .unwrap_or(true)
-        });
+    if firewall.dump_str() == before {
+        return Ok(false);
     }
+    crate::published_ports::sync_hairpin(&mut firewall, &ctx.wan_ipv4_addrs())?;
+    firewall_file.dump(&firewall).await?;
+    Ok(true)
+}
 
-    // Add missing schedule rules
-    for iface in &to_add {
-        let zone = find_zone_for_interface(&cfgs, iface);
-        let dest_zone = iface_egress
-            .get(*iface)
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_WAN_ZONE.to_string());
-        let section_name = format!("{SCHEDULE_RULE_PREFIX}{iface}");
-        cfgs["firewall"].append(
-            &FirewallRule {
-                name: format!("WAN-Schedule-{iface}"),
-                src: zone,
-                dest: Some(dest_zone),
-                target: FirewallTarget::REJECT,
-                ..Default::default()
-            },
-            Some(&section_name),
-        )?;
-    }
-
-    // A blackout REJECT also takes the profile's hairpin away.
-    crate::published_ports::sync_hairpin(&mut cfgs["firewall"], &ctx.wan_ipv4_addrs())?;
-
-    dump_all(ctx.uci_root(), cfgs).await?;
-    drop(arena);
-
+/// fw4 takes a shared lock on the UCI firewall file.
+async fn reload_schedule_firewall(ctx: &impl CtrlContext) -> Result<(), Error> {
     if ctx.effectful() {
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
             .await
@@ -4112,24 +4046,22 @@ pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Resu
 }
 
 /// Returns (day_of_week 0=Sun..6=Sat, minutes_since_midnight).
-pub(crate) async fn chrono_now() -> (usize, u32) {
+pub(crate) async fn chrono_now() -> Result<(usize, u32), Error> {
     // Use the `date` command for portability on OpenWrt (no chrono crate).
     let output = tokio::process::Command::new("date")
         .args(["+%w %H %M"])
         .invoke(ErrorKind::Filesystem.into())
-        .await
-        .ok()
-        .and_then(|o| String::from_utf8(o).ok())
-        .unwrap_or_default();
-    let parts: Vec<&str> = output.trim().split_whitespace().collect();
-    if parts.len() == 3 {
-        let dow = parts[0].parse::<usize>().unwrap_or(0);
-        let h = parts[1].parse::<u32>().unwrap_or(0);
-        let m = parts[2].parse::<u32>().unwrap_or(0);
-        (dow, h * 60 + m)
-    } else {
-        tracing::warn!("Failed to parse current time from `date` command");
-        (0, 0)
+        .await?;
+    let output = String::from_utf8_lossy(&output);
+    let mut parts = output.split_whitespace().map(str::parse::<u32>);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(dow)), Some(Ok(h)), Some(Ok(m)), None) if dow < 7 && h < 24 && m < 60 => {
+            Ok((dow as usize, h * 60 + m))
+        }
+        _ => Err(Error::new(
+            eyre!("unreadable `date` output: {output:?}"),
+            ErrorKind::Filesystem,
+        )),
     }
 }
 
@@ -4770,39 +4702,294 @@ config wifi-vlan
         );
     }
 
-    /// The crontab edges rewrite the firewall behind the daemon's back, so
-    /// each must resync the hairpin projections before its reload.
+    fn schedule_profile(dir: &std::path::Path, vlan_tag: &str, window: &str) {
+        let startwrt = std::fs::read_to_string(dir.join("startwrt")).unwrap();
+        let tag = format!("\toption vlan_tag '{vlan_tag}'\n");
+        assert_eq!(startwrt.matches(&tag).count(), 1);
+        std::fs::write(
+            dir.join("startwrt"),
+            startwrt.replace(&tag, &format!("{tag}\tlist wan_schedule '{window}'\n")),
+        )
+        .unwrap();
+    }
+
+    const GUEST_WINDOW: &str = "22:00|06:00|0,1,2,3,4,5,6";
+    const INSIDE_GUEST_WINDOW: (usize, u32) = (1, 23 * 60);
+    const OUTSIDE_GUEST_WINDOW: (usize, u32) = (1, 12 * 60);
+
+    async fn apply_schedules_at(ctx: &impl CtrlContext, now: (usize, u32)) -> Result<(), Error> {
+        reconcile_schedule_rules(ctx, std::future::ready(Ok(now))).await?;
+        Ok(())
+    }
+
     #[tokio::test]
-    async fn schedule_crontab_resyncs_hairpin_on_both_edges() {
+    async fn wan_schedule_save_rejects_out_of_range_times() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
-        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
-        std::fs::write(
-            dir.path().join("startwrt"),
-            startwrt.replace(
-                "\toption vlan_tag '101'\n",
-                "\toption vlan_tag '101'\n\tlist wan_schedule '22:00|06:00|0,1,2,3,4,5,6'\n",
-            ),
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let path = dir.path().join("startwrt");
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        for (start, end) in [("24:00", "23:00"), ("22:00", "22:60")] {
+            let error = schedule_set(
+                ctx.clone(),
+                DeserializeStdin(ScheduleWindows {
+                    interface: "guest".into(),
+                    windows: vec![ScheduleWindow {
+                        start_time: start.into(),
+                        end_time: end.into(),
+                        days: [true, false, false, false, false, false, false],
+                    }],
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidValue);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn wan_schedule_edges_reload_the_saved_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+
+        for now in [INSIDE_GUEST_WINDOW, OUTSIDE_GUEST_WINDOW] {
+            apply_schedules_at(&ctx, now).await.unwrap();
+            let reloaded = std::cell::Cell::new(false);
+            apply_schedule_edge(&ctx, std::future::ready(Ok(now)), async {
+                reloaded.set(true);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert!(reloaded.get());
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_wan_schedule_uses_the_window_after_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+
+        let writer = LockedConfig::open(dir.path().join("firewall"))
+            .await
+            .unwrap();
+        let clock = std::cell::Cell::new(INSIDE_GUEST_WINDOW);
+        let apply = reconcile_schedule_rules(&ctx, async { Ok(clock.get()) });
+        tokio::pin!(apply);
+        std::future::poll_fn(|cx| {
+            assert!(apply.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        clock.set(OUTSIDE_GUEST_WINDOW);
+        drop(writer);
+        apply.await.unwrap();
+
+        let rules = guest_wan_rules(dir.path()).await;
+        assert!(rules.iter().all(|(name, _)| name != "sched_guest"));
+    }
+
+    async fn save_guest<C: CtrlContext>(ctx: &C, profile: &Profile<ProfileIdOpt>) {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
         )
+        .await
         .unwrap();
+        set_config(ctx.clone(), &mut cfgs, profile).unwrap();
+        dump_all(ctx.uci_root(), cfgs).await.unwrap();
+    }
+
+    /// Guest's blackout and WAN rules, in file order.
+    async fn guest_wan_rules(dir: &std::path::Path) -> Vec<(String, FirewallRule)> {
+        let arena = Arena::new();
+        let cfgs = parse_all(dir, &arena, &["firewall"]).await.unwrap();
+        cfgs["firewall"]
+            .sections
+            .iter()
+            .filter_map(|s| {
+                let name = s.name()?.into_owned();
+                if name != "sched_guest" && !name.starts_with("profile_guest_wan_") {
+                    return None;
+                }
+                Some((name, s.get_typed::<FirewallRule>().ok()??))
+            })
+            .collect()
+    }
+
+    fn guest_blackout(egress: &str) -> FirewallRule {
+        FirewallRule {
+            name: "WAN-Schedule-guest".into(),
+            src: "vlan_guest".into(),
+            dest: Some(egress.into()),
+            proto: vec!["all".into()],
+            target: FirewallTarget::REJECT,
+            ..Default::default()
+        }
+    }
+
+    /// Every window boundary runs the schedule evaluator, once per tick.
+    #[tokio::test]
+    async fn schedule_crontab_runs_the_evaluator_at_every_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        schedule_profile(dir.path(), "99", "06:00|07:00|1");
 
         regenerate_schedule_crontab(&ctx).await.unwrap();
 
         let crontab = std::fs::read_to_string(dir.path().join("crontab_root")).unwrap();
-        let edges: Vec<&str> = crontab
-            .lines()
-            .filter(|l| l.contains(SCHEDULE_TAG))
-            .collect();
-        assert_eq!(edges.len(), 2, "{crontab}");
-        for edge in edges {
-            assert!(
-                edge.contains(
-                    "uci commit firewall; /usr/bin/startwrt-cli published-ports sync-hairpin; /etc/init.d/firewall reload"
-                ),
-                "{edge}"
-            );
-        }
+        let apply = "/usr/bin/startwrt-cli profiles schedule-apply # start-wrt-wan-schedule";
+        assert_eq!(
+            crontab.lines().collect::<Vec<_>>(),
+            [
+                format!("0 6 * * 0,1,2,3,4,5,6 {apply}"),
+                format!("0 7 * * 1 {apply}"),
+                format!("0 22 * * 0,1,2,3,4,5,6 {apply}"),
+            ],
+        );
+    }
+
+    /// fw4 takes a zone's rules in file order and gives a rule without a
+    /// protocol only TCP and UDP.
+    #[tokio::test]
+    async fn blackout_precedes_the_whitelist_and_covers_every_protocol() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        save_guest(&ctx, &whitelisted_guest(&["1.1.1.1"])).await;
+        let profiles = dir.path().join("startwrt");
+        let inode = std::fs::metadata(&profiles).unwrap().ino();
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        assert_eq!(std::fs::metadata(&profiles).unwrap().ino(), inode);
+        let rules = guest_wan_rules(dir.path()).await;
+        let names: Vec<&str> = rules.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "sched_guest",
+                "profile_guest_wan_allow_0",
+                "profile_guest_wan_reject"
+            ]
+        );
+        assert_eq!(rules[0].1, guest_blackout("wan"));
+
+        apply_schedules_at(&ctx, OUTSIDE_GUEST_WINDOW)
+            .await
+            .unwrap();
+        let rules = guest_wan_rules(dir.path()).await;
+        assert!(rules.iter().all(|(name, _)| name != "sched_guest"));
+    }
+
+    /// A blackout an earlier release appended behind the Whitelist moves ahead
+    /// of it, and an evaluation with nothing to change writes nothing.
+    #[tokio::test]
+    async fn schedule_evaluation_repairs_a_misplaced_blackout_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        save_guest(&ctx, &whitelisted_guest(&["1.1.1.1"])).await;
+        let firewall = dir.path().join("firewall");
+        let mut fw = std::fs::read_to_string(&firewall).unwrap();
+        fw.push_str(
+            "\nconfig rule 'sched_guest'\n\toption name 'WAN-Schedule-guest'\n\toption src 'vlan_guest'\n\toption dest 'wan'\n\toption target 'REJECT'\n",
+        );
+        std::fs::write(&firewall, fw).unwrap();
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        let rules = guest_wan_rules(dir.path()).await;
+        assert_eq!(rules[0], ("sched_guest".to_string(), guest_blackout("wan")));
+        assert_eq!(rules.len(), 3);
+
+        let settled = std::fs::metadata(&firewall).unwrap().modified().unwrap();
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        assert_eq!(
+            std::fs::metadata(&firewall).unwrap().modified().unwrap(),
+            settled
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_save_retargets_the_blackout_without_rebuilding_cron() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+
+        let profile = Profile {
+            outbound: "wg_test".into(),
+            ..whitelisted_guest(&["1.1.1.1"])
+        };
+        set(
+            ctx,
+            DeserializeStdin(ProfileSetRequest {
+                profile,
+                force: false,
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert!(!dir.path().join("crontab_root").exists());
+        let rules = guest_wan_rules(dir.path()).await;
+        let names: Vec<&str> = rules.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "sched_guest",
+                "profile_guest_wan_allow_0",
+                "profile_guest_wan_reject"
+            ]
+        );
+        assert_eq!(rules[0].1, guest_blackout("vpn_wg_test"));
+    }
+
+    /// A blackout takes the hairpin from a Whitelist naming the WAN address.
+    #[tokio::test]
+    async fn blackout_takes_the_hairpin_from_a_whitelisted_wan_address() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_configs(dir.path());
+        seed_reflection_firewall(dir.path(), false);
+        schedule_profile(dir.path(), "101", GUEST_WINDOW);
+        let wan_ip: Ipv4Addr = "203.0.113.7".parse().unwrap();
+        let ctx = WanTestContext(dir.path().to_path_buf(), vec![wan_ip]);
+        save_guest(&ctx, &whitelisted_guest(&[&wan_ip.to_string()])).await;
+
+        let hairpin = || async {
+            let arena = Arena::new();
+            let cfgs = parse_all(dir.path(), &arena, &["firewall"]).await.unwrap();
+            (
+                reflection_list(&cfgs, "pp_x"),
+                reflection_list(&cfgs, "apf_aabbccddeeff_9000"),
+            )
+        };
+        let both = vec!["lan".to_string(), "vlan_guest".into()];
+        let lan_only = vec!["lan".to_string()];
+        assert_eq!(hairpin().await, (both.clone(), both.clone()));
+
+        apply_schedules_at(&ctx, INSIDE_GUEST_WINDOW).await.unwrap();
+        assert_eq!(hairpin().await, (lan_only.clone(), lan_only));
+
+        apply_schedules_at(&ctx, OUTSIDE_GUEST_WINDOW)
+            .await
+            .unwrap();
+        assert_eq!(hairpin().await, (both.clone(), both));
     }
 
     /// Deleting a profile removes its zone; every hairpin list naming it must
@@ -8427,7 +8614,7 @@ config dhcp 'guest'
             "an All profile must still read as All after another profile is created"
         );
 
-        let third_zone = find_zone_for_interface(&cfgs, &third_id.interface);
+        let third_zone = find_zone_for_interface(&cfgs["firewall"], &third_id.interface);
         let mut guest_reaches_third = false;
         cfgs["firewall"]
             .each::<FirewallForwarding, Error>(|_, FirewallForwarding { src, dest }| {
@@ -8514,7 +8701,7 @@ config dhcp 'guest'
             "a Same profile stays isolated after another profile is created"
         );
 
-        let third_zone = find_zone_for_interface(&cfgs, &third_id.interface);
+        let third_zone = find_zone_for_interface(&cfgs["firewall"], &third_id.interface);
         cfgs["firewall"]
             .each::<FirewallForwarding, Error>(|_, FirewallForwarding { src, dest }| {
                 assert!(
@@ -8622,7 +8809,7 @@ config dhcp 'guest'
         assert!(
             matches!(&got.lan_access, LanAccess::OtherProfiles(ids) if ids.len() == 1 && ids.contains(&third_id))
         );
-        let third_zone = find_zone_for_interface(&cfgs, &third_id.interface);
+        let third_zone = find_zone_for_interface(&cfgs["firewall"], &third_id.interface);
         assert!(forwardings(&cfgs).contains(&("vlan_guest".to_string(), third_zone)));
     }
 
@@ -8775,7 +8962,7 @@ config dhcp 'guest'
             ..guest_profile(LanAccess::SameProfile)
         };
         let third_id = create_config(ctx.clone(), &mut cfgs, &third, Some("third".into())).unwrap();
-        let third_zone = find_zone_for_interface(&cfgs, &third_id.interface);
+        let third_zone = find_zone_for_interface(&cfgs["firewall"], &third_id.interface);
         cfgs["firewall"]
             .each::<FirewallForwarding, Error>(|_, FirewallForwarding { src, dest }| {
                 assert!(!(src == "vlan_guest" && dest == third_zone));
@@ -8826,8 +9013,8 @@ config dhcp 'guest'
         };
         let second_id =
             create_config(ctx.clone(), &mut cfgs, &second, Some("second".into())).unwrap();
-        let second_zone = find_zone_for_interface(&cfgs, &second_id.interface);
-        let admin_zone = find_zone_for_interface(&cfgs, "lan");
+        let second_zone = find_zone_for_interface(&cfgs["firewall"], &second_id.interface);
+        let admin_zone = find_zone_for_interface(&cfgs["firewall"], "lan");
         let mut admin_reaches_second = false;
         cfgs["firewall"]
             .each::<FirewallForwarding, Error>(|_, FirewallForwarding { src, dest }| {
@@ -9788,7 +9975,7 @@ config profile guest
             else {
                 continue;
             };
-            let zone = find_zone_for_interface(&cfgs, &name);
+            let zone = find_zone_for_interface(&cfgs["firewall"], &name);
             if iface.proto == InterfaceProto::STATIC
                 && zone != DEFAULT_WAN_ZONE
                 && cfgs["firewall"]
@@ -9817,7 +10004,7 @@ config profile guest
         reached.sort();
         let mut expected = vec![
             "vlan_guest".to_string(),
-            find_zone_for_interface(&cfgs, &third.interface),
+            find_zone_for_interface(&cfgs["firewall"], &third.interface),
             DEFAULT_WAN_ZONE.to_string(),
         ];
         expected.sort();
