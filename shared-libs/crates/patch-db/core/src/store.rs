@@ -1,9 +1,9 @@
-use std::collections::{BTreeSet, HashMap};
-use std::fs::OpenOptions;
-use std::io::{SeekFrom, Write};
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,14 +13,13 @@ use fd_lock_rs::FdLock;
 use futures::{Future, FutureExt};
 use imbl::Vector;
 use imbl_value::{InOMap, InternedString, Value};
-use json_patch::PatchError;
 use json_ptr::{JsonPointer, SegList, ROOT};
-use lazy_static::lazy_static;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::fs::File;
-use tokio::io::AsyncSeekExt;
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tempfile::NamedTempFile;
+#[cfg(test)]
+use tokio::sync::oneshot;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::patch::{diff, Catchup, DiffPatch, Dump, JsonCatchup, Revision};
 use crate::subscriber::Broadcast;
@@ -29,17 +28,131 @@ use crate::{
 };
 
 const STORE_FILE_MODE: u32 = 0o600;
+const COMPACTION_INTERVAL: u64 = 4096;
 
-lazy_static! {
-    static ref OPEN_STORES: std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> =
-        std::sync::Mutex::new(HashMap::new());
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    AppendSync,
+    Truncate,
+    TruncateSync,
+    SnapshotRename,
+    DirectorySync,
 }
+
+#[cfg(test)]
+type CompactionPause = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
     file_cursor: u64,
-    _lock: OwnedMutexGuard<()>,
+    // Appends require a durable directory entry for the locked inode.
+    rename_pending: bool,
+    #[cfg(test)]
+    faults: Vec<Fault>,
+    #[cfg(test)]
+    compaction_pause: Option<CompactionPause>,
+}
+impl FileStorage {
+    fn lock(file: File) -> Result<FdLock<File>, Error> {
+        Ok(FdLock::lock(file, fd_lock_rs::LockType::Exclusive, false)?)
+    }
+
+    fn lock_current(path: &Path, file: File) -> Result<FdLock<File>, Error> {
+        let file = Self::lock(file)?;
+        let locked = file.metadata()?;
+        let current = fs::metadata(path)?;
+        if (locked.dev(), locked.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "database was replaced while opening",
+            )
+            .into());
+        }
+        Ok(file)
+    }
+
+    #[cfg(test)]
+    fn inject(&mut self, fault: Fault) -> Result<(), Error> {
+        match self.faults.iter().position(|f| *f == fault) {
+            Some(idx) => {
+                self.faults.remove(idx);
+                Err(io::Error::other(format!("injected {fault:?}")).into())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn append(&mut self, patch_bin: &[u8]) -> Result<(), Error> {
+        self.file.write_all_at(patch_bin, self.file_cursor)?;
+        #[cfg(test)]
+        self.inject(Fault::AppendSync)?;
+        self.file.sync_all()?;
+        self.file_cursor += patch_bin.len() as u64;
+        Ok(())
+    }
+
+    fn truncate_failed_append(&mut self) -> Result<(), Error> {
+        #[cfg(test)]
+        self.inject(Fault::Truncate)?;
+        self.file.set_len(self.file_cursor)?;
+        #[cfg(test)]
+        self.inject(Fault::TruncateSync)?;
+        Ok(self.file.sync_all()?)
+    }
+
+    fn rollback_append(&mut self, revision: u64, value: &Value, append_error: &Error) {
+        let Err(truncate_error) = self.truncate_failed_append() else {
+            return;
+        };
+        if let Err(restore_error) = self.compact(revision, value) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "patch-db: cannot confirm rollback of {} ({append_error}); truncation: {truncate_error}; snapshot: {restore_error}",
+                self.path.display(),
+            );
+            std::process::exit(1);
+        }
+    }
+
+    fn directory(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("canonical store path has a parent")
+    }
+
+    /// Keeps the inode named by the store path locked across replacement.
+    fn install(&mut self, replacement_path: &Path, replacement: FdLock<File>) -> Result<(), Error> {
+        let file_cursor = replacement.metadata()?.len();
+        #[cfg(test)]
+        self.inject(Fault::SnapshotRename)?;
+        fs::rename(replacement_path, &self.path)?;
+        self.file = replacement;
+        self.file_cursor = file_cursor;
+        self.rename_pending = true;
+        #[cfg(test)]
+        self.inject(Fault::DirectorySync)?;
+        File::open(self.directory())?.sync_all()?;
+        self.rename_pending = false;
+        Ok(())
+    }
+
+    fn compact(&mut self, revision: u64, persistent: &Value) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some((started, resume)) = self.compaction_pause.take() {
+            let _ = started.send(());
+            let _ = resume.blocking_recv();
+        }
+
+        let mut snapshot = serde_cbor::to_vec(&revision)?;
+        serde_cbor::to_writer(&mut snapshot, persistent)?;
+        let staged = NamedTempFile::new_in(self.directory())?;
+        let mut replacement = Self::lock(staged.reopen()?)?;
+        replacement.write_all(&snapshot)?;
+        replacement.sync_all()?;
+        self.install(staged.path(), replacement)
+    }
 }
 
 pub struct Store {
@@ -50,95 +163,77 @@ pub struct Store {
 }
 impl Store {
     pub(crate) async fn open<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
-        let (_lock, path) = {
-            if !path.as_ref().exists() {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(false)
-                    .mode(STORE_FILE_MODE)
-                    .open(path.as_ref())
-                    .await?;
-            }
-            let path = tokio::fs::canonicalize(path).await?;
-            let mut lock = OPEN_STORES.lock().unwrap();
-            (
-                if let Some(open) = lock.get(&path) {
-                    open.clone().try_lock_owned()?
-                } else {
-                    let tex = Arc::new(Mutex::new(()));
-                    lock.insert(path.clone(), tex.clone());
-                    tex.try_lock_owned()?
-                },
-                path,
-            )
-        };
-        let mut res = tokio::task::spawn_blocking(move || {
-            use std::io::Seek;
-            let bak = path.with_extension("bak");
-            if bak.exists() {
-                std::fs::rename(&bak, &path)?;
-            }
-            let mut f = FdLock::lock(
-                OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .write(true)
-                    .truncate(false)
-                    .mode(STORE_FILE_MODE)
-                    .open(&path)?,
-                fd_lock_rs::LockType::Exclusive,
-                false,
-            )?;
-            let mut stream =
-                serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(&mut *f));
-            let mut revision: u64 = stream.next().transpose()?.unwrap_or(0);
-            let mut stream = stream.change_output_type();
-            let mut persistent: Value = stream.next().transpose()?.unwrap_or(Value::Null);
-            let mut stream = stream.change_output_type();
-            while let Some(Ok(patch)) = stream.next() {
-                if let Err(_) = json_patch::patch(&mut persistent, &patch) {
-                    #[cfg(feature = "tracing")]
-                    tracing::error!("Error applying patch, skipping...");
-                    writeln!(
-                        OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .mode(STORE_FILE_MODE)
-                            .open(path.with_extension("failed"))?,
-                        "{}",
-                        imbl_value::to_value(&patch).map_err(Error::JSON)?,
-                    )?;
-                }
-                revision += 1;
-            }
-            let file_cursor = f.stream_position()?;
-
-            Ok::<_, Error>(Store {
-                storage: Some(FileStorage {
-                    path,
-                    file: f.map(File::from_std),
-                    file_cursor,
-                    _lock,
-                }),
-                persistent,
-                revision,
-                broadcast: Broadcast::new(),
-            })
-        })
-        .await??;
-        let mut _committed = false;
-        res.compress(&mut _committed).await?;
-        Ok(res)
+        let path = path.as_ref().to_owned();
+        tokio::task::spawn_blocking(move || Self::open_file(&path)).await?
     }
-    pub async fn close(mut self) -> Result<(), Error> {
-        use tokio::io::AsyncWriteExt;
 
-        if let Some(storage) = &mut self.storage {
-            storage.file.flush().await?;
-            storage.file.shutdown().await?;
+    fn open_file(path: &Path) -> Result<Self, Error> {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(STORE_FILE_MODE)
+            .open(path)?;
+        let path = fs::canonicalize(path)?;
+        let file = FileStorage::lock_current(&path, file)?;
+        let mut storage = FileStorage {
+            path,
+            file,
+            file_cursor: 0,
+            rename_pending: false,
+            #[cfg(test)]
+            faults: Vec::new(),
+            #[cfg(test)]
+            compaction_pause: None,
+        };
+        let bak = storage.path.with_extension("bak");
+        match OpenOptions::new().read(true).write(true).open(&bak) {
+            Ok(backup) => {
+                let backup = FileStorage::lock(backup)?;
+                backup.sync_all()?;
+                storage.install(&bak, backup)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
         }
 
+        let mut stream =
+            serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(&mut *storage.file));
+        let mut revision: u64 = stream.next().transpose()?.unwrap_or(0);
+        let mut stream = stream.change_output_type();
+        let mut persistent: Value = stream.next().transpose()?.unwrap_or(Value::Null);
+        for patch in stream.change_output_type() {
+            let patch = match patch {
+                Ok(patch) => patch,
+                Err(error) if error.is_io() => return Err(error.into()),
+                Err(_) => break,
+            };
+            if json_patch::patch(&mut persistent, &patch).is_err() {
+                #[cfg(feature = "tracing")]
+                tracing::error!("Error applying patch, skipping...");
+                writeln!(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .mode(STORE_FILE_MODE)
+                        .open(storage.path.with_extension("failed"))?,
+                    "{}",
+                    imbl_value::to_value(&patch).map_err(Error::JSON)?,
+                )?;
+            }
+            revision += 1;
+        }
+        storage.compact(revision, &persistent)?;
+        Ok(Self {
+            storage: Some(storage),
+            persistent,
+            revision,
+            broadcast: Broadcast::new(),
+        })
+    }
+
+    pub async fn close(self) -> Result<(), Error> {
         Ok(())
     }
     pub(crate) fn exists<S: AsRef<str>, V: SegList>(&self, ptr: &JsonPointer<S, V>) -> bool {
@@ -194,141 +289,75 @@ impl Store {
     pub(crate) fn subscribe(&mut self, ptr: JsonPointer) -> Subscriber {
         self.broadcast.subscribe(ptr)
     }
-    pub(crate) async fn put_value<S: AsRef<str>, V: SegList>(
-        &mut self,
+    fn diff_at<S: AsRef<str>, V: SegList>(
+        &self,
         ptr: &JsonPointer<S, V>,
         value: &Value,
-    ) -> Result<Option<Arc<Revision>>, Error> {
+    ) -> DiffPatch {
         let mut patch = match ptr.get(&self.persistent) {
             Some(existing) => diff(existing, value),
             None => DiffPatch::add(value.clone()),
         };
         patch.prepend(ptr);
-        self.apply(patch).await
+        patch
     }
-    pub(crate) async fn put<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
-        &mut self,
-        ptr: &JsonPointer<S, V>,
-        value: &T,
-    ) -> Result<Option<Arc<Revision>>, Error> {
-        self.put_value(ptr, &imbl_value::to_value(&value)?).await
+
+    #[cfg(test)]
+    pub(crate) fn inject_faults(&mut self, faults: impl IntoIterator<Item = Fault>) {
+        self.storage.as_mut().unwrap().faults.extend(faults);
     }
-    /// Sets `*committed` once the backup rename makes rollback unsafe.
-    pub(crate) async fn compress(&mut self, committed: &mut bool) -> Result<(), Error> {
-        use tokio::io::AsyncWriteExt;
-        let Some(storage) = &mut self.storage else {
-            return Ok(());
-        };
-        let bak = storage.path.with_extension("bak");
-        let bak_tmp = bak.with_extension("bak.tmp");
-        let revision_cbor = serde_cbor::to_vec(&self.revision)?;
-        let data_cbor = serde_cbor::to_vec(&self.persistent)?;
 
-        let mut backup_file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(STORE_FILE_MODE)
-            .open(&bak_tmp)
-            .await?;
-        backup_file.write_all(&revision_cbor).await?;
-        backup_file.write_all(&data_cbor).await?;
-        backup_file.flush().await?;
-        backup_file.sync_all().await?;
-        tokio::fs::rename(&bak_tmp, &bak).await?;
-        *committed = true;
-
-        storage.file.set_len(0).await?;
-        storage.file.seek(SeekFrom::Start(0)).await?;
-        storage.file.write_all(&revision_cbor).await?;
-        storage.file.write_all(&data_cbor).await?;
-        storage.file.flush().await?;
-        storage.file.sync_all().await?;
-        storage.file_cursor = storage.file.stream_position().await?;
-
-        // A leftover backup is recovered on open.
-        let _ = tokio::fs::remove_file(&bak).await;
-
-        Ok(())
+    #[cfg(test)]
+    pub(crate) fn pause_compaction(&mut self, pause: CompactionPause) {
+        self.storage.as_mut().unwrap().compaction_pause = Some(pause);
     }
-    pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
-        use tokio::io::AsyncWriteExt;
 
+    /// Err preserves the prior revision, including after reopening the store.
+    fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
         if (patch.0).0.is_empty() {
             return Ok(None);
         }
 
-        struct TentativeUpdated<'a> {
-            store: &'a mut Store,
-            undo: Option<json_patch::Undo<'a>>,
-        }
-        impl<'a> TentativeUpdated<'a> {
-            fn new(store: &'a mut Store, patch: &'a DiffPatch) -> Result<Self, PatchError> {
-                let undo = json_patch::patch(&mut store.persistent, &*patch)?;
-                store.revision += 1;
-                Ok(Self {
-                    store,
-                    undo: Some(undo),
-                })
+        let bytes = match &mut self.storage {
+            Some(storage) => {
+                if storage.rename_pending {
+                    storage.compact(self.revision, &self.persistent)?;
+                }
+                Some(serde_cbor::to_vec(&patch)?)
+            }
+            None => None,
+        };
+        let undo = json_patch::patch(&mut self.persistent, &patch)?;
+        if let Some((storage, bytes)) = self.storage.as_mut().zip(bytes) {
+            if let Err(error) = storage.append(&bytes) {
+                undo.apply(&mut self.persistent);
+                storage.rollback_append(self.revision, &self.persistent, &error);
+                return Err(error);
             }
         }
-        impl<'a> Drop for TentativeUpdated<'a> {
-            fn drop(&mut self) {
-                if let Some(undo) = self.undo.take() {
-                    undo.apply(&mut self.store.persistent);
-                    self.store.revision -= 1;
-                }
-            }
-        }
+        drop(undo);
 
-        #[cfg(feature = "tracing")]
-        tracing::trace!("Attempting to apply patch: {:?}", patch);
-
-        let mut updated = TentativeUpdated::new(self, &patch)?;
-
-        if let Some(storage) = &mut updated.store.storage {
-            let patch_bin = serde_cbor::to_vec(&*patch)?;
-            if updated.store.revision % 4096 == 0 {
-                let mut committed = false;
-                let res = updated.store.compress(&mut committed).await;
-                if committed {
-                    updated.undo.take();
-                }
-                res?;
-            } else {
-                if storage.file.stream_position().await? != storage.file_cursor {
-                    storage.file.set_len(storage.file_cursor).await?;
-                    storage
-                        .file
-                        .seek(SeekFrom::Start(storage.file_cursor))
-                        .await?;
-                }
-                storage.file.write_all(&patch_bin).await?;
-                storage.file.flush().await?;
-                storage.file.sync_all().await?;
-                storage.file_cursor += patch_bin.len() as u64;
-            }
-        }
-        drop(updated.undo.take());
-        drop(updated);
-
+        self.revision += 1;
         let id = self.revision;
-        let res = Arc::new(Revision { id, patch });
-        self.broadcast.send(&res, &self.persistent);
-
-        Ok(Some(res))
+        if let Some(storage) = self
+            .storage
+            .as_mut()
+            .filter(|_| id % COMPACTION_INTERVAL == 0)
+        {
+            if let Err(_error) = storage.compact(id, &self.persistent) {
+                #[cfg(feature = "tracing")]
+                tracing::error!("Error compacting store: {_error}");
+            }
+        }
+        let revision = Arc::new(Revision { id, patch });
+        self.broadcast.send(&revision, &self.persistent);
+        Ok(Some(revision))
     }
 }
 
 // Iterative drop prevents stack overflow on deeply nested values.
 impl Drop for Store {
     fn drop(&mut self) {
-        if let Some(storage) = &self.storage {
-            if let Ok(mut lock) = OPEN_STORES.lock() {
-                lock.remove(&storage.path);
-            }
-        }
-
         match &self.persistent {
             Value::Array(vec) if !vec.is_empty() => {}
             Value::Object(map) if !map.is_empty() => {}
@@ -406,6 +435,12 @@ impl<T, E> From<Result<(T, Option<Arc<Revision>>), E>> for MutateResult<T, E> {
     }
 }
 
+/// A database shared by cloned handles.
+///
+/// A write that returns `Err` did not commit. File-backed writes that return `Ok`
+/// are durable. Dropping the caller's future does not cancel a dispatched write.
+/// If the store cannot confirm rollback of a failed append, the process stops
+/// without reporting a write result.
 #[derive(Clone)]
 pub struct PatchDb {
     pub(crate) store: Arc<RwLock<Store>>,
@@ -591,19 +626,32 @@ impl PatchDb {
     ) -> Result<T, Error> {
         self.store.read().await.get(ptr)
     }
+    /// Keeps the write lock through persistence and broadcast after caller cancellation.
+    async fn apply_locked(
+        mut store: OwnedRwLockWriteGuard<Store>,
+        patch: DiffPatch,
+    ) -> Result<Option<Arc<Revision>>, Error> {
+        if store.storage.is_none() || (patch.0).0.is_empty() {
+            return store.apply(patch);
+        }
+        match tokio::task::spawn_blocking(move || store.apply(patch)).await {
+            Ok(result) => result,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn put<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
         &self,
         ptr: &JsonPointer<S, V>,
         value: &T,
     ) -> Result<Option<Arc<Revision>>, Error> {
-        let mut store = self.store.write().await;
-        let rev = store.put(ptr, value).await?;
-        Ok(rev)
+        let store = self.store.clone().write_owned().await;
+        let patch = store.diff_at(ptr, &imbl_value::to_value(&value)?);
+        Self::apply_locked(store, patch).await
     }
     pub async fn apply(&self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
-        let mut store = self.store.write().await;
-        let rev = store.apply(patch).await?;
-        Ok(rev)
+        Self::apply_locked(self.store.clone().write_owned().await, patch).await
     }
     pub async fn apply_function<F, T, E>(&self, f: F) -> MutateResult<(Value, T), E>
     where
@@ -611,7 +659,7 @@ impl PatchDb {
         E: From<Error>,
     {
         async {
-            let mut store = self.store.write().await;
+            let store = self.store.clone().write_owned().await;
             let old = store.persistent.clone();
             let (new, res) = std::panic::catch_unwind(move || f(old)).map_err(|e| {
                 Error::Panic(
@@ -621,7 +669,7 @@ impl PatchDb {
                 )
             })??;
             let diff = diff(&store.persistent, &new);
-            let rev = store.apply(diff).await?;
+            let rev = Self::apply_locked(store, diff).await?;
             Ok(((new, res), rev))
         }
         .await
@@ -649,10 +697,10 @@ impl PatchDb {
                             .unwrap_or_else(|_| "UNKNOWN".to_owned()),
                     )
                 })??;
-            let mut store = self.store.write().await;
+            let store = self.store.clone().write_owned().await;
             if old == store.persistent {
                 let diff = diff(&store.persistent, &new);
-                store.apply(diff).await?;
+                Self::apply_locked(store, diff).await?;
                 return Ok((new, res));
             }
         }
