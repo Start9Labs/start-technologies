@@ -65,7 +65,7 @@ async fn find_dnsmasq_conf_dir() -> Result<(String, String), Error> {
     let bytes = uciedit::read_all(Path::new("/etc/config"), &["dhcp", "network"]).await?;
     let arena = uciedit::Arena::new();
     let cfgs = bytes.parse(&arena)?;
-    lan_serving_instance(&cfgs["dhcp"], &cfgs["network"])
+    dnsmasq_serving_interface(&cfgs["dhcp"], &cfgs["network"], crate::lan::LAN_INTERFACE)
         .and_then(|instance| {
             crate::devices::generated_dnsmasq_instance_option("conf-dir")
                 .into_iter()
@@ -81,14 +81,14 @@ async fn find_dnsmasq_conf_dir() -> Result<(String, String), Error> {
 
 /// A `dnsmasq` section as the init script names its instance.
 #[derive(Debug, PartialEq)]
-enum Instance {
+pub(crate) enum DnsmasqInstance {
     Named(String),
     /// libuci names an unnamed section `cfg`, its 1-based position in hex, and a hash.
     Unnamed(usize),
 }
 
-impl Instance {
-    fn names(&self, generated: &str) -> bool {
+impl DnsmasqInstance {
+    pub(crate) fn names(&self, generated: &str) -> bool {
         match self {
             Instance::Named(name) => name == generated,
             Instance::Unnamed(position) => {
@@ -102,49 +102,54 @@ impl Instance {
     }
 }
 
-/// The instance serving the LAN's DHCP pool and DNS. One that lists the LAN
-/// outranks one that serves every interface.
-fn lan_serving_instance(
+pub(crate) fn dhcp_pool<'c, 'a>(
+    dhcp: &'c uciedit::Config<'a>,
+    interface: &str,
+) -> Option<&'c uciedit::Section<'a>> {
+    dhcp.sections
+        .iter()
+        .find(|s| s.ty() == "dhcp" && s.option("interface").as_deref() == Some(interface))
+}
+
+/// An instance listing the interface outranks one serving every interface.
+pub(crate) fn dnsmasq_serving_interface(
     dhcp: &uciedit::Config<'_>,
     network: &uciedit::Config<'_>,
-) -> Option<Instance> {
-    let lan = crate::lan::LAN_INTERFACE;
-    // The init script binds an `interface` entry by network name, else by device.
+    interface: &str,
+) -> Option<DnsmasqInstance> {
+    // OpenWrt resolves an interface entry as a network name or a device.
     let device = network
         .sections
         .iter()
-        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(lan))
-        .and_then(|s| s.option("device").map(|d| d.into_owned()));
-    let is_lan = |entry: &String| entry == lan || device.as_ref() == Some(entry);
-    let bound = dhcp
-        .sections
-        .iter()
-        .find(|s| s.ty() == "dhcp" && s.option("interface").as_deref() == Some(lan))
-        .and_then(|pool| pool.option("instance").map(|i| i.into_owned()));
+        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(interface))
+        .and_then(|s| s.option("device"));
+    let matches_interface =
+        |entry: &String| entry == interface || device.as_deref() == Some(entry.as_str());
+    let bound = dhcp_pool(dhcp, interface)
+        .and_then(|pool| pool.option("instance"))
+        .filter(|instance| !instance.is_empty());
     dhcp.sections
         .iter()
         .enumerate()
         .filter(|(_, s)| {
             s.ty() == "dnsmasq"
-                && !s
-                    .option("disabled")
-                    .is_some_and(|v| matches!(v.as_ref(), "1" | "on" | "true" | "yes" | "enabled"))
+                && s.option("disabled").and_then(|v| uciedit::uci_bool(&v)) != Some(true)
         })
         .filter_map(|(index, s)| {
             let instance = match s.name() {
-                Some(name) => Instance::Named(name.into_owned()),
-                None => Instance::Unnamed(index + 1),
+                Some(name) => DnsmasqInstance::Named(name.into_owned()),
+                None => DnsmasqInstance::Unnamed(index + 1),
             };
             if bound.as_deref().is_some_and(|bound| !instance.names(bound)) {
                 return None;
             }
-            if s.words("notinterface").iter().any(is_lan) {
+            if s.words("notinterface").iter().any(matches_interface) {
                 return None;
             }
             let listed = s.words("interface");
             match listed.is_empty() {
                 true => Some((1, instance)),
-                false => listed.iter().any(is_lan).then_some((0, instance)),
+                false => listed.iter().any(matches_interface).then_some((0, instance)),
             }
         })
         .min_by_key(|(rank, _)| *rank)
@@ -504,11 +509,12 @@ mod tests {
     const NETWORK: &str =
         "config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n";
 
-    fn serving(dhcp: &str) -> Option<Instance> {
+    fn serving(dhcp: &str) -> Option<DnsmasqInstance> {
         let arena = uciedit::Arena::new();
-        lan_serving_instance(
+        dnsmasq_serving_interface(
             &uciedit::Config::parse_str(&arena, dhcp).unwrap(),
             &uciedit::Config::parse_str(&arena, NETWORK).unwrap(),
+            crate::lan::LAN_INTERFACE,
         )
     }
 
@@ -520,7 +526,7 @@ mod tests {
                  config dnsmasq 'main'\n\tlist interface 'br-lan'\n\n\
                  config dhcp 'lan'\n\toption interface 'lan'\n"
             ),
-            Some(Instance::Named("main".into()))
+            Some(DnsmasqInstance::Named("main".into()))
         );
         assert_eq!(
             serving(
@@ -539,10 +545,10 @@ mod tests {
              config dhcp 'wan'\n\toption interface 'wan'\n\toption ignore '1'\n",
         )
         .unwrap();
-        assert_eq!(instance, Instance::Unnamed(1));
+        assert_eq!(instance, DnsmasqInstance::Unnamed(1));
         assert!(instance.names("cfg01411c"));
         assert!(!instance.names("cfg02411c"));
-        assert!(Instance::Unnamed(0x100).names("cfg100abcd"));
+        assert!(DnsmasqInstance::Unnamed(0x100).names("cfg100abcd"));
     }
 
     #[test]
@@ -554,7 +560,7 @@ mod tests {
                  config dnsmasq 'dns_lan'\n\tlist interface 'lan'\n\n\
                  config dhcp 'lan'\n\toption interface 'lan'\n"
             ),
-            Some(Instance::Named("dns_lan".into()))
+            Some(DnsmasqInstance::Named("dns_lan".into()))
         );
     }
 
@@ -573,7 +579,7 @@ mod tests {
         ] {
             assert_eq!(
                 serving(dhcp),
-                Some(Instance::Named("main".into())),
+                Some(DnsmasqInstance::Named("main".into())),
                 "{dhcp}"
             );
         }

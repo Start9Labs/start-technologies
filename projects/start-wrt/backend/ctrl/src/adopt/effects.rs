@@ -4,13 +4,14 @@ use std::path::Path;
 
 use super::{AdoptReport, OWNED_SMARTDNS_INIT};
 
-/// The changes `reconcile_after_adopt` and the daemon make on every adopted router.
 const ALWAYS: &[(&str, &str)] = &[
     (
         "dhcp",
         "LAN DNS and DHCP move to a new dnsmasq instance, 'dns_lan', that StartWRT rebuilds at \
          every boot; settings on your existing dnsmasq instance, such as upstream servers, \
-         rebind exceptions and drop-in files, stop applying to LAN devices",
+         rebind exceptions and drop-in files, stop applying to LAN devices. Compatible IPv4 \
+         leases from the previous LAN DHCP server are carried over when available, unless the \
+         LAN address changes",
     ),
     (
         "dhcp",
@@ -50,6 +51,10 @@ const ALWAYS: &[(&str, &str)] = &[
     (
         "usb",
         "USB Ethernet adapters and tethered phones join the LAN when plugged in",
+    ),
+    (
+        "system",
+        "the first adoption's outcome is recorded in Activity after configuration is written",
     ),
 ];
 

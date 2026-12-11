@@ -2653,8 +2653,12 @@ snapshot taken at install up to date (every saved file but `uhttpd` and `luci`),
 applies the migrations a removed install's record leaves pending (reloading
 network, firewall, dnsmasq and odhcpd when any applied), establishes the Admin
 profile and its DNS forwarding with checked firewall and dnsmasq reloads, and
-records the opt-in (`startwrt.install.adopted`) last. The daemon then runs
-the boot reconcilers it skipped and leaves guest mode — `setup.status.guest`
+records the opt-in (`startwrt.install.adopted`) last. Before any reload, first
+adoption seeds a missing `dns_lan` lease file with compatible IPv4 leases from
+the old LAN's running dnsmasq instance when its lease file is readable and the
+LAN address stays the same. After the configuration is written, the first
+apply's outcome goes to Activity. The daemon then runs the boot reconcilers
+it skipped and leaves guest mode — `setup.status.guest`
 turns false — **without restarting**, so the response arrives. A client that
 loses its connection mid-apply reads the outcome from `setup.status`.
 

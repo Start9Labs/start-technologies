@@ -243,6 +243,8 @@ const POLL_INTERVAL_MS = 3000
 
     footer span {
       display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
       gap: 0.5rem;
       margin-inline-start: auto;
     }
