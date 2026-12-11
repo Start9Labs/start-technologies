@@ -79,7 +79,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 
 ## WAN Blackout
 
-Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. Connections already open when a window starts, such as a stream or a call, continue until they close. Wi-Fi connectivity and LAN access are unaffected. Outside of these windows, the profile's normal WAN access rules apply.
+Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. A block window does not interrupt connections that are already open, such as a stream or a call. Outside of these windows, the profile's normal WAN access rules apply.
 
 WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** button on the **WAN / Internet** tab of the profile create/edit dialog (see [Creating a Profile](#creating-a-profile)). The dialog has its own Cancel and Save buttons — save it to keep your windows, then save the profile to apply them.
 
@@ -92,13 +92,13 @@ WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** 
 
 1. Multiple block windows per day are supported.
 
-Overlapping windows are rejected when you save. A schedule that covers the entire week with no gap is also rejected — the system needs at least one boundary to toggle WAN access on and off.
+Overlapping windows are rejected when you save. A schedule that covers the entire week with no gap is also rejected — the system needs at least one boundary to apply and lift the block.
 
 > [!TIP]
 > Click a window once to edit it. Removing a window does not ask for confirmation.
 
 > [!NOTE]
-> WAN Blackout blocks Internet access, not LAN access. Devices can still reach LAN resources during blocked periods according to the profile's LAN access setting. For disabling the Wi-Fi radio itself on a schedule (affecting all Wi-Fi devices), use [Wi-Fi Blackout](wifi-schedules.md).
+> Devices stay connected to Wi-Fi and can still reach local resources directly, subject to the profile's LAN access rules. Access through the router's public address follows the [published port rules](published-ports.md). To turn off the Wi-Fi radio itself on a schedule, use [Wi-Fi Blackout](wifi-schedules.md).
 
 ## Example Profiles
 
