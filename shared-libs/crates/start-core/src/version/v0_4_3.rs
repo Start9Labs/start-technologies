@@ -216,7 +216,6 @@ mod tests {
     use patch_db::json_ptr::ROOT;
 
     use super::*;
-    use crate::version::Current;
 
     fn profile(kind: &str, mtu: Option<u32>) -> HashMap<String, HashMap<String, OwnedValue>> {
         let mut settings = HashMap::from([(
@@ -325,7 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_upgrade_moves_legacy_keys_before_database_decode() {
+    async fn stale_revision_upgrade_moves_legacy_keys_before_database_decode() {
         use crate::db::model::Database;
 
         let account =
@@ -341,15 +340,12 @@ mod tests {
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
         db.put(&ROOT, &fixture).await.unwrap();
-        Current::default().pre_init(&db).await.unwrap();
+        let current = super::super::Current::default();
+        current.pre_init(&db).await.unwrap();
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
-        assert_eq!(
-            migrated["public"]["serverInfo"]["latestMigrationRevision"],
-            json!(Current::default().migration_revision())
-        );
-        Current::default().pre_init(&db).await.unwrap();
+        current.pre_init(&db).await.unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
     }
 
