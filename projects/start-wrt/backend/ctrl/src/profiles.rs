@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
@@ -544,63 +544,80 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
 }
 
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
+    let (changed, interfaces) = rewrite_dns_forwarding_at(&ctx.uci_root()).await?;
+    if changed && ctx.effectful() {
+        prepare_dnsmasq_reload(&interfaces).await?;
+        crate::devices::reload_dnsmasq();
+    }
+    Ok(())
+}
+
+/// Reloads the firewall and dnsmasq even when the config was already current.
+pub(crate) async fn establish_dns_forwarding(uci_root: &Path) -> Result<(), Error> {
+    let (_, interfaces) = rewrite_dns_forwarding_at(uci_root).await?;
+    prepare_dnsmasq_reload(&interfaces).await?;
+    crate::devices::reload_dnsmasq_checked().await
+}
+
+async fn prepare_dnsmasq_reload(interfaces: &[String]) -> Result<(), Error> {
+    for interface in interfaces {
+        crate::dns_inject::ensure_hosts_file(interface).await;
+    }
+    crate::published_ports::reload_firewall_wait().await
+}
+
+/// Whether the write changed anything, and every profile interface.
+async fn rewrite_dns_forwarding_at(uci_root: &Path) -> Result<(bool, Vec<String>), Error> {
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(
-            ctx.uci_root(),
+            uci_root,
             &arena,
             &["startwrt", "network", "dhcp", "firewall"],
         )
         .await?;
         let before = dns_forwarding_snapshot(&cfgs);
         rewrite_all_dns_forwarding(&mut cfgs)?;
-        if dns_forwarding_snapshot(&cfgs) == before {
-            return Ok(());
-        }
         let interfaces: Vec<String> = cfgs["startwrt"]
             .sections
             .iter()
             .filter_map(|s| s.get::<UciProfile>().ok())
             .map(|p| p.interface)
             .collect();
-        match dump_all(ctx.uci_root(), cfgs).await {
+        if dns_forwarding_snapshot(&cfgs) == before {
+            return Ok((false, interfaces));
+        }
+        match dump_all(uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
             }
             Err(err) => return Err(err.into()),
-            Ok(()) => {
-                if ctx.effectful() {
-                    for interface in &interfaces {
-                        crate::dns_inject::ensure_hosts_file(interface).await;
-                    }
-                    crate::published_ports::reload_firewall_wait().await?;
-                    crate::devices::reload_dnsmasq();
-                }
-                return Ok(());
-            }
+            Ok(()) => return Ok((true, interfaces)),
         }
     }
 }
 
-/// Ignores section order.
 fn dns_forwarding_snapshot(cfgs: &Configs) -> [Vec<String>; 2] {
-    ["dhcp", "firewall"].map(|name| {
-        let mut sections: Vec<String> = cfgs[name]
-            .sections
-            .iter()
-            .map(|section| {
-                section
-                    .lines
-                    .iter()
-                    .filter(|line| !matches!(line, Line::Empty))
-                    .map(|line| format!("{line}\n"))
-                    .collect()
-            })
-            .collect();
-        sections.sort();
-        sections
-    })
+    ["dhcp", "firewall"].map(|name| sections_snapshot(&cfgs[name]))
+}
+
+/// Ignores section order and blank lines.
+pub(crate) fn sections_snapshot(config: &uciedit::Config<'_>) -> Vec<String> {
+    let mut sections: Vec<String> = config
+        .sections
+        .iter()
+        .map(|section| {
+            section
+                .lines
+                .iter()
+                .filter(|line| !matches!(line, Line::Empty))
+                .map(|line| format!("{line}\n"))
+                .collect()
+        })
+        .collect();
+    sections.sort();
+    sections
 }
 
 /// Rewrite the DNS-Override DNAT redirect rule for a single profile.
@@ -637,12 +654,17 @@ fn reconcile_dns_redirect(
 
 /// Every firewall section a profile generates is named with this prefix; a
 /// profile save leaves sections without it in place.
-fn owned_prefix(interface: &str) -> String {
+pub(crate) fn owned_prefix(interface: &str) -> String {
     format!("profile_{interface}_")
 }
 
 fn owned_name(interface: &str, role: &str) -> String {
     format!("{}{role}", owned_prefix(interface))
+}
+
+/// Stock forwarding must use this name once the profile owns WAN access.
+pub(crate) fn wan_forwarding_name(interface: &str) -> String {
+    owned_name(interface, "wan")
 }
 
 fn zone_of<'z>(
@@ -722,8 +744,16 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     Ok(())
 }
 
+pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
+    format!("dns_{interface}")
+}
+
+pub(crate) fn dnsmasq_leasefile(interface: &str) -> String {
+    format!("/tmp/dhcp.leases.{}", dnsmasq_section_name(interface))
+}
+
 pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> Result<(), Error> {
-    let section_name = format!("dns_{}", profile.id.interface);
+    let section_name = dnsmasq_section_name(&profile.id.interface);
 
     // Remove any existing per-profile dnsmasq section
     cfgs["dhcp"]
@@ -791,7 +821,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             cachesize: Some("1000".to_string()),
             ednspacket_max: Some("1232".to_string()),
             localuse: Some("0".to_string()),
-            leasefile: Some(format!("/tmp/dhcp.leases.{}", section_name)),
+            leasefile: Some(dnsmasq_leasefile(&profile.id.interface)),
             domain: Some("lan".to_string()),
             expandhosts: Some("1".to_string()),
             boguspriv: filter_private,
@@ -1150,7 +1180,7 @@ fn delete_config(
     });
 
     // Remove per-profile dnsmasq section
-    let dns_section_name = format!("dns_{}", id.interface);
+    let dns_section_name = dnsmasq_section_name(&id.interface);
     cfgs["dhcp"]
         .sections
         .retain(|s| s.name().as_deref() != Some(dns_section_name.as_str()));
@@ -1289,9 +1319,10 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+    let _ = crate::run_quiet_async(
+        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+    )
+    .await;
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
             .await;
@@ -1339,9 +1370,10 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/smartdns").arg("restart"))
-            .await;
+    let _ = crate::run_quiet_async(
+        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+    )
+    .await;
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
             .await;
@@ -1623,6 +1655,21 @@ pub(crate) fn get_lan_ip(cfgs: &uciedit::Configs) -> Option<Ipv4Addr> {
     None
 }
 
+/// The LAN's address, else the factory default.
+pub(crate) async fn read_lan_ip(uci_root: &Path) -> Ipv4Addr {
+    configured_lan_ip(uci_root)
+        .await
+        .unwrap_or(Ipv4Addr::new(192, 168, 0, 1))
+}
+
+/// `None` when the LAN is addressed by DHCP or absent.
+pub(crate) async fn configured_lan_ip(uci_root: &Path) -> Option<Ipv4Addr> {
+    let bytes = uciedit::read_all(uci_root, &["network"]).await.ok()?;
+    let arena = uciedit::Arena::new();
+    let cfgs = bytes.parse(&arena).ok()?;
+    get_lan_ip(&cfgs)
+}
+
 fn set_config<C: CtrlContext>(
     ctx: C,
     cfgs: &mut Configs,
@@ -1700,15 +1747,14 @@ fn set_config<C: CtrlContext>(
         &profile.lan_access,
         profile.access_to_new_profiles,
     )?;
+    if profile.owns_lan {
+        crate::lan::move_router_lan_record(cfgs, profile.gateway_ip);
+    }
     let found_bridge = find_lan_bridge(cfgs)?.map(|dev| dev.name);
-    let mut all_interfaces = BTreeSet::<String>::new();
     let mut found_interface = false;
     for section in &mut cfgs["network"].sections {
         if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
             let Some(name) = section.name() else { continue };
-            if iface.proto == InterfaceProto::STATIC {
-                all_interfaces.insert(name.to_string());
-            }
             if name == profile.id.interface {
                 if let Some(ref mut old) = old_state {
                     old.gateway_ip = iface.ipv4();
@@ -1772,7 +1818,7 @@ fn set_config<C: CtrlContext>(
             )?;
         }
     }
-    rewrite_firewall(&ctx, cfgs, &profile, &all_interfaces, &[], false)?;
+    rewrite_firewall(&ctx, cfgs, &profile, &[], false)?;
     rewrite_dhcp(&ctx, cfgs, &profile)?;
     rewrite_dns_forwarding(cfgs, &profile)?;
     rewrite_routing(&ctx, cfgs, &profile)?;
@@ -1795,23 +1841,39 @@ pub(crate) fn reapply_profile_config<C: CtrlContext>(
     query: ProfileIdOpt,
 ) -> Result<(), Error> {
     let profile = get_config(ctx.clone(), cfgs, query)?;
-    let all_interfaces: BTreeSet<String> = cfgs["network"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let ni = s.get::<NetworkInterface>().ok()?;
-            if ni.proto == InterfaceProto::STATIC {
-                Some(s.name()?.to_string())
-            } else {
-                None
-            }
-        })
-        .collect();
-    rewrite_firewall(ctx, cfgs, &profile, &all_interfaces, &[], false)?;
+    rewrite_firewall(ctx, cfgs, &profile, &[], false)?;
     rewrite_dhcp(ctx, cfgs, &profile)?;
     rewrite_dns_forwarding(cfgs, &profile)?;
     rewrite_routing(ctx, cfgs, &profile)?;
     Ok(())
+}
+
+/// Restores saved WAN policy without changing LAN-to-LAN permissions.
+pub(crate) fn rewrite_admin_egress<C: CtrlContext>(
+    ctx: &C,
+    cfgs: &mut Configs,
+    lan_zone: &str,
+) -> Result<Profile, Error> {
+    let query = ProfileIdOpt {
+        fullname: None,
+        interface: Some(crate::lan::LAN_INTERFACE.into()),
+        vlan_tag: None,
+    };
+    let profile = get_config(ctx.clone(), cfgs, query)?;
+    let interface = &profile.id.interface;
+    let outbound_zone = resolve_outbound_zone(&profile.outbound);
+    let forwarding = profile_wan_forwarding(&profile, lan_zone, &outbound_zone);
+    reconcile_owned(
+        &mut cfgs["firewall"],
+        &wan_forwarding_name(interface),
+        forwarding.as_slice(),
+    )?;
+    reconcile_profile_wan_rules(&mut cfgs["firewall"], &profile, lan_zone, &outbound_zone)?;
+    rewrite_routing(ctx, cfgs, &profile)?;
+    let firewall = &mut cfgs["firewall"];
+    retarget_active_blackout(firewall, interface, lan_zone, &outbound_zone);
+    crate::published_ports::sync_hairpin(firewall, &ctx.wan_ipv4_addrs())?;
+    Ok(profile)
 }
 
 #[instrument(skip_all)]
@@ -1947,7 +2009,6 @@ fn create_config(
             ));
         }
     }
-    let mut all_interfaces = BTreeSet::<String>::new();
     let mut existing_tags = BTreeSet::new();
     for section in &cfgs["network"].sections {
         match &*section.ty() {
@@ -1958,11 +2019,6 @@ fn create_config(
                         eyre!("interface name conflict: {interface}"),
                         ErrorKind::InterfaceNameConflict,
                     ));
-                }
-                if let Ok(iface) = section.get::<NetworkInterface>() {
-                    if iface.proto == InterfaceProto::STATIC {
-                        all_interfaces.insert(name.to_string());
-                    }
                 }
             }
             NetworkBridgeVlan::TY => {
@@ -2147,7 +2203,7 @@ fn create_config(
         persist_lan_access(cfgs, &other.id, &other.lan_access, true)?;
         wants_access.push(other.id);
     }
-    rewrite_firewall(&ctx, cfgs, &profile, &all_interfaces, &wants_access, true)?;
+    rewrite_firewall(&ctx, cfgs, &profile, &wants_access, true)?;
     rewrite_dhcp(&ctx, cfgs, &profile)?;
     rewrite_dns_forwarding(cfgs, &profile)?;
     rewrite_routing(&ctx, cfgs, &profile)?;
@@ -2161,11 +2217,13 @@ fn rewrite_firewall(
     ctx: &impl CtrlContext,
     cfgs: &mut Configs,
     profile: &Profile,
-    all_interfaces: &BTreeSet<String>,
     wants_access: &[ProfileId],
     remake_zone: bool,
 ) -> Result<(), Error> {
-    // Make sure the required zones exist
+    let profile_interfaces: BTreeSet<_> = list_config(ctx.clone(), cfgs)?
+        .into_iter()
+        .map(|id| id.interface)
+        .collect();
     let mut found_wan = false;
     let mut this_zone_name = format!("vlan_{}", profile.id.interface);
     let mut all_zones = BTreeMap::new();
@@ -2184,7 +2242,7 @@ fn rewrite_firewall(
                     this_zone_name = zone.name.clone();
                     existing_zone_index = Some(index);
                 }
-                if all_interfaces.contains(&zone_interface) {
+                if profile_interfaces.contains(&zone_interface) {
                     all_zones.insert(zone_interface, zone.name.clone());
                 }
             }
@@ -2224,7 +2282,7 @@ fn rewrite_firewall(
     let outbound_zone = resolve_outbound_zone(&profile.outbound);
 
     let interface = &profile.id.interface;
-    let fullname = profile.id.fullname.replace(" ", "-");
+    let fullname = firewall_profile_label(&profile.id);
 
     // The schedule evaluator re-adds a blackout rule toward the new egress.
     let schedule_rule = format!("{SCHEDULE_RULE_PREFIX}{interface}");
@@ -2288,15 +2346,11 @@ fn rewrite_firewall(
     // dedicated wan-egress zone with masq6=1, mirroring ensure_vpn_outbound_zone).
     // Today v6 internet for non-admin profiles works only via a GUA (larger ISP
     // delegation) or VPN egress (masq6 on the vpn_<X> zone).
-    if !matches!(profile.wan_access, WanAccess::None) {
-        forwardings.push((
-            owned_name(interface, "wan"),
-            FirewallForwarding {
-                src: this_zone_name.clone(),
-                dest: outbound_zone.clone(),
-            },
-        ));
-    }
+    forwardings.extend(profile_wan_forwarding(
+        profile,
+        &this_zone_name,
+        &outbound_zone,
+    ));
     // Forwardings keep their places; fw4 applies them in any order.
     forwardings.sort_by_cached_key(|(name, _)| {
         cfgs["firewall"]
@@ -2323,10 +2377,48 @@ fn rewrite_firewall(
         )?;
     }
 
+    reconcile_profile_wan_rules(
+        &mut cfgs["firewall"],
+        profile,
+        &this_zone_name,
+        &outbound_zone,
+    )?;
+    crate::published_ports::sync_hairpin(&mut cfgs["firewall"], &ctx.wan_ipv4_addrs())?;
+    Ok(())
+}
+
+fn profile_wan_forwarding(
+    profile: &Profile,
+    src_zone: &str,
+    outbound_zone: &str,
+) -> Option<(String, FirewallForwarding)> {
+    (!matches!(profile.wan_access, WanAccess::None)).then(|| {
+        (
+            wan_forwarding_name(&profile.id.interface),
+            FirewallForwarding {
+                src: src_zone.into(),
+                dest: outbound_zone.into(),
+            },
+        )
+    })
+}
+
+fn firewall_profile_label(id: &ProfileId) -> String {
+    id.fullname.replace(' ', "-")
+}
+
+fn reconcile_profile_wan_rules(
+    firewall: &mut uciedit::Config<'_>,
+    profile: &Profile,
+    src_zone: &str,
+    outbound_zone: &str,
+) -> Result<(), Error> {
+    let interface = &profile.id.interface;
+    let fullname = firewall_profile_label(&profile.id);
     let wan_rule = |name: String, dest_ip: Option<&String>, target| FirewallRule {
         name,
-        src: this_zone_name.clone(),
-        dest: Some(outbound_zone.clone()),
+        src: src_zone.into(),
+        dest: Some(outbound_zone.into()),
         dest_ip: dest_ip.cloned(),
         proto: vec!["all".into()],
         target,
@@ -2368,17 +2460,36 @@ fn rewrite_firewall(
             }
         }
     }
-    reconcile_owned(
-        &mut cfgs["firewall"],
-        &owned_name(interface, "wan_"),
-        &wan_rules,
-    )?;
+    reconcile_owned(firewall, &owned_name(interface, "wan_"), &wan_rules)
+}
 
-    // The forwardings and egress rules just changed; every hairpin
-    // projection is derived from them.
-    crate::published_ports::sync_hairpin(&mut cfgs["firewall"], &ctx.wan_ipv4_addrs())?;
+/// A restored blackout precedes the profile's destination rules.
+fn retarget_active_blackout(
+    firewall: &mut uciedit::Config<'_>,
+    interface: &str,
+    src_zone: &str,
+    outbound_zone: &str,
+) {
+    let schedule = format!("{SCHEDULE_RULE_PREFIX}{interface}");
+    let Some(index) = firewall
+        .sections
+        .iter()
+        .position(|s| s.name().as_deref() == Some(schedule.as_str()))
+    else {
+        return;
+    };
+    let rule = &mut firewall.sections[index];
+    rule.set_option("src", src_zone);
+    rule.set_option("dest", outbound_zone);
 
-    Ok(())
+    let prefix = owned_name(interface, "wan_");
+    if let Some(before) = firewall.sections[..index]
+        .iter()
+        .position(|s| s.ty() == "rule" && s.name().is_some_and(|n| n.starts_with(&prefix)))
+    {
+        let rule = firewall.sections.remove(index);
+        firewall.sections.insert(before, rule);
+    }
 }
 
 pub(crate) fn is_ipv6_enabled(cfgs: &Configs) -> bool {
@@ -3226,53 +3337,57 @@ impl Lookup {
     }
 }
 
-/// Bootstrap the default Admin security profile on first boot.
-///
-/// Registers the existing LAN infrastructure (network interface, firewall zone,
-/// DHCP server) as the "Admin" profile in the `startwrt` UCI config. This is a
-/// lightweight operation — it only writes the `startwrt` config entry and does
-/// not create VLANs, bridge-vlans, or modify network topology.
-///
-/// Idempotent: returns `Ok(())` immediately if a LAN owner profile already exists.
-pub async fn bootstrap_admin_profile(uci_root: &str) -> Result<(), Error> {
+/// Recognizes the LAN owner even when a typed read would fail.
+fn owns_admin_lan(section: &Section<'_>) -> bool {
+    section.ty() == UciProfile::TY
+        && (section.name().as_deref() == Some(crate::lan::LAN_INTERFACE)
+            || section.lines.iter().any(|line| {
+                matches!(line, Line::Option { option, value, .. }
+                    if option.as_str() == "interface"
+                        && value.as_str() == crate::lan::LAN_INTERFACE)
+            }))
+}
+
+fn default_admin_profile() -> UciProfile {
+    UciProfile {
+        fullname: "Admin".into(),
+        interface: crate::lan::LAN_INTERFACE.into(),
+        vlan_tag: 1,
+        outbound: Some(DEFAULT_WAN_ZONE.into()),
+        access_to_new_profiles: true,
+        lan_access: Some(LanAccessMode::All),
+        lan_access_list: Vec::new(),
+        wan_access: Some("all".into()),
+        wan_access_list: Vec::new(),
+        dns_override: Vec::new(),
+        wan_schedule: Vec::new(),
+    }
+}
+
+/// Whether stock forwarding alone implements the Admin profile's WAN policy.
+pub(crate) fn admin_allows_unrestricted_wan(startwrt: &uciedit::Config<'_>) -> Result<bool, Error> {
+    let profile = match startwrt
+        .sections
+        .iter()
+        .find(|section| owns_admin_lan(section))
+    {
+        Some(section) => section.get::<UciProfile>()?,
+        None => default_admin_profile(),
+    };
+    let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
+    Ok(outbound == DEFAULT_WAN_ZONE && matches!(profile.wan_access(), WanAccess::All))
+}
+
+/// Registers the LAN as Admin in `startwrt` alone. An existing LAN owner stays unchanged.
+pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let uci_root = uci_root.as_ref();
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root, &arena, &["startwrt"]).await?;
-
-    // Read without the typed reader, which a hand-edited owner would fail.
-    let owns_lan = |section: &uciedit::Section| {
-        section.ty() == UciProfile::TY
-            && (section.name().as_deref() == Some(crate::lan::LAN_INTERFACE)
-                || section.lines.iter().any(|line| {
-                    matches!(line, Line::Option { option, value, .. }
-                        if option.as_str() == "interface"
-                            && value.as_str() == crate::lan::LAN_INTERFACE)
-                }))
-    };
-    if cfgs["startwrt"].sections.iter().any(owns_lan) {
+    if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-
-    // Register the existing LAN as the Admin profile
-    cfgs["startwrt"].append(
-        &UciProfile {
-            fullname: "Admin".into(),
-            interface: "lan".into(),
-            vlan_tag: 1,
-            outbound: Some("wan".into()),
-            access_to_new_profiles: true,
-            lan_access: Some(LanAccessMode::All),
-            lan_access_list: Vec::new(),
-            wan_access: Some("all".into()),
-            wan_access_list: Vec::new(),
-            dns_override: Vec::new(),
-            wan_schedule: Vec::new(),
-        },
-        Some("lan"),
-    )?;
-
-    // Write default preferences so the frontend has values on first load
+    cfgs["startwrt"].append(&default_admin_profile(), Some(crate::lan::LAN_INTERFACE))?;
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
-
     dump_all(uci_root, cfgs).await?;
     Ok(())
 }
@@ -3388,7 +3503,7 @@ pub(crate) fn name_profile_firewall_sections(cfgs: &mut Configs) -> Result<bool,
                 continue;
             };
             if fwd.dest == *egress {
-                owned_name(interface, "wan")
+                wan_forwarding_name(interface)
             } else if fwd.dest != fwd.src
                 && (fwd.dest == DEFAULT_WAN_ZONE
                     || fwd.dest.starts_with("vpn_")
@@ -8227,7 +8342,7 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
-    async fn lan_access_all_keeps_access_to_new_profiles() {
+    async fn lan_access_all_reaches_new_profiles_but_not_unmanaged_zones() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
@@ -8239,6 +8354,28 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
+
+        cfgs["network"]
+            .append(
+                &NetworkInterface {
+                    device: "br-lan.20".into(),
+                    proto: InterfaceProto::STATIC,
+                    ipaddr: Some(Ipv4Addr::new(192, 168, 20, 1).into()),
+                    ..Default::default()
+                },
+                Some("office"),
+            )
+            .unwrap();
+        cfgs["firewall"]
+            .append(
+                &FirewallZone {
+                    name: "office".into(),
+                    network: vec!["office".into()],
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
 
         let guest_all = Profile {
             id: ProfileIdOpt {
@@ -8294,8 +8431,11 @@ config dhcp 'guest'
         let mut guest_reaches_third = false;
         cfgs["firewall"]
             .each::<FirewallForwarding, Error>(|_, FirewallForwarding { src, dest }| {
-                if src == "vlan_guest" && dest == third_zone {
-                    guest_reaches_third = true;
+                if src == "vlan_guest" {
+                    assert_ne!(dest, "office");
+                    if dest == third_zone {
+                        guest_reaches_third = true;
+                    }
                 }
             })
             .unwrap();
@@ -9101,6 +9241,36 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn readdressing_the_admin_profile_moves_the_router_lan_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        append(
+            dir.path(),
+            "dhcp",
+            "\nconfig domain 'startwrt_router_lan'\n\toption name 'router.lan'\n\toption ip '192.168.1.1'\n",
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        let moved = Profile {
+            gateway_ip: Ipv4Addr::new(192, 168, 7, 1),
+            ..admin_profile(WanAccess::None)
+        };
+        set_config(ctx.clone(), &mut cfgs, &moved).unwrap();
+
+        let dhcp = cfgs["dhcp"].dump_str();
+        assert!(dhcp.contains("option ip '192.168.7.1'"), "{dhcp}");
+        assert!(!dhcp.contains("option ip '192.168.1.1'"), "{dhcp}");
+    }
+
+    #[tokio::test]
     async fn profile_save_keeps_sections_added_in_luci() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
@@ -9575,5 +9745,82 @@ config profile guest
         assert_eq!(admin_wan(&cfgs), 1);
         set_config(ctx.clone(), &mut cfgs, &admin_profile(WanAccess::None)).unwrap();
         assert_eq!(admin_wan(&cfgs), 0);
+    }
+
+    #[tokio::test]
+    async fn lan_access_all_on_the_image_reaches_every_other_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let shipped = include_str!("../../firstboot_config/network");
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            format!(
+                "{}\n{network}\nconfig interface 'wan'\n\toption device 'eth1'\n\toption proto 'static'\n\toption ipaddr '203.0.113.2/24'\n",
+                &shipped[..shipped.find("config globals").unwrap()],
+            ),
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+        let third = create_config(
+            ctx.clone(),
+            &mut cfgs,
+            &third_profile(),
+            Some("third".into()),
+        )
+        .unwrap();
+
+        let profiles: BTreeSet<_> = list_config(ctx.clone(), &cfgs)
+            .unwrap()
+            .into_iter()
+            .map(|id| id.interface)
+            .collect();
+        for section in &cfgs["network"].sections {
+            let (Ok(iface), Some(name)) = (section.get::<NetworkInterface>(), section.name())
+            else {
+                continue;
+            };
+            let zone = find_zone_for_interface(&cfgs, &name);
+            if iface.proto == InterfaceProto::STATIC
+                && zone != DEFAULT_WAN_ZONE
+                && cfgs["firewall"]
+                    .sections
+                    .iter()
+                    .any(|s| s.get::<FirewallZone>().is_ok_and(|z| z.name == zone))
+            {
+                assert!(profiles.contains(&*name), "{name} has a zone");
+            }
+        }
+
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &Profile {
+                lan_access: LanAccess::All,
+                ..admin_profile(WanAccess::All)
+            },
+        )
+        .unwrap();
+        let mut reached: Vec<_> = forwardings(&cfgs)
+            .into_iter()
+            .filter(|(src, _)| src == "lan")
+            .map(|(_, dest)| dest)
+            .collect();
+        reached.sort();
+        let mut expected = vec![
+            "vlan_guest".to_string(),
+            find_zone_for_interface(&cfgs, &third.interface),
+            DEFAULT_WAN_ZONE.to_string(),
+        ];
+        expected.sort();
+        assert_eq!(reached, expected);
     }
 }

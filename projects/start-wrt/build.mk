@@ -82,6 +82,49 @@ start-wrt-rpc-bindings-check: node_modules/.package-lock.json
 		exit 1; \
 	fi
 
+# --- aarch64 binary + apk package for stock OpenWrt ---
+STARTWRT_AARCH64_BIN := target/aarch64-unknown-linux-musl/$(PROFILE)/startwrt
+
+.PHONY: start-wrt-aarch64
+start-wrt-aarch64: $(STARTWRT_AARCH64_BIN)
+
+$(STARTWRT_AARCH64_BIN): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock $(STARTWRT_WEB_DIST) \
+	$(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh)
+	ARCH=aarch64 RUST_ARCH=aarch64 PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
+	@touch $(STARTWRT_AARCH64_BIN)
+
+# The SDK workspace in $(STARTWRT_DIR)/sdk/ is disposable, like openwrt/.
+# apk installs a package labelled with the architecture in the router's /etc/apk/arch.
+STARTWRT_APK_ARCHES := aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_generic
+STARTWRT_APK_PREFIX := results/startwrt-$(STARTWRT_VERSION)-$(STARTWRT_SHORT_HASH)_
+STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
+
+.PHONY: start-wrt-apk
+start-wrt-apk: $(STARTWRT_APKS)
+$(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(call ls-files, $(STARTWRT_DIR)/package) \
+		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
+		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
+	STARTWRT_PREBUILT=$(STARTWRT_AARCH64_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
+		STARTWRT_PKGARCHES="$(STARTWRT_APK_ARCHES)" OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
+		./$(STARTWRT_DIR)/build/build-apk.sh
+
+STARTWRT_REMOTE_APK_ARCH = $$(ssh $(STARTWRT_REMOTE) cat /etc/apk/arch)
+
+.PHONY: start-wrt-apk-remote
+start-wrt-apk-remote:
+	@[ "$(origin STARTWRT_REMOTE)" != file ] || { \
+		echo "ERROR: start-wrt-apk-update needs STARTWRT_REMOTE=root@<stock OpenWrt router>" >&2; exit 1; }
+	@arch=$(STARTWRT_REMOTE_APK_ARCH) || { \
+		echo "ERROR: $(STARTWRT_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
+	case " $(STARTWRT_APK_ARCHES) " in *" $$arch "*) ;; *) \
+		echo "ERROR: no StartWRT package is built for $(STARTWRT_REMOTE) ($$arch)" >&2; exit 1 ;; esac
+
+# A sideloaded build is unsigned, and stock dropbear speaks scp's legacy protocol alone.
+.PHONY: start-wrt-apk-update
+start-wrt-apk-update: start-wrt-apk-remote $(STARTWRT_APKS)
+	scp -O $(STARTWRT_APK_PREFIX)$(STARTWRT_REMOTE_APK_ARCH).apk $(STARTWRT_REMOTE):/tmp/startwrt.apk
+	ssh $(STARTWRT_REMOTE) 'apk add --allow-untrusted /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
+
 $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC) $(IMMUTABLE_ASSETS_GENERATOR) .angular/.updated $(STARTWRT_WEB_CONFIG)
 	npm --prefix . run build:wrt
 	touch $(STARTWRT_WEB_DIST)
@@ -111,8 +154,8 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 .PHONY: start-wrt-stage
 start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
 $(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
-		$(STARTWRT_DIR)/build/stage-files.sh
+		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) \
+		$(call ls-files, $(STARTWRT_DIR)/backend/nftables) $(STARTWRT_DIR)/build/stage-files.sh
 	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
 	touch $(STARTWRT_OPENWRT)/files/.staged
 
@@ -148,6 +191,8 @@ start-wrt-update: $(STARTWRT_BIN)
 .PHONY: start-wrt-clean
 start-wrt-clean:
 	rm -f results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
+	rm -f $(STARTWRT_APKS)
+	rm -rf $(STARTWRT_DIR)/sdk
 	rm -rf $(STARTWRT_DIR)/web/dist
 	rm -rf $(STARTWRT_OPENWRT)/files
 	rm -rf $(STARTWRT_OPENWRT)/build_dir $(STARTWRT_OPENWRT)/staging_dir $(STARTWRT_OPENWRT)/tmp $(STARTWRT_OPENWRT)/bin

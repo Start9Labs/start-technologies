@@ -272,8 +272,16 @@ pub fn wifi_password_from_blob(blob: &[u8]) -> Result<String, PmkRejection> {
 /// [`wifi_password_from_blob`]. Returns `Ok(None)` for any kind of "EEPROM
 /// doesn't have a usable password" — uninitialized, corrupt, missing tag,
 /// wrong length, non-charset bytes — leaving the caller responsible for the
-/// "no AP comes up" path. Returns `Err` only on sysfs I/O failure.
+/// "no AP comes up" path. A missing sysfs node is also `Ok(None)`. Returns `Err`
+/// only on sysfs I/O failure.
 pub fn read_wifi_password() -> Result<Option<String>, Error> {
+    if !std::path::Path::new(EEPROM_PATH).exists() {
+        tracing::warn!(
+            "no EEPROM sysfs node at {EEPROM_PATH}; WiFi provisioning skipped \
+             (expected on non-K1 hardware)"
+        );
+        return Ok(None);
+    }
     Ok(wifi_password_from_blob(&read_blob()?).ok())
 }
 

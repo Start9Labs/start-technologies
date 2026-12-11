@@ -305,26 +305,19 @@ fn parse_arp_output(output: &str) -> Vec<ArpEntry> {
         .collect()
 }
 
+pub(crate) fn parse_dhcp_lease(line: &str) -> Option<DhcpLease> {
+    let mut fields = line.split_whitespace();
+    Some(DhcpLease {
+        expires: fields.next()?.parse().unwrap_or(0),
+        mac: fields.next()?.to_uppercase(),
+        ip: fields.next()?.to_string(),
+        hostname: fields.next()?.to_string(),
+        instance: None,
+    })
+}
+
 fn parse_dhcp_leases(output: &str) -> Vec<DhcpLease> {
-    let mut leases = Vec::new();
-    for line in output.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Format: expiry_timestamp mac_address ip_address hostname client_id
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            leases.push(DhcpLease {
-                mac: parts[1].to_uppercase(),
-                ip: parts[2].to_string(),
-                hostname: parts[3].to_string(),
-                expires: parts[0].parse().unwrap_or(0),
-                instance: None,
-            });
-        }
-    }
-    leases
+    output.lines().filter_map(parse_dhcp_lease).collect()
 }
 
 /// A lease that never expires (`0`) ranks above every other.
@@ -505,13 +498,24 @@ const DNSMASQ_STAMP_DIR: &str = "/var/run";
 /// and every instance reads the shared hosts directory, so a removed profile's
 /// gateway kept answering for the router's name.
 pub(crate) async fn reload_dnsmasq_now() {
+    if let Err(e) = reload_dnsmasq_checked().await {
+        tracing::error!("{e}");
+    }
+}
+
+pub(crate) async fn reload_dnsmasq_checked() -> Result<(), Error> {
     purge_removed_dnsmasq_instances().await;
-    if let Err(e) =
+    let status =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("reload"))
             .await
-    {
-        tracing::error!("failed to reload dnsmasq: {e}");
+            .map_err(|e| Error::new(eyre!("failed to reload dnsmasq: {e}"), ErrorKind::Network))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("dnsmasq reload failed: {status}"),
+            ErrorKind::Network,
+        ));
     }
+    Ok(())
 }
 
 async fn purge_removed_dnsmasq_instances() {
@@ -2680,7 +2684,7 @@ pub async fn heal_dhcp_host_names(uci_root: impl AsRef<std::path::Path>) -> Resu
 
 /// The config half of [`heal_dhcp_host_names`]. Returns what it cleared, as
 /// `'name' (MAC)` per reservation.
-fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
+pub(crate) fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
     let mut cleared = Vec::new();
     for section in &mut cfgs["dhcp"].sections {
         let Ok(mut host) = section.get::<DhcpHost>() else {

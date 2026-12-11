@@ -1370,3 +1370,127 @@ mod locked_config {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 }
+
+// --- generic (untyped) section accessors -----------------------------------
+
+fn parse_one<'a>(arena: &'a Arena, text: &'a str) -> Config<'a> {
+    Config::parse_str(arena, text).unwrap()
+}
+
+#[test]
+fn test_set_option_rewrites_in_place_and_keeps_comments() {
+    let arena = Arena::new();
+    let text = "config uhttpd main\n\toption redirect_https '1' # keep me\n\toption home '/www'\n\
+                \t# a comment\n\tlist listen_http '0.0.0.0:80'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert!(section.set_option("redirect_https", 0));
+    assert!(
+        !section.set_option("redirect_https", 0),
+        "second set is a no-op"
+    );
+    assert!(
+        section.set_option("rfc1918_filter", 0),
+        "absent option appended"
+    );
+
+    let out = normalize(cfg.dump_str());
+    assert!(out.contains("option redirect_https '0' # keep me"), "{out}");
+    assert!(
+        out.contains("option home '/www'"),
+        "unrelated option lost: {out}"
+    );
+    assert!(out.contains("# a comment"), "comment lost: {out}");
+    assert!(out.contains("option rfc1918_filter '0'"), "{out}");
+    assert!(
+        out.find("list listen_http").unwrap() < out.find("option rfc1918_filter").unwrap(),
+        "{out}"
+    );
+}
+
+#[test]
+fn test_remove_option_and_read_back() {
+    let arena = Arena::new();
+    let text = "config uhttpd main\n\toption cert '/etc/x.crt'\n\toption key '/etc/x.key'\n\
+                \toption home '/www'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert_eq!(section.option("cert").as_deref(), Some("/etc/x.crt"));
+    assert!(section.remove_option("cert"));
+    assert!(!section.remove_option("cert"));
+    assert_eq!(section.option("cert"), None);
+
+    let out = normalize(cfg.dump_str());
+    assert!(!out.contains("cert"), "{out}");
+    assert!(out.contains("option key"), "{out}");
+    assert!(out.contains("option home"), "{out}");
+}
+
+#[test]
+fn test_list_helpers_preserve_user_entries() {
+    let arena = Arena::new();
+    let text = "config nlbwmon\n\tlist local_network '192.168.0.0/16'\n\
+                \tlist local_network '203.0.113.0/24'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert_eq!(section.list("local_network").len(), 2);
+    assert!(section.push_list("local_network", "10.0.0.0/8"));
+    assert!(
+        !section.push_list("local_network", "10.0.0.0/8"),
+        "already present"
+    );
+
+    let out = normalize(cfg.dump_str());
+    assert!(out.contains("203.0.113.0/24"), "user entry dropped: {out}");
+    assert!(out.contains("10.0.0.0/8"), "{out}");
+}
+
+#[test]
+fn test_map_list_rewrites_and_drops() {
+    let arena = Arena::new();
+    let text = "config uhttpd main\n\tlist listen_http '0.0.0.0:80'\n\
+                \tlist listen_http '[::]:80'\n\tlist listen_https '0.0.0.0:443'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert!(section.map_list("listen_http", |item| Some(item.replace(":80", ":8080"))));
+    assert!(section.map_list("listen_https", |_| None));
+
+    let out = normalize(cfg.dump_str());
+    assert!(out.contains("'0.0.0.0:8080'"), "{out}");
+    assert!(out.contains("'[::]:8080'"), "{out}");
+    assert!(!out.contains("listen_https"), "{out}");
+}
+
+#[test]
+fn test_words_reads_option_and_list_spellings() {
+    let arena = Arena::new();
+    let text = "config zone\n\toption network 'lan guest'\n\
+                config zone\n\tlist network 'lan'\n\tlist network 'guest'\n";
+    let cfg = parse_one(&arena, text);
+
+    assert_eq!(cfg.sections[0].words("network"), ["lan", "guest"]);
+    assert_eq!(cfg.sections[1].words("network"), ["lan", "guest"]);
+    assert!(cfg.sections[0].words("device").is_empty());
+}
+
+#[test]
+fn test_option_to_list_respells_each_word() {
+    let arena = Arena::new();
+    let text = "config uhttpd main\n\toption listen_http '0.0.0.0:80 [::]:80'\n\
+                \toption home '/www'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert!(section.option_to_list("listen_http"));
+    assert!(!section.option_to_list("listen_http"));
+    assert_eq!(section.list("listen_http"), ["0.0.0.0:80", "[::]:80"]);
+    assert!(section.option("listen_http").is_none());
+
+    let out = normalize(cfg.dump_str());
+    assert!(out.contains("list listen_http '0.0.0.0:80'"), "{out}");
+    assert!(out.contains("option home '/www'"), "{out}");
+}

@@ -1,6 +1,9 @@
 #!/bin/sh
 # Restart SmartDNS when a device its upstreams bind to comes up.
 [ "$ACTION" = "ifup" ] && [ -n "$DEVICE" ] || exit 0
+# The package installs StartWRT's SmartDNS service under its own name.
+init=/etc/init.d/startwrt-smartdns
+[ -x "$init" ] || init=/etc/init.d/smartdns
 grep -qE -- "-interface $DEVICE( |\$)" /etc/smartdns/smartdns.conf 2>/dev/null && {
-    /etc/init.d/smartdns restart 2>/dev/null &
+    "$init" restart 2>/dev/null &
 }

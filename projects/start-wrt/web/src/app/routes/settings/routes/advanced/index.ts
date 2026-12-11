@@ -6,6 +6,7 @@ import { TuiCardLarge } from '@taiga-ui/layout'
 import { filter } from 'rxjs'
 import { ActionService } from 'src/app/services/action.service'
 import { ApiService } from 'src/app/services/api/api.service'
+import { SystemService } from 'src/app/services/system.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { LUCI_URL } from 'src/app/utils/luci'
 
@@ -18,9 +19,11 @@ import { LUCI_URL } from 'src/app/utils/luci'
       <button tuiButton (click)="downloadDiagnostics()">
         {{ 'Download Support Diagnostics' | i18n }}
       </button>
-      <button tuiButton (click)="factoryReset()">
-        {{ 'Factory Reset' | i18n }}
-      </button>
+      @if (system.info()?.imageInstall !== false) {
+        <button tuiButton (click)="factoryReset()">
+          {{ 'Factory Reset' | i18n }}
+        </button>
+      }
     </section>
   `,
   host: { class: 'g-page' },
@@ -32,6 +35,7 @@ export default class Advanced {
   private readonly dialogs = inject(TuiResponsiveDialogService)
   private readonly i18n = inject(i18nPipe)
   protected readonly luciUrl = LUCI_URL
+  protected readonly system = inject(SystemService)
 
   protected downloadDiagnostics() {
     this.actions.run(

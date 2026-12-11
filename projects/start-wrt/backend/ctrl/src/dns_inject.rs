@@ -1632,7 +1632,7 @@ async fn render_all(
         tokio::fs::write(&path, &content)
             .await
             .with_kind(ErrorKind::Filesystem)?;
-        signal_dnsmasq_instance(&format!("dns_{}", p.interface)).await;
+        signal_dnsmasq_instance(&crate::profiles::dnsmasq_section_name(&p.interface)).await;
         last.insert(p.interface.clone(), content);
     }
     // Profiles that vanished take their files with them.

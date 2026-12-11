@@ -367,3 +367,48 @@ async fn call(socket: &mut EncryptedSocket) -> Value {
     };
     serde_json::from_str(&response).unwrap()
 }
+
+#[tokio::test]
+async fn guest_mode_serves_only_the_opt_in() {
+    static GUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    const REFUSAL: &str = "not managing this router";
+    let (url, _, _task, _, _) = server_with_router(|ctx| super::router_gated(ctx, &GUEST)).await;
+    let call = |method: &'static str| {
+        let url = url.join("rpc/v1").unwrap();
+        async move {
+            reqwest::Client::new()
+                .post(url)
+                .json(&json!({"jsonrpc":"2.0", "id":42, "method":method, "params":{}}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    // Unauthenticated methods reach the gate without a session.
+    let status = call("setup.status").await;
+    assert!(status.contains("\"result\""), "{status}");
+    let refused = call("setup.get-pubkey").await;
+    assert!(refused.contains(REFUSAL), "{refused}");
+
+    for method in [
+        "auth.login",
+        "auth.key.add",
+        "adopt.status",
+        "adopt.apply",
+        "system.info",
+    ] {
+        assert!(!super::guest_refuses(true, method), "{method}");
+    }
+    for method in ["wan.ipv4-set", "system.update", "devices.update"] {
+        assert!(super::guest_refuses(true, method), "{method}");
+    }
+
+    GUEST.store(false, std::sync::atomic::Ordering::Relaxed);
+    let served = call("setup.get-pubkey").await;
+    assert!(!served.contains(REFUSAL), "{served}");
+}
