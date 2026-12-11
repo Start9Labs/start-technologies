@@ -47,7 +47,7 @@ impl ConfinedMount {
         let source = (open_beneath(source, Path::new(""))?, lease);
         let root = root.try_clone()?;
         let rel = rel.to_owned();
-        tokio::task::spawn_blocking(move || {
+        crate::util::cleanup::run_filesystem_blocking(move || {
             let source = source;
             let name = rel.file_name().or_not_found(rel.display())?.to_owned();
             let parent = root.create_dir_all(rel.parent().unwrap_or(Path::new("")))?;

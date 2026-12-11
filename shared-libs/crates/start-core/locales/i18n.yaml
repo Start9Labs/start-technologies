@@ -791,6 +791,13 @@ firmware.interrupted-message:
   fr_FR: "La mise à jour du firmware du serveur vers %{id} a été interrompue avant la fin. Contactez le support Start9 avant de redémarrer votre serveur."
   pl_PL: "Aktualizacja oprogramowania układowego serwera do %{id} została przerwana przed zakończeniem. Skontaktuj się z pomocą techniczną Start9 przed ponownym uruchomieniem serwera."
 
+firmware.update-in-progress:
+  en_US: "A firmware update is in progress"
+  de_DE: "Eine Firmware-Aktualisierung läuft bereits"
+  es_ES: "Hay una actualización de firmware en curso"
+  fr_FR: "Une mise à jour du firmware est en cours"
+  pl_PL: "Trwa aktualizacja oprogramowania układowego"
+
 firmware.updated-message:
   en_US: "Server firmware was updated from %{from} to %{id}."
   de_DE: "Die Server-Firmware wurde von %{from} auf %{id} aktualisiert."
@@ -5151,6 +5158,20 @@ shared-volumes.source-unavailable:
   es_ES: "La fuente del volumen no está disponible. Comprueba la fuente, la red y las credenciales."
   fr_FR: "La source du volume est indisponible. Vérifiez la source, le réseau et les identifiants."
   pl_PL: "Źródło woluminu jest niedostępne. Sprawdź źródło, sieć i dane uwierzytelniające."
+
+shutdown.already-restarting:
+  en_US: "Server is already restarting"
+  de_DE: "Der Server wird bereits neu gestartet"
+  es_ES: "El servidor ya se está reiniciando"
+  fr_FR: "Le serveur est déjà en cours de redémarrage"
+  pl_PL: "Serwer jest już uruchamiany ponownie"
+
+shutdown.already-shutting-down:
+  en_US: "Server is already shutting down"
+  de_DE: "Der Server wird bereits heruntergefahren"
+  es_ES: "El servidor ya se está apagando"
+  fr_FR: "Le serveur est déjà en cours d'arrêt"
+  pl_PL: "Serwer jest już wyłączany"
 
 shutdown.beginning-restart:
   en_US: "Beginning server restart"
@@ -9841,13 +9862,6 @@ about.ssl-generate-certificate:
   es_ES: "Generar un certificado SSL desde la CA raíz del sistema"
   fr_FR: "Générer un certificat SSL depuis l'autorité racine du système"
   pl_PL: "Wygeneruj certyfikat SSL z głównego CA systemu"
-
-about.teardown-rebuild-containers:
-  en_US: "Teardown and rebuild containers"
-  de_DE: "Container abbauen und neu erstellen"
-  es_ES: "Desmontar y reconstruir contenedores"
-  fr_FR: "Démonter et reconstruire les conteneurs"
-  pl_PL: "Rozmontuj i przebuduj kontenery"
 
 about.test-dns-configuration-for-domain:
   en_US: "Test DNS configuration for a domain"

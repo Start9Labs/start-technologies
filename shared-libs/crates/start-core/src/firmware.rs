@@ -1,17 +1,21 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_compression::tokio::bufread::GzipDecoder;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::BufReader;
 use tokio::process::Command;
+use tokio::sync::oneshot;
 
 use crate::PLATFORM;
 use crate::context::RpcContext;
 use crate::disk::fsck::RequiresReboot;
 use crate::notifications::{NotificationLevel, notify};
 use crate::prelude::*;
+use crate::shutdown::ShutdownSender;
+use crate::util::cleanup::{CleanupTasks, spawn_cleanup};
 use crate::util::io::{delete_file, maybe_read_file_to_string, open_file, write_file_atomic};
 use crate::util::{Invoke, new_guid};
 
@@ -196,6 +200,34 @@ fn find_firmware_update(
         firmware.platform.contains(platform) && matches_product_name && matches_bios_version
     })
 }
+
+/// Applies an available bundled update and reports whether reboot is required.
+pub async fn update(ctx: RpcContext) -> Result<RequiresReboot, Error> {
+    let Some(firmware) = check_for_firmware_update().await? else {
+        return Ok(RequiresReboot(false));
+    };
+    let completion =
+        start_manual_update(&ctx.shutdown, &ctx.cleanup_tasks, update_firmware(firmware))?;
+    drop(ctx);
+    completion.await.with_kind(ErrorKind::Cancelled)??;
+    Ok(RequiresReboot(true))
+}
+
+/// Accepted manual flashes survive caller loss; daemon teardown joins their completion.
+fn start_manual_update(
+    shutdown: &Arc<ShutdownSender>,
+    cleanup: &CleanupTasks,
+    update: impl Future<Output = Result<(), Error>> + Send + 'static,
+) -> Result<oneshot::Receiver<Result<(), Error>>, Error> {
+    let reservation = crate::shutdown::reserve_firmware_update(shutdown)?;
+    Ok(spawn_cleanup(cleanup, async move {
+        let _reservation = reservation;
+        update.await
+    }))
+}
+
+#[cfg(test)]
+mod manual_update_tests;
 
 /// Flashes the bundled ROM after verifying its compressed SHA-256.
 #[instrument]

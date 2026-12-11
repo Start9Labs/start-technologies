@@ -309,9 +309,16 @@ pub fn rpc_router<C: Context + Clone + AsRef<RpcContinuations>>(
 ) -> Router {
     let continuation = any({
         let ctx = ctx.clone();
-        move |x::Path(guid): x::Path<Guid>, ws: axum::extract::ws::WebSocketUpgrade| async move {
-            crate::middleware::auth::session::redeem_plaintext_continuation(ctx.as_ref(), guid, ws)
-                .await
+        move |x::Path(guid): x::Path<Guid>,
+              owner: Option<axum::Extension<rpc_toolkit::WebSocketTaskOwner>>,
+              ws: axum::extract::ws::WebSocketUpgrade| async move {
+            crate::middleware::auth::session::redeem_plaintext_continuation(
+                ctx.as_ref(),
+                guid,
+                ws,
+                owner.map(|owner| owner.0),
+            )
+            .await
         }
     });
     Router::new()

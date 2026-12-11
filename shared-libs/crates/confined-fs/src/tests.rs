@@ -104,6 +104,27 @@ fn remove_dir_all_unlinks_links_without_entering_them() {
 }
 
 #[test]
+fn checked_removal_stops_mid_tree_and_can_resume() {
+    let f = fixture();
+    let first = f.root.join("inner/file");
+    let second = f.root.join("inner/second");
+    std::fs::write(&second, b"stored").unwrap();
+    let dir = Dir::open(&f.root).unwrap();
+    let error = dir
+        .remove_dir_all_checked("inner", || {
+            if !first.exists() || !second.exists() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_ne!(first.exists(), second.exists());
+    dir.remove_dir_all("inner").unwrap();
+    assert!(!f.root.join("inner").exists());
+}
+
+#[test]
 fn creates_renames_and_lists() {
     let f = fixture();
     let dir = Dir::open(&f.root).unwrap();
