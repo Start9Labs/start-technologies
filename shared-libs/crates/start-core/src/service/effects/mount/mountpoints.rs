@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -48,7 +49,7 @@ pub(crate) struct PlacedFile {
 impl PlacedFile {
     /// The file a lookup of the path opened.
     #[cfg(target_os = "linux")]
-    pub(crate) fn opened(path: PathBuf, file: std::os::fd::BorrowedFd) -> Result<Self, Error> {
+    pub(crate) fn opened(path: PathBuf, file: BorrowedFd) -> Result<Self, Error> {
         use std::os::fd::AsRawFd;
         let stat = nix::sys::stat::fstat(file).with_kind(ErrorKind::Filesystem)?;
         Ok(Self {
@@ -56,6 +57,14 @@ impl PlacedFile {
             resolved: std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?,
             inode: (stat.st_dev as u64, stat.st_ino as u64),
         })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn opened(_: PathBuf, _: BorrowedFd) -> Result<Self, Error> {
+        Err(Error::new(
+            eyre!("mounts require Linux"),
+            ErrorKind::Filesystem,
+        ))
     }
 }
 
@@ -68,7 +77,6 @@ type RefreshRequest = oneshot::Sender<Result<(), Error>>;
 /// The current attachment at one mountpoint.
 #[derive(Default)]
 pub(crate) struct Attachment {
-    generation: u64,
     id: Option<Guid>,
     /// Whether a package-data bind is the mountpoint's top layer.
     pub(crate) package_data: bool,
@@ -79,10 +87,13 @@ pub(crate) struct Attachment {
 
 impl Attachment {
     fn supersede(&mut self) {
-        self.generation += 1;
         self.id = None;
         self.file = None;
         self.refresh = None;
+    }
+
+    fn identifies(&self, id: &Guid) -> bool {
+        self.id.as_ref() == Some(id)
     }
 }
 
@@ -108,7 +119,7 @@ impl Mountpoints {
             return Ok(false);
         };
         let attachment = entry.lock().await;
-        if attachment.id.as_ref() != Some(id) {
+        if !attachment.identifies(id) {
             return Ok(false);
         }
         let Some(refresh) = &attachment.refresh else {
@@ -193,7 +204,7 @@ impl AttachmentGuard {
             self.attachment.refresh = Some(refresh);
             tokio::spawn(follow(
                 self.entry.clone(),
-                self.generation,
+                id.clone(),
                 watch,
                 requests,
                 place,
@@ -203,19 +214,15 @@ impl AttachmentGuard {
     }
 }
 
-/// The attachment if the watch still owns its generation.
-async fn current(
-    entry: &Weak<Mutex<Attachment>>,
-    generation: u64,
-) -> Option<OwnedMutexGuard<Attachment>> {
+async fn current(entry: &Weak<Mutex<Attachment>>, id: &Guid) -> Option<OwnedMutexGuard<Attachment>> {
     let attachment = entry.upgrade()?.lock_owned().await;
-    (attachment.generation == generation).then_some(attachment)
+    attachment.identifies(id).then_some(attachment)
 }
 
 /// Reconciles on each replacement and refresh request until superseded.
 async fn follow(
     entry: Weak<Mutex<Attachment>>,
-    generation: u64,
+    id: Guid,
     mut watch: ReplacementWatch,
     mut requests: mpsc::UnboundedReceiver<RefreshRequest>,
     mut place: Place,
@@ -236,7 +243,7 @@ async fn follow(
                 None => return,
             },
         };
-        let Some(mut attachment) = current(&entry, generation).await else {
+        let Some(mut attachment) = current(&entry, &id).await else {
             return;
         };
         let reconciled = reconcile(&mut attachment, &mut watch, &mut place).await;

@@ -168,7 +168,7 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
             "mount",
             from_fn_async(forward_stdin)
                 .no_ts()
-                .no_display()
+                .with_display_serializable()
                 .with_about("about.container-mount"),
         )
         .subcommand(
@@ -181,7 +181,7 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
             "refresh-mount",
             from_fn_async(forward_stdin)
                 .no_ts()
-                .no_display()
+                .with_display_serializable()
                 .with_about("about.container-refresh-mount"),
         )
         .subcommand(

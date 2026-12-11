@@ -59,14 +59,13 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
     let mut first = mountpoints.lock(key.clone()).await;
-    first
+    let first_id = first
         .replace(
             Some(placed(&path)),
             recorder(&path, calls.clone(), shown, |_| {}),
         )
         .await
         .unwrap();
-    let generation = first.generation;
     let entry = first.entry.clone();
     drop(first);
     let mut second = mountpoints.lock(key).await;
@@ -76,7 +75,7 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
         .unwrap();
     replace(&path, "second");
     drop(second);
-    assert!(current(&entry, generation).await.is_none());
+    assert!(current(&entry, &first_id).await.is_none());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
