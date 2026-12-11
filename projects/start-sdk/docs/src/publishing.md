@@ -44,6 +44,8 @@ Once your fork exists inside Start9-Community:
 
 Every subsequent change or version bump is another PR through the same cycle — merge publishes to beta, email/issue promotes onward.
 
+**Start9's review of your PRs blocks only on defects:** correctness, security, data loss, anything StartOS or the build enforces, and the rules this guide states as requirements. Choices that are yours to make are raised as notes, never as a reason to hold the merge: whether a release allows rollback, and how the short and long descriptions and release notes are worded, as long as they stay within the manifest's validated limits.
+
 ## Pre-Publish Checklist
 
 Before publishing to your own registry — or before opening / updating a PR on the Start9-Community fork — walk through this. For community submissions, these checks must pass **before** you open the PR: the merge triggers the build, and anything wrong will ship directly to community-beta.

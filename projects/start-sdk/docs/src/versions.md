@@ -149,18 +149,18 @@ A historical file's export is renamed to match the version, with every `.`, `:`,
 
 **A migration belongs to the version that introduced it, permanently.** It is never carried forward into a successor, and never justified by being idempotent — correctness here must not rest on a migration body being safe to apply twice.
 
-That principle decides the file layout, so the deciding question is **does the version currently in `current.ts` carry a migration?** — not whether the bump you are making needs one. That only decides what you write into the new `current.ts`.
+The outgoing version determines the file layout. Preserve it when it owns a data conversion, an `IMPOSSIBLE` that blocks migration to or from a version that exists, or a pinned connection.
 
-**The outgoing version's migration is empty (the common case): bump `current.ts` in place.** Empty means neither `up` nor `down` performs a data conversion, and no `migrations.other` entry is pinned to this version (below). The template's empty `up` with `down: IMPOSSIBLE` meets that rule, and the block stays as it is on the bump. Edit `version` and `releaseNotes` in `startos/versions/current.ts`, adding the new version's own migration if it needs one. Don't rename the file, don't touch the export name, don't touch `index.ts`, leave `other` as it is. Git history of `current.ts` preserves the prior release notes automatically, so there is no separate "keep the old notes" step.
+**The outgoing version owns none of these (the common case): bump `current.ts` in place.** The template's empty `up` and first-version `down: IMPOSSIBLE` need no historical file: there is no earlier version to roll back to. Edit `version` and `releaseNotes` in `startos/versions/current.ts` and set its migrations for the new version under [Migrations](#migrations). Keep the export name and `index.ts` as they are. Git history of `current.ts` preserves the prior release notes.
 
-**The outgoing version carries a migration or a pinned connection: spin it off, then write a fresh `current.ts`.** A `migrations.other` entry is **pinned** when it is valid only for this version's data format, like a bridge to another flavor at the version where their formats match. Moving it onto a newer version would claim the newer format crosses unchanged, so it earns its version a historical file even when its functions do no work. An entry that **follows `current`** stays in `current.ts` and moves with every bump: one that brings another flavor's or line's data into whatever version is newest, such as a flavor's arrival edge from each of another flavor's series.
+**The outgoing version owns one of these: spin it off, then write a fresh `current.ts`.** A `migrations.other` entry is **pinned** when it is valid only for this version's data format, like a bridge to another flavor at the version where their formats match. Moving it onto a newer version would claim the newer format crosses unchanged, so it earns its version a historical file even when its functions do no work. An entry that **follows `current`** stays in `current.ts` and moves with every bump: one that brings another flavor's or line's data into whatever version is newest, such as a flavor's arrival edge from each of another flavor's series.
 
 1. **Rename `current.ts` to the version it currently holds** — e.g. `v2.3.2_1.ts` (see [Historical Version File Naming](#historical-version-file-naming)), and rename its export from `current` to the matching `v_2_3_2_1`.
-2. **Add that historical version to the `other` array** in `index.ts` so paths can still traverse its migrations and pinned connections.
+2. **Add that historical version to the `other` array** in `index.ts` to preserve its place in the migration graph.
 3. **Create a new `startos/versions/current.ts`** exporting `current` with the new version string, release notes, and its own migration if it needs one — never the one you just spun off.
 
 > [!WARNING]
-> Bumping in place over a version that carries a migration **deletes that migration from the graph**. Users upgrading through it can silently skip the conversion. Dropping a pinned connection can break a flavor-switch path; moving it to `current` changes where the path crosses flavors. Preserve the version that owns it, even when the migration body is safe to re-run.
+> Bumping in place over a version that owns a conversion, migration block, or pinned connection deletes that rule from the graph. An upgrade can skip a conversion, a downgrade can cross a blocked boundary, or a flavor switch can lose its path.
 
 This keeps `versions/` focused on the steps and connections needed by migration paths, rather than on release history.
 
@@ -168,7 +168,7 @@ This keeps `versions/` focused on the steps and connections needed by migration 
 
 A released version is **not** a reason to add it to `other`. Keep definitions needed by migration paths. This trips people up, so here is the mechanism.
 
-`VersionGraph` does not only add a vertex per version you declare. For every version whose `up` is not `IMPOSSIBLE`, it also synthesizes a **range vertex** — an edge _into_ that version, covering the whole gap beneath it (`<X` if it is the lowest declared version, otherwise `>=prev && <X`). A package with `other: []` and `current` at `1.0.0:3` therefore has a graph of exactly two vertices:
+`VersionGraph` does not only add a vertex per version you declare. For every version whose `up` is not `IMPOSSIBLE`, it also synthesizes a **range vertex** — an edge _into_ that version, covering the whole gap beneath it (`<X` if it is the lowest declared version, otherwise `>=prev && <X`). For a package with `other: []`, `current` at `1.0.0:3`, and `down: IMPOSSIBLE`, the graph has two vertices:
 
 ```
 <1.0.0:3  --[up]-->  1.0.0:3
@@ -176,7 +176,7 @@ A released version is **not** a reason to add it to `other`. Keep definitions ne
 
 Any installed version of the same flavor below `current` falls inside that range and migrates to `current` **in a single hop**, running `current`'s `up` migration once. This holds whether or not that version was ever declared, and whether or not it was ever released — including versions you shipped as sideloadable `.s9pk`s outside a registry.
 
-Keep a declared historical node when a migration path needs its data conversion, pinned connection, or range boundary. A historical flavor bridge is one such node ([example below](#composing-down-across-flavor-and-up)). Release history alone belongs in git history of `current.ts`.
+Keep a declared historical node when migration depends on its data conversion, migration block, pinned connection, or range boundary. A historical flavor bridge is one such node ([example below](#composing-down-across-flavor-and-up)). Release history alone belongs in git history of `current.ts`.
 
 > [!NOTE]
 > With an allowed `up`, a higher `current` accepts earlier versions of the same flavor through its range vertex. Those releases need no nodes of their own unless a migration path needs their steps or connections.
@@ -193,7 +193,7 @@ When the upstream project releases a new version:
 
 1. Update git submodule to new tag
 2. Update `dockerTag` in [manifest/index.ts](./manifest.md)
-3. Update `current.ts` to the new upstream version (spin off a historical file first if the version it currently holds carries a data conversion or pinned connection — see above)
+3. Update `current.ts` to the new upstream version under [When to Create a New Version File](#when-to-create-a-new-version-file)
 4. Reset downstream to 0
 
 ### Wrapper-Only Changes
@@ -202,11 +202,11 @@ When making changes to the StartOS wrapper without upstream changes:
 
 1. Keep upstream version the same
 2. Increment downstream revision
-3. Apply the [migration rule](#when-to-create-a-new-version-file) — preserve any data conversions or pinned connections on the version being replaced
+3. Apply [When to Create a New Version File](#when-to-create-a-new-version-file) to preserve the outgoing version's migration rules
 
 ### A version is released once the reference registry serves it
 
-`tagAndRelease` can re-release a version in place until the registry named by `REFERENCE_REGISTRY` serves it ([Project Structure — .github/workflows/](./project-structure.md#githubworkflows)). Keep the same version for follow-up changes before it ships. Its release notes cover every change since the last version that registry served.
+`tagAndRelease` can re-release a version in place until the registry named by `REFERENCE_REGISTRY` serves it ([Project Structure — .github/workflows/](./project-structure.md#githubworkflows)). Keep the same version for follow-up changes before it ships.
 
 To check whether a version has shipped, set `REFERENCE_REGISTRY` to the registry URL used by `tagAndRelease`, `PACKAGE_ID` to the manifest ID, and `VERSION` to the full ExVer, including any flavor. For a private package, query with a key that can read it.
 
@@ -216,13 +216,15 @@ start-cli -r "$REFERENCE_REGISTRY" registry package get "$PACKAGE_ID" --target-v
 
 Reuse the version only when the query succeeds and returns an empty `best` object.
 
-**Before you claim a version, check the package's open pull requests for one that already claims it.** Two branches on one version ship different bytes under the same string. Whether to fold one into the other or move one to the next revision is for the people who own both to decide, not for either branch to settle alone.
+**Before you claim a version, check the package's open pull requests, and the version `next` (or `next/<base>`) declares when that branch is ahead of yours, for one that already claims it.** Two branches on one version ship different bytes under the same string. Whether to fold one into the other or move one to the next revision is for the people who own both to decide, not for either branch to settle alone.
 
 ## Release Notes
 
+Cover changes since the last version on the registry your users update from. If releases go through beta before production, measure from the last production release and carry forward changes from versions that reached beta but never production.
+
 `releaseNotes` renders as markdown in the StartOS UI. **Describe what changed in the release.** Read the upstream release notes / changelog for the bumped range, pull out the highlights that matter to a user (notable features, important fixes, security patches, breaking changes / required actions), and summarize them. Then link to the complete upstream release notes or changelog so the user can read the full detail. If the upstream release is genuinely trivial (e.g. a dependency-only patch), say that explicitly.
 
-**Say what a user observes, never how it was done.** Name the difference someone running the service will notice: a feature, a fix described by its symptom, a required action. Leave out the mechanism (the module, flag or config key that changed), the package's internals (an SDK bump, a refactor, a dependency refresh) and the history of a defect ("introduced in 2.37.0", "previously…"); they belong in the commit message and the PR body. A wrapper change nobody can observe gets no line of its own. Never state the minimum StartOS version: only a server that already meets it is shown the notes, and StartOS offers the update to no other. Every instruction must be one a StartOS user can carry out from the StartOS UI or the service itself — never a host command (`sysctl`, `apt`) and never a pointer to guidance the note doesn't link.
+**Say what a user observes, never how it was done.** Name the difference someone running the service will notice: a feature, a fix described by its symptom, a required action. Leave out the mechanism (the module, flag or config key that changed), the package's internals (an SDK bump, a refactor, a dependency refresh) and the history of a defect ("introduced in 2.37.0", "previously…"); they belong in the commit message and the PR body. A wrapper change nobody can observe gets no line of its own. One that fixes something users hit, such as an SDK bump that ends a stop or backup that hung, names that symptom. A release with nothing a user can observe says so in one sentence ("Maintenance release with no user-visible changes."). Never state the minimum StartOS version: only a server that already meets it is shown the notes, and StartOS offers the update to no other. Every instruction must be one a StartOS user can carry out from the StartOS UI or the service itself — never a host command (`sysctl`, `apt`) and never a pointer to guidance the note doesn't link.
 
 **Release notes are the only home for what an update asks of the user.** A step to take before or after updating, a warning, a credential to rotate, a client to upgrade: each goes here and nowhere else. `instructions.md` and `README.md` describe the service as it is to someone who never ran an older version, so an update adds nothing to them unless it changes that description ([Writing Instructions — What does not belong](./writing-instructions.md#what-does-not-belong-in-instructions)).
 
@@ -285,10 +287,11 @@ migrations: {
 
 Each migration also receives `progress` alongside `effects` — a [`FullProgressTracker`](./init.md) you can add a phase to and update for long-running migrations, so the work shows up in the update progress bar. Destructure it only when you use it: `up: async ({ effects, progress }) => …`.
 
-Use `IMPOSSIBLE` for the `down` migration when:
+`down` is allowed by default. Use `IMPOSSIBLE` for the `down` migration only when:
 
 - It is the initial version (nothing to roll back to)
 - The migration involves breaking changes that cannot be reversed
+- The release exists to move users off a version with a defect they shouldn't be able to return to, such as a stop or backup that hangs
 
 `down: IMPOSSIBLE` removes that version's ordinary downward edges. Explicit `migrations.other` edges remain independent. StartOS refuses a downgrade when the outgoing and incoming graphs cannot compose a path to it ([below](#how-startos-runs-a-migration-path)).
 

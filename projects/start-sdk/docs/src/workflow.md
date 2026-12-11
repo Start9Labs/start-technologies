@@ -105,4 +105,4 @@ When the answer turns out to be a bug rather than a misunderstanding, fix it the
 
 ## Don't create unnecessary version files
 
-Most version bumps edit `startos/versions/current.ts` in place — change the `version` and `releaseNotes`, leave `index.ts` and the filename alone. A new file is spun off only when the version already in `current.ts` carries a migration, which stays with the version that introduced it rather than riding forward into its successor. See [Versions — When to Create a New Version File](./versions.md#when-to-create-a-new-version-file) for the rule, and [Release Notes](./versions.md#release-notes) for how to write the notes that accompany a bump.
+Most version bumps edit `startos/versions/current.ts` in place. Follow [Versions — When to Create a New Version File](./versions.md#when-to-create-a-new-version-file) to preserve the outgoing version's migration rules, and [Release Notes](./versions.md#release-notes) for the notes that accompany a bump.
