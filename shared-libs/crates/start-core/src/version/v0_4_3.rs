@@ -154,8 +154,7 @@ async fn pin_automatic_wireguard_mtu() -> Result<(), Error> {
     result
 }
 
-/// Switches on the public IPs grouped with each enabled plain public domain of a range.
-/// The domain's forward already exposes them; earlier versions left them off after a renumber.
+/// Restores public IPs already exposed by enabled plain public domains of ranges.
 fn group_enabled_plain_domains(addresses: &mut Value) {
     let Ok(mut info) = from_value::<DerivedAddressInfo>(addresses.clone()) else {
         return;
@@ -177,6 +176,7 @@ fn group_enabled_plain_domains(addresses: &mut Value) {
     for (gateway, port) in groups {
         set_nonssl_wan_group(&mut info, &gateway, port, true);
     }
+    info.refresh_effective();
     if let Ok(value) = to_value(&info) {
         *addresses = value;
     }
@@ -250,6 +250,7 @@ mod tests {
                 "packageVersionCompat": ">=0.3.0 <0.5.0",
                 "postInitMigrationTodos": {},
                 "latestMigrationRevision": applied,
+                "bittorrent": {"downloads": true, "seeding": false},
             } } });
             for queued in [true, false] {
                 db["public"]["serverInfo"]["postInitMigrationTodos"] = json!({});
@@ -265,6 +266,10 @@ mod tests {
                         .unwrap()
                         .contains_key("0.4.3"),
                     queued
+                );
+                assert_eq!(
+                    db["public"]["serverInfo"]["bittorrent"],
+                    json!({"downloads": true, "seeding": false})
                 );
             }
         }
@@ -297,7 +302,7 @@ mod tests {
     #[test]
     fn ssh_keys_move_without_changing_metadata_and_round_trip() {
         let mut db = json!({
-            "public": { "ui": { "snakeHighScore": 42 } },
+            "public": { "serverInfo": {}, "ui": { "snakeHighScore": 42 } },
             "private": {
                 "sshPrivkey": "private-key",
                 "sshPubkeys": { "fingerprint": {
@@ -337,6 +342,8 @@ mod tests {
             .remove("sshPubkeys");
         fixture["public"]["serverInfo"]["version"] = json!("0.4.3");
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(1);
+        fixture["public"]["serverInfo"]["bittorrent"] =
+            json!({"downloads": true, "seeding": false});
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
         db.put(&ROOT, &fixture).await.unwrap();
@@ -345,6 +352,10 @@ mod tests {
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
+        assert_eq!(
+            migrated["public"]["serverInfo"]["bittorrent"],
+            fixture["public"]["serverInfo"]["bittorrent"]
+        );
         current.pre_init(&db).await.unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
     }
@@ -405,7 +416,12 @@ mod tests {
                 } } } }
             }
         });
+        db["public"]["serverInfo"]["bittorrent"] = json!({"downloads": true, "seeding": false});
         Version.up(&mut db, ()).unwrap();
+        assert_eq!(
+            db["public"]["serverInfo"]["bittorrent"],
+            json!({"downloads": true, "seeding": false})
+        );
         db["public"]["packageData"]["service"]["hosts"]["p2p"]["bindingRanges"]["28332"]
             ["addresses"]
             .clone()
@@ -449,6 +465,11 @@ mod tests {
         assert_eq!(
             range_on(addresses.clone()),
             ["203.0.113.9:40000", "smp.example.com"]
+        );
+        let info: DerivedAddressInfo = from_value(addresses.clone()).unwrap();
+        assert_eq!(
+            info.effective,
+            info.enabled().into_iter().cloned().collect()
         );
         assert_eq!(migrated(addresses.clone()), addresses);
     }
