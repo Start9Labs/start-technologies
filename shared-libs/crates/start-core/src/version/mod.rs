@@ -714,7 +714,6 @@ trait DynVersionT: RefUnwindSafe + Send + Sync {
     fn previous(&self) -> DynVersion;
     fn semver(&self) -> exver::Version;
     fn migration_revision(&self) -> usize;
-    // part of the DynVersionT surface; kept intentionally though not dynamically dispatched
     #[allow(dead_code)]
     fn compat(&self) -> &'static exver::VersionRange;
     fn pre_up(&self) -> BoxFuture<'static, Result<Box<dyn Any + UnwindSafe + Send>, Error>>;
@@ -929,7 +928,7 @@ mod tests {
             ("0.4.2", "0.4.2.1", 2),
             ("0.4.2.1", "0.4.2.2", 0),
             ("0.4.2.2", "0.4.3", 4),
-            ("0.4.3", "0.4.3.1", 0),
+            ("0.4.3", "0.4.3.1", 1),
         ] {
             let previous = from_value::<Version>(json!(from))
                 .unwrap()

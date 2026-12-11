@@ -74,10 +74,12 @@ function harness(moduleOverrides = new Map(), globals = {}) {
     DestroyRef: tokens.DestroyRef,
     Injector: tokens.Injector,
     ErrorHandler: class {},
+    ChangeDetectionStrategy: require('@angular/core').ChangeDetectionStrategy,
     Injectable: () => value => value,
     Service: () => value => value,
     InjectionToken: class {},
     Component: () => value => value,
+    computed: computation => computation,
     signal: initial => {
       const stream$ = new BehaviorSubject(initial)
       return Object.assign(() => stream$.value, {
@@ -107,6 +109,7 @@ function harness(moduleOverrides = new Map(), globals = {}) {
       ...load('shared-libs/ts-modules/shared/src/util/misc.util.ts'),
       ...load('shared-libs/ts-modules/shared/src/util/format-progress.ts'),
       ...load('shared-libs/ts-modules/shared/src/util/with-abort.ts'),
+      ...load('shared-libs/ts-modules/shared/src/util/indexed-entries.ts'),
       pauseFor: async (_, signal) => signal?.throwIfAborted(),
       getErrorMessage: load(
         'shared-libs/ts-modules/shared/src/util/error-message.ts',
@@ -193,6 +196,107 @@ function harness(moduleOverrides = new Map(), globals = {}) {
   dependencies.set(tokens.WA_CRYPTO, webcrypto)
   return { dependencies, tokens, load }
 }
+
+test('Tunnel DNS keeps subnet ownership and numeric order across live additions', () => {
+  const dialog = Symbol('dialog')
+  const api = Symbol('api')
+  const overrides = new Map([
+    ['@taiga-ui/addon-mobile', { TuiResponsiveDialogService: dialog }],
+    ['@taiga-ui/addon-table', {}],
+    ['@taiga-ui/core', {}],
+    ['@taiga-ui/kit', {}],
+    ['@taiga-ui/layout', {}],
+    ['src/app/routes/home/components/placeholder', {}],
+    ['src/app/services/api/api.service', { ApiService: api }],
+    ['./add', {}],
+    [
+      '@angular/core/rxjs-interop',
+      {
+        toSignal: stream => {
+          let value
+          stream.subscribe(next => {
+            value = next
+          })
+          return () => value
+        },
+      },
+    ],
+  ])
+  const { dependencies, tokens, load } = harness(overrides)
+  overrides.set('src/app/i18n/i18n.pipe', { i18nPipe: tokens.i18nPipe })
+  const record = {
+    name: 'app.test',
+    type: 'A',
+    value: '192.0.2.1',
+    source: null,
+    ttl: 300,
+  }
+  const subnet = (name, clients = {}) => ({
+    name,
+    clients,
+    ipv6: null,
+    dnsRecords: [record],
+  })
+  const initial = {
+    '10.59.10.0/24': subnet('Later', {
+      '10.59.10.10': { name: 'Ten', kind: 'server' },
+      '10.59.10.2': { name: 'Two', kind: 'server' },
+    }),
+    '10.59.2.0/24': subnet('Earlier'),
+  }
+  const updates = new BehaviorSubject(initial)
+  let watches = 0
+  dependencies.set(require('patch-db-client').PatchDB, {
+    watch$: (...path) => {
+      assert.deepEqual(path, ['wg', 'subnets'])
+      watches++
+      return updates
+    },
+  })
+  dependencies.set(dialog, {})
+  dependencies.set(api, {})
+  dependencies.set(tokens.TaskService, {})
+  const Dns = load(
+    'projects/start-tunnel/web/src/app/routes/home/routes/dns/index.ts',
+  ).default
+  const page = new Dns()
+  assert.equal(watches, 1)
+  assert.deepEqual(
+    Array.from(page.serverSubnets(), item => item.range),
+    ['10.59.2.0/24', '10.59.10.0/24'],
+  )
+  assert.deepEqual(
+    Array.from(page.serverSubnets()[1].servers, item => item.ip),
+    ['10.59.10.2', '10.59.10.10'],
+  )
+  assert.deepEqual(
+    Array.from(page.manual(), item => item.subnet.name),
+    ['Earlier', 'Later'],
+  )
+
+  updates.next({
+    ...initial,
+    '10.59.1.0/24': subnet('First'),
+    '10.59.10.0/24': subnet('Later', {
+      ...initial['10.59.10.0/24'].clients,
+      '10.59.10.1': { name: 'One', kind: 'server' },
+    }),
+  })
+  assert.deepEqual(
+    Array.from(page.serverSubnets(), item => item.range),
+    ['10.59.1.0/24', '10.59.2.0/24', '10.59.10.0/24'],
+  )
+  assert.deepEqual(
+    Array.from(page.serverSubnets()[2].servers, item => item.ip),
+    ['10.59.10.1', '10.59.10.2', '10.59.10.10'],
+  )
+  assert.deepEqual(
+    Array.from(page.manual(), item => item.subnet.name),
+    ['First', 'Earlier', 'Later'],
+  )
+  assert.equal(watches, 1)
+  updates.complete()
+})
 
 test('prompt submission preserves masked secrets and normalizes ordinary input', () => {
   const { load } = harness(
@@ -1839,6 +1943,10 @@ function gatewayDnsHarness() {
     ],
   ])
   const { dependencies, load } = harness(overrides)
+  Object.assign(
+    overrides.get('@start9labs/shared'),
+    load('shared-libs/ts-modules/shared/src/util/indexed-entries.ts'),
+  )
   const { PatchDB } = require('patch-db-client')
   const gateway = {
     name: 'LAN',

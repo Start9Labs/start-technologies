@@ -26,6 +26,7 @@ import { PlaceholderComponent } from 'src/app/routes/home/components/placeholder
 import { deviceIpv6 } from 'src/app/routes/home/routes/devices/utils'
 import { ApiService } from 'src/app/services/api/api.service'
 import { TunnelData } from 'src/app/services/patch-db/data-model'
+import { entriesByIp } from 'src/app/utils/order'
 
 import { DNS_ADD, DnsSubnet } from './add'
 
@@ -176,12 +177,12 @@ export default class Dns {
   private readonly subnets = toSignal(
     this.patch.watch$('wg', 'subnets').pipe(
       map(subnets =>
-        Object.entries(subnets).map(
+        entriesByIp(subnets).map(
           ([range, { name, clients, ipv6, dnsRecords }]) => ({
             range,
             name,
             dnsRecords,
-            devices: Object.entries(clients).map(([ip, client]) => ({
+            devices: entriesByIp(clients).map(([ip, client]) => ({
               ip,
               name: client.name,
               kind: client.kind,

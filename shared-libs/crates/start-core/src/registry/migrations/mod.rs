@@ -12,6 +12,7 @@ mod m_03_commitment_type_tags;
 mod m_04_icon_store;
 mod m_05_s9pk_access;
 mod m_06_can_migrate_from;
+mod m_06_category_order;
 
 pub trait RegistryMigration {
     fn name(&self) -> &'static str {
@@ -29,6 +30,7 @@ pub const MIGRATIONS: &[&dyn RegistryMigration] = &[
     &m_04_icon_store::IconStore,
     &m_05_s9pk_access::S9pkAccess,
     &m_06_can_migrate_from::CanMigrateFrom,
+    &m_06_category_order::CategoryOrder,
 ];
 
 #[instrument(skip_all)]
