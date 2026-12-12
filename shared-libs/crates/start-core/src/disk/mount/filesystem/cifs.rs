@@ -303,7 +303,7 @@ mod tests {
                 Path::new("data"),
                 fixture.path(),
                 Path::new(""),
-                true,
+                Some(true),
                 namespace,
             )
             .await

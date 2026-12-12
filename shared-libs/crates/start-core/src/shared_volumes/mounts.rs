@@ -13,7 +13,7 @@ use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::lxc::service_idmap;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::service::effects::PlacedFile;
+use crate::service::effects::{PlacedFile, invalid_mount_type};
 use crate::shared_volumes::{SharedVolumeGrant, SharedVolumeId};
 use crate::util::io::TmpDir;
 
@@ -141,8 +141,7 @@ impl PinnedEntry {
     }
 
     pub(crate) fn is_directory(&self) -> Result<bool, Error> {
-        let stat = nix::sys::stat::fstat(&self.directory).with_kind(ErrorKind::Filesystem)?;
-        Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+        is_directory(self.directory.as_fd())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -385,22 +384,31 @@ impl SharedVolumeMounts {
     /// The caller holds the management gate and subcontainer lifetime through mounting.
     /// Remounts follow the requested path after parent-directory moves.
     /// An existing slot keeps its staged data mounted.
+    /// An absent target of unknown kind gets no slot.
     pub(crate) async fn prepare_target(
         &mut self,
         guid: Option<&Guid>,
         location: &Path,
         service_root: &Path,
         container_root: &Path,
-        directory: bool,
+        kind: Option<bool>,
         namespace: Arc<MountNamespace>,
     ) -> Result<(), Error> {
         self.check_allowed()?;
         let relative = confined_relative(location)?;
         let key = (guid.cloned(), relative.clone());
         let root = open_beneath(service_root, container_root)?;
-        let destination = match open_beneath_entry(root.as_fd(), &relative) {
-            Ok(destination) => destination,
-            Err(_) => create_beneath(root.as_fd(), &relative, directory)?,
+        let existing = open_beneath_entry(root.as_fd(), &relative).ok();
+        let existing_kind = existing
+            .as_ref()
+            .map(|existing| is_directory(existing.as_fd()))
+            .transpose()?;
+        let Some(directory) = target_kind(kind, existing_kind)? else {
+            return self.remove(guid, location).await;
+        };
+        let destination = match existing {
+            Some(destination) => destination,
+            None => create_beneath(root.as_fd(), &relative, directory)?,
         };
         if let Some(slot) = self.slots.get(&key) {
             if same_mount(slot.top().mount.as_fd(), destination.as_fd())? {
@@ -571,6 +579,23 @@ impl SharedVolumeMounts {
             .await;
         self.slots.clear();
         result
+    }
+}
+
+pub(crate) fn is_directory(entry: BorrowedFd) -> Result<bool, Error> {
+    let stat = nix::sys::stat::fstat(entry).with_kind(ErrorKind::Filesystem)?;
+    Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+/// Whether a mount target is a directory, from the known kind and any existing target.
+/// None when neither fixes it. Rejects an existing target of another kind.
+pub(crate) fn target_kind(
+    known: Option<bool>,
+    existing: Option<bool>,
+) -> Result<Option<bool>, Error> {
+    match (known, existing) {
+        (Some(known), Some(existing)) if known != existing => Err(invalid_mount_type()),
+        (known, existing) => Ok(known.or(existing)),
     }
 }
 

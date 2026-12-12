@@ -23,6 +23,7 @@ const MOVE_MOUNT_F_EMPTY_PATH: libc::c_uint = 0x00000004;
 const MOVE_MOUNT_T_EMPTY_PATH: libc::c_uint = 0x00000040;
 const MOVE_MOUNT_BENEATH: libc::c_uint = 0x00000200;
 const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+const RESOLVE_NO_SYMLINKS: u64 = 0x04;
 const RESOLVE_BENEATH: u64 = 0x08;
 const RESOLVE_IN_ROOT: u64 = 0x10;
 
@@ -189,6 +190,14 @@ pub(crate) fn open_beneath_entry(root: BorrowedFd, relative: &Path) -> Result<Ow
 /// Pins an entry as a process chrooted at the root sees it; absolute symlinks name paths in the root.
 pub(crate) fn open_in_root_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
     open_beneath_with(root, relative, 0, RESOLVE_IN_ROOT)
+}
+
+/// Pins an entry beneath the root through no symlink.
+pub(crate) fn open_in_root_literal_entry(
+    root: BorrowedFd,
+    relative: &Path,
+) -> Result<OwnedFd, Error> {
+    open_beneath_with(root, relative, 0, RESOLVE_IN_ROOT | RESOLVE_NO_SYMLINKS)
 }
 
 /// Creates missing components and pins the entry beneath an already-open root.

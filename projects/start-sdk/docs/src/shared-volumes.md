@@ -58,7 +58,7 @@ export async function indexOptionalVolume(effects: T.Effects, id: string) {
 }
 ```
 
-An unavailable source returns `{ kind: 'unavailable', reason: 'sourceUnavailable' | 'timeout' }`. Authorization, invalid paths and internal errors reject instead. Do not catch every rejection as an optional outage. An unavailable source leaves a read-only, inaccessible placeholder beneath the mountpoint; replacing a successful mount cannot expose the writable directory below it.
+An unavailable source returns `{ kind: 'unavailable', reason: 'sourceUnavailable' | 'timeout' }`. Authorization, invalid paths and internal errors reject instead. Do not catch every rejection as an optional outage. An unavailable source leaves a read-only, inaccessible placeholder beneath the mountpoint; replacing a successful mount cannot expose the writable directory below it. When neither `type` nor an existing mountpoint fixes whether the mountpoint is a file or a directory, an unavailable source creates nothing there.
 
 Mount outside package-owned and dependency volumes, on the subcontainer's own filesystem. A directory created inside a persistent package volume survives later starts even when nothing mounts there; writes can then land in that directory instead of the shared source. A rename moves a name-derived mountpoint. If a persistent mountpoint is necessary, derive it from the stable volume ID and remove stale empty directories at startup before launching the workload.
 

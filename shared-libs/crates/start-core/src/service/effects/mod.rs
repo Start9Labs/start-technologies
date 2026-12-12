@@ -21,7 +21,7 @@ mod files;
 mod health;
 mod init;
 mod mount;
-pub(crate) use mount::{Mountpoints, PlacedFile};
+pub(crate) use mount::{Mountpoints, PlacedFile, invalid_mount_type};
 mod net;
 pub mod notification;
 pub mod plugin;

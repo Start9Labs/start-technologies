@@ -242,15 +242,15 @@ pub(super) async fn mount(
         .ok()
         .map(|source| source.is_directory())
         .transpose()?;
-    let directory = match filetype {
-        FileType::File => false,
-        FileType::Directory => true,
-        FileType::Infer => source_directory.unwrap_or(true),
+    let kind = match filetype {
+        FileType::File => Some(false),
+        FileType::Directory => Some(true),
+        FileType::Infer => source_directory,
     };
-    if source_directory.is_some_and(|kind| kind != directory) {
+    if source_directory.is_some_and(|source| Some(source) != kind) {
         return Err(invalid_mount_type());
     }
-    if !directory {
+    if kind == Some(false) {
         check_file_mount(&SourceDefinition::read(
             &service.seed.ctx.db.peek().await,
             id,
@@ -271,22 +271,15 @@ pub(super) async fn mount(
         .lxc_container
         .get()
         .or_not_found("lxc container")?;
-    let root = match subcontainer {
-        Some(guid) => subcontainers
-            .get(guid)
-            .or_not_found("subcontainer")?
-            .rel
-            .clone(),
-        None => std::path::PathBuf::new(),
-    };
+    let root = super::mount::service_target_root(&subcontainers, subcontainer.as_ref())?;
     let pid = lxc.pid().await?;
-    let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
+    let service_root = super::mount::service_root(pid);
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
     if *package_data {
         super::mount::detach_package_data(
             super::mount::host_target_root(container, &subcontainers, subcontainer.as_ref())?,
             mountpoint,
-            directory,
+            kind,
         )?;
         *package_data = false;
     }
@@ -295,8 +288,8 @@ pub(super) async fn mount(
             subcontainer.as_ref(),
             mountpoint,
             &service_root,
-            &root,
-            directory,
+            root,
+            kind,
             namespace,
         )
         .await?;

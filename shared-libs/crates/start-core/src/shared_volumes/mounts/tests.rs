@@ -169,7 +169,7 @@ pub(crate) async fn mount_in_host_root(
             Path::new(location),
             service_root,
             Path::new(""),
-            true,
+            Some(true),
             namespace,
         )
         .await
@@ -251,6 +251,88 @@ async fn replacing_a_staged_source_never_exposes_the_placeholder() {
     second.unmount().await.unwrap();
 }
 
+#[test]
+fn only_a_known_kind_or_an_existing_target_fixes_the_target_kind() {
+    assert_eq!(target_kind(None, None).unwrap(), None);
+    for kind in [false, true] {
+        assert_eq!(target_kind(None, Some(kind)).unwrap(), Some(kind));
+        assert_eq!(target_kind(Some(kind), None).unwrap(), Some(kind));
+        assert_eq!(target_kind(Some(kind), Some(kind)).unwrap(), Some(kind));
+        assert!(matches!(
+            target_kind(Some(kind), Some(!kind)).unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn an_inferred_file_mounts_after_its_source_was_unavailable() {
+    let (_fixture, source) = bind_source("online").await;
+    let rootfs = tempfile::tempdir().unwrap();
+    let guid = Guid::new();
+    let container_root = PathBuf::from("media/startos/subcontainers").join(guid.as_ref());
+    std::fs::create_dir_all(rootfs.path().join(&container_root)).unwrap();
+    let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
+    let namespace = Arc::new(MountNamespace::for_process(std::process::id()).unwrap());
+    let location = Path::new("etc/config");
+    let target = rootfs.path().join(&container_root).join(location);
+    mounts
+        .prepare_target(
+            Some(&guid),
+            location,
+            rootfs.path(),
+            &container_root,
+            None,
+            namespace.clone(),
+        )
+        .await
+        .unwrap();
+    mounts
+        .show_unavailable(Some(&guid), location)
+        .await
+        .unwrap();
+    assert!(std::fs::symlink_metadata(&target).is_err());
+    let attachment = PreparedSource::open(source.clone(), None)
+        .await
+        .unwrap()
+        .into_subpath(Some("sentinel".into()))
+        .await
+        .unwrap()
+        .prepare_attachment(&[])
+        .await
+        .unwrap();
+    assert!(!attachment.is_directory().unwrap());
+    mounts
+        .prepare_target(
+            Some(&guid),
+            location,
+            rootfs.path(),
+            &container_root,
+            Some(false),
+            namespace,
+        )
+        .await
+        .unwrap();
+    let placed = mounts
+        .mount_source(
+            Some(&guid),
+            location,
+            &SharedVolumeId::new(),
+            attachment,
+            true,
+            rootfs.path(),
+        )
+        .await
+        .unwrap();
+    assert!(placed.is_some());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "online");
+    mounts.clear().await.unwrap();
+    drop(mounts);
+    source.unmount().await.unwrap();
+}
+
 async fn grows(path: &Path, previous: u64) -> u64 {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -282,7 +364,7 @@ async fn prepare_target(
             Path::new(location),
             &root,
             Path::new(""),
-            true,
+            Some(true),
             namespace,
         )
         .await

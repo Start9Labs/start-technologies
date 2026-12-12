@@ -4505,6 +4505,13 @@ service.effects.mount.invalid-mount-type:
   fr_FR: 'La source et le point de montage doivent correspondre au type de fichier ou de répertoire demandé'
   pl_PL: 'Źródło i punkt montowania muszą odpowiadać żądanemu typowi pliku lub katalogu'
 
+service.effects.mount.mountpoint-view-mismatch:
+  en_US: 'The mountpoint resolves to a different location inside the service container'
+  de_DE: 'Der Einhängepunkt verweist innerhalb des Dienstcontainers auf einen anderen Ort'
+  es_ES: 'El punto de montaje se resuelve en una ubicación distinta dentro del contenedor del servicio'
+  fr_FR: "Le point de montage désigne un autre emplacement dans le conteneur du service"
+  pl_PL: 'Punkt montowania wskazuje inne miejsce wewnątrz kontenera usługi'
+
 service.effects.mount.volume-missing:
   en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
   de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"
