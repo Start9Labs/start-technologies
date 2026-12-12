@@ -1,14 +1,46 @@
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::place::{bind_replacing, require_descendant};
+use super::place::prepare_bind;
 use crate::disk::mount::filesystem::bind::{Bind, FileType};
 use crate::disk::mount::filesystem::idmapped::IdMap;
-use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
+use crate::disk::mount::filesystem::syscall::{
+    DetachedMount, MountNamespace, open_beneath, open_beneath_entry,
+};
 use crate::prelude::*;
+use crate::shared_volumes::mounts::{SharedVolumeMounts, require_descendant};
 
-#[test]
-fn bind_replacing_refuses_paths_that_leave_their_base() {
+/// Places package data with a host directory standing in for the service root.
+async fn place_in_host_root(
+    mounts: &mut SharedVolumeMounts,
+    rootfs: &Path,
+    location: &str,
+    detached: DetachedMount,
+    directory: bool,
+    readonly: bool,
+) -> Result<(), Error> {
+    mounts
+        .place_package_data(
+            None,
+            Path::new(location),
+            detached,
+            directory,
+            readonly,
+            rootfs,
+            Path::new(""),
+            Arc::new(MountNamespace::for_process(std::process::id())?),
+        )
+        .await
+}
+
+/// A descriptor that fails any mount operation.
+fn unmountable() -> DetachedMount {
+    DetachedMount::from_fd(std::fs::File::open("/dev/null").unwrap().into())
+}
+
+#[tokio::test]
+async fn package_data_refuses_paths_that_leave_their_base() {
     let tmp = tempfile::tempdir().unwrap();
     let volume = tmp.path().join("volume");
     let rootfs = tmp.path().join("rootfs");
@@ -21,52 +53,47 @@ fn bind_replacing_refuses_paths_that_leave_their_base() {
     std::os::unix::fs::symlink(&outside, volume.join("link")).unwrap();
     let userns = std::fs::File::open("/dev/null").unwrap();
     let volume = open_beneath(&volume, Path::new("")).unwrap();
-    let root = open_beneath(&rootfs, Path::new("")).unwrap();
-    for (subpath, location) in [
-        ("data", "link/mnt"),
-        ("link", "mnt"),
-        ("../outside", "mnt"),
-        ("data", "../outside/mnt"),
-        ("data", ""),
-    ] {
+    for subpath in ["link", "../outside"] {
         assert!(
-            bind_replacing(
+            prepare_bind(
                 volume.as_fd(),
                 Path::new(subpath),
                 true,
-                root.as_fd(),
-                Path::new(location),
                 FileType::Infer,
                 false,
                 userns.as_fd(),
             )
             .is_err(),
-            "{subpath} -> {location}"
+            "{subpath}"
+        );
+    }
+    let mut mounts = SharedVolumeMounts::default();
+    for location in ["link/mnt", "link", "../outside/mnt", ""] {
+        assert!(
+            place_in_host_root(&mut mounts, &rootfs, location, unmountable(), true, false)
+                .await
+                .is_err(),
+            "{location}"
         );
     }
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     assert!(!rootfs.join("mnt").exists());
 }
 
-#[test]
-fn a_directory_mount_does_not_replace_an_existing_file() {
-    let volume = tempfile::tempdir().unwrap();
+#[tokio::test]
+async fn a_directory_mount_does_not_replace_an_existing_file() {
     let rootfs = tempfile::tempdir().unwrap();
     let target = rootfs.path().join("settings");
     std::fs::write(&target, b"configured").unwrap();
-    let source = open_beneath(volume.path(), Path::new("")).unwrap();
-    let root = open_beneath(rootfs.path(), Path::new("")).unwrap();
-    let userns = std::fs::File::open("/dev/null").unwrap();
-    let error = bind_replacing(
-        source.as_fd(),
-        Path::new(""),
-        false,
-        root.as_fd(),
-        Path::new("settings"),
-        FileType::Directory,
+    let error = place_in_host_root(
+        &mut SharedVolumeMounts::default(),
+        rootfs.path(),
+        "settings",
+        unmountable(),
         true,
-        userns.as_fd(),
+        true,
     )
+    .await
     .unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidRequest);
     assert_eq!(std::fs::read(&target).unwrap(), b"configured");
@@ -225,20 +252,29 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     .await
     .unwrap();
     let source = open_beneath(&volume, Path::new("")).unwrap();
-    let root = open_beneath(&rootfs, Path::new("")).unwrap();
-    let bind = || {
-        bind_replacing(
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let prepared = || {
+        prepare_bind(
             source.as_fd(),
             Path::new("config"),
             true,
-            root.as_fd(),
-            Path::new("etc/config"),
             FileType::Infer,
             true,
             userns.as_fd(),
         )
+        .unwrap()
     };
-    bind().unwrap();
+    let first = prepared();
+    place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "etc/config",
+        first.detached,
+        first.directory,
+        true,
+    )
+    .await
+    .unwrap();
     let target = rootfs.join("etc/config");
     assert_eq!(std::fs::read(&target).unwrap(), b"first");
     assert_eq!(
@@ -248,12 +284,24 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     std::fs::write(volume.join("config.next"), b"second").unwrap();
     std::fs::rename(volume.join("config.next"), volume.join("config")).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"first");
-    bind().unwrap();
+    let second = prepared();
+    place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "etc/config",
+        second.detached,
+        second.directory,
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"second");
+    assert_eq!(mounts_at(&target), 1);
     crate::disk::mount::util::unmount(&target, false)
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"");
+    mounts.clear().await.unwrap();
 }
 
 fn mounts_at(path: &Path) -> usize {
@@ -269,7 +317,7 @@ fn mounts_at(path: &Path) -> usize {
 #[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
 async fn switching_between_shared_and_package_data_leaves_one_layer() {
     use crate::disk::mount::guard::GenericMountGuard;
-    use crate::shared_volumes::mounts::SharedVolumeMounts;
+    use crate::shared_volumes::mounts::detach_covering;
     use crate::shared_volumes::mounts::tests::{bind_source, mount_in_host_root};
 
     let (_shared_fixture, shared) = bind_source("shared").await;
@@ -278,7 +326,6 @@ async fn switching_between_shared_and_package_data_leaves_one_layer() {
     let rootfs = tempfile::tempdir().unwrap();
     let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
     let source = open_beneath(volume.path(), Path::new("")).unwrap();
-    let root = open_beneath(rootfs.path(), Path::new("")).unwrap();
     let userns = crate::disk::mount::filesystem::syscall::userns_fd_from_idmap(
         &crate::lxc::service_idmap(&[]),
     )
@@ -286,26 +333,39 @@ async fn switching_between_shared_and_package_data_leaves_one_layer() {
     .unwrap();
     let target = rootfs.path().join("data");
     let sentinel = target.join("sentinel");
-    let place_package_data = || {
-        bind_replacing(
+    let prepared = || {
+        prepare_bind(
             source.as_fd(),
             Path::new(""),
             false,
-            root.as_fd(),
-            Path::new("data"),
             FileType::Directory,
             false,
             userns.as_fd(),
         )
         .unwrap()
+        .detached
     };
     mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
-    mounts.remove(None, Path::new("data")).await.unwrap();
-    place_package_data();
+    assert_eq!(mounts_at(&target), 2);
+    place_in_host_root(&mut mounts, rootfs.path(), "data", prepared(), true, false)
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
     assert_eq!(mounts_at(&target), 1);
-    super::detach_package_data(rootfs.path(), Path::new("data"), Some(true)).unwrap();
+    place_in_host_root(&mut mounts, rootfs.path(), "data", prepared(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(mounts_at(&target), 1);
+    let namespace = MountNamespace::for_process(std::process::id()).unwrap();
+    detach_covering(
+        rootfs.path(),
+        Path::new(""),
+        Path::new("data"),
+        Some(true),
+        &namespace,
+    )
+    .unwrap();
     assert_eq!(mounts_at(&target), 0);
     mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
@@ -340,50 +400,25 @@ fn absolute_symlinks_in_a_mountpoint_resolve_inside_the_container_root() {
     );
 }
 
-#[test]
-fn hard_links_are_distinct_mount_locations() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("config"), b"config").unwrap();
-    std::fs::hard_link(dir.path().join("config"), dir.path().join("linked")).unwrap();
-    let root = open_beneath(dir.path(), Path::new("")).unwrap();
-    assert_eq!(
-        super::place::require_resolution(root.as_fd(), Path::new("config"), Path::new("linked"))
-            .unwrap_err()
-            .kind,
-        ErrorKind::InvalidRequest,
-    );
-}
-
-#[test]
-fn a_symlink_on_a_resolved_key_rejects_placement() {
+#[tokio::test]
+async fn a_symlink_on_a_resolved_key_rejects_placement() {
     use rust_i18n::t;
 
-    use crate::shared_volumes::mounts::SharedVolumeMounts;
-
     let tmp = tempfile::tempdir().unwrap();
-    let volume = tmp.path().join("volume");
     let rootfs = tmp.path().join("rootfs");
     let outside = tmp.path().join("outside");
-    for dir in [&volume, &rootfs.join("opt/app"), &outside] {
+    for dir in [&rootfs.join("opt/app"), &outside] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    std::fs::write(volume.join("data"), b"data").unwrap();
-    let source = open_beneath(&volume, Path::new("")).unwrap();
     let root = open_beneath(&rootfs, Path::new("")).unwrap();
-    let userns = std::fs::File::open("/dev/null").unwrap();
+    let namespace = Arc::new(MountNamespace::for_process(std::process::id()).unwrap());
     for (mountpoint, alias) in [
         ("opt/app/config", "moved".into()),
         ("opt/app/config", outside.clone()),
         ("opt/app", "moved".into()),
     ] {
-        let (_, key) = super::mountpoints::owner_key(
-            root.as_fd(),
-            root.as_fd(),
-            [],
-            None,
-            Path::new(mountpoint),
-        )
-        .unwrap();
+        let (_, key) =
+            super::mountpoints::owner_key(root.as_fd(), [], None, Path::new(mountpoint)).unwrap();
         std::fs::rename(rootfs.join("opt/app"), rootfs.join("opt/moved")).unwrap();
         std::os::unix::fs::symlink(&alias, rootfs.join("opt/app")).unwrap();
         let rejected = |error: Error| {
@@ -395,36 +430,22 @@ fn a_symlink_on_a_resolved_key_rejects_placement() {
             );
         };
         rejected(
-            bind_replacing(
-                source.as_fd(),
-                Path::new("data"),
+            place_in_host_root(
+                &mut SharedVolumeMounts::default(),
+                &rootfs,
+                key.to_str().unwrap(),
+                unmountable(),
                 false,
-                root.as_fd(),
-                &key,
-                FileType::Infer,
                 false,
-                userns.as_fd(),
             )
+            .await
             .unwrap_err(),
         );
         for kind in [None, Some(false), Some(true)] {
             rejected(
-                tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap()
-                    .block_on(SharedVolumeMounts::default().prepare_target(
-                        None,
-                        &key,
-                        &rootfs,
-                        Path::new(""),
-                        kind,
-                        std::sync::Arc::new(
-                            crate::disk::mount::filesystem::syscall::MountNamespace::for_process(
-                                std::process::id(),
-                            )
-                            .unwrap(),
-                        ),
-                    ))
+                SharedVolumeMounts::default()
+                    .prepare_target(None, &key, &rootfs, Path::new(""), kind, namespace.clone())
+                    .await
                     .unwrap_err(),
             );
         }

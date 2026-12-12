@@ -177,14 +177,11 @@ impl PersistentContainer {
                 },
             )
             .await?;
-        let shared_volumes = if s9pk.as_manifest().shared_volumes {
+        let shared_volumes = Arc::new(Mutex::new(
             crate::shared_volumes::mounts::SharedVolumeMounts::new(lxc_container.rootfs_dir())
                 .boxed()
-                .await?
-        } else {
-            Default::default()
-        };
-        let shared_volumes = Arc::new(Mutex::new(shared_volumes));
+                .await?,
+        ));
         if s9pk.as_manifest().shared_volumes {
             ctx.shared_volume_access
                 .register(&s9pk.as_manifest().id, &shared_volumes);

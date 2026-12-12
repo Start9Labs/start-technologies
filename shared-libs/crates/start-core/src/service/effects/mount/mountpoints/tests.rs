@@ -305,7 +305,7 @@ fn aliased_root(rootfs: &Path) -> std::os::fd::OwnedFd {
 
 fn key(root: &std::os::fd::OwnedFd, mountpoint: &str) -> MountKey {
     use std::os::fd::AsFd;
-    owner_key(root.as_fd(), root.as_fd(), [], None, Path::new(mountpoint)).unwrap()
+    owner_key(root.as_fd(), [], None, Path::new(mountpoint)).unwrap()
 }
 
 #[tokio::test]
@@ -362,7 +362,6 @@ fn an_alias_and_its_real_name_share_a_key() {
     assert!(
         owner_key(
             std::os::fd::AsFd::as_fd(&root),
-            std::os::fd::AsFd::as_fd(&root),
             [],
             None,
             Path::new("etc/../opt")
@@ -383,13 +382,12 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
     let expected = (Some(guid.clone()), PathBuf::from("opt/app/config"));
     for mountpoint in [rel.join("etc/app/config"), rel.join("opt/app/config")] {
         assert_eq!(
-            owner_key(root.as_fd(), root.as_fd(), subcontainers, None, &mountpoint).unwrap(),
+            owner_key(root.as_fd(), subcontainers, None, &mountpoint).unwrap(),
             expected
         );
     }
     assert_eq!(
         owner_key(
-            subroot.as_fd(),
             subroot.as_fd(),
             subcontainers,
             Some(guid.clone()),
@@ -399,12 +397,11 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
         expected
     );
     assert_eq!(
-        owner_key(root.as_fd(), root.as_fd(), subcontainers, None, &rel).unwrap(),
+        owner_key(root.as_fd(), subcontainers, None, &rel).unwrap(),
         (None, rel.clone())
     );
     assert_eq!(
         owner_key(
-            root.as_fd(),
             root.as_fd(),
             subcontainers,
             None,
@@ -413,109 +410,4 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
         .unwrap(),
         (None, PathBuf::from("media/startos/other"))
     );
-}
-
-fn assert_view_mismatch(result: Result<MountKey, Error>) {
-    let error = result.unwrap_err();
-    assert!(matches!(error.kind, ErrorKind::InvalidRequest), "{error}");
-}
-
-/// Two directories standing in for the host and service views of one root.
-fn diverging_views(dir: &Path) -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    let host = aliased_root(&dir.join("host"));
-    std::fs::create_dir_all(dir.join("host/data")).unwrap();
-    let service = aliased_root(&dir.join("service"));
-    std::fs::create_dir_all(dir.join("service/data")).unwrap();
-    std::os::unix::fs::symlink("../opt/app", dir.join("service/data/link")).unwrap();
-    std::os::unix::fs::symlink("../opt/missing", dir.join("service/data/dangling")).unwrap();
-    (host, service)
-}
-
-#[test]
-fn a_mountpoint_the_views_resolve_differently_is_rejected() {
-    use std::os::fd::AsFd;
-    let dir = tempfile::tempdir().unwrap();
-    let (host, service) = diverging_views(dir.path());
-    let key = |mountpoint: &str| {
-        owner_key(
-            host.as_fd(),
-            service.as_fd(),
-            [],
-            None,
-            Path::new(mountpoint),
-        )
-    };
-    for mountpoint in [
-        "data/link",
-        "data/link/config",
-        "data/dangling",
-        "data/dangling/config",
-    ] {
-        assert_view_mismatch(key(mountpoint));
-    }
-    for (mountpoint, resolved) in [
-        ("etc/app/config", "opt/app/config"),
-        ("opt/app/config", "opt/app/config"),
-        ("data/other", "data/other"),
-        ("data", "data"),
-    ] {
-        assert_eq!(
-            key(mountpoint).unwrap(),
-            (None, PathBuf::from(resolved)),
-            "{mountpoint}"
-        );
-    }
-}
-
-#[test]
-#[ignore = "requires root + mount privileges"]
-fn a_namespace_local_alias_is_rejected() {
-    use std::os::fd::AsFd;
-    let dir = tempfile::tempdir().unwrap();
-    let rootfs = dir.path().join("rootfs");
-    let host = aliased_root(&rootfs);
-    std::fs::create_dir(rootfs.join("data")).unwrap();
-    let ready = dir.path().join("ready");
-    let mut service = std::process::Command::new("unshare")
-        .args(["--mount", "--propagation", "private", "sh", "-ec"])
-        .arg(
-            "mount -t tmpfs tmpfs \"$0/data\"; ln -s ../opt/app \"$0/data/link\"; \
-             touch \"$1\"; exec sleep 300",
-        )
-        .arg(&rootfs)
-        .arg(&ready)
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !ready.exists() {
-        assert!(std::time::Instant::now() < deadline, "namespace not ready");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let service_root = open_beneath(
-        Path::new(&format!("/proc/{}/root", service.id())),
-        rootfs.strip_prefix("/").unwrap(),
-    )
-    .unwrap();
-    let key = |mountpoint: &str| {
-        owner_key(
-            host.as_fd(),
-            service_root.as_fd(),
-            [],
-            None,
-            Path::new(mountpoint),
-        )
-    };
-    assert!(!rootfs.join("data/link").exists());
-    assert_view_mismatch(key("data/link"));
-    assert_view_mismatch(key("data/link/config"));
-    assert_eq!(
-        key("etc/app/config").unwrap(),
-        (None, PathBuf::from("opt/app/config"))
-    );
-    assert_eq!(
-        key("data/other").unwrap(),
-        (None, PathBuf::from("data/other"))
-    );
-    service.kill().unwrap();
-    service.wait().unwrap();
 }

@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[cfg(target_os = "linux")]
-use super::place::{fd_path, require_resolution, resolve};
+use super::place::{fd_path, resolve};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::shared_volumes::mounts::confined_relative;
@@ -18,20 +18,16 @@ use crate::util::io::ReplacementWatch;
 /// A subcontainer, or the service container root, and a resolved mountpoint.
 pub(crate) type MountKey = (Option<Guid>, PathBuf);
 
-/// The key of the destination a mountpoint resolves to beneath its root.
+/// The key of the destination a mountpoint resolves to beneath its root in the service view.
 /// Every in-root alias of one target shares its key.
-/// Rejects a mountpoint the host and service views resolve differently.
 /// A service-root destination strictly inside a subcontainer belongs to that subcontainer.
 pub(crate) fn owner_key<'a>(
-    host: BorrowedFd,
-    service: BorrowedFd,
+    root: BorrowedFd,
     subcontainers: impl IntoIterator<Item = (&'a Guid, &'a Path)>,
     subcontainer: Option<Guid>,
     mountpoint: &Path,
 ) -> Result<MountKey, Error> {
-    let relative = confined_relative(mountpoint)?;
-    let mountpoint = resolve(host, &relative)?;
-    require_resolution(service, &relative, &mountpoint)?;
+    let mountpoint = resolve(root, &confined_relative(mountpoint)?)?;
     if subcontainer.is_some() {
         return Ok((subcontainer, mountpoint));
     }
@@ -47,11 +43,6 @@ pub(crate) fn owner_key<'a>(
 
 #[cfg(not(target_os = "linux"))]
 fn resolve(_: BorrowedFd, _: &Path) -> Result<PathBuf, Error> {
-    Err(super::mounts_require_linux())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn require_resolution(_: BorrowedFd, _: &Path, _: &Path) -> Result<(), Error> {
     Err(super::mounts_require_linux())
 }
 

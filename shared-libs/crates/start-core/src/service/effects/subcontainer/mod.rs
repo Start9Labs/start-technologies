@@ -62,15 +62,16 @@ pub async fn destroy_subcontainer_fs(
         .remove(&guid);
     if let Some(subcontainer) = subcontainer {
         #[cfg(target_os = "linux")]
+        let container_init = context
+            .seed
+            .persistent_container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .pid()
+            .await?;
+        #[cfg(target_os = "linux")]
         let subcontainer = {
-            let container_init = context
-                .seed
-                .persistent_container
-                .lxc_container
-                .get()
-                .or_not_found("lxc container")?
-                .pid()
-                .await?;
             tokio::task::spawn_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
@@ -97,6 +98,15 @@ pub async fn destroy_subcontainer_fs(
             .await
             .remove_subcontainer(&guid)
             .await?;
+        #[cfg(target_os = "linux")]
+        crate::shared_volumes::mounts::detach_covering(
+            &super::mount::service_root(container_init),
+            Path::new(""),
+            &subcontainer.rel,
+            Some(true),
+            &crate::disk::mount::filesystem::syscall::MountNamespace::for_process(container_init)?,
+        )
+        .log_err();
         subcontainer.unmount().await?;
     } else {
         tracing::warn!(

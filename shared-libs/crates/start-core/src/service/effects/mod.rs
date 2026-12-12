@@ -22,8 +22,8 @@ mod health;
 mod init;
 mod mount;
 pub(crate) use mount::{
-    Mountpoints, PlacedFile, create_resolved, invalid_mount_type, missing, open_resolved_dir,
-    open_resolved_entry,
+    Mountpoints, PlacedFile, create_resolved, invalid_mount_location, invalid_mount_type, missing,
+    open_resolved_dir, open_resolved_entry,
 };
 mod net;
 pub mod notification;

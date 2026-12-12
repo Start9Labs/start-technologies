@@ -276,10 +276,12 @@ pub(super) async fn mount(
     let service_root = super::mount::service_root(pid);
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
     if *package_data {
-        super::mount::detach_package_data(
-            super::mount::host_target_root(container, &subcontainers, subcontainer.as_ref())?,
+        crate::shared_volumes::mounts::detach_covering(
+            &service_root,
+            root,
             mountpoint,
             kind,
+            &namespace,
         )?;
         *package_data = false;
     }

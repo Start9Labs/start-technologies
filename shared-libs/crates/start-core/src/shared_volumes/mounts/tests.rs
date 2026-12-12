@@ -333,6 +333,179 @@ async fn an_inferred_file_mounts_after_its_source_was_unavailable() {
     source.unmount().await.unwrap();
 }
 
+fn mounts_in(pid: u32, path: &Path) -> usize {
+    std::fs::read_to_string(format!("/proc/{pid}/mountinfo"))
+        .unwrap()
+        .lines()
+        .filter(|line| line.split(' ').nth(4).map(Path::new) == Some(path))
+        .count()
+}
+
+fn run(command: &mut std::process::Command) -> bool {
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() {
+    let (_shared_fixture, shared) = bind_source("shared").await;
+    let fixture = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(fixture.path())
+        .unwrap()
+        .join("rootfs");
+    std::fs::create_dir_all(rootfs.join("data")).unwrap();
+    let package = fixture.path().join("package");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(package.join("sentinel"), "package").unwrap();
+    assert!(run(std::process::Command::new("mount")
+        .arg("--bind")
+        .arg(&rootfs)
+        .arg(&rootfs)));
+    assert!(run(std::process::Command::new("mount")
+        .arg("--make-shared")
+        .arg(&rootfs)));
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let ready = fixture.path().join("ready");
+    let mut service = std::process::Command::new("unshare")
+        .args([
+            "--user",
+            "--map-root-user",
+            "--mount",
+            "--propagation",
+            "slave",
+            "sh",
+            "-ec",
+        ])
+        .arg("mount -t tmpfs tmpfs \"$0/data\"; touch \"$1\"; exec sleep 300")
+        .arg(&rootfs)
+        .arg(&ready)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(std::time::Instant::now() < deadline, "namespace not ready");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pid = service.id();
+    let service_root = PathBuf::from(format!("/proc/{pid}/root{}", rootfs.display()));
+    let namespace = Arc::new(MountNamespace::for_process(pid).unwrap());
+    let location = Path::new("data/other");
+    let target = rootfs.join(location);
+    let sentinel = service_root.join(location).join("sentinel");
+    let readonly_package = || {
+        let source = open_beneath(&package, Path::new("")).unwrap();
+        let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true).unwrap());
+        detached.configure_bind(true).unwrap();
+        detached
+    };
+
+    mounts
+        .prepare_target(
+            None,
+            location,
+            &service_root,
+            Path::new(""),
+            Some(true),
+            namespace.clone(),
+        )
+        .await
+        .unwrap();
+    mounts
+        .mount_source(
+            None,
+            location,
+            &SharedVolumeId::new(),
+            PreparedSource::open(shared.clone(), None)
+                .await
+                .unwrap()
+                .prepare_attachment(&[])
+                .await
+                .unwrap(),
+            false,
+            &service_root,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
+    assert_eq!(mounts_in(pid, &target), 2);
+
+    mounts
+        .place_package_data(
+            None,
+            location,
+            readonly_package(),
+            true,
+            true,
+            &service_root,
+            Path::new(""),
+            namespace.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
+    assert_eq!(mounts_in(pid, &target), 1);
+    assert!(mounts.slots.is_empty());
+    assert!(!target.exists());
+    assert_eq!(mounts_in(std::process::id(), &target), 0);
+    let inside = |script: &str| {
+        run(std::process::Command::new("nsenter")
+            .arg(format!("--target={pid}"))
+            .args([
+                "--user",
+                "--mount",
+                "--preserve-credentials",
+                "sh",
+                "-c",
+                script,
+            ])
+            .arg(&target))
+    };
+    assert!(inside("test -r \"$0/sentinel\""));
+    assert!(!inside("touch \"$0/written\""));
+    assert!(!inside("mount -o remount,bind,rw \"$0\""));
+    assert!(!inside("touch \"$0/written\""));
+
+    mounts
+        .place_package_data(
+            None,
+            location,
+            readonly_package(),
+            true,
+            true,
+            &service_root,
+            Path::new(""),
+            namespace.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mounts_in(pid, &target), 1);
+    detach_covering(
+        &service_root,
+        Path::new(""),
+        location,
+        Some(true),
+        &namespace,
+    )
+    .unwrap();
+    assert_eq!(mounts_in(pid, &target), 0);
+    assert!(std::fs::symlink_metadata(&sentinel).is_err());
+
+    service.kill().unwrap();
+    service.wait().unwrap();
+    mounts.clear().await.unwrap();
+    drop(mounts);
+    shared.unmount().await.unwrap();
+    assert!(run(std::process::Command::new("umount")
+        .arg("--lazy")
+        .arg(&rootfs)));
+}
+
 async fn grows(path: &Path, previous: u64) -> u64 {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
