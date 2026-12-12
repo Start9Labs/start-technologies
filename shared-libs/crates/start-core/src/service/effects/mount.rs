@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,9 +10,11 @@ use rust_i18n::t;
 use crate::DATA_DIR;
 use crate::disk::mount::filesystem::bind::FileType;
 use crate::disk::mount::filesystem::idmapped::IdMap;
-use crate::disk::mount::filesystem::syscall::open_beneath;
 #[cfg(target_os = "linux")]
 use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
+use crate::disk::mount::filesystem::syscall::{
+    create_literal, open_beneath, open_literal_dir, open_literal_entry,
+};
 use crate::disk::mount::guard::GenericMountGuard;
 #[cfg(target_os = "linux")]
 use crate::lxc::service_idmap;
@@ -320,6 +323,54 @@ pub(super) fn service_target_root<'a>(
     })
 }
 
+fn view_mismatch() -> Error {
+    Error::new(
+        eyre!("{}", t!("service.effects.mount.mountpoint-view-mismatch")),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+fn errno(error: &Error) -> Option<i32> {
+    error
+        .source
+        .downcast_ref::<std::io::Error>()
+        .and_then(|e| e.raw_os_error())
+}
+
+/// Whether the error reports an absent entry.
+pub(crate) fn missing(error: &Error) -> bool {
+    errno(error) == Some(libc::ENOENT)
+}
+
+fn through_no_symlink(opened: Result<OwnedFd, Error>) -> Result<OwnedFd, Error> {
+    opened.map_err(|error| {
+        if errno(&error) == Some(libc::ELOOP) {
+            view_mismatch()
+        } else {
+            error
+        }
+    })
+}
+
+/// Pins the entry at a resolved mount path. A symlink on the path is a view mismatch.
+pub(crate) fn open_resolved_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    through_no_symlink(open_literal_entry(root, relative))
+}
+
+/// Pins the directory at a resolved mount path. A symlink on the path is a view mismatch.
+pub(crate) fn open_resolved_dir(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    through_no_symlink(open_literal_dir(root, relative))
+}
+
+/// Creates and pins the entry at a resolved mount path. A symlink on the path is a view mismatch.
+pub(crate) fn create_resolved(
+    root: BorrowedFd,
+    relative: &Path,
+    directory: bool,
+) -> Result<OwnedFd, Error> {
+    through_no_symlink(create_literal(root, relative, directory))
+}
+
 pub(crate) fn invalid_mount_type() -> Error {
     Error::new(
         eyre!("{}", t!("service.effects.mount.invalid-mount-type")),
@@ -450,11 +501,13 @@ pub(super) mod place {
 
     use rust_i18n::t;
 
-    use super::invalid_mount_type;
+    use super::{
+        create_resolved, invalid_mount_type, missing, open_resolved_dir, open_resolved_entry,
+    };
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::{
-        DetachedMount, create_beneath, open_beneath_dir, open_beneath_entry, open_in_root_entry,
-        open_in_root_literal_entry, open_tree_attr_idmap_fd, same_mount, unmount_fd,
+        DetachedMount, create_beneath, open_beneath_entry, open_in_root_entry,
+        open_tree_attr_idmap_fd, same_mount, unmount_fd,
     };
     use crate::prelude::*;
     use crate::shared_volumes::mounts::is_directory;
@@ -509,15 +562,9 @@ pub(super) mod place {
         resolved: &Path,
     ) -> Result<(), Error> {
         let (entry, absent) = deepest_entry(root, relative, open_in_root_entry)?;
-        let (literal, literal_absent) =
-            match deepest_entry(root, resolved, open_in_root_literal_entry) {
-                Err(error) if errno(&error) == Some(libc::ELOOP) => {
-                    return Err(view_mismatch());
-                }
-                literal => literal?,
-            };
+        let (literal, literal_absent) = deepest_entry(root, resolved, open_resolved_entry)?;
         if absent != literal_absent || !same_entry(entry.as_fd(), literal.as_fd())? {
-            return Err(view_mismatch());
+            return Err(super::view_mismatch());
         }
         Ok(())
     }
@@ -529,24 +576,6 @@ pub(super) mod place {
             (left_stat.st_dev, left_stat.st_ino) == (right_stat.st_dev, right_stat.st_ino)
                 && same_mount(left, right)?,
         )
-    }
-
-    fn view_mismatch() -> Error {
-        Error::new(
-            eyre!("{}", t!("service.effects.mount.mountpoint-view-mismatch")),
-            ErrorKind::InvalidRequest,
-        )
-    }
-
-    fn errno(error: &Error) -> Option<i32> {
-        error
-            .source
-            .downcast_ref::<std::io::Error>()
-            .and_then(|e| e.raw_os_error())
-    }
-
-    fn missing(error: &Error) -> bool {
-        errno(error) == Some(libc::ENOENT)
     }
 
     fn invalid_mount_location() -> Error {
@@ -569,7 +598,7 @@ pub(super) mod place {
     }
 
     fn mounted(rootfs: BorrowedFd, location: &Path, target: &OwnedFd) -> Result<bool, Error> {
-        let parent = open_beneath_dir(rootfs, location.parent().unwrap_or(Path::new("")))?;
+        let parent = open_resolved_dir(rootfs, location.parent().unwrap_or(Path::new("")))?;
         Ok(!same_mount(parent.as_fd(), target.as_fd())?)
     }
 
@@ -594,7 +623,7 @@ pub(super) mod place {
         directory: Option<bool>,
     ) -> Result<Option<OwnedFd>, Error> {
         location.file_name().ok_or_else(invalid_mount_location)?;
-        let target = match open_beneath_entry(rootfs, location) {
+        let target = match open_resolved_entry(rootfs, location) {
             Err(error) if missing(&error) => return Ok(None),
             target => target?,
         };
@@ -670,7 +699,7 @@ pub(super) mod place {
                     }
                     existing
                 } else {
-                    let target = create_beneath(rootfs, location, self.directory)?;
+                    let target = create_resolved(rootfs, location, self.directory)?;
                     require_descendant(rootfs, target.as_fd())?;
                     target
                 };

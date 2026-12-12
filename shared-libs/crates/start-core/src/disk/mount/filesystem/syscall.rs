@@ -192,12 +192,19 @@ pub(crate) fn open_in_root_entry(root: BorrowedFd, relative: &Path) -> Result<Ow
     open_beneath_with(root, relative, 0, RESOLVE_IN_ROOT)
 }
 
+/// Pins a directory beneath the root through no symlink.
+pub(crate) fn open_literal_dir(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(
+        root,
+        relative,
+        libc::O_DIRECTORY,
+        RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS,
+    )
+}
+
 /// Pins an entry beneath the root through no symlink.
-pub(crate) fn open_in_root_literal_entry(
-    root: BorrowedFd,
-    relative: &Path,
-) -> Result<OwnedFd, Error> {
-    open_beneath_with(root, relative, 0, RESOLVE_IN_ROOT | RESOLVE_NO_SYMLINKS)
+pub(crate) fn open_literal_entry(root: BorrowedFd, relative: &Path) -> Result<OwnedFd, Error> {
+    open_beneath_with(root, relative, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)
 }
 
 /// Creates missing components and pins the entry beneath an already-open root.
@@ -206,13 +213,36 @@ pub(crate) fn create_beneath(
     relative: &Path,
     directory: bool,
 ) -> Result<OwnedFd, Error> {
+    create_with(root, relative, directory, RESOLVE_BENEATH)
+}
+
+/// Creates missing components and pins the entry beneath the root through no symlink.
+pub(crate) fn create_literal(
+    root: BorrowedFd,
+    relative: &Path,
+    directory: bool,
+) -> Result<OwnedFd, Error> {
+    create_with(
+        root,
+        relative,
+        directory,
+        RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS,
+    )
+}
+
+fn create_with(
+    root: BorrowedFd,
+    relative: &Path,
+    directory: bool,
+    scope: u64,
+) -> Result<OwnedFd, Error> {
     use nix::errno::Errno;
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::{Mode, mkdirat};
     let mut parent = std::path::PathBuf::new();
     let mut components = relative.iter().peekable();
     while let Some(name) = components.next() {
-        let parent_fd = open_beneath_dir(root, &parent)?;
+        let parent_fd = open_beneath_with(root, &parent, libc::O_DIRECTORY, scope)?;
         let result = if directory || components.peek().is_some() {
             mkdirat(&parent_fd, name, Mode::from_bits_truncate(0o755))
         } else {
@@ -234,11 +264,12 @@ pub(crate) fn create_beneath(
         }
         parent.push(name);
     }
-    if directory {
-        open_beneath_dir(root, relative)
-    } else {
-        open_beneath_entry(root, relative)
-    }
+    open_beneath_with(
+        root,
+        relative,
+        if directory { libc::O_DIRECTORY } else { 0 },
+        scope,
+    )
 }
 
 fn open_beneath_with(

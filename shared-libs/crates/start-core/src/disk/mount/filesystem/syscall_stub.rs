@@ -72,6 +72,22 @@ pub(crate) fn open_beneath_entry(_root: BorrowedFd, _relative: &Path) -> Result<
     unsupported()
 }
 
+pub(crate) fn open_literal_dir(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
+pub(crate) fn open_literal_entry(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
+pub(crate) fn create_literal(
+    _root: BorrowedFd,
+    _relative: &Path,
+    _directory: bool,
+) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
 pub(crate) fn create_beneath(
     _root: BorrowedFd,
     _relative: &Path,

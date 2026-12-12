@@ -339,3 +339,87 @@ fn absolute_symlinks_in_a_mountpoint_resolve_inside_the_container_root() {
         PathBuf::from("run/app")
     );
 }
+
+#[test]
+fn a_symlink_on_a_resolved_key_rejects_placement() {
+    use rust_i18n::t;
+
+    use crate::shared_volumes::mounts::SharedVolumeMounts;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let volume = tmp.path().join("volume");
+    let rootfs = tmp.path().join("rootfs");
+    let outside = tmp.path().join("outside");
+    for dir in [&volume, &rootfs.join("opt/app"), &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(volume.join("data"), b"data").unwrap();
+    let source = open_beneath(&volume, Path::new("")).unwrap();
+    let root = open_beneath(&rootfs, Path::new("")).unwrap();
+    let userns = std::fs::File::open("/dev/null").unwrap();
+    for (mountpoint, alias) in [
+        ("opt/app/config", "moved".into()),
+        ("opt/app/config", outside.clone()),
+        ("opt/app", "moved".into()),
+    ] {
+        let (_, key) = super::mountpoints::owner_key(
+            root.as_fd(),
+            root.as_fd(),
+            [],
+            None,
+            Path::new(mountpoint),
+        )
+        .unwrap();
+        std::fs::rename(rootfs.join("opt/app"), rootfs.join("opt/moved")).unwrap();
+        std::os::unix::fs::symlink(&alias, rootfs.join("opt/app")).unwrap();
+        let rejected = |error: Error| {
+            assert_eq!(error.kind, ErrorKind::InvalidRequest, "{mountpoint}");
+            assert_eq!(
+                error.source.to_string(),
+                t!("service.effects.mount.mountpoint-view-mismatch"),
+                "{mountpoint}"
+            );
+        };
+        rejected(
+            bind_replacing(
+                source.as_fd(),
+                Path::new("data"),
+                false,
+                root.as_fd(),
+                &key,
+                FileType::Infer,
+                false,
+                userns.as_fd(),
+            )
+            .unwrap_err(),
+        );
+        for kind in [None, Some(false), Some(true)] {
+            rejected(
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(SharedVolumeMounts::default().prepare_target(
+                        None,
+                        &key,
+                        &rootfs,
+                        Path::new(""),
+                        kind,
+                        std::sync::Arc::new(
+                            crate::disk::mount::filesystem::syscall::MountNamespace::for_process(
+                                std::process::id(),
+                            )
+                            .unwrap(),
+                        ),
+                    ))
+                    .unwrap_err(),
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(rootfs.join("opt/moved")).unwrap().count(),
+            0
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::remove_file(rootfs.join("opt/app")).unwrap();
+        std::fs::rename(rootfs.join("opt/moved"), rootfs.join("opt/app")).unwrap();
+    }
+}

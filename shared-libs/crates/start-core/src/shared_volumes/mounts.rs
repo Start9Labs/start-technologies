@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::disk::mount::filesystem::syscall::{
-    DetachedMount, MountNamespace, create_beneath, open_beneath, open_beneath_entry,
-    open_tree_attr_idmap_fd, open_tree_clone_fd, same_mount, unmount_fd, userns_fd_from_idmap,
+    DetachedMount, MountNamespace, open_beneath, open_beneath_entry, open_tree_attr_idmap_fd,
+    open_tree_clone_fd, same_mount, unmount_fd, userns_fd_from_idmap,
 };
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::lxc::service_idmap;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::service::effects::{PlacedFile, invalid_mount_type};
+use crate::service::effects::{
+    PlacedFile, create_resolved, invalid_mount_type, missing, open_resolved_dir,
+    open_resolved_entry,
+};
 use crate::shared_volumes::{SharedVolumeGrant, SharedVolumeId};
 use crate::util::io::TmpDir;
 
@@ -397,8 +400,15 @@ impl SharedVolumeMounts {
         self.check_allowed()?;
         let relative = confined_relative(location)?;
         let key = (guid.cloned(), relative.clone());
-        let root = open_beneath(service_root, container_root)?;
-        let existing = open_beneath_entry(root.as_fd(), &relative).ok();
+        let root = open_resolved_dir(
+            open_beneath(service_root, Path::new(""))?.as_fd(),
+            container_root,
+        )?;
+        let existing = match open_resolved_entry(root.as_fd(), &relative) {
+            Ok(existing) => Some(existing),
+            Err(error) if missing(&error) => None,
+            Err(error) => return Err(error),
+        };
         let existing_kind = existing
             .as_ref()
             .map(|existing| is_directory(existing.as_fd()))
@@ -408,7 +418,7 @@ impl SharedVolumeMounts {
         };
         let destination = match existing {
             Some(destination) => destination,
-            None => create_beneath(root.as_fd(), &relative, directory)?,
+            None => create_resolved(root.as_fd(), &relative, directory)?,
         };
         if let Some(slot) = self.slots.get(&key) {
             if same_mount(slot.top().mount.as_fd(), destination.as_fd())? {
@@ -417,7 +427,7 @@ impl SharedVolumeMounts {
         }
         self.remove(guid, location).await?;
         let root = open_beneath(service_root, Path::new(""))?;
-        let source = open_beneath_entry(
+        let source = open_resolved_entry(
             root.as_fd(),
             &Path::new(SERVICE_ROOT).join(if directory {
                 "unavailable"
@@ -488,7 +498,7 @@ impl SharedVolumeMounts {
             target: None,
         };
         let service_root = open_beneath(service_root, Path::new(""))?;
-        let staged = open_beneath_entry(service_root.as_fd(), &confined_relative(&stage.path)?)?;
+        let staged = open_resolved_entry(service_root.as_fd(), &confined_relative(&stage.path)?)?;
         stage.target = Some(
             match slot.stage.as_ref().and_then(|stage| stage.target.as_ref()) {
                 Some(top) => {
