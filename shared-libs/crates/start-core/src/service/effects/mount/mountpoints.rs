@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[cfg(target_os = "linux")]
 use super::place::{fd_path, resolve};
+use super::{MountPlacement, MountResult, MountUnavailableReason};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::shared_volumes::mounts::{LayerLease, Placed, Unplaced, confined_relative};
@@ -75,8 +76,9 @@ impl PlacedFile {
     }
 }
 
-/// Re-places the current attachment, yielding the file it then shows.
-pub(crate) type Place = Box<dyn FnMut() -> BoxFuture<'static, Result<Placed, Unplaced>> + Send>;
+/// Re-places the current attachment, reporting backing-source unavailability separately.
+pub(crate) type Place =
+    Box<dyn FnMut() -> BoxFuture<'static, Result<MountPlacement, Unplaced>> + Send>;
 
 /// Replies whether the attachment is still current.
 type RefreshRequest = oneshot::Sender<Result<bool, Error>>;
@@ -104,13 +106,14 @@ impl Attachment {
         self.id.as_ref() == Some(id) && self.lease.as_ref().is_none_or(LayerLease::is_attached)
     }
 
-    fn placement_result(&mut self, placed: Result<Placed, Unplaced>) -> Result<Placed, Error> {
-        placed.map_err(|Unplaced { error, removed }| {
-            if removed {
-                self.supersede();
-            }
-            error
-        })
+    fn placement_result(
+        &mut self,
+        placed: Result<MountPlacement, Unplaced>,
+    ) -> Result<MountPlacement, Error> {
+        if matches!(&placed, Ok(Err(_)) | Err(Unplaced { removed: true, .. })) {
+            self.supersede();
+        }
+        placed.map_err(|unplaced| unplaced.error)
     }
 }
 
@@ -197,24 +200,24 @@ impl DerefMut for AttachmentGuard {
 }
 
 impl AttachmentGuard {
-    /// Records a placement's outcome; a failure keeps the attachment unless it removed the mount.
-    /// Returns the new attachment's identity.
+    /// A placement failure keeps the previous identity unless it detached the layer.
     pub(crate) async fn settle(
         &mut self,
-        placed: Result<Placed, Unplaced>,
+        placed: Result<MountPlacement, Unplaced>,
         place: Place,
-    ) -> Result<Guid, Error> {
-        let placed = self.attachment.placement_result(placed)?;
-        self.replace(placed, place).await
+    ) -> Result<MountResult, Error> {
+        match self.attachment.placement_result(placed)? {
+            Ok(placed) => self.replace(placed, place).await,
+            Err(reason) => Ok(MountResult::Unavailable { reason }),
+        }
     }
 
-    /// Retires the previous watch after placement and starts following the new file.
-    /// Returns the new attachment's identity.
+    /// Reports unavailability if it happens during the initial file reconciliation.
     pub(crate) async fn replace(
         &mut self,
         placed: impl Into<Placed>,
         mut place: Place,
-    ) -> Result<Guid, Error> {
+    ) -> Result<MountResult, Error> {
         let Placed { file, lease } = placed.into();
         self.attachment.supersede();
         let id = Guid::new();
@@ -222,7 +225,7 @@ impl AttachmentGuard {
         self.attachment.file = file;
         self.attachment.lease = lease;
         if self.attachment.file.is_none() {
-            return Ok(id);
+            return Ok(MountResult::Mounted { attachment: id });
         }
         let mut watch = ReplacementWatch::new()?;
         let reconciled = reconcile(&mut self.attachment, &mut watch, &mut place).await;
@@ -237,7 +240,10 @@ impl AttachmentGuard {
                 place,
             ));
         }
-        reconciled.map(|()| id)
+        reconciled.map(|unavailable| match unavailable {
+            Some(reason) => MountResult::Unavailable { reason },
+            None => MountResult::Mounted { attachment: id },
+        })
     }
 }
 
@@ -278,7 +284,7 @@ async fn follow(
         };
         let reconciled = reconcile(&mut attachment, &mut watch, &mut place)
             .await
-            .map(|()| attachment.identifies(&id));
+            .map(|_| attachment.file.is_some() && attachment.identifies(&id));
         watching &= attachment.file.is_some();
         match reply {
             Some(reply) => {
@@ -293,30 +299,31 @@ async fn follow(
     }
 }
 
-/// Re-places until the placed file is the one at its source path.
-/// A missing source leaves the last file mounted.
+/// Re-places until the source inode agrees or the backing source becomes unavailable.
+/// An absent source entry leaves the last file mounted.
 async fn reconcile(
     attachment: &mut Attachment,
     watch: &mut ReplacementWatch,
     place: &mut Place,
-) -> Result<(), Error> {
+) -> Result<Option<MountUnavailableReason>, Error> {
     while let Some(file) = &attachment.file {
         watch.arm(&[&file.path, &file.resolved])?;
-        match file_inode(&file.path).await? {
-            Some(inode) if inode != file.inode => {
-                let placed = place().await;
-                let Placed { file, lease } = attachment.placement_result(placed)?;
-                if file.is_none() {
-                    attachment.supersede();
-                    return Ok(());
-                }
+        let inode = file_inode(&file.path).await?;
+        if inode.is_none_or(|inode| inode == file.inode) {
+            break;
+        }
+        match attachment.placement_result(place().await)? {
+            Ok(Placed { file, lease }) => {
                 attachment.file = file;
                 attachment.lease = lease;
+                if attachment.file.is_none() {
+                    attachment.refresh = None;
+                }
             }
-            _ => return Ok(()),
+            Err(reason) => return Ok(Some(reason)),
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn file_inode(path: &Path) -> Result<Option<(u64, u64)>, Error> {

@@ -257,10 +257,11 @@ async fn watched_attachment(
         .await
         .replace(
             Some(placed),
-            Box::new(|| async { Ok(Placed::default()) }.boxed()),
+            Box::new(|| async { Ok(Ok(Placed::default())) }.boxed()),
         )
         .await
         .unwrap()
+        .mounted_attachment()
 }
 
 /// Settles a placement outcome on the attachment as the mount effect does.
@@ -274,8 +275,12 @@ async fn settle(
     mountpoints
         .lock((None, PathBuf::from(location)))
         .await
-        .settle(placed, Box::new(|| async { Ok(Placed::default()) }.boxed()))
+        .settle(
+            placed.map(Ok),
+            Box::new(|| async { Ok(Ok(Placed::default())) }.boxed()),
+        )
         .await
+        .map(|mounted| mounted.mounted_attachment())
 }
 
 #[cfg(target_os = "linux")]
@@ -467,7 +472,7 @@ async fn a_replacement_that_cannot_detach_its_predecessor_is_not_committed() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
-async fn revoking_a_visible_layer_ends_its_attachment() {
+async fn revocation_ends_the_attachment_and_reports_stage_detach_failure() {
     use futures::FutureExt;
 
     let (_fixture, shared) = bind_source("shared").await;
@@ -503,12 +508,34 @@ async fn revoking_a_visible_layer_ends_its_attachment() {
     let attachment = mountpoints
         .lock(key.clone())
         .await
-        .replace(placed, Box::new(|| async { Ok(Placed::default()) }.boxed()))
+        .replace(placed, Box::new(|| async { Ok(Ok(Placed::default())) }.boxed()))
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     assert!(mountpoints.refresh(&key, &attachment).await.unwrap());
-    mounts.reconcile_grant(&id, None).await.unwrap();
+    let stage = mounts.slots[&key]
+        .data
+        .as_ref()
+        .unwrap()
+        .shared
+        .as_ref()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap()
+        .stage
+        .host_path
+        .clone();
+
+    FAIL_STAGE_RETIREMENT.set(true);
+    let revoked = mounts.reconcile_grant(&id, None).await;
+    FAIL_STAGE_RETIREMENT.set(false);
+    assert!(revoked.is_err());
     assert!(!mountpoints.refresh(&key, &attachment).await.unwrap());
+    assert!(stage.exists());
+
+    mounts.reconcile_grant(&id, None).await.unwrap();
+    assert!(!stage.exists());
     mounts.clear().await.unwrap();
     drop(mounts);
     shared.unmount().await.unwrap();

@@ -1109,8 +1109,8 @@ impl SharedVolumeMounts {
         self.teardown_slots(keys).await
     }
 
-    /// Detaches incompatible binds and stages of the volume.
-    /// A bind that only teardown can detach stays tracked with its grant, and revocation fails.
+    /// Success requires incompatible targets and stages to be detached.
+    /// A bind that only teardown can detach stays tracked with its grant.
     pub(crate) async fn reconcile_grant(
         &mut self,
         volume: &SharedVolumeId,
@@ -1126,7 +1126,6 @@ impl SharedVolumeMounts {
                 .is_some_and(revoked)
         };
         let mut errors = ErrorCollection::new();
-        errors.handle(retry_unretired(&mut self.unretired, |id| id == Some(volume)).await);
         for slot in self.slots.values_mut() {
             if !layer_revoked(&slot.hidden) && !layer_revoked(&slot.data) {
                 continue;
@@ -1150,6 +1149,7 @@ impl SharedVolumeMounts {
             }
             errors.handle(Err::<(), _>(rejected_mount_retained()));
         }
+        errors.handle(retry_unretired(&mut self.unretired, |id| id == Some(volume)).await);
         errors.into_result()
     }
 

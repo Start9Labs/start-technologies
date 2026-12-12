@@ -34,7 +34,7 @@ fn recorder(
             let file = placed(&path);
             after_open(calls.fetch_add(1, Ordering::SeqCst));
             *shown.lock().unwrap() = file.clone();
-            Ok(Some(file).into())
+            Ok(Ok(Some(file).into()))
         }
         .boxed()
     })
@@ -66,15 +66,17 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
             recorder(&path, calls.clone(), shown, |_| {}),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     let entry = first.entry.clone();
     drop(first);
     let second_id = mountpoints
         .lock(key.clone())
         .await
-        .replace(None, Box::new(|| async { Ok(Placed::default()) }.boxed()))
+        .replace(None, Box::new(|| async { Ok(Ok(Placed::default())) }.boxed()))
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     replace(&path, "second");
     assert!(current(&entry, &first_id).await.is_none());
     assert!(!mountpoints.refresh(&key, &first_id).await.unwrap());
@@ -238,7 +240,8 @@ async fn a_refresh_reconciles_only_the_current_attachment() {
             recorder(&path, stale_calls.clone(), shown.clone(), |_| {}),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     let id = mountpoints
         .lock(key.clone())
         .await
@@ -247,7 +250,8 @@ async fn a_refresh_reconciles_only_the_current_attachment() {
             recorder(&path, calls.clone(), shown.clone(), |_| {}),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     assert!(!mountpoints.refresh(&key, &stale).await.unwrap());
     assert!(
         !mountpoints
@@ -326,7 +330,8 @@ async fn a_mount_at_an_alias_is_superseded_at_its_real_name() {
             recorder(&path, stale_calls.clone(), shown.clone(), |_| {}),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     let entry = first.entry.clone();
     drop(first);
     let id = mountpoints
@@ -337,7 +342,8 @@ async fn a_mount_at_an_alias_is_superseded_at_its_real_name() {
             recorder(&path, Arc::new(AtomicUsize::new(0)), shown, |_| {}),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     assert!(current(&entry, &stale).await.is_none());
     replace(&path, "second");
     assert!(!mountpoints.refresh(&alias, &stale).await.unwrap());
@@ -424,11 +430,36 @@ async fn a_refresh_that_leaves_only_the_placeholder_ends_the_attachment() {
         .await
         .replace(
             Some(placed(&path)),
-            Box::new(|| async { Ok(Placed::default()) }.boxed()),
+            Box::new(|| async { Ok(Err(MountUnavailableReason::SourceUnavailable)) }.boxed()),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .mounted_attachment();
     replace(&path, "second");
     assert!(!mountpoints.refresh(&key, &id).await.unwrap());
     assert!(!mountpoints.refresh(&key, &id).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_explicit_mount_reports_unavailability_during_its_initial_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let first = placed(&path);
+    replace(&path, "second");
+    let mountpoints = Mountpoints::default();
+    let mut attachment = mountpoints.lock((None, PathBuf::from("config"))).await;
+    let outcome = attachment
+        .settle(
+            Ok(Ok(Some(first).into())),
+            Box::new(|| async { Ok(Err(MountUnavailableReason::Timeout)) }.boxed()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        MountResult::Unavailable {
+            reason: MountUnavailableReason::Timeout
+        }
+    ));
 }
