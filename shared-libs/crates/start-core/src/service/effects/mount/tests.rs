@@ -9,6 +9,7 @@ use crate::disk::mount::filesystem::syscall::{
     DetachedMount, MountNamespace, open_beneath, open_beneath_entry,
 };
 use crate::prelude::*;
+use crate::shared_volumes::mounts::tests::unattachable;
 use crate::shared_volumes::mounts::{SharedVolumeMounts, require_descendant};
 
 /// Places package data with a host directory standing in for the service root.
@@ -32,11 +33,6 @@ async fn place_in_host_root(
             Arc::new(MountNamespace::for_process(std::process::id())?),
         )
         .await
-}
-
-/// A descriptor that fails any mount operation.
-fn unmountable() -> DetachedMount {
-    DetachedMount::from_fd(std::fs::File::open("/dev/null").unwrap().into())
 }
 
 #[tokio::test]
@@ -70,7 +66,7 @@ async fn package_data_refuses_paths_that_leave_their_base() {
     let mut mounts = SharedVolumeMounts::default();
     for location in ["link/mnt", "link", "../outside/mnt", ""] {
         assert!(
-            place_in_host_root(&mut mounts, &rootfs, location, unmountable(), true, false)
+            place_in_host_root(&mut mounts, &rootfs, location, unattachable(), true, false)
                 .await
                 .is_err(),
             "{location}"
@@ -89,7 +85,7 @@ async fn a_directory_mount_does_not_replace_an_existing_file() {
         &mut SharedVolumeMounts::default(),
         rootfs.path(),
         "settings",
-        unmountable(),
+        unattachable(),
         true,
         true,
     )
@@ -314,50 +310,67 @@ fn mounts_at(path: &Path) -> usize {
 }
 
 #[tokio::test]
-#[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
+#[ignore = "requires root + mount privileges"]
 async fn switching_between_shared_and_package_data_leaves_one_layer() {
     use crate::disk::mount::guard::GenericMountGuard;
     use crate::shared_volumes::mounts::detach_covering;
-    use crate::shared_volumes::mounts::tests::{bind_source, mount_in_host_root};
+    use crate::shared_volumes::mounts::tests::{
+        bind_source, mount_in_host_root, package_clone, shared_data,
+    };
 
     let (_shared_fixture, shared) = bind_source("shared").await;
     let volume = tempfile::tempdir().unwrap();
     std::fs::write(volume.path().join("sentinel"), b"package").unwrap();
     let rootfs = tempfile::tempdir().unwrap();
     let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
-    let source = open_beneath(volume.path(), Path::new("")).unwrap();
-    let userns = crate::disk::mount::filesystem::syscall::userns_fd_from_idmap(
-        &crate::lxc::service_idmap(&[]),
-    )
-    .await
-    .unwrap();
+    let namespace = Arc::new(MountNamespace::for_process(std::process::id()).unwrap());
     let target = rootfs.path().join("data");
     let sentinel = target.join("sentinel");
-    let prepared = || {
-        prepare_bind(
-            source.as_fd(),
-            Path::new(""),
-            false,
-            FileType::Directory,
-            false,
-            userns.as_fd(),
-        )
-        .unwrap()
-        .detached
-    };
     mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
     assert_eq!(mounts_at(&target), 2);
-    place_in_host_root(&mut mounts, rootfs.path(), "data", prepared(), true, false)
+    for _ in 0..2 {
+        place_in_host_root(
+            &mut mounts,
+            rootfs.path(),
+            "data",
+            package_clone(volume.path()),
+            true,
+            false,
+        )
         .await
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
-    assert_eq!(mounts_at(&target), 1);
-    place_in_host_root(&mut mounts, rootfs.path(), "data", prepared(), true, false)
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
+        assert_eq!(mounts_at(&target), 1);
+    }
+    mounts
+        .place_shared(
+            None,
+            Path::new("data"),
+            rootfs.path(),
+            Path::new(""),
+            Some(true),
+            true,
+            namespace.clone(),
+            Some(shared_data(&shared).await),
+        )
         .await
         .unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
+    assert_eq!(mounts_at(&target), 2);
+    mounts.remove(None, Path::new("data")).await.unwrap();
+    assert_eq!(mounts_at(&target), 0);
+    place_in_host_root(
+        &mut mounts,
+        rootfs.path(),
+        "data",
+        package_clone(volume.path()),
+        true,
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(mounts_at(&target), 1);
-    let namespace = MountNamespace::for_process(std::process::id()).unwrap();
     detach_covering(
         rootfs.path(),
         Path::new(""),
@@ -366,11 +379,6 @@ async fn switching_between_shared_and_package_data_leaves_one_layer() {
         &namespace,
     )
     .unwrap();
-    assert_eq!(mounts_at(&target), 0);
-    mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
-    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
-    assert_eq!(mounts_at(&target), 2);
-    mounts.remove(None, Path::new("data")).await.unwrap();
     assert_eq!(mounts_at(&target), 0);
     mounts.clear().await.unwrap();
     drop(mounts);
@@ -434,7 +442,7 @@ async fn a_symlink_on_a_resolved_key_rejects_placement() {
                 &mut SharedVolumeMounts::default(),
                 &rootfs,
                 key.to_str().unwrap(),
-                unmountable(),
+                unattachable(),
                 false,
                 false,
             )
@@ -444,7 +452,16 @@ async fn a_symlink_on_a_resolved_key_rejects_placement() {
         for kind in [None, Some(false), Some(true)] {
             rejected(
                 SharedVolumeMounts::default()
-                    .prepare_target(None, &key, &rootfs, Path::new(""), kind, namespace.clone())
+                    .place_shared(
+                        None,
+                        &key,
+                        &rootfs,
+                        Path::new(""),
+                        kind,
+                        false,
+                        namespace.clone(),
+                        None,
+                    )
                     .await
                     .unwrap_err(),
             );

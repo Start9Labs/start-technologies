@@ -28,6 +28,7 @@ const PACKAGE_DATA_STAGES: &str = "package-data";
 struct AttachedMount {
     mount: OwnedFd,
     namespace: Arc<MountNamespace>,
+    detach_on_drop: bool,
 }
 
 impl AttachedMount {
@@ -56,62 +57,53 @@ impl AttachedMount {
         if readonly {
             detached.set_readonly()?;
         }
-        let mount = namespace.run(|| detached.attach_to_fd(destination.as_fd()))?;
-        Ok(Self { mount, namespace })
+        Self::place(detached, namespace, |detached| {
+            detached.attach_to_fd(destination.as_fd())
+        })
     }
 
-    fn bind_in_namespace(
-        source: BorrowedFd,
-        destination: BorrowedFd,
-        readonly: bool,
-        recursive: bool,
+    fn place(
+        detached: DetachedMount,
         namespace: Arc<MountNamespace>,
+        attach: impl FnOnce(DetachedMount) -> Result<OwnedFd, Error> + Send,
     ) -> Result<Self, Error> {
-        let mount = clone_in_namespace(source, readonly, recursive, &namespace, |detached| {
-            detached.attach_to_fd(destination)
-        })?;
-        Ok(Self { mount, namespace })
-    }
-
-    /// Inserts a bind beneath the top mount, which still covers it.
-    fn bind_beneath_in_namespace(
-        source: BorrowedFd,
-        top: &Self,
-        readonly: bool,
-        recursive: bool,
-    ) -> Result<Self, Error> {
-        let mount = clone_in_namespace(source, readonly, recursive, &top.namespace, |detached| {
-            detached.attach_beneath_fd(top.mount.as_fd())
-        })?;
+        let mount = namespace.run(|| attach(detached))?;
         Ok(Self {
             mount,
-            namespace: top.namespace.clone(),
+            namespace,
+            detach_on_drop: true,
         })
     }
 
     fn detach(&self) -> Result<(), Error> {
         self.namespace.run(|| unmount_fd(self.mount.as_fd()))
     }
+
+    /// Releases the handle and leaves the mount attached.
+    fn leave(mut self) {
+        self.detach_on_drop = false;
+    }
 }
 
 impl Drop for AttachedMount {
     fn drop(&mut self) {
-        self.detach().log_err();
+        if self.detach_on_drop {
+            self.detach().log_err();
+        }
     }
 }
 
 /// Clones a tree inside the namespace, where a staged source carries its read-only lock.
-fn clone_in_namespace(
+fn prepare_clone(
     source: BorrowedFd,
     readonly: bool,
     recursive: bool,
     namespace: &MountNamespace,
-    attach: impl FnOnce(DetachedMount) -> Result<OwnedFd, Error> + Send,
-) -> Result<OwnedFd, Error> {
+) -> Result<DetachedMount, Error> {
     namespace.run(|| {
         let detached = DetachedMount::from_fd(open_tree_clone_fd(source, recursive)?);
         detached.configure_bind(readonly)?;
-        attach(detached)
+        Ok(detached)
     })
 }
 
@@ -172,6 +164,13 @@ pub struct PreparedSource {
     guard: TmpMountGuard,
     /// The host view holds container ids; attaching applies the container's map.
     container_ids: bool,
+}
+
+/// A shared volume's source to place, with the access it is granted.
+pub(crate) struct SharedData {
+    pub(crate) id: SharedVolumeId,
+    pub(crate) attachment: PreparedAttachment,
+    pub(crate) readonly: bool,
 }
 
 pub(crate) struct PreparedAttachment {
@@ -299,20 +298,38 @@ impl MountSlot {
 }
 
 struct StagedMount {
-    id: SharedVolumeId,
-    readonly: bool,
     target: AttachedMount,
-    stage: Stage,
-    source: PreparedSource,
+    data: HeldData,
 }
 
 impl StagedMount {
     async fn retire(self) -> Result<(), Error> {
         self.target.detach()?;
         drop(self.target);
+        self.data.retire().await
+    }
+}
+
+/// A shared volume's stage and source, kept while its data is attached.
+struct HeldData {
+    id: SharedVolumeId,
+    readonly: bool,
+    stage: Stage,
+    source: PreparedSource,
+}
+
+impl HeldData {
+    async fn retire(self) -> Result<(), Error> {
         self.stage.retire().await?;
         self.source.unmount().await
     }
+}
+
+/// Shared-volume data cloned for the service and not yet attached at its target.
+struct PreparedData {
+    clone: DetachedMount,
+    data: HeldData,
+    file: Option<PlacedFile>,
 }
 
 /// A tree attached below the host staging root, which propagates it into the service.
@@ -323,15 +340,20 @@ struct Stage {
     path: PathBuf,
 }
 
-impl Stage {
-    fn open(&self, service_root: &Path) -> Result<OwnedFd, Error> {
-        open_resolved_entry(
-            open_beneath(service_root, Path::new(""))?.as_fd(),
-            &self.path,
-        )
-    }
+#[cfg(test)]
+thread_local! {
+    static FAIL_STAGE_RETIREMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
+impl Stage {
     async fn retire(self) -> Result<(), Error> {
+        #[cfg(test)]
+        if FAIL_STAGE_RETIREMENT.get() {
+            return Err(Error::new(
+                eyre!("stage retirement failed"),
+                ErrorKind::Filesystem,
+            ));
+        }
         self.mount.detach()?;
         drop(self.mount);
         if tokio::fs::metadata(&self.host_path).await?.is_dir() {
@@ -344,6 +366,29 @@ impl Stage {
 }
 
 impl StagingRoot {
+    /// Stages a tree and clones the service's copy of it, retiring the stage on failure.
+    async fn prepare(
+        &self,
+        group: &str,
+        detached: DetachedMount,
+        directory: bool,
+        readonly: bool,
+        service_root: &Path,
+        namespace: &MountNamespace,
+    ) -> Result<(Stage, DetachedMount), Error> {
+        let stage = self.stage(group, detached, directory, readonly).await?;
+        let clone = open_beneath(service_root, Path::new(""))
+            .and_then(|root| open_resolved_entry(root.as_fd(), &stage.path))
+            .and_then(|staged| prepare_clone(staged.as_fd(), readonly, true, namespace));
+        match clone {
+            Ok(clone) => Ok((stage, clone)),
+            Err(error) => {
+                stage.retire().await.log_err();
+                Err(error)
+            }
+        }
+    }
+
     async fn stage(
         &self,
         group: &str,
@@ -366,7 +411,19 @@ impl StagingRoot {
             &destination,
             readonly,
             self._mount.namespace.clone(),
-        )?;
+        );
+        let mount = match mount {
+            Ok(mount) => mount,
+            Err(error) => {
+                if directory {
+                    tokio::fs::remove_dir(&host_path).await
+                } else {
+                    tokio::fs::remove_file(&host_path).await
+                }
+                .log_err();
+                return Err(error);
+            }
+        };
         Ok(Stage {
             mount,
             host_path,
@@ -450,6 +507,7 @@ pub(crate) fn require_descendant(root: BorrowedFd, target: BorrowedFd) -> Result
 
 /// Detaches the mount covering a target in the service view.
 /// Unset kind accepts a target of either kind.
+#[cfg(target_os = "linux")]
 pub(crate) fn detach_covering(
     service_root: &Path,
     container_root: &Path,
@@ -529,113 +587,216 @@ impl SharedVolumeMounts {
         Ok(())
     }
 
+    /// Places a shared volume's data, or its placeholder alone when the data is unavailable.
+    /// Everything that can fail is prepared before the visible mount changes.
+    /// A covering mount is replaced from beneath when `covering` is set; one data layer remains.
+    /// An existing slot keeps its placeholder; an absent target of unknown kind gets no slot.
     /// The caller holds the management gate and subcontainer lifetime through mounting.
-    /// Remounts follow the requested path after parent-directory moves.
-    /// An existing slot keeps its staged data mounted.
-    /// An absent target of unknown kind gets no slot.
-    pub(crate) async fn prepare_target(
+    /// Returns the file a file source shows.
+    pub(crate) async fn place_shared(
         &mut self,
         guid: Option<&Guid>,
         location: &Path,
         service_root: &Path,
         container_root: &Path,
         kind: Option<bool>,
+        covering: bool,
         namespace: Arc<MountNamespace>,
-    ) -> Result<(), Error> {
+        data: Option<SharedData>,
+    ) -> Result<Option<PlacedFile>, Error> {
         self.check_allowed()?;
         let key = (guid.cloned(), confined_relative(location)?);
         let target = Target::open(service_root, container_root, location)?;
         let Some(directory) = target_kind(kind, target.kind()?)? else {
-            return self.remove(guid, location).await;
+            self.remove(guid, location).await?;
+            return Ok(None);
         };
+        let covering = covering && target.mounted()?;
         let destination = target.into_entry(directory)?;
-        if let Some(slot) = self.slots.get(&key) {
-            if same_mount(slot.top().mount.as_fd(), destination.as_fd())? {
-                return Ok(());
+        let reuse = !covering
+            && match self.slots.get(&key) {
+                Some(slot) => same_mount(slot.top().mount.as_fd(), destination.as_fd())?,
+                None => false,
+            };
+        let placeholder = if reuse {
+            None
+        } else {
+            let source = open_resolved_entry(
+                open_beneath(service_root, Path::new(""))?.as_fd(),
+                &Path::new(SERVICE_ROOT).join(if directory {
+                    "unavailable"
+                } else {
+                    UNAVAILABLE_FILE
+                }),
+            )?;
+            Some(prepare_clone(source.as_fd(), true, false, &namespace)?)
+        };
+        let data = match data {
+            Some(data) => Some(self.prepare_data(data, service_root, &namespace).await?),
+            None => None,
+        };
+        let file = data.as_ref().and_then(|data| data.file.clone());
+        match placeholder {
+            None => self.switch_data(&key, data, namespace).await?,
+            Some(placeholder) => {
+                self.replace_slot(key, destination, placeholder, covering, data, namespace)
+                    .await?
             }
         }
-        self.remove(guid, location).await?;
-        let root = open_beneath(service_root, Path::new(""))?;
-        let source = open_resolved_entry(
-            root.as_fd(),
-            &Path::new(SERVICE_ROOT).join(if directory {
-                "unavailable"
-            } else {
-                UNAVAILABLE_FILE
-            }),
-        )?;
-        let placeholder = AttachedMount::bind_in_namespace(
-            source.as_fd(),
-            destination.as_fd(),
-            true,
-            false,
-            namespace,
-        )?;
+        Ok(file)
+    }
+
+    async fn prepare_data(
+        &self,
+        SharedData {
+            id,
+            attachment: PreparedAttachment { detached, source },
+            readonly,
+        }: SharedData,
+        service_root: &Path,
+        namespace: &MountNamespace,
+    ) -> Result<PreparedData, Error> {
+        let root = self
+            .root
+            .as_ref()
+            .or_not_found("shared-volume staging root")?;
+        let file = source.placed_file()?;
+        let (stage, clone) = root
+            .prepare(
+                id.as_ref(),
+                detached,
+                source.is_directory()?,
+                readonly,
+                service_root,
+                namespace,
+            )
+            .await?;
+        Ok(PreparedData {
+            clone,
+            data: HeldData {
+                id,
+                readonly,
+                stage,
+                source,
+            },
+            file,
+        })
+    }
+
+    /// Replaces the data in a slot whose placeholder stays; the old data retires after the switch.
+    async fn switch_data(
+        &mut self,
+        key: &(Option<Guid>, PathBuf),
+        data: Option<PreparedData>,
+        namespace: Arc<MountNamespace>,
+    ) -> Result<(), Error> {
+        let slot = self.slots.get_mut(key).or_not_found("volume mountpoint")?;
+        let previous = match data {
+            Some(PreparedData { clone, data, .. }) => {
+                let top = slot.top().mount.as_fd();
+                match AttachedMount::place(clone, namespace, |clone| clone.attach_beneath_fd(top)) {
+                    Ok(target) => slot.stage.replace(StagedMount { target, data }),
+                    Err(error) => {
+                        data.retire().await.log_err();
+                        return Err(error);
+                    }
+                }
+            }
+            None => slot.stage.take(),
+        };
+        if let Some(StagedMount { target, data }) = previous {
+            target.detach()?;
+            drop(target);
+            data.retire().await.log_err();
+        }
+        Ok(())
+    }
+
+    /// Installs a new slot at the destination, replacing any stale slot for the key.
+    async fn replace_slot(
+        &mut self,
+        key: (Option<Guid>, PathBuf),
+        destination: OwnedFd,
+        placeholder: DetachedMount,
+        covering: bool,
+        data: Option<PreparedData>,
+        namespace: Arc<MountNamespace>,
+    ) -> Result<(), Error> {
+        if let Some(stale) = self.slots.remove(&key) {
+            if let Some(stage) = stale.stage {
+                stage.retire().await.log_err();
+            }
+        }
+        let (clone, data) = match data {
+            Some(PreparedData { clone, data, .. }) => (Some(clone), Some(data)),
+            None => (None, None),
+        };
+        let attach = |detached: DetachedMount| {
+            AttachedMount::place(detached, namespace.clone(), |detached| {
+                if covering {
+                    detached.attach_beneath_fd(destination.as_fd())
+                } else {
+                    detached.attach_to_fd(destination.as_fd())
+                }
+            })
+        };
+        let placed = attach(placeholder).and_then(|placeholder| {
+            let target = clone.map(|clone| {
+                AttachedMount::place(clone, namespace.clone(), |clone| {
+                    if covering {
+                        clone.attach_beneath_fd(destination.as_fd())
+                    } else {
+                        clone.attach_to_fd(placeholder.mount.as_fd())
+                    }
+                })
+            });
+            match target.transpose() {
+                Ok(target) => Ok((placeholder, target)),
+                Err(error) if covering => {
+                    placeholder.leave();
+                    Err(error)
+                }
+                Err(error) => Err(error),
+            }
+        });
+        let (placeholder, target) = match placed {
+            Ok(placed) => placed,
+            Err(error) => {
+                if let Some(data) = data {
+                    data.retire().await.log_err();
+                }
+                return Err(error);
+            }
+        };
+        if covering {
+            if let Err(error) = namespace.run(|| unmount_fd(destination.as_fd())) {
+                placeholder.leave();
+                if let Some(target) = target {
+                    target.leave();
+                }
+                if let Some(data) = data {
+                    data.retire().await.log_err();
+                }
+                return Err(error);
+            }
+        }
         self.slots.insert(
             key,
             MountSlot {
                 placeholder,
-                stage: None,
+                stage: target
+                    .zip(data)
+                    .map(|(target, data)| StagedMount { target, data }),
             },
         );
         Ok(())
     }
 
-    /// Cross-namespace staging supplies the read-only lock; service-owned targets remain detachable.
-    /// A replaced stage stays mounted until the new one is beneath it.
-    /// Returns the file a file source shows.
-    pub(crate) async fn mount_source(
-        &mut self,
-        guid: Option<&Guid>,
-        location: &Path,
-        id: &SharedVolumeId,
-        PreparedAttachment { detached, source }: PreparedAttachment,
-        readonly: bool,
-        service_root: &Path,
-    ) -> Result<Option<PlacedFile>, Error> {
-        self.check_allowed()?;
-        let root = self
-            .root
-            .as_ref()
-            .or_not_found("shared-volume staging root")?;
-        let key = (guid.cloned(), confined_relative(location)?);
-        let slot = self.slots.get_mut(&key).or_not_found("volume mountpoint")?;
-        let file = source.placed_file()?;
-        let stage = root
-            .stage(id.as_ref(), detached, source.is_directory()?, readonly)
-            .await?;
-        let staged = stage.open(service_root)?;
-        let target = match slot.stage.as_ref() {
-            Some(top) => AttachedMount::bind_beneath_in_namespace(
-                staged.as_fd(),
-                &top.target,
-                readonly,
-                true,
-            )?,
-            None => AttachedMount::bind_in_namespace(
-                staged.as_fd(),
-                slot.placeholder.mount.as_fd(),
-                readonly,
-                true,
-                slot.placeholder.namespace.clone(),
-            )?,
-        };
-        let stage = StagedMount {
-            id: id.clone(),
-            readonly,
-            target,
-            stage,
-            source,
-        };
-        if let Some(previous) = slot.stage.replace(stage) {
-            previous.retire().await?;
-        }
-        Ok(file)
-    }
-
     /// Attaches package data at a target through the staging root, outside backup isolation.
+    /// Everything that can fail is prepared before the visible mount changes.
     /// A covering mount is replaced from beneath; one layer remains.
-    /// A shared-volume slot there shows its placeholder until the package data replaces it.
+    /// A shared-volume slot there shows its placeholder between its data detaching and the
+    /// package data attaching beneath the placeholder.
     #[cfg(target_os = "linux")]
     pub(crate) async fn place_package_data(
         &mut self,
@@ -651,68 +812,75 @@ impl SharedVolumeMounts {
         let key = (guid.cloned(), confined_relative(location)?);
         let target = Target::open(service_root, container_root, location)?;
         target_kind(Some(directory), target.kind()?)?;
-        let slot = match (self.slots.get(&key), &target.entry) {
+        let in_slot = match (self.slots.get(&key), &target.entry) {
             (Some(slot), Some(entry)) => same_mount(slot.top().mount.as_fd(), entry.as_fd())?,
             _ => false,
         };
-        let mounted = target.mounted()?;
-        let stage = self
+        let destination = if in_slot {
+            None
+        } else if target.mounted()? {
+            Some((true, target.entry.or_not_found("mount target")?))
+        } else {
+            Some((false, target.into_entry(directory)?))
+        };
+        let (stage, clone) = self
             .root
             .as_ref()
             .or_not_found("staging root")?
-            .stage(PACKAGE_DATA_STAGES, detached, directory, readonly)
+            .prepare(
+                PACKAGE_DATA_STAGES,
+                detached,
+                directory,
+                readonly,
+                service_root,
+                &namespace,
+            )
             .await?;
-        let staged = match stage.open(service_root) {
-            Ok(staged) => staged,
-            Err(error) => {
-                stage.retire().await.log_err();
-                return Err(error);
+        let switched = match destination {
+            None => {
+                self.switch_slot_to_package_data(&key, clone, &namespace)
+                    .await
             }
+            Some((true, top)) => namespace.run(|| {
+                clone.attach_beneath_fd(top.as_fd())?;
+                unmount_fd(top.as_fd())
+            }),
+            Some((false, entry)) => namespace.run(|| clone.attach_to_fd(entry.as_fd()).map(drop)),
         };
-        if slot {
-            if let Err(error) = self.retire_stages(vec![key.clone()]).await {
-                stage.retire().await.log_err();
-                return Err(error);
-            }
-        }
-        let placed = (|| {
-            let staged = staged.as_fd();
-            if slot {
-                let placeholder = &self.slots[&key].placeholder;
-                clone_in_namespace(staged, readonly, true, &placeholder.namespace, |detached| {
-                    detached.attach_beneath_fd(placeholder.mount.as_fd())
-                })
-            } else if mounted {
-                let top = target.entry.as_ref().or_not_found("mount target")?;
-                clone_in_namespace(staged, readonly, true, &namespace, |detached| {
-                    let mount = detached.attach_beneath_fd(top.as_fd())?;
-                    unmount_fd(top.as_fd())?;
-                    Ok(mount)
-                })
-            } else {
-                let entry = target.into_entry(directory)?;
-                clone_in_namespace(staged, readonly, true, &namespace, |detached| {
-                    detached.attach_to_fd(entry.as_fd())
-                })
-            }
-        })();
-        let retired = stage.retire().await;
-        placed?;
-        retired?;
-        if self.slots.contains_key(&key) {
-            self.remove(guid, location).await?;
+        stage.retire().await.log_err();
+        switched?;
+        if !in_slot && self.slots.contains_key(&key) {
+            self.remove(guid, location).await.log_err();
         }
         Ok(())
     }
 
-    /// Retires the staged data at a mountpoint, exposing its placeholder.
-    pub(crate) async fn show_unavailable(
+    /// Detaches a slot's data, attaches the clone beneath its placeholder, then drops the slot.
+    #[cfg(target_os = "linux")]
+    async fn switch_slot_to_package_data(
         &mut self,
-        guid: Option<&Guid>,
-        location: &Path,
+        key: &(Option<Guid>, PathBuf),
+        clone: DetachedMount,
+        namespace: &MountNamespace,
     ) -> Result<(), Error> {
-        let key = (guid.cloned(), confined_relative(location)?);
-        self.retire_stages(vec![key]).await
+        let slot = self.slots.get_mut(key).or_not_found("volume mountpoint")?;
+        if let Some(stage) = &slot.stage {
+            stage.target.detach()?;
+        }
+        let retired = slot.stage.take();
+        let placeholder = slot.placeholder.mount.as_fd();
+        let switched = namespace
+            .run(|| clone.attach_beneath_fd(placeholder).map(drop))
+            .and_then(|()| {
+                self.slots
+                    .remove(key)
+                    .map_or(Ok(()), |slot| slot.placeholder.detach())
+            });
+        if let Some(StagedMount { target, data }) = retired {
+            drop(target);
+            data.retire().await.log_err();
+        }
+        switched
     }
 
     /// Detaches a mountpoint's staged data and placeholder.
@@ -750,7 +918,8 @@ impl SharedVolumeMounts {
             .iter()
             .filter(|(_, slot)| {
                 slot.stage.as_ref().is_some_and(|stage| {
-                    stage.id == *volume && !grant.is_some_and(|grant| grant.allows(stage.readonly))
+                    stage.data.id == *volume
+                        && !grant.is_some_and(|grant| grant.allows(stage.data.readonly))
                 })
             })
             .map(|(key, _)| key.clone())

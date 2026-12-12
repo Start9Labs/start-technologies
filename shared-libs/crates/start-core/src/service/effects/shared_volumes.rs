@@ -192,7 +192,7 @@ fn check_file_mount(definition: &SourceDefinition) -> Result<(), Error> {
 
 /// Returns the placed file, or unavailability when the backing source cannot be opened.
 /// Owns authorization, placeholder installation and data attachment.
-/// Detaches a package-data bind at the mountpoint before installing the placeholder.
+/// Replaces a package-data bind at the mountpoint from beneath.
 pub(super) async fn mount(
     context: &EffectContext,
     id: &SharedVolumeId,
@@ -275,45 +275,31 @@ pub(super) async fn mount(
     let pid = lxc.pid().await?;
     let service_root = super::mount::service_root(pid);
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
-    if *package_data {
-        crate::shared_volumes::mounts::detach_covering(
-            &service_root,
-            root,
-            mountpoint,
-            kind,
-            &namespace,
-        )?;
-        *package_data = false;
-    }
-    mounts
-        .prepare_target(
+    let (data, unavailable) = match source {
+        Ok(attachment) => (
+            Some(crate::shared_volumes::mounts::SharedData {
+                id: id.clone(),
+                attachment,
+                readonly,
+            }),
+            None,
+        ),
+        Err(error) => (None, Some(source_unavailable(error))),
+    };
+    let file = mounts
+        .place_shared(
             subcontainer.as_ref(),
             mountpoint,
             &service_root,
             root,
             kind,
+            *package_data,
             namespace,
+            data,
         )
         .await?;
-    let source = match source {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            mounts
-                .show_unavailable(subcontainer.as_ref(), mountpoint)
-                .await?;
-            return Ok(Err(source_unavailable(error)));
-        }
-    };
-    Ok(Ok(mounts
-        .mount_source(
-            subcontainer.as_ref(),
-            mountpoint,
-            id,
-            source,
-            readonly,
-            &service_root,
-        )
-        .await?))
+    *package_data = false;
+    Ok(unavailable.map_or(Ok(file), Err))
 }
 
 #[cfg(test)]
