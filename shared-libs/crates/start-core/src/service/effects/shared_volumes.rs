@@ -10,6 +10,7 @@ use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::mount::{MountParams, MountUnavailableReason, invalid_mount_type};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
+use crate::shared_volumes::mounts::{Layer, SharedData};
 use crate::shared_volumes::source::SourceDefinition;
 use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
@@ -192,7 +193,6 @@ fn check_file_mount(definition: &SourceDefinition) -> Result<(), Error> {
 
 /// Returns the placed file, or unavailability when the backing source cannot be opened.
 /// Owns authorization, placeholder installation and data attachment.
-/// Replaces a package-data bind at the mountpoint from beneath.
 pub(super) async fn mount(
     context: &EffectContext,
     id: &SharedVolumeId,
@@ -205,7 +205,6 @@ pub(super) async fn mount(
         idmap,
         ..
     }: &MountParams,
-    package_data: &mut bool,
 ) -> Result<Result<Option<PlacedFile>, MountUnavailableReason>, Error> {
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
@@ -277,28 +276,26 @@ pub(super) async fn mount(
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
     let (data, unavailable) = match source {
         Ok(attachment) => (
-            Some(crate::shared_volumes::mounts::SharedData {
+            Some(Layer::Shared(SharedData {
                 id: id.clone(),
                 attachment,
                 readonly,
-            }),
+            })),
             None,
         ),
         Err(error) => (None, Some(source_unavailable(error))),
     };
     let file = mounts
-        .place_shared(
+        .place(
             subcontainer.as_ref(),
             mountpoint,
             &service_root,
             root,
             kind,
-            *package_data,
             namespace,
             data,
         )
         .await?;
-    *package_data = false;
     Ok(unavailable.map_or(Ok(file), Err))
 }
 

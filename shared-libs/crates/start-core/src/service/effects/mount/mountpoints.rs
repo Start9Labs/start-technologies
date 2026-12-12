@@ -85,8 +85,6 @@ type RefreshRequest = oneshot::Sender<Result<(), Error>>;
 #[derive(Default)]
 pub(crate) struct Attachment {
     id: Option<Guid>,
-    /// Whether a package-data bind is the mountpoint's top layer.
-    pub(crate) package_data: bool,
     file: Option<PlacedFile>,
     /// Dropping it stops the attachment's follower.
     refresh: Option<mpsc::UnboundedSender<RefreshRequest>>,

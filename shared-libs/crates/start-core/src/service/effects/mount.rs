@@ -167,14 +167,9 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
             .await;
         let placed = match &params.source {
             MountSource::SharedVolume { id } => {
-                super::shared_volumes::mount(&context, id, &params, &mut attachment.package_data)
-                    .await?
+                super::shared_volumes::mount(&context, id, &params).await?
             }
-            _ => {
-                let file = mount_package_data(&context, &params).await?;
-                attachment.package_data = true;
-                Ok(file)
-            }
+            _ => Ok(mount_package_data(&context, &params).await?),
         };
         drop(service);
         let params = Arc::new(params);
@@ -228,12 +223,10 @@ async fn refresh(
     params: &MountParams,
 ) -> Result<Option<PlacedFile>, Error> {
     match &params.source {
-        MountSource::SharedVolume { id } => Ok(super::shared_volumes::mount(
-            context, id, params, &mut false,
-        )
-        .await?
-        .ok()
-        .flatten()),
+        MountSource::SharedVolume { id } => Ok(super::shared_volumes::mount(context, id, params)
+            .await?
+            .ok()
+            .flatten()),
         _ => mount_package_data(context, params).await,
     }
 }
@@ -359,7 +352,7 @@ pub(crate) fn invalid_mount_type() -> Error {
     )
 }
 
-/// Prepares the detached bind before retiring a shared-volume mountpoint.
+/// Prepares the detached bind on the host before placing it in the mountpoint's slot.
 #[cfg(target_os = "linux")]
 async fn mount_package_data(
     context: &EffectContext,
@@ -368,6 +361,7 @@ async fn mount_package_data(
     use std::os::fd::AsFd;
 
     use crate::disk::mount::filesystem::syscall::MountNamespace;
+    use crate::shared_volumes::mounts::Layer;
 
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
@@ -426,15 +420,17 @@ async fn mount_package_data(
     let mut mounts = container.shared_volumes.lock().await;
     let subcontainers = container.subcontainers.lock().await;
     mounts
-        .place_package_data(
+        .place(
             params.subcontainer.as_ref(),
             &params.mountpoint,
-            prepared.detached,
-            prepared.directory,
-            readonly,
             &service_root(pid),
             service_target_root(&subcontainers, params.subcontainer.as_ref())?,
+            Some(prepared.directory),
             Arc::new(MountNamespace::for_process(pid)?),
+            Some(Layer::PackageData {
+                detached: prepared.detached,
+                readonly,
+            }),
         )
         .await?;
     Ok(file)

@@ -231,7 +231,9 @@ mod tests {
         use crate::disk::mount::guard::MountGuard;
         use crate::rpc_continuations::Guid;
         use crate::shared_volumes::SharedVolumeId;
-        use crate::shared_volumes::mounts::{PreparedSource, SharedData, SharedVolumeMounts};
+        use crate::shared_volumes::mounts::{
+            Layer, PreparedSource, SharedData, SharedVolumeMounts,
+        };
         assert_eq!(std::env::var("VOLUME_CIFS_FIXTURE").as_deref(), Ok("1"));
         fn definition(hostname: &str, path: &str) -> SharedCifs {
             SharedCifs(Cifs {
@@ -298,15 +300,14 @@ mod tests {
                 .unwrap(),
             );
         mounts
-            .place_shared(
+            .place(
                 Some(&guid),
                 Path::new("data"),
                 fixture.path(),
                 Path::new(""),
                 Some(true),
-                false,
                 namespace,
-                Some(SharedData {
+                Some(Layer::Shared(SharedData {
                     id: SharedVolumeId::new(),
                     attachment: PreparedSource::open(source.clone(), None)
                         .await
@@ -319,7 +320,7 @@ mod tests {
                         .await
                         .unwrap(),
                     readonly: true,
-                }),
+                })),
             )
             .await
             .unwrap();

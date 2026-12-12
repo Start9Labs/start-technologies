@@ -10,7 +10,7 @@ use crate::disk::mount::filesystem::syscall::{
 };
 use crate::prelude::*;
 use crate::shared_volumes::mounts::tests::unattachable;
-use crate::shared_volumes::mounts::{SharedVolumeMounts, require_descendant};
+use crate::shared_volumes::mounts::{Layer, SharedVolumeMounts, require_descendant};
 
 /// Places package data with a host directory standing in for the service root.
 async fn place_in_host_root(
@@ -22,17 +22,17 @@ async fn place_in_host_root(
     readonly: bool,
 ) -> Result<(), Error> {
     mounts
-        .place_package_data(
+        .place(
             None,
             Path::new(location),
-            detached,
-            directory,
-            readonly,
             rootfs,
             Path::new(""),
+            Some(directory),
             Arc::new(MountNamespace::for_process(std::process::id())?),
+            Some(Layer::PackageData { detached, readonly }),
         )
         .await
+        .map(drop)
 }
 
 #[tokio::test]
@@ -292,7 +292,7 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     .await
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"second");
-    assert_eq!(mounts_at(&target), 1);
+    assert_eq!(mounts_at(&target), 2);
     crate::disk::mount::util::unmount(&target, false)
         .await
         .unwrap();
@@ -307,82 +307,6 @@ fn mounts_at(path: &Path) -> usize {
         .lines()
         .filter(|line| line.split(' ').nth(4).map(Path::new) == Some(path.as_path()))
         .count()
-}
-
-#[tokio::test]
-#[ignore = "requires root + mount privileges"]
-async fn switching_between_shared_and_package_data_leaves_one_layer() {
-    use crate::disk::mount::guard::GenericMountGuard;
-    use crate::shared_volumes::mounts::detach_covering;
-    use crate::shared_volumes::mounts::tests::{
-        bind_source, mount_in_host_root, package_clone, shared_data,
-    };
-
-    let (_shared_fixture, shared) = bind_source("shared").await;
-    let volume = tempfile::tempdir().unwrap();
-    std::fs::write(volume.path().join("sentinel"), b"package").unwrap();
-    let rootfs = tempfile::tempdir().unwrap();
-    let mut mounts = SharedVolumeMounts::new(rootfs.path()).await.unwrap();
-    let namespace = Arc::new(MountNamespace::for_process(std::process::id()).unwrap());
-    let target = rootfs.path().join("data");
-    let sentinel = target.join("sentinel");
-    mount_in_host_root(&mut mounts, rootfs.path(), "data", &shared).await;
-    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
-    assert_eq!(mounts_at(&target), 2);
-    for _ in 0..2 {
-        place_in_host_root(
-            &mut mounts,
-            rootfs.path(),
-            "data",
-            package_clone(volume.path()),
-            true,
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
-        assert_eq!(mounts_at(&target), 1);
-    }
-    mounts
-        .place_shared(
-            None,
-            Path::new("data"),
-            rootfs.path(),
-            Path::new(""),
-            Some(true),
-            true,
-            namespace.clone(),
-            Some(shared_data(&shared).await),
-        )
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "shared");
-    assert_eq!(mounts_at(&target), 2);
-    mounts.remove(None, Path::new("data")).await.unwrap();
-    assert_eq!(mounts_at(&target), 0);
-    place_in_host_root(
-        &mut mounts,
-        rootfs.path(),
-        "data",
-        package_clone(volume.path()),
-        true,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(mounts_at(&target), 1);
-    detach_covering(
-        rootfs.path(),
-        Path::new(""),
-        Path::new("data"),
-        Some(true),
-        &namespace,
-    )
-    .unwrap();
-    assert_eq!(mounts_at(&target), 0);
-    mounts.clear().await.unwrap();
-    drop(mounts);
-    shared.unmount().await.unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -452,13 +376,12 @@ async fn a_symlink_on_a_resolved_key_rejects_placement() {
         for kind in [None, Some(false), Some(true)] {
             rejected(
                 SharedVolumeMounts::default()
-                    .place_shared(
+                    .place(
                         None,
                         &key,
                         &rootfs,
                         Path::new(""),
                         kind,
-                        false,
                         namespace.clone(),
                         None,
                     )

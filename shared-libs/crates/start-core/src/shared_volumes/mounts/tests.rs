@@ -154,6 +154,28 @@ async fn backup_restore_scope_blocks_staging_until_explicitly_reenabled() {
     assert!(mounts.check_allowed().is_err());
 }
 
+/// Places a layer with a host directory standing in for the service root.
+#[cfg(target_os = "linux")]
+pub(crate) async fn place_in_host_root(
+    mounts: &mut SharedVolumeMounts,
+    service_root: &Path,
+    location: &str,
+    kind: Option<bool>,
+    layer: Option<Layer>,
+) -> Result<Option<PlacedFile>, Error> {
+    mounts
+        .place(
+            None,
+            Path::new(location),
+            service_root,
+            Path::new(""),
+            kind,
+            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
+            layer,
+        )
+        .await
+}
+
 /// Mounts a shared source at a location below a host directory standing in for a service root.
 #[cfg(target_os = "linux")]
 pub(crate) async fn mount_in_host_root(
@@ -162,19 +184,15 @@ pub(crate) async fn mount_in_host_root(
     location: &str,
     source: &TmpMountGuard,
 ) {
-    mounts
-        .place_shared(
-            None,
-            Path::new(location),
-            service_root,
-            Path::new(""),
-            Some(true),
-            false,
-            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
-            Some(shared_data(source).await),
-        )
-        .await
-        .unwrap();
+    place_in_host_root(
+        mounts,
+        service_root,
+        location,
+        Some(true),
+        Some(shared_layer(source).await),
+    )
+    .await
+    .unwrap();
 }
 
 /// A writable whole-source placement of a mounted shared source.
@@ -192,71 +210,42 @@ pub(crate) async fn shared_data(source: &TmpMountGuard) -> SharedData {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn shared_layer(source: &TmpMountGuard) -> Layer {
+    Layer::Shared(shared_data(source).await)
+}
+
 /// A detached-mount handle every mount operation rejects.
 pub(crate) fn unattachable() -> DetachedMount {
     DetachedMount::from_fd(nix::unistd::pipe().unwrap().0)
 }
 
-/// A writable clone of a directory, prepared as package data.
+/// Writable package data cloned from a directory.
 #[cfg(target_os = "linux")]
-pub(crate) fn package_clone(path: &Path) -> DetachedMount {
+pub(crate) fn package_layer(path: &Path) -> Layer {
     let source = open_beneath(path, Path::new("")).unwrap();
     let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true).unwrap());
     detached.configure_bind(false).unwrap();
-    detached
-}
-
-#[cfg(target_os = "linux")]
-async fn place_package_in_host_root(
-    mounts: &mut SharedVolumeMounts,
-    service_root: &Path,
-    location: &str,
-    detached: DetachedMount,
-) -> Result<(), Error> {
-    mounts
-        .place_package_data(
-            None,
-            Path::new(location),
-            detached,
-            true,
-            false,
-            service_root,
-            Path::new(""),
-            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
-        )
-        .await
-}
-
-#[cfg(target_os = "linux")]
-async fn place_shared_in_host_root(
-    mounts: &mut SharedVolumeMounts,
-    service_root: &Path,
-    location: &str,
-    covering: bool,
-    data: SharedData,
-) -> Result<Option<PlacedFile>, Error> {
-    mounts
-        .place_shared(
-            None,
-            Path::new(location),
-            service_root,
-            Path::new(""),
-            Some(true),
-            covering,
-            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
-            Some(data),
-        )
-        .await
+    Layer::PackageData {
+        detached,
+        readonly: false,
+    }
 }
 
 fn mounts_here(path: &Path) -> usize {
     mounts_in(std::process::id(), path)
 }
 
+/// Whether a slot has current data, and how many layers linger over it.
+fn tracked(mounts: &SharedVolumeMounts, location: &str) -> (bool, usize) {
+    let slot = &mounts.slots[&(None, PathBuf::from(location))];
+    (slot.data.is_some(), slot.lingering.len())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
-async fn a_replacement_that_fails_to_prepare_leaves_the_previous_mount() {
+async fn a_replacement_that_fails_to_prepare_or_attach_leaves_the_previous_mount() {
     let (_shared_fixture, shared) = bind_source("shared").await;
     let package = tempfile::tempdir().unwrap();
     std::fs::write(package.path().join("sentinel"), "package").unwrap();
@@ -264,55 +253,210 @@ async fn a_replacement_that_fails_to_prepare_leaves_the_previous_mount() {
     let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
     let read = |location: &str| std::fs::read_to_string(rootfs.join(location).join("sentinel"));
-    let key = |location: &str| (None, PathBuf::from(location));
 
     mount_in_host_root(&mut mounts, &rootfs, "shared", &shared).await;
+    let unstageable = Layer::PackageData {
+        detached: unattachable(),
+        readonly: false,
+    };
     assert!(
-        place_package_in_host_root(&mut mounts, &rootfs, "shared", unattachable())
-            .await
-            .is_err()
+        place_in_host_root(
+            &mut mounts,
+            &rootfs,
+            "shared",
+            Some(true),
+            Some(unstageable)
+        )
+        .await
+        .is_err()
     );
+    FAIL_LAYER_ATTACH.set(true);
+    let attached = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "shared",
+        Some(true),
+        Some(package_layer(package.path())),
+    )
+    .await;
+    FAIL_LAYER_ATTACH.set(false);
+    assert!(attached.is_err());
     assert_eq!(read("shared").unwrap(), "shared");
     assert_eq!(mounts_here(&rootfs.join("shared")), 2);
-    assert!(mounts.slots[&key("shared")].stage.is_some());
+    assert_eq!(tracked(&mounts, "shared"), (true, 0));
+    assert!(
+        mounts.slots[&(None, PathBuf::from("shared"))]
+            .data
+            .as_ref()
+            .unwrap()
+            .shared
+            .is_some()
+    );
 
-    place_package_in_host_root(
+    place_in_host_root(
         &mut mounts,
         &rootfs,
         "package",
-        package_clone(package.path()),
+        Some(true),
+        Some(package_layer(package.path())),
     )
     .await
     .unwrap();
-    let failing = SharedData {
+    let unstageable = Layer::Shared(SharedData {
         id: SharedVolumeId::new(),
         attachment: PreparedAttachment {
             detached: unattachable(),
             source: PreparedSource::open(shared.clone(), None).await.unwrap(),
         },
         readonly: false,
-    };
+    });
     assert!(
-        place_shared_in_host_root(&mut mounts, &rootfs, "package", true, failing)
-            .await
-            .is_err()
+        place_in_host_root(
+            &mut mounts,
+            &rootfs,
+            "package",
+            Some(true),
+            Some(unstageable)
+        )
+        .await
+        .is_err()
     );
-    assert_eq!(read("package").unwrap(), "package");
-    assert_eq!(mounts_here(&rootfs.join("package")), 1);
-    assert!(!mounts.slots.contains_key(&key("package")));
-
-    place_shared_in_host_root(
+    FAIL_LAYER_ATTACH.set(true);
+    let attached = place_in_host_root(
         &mut mounts,
         &rootfs,
         "package",
-        true,
-        shared_data(&shared).await,
+        Some(true),
+        Some(shared_layer(&shared).await),
+    )
+    .await;
+    FAIL_LAYER_ATTACH.set(false);
+    assert!(attached.is_err());
+    assert_eq!(read("package").unwrap(), "package");
+    assert_eq!(mounts_here(&rootfs.join("package")), 2);
+    assert_eq!(tracked(&mounts, "package"), (true, 0));
+
+    mounts.clear().await.unwrap();
+    assert_eq!(mounts_here(&rootfs.join("shared")), 0);
+    assert_eq!(mounts_here(&rootfs.join("package")), 0);
+    drop(mounts);
+    shared.unmount().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn a_failed_old_layer_detach_keeps_both_layers_until_a_retry() {
+    let (_fixture, shared) = bind_source("shared").await;
+    let package = tempfile::tempdir().unwrap();
+    std::fs::write(package.path().join("sentinel"), "package").unwrap();
+    let rootfs = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let target = rootfs.join("data");
+    let read = || std::fs::read_to_string(target.join("sentinel"));
+
+    place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "data",
+        Some(true),
+        Some(package_layer(package.path())),
     )
     .await
     .unwrap();
-    assert_eq!(read("package").unwrap(), "shared");
-    assert_eq!(mounts_here(&rootfs.join("package")), 2);
+    let data = shared_data(&shared).await;
+    let id = data.id.clone();
+    FAIL_LAYER_DETACH.set(true);
+    let placed = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "data",
+        Some(true),
+        Some(Layer::Shared(data)),
+    )
+    .await;
+    FAIL_LAYER_DETACH.set(false);
+    placed.unwrap();
+    assert_eq!(tracked(&mounts, "data"), (true, 1));
+    assert_eq!(mounts_here(&target), 3);
+    assert_eq!(read().unwrap(), "package");
+    let key = (None, PathBuf::from("data"));
+    assert_eq!(
+        mounts.slots[&key]
+            .data
+            .as_ref()
+            .unwrap()
+            .shared
+            .as_ref()
+            .unwrap()
+            .id,
+        id
+    );
 
+    FAIL_LAYER_DETACH.set(true);
+    let blocked = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "data",
+        Some(true),
+        Some(package_layer(package.path())),
+    )
+    .await;
+    FAIL_LAYER_DETACH.set(false);
+    assert!(blocked.is_err());
+    assert_eq!(tracked(&mounts, "data"), (true, 1));
+    assert_eq!(mounts_here(&target), 3);
+
+    mounts.reconcile_grant(&id, None).await.unwrap();
+    assert_eq!(tracked(&mounts, "data"), (false, 0));
+    assert_eq!(mounts_here(&target), 1);
+    assert!(read().is_err());
+
+    FAIL_LAYER_DETACH.set(true);
+    let cleared = mounts.clear().await;
+    FAIL_LAYER_DETACH.set(false);
+    assert!(cleared.is_ok());
+    assert!(mounts.slots.is_empty());
+    assert_eq!(mounts_here(&target), 0);
+    drop(mounts);
+    shared.unmount().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn a_failed_revocation_keeps_the_layer_for_retry() {
+    let (_fixture, shared) = bind_source("shared").await;
+    let rootfs = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let target = rootfs.join("data");
+    let data = shared_data(&shared).await;
+    let id = data.id.clone();
+    place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "data",
+        Some(true),
+        Some(Layer::Shared(data)),
+    )
+    .await
+    .unwrap();
+    FAIL_LAYER_DETACH.set(true);
+    let revoked = mounts.reconcile_grant(&id, None).await;
+    let removed = mounts.remove(None, Path::new("data")).await;
+    FAIL_LAYER_DETACH.set(false);
+    assert!(revoked.is_err());
+    assert!(removed.is_err());
+    assert_eq!(tracked(&mounts, "data"), (true, 0));
+    assert_eq!(mounts_here(&target), 2);
+    mounts.reconcile_grant(&id, None).await.unwrap();
+    assert_eq!(tracked(&mounts, "data"), (false, 0));
+    assert_eq!(mounts_here(&target), 1);
+    mounts.remove(None, Path::new("data")).await.unwrap();
+    assert!(mounts.slots.is_empty());
+    assert_eq!(mounts_here(&target), 0);
     mounts.clear().await.unwrap();
     drop(mounts);
     shared.unmount().await.unwrap();
@@ -321,34 +465,33 @@ async fn a_replacement_that_fails_to_prepare_leaves_the_previous_mount() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
-async fn a_failed_covering_detach_keeps_the_shared_bind_owned() {
+async fn switching_source_kinds_keeps_one_data_layer_over_the_placeholder() {
     let (_fixture, shared) = bind_source("shared").await;
     let package = tempfile::tempdir().unwrap();
     std::fs::write(package.path().join("sentinel"), "package").unwrap();
     let rootfs = tempfile::tempdir().unwrap();
     let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
-    place_package_in_host_root(&mut mounts, &rootfs, "data", package_clone(package.path()))
-        .await
-        .unwrap();
-    let data = shared_data(&shared).await;
-    let id = data.id.clone();
-    FAIL_COVERING_DETACH.set(true);
-    let result = place_shared_in_host_root(&mut mounts, &rootfs, "data", true, data).await;
-    FAIL_COVERING_DETACH.set(false);
-    assert!(result.is_err());
     let target = rootfs.join("data");
-    assert_eq!(
-        std::fs::read_to_string(target.join("sentinel")).unwrap(),
-        "package"
-    );
-    let key = (None, PathBuf::from("data"));
-    let owned = mounts.slots[&key].stage.as_ref().unwrap();
-    assert_eq!(owned.data.id, id);
-    mounts.reconcile_grant(&id, None).await.unwrap();
-    assert!(mounts.slots[&key].stage.is_none());
+    for round in 0..4 {
+        let (layer, contents) = if round % 2 == 0 {
+            (package_layer(package.path()), "package")
+        } else {
+            (shared_layer(&shared).await, "shared")
+        };
+        place_in_host_root(&mut mounts, &rootfs, "data", Some(true), Some(layer))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("sentinel")).unwrap(),
+            contents
+        );
+        assert_eq!(mounts_here(&target), 2, "{round}");
+        assert_eq!(tracked(&mounts, "data"), (true, 0));
+    }
     mounts.clear().await.unwrap();
     assert_eq!(mounts_here(&target), 0);
+    drop(mounts);
     shared.unmount().await.unwrap();
 }
 
@@ -363,35 +506,16 @@ async fn an_unavailable_slot_shows_data_once_its_source_is_available() {
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
     let target = rootfs.join("data");
     let read = || std::fs::read_to_string(target.join("sentinel"));
-    let key = (None, PathBuf::from("data"));
-    mounts
-        .place_shared(
-            None,
-            Path::new("data"),
-            &rootfs,
-            Path::new(""),
-            Some(true),
-            false,
-            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
-            None,
-        )
+    place_in_host_root(&mut mounts, &rootfs, "data", Some(true), None)
         .await
         .unwrap();
     assert!(read().is_err());
     assert_eq!(mounts_here(&target), 1);
     for (source, contents) in [(&first, "first"), (&second, "second")] {
-        place_shared_in_host_root(
-            &mut mounts,
-            &rootfs,
-            "data",
-            false,
-            shared_data(source).await,
-        )
-        .await
-        .unwrap();
+        mount_in_host_root(&mut mounts, &rootfs, "data", source).await;
         assert_eq!(read().unwrap(), contents);
         assert_eq!(mounts_here(&target), 2);
-        assert!(mounts.slots[&key].stage.is_some());
+        assert_eq!(tracked(&mounts, "data"), (true, 0));
     }
     mounts.clear().await.unwrap();
     drop(mounts);
@@ -414,32 +538,38 @@ async fn a_committed_switch_survives_failed_stage_cleanup() {
 
     mount_in_host_root(&mut mounts, &rootfs, "data", &shared).await;
     FAIL_STAGE_RETIREMENT.set(true);
-    let placed = place_shared_in_host_root(
+    let placed = place_in_host_root(
         &mut mounts,
         &rootfs,
         "data",
-        false,
-        shared_data(&other).await,
+        Some(true),
+        Some(shared_layer(&other).await),
     )
     .await;
-    let package_placed = place_package_in_host_root(
+    let package_placed = place_in_host_root(
         &mut mounts,
         &rootfs,
         "package",
-        package_clone(package.path()),
+        Some(true),
+        Some(package_layer(package.path())),
     )
     .await;
-    let replaced =
-        place_package_in_host_root(&mut mounts, &rootfs, "data", package_clone(package.path()))
-            .await;
+    let replaced = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "data",
+        Some(true),
+        Some(package_layer(package.path())),
+    )
+    .await;
     FAIL_STAGE_RETIREMENT.set(false);
     placed.unwrap();
     package_placed.unwrap();
     replaced.unwrap();
     assert_eq!(read("package").unwrap(), "package");
     assert_eq!(read("data").unwrap(), "package");
-    assert_eq!(mounts_here(&rootfs.join("data")), 1);
-    assert!(mounts.slots.is_empty());
+    assert_eq!(mounts_here(&rootfs.join("data")), 2);
+    assert_eq!(tracked(&mounts, "data"), (true, 0));
 
     mounts.clear().await.unwrap();
     drop(mounts);
@@ -529,13 +659,12 @@ async fn replacing_a_staged_source_never_exposes_the_placeholder() {
     assert_eq!(reader.join().unwrap(), 0);
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "first");
     mounts
-        .place_shared(
+        .place(
             None,
             Path::new("data"),
             rootfs.path(),
             Path::new(""),
             Some(true),
-            false,
             Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
             None,
         )
@@ -576,13 +705,12 @@ async fn an_inferred_file_mounts_after_its_source_was_unavailable() {
     let location = Path::new("etc/config");
     let target = rootfs.path().join(&container_root).join(location);
     mounts
-        .place_shared(
+        .place(
             Some(&guid),
             location,
             rootfs.path(),
             &container_root,
             None,
-            false,
             namespace.clone(),
             None,
         )
@@ -600,19 +728,18 @@ async fn an_inferred_file_mounts_after_its_source_was_unavailable() {
         .unwrap();
     assert!(!attachment.is_directory().unwrap());
     let placed = mounts
-        .place_shared(
+        .place(
             Some(&guid),
             location,
             rootfs.path(),
             &container_root,
             Some(false),
-            false,
             namespace,
-            Some(SharedData {
+            Some(Layer::Shared(SharedData {
                 id: SharedVolumeId::new(),
                 attachment,
                 readonly: true,
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -692,19 +819,21 @@ async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() 
         let source = open_beneath(&package, Path::new("")).unwrap();
         let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true).unwrap());
         detached.configure_bind(true).unwrap();
-        detached
+        Some(Layer::PackageData {
+            detached,
+            readonly: true,
+        })
     };
 
     mounts
-        .place_shared(
+        .place(
             None,
             location,
             &service_root,
             Path::new(""),
             Some(true),
-            false,
             namespace.clone(),
-            Some(shared_data(&shared).await),
+            Some(shared_layer(&shared).await),
         )
         .await
         .unwrap();
@@ -712,21 +841,19 @@ async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() 
     assert_eq!(mounts_in(pid, &target), 2);
 
     mounts
-        .place_package_data(
+        .place(
             None,
             location,
-            readonly_package(),
-            true,
-            true,
             &service_root,
             Path::new(""),
+            Some(true),
             namespace.clone(),
+            readonly_package(),
         )
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "package");
-    assert_eq!(mounts_in(pid, &target), 1);
-    assert!(mounts.slots.is_empty());
+    assert_eq!(mounts_in(pid, &target), 2);
     assert!(!target.exists());
     assert_eq!(mounts_in(std::process::id(), &target), 0);
     let inside = |script: &str| {
@@ -748,27 +875,19 @@ async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() 
     assert!(!inside("touch \"$0/written\""));
 
     mounts
-        .place_package_data(
+        .place(
             None,
             location,
-            readonly_package(),
-            true,
-            true,
             &service_root,
             Path::new(""),
+            Some(true),
             namespace.clone(),
+            readonly_package(),
         )
         .await
         .unwrap();
-    assert_eq!(mounts_in(pid, &target), 1);
-    detach_covering(
-        &service_root,
-        Path::new(""),
-        location,
-        Some(true),
-        &namespace,
-    )
-    .unwrap();
+    assert_eq!(mounts_in(pid, &target), 2);
+    mounts.remove(None, location).await.unwrap();
     assert_eq!(mounts_in(pid, &target), 0);
     assert!(std::fs::symlink_metadata(&sentinel).is_err());
 
@@ -807,15 +926,14 @@ async fn place_in_container(
     container.command(&["mkdir", "-p", location]).await.unwrap();
     let pid = container.pid().await.unwrap();
     mounts
-        .place_shared(
+        .place(
             Some(guid),
             Path::new(location),
             &PathBuf::from(format!("/proc/{pid}/root")),
             Path::new(""),
             Some(true),
-            false,
             Arc::new(MountNamespace::for_process(pid).unwrap()),
-            data,
+            data.map(Layer::Shared),
         )
         .await
         .unwrap();
