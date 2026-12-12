@@ -295,6 +295,24 @@ impl MountSlot {
             .as_ref()
             .map_or(&self.placeholder, |stage| &stage.target)
     }
+
+    /// Mounts data over the placeholder, or beneath the current data, which still covers it.
+    fn attach_data(
+        &self,
+        clone: DetachedMount,
+        namespace: Arc<MountNamespace>,
+    ) -> Result<AttachedMount, Error> {
+        match &self.stage {
+            Some(stage) => {
+                let top = stage.target.mount.as_fd();
+                AttachedMount::place(clone, namespace, |clone| clone.attach_beneath_fd(top))
+            }
+            None => {
+                let placeholder = self.placeholder.mount.as_fd();
+                AttachedMount::place(clone, namespace, |clone| clone.attach_to_fd(placeholder))
+            }
+        }
+    }
 }
 
 struct StagedMount {
@@ -692,16 +710,13 @@ impl SharedVolumeMounts {
     ) -> Result<(), Error> {
         let slot = self.slots.get_mut(key).or_not_found("volume mountpoint")?;
         let previous = match data {
-            Some(PreparedData { clone, data, .. }) => {
-                let top = slot.top().mount.as_fd();
-                match AttachedMount::place(clone, namespace, |clone| clone.attach_beneath_fd(top)) {
-                    Ok(target) => slot.stage.replace(StagedMount { target, data }),
-                    Err(error) => {
-                        data.retire().await.log_err();
-                        return Err(error);
-                    }
+            Some(PreparedData { clone, data, .. }) => match slot.attach_data(clone, namespace) {
+                Ok(target) => slot.stage.replace(StagedMount { target, data }),
+                Err(error) => {
+                    data.retire().await.log_err();
+                    return Err(error);
                 }
-            }
+            },
             None => slot.stage.take(),
         };
         if let Some(StagedMount { target, data }) = previous {
@@ -741,19 +756,21 @@ impl SharedVolumeMounts {
             })
         };
         let placed = attach(placeholder).and_then(|placeholder| {
+            let slot = MountSlot {
+                placeholder,
+                stage: None,
+            };
             let target = clone.map(|clone| {
-                AttachedMount::place(clone, namespace.clone(), |clone| {
-                    if covering {
-                        clone.attach_beneath_fd(destination.as_fd())
-                    } else {
-                        clone.attach_to_fd(placeholder.mount.as_fd())
-                    }
-                })
+                if covering {
+                    attach(clone)
+                } else {
+                    slot.attach_data(clone, namespace.clone())
+                }
             });
             match target.transpose() {
-                Ok(target) => Ok((placeholder, target)),
+                Ok(target) => Ok((slot.placeholder, target)),
                 Err(error) if covering => {
-                    placeholder.leave();
+                    slot.placeholder.leave();
                     Err(error)
                 }
                 Err(error) => Err(error),

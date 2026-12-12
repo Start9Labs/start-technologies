@@ -321,6 +321,53 @@ async fn a_replacement_that_fails_to_prepare_leaves_the_previous_mount() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
+async fn an_unavailable_slot_shows_data_once_its_source_is_available() {
+    let (_first_fixture, first) = bind_source("first").await;
+    let (_second_fixture, second) = bind_source("second").await;
+    let rootfs = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let target = rootfs.join("data");
+    let read = || std::fs::read_to_string(target.join("sentinel"));
+    let key = (None, PathBuf::from("data"));
+    mounts
+        .place_shared(
+            None,
+            Path::new("data"),
+            &rootfs,
+            Path::new(""),
+            Some(true),
+            false,
+            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(read().is_err());
+    assert_eq!(mounts_here(&target), 1);
+    for (source, contents) in [(&first, "first"), (&second, "second")] {
+        place_shared_in_host_root(
+            &mut mounts,
+            &rootfs,
+            "data",
+            false,
+            shared_data(source).await,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read().unwrap(), contents);
+        assert_eq!(mounts_here(&target), 2);
+        assert!(mounts.slots[&key].stage.is_some());
+    }
+    mounts.clear().await.unwrap();
+    drop(mounts);
+    first.unmount().await.unwrap();
+    second.unmount().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
 async fn a_committed_switch_survives_failed_stage_cleanup() {
     let (_shared_fixture, shared) = bind_source("shared").await;
     let (_other_fixture, other) = bind_source("other").await;
