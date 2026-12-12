@@ -6,10 +6,12 @@ use crate::PackageId;
 use crate::db::model::DatabaseModel;
 use crate::prelude::*;
 use crate::service::effects::callbacks::CallbackHandler;
-use crate::service::effects::mount::{MountParams, MountUnavailableReason, invalid_mount_type};
+use crate::service::effects::mount::{
+    MountParams, MountPlacement, MountUnavailableReason, invalid_mount_type,
+};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
-use crate::shared_volumes::mounts::{Layer, Placed, SharedData, Unplaced};
+use crate::shared_volumes::mounts::{Layer, SharedData, Unplaced};
 use crate::shared_volumes::source::SourceDefinition;
 use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
@@ -204,7 +206,7 @@ pub(super) async fn mount(
         idmap,
         ..
     }: &MountParams,
-) -> Result<Result<Placed, MountUnavailableReason>, Unplaced> {
+) -> Result<MountPlacement, Unplaced> {
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};

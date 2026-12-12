@@ -82,6 +82,16 @@ pub enum MountResult {
     Unavailable { reason: MountUnavailableReason },
 }
 
+#[cfg(test)]
+impl MountResult {
+    pub(crate) fn mounted_attachment(self) -> Guid {
+        match self {
+            Self::Mounted { attachment } => attachment,
+            unavailable => panic!("expected a mounted attachment, got {unavailable:?}"),
+        }
+    }
+}
+
 rpc_toolkit::reflect_ts!(MountResult);
 rpc_toolkit::ts_export!(MountResult, namespaces = [""]);
 
@@ -93,6 +103,8 @@ pub enum MountUnavailableReason {
 }
 
 rpc_toolkit::reflect_ts!(MountUnavailableReason);
+
+pub(crate) type MountPlacement = Result<Placed, MountUnavailableReason>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -165,33 +177,19 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
             .mountpoints
             .lock((params.subcontainer.clone(), params.mountpoint.clone()))
             .await;
-        let placed = match &params.source {
-            MountSource::SharedVolume { id } => {
-                super::shared_volumes::mount(&context, id, &params).await
-            }
-            _ => mount_package_data(&context, &params).await.map(Ok),
-        };
-        let (placed, unavailable) = match placed {
-            Ok(Ok(placed)) => (Ok(placed), None),
-            Ok(Err(reason)) => (Ok(Placed::default()), Some(reason)),
-            Err(unplaced) => (Err(unplaced), None),
-        };
+        let placed = place_mount(&context, &params).await;
         drop(service);
         let params = Arc::new(params);
-        let id = attachment
+        attachment
             .settle(
                 placed,
                 Box::new(move || {
                     let context = context.clone();
                     let params = params.clone();
-                    async move { refresh(&context, &params).await }.boxed()
+                    async move { place_mount(&context, &params).await }.boxed()
                 }),
             )
-            .await?;
-        Ok(match unavailable {
-            None => MountResult::Mounted { attachment: id },
-            Some(reason) => MountResult::Unavailable { reason },
-        })
+            .await
     })
     .await
     .with_kind(ErrorKind::Cancelled)?
@@ -222,13 +220,13 @@ pub async fn refresh_mount(
     .with_kind(ErrorKind::Cancelled)?
 }
 
-/// Places the source again, returning the file it shows.
-async fn refresh(context: &EffectContext, params: &MountParams) -> Result<Placed, Unplaced> {
+async fn place_mount(
+    context: &EffectContext,
+    params: &MountParams,
+) -> Result<MountPlacement, Unplaced> {
     match &params.source {
-        MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params)
-            .await
-            .map(Result::unwrap_or_default),
-        _ => mount_package_data(context, params).await,
+        MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params).await,
+        _ => mount_package_data(context, params).await.map(Ok),
     }
 }
 
