@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::eyre;
 use digest::Digest;
+use futures::{StreamExt, stream::FuturesUnordered};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -19,6 +20,7 @@ use crate::util::Invoke;
 pub(crate) mod health;
 
 const SMB_PORT: u16 = 445;
+const DEFAULT_MOUNT_PORTS: &[u16] = &[SMB_PORT, 139];
 
 async fn resolve_hostname(hostname: &str) -> Result<IpAddr, Error> {
     if let Ok(addr) = hostname.parse() {
@@ -62,26 +64,29 @@ async fn resolve_hostname(hostname: &str) -> Result<IpAddr, Error> {
 
 pub(crate) async fn reachable(hostname: &str, port: Option<u16>) -> bool {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let address = resolve_hostname(hostname).await?;
-        tokio::net::TcpStream::connect((address, port.unwrap_or(SMB_PORT)))
+        let Ok(address) = resolve_hostname(hostname).await else {
+            return false;
+        };
+        let ports = port.as_ref().map_or(DEFAULT_MOUNT_PORTS, std::slice::from_ref);
+        ports
+            .iter()
+            .map(|&port| tokio::net::TcpStream::connect((address, port)))
+            .collect::<FuturesUnordered<_>>()
+            .any(|result| std::future::ready(result.is_ok()))
             .await
-            .map_err(|error| Error::new(error, crate::ErrorKind::Network))?;
-        Ok::<_, Error>(())
     })
     .await
-    .is_ok_and(|result| result.is_ok())
+    .unwrap_or_default()
 }
 
+/// Same-host CIFS paths can overlap across distinct listening ports.
 pub(crate) async fn locations_overlap(
-    (source_host, source_port, source_path): (&str, Option<u16>, &Path),
-    (destination_host, destination_port, destination_path): (&str, Option<u16>, &Path),
+    (source_host, source_path): (&str, &Path),
+    (destination_host, destination_path): (&str, &Path),
 ) -> Result<bool, Error> {
-    if source_port.unwrap_or(SMB_PORT) != destination_port.unwrap_or(SMB_PORT)
-        || !crate::util::io::paths_overlap(
-            &crate::util::io::case_folded(source_path),
-            &crate::util::io::case_folded(destination_path),
-        )
-    {
+    let source_path = crate::util::io::case_folded(source_path);
+    let destination_path = crate::util::io::case_folded(destination_path);
+    if !crate::util::io::paths_overlap(&source_path, &destination_path) {
         return Ok(false);
     }
     if source_host.eq_ignore_ascii_case(destination_host) {
@@ -168,6 +173,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reachability_probes_the_configured_port() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(reachable("127.0.0.1", Some(port)).await);
+        tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn overlapping_locations_compare_share_components_and_resolved_endpoints() {
         for (source, destination, expected) in [
             ("share", "/share", true),
@@ -178,35 +194,24 @@ mod tests {
             ("/share", "/other-share", false),
         ] {
             assert_eq!(
-                locations_overlap(
-                    ("NAS", None, Path::new(source)),
-                    ("nas", None, Path::new(destination))
-                )
-                .await
-                .unwrap(),
+                locations_overlap(("NAS", Path::new(source)), ("nas", Path::new(destination)))
+                    .await
+                    .unwrap(),
                 expected
             );
         }
         assert!(
             locations_overlap(
-                ("2001:0db8:0:0:0:0:0:10", None, Path::new("/share")),
-                ("2001:db8::10", Some(445), Path::new("/share/backups"))
+                ("2001:0db8:0:0:0:0:0:10", Path::new("/share")),
+                ("2001:db8::10", Path::new("/share/backups"))
             )
             .await
             .unwrap()
         );
         assert!(
             !locations_overlap(
-                ("192.0.2.1", None, Path::new("/share")),
-                ("192.0.2.2", None, Path::new("/share/backups"))
-            )
-            .await
-            .unwrap()
-        );
-        assert!(
-            !locations_overlap(
-                ("nas", Some(4445), Path::new("/share")),
-                ("nas", None, Path::new("/share/backups"))
+                ("192.0.2.1", Path::new("/share")),
+                ("192.0.2.2", Path::new("/share/backups"))
             )
             .await
             .unwrap()

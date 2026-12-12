@@ -1119,5 +1119,5 @@ export default {
   1328: 'Oczekiwanie',
   1329: 'BIOS',
   1330: 'Port',
-  1331: 'Opcjonalne. Pozostaw puste, aby użyć 445, standardowego portu SMB.',
+  1331: 'Opcjonalne. Pozostaw puste, aby użyć domyślnego połączenia SMB.',
 } satisfies i18n

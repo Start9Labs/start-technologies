@@ -358,7 +358,7 @@ A CIFS share sends your encrypted backup over the LAN to a shared folder on anot
 
 #### Step 2. Add It in StartOS
 
-The **Hostname** field accepts an IP address, a DNS name containing a dot (such as `nas.home.arpa`), a `.local` mDNS name, or a bare NetBIOS computer name. For DNS, enter the full name rather than a bare name such as `nas`. Leave **Port** blank to use 445, the standard SMB port; fill it in when the share listens on another port, such as `4445` for the Samba service on another StartOS server.
+The **Hostname** field accepts an IP address, a DNS name containing a dot (such as `nas.home.arpa`), a `.local` mDNS name, or a bare NetBIOS computer name. For DNS, enter the full name rather than a bare name such as `nas`. Leave **Port** blank for the default SMB connection (445, with 139 as a fallback). Enter a port when the share listens on a different one, such as `4445` for the Samba service on another StartOS server.
 
 1. In **System → Backup Targets**, select **Add**, then **CIFS share**.
 

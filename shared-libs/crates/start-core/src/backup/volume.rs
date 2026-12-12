@@ -176,15 +176,9 @@ async fn source_overlaps_target(
 ) -> Result<bool, Error> {
     Ok(match (source, destination) {
         (
-            SharedVolumeSource::Cifs {
-                hostname,
-                port,
-                path,
-                ..
-            },
+            SharedVolumeSource::Cifs { hostname, path, .. },
             SharedVolumeSource::Cifs {
                 hostname: target_hostname,
-                port: target_port,
                 path: target_path,
                 ..
             },
@@ -193,8 +187,8 @@ async fn source_overlaps_target(
                 .join(target_path)
                 .join(encrypted_relative_path);
             crate::disk::mount::filesystem::cifs::locations_overlap(
-                (hostname, *port, path),
-                (target_hostname, *target_port, &target_path),
+                (hostname, path),
+                (target_hostname, &target_path),
             )
             .await?
         }
@@ -402,6 +396,30 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+
+    #[tokio::test]
+    async fn cifs_volume_backups_reject_overlapping_paths_across_listener_ports() {
+        let cifs = |hostname: &str, port, path: &str| SharedVolumeSource::Cifs {
+            hostname: hostname.into(),
+            port,
+            path: path.into(),
+            username: String::new(),
+        };
+        let target = cifs("nas.local", Some(4445), "/share");
+        for (source_path, overlaps) in [("/SHARE", true), ("/share/photos", false)] {
+            let source = cifs("NAS.LOCAL", None, source_path);
+            assert_eq!(
+                source_overlaps_target(
+                    &source,
+                    &target,
+                    Path::new("StartOSBackupsV2/server/crypt"),
+                )
+                .await
+                .unwrap(),
+                overlaps,
+            );
+        }
+    }
 
     #[tokio::test]
     async fn external_volume_backups_reject_overlapping_folders_through_any_device_alias() {

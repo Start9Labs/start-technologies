@@ -977,7 +977,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       this.queueSourceCheck('sharedVolumes', id)
       return id
     },
-    'volumes.update-cifs': async ({ id, hostname, path, username }) => {
+    'volumes.update-cifs': async ({ id, ...cifs }) => {
       await pauseFor(1000)
       const volume: T.SharedVolume | undefined = this.mockData(
         `/sharedVolumes/${id}`,
@@ -990,7 +990,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           path: `/sharedVolumes/${id}`,
           value: {
             ...volume,
-            source: this.mockSource({ kind: 'cifs', hostname, path, username }),
+            source: this.mockSource({ kind: 'cifs', ...cifs }),
             ...UNKNOWN_SOURCE,
           },
         },
@@ -1145,7 +1145,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       ])
       return null
     },
-    'backup.target.update-cifs': async ({ id, hostname, path, username }) => {
+    'backup.target.update-cifs': async ({ id, ...cifs }) => {
       await pauseFor(1000)
       const target = this.cifsTarget(id)
       await this.mockRevision<unknown>([
@@ -1154,7 +1154,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           path: `/backupTargets/${id}`,
           value: {
             ...target,
-            source: this.mockSource({ kind: 'cifs', hostname, path, username }),
+            source: this.mockSource({ kind: 'cifs', ...cifs }),
             ...UNKNOWN_SOURCE,
             startOs: {},
             legacyBackup: false,
@@ -3134,6 +3134,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         return {
           kind: 'cifs',
           hostname: source.hostname,
+          ...(source.port == null ? {} : { port: source.port }),
           path: `/${source.path.replace(/^\/+/, '')}`,
           username: source.username ?? '',
         }

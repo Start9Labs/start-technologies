@@ -1,4 +1,4 @@
-import { convertBytes, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, convertBytes, i18nPipe } from '@start9labs/shared'
 import { ISB } from '@start9labs/start-core'
 
 import { Params } from 'src/app/services/api/api.types'
@@ -114,16 +114,14 @@ function cifsFields(i18n: i18nPipe) {
       default: null,
     }),
     port: ISB.Value.number({
-      name: i18n.transform('Port'),
-      description: i18n.transform(
-        'Optional. Leave blank to use 445, the standard SMB port.',
-      ),
-      placeholder: '445',
+      name: i18n.transform(CIFS_PORT_FIELD.label),
+      description: i18n.transform(CIFS_PORT_FIELD.hint),
+      placeholder: CIFS_PORT_FIELD.placeholder,
       required: false,
       default: null,
-      min: 1,
-      max: 65535,
-      integer: true,
+      min: CIFS_PORT_FIELD.min,
+      max: CIFS_PORT_FIELD.max,
+      integer: CIFS_PORT_FIELD.numberFormat.precision === 0,
     }),
     path: ISB.Value.text({
       name: i18n.transform('Path'),

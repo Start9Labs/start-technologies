@@ -7,9 +7,9 @@ import {
   Signal,
 } from '@angular/core'
 import { FormsModule } from '@angular/forms'
-import { ConvertBytesPipe, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, ConvertBytesPipe, i18nPipe } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
-import { TuiIcon, TuiInput } from '@taiga-ui/core'
+import { TuiIcon, TuiInput, TuiNumberFormat } from '@taiga-ui/core'
 import {
   TuiInputNumber,
   TuiPassword,
@@ -160,22 +160,16 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
               (ngModelChange)="state.hostname.set($event)"
             />
           </tui-textfield>
-          <tui-textfield>
-            <label tuiLabel>{{ 'Port' | i18n }}</label>
+          <tui-textfield [tuiNumberFormat]="portField.numberFormat">
+            <label tuiLabel>{{ portField.label | i18n }}</label>
             <input
               tuiInputNumber
-              placeholder="445"
-              [min]="1"
-              [max]="65535"
-              [ngModel]="state.port()"
-              (ngModelChange)="state.port.set($event)"
+              [placeholder]="portField.placeholder"
+              [min]="portField.min"
+              [max]="portField.max"
+              [(ngModel)]="state.port"
             />
-            <tui-icon
-              [tuiTooltip]="
-                'Optional. Leave blank to use 445, the standard SMB port.'
-                  | i18n
-              "
-            />
+            <tui-icon [tuiTooltip]="portField.hint | i18n" />
           </tui-textfield>
           <tui-textfield>
             <label tuiLabel>{{ 'Path' | i18n }}</label>
@@ -258,6 +252,7 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
     TuiIcon,
     TuiInput,
     TuiInputNumber,
+    TuiNumberFormat,
     TuiPassword,
     TuiTextarea,
     TuiTooltip,
@@ -265,6 +260,7 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
   ],
 })
 export class SourceFields {
+  protected readonly portField = CIFS_PORT_FIELD
   protected readonly types = VOLUME_TYPES
   protected readonly statuses = VOLUME_STATUSES
 

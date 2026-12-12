@@ -1120,5 +1120,5 @@ export const ENGLISH: Record<string, number> = {
   'Waiting': 1328,
   'BIOS': 1329,
   'Port': 1330,
-  'Optional. Leave blank to use 445, the standard SMB port.': 1331,
+  'Optional. Leave blank for the default SMB connection.': 1331,
 }

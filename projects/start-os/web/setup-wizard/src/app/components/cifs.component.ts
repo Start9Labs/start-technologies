@@ -2,11 +2,11 @@ import { CommonModule } from '@angular/common'
 import { Component, inject, signal } from '@angular/core'
 import {
   FormControl,
-  FormGroup,
+  NonNullableFormBuilder,
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms'
-import { DialogService, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, DialogService, i18nPipe } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import {
   TuiButton,
@@ -14,6 +14,7 @@ import {
   TuiError,
   TuiIcon,
   TuiInput,
+  TuiNumberFormat,
   tuiValidationErrorsProvider,
 } from '@taiga-ui/core'
 import {
@@ -45,20 +46,16 @@ export interface CifsResult {
       </tui-textfield>
       <tui-error formControlName="hostname" [order]="['required']" />
 
-      <tui-textfield class="input">
-        <label tuiLabel>{{ 'Port' | i18n }}</label>
+      <tui-textfield class="input" [tuiNumberFormat]="portField.numberFormat">
+        <label tuiLabel>{{ portField.label | i18n }}</label>
         <input
           tuiInputNumber
           formControlName="port"
-          placeholder="445"
-          [min]="1"
-          [max]="65535"
+          [placeholder]="portField.placeholder"
+          [min]="portField.min"
+          [max]="portField.max"
         />
-        <tui-icon
-          [tuiTooltip]="
-            'Optional. Leave blank to use 445, the standard SMB port.' | i18n
-          "
-        />
+        <tui-icon [tuiTooltip]="portField.hint | i18n" />
       </tui-textfield>
 
       <tui-textfield class="input">
@@ -121,6 +118,7 @@ export interface CifsResult {
     TuiButtonLoading,
     TuiInput,
     TuiInputNumber,
+    TuiNumberFormat,
     TuiPassword,
     TuiTooltip,
     TuiError,
@@ -138,26 +136,20 @@ export class CifsComponent {
   private readonly api = inject(ApiService)
   private readonly context = injectContext<TuiDialogContext<CifsResult>>()
 
-  readonly connecting = signal(false)
-
-  readonly form = new FormGroup({
-    hostname: new FormControl('', {
-      validators: [
+  protected readonly portField = CIFS_PORT_FIELD
+  protected readonly connecting = signal(false)
+  protected readonly form = inject(NonNullableFormBuilder).group({
+    hostname: [
+      '',
+      [
         Validators.required,
         Validators.pattern(/^[a-zA-Z0-9._-]+( [a-zA-Z0-9]+)*$/),
       ],
-      nonNullable: true,
-    }),
+    ],
     port: new FormControl<number | null>(null),
-    path: new FormControl('', {
-      validators: [Validators.required],
-      nonNullable: true,
-    }),
-    username: new FormControl('', {
-      validators: [Validators.required],
-      nonNullable: true,
-    }),
-    password: new FormControl(),
+    path: ['', Validators.required],
+    username: ['', Validators.required],
+    password: new FormControl<string | null>(null),
   })
 
   cancel() {
@@ -172,9 +164,7 @@ export class CifsComponent {
       const diskInfo = await this.api.rpc.setup.cifs.verify({
         ...cifs,
         path: normalizeCifsPath(cifs.path),
-        password: this.form.value.password
-          ? String(this.form.value.password)
-          : null,
+        password: cifs.password || null,
       })
 
       const servers = Object.keys(diskInfo).map(id => ({

@@ -54,7 +54,8 @@ boundary(
     `export { sameUrl, registryUrl } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/misc.util.ts', import.meta.url).href)};` +
     `import { sameUrl as defaultUrl } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/misc.util.ts', import.meta.url).href)};` +
     `export { withAbortSignal } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/with-abort.ts', import.meta.url).href)};` +
-    `export { escapeHtml } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/escape-html.ts', import.meta.url).href)};`,
+    `export { escapeHtml } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/escape-html.ts', import.meta.url).href)};` +
+    `export { CIFS_PORT_FIELD } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/cifs-port.ts', import.meta.url).href)};`,
 )
 boundary(
   '@taiga-ui/core',
@@ -73,6 +74,7 @@ boundary(
     'TuiError',
     'TuiIcon',
     'TuiInput',
+    'TuiNumberFormat',
     'TuiTitle',
     'TuiGroup',
     'TuiCheckbox',
@@ -2729,6 +2731,27 @@ test('local backup target deletion requires the typed-name dialog and external r
   })
 })
 
+test('backup target labels distinguish explicit ports on the same host', async () => {
+  const { targetName } =
+    await import('src/app/routes/portal/routes/system/routes/volumes/types')
+  const entry = {
+    name: 'Stored name',
+    source: { kind: 'cifs', hostname: 'nas', path: '/share' },
+  }
+  assert.equal(targetName(entry), 'nas')
+  assert.equal(
+    targetName({ ...entry, source: { ...entry.source, port: 4445 } }),
+    'nas:4445',
+  )
+  assert.equal(
+    targetName({
+      ...entry,
+      source: { ...entry.source, hostname: '2001:db8::1', port: 4445 },
+    }),
+    '[2001:db8::1]:4445',
+  )
+})
+
 test('the restore picker lists every server backup newest first and disables unusable ones', async t => {
   const f = volumeFixture(t)
   const picker = f.make(BACKUP_PICKER.component)
@@ -3058,21 +3081,25 @@ test('production mocks support inspection, independent failed backups and new-lo
   )
   const cifs = await api.rpc.backup.target.cifs.add({
     hostname: 'nas.local',
+    port: 4445,
     path: '/archive',
     username: 'family',
     password: 'private-password',
   })
   const [cifsId] = Object.keys(cifs)
   assert.match(cifsId, /^[A-Z2-7]{32}$/)
+  assert.equal(cifs[cifsId].source.port, 4445)
   await api.rpc.backup.target.updateCifs({
     id: cifsId,
     hostname: 'new-nas.local',
+    port: 1445,
     path: '/new-archive',
     username: 'family',
   })
   assert.deepEqual(cache.value.value.backupTargets[cifsId].source, {
     kind: 'cifs',
     hostname: 'new-nas.local',
+    port: 1445,
     path: '/new-archive',
     username: 'family',
   })
@@ -3107,11 +3134,26 @@ test('production mocks support inspection, independent failed backups and new-lo
     source: {
       kind: 'cifs',
       hostname: 'nas.invalid',
+      port: 4445,
       path: '/share',
       username: 'private-user',
       password: 'private-password',
     },
   })
+  assert.equal(cache.value.value.sharedVolumes[remote].source.port, 4445)
+  for (const port of [1445, null]) {
+    await api.rpc.volumes.updateCifs({
+      id: remote,
+      hostname: 'nas.invalid',
+      port,
+      path: '/share',
+      username: 'private-user',
+    })
+    assert.equal(
+      cache.value.value.sharedVolumes[remote].source.port,
+      port ?? undefined,
+    )
+  }
   const diskSource = { kind: 'disk', logicalname: '/dev/sdz1' }
   const disk = await api.rpc.volumes.create({
     name: 'External',
