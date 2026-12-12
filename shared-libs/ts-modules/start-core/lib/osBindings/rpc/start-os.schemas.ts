@@ -198,11 +198,13 @@ export const CheckPortV6Res: z.ZodObject<{
 })
 export const Cifs: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z.int().nullable().optional(),
   path: z.string(),
   username: z.string(),
   password: z
@@ -214,11 +216,16 @@ export const Cifs: z.ZodObject<{
 })
 export const CifsAddParams: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: z
@@ -1999,12 +2006,17 @@ export const CifsRemoveParams: z.ZodObject<{ id: typeof BackupTargetId }> =
 export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: z
@@ -3316,6 +3328,7 @@ export const SharedVolumeSource: z.ZodUnion<
       z.ZodObject<{ kind: z.ZodLiteral<'cifs'> }>,
       z.ZodObject<{
         hostname: z.ZodString
+        port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
         path: z.ZodString
         username: z.ZodDefault<z.ZodString>
       }>
@@ -3351,6 +3364,7 @@ export const SharedVolumeSource: z.ZodUnion<
       object({ kind: z.literal('cifs') }),
       object({
         hostname: z.string(),
+        port: z.int().nullable().optional(),
         path: z.string(),
         username: z.string().default(() => ''),
       }),
@@ -3568,6 +3582,7 @@ export const UnsetGatewaySecureParams: z.ZodObject<{
 export const UpdateCifsSharedVolumeParams: z.ZodObject<{
   id: typeof SharedVolumeId
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3577,6 +3592,10 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   /**
@@ -3595,6 +3614,7 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 export const UpdateCifsTargetParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3604,6 +3624,10 @@ export const UpdateCifsTargetParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   /**

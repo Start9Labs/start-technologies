@@ -4,10 +4,13 @@
 .SH NAME
 start\-cli\-volumes\-update\-cifs \- Update the connection details of a CIFS shared volume
 .SH SYNOPSIS
-\fBstart\-cli volumes update\-cifs\fR [\fB\-\-keep\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
+\fBstart\-cli volumes update\-cifs\fR [\fB\-\-port\fR] [\fB\-\-keep\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
 .SH DESCRIPTION
 Update the connection details of a CIFS shared volume
 .SH OPTIONS
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+CIFS server port (default 445)
 .TP
 \fB\-\-keep\-password\fR
 Keep the stored password instead of prompting for one

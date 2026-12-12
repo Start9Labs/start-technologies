@@ -611,6 +611,17 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -622,6 +633,17 @@
       "type": "object",
       "properties": {
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": { "default": null, "type": ["string", "null"] }
@@ -695,6 +717,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -794,6 +826,17 @@
           "properties": {
             "id": { "$ref": "#/$defs/BackupTargetId" },
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -810,6 +853,17 @@
       "properties": {
         "id": { "$ref": "#/$defs/BackupTargetId" },
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": { "default": null, "type": ["string", "null"] }
@@ -883,6 +937,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -1041,6 +1105,16 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -1388,6 +1462,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -1580,6 +1664,17 @@
           "properties": {
             "id": { "$ref": "#/$defs/BackupTargetId" },
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": {
@@ -1600,6 +1695,17 @@
       "properties": {
         "id": { "$ref": "#/$defs/BackupTargetId" },
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": {
@@ -9777,6 +9883,16 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -9962,6 +10078,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -10123,6 +10249,17 @@
           "properties": {
             "id": { "$ref": "#/$defs/SharedVolumeId" },
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": {
@@ -10143,6 +10280,17 @@
       "properties": {
         "id": { "$ref": "#/$defs/SharedVolumeId" },
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": {
