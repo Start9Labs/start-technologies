@@ -497,6 +497,22 @@ async fn a_stale_slot_keeps_its_identity_until_it_is_removed() {
     assert_eq!(mounts_here(&moved), 2);
     assert!(mounts.slots.contains_key(&key));
 
+    FAIL_PLACEHOLDER_DETACH.set(true);
+    let placed = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "parent/data",
+        Some(true),
+        Some(package_layer(package.path())),
+    )
+    .await;
+    FAIL_PLACEHOLDER_DETACH.set(false);
+    assert!(matches!(placed, Err(Unplaced { removed: true, .. })));
+    assert!(settle(&mountpoints, "parent/data", placed).await.is_err());
+    assert!(!mountpoints.refresh(&key, &visible).await.unwrap());
+    assert_eq!(mounts_here(&moved), 1);
+    assert!(mounts.slots.contains_key(&key));
+
     FAIL_LAYER_ATTACH.set(true);
     let placed = place_in_host_root(
         &mut mounts,
@@ -986,7 +1002,12 @@ async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() 
         .await
         .unwrap();
     assert_eq!(mounts_in(pid, &target), 2);
-    mounts.remove(None, location).await.unwrap();
+    assert!(
+        mounts
+            .retire_slot(&(None, location.to_owned()))
+            .await
+            .unwrap()
+    );
     assert_eq!(mounts_in(pid, &target), 0);
     assert!(std::fs::symlink_metadata(&sentinel).is_err());
 

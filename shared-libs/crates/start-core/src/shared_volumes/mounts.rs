@@ -301,31 +301,43 @@ impl MountSlot {
             .map_or(&self.placeholder, |layer| &layer.target)
     }
 
-    /// Detaches every data layer from the top down, exposing the placeholder.
-    /// A failed detach keeps the layers still attached tracked.
-    async fn clear_data(&mut self) -> Result<(), Error> {
+    /// Returns whether the previous data layer detached, including on partial failure.
+    async fn clear_data(&mut self) -> Result<bool, Unplaced> {
+        let mut removed = false;
         while let Some(layer) = self.data.take().or_else(|| self.hidden.pop()) {
             if let Err(error) = layer.detach() {
                 self.data = Some(layer);
-                return Err(error);
+                return Err(Unplaced { error, removed });
             }
+            removed = true;
             layer.release().await;
         }
-        Ok(())
+        Ok(removed)
     }
 
-    /// Detaches every layer, then the placeholder.
-    async fn retire(mut self) -> Result<(), (Self, Error)> {
-        if let Err(error) = self.clear_data().await {
-            return Err((self, error));
-        }
-        match self.placeholder.detach() {
+    async fn retire(mut self) -> Result<(), (Self, Unplaced)> {
+        let removed = match self.clear_data().await {
+            Ok(removed) => removed,
+            Err(unplaced) => return Err((self, unplaced)),
+        };
+        match self.detach_placeholder() {
             Ok(()) => {
                 self.placeholder.leave();
                 Ok(())
             }
-            Err(error) => Err((self, error)),
+            Err(error) => Err((self, Unplaced { error, removed })),
         }
+    }
+
+    fn detach_placeholder(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        if FAIL_PLACEHOLDER_DETACH.get() {
+            return Err(Error::new(
+                eyre!("placeholder detach failed"),
+                ErrorKind::Filesystem,
+            ));
+        }
+        self.placeholder.detach()
     }
 
     /// Replaces the visible data layer, or detaches every data layer when there is no new one.
@@ -335,9 +347,9 @@ impl MountSlot {
         &mut self,
         prepared: Option<PreparedLayer>,
         namespace: Arc<MountNamespace>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Unplaced> {
         let Some(prepared) = prepared else {
-            return self.clear_data().await;
+            return self.clear_data().await.map(drop);
         };
         let new = prepared.attach(self, namespace).await?;
         let Some(old) = self.data.take() else {
@@ -353,7 +365,7 @@ impl MountSlot {
             Err(error) => {
                 self.data = Some(old);
                 self.hidden.push(new);
-                Err(replacement_not_committed(error))
+                Err(replacement_not_committed(error).into())
             }
         }
     }
@@ -371,6 +383,7 @@ fn replacement_not_committed(error: Error) -> Error {
 thread_local! {
     static FAIL_LAYER_ATTACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_LAYER_DETACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_PLACEHOLDER_DETACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A data layer attached over a placeholder.
@@ -530,7 +543,7 @@ impl Stage {
             ));
         }
         self.mount.detach()?;
-        drop(self.mount);
+        self.mount.leave();
         if tokio::fs::metadata(&self.host_path).await?.is_dir() {
             tokio::fs::remove_dir(self.host_path).await?;
         } else {
@@ -731,13 +744,9 @@ impl SharedVolumeMounts {
         Ok(())
     }
 
-    /// Places a data layer at a mountpoint, or its placeholder alone when there is none.
-    /// Everything that can fail is prepared before the visible mount changes.
-    /// An existing slot keeps its placeholder; an absent target of unknown kind gets no slot.
-    /// Backup isolation blocks shared volumes only.
-    /// The caller holds the management gate and subcontainer lifetime through mounting.
-    /// Returns the file a shared file source shows.
-    /// A replacement that cannot detach its predecessor fails and stays hidden beneath it.
+    /// Returns the visible file for a shared file source.
+    /// An absent target of unknown kind gets no placeholder.
+    /// Callers hold the subcontainer lifetime and, for shared mounts, the management gate.
     pub(crate) async fn place(
         &mut self,
         guid: Option<&Guid>,
@@ -754,7 +763,7 @@ impl SharedVolumeMounts {
         let key = (guid.cloned(), confined_relative(location)?);
         let target = Target::open(service_root, container_root, location)?;
         let Some(directory) = target_kind(kind, target.kind()?)? else {
-            self.remove(guid, location).await?;
+            self.retire_slot(&key).await?;
             return Ok(None);
         };
         let destination = target.into_entry(directory)?;
@@ -866,17 +875,15 @@ impl SharedVolumeMounts {
         prepared: Option<PreparedLayer>,
         namespace: Arc<MountNamespace>,
     ) -> Result<(), Unplaced> {
-        let mut removed = false;
-        if let Some(stale) = self.slots.remove(&key) {
-            if let Err((stale, error)) = stale.retire().await {
-                self.slots.insert(key, stale);
+        let removed = match self.retire_slot(&key).await {
+            Ok(removed) => removed,
+            Err(unplaced) => {
                 if let Some(prepared) = prepared {
                     prepared.discard().await;
                 }
-                return Err(error.into());
+                return Err(unplaced);
             }
-            removed = true;
-        }
+        };
         let placeholder = match AttachedMount::place(placeholder, namespace.clone(), |detached| {
             detached.attach_to_fd(destination.as_fd())
         }) {
@@ -898,24 +905,27 @@ impl SharedVolumeMounts {
                 self.slots.insert(key, slot);
                 Ok(())
             }
-            Err(error) => {
-                if let Err((slot, error)) = slot.retire().await {
-                    tracing::warn!("{error}");
+            Err(mut unplaced) => {
+                if let Err((slot, cleanup)) = slot.retire().await {
+                    tracing::warn!("{}", cleanup.error);
                     self.slots.insert(key, slot);
                 }
-                Err(Unplaced { error, removed })
+                unplaced.removed |= removed;
+                Err(unplaced)
             }
         }
     }
 
-    /// Detaches a mountpoint's layers and placeholder; a failed detach keeps the slot for retry.
-    pub(crate) async fn remove(
-        &mut self,
-        guid: Option<&Guid>,
-        location: &Path,
-    ) -> Result<(), Error> {
-        let key = (guid.cloned(), confined_relative(location)?);
-        self.retire_slots(vec![key]).await
+    /// Keeps a partially detached slot for retry. False when no slot existed.
+    async fn retire_slot(&mut self, key: &(Option<Guid>, PathBuf)) -> Result<bool, Unplaced> {
+        let Some(slot) = self.slots.remove(key) else {
+            return Ok(false);
+        };
+        if let Err((slot, unplaced)) = slot.retire().await {
+            self.slots.insert(key.clone(), slot);
+            return Err(unplaced);
+        }
+        Ok(true)
     }
 
     pub async fn remove_subcontainer(&mut self, guid: &Guid) -> Result<(), Error> {
@@ -941,7 +951,7 @@ impl SharedVolumeMounts {
         let mut errors = ErrorCollection::new();
         for slot in self.slots.values_mut() {
             if slot.data.as_ref().is_some_and(revoked) {
-                errors.handle(slot.clear_data().await);
+                errors.handle(slot.clear_data().await.map_err(|unplaced| unplaced.error));
             }
             for layer in slot.hidden.iter_mut().filter(|layer| revoked(layer)) {
                 if let Some(shared) = layer.shared.take() {
@@ -955,12 +965,11 @@ impl SharedVolumeMounts {
     async fn retire_slots(&mut self, keys: Vec<(Option<Guid>, PathBuf)>) -> Result<(), Error> {
         let mut errors = ErrorCollection::new();
         for key in keys {
-            if let Some(slot) = self.slots.remove(&key) {
-                if let Err((slot, error)) = slot.retire().await {
-                    self.slots.insert(key, slot);
-                    errors.handle(Err::<(), _>(error));
-                }
-            }
+            errors.handle(
+                self.retire_slot(&key)
+                    .await
+                    .map_err(|unplaced| unplaced.error),
+            );
         }
         errors.into_result()
     }

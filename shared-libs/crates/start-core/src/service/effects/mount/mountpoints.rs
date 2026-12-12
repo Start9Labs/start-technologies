@@ -100,6 +100,18 @@ impl Attachment {
     fn identifies(&self, id: &Guid) -> bool {
         self.id.as_ref() == Some(id)
     }
+
+    fn placement_result(
+        &mut self,
+        placed: Result<Option<PlacedFile>, Unplaced>,
+    ) -> Result<Option<PlacedFile>, Error> {
+        placed.map_err(|Unplaced { error, removed }| {
+            if removed {
+                self.supersede();
+            }
+            error
+        })
+    }
 }
 
 /// Serializes explicit mounts and source refreshes per mountpoint.
@@ -195,15 +207,8 @@ impl AttachmentGuard {
         placed: Result<Option<PlacedFile>, Unplaced>,
         place: Place,
     ) -> Result<Guid, Error> {
-        match placed {
-            Ok(file) => self.replace(file, place).await,
-            Err(Unplaced { error, removed }) => {
-                if removed {
-                    self.attachment.supersede();
-                }
-                Err(error)
-            }
-        }
+        let file = self.attachment.placement_result(placed)?;
+        self.replace(file, place).await
     }
 
     /// Retires the previous watch after placement and starts following the new file.
@@ -297,15 +302,10 @@ async fn reconcile(
     while let Some(file) = &attachment.file {
         watch.arm(&[&file.path, &file.resolved])?;
         match file_inode(&file.path).await? {
-            Some(inode) if inode != file.inode => match place().await {
-                Ok(file) => attachment.file = file,
-                Err(Unplaced { error, removed }) => {
-                    if removed {
-                        attachment.supersede();
-                    }
-                    return Err(error);
-                }
-            },
+            Some(inode) if inode != file.inode => {
+                let placed = place().await;
+                attachment.file = attachment.placement_result(placed)?;
+            }
             _ => return Ok(()),
         }
     }
