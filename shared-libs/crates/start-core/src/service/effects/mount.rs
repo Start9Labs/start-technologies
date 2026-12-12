@@ -555,7 +555,7 @@ pub(super) mod place {
         Ok(resolved)
     }
 
-    /// Rejects a path that does not resolve to the resolved path beneath the root.
+    /// Rejects a different mount location even when it shares the inode.
     pub(crate) fn require_resolution(
         root: BorrowedFd,
         relative: &Path,
@@ -563,19 +563,13 @@ pub(super) mod place {
     ) -> Result<(), Error> {
         let (entry, absent) = deepest_entry(root, relative, open_in_root_entry)?;
         let (literal, literal_absent) = deepest_entry(root, resolved, open_resolved_entry)?;
-        if absent != literal_absent || !same_entry(entry.as_fd(), literal.as_fd())? {
+        if absent != literal_absent
+            || !same_mount(entry.as_fd(), literal.as_fd())?
+            || fd_path(entry.as_fd())? != fd_path(literal.as_fd())?
+        {
             return Err(super::view_mismatch());
         }
         Ok(())
-    }
-
-    fn same_entry(left: BorrowedFd, right: BorrowedFd) -> Result<bool, Error> {
-        let left_stat = nix::sys::stat::fstat(left).with_kind(ErrorKind::Filesystem)?;
-        let right_stat = nix::sys::stat::fstat(right).with_kind(ErrorKind::Filesystem)?;
-        Ok(
-            (left_stat.st_dev, left_stat.st_ino) == (right_stat.st_dev, right_stat.st_ino)
-                && same_mount(left, right)?,
-        )
     }
 
     fn invalid_mount_location() -> Error {

@@ -341,6 +341,20 @@ fn absolute_symlinks_in_a_mountpoint_resolve_inside_the_container_root() {
 }
 
 #[test]
+fn hard_links_are_distinct_mount_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config"), b"config").unwrap();
+    std::fs::hard_link(dir.path().join("config"), dir.path().join("linked")).unwrap();
+    let root = open_beneath(dir.path(), Path::new("")).unwrap();
+    assert_eq!(
+        super::place::require_resolution(root.as_fd(), Path::new("config"), Path::new("linked"))
+            .unwrap_err()
+            .kind,
+        ErrorKind::InvalidRequest,
+    );
+}
+
+#[test]
 fn a_symlink_on_a_resolved_key_rejects_placement() {
     use rust_i18n::t;
 
