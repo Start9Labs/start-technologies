@@ -47,30 +47,24 @@ pub struct DestroySubcontainerFsParams {
 
 rpc_toolkit::reflect_ts!(DestroySubcontainerFsParams);
 rpc_toolkit::ts_export!(DestroySubcontainerFsParams, namespaces = [""]);
+/// Retries managed-mount cleanup after the subcontainer record is gone.
 #[instrument(skip_all)]
 pub async fn destroy_subcontainer_fs(
     context: EffectContext,
     DestroySubcontainerFsParams { guid }: DestroySubcontainerFsParams,
 ) -> Result<(), Error> {
     let context = context.deref()?;
-    let subcontainer = context
-        .seed
-        .persistent_container
-        .subcontainers
-        .lock()
-        .await
-        .remove(&guid);
-    if let Some(subcontainer) = subcontainer {
-        #[cfg(target_os = "linux")]
-        let subcontainer = {
-            let container_init = context
-                .seed
-                .persistent_container
-                .lxc_container
-                .get()
-                .or_not_found("lxc container")?
-                .pid()
-                .await?;
+    let container = &context.seed.persistent_container;
+    let subcontainer = container.subcontainers.lock().await.remove(&guid);
+    #[cfg(target_os = "linux")]
+    let subcontainer = if let Some(subcontainer) = subcontainer {
+        let container_init = container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .pid()
+            .await?;
+        Some(
             tokio::task::spawn_blocking(move || {
                 let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
                     .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
@@ -81,27 +75,20 @@ pub async fn destroy_subcontainer_fs(
                 Ok::<_, Error>(subcontainer)
             })
             .await
-            .with_kind(ErrorKind::Unknown)??
-        };
-        context
-            .seed
-            .persistent_container
-            .mountpoints
-            .remove_subcontainer(&guid)
-            .await;
-        context
-            .seed
-            .persistent_container
-            .shared_volumes
-            .lock()
-            .await
-            .remove_subcontainer(&guid)
-            .await?;
-        subcontainer.unmount().await?;
+            .with_kind(ErrorKind::Unknown)??,
+        )
     } else {
-        tracing::warn!(
-            "Could not find a subcontainer fs to destroy; assumming that it already is destroyed and will be skipping"
-        );
+        None
+    };
+    container.mountpoints.remove_subcontainer(&guid).await;
+    container
+        .shared_volumes
+        .lock()
+        .await
+        .remove_subcontainer(&guid)
+        .await?;
+    if let Some(subcontainer) = subcontainer {
+        subcontainer.unmount().await?;
     }
     Ok(())
 }

@@ -239,7 +239,7 @@ fn mounts_here(path: &Path) -> usize {
 /// Whether a slot has current data, and how many layers linger over it.
 fn tracked(mounts: &SharedVolumeMounts, location: &str) -> (bool, usize) {
     let slot = &mounts.slots[&(None, PathBuf::from(location))];
-    (slot.data.is_some(), slot.lingering.len())
+    (slot.data.is_some(), slot.lingering.iter().count())
 }
 
 #[cfg(target_os = "linux")]
@@ -426,35 +426,41 @@ async fn a_failed_old_layer_detach_keeps_both_layers_until_a_retry() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
-async fn a_failed_revocation_keeps_the_layer_for_retry() {
+async fn failed_revocation_and_subcontainer_cleanup_keep_the_layer_for_retry() {
     let (_fixture, shared) = bind_source("shared").await;
     let rootfs = tempfile::tempdir().unwrap();
     let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
     let target = rootfs.join("data");
+    let guid = Guid::new();
+    let key = (Some(guid.clone()), PathBuf::from("data"));
     let data = shared_data(&shared).await;
     let id = data.id.clone();
-    place_in_host_root(
-        &mut mounts,
-        &rootfs,
-        "data",
-        Some(true),
-        Some(Layer::Shared(data)),
-    )
-    .await
-    .unwrap();
+    mounts
+        .place(
+            Some(&guid),
+            Path::new("data"),
+            &rootfs,
+            Path::new(""),
+            Some(true),
+            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
+            Some(Layer::Shared(data)),
+        )
+        .await
+        .unwrap();
     FAIL_LAYER_DETACH.set(true);
     let revoked = mounts.reconcile_grant(&id, None).await;
-    let removed = mounts.remove(None, Path::new("data")).await;
+    let removed = mounts.remove_subcontainer(&guid).await;
     FAIL_LAYER_DETACH.set(false);
     assert!(revoked.is_err());
     assert!(removed.is_err());
-    assert_eq!(tracked(&mounts, "data"), (true, 0));
+    assert!(mounts.slots[&key].data.is_some());
     assert_eq!(mounts_here(&target), 2);
     mounts.reconcile_grant(&id, None).await.unwrap();
-    assert_eq!(tracked(&mounts, "data"), (false, 0));
+    assert!(mounts.slots[&key].data.is_none());
     assert_eq!(mounts_here(&target), 1);
-    mounts.remove(None, Path::new("data")).await.unwrap();
+    mounts.remove_subcontainer(&guid).await.unwrap();
+    mounts.remove_subcontainer(&guid).await.unwrap();
     assert!(mounts.slots.is_empty());
     assert_eq!(mounts_here(&target), 0);
     mounts.clear().await.unwrap();

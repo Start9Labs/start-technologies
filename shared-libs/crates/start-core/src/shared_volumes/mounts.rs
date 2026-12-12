@@ -283,36 +283,30 @@ struct StagingRoot {
     _backing: TmpDir,
 }
 
-/// One managed mountpoint: a placeholder with at most one current data layer over it.
-/// Layers whose detach failed stay tracked above it until a retry detaches them.
+/// One managed mountpoint with a placeholder and at most one replacement in progress.
 struct MountSlot {
     placeholder: AttachedMount,
     data: Option<DataLayer>,
-    lingering: Vec<DataLayer>,
+    lingering: Option<DataLayer>,
 }
 
 impl MountSlot {
     fn top(&self) -> &AttachedMount {
         self.lingering
-            .last()
+            .as_ref()
             .or(self.data.as_ref())
             .map_or(&self.placeholder, |layer| &layer.target)
     }
 
-    /// Detaches lingering layers, keeping those that fail.
+    /// Retains the covering layer until its detach succeeds.
     async fn retry_lingering(&mut self) -> Result<(), Error> {
-        let mut errors = ErrorCollection::new();
-        while let Some(layer) = self.lingering.pop() {
-            match layer.detach().await {
-                Ok(()) => (),
-                Err((layer, error)) => {
-                    self.lingering.push(layer);
-                    errors.handle(Err::<(), _>(error));
-                    break;
-                }
+        if let Some(layer) = self.lingering.take() {
+            if let Err((layer, error)) = layer.detach().await {
+                self.lingering = Some(layer);
+                return Err(error);
             }
         }
-        errors.into_result()
+        Ok(())
     }
 
     /// Detaches every layer; the placeholder detaches only after the layers above it.
@@ -359,7 +353,7 @@ impl MountSlot {
         if let Err((old, error)) = old.detach().await {
             if replaced {
                 tracing::warn!("{error}");
-                self.lingering.push(old);
+                self.lingering = Some(old);
             } else {
                 self.data = Some(old);
                 return Err(error);
@@ -872,7 +866,7 @@ impl SharedVolumeMounts {
         let mut slot = MountSlot {
             placeholder,
             data: None,
-            lingering: Vec::new(),
+            lingering: None,
         };
         let result = slot.switch(prepared, namespace).await;
         if result.is_ok() {
@@ -916,7 +910,7 @@ impl SharedVolumeMounts {
         };
         let mut errors = ErrorCollection::new();
         for slot in self.slots.values_mut() {
-            if slot.lingering.iter().any(revoked) {
+            if slot.lingering.as_ref().is_some_and(revoked) {
                 errors.handle(slot.retry_lingering().await);
             }
             if slot.data.as_ref().is_some_and(revoked) {
