@@ -119,7 +119,7 @@ Do **not** use the manifest's `upstreamRepo` for this. That field points at the 
 
 ## The pull request
 
-A reviewer skimming a version bump reads the top of the body and little else, so what needs attention goes first, and what was and was not verified goes in one place at the end.
+Put review and testing flags above the summary. End the body with what was verified and what remains to test.
 
 ### Flag what needs a close read or a live run
 
@@ -131,35 +131,25 @@ When a change warrants more than a skim — a migration, a health check or a dae
 > ⛔ **Blocked on <issue-url>** — <what the dependency must provide>
 ```
 
-The call comes from what the diff touches, not from what started the change. A pin bump carries none of these, and a body without them reads as saying none applies, so leaving one out when it applied is the failure, not adding one too many. A requirement a dependency's release does not meet is the `⛔` line's issue, filed on that package's repo.
+Decide which flags apply from the diff and the upstream changes, even when the diff only moves a pin. Link a `⛔` flag to the issue on the dependency's package repo.
 
 ### End with a `## Testing` section
 
-Put it last. Record the typecheck result, whether you built the package and why, and what remains untested. Give it one of two forms, and never omit it:
-
-- `Not needed — <why>.` A pin bump with no behavioural change, a release-notes edit, a type-only fix.
-- A list, one line per thing to exercise: what changed, and what someone does to see it work. Name the state it needs — a synced chain, a running dependency, an existing install updated rather than a fresh one — because that decides whether it can be tested in minutes or not at all.
-
-The upstream bump itself belongs in the list: it is the largest behavioural change in the pull request and the one an existing install meets on update. So does everything else you changed, unless a typecheck settled it. Keep the section current as you push; a body that describes only the first push is worse than none.
+Record the typecheck result and whether you built the package. If you skipped a check or build, say why. Then list any remaining runtime checks, including what to exercise for an upstream bump. Give each check one line that names the starting state and expected result. If no live run is needed, write `Not needed — <why>`. Keep the section current as you push.
 
 ### Which pull requests need a live test
 
-A pull request is run on a StartOS server before it merges when:
+Run a pull request's package on a StartOS server before merging when:
 
 - its body carries `🧪 Needs live testing`;
 - a `⚠️` in its body names behaviour only a running service shows; or
 - upstream's notes for the bumped range show a migration, a breaking change, or a config or storage change.
 
-Patch bumps, SDK bumps, and mechanical SDK adaptations that typecheck ride on CI.
+Patch bumps, SDK bumps, and mechanical SDK adaptations that typecheck ride on CI unless one of those criteria applies.
 
-The test is one pass of the update path, on the pull request's own CI-built `.s9pk`:
+Test the pull request's CI-built `.s9pk` in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
 
-1. Install the version the registry serves, or keep the one installed, and create a little data.
-2. Sideload the pull request's build.
-3. Check that health is green, that the data survived, and that the first behaviour the `🧪` line names works.
-4. When the diff touches a migration or backups, back the package up and restore it, alone.
-
-Report it in a **Verified / Untested** list that also carries everything the body says went unverified. What needs a browser session, an outside peer, or Tor or I2P publication goes under Untested. A failure is a change request to the author; a failure that also happens on the version the registry serves is not the pull request's, and goes in an issue on the package.
+Report what passed and what could not be exercised under **Verified / Untested**, including any checks from the PR body that remain untested. Request changes for a regression; report a failure that also occurs on the registry version as a separate package issue.
 
 ## Bumping the SDK
 
