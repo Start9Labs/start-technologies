@@ -168,7 +168,7 @@ export const cifsSource = ({
 }: ReturnType<typeof cifsSpec>['_TYPE']): Source => ({
   kind: 'cifs',
   hostname,
-  port: port ?? undefined,
+  port,
   path,
   username: username || '',
   password,

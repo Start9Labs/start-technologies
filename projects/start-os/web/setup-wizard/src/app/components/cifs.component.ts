@@ -168,10 +168,7 @@ export class CifsComponent {
     this.connecting.set(true)
 
     try {
-      const cifs = {
-        ...this.form.getRawValue(),
-        port: this.form.getRawValue().port ?? undefined,
-      }
+      const cifs = this.form.getRawValue()
       const diskInfo = await this.api.rpc.setup.cifs.verify({
         ...cifs,
         path: normalizeCifsPath(cifs.path),

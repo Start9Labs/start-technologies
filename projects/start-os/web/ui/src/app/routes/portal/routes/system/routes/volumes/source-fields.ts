@@ -77,7 +77,7 @@ export function sourceEdit(
         await client.updateCifs({
           id,
           hostname: hostname().trim(),
-          port: port() ?? undefined,
+          port: port(),
           path: path().trim(),
           username: username().trim(),
           password: password() || undefined,
