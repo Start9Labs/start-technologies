@@ -74,6 +74,7 @@ Read pages from your local checkout (`start-technologies/projects/start-sdk/docs
 | Find the right recipe for an objective                              | `start-technologies/projects/start-sdk/docs/src/recipes.md`               |
 | How to behave on every change (the disciplines below)               | `start-technologies/projects/start-sdk/docs/src/workflow.md`              |
 | Branches, preview work, release lines, upstream bumps, sibling deps | `start-technologies/projects/start-sdk/docs/src/maintaining-a-package.md` |
+| What a package PR body flags; which PRs need a live test            | `start-technologies/projects/start-sdk/docs/src/maintaining-a-package.md` |
 | File/directory layout of a package                                  | `start-technologies/projects/start-sdk/docs/src/project-structure.md`     |
 | Service metadata, descriptions                                      | `start-technologies/projects/start-sdk/docs/src/manifest.md`              |
 | Versions, migrations, release notes                                 | `start-technologies/projects/start-sdk/docs/src/versions.md`              |
