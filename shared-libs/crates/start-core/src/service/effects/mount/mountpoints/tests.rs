@@ -34,7 +34,7 @@ fn recorder(
             let file = placed(&path);
             after_open(calls.fetch_add(1, Ordering::SeqCst));
             *shown.lock().unwrap() = file.clone();
-            Ok(Some(file))
+            Ok(Some(file).into())
         }
         .boxed()
     })
@@ -72,7 +72,7 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
     let second_id = mountpoints
         .lock(key.clone())
         .await
-        .replace(None, Box::new(|| async { Ok(None) }.boxed()))
+        .replace(None, Box::new(|| async { Ok(Placed::default()) }.boxed()))
         .await
         .unwrap();
     replace(&path, "second");
@@ -410,4 +410,25 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
         .unwrap(),
         (None, PathBuf::from("media/startos/other"))
     );
+}
+
+#[tokio::test]
+async fn a_refresh_that_leaves_only_the_placeholder_ends_the_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let mountpoints = Mountpoints::default();
+    let key = (None, PathBuf::from("etc/config"));
+    let id = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(
+            Some(placed(&path)),
+            Box::new(|| async { Ok(Placed::default()) }.boxed()),
+        )
+        .await
+        .unwrap();
+    replace(&path, "second");
+    assert!(!mountpoints.refresh(&key, &id).await.unwrap());
+    assert!(!mountpoints.refresh(&key, &id).await.unwrap());
 }

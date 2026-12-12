@@ -162,7 +162,7 @@ pub(crate) async fn place_in_host_root(
     location: &str,
     kind: Option<bool>,
     layer: Option<Layer>,
-) -> Result<Option<PlacedFile>, Unplaced> {
+) -> Result<Placed, Unplaced> {
     mounts
         .place(
             None,
@@ -239,7 +239,7 @@ fn mounts_here(path: &Path) -> usize {
 /// Whether a slot has visible data, and how many layers it hides beneath it.
 fn tracked(mounts: &SharedVolumeMounts, location: &str) -> (bool, usize) {
     let slot = &mounts.slots[&(None, PathBuf::from(location))];
-    (slot.data.is_some(), slot.hidden.len())
+    (slot.data.is_some(), usize::from(slot.hidden.is_some()))
 }
 
 /// An attachment watching a host file, as a file mount's would.
@@ -255,7 +255,10 @@ async fn watched_attachment(
     mountpoints
         .lock((None, PathBuf::from(location)))
         .await
-        .replace(Some(placed), Box::new(|| async { Ok(None) }.boxed()))
+        .replace(
+            Some(placed),
+            Box::new(|| async { Ok(Placed::default()) }.boxed()),
+        )
         .await
         .unwrap()
 }
@@ -265,13 +268,13 @@ async fn watched_attachment(
 async fn settle(
     mountpoints: &crate::service::effects::Mountpoints,
     location: &str,
-    placed: Result<Option<PlacedFile>, Unplaced>,
+    placed: Result<Placed, Unplaced>,
 ) -> Result<Guid, Error> {
     use futures::FutureExt;
     mountpoints
         .lock((None, PathBuf::from(location)))
         .await
-        .settle(placed, Box::new(|| async { Ok(None) }.boxed()))
+        .settle(placed, Box::new(|| async { Ok(Placed::default()) }.boxed()))
         .await
 }
 
@@ -423,32 +426,90 @@ async fn a_replacement_that_cannot_detach_its_predecessor_is_not_committed() {
     assert_eq!(mounts_here(&target), 3);
     let slot = &mounts.slots[&key];
     assert!(slot.data.as_ref().unwrap().shared.is_none());
-    assert_eq!(slot.hidden[0].shared.as_ref().unwrap().id, id);
+    assert_eq!(
+        slot.hidden.as_ref().unwrap().shared.as_ref().unwrap().id,
+        id
+    );
 
-    place_in_host_root(
-        &mut mounts,
-        &rootfs,
-        "data",
-        Some(true),
-        Some(package_layer(package.path())),
-    )
-    .await
-    .unwrap();
+    assert!(
+        place_in_host_root(
+            &mut mounts,
+            &rootfs,
+            "data",
+            Some(true),
+            Some(package_layer(package.path())),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        place_in_host_root(&mut mounts, &rootfs, "data", Some(true), None)
+            .await
+            .is_err()
+    );
+    assert!(mounts.reconcile_grant(&id, None).await.is_err());
+    let hidden = mounts.slots[&key].hidden.as_ref().unwrap();
+    let grant = hidden.shared.as_ref().unwrap();
+    assert_eq!(grant.id, id);
+    assert!(grant.staged.is_none());
     assert_eq!(read().unwrap(), "package");
     assert_eq!(tracked(&mounts, "data"), (true, 1));
-    mounts.reconcile_grant(&id, None).await.unwrap();
-    assert!(mounts.slots[&key].hidden[0].shared.is_none());
     assert_eq!(mounts_here(&target), 3);
+    assert!(mountpoints.refresh(&key, &visible).await.unwrap());
 
-    place_in_host_root(&mut mounts, &rootfs, "data", Some(true), None)
-        .await
-        .unwrap();
-    assert_eq!(tracked(&mounts, "data"), (false, 0));
-    assert_eq!(mounts_here(&target), 1);
-    assert!(read().is_err());
     mounts.clear().await.unwrap();
     assert!(mounts.slots.is_empty());
     assert_eq!(mounts_here(&target), 0);
+    drop(mounts);
+    shared.unmount().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn revoking_a_visible_layer_ends_its_attachment() {
+    use futures::FutureExt;
+
+    let (_fixture, shared) = bind_source("shared").await;
+    let rootfs = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    let mountpoints = crate::service::effects::Mountpoints::default();
+    let key = (None, PathBuf::from("config"));
+    let id = SharedVolumeId::new();
+    let attachment = PreparedSource::open(shared.clone(), None)
+        .await
+        .unwrap()
+        .into_subpath(Some("sentinel".into()))
+        .await
+        .unwrap()
+        .prepare_attachment(&[])
+        .await
+        .unwrap();
+    let placed = place_in_host_root(
+        &mut mounts,
+        &rootfs,
+        "config",
+        Some(false),
+        Some(Layer::Shared(SharedData {
+            id: id.clone(),
+            attachment,
+            readonly: true,
+        })),
+    )
+    .await
+    .unwrap();
+    assert!(placed.file.is_some());
+    let attachment = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(placed, Box::new(|| async { Ok(Placed::default()) }.boxed()))
+        .await
+        .unwrap();
+    assert!(mountpoints.refresh(&key, &attachment).await.unwrap());
+    mounts.reconcile_grant(&id, None).await.unwrap();
+    assert!(!mountpoints.refresh(&key, &attachment).await.unwrap());
+    mounts.clear().await.unwrap();
     drop(mounts);
     shared.unmount().await.unwrap();
 }
@@ -683,6 +744,7 @@ async fn a_committed_switch_survives_failed_stage_cleanup() {
     replaced.unwrap();
     assert_eq!(read("package").unwrap(), "package");
     assert_eq!(read("data").unwrap(), "package");
+    assert!(!mounts.unretired.is_empty());
     assert_eq!(mounts_here(&rootfs.join("data")), 2);
     assert_eq!(tracked(&mounts, "data"), (true, 0));
 
@@ -737,7 +799,7 @@ async fn writable_staging_preserves_readonly_submounts() {
     let readonly = |path: &Path| statvfs(path).unwrap().flags().contains(FsFlags::ST_RDONLY);
     assert!(!readonly(&staged));
     assert!(readonly(&staged.join("nested")));
-    stage.retire().await.unwrap();
+    assert!(stage.retire().await.is_ok());
     nested.unmount(true).await.unwrap();
 }
 
@@ -858,7 +920,7 @@ async fn an_inferred_file_mounts_after_its_source_was_unavailable() {
         )
         .await
         .unwrap();
-    assert!(placed.is_some());
+    assert!(placed.file.is_some());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "online");
     mounts.clear().await.unwrap();
     drop(mounts);

@@ -5168,6 +5168,13 @@ shared-volumes.not-cifs:
   fr_FR: "Seuls les volumes de partages CIFS peuvent modifier leurs informations de connexion"
   pl_PL: "Tylko woluminy udziałów CIFS mogą zmieniać dane połączenia"
 
+shared-volumes.rejected-mount-retained:
+  en_US: 'The mountpoint still holds a mount that could not be replaced; it is removed when the subcontainer or service stops'
+  de_DE: 'Der Einhängepunkt enthält noch eine Einhängung, die nicht ersetzt werden konnte; sie wird entfernt, wenn der Subcontainer oder Dienst stoppt'
+  es_ES: 'El punto de montaje aún contiene un montaje que no se pudo reemplazar; se eliminará cuando se detenga el subcontenedor o el servicio'
+  fr_FR: "Le point de montage contient encore un montage qui n'a pas pu être remplacé ; il sera retiré à l'arrêt du sous-conteneur ou du service"
+  pl_PL: 'Punkt montowania nadal zawiera montowanie, którego nie udało się zastąpić; zostanie usunięte po zatrzymaniu podkontenera lub usługi'
+
 shared-volumes.replacement-not-committed:
   en_US: 'The existing mount could not be detached, so the new mount was not applied'
   de_DE: 'Der bestehende Einhängepunkt konnte nicht gelöst werden, daher wurde der neue nicht übernommen'

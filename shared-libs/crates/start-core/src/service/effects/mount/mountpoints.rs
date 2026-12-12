@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 use super::place::{fd_path, resolve};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::shared_volumes::mounts::{Unplaced, confined_relative};
+use crate::shared_volumes::mounts::{LayerLease, Placed, Unplaced, confined_relative};
 use crate::util::io::ReplacementWatch;
 
 /// A subcontainer, or the service container root, and a resolved mountpoint.
@@ -76,16 +76,18 @@ impl PlacedFile {
 }
 
 /// Re-places the current attachment, yielding the file it then shows.
-pub(crate) type Place =
-    Box<dyn FnMut() -> BoxFuture<'static, Result<Option<PlacedFile>, Unplaced>> + Send>;
+pub(crate) type Place = Box<dyn FnMut() -> BoxFuture<'static, Result<Placed, Unplaced>> + Send>;
 
-type RefreshRequest = oneshot::Sender<Result<(), Error>>;
+/// Replies whether the attachment is still current.
+type RefreshRequest = oneshot::Sender<Result<bool, Error>>;
 
 /// The current attachment at one mountpoint.
 #[derive(Default)]
 pub(crate) struct Attachment {
     id: Option<Guid>,
     file: Option<PlacedFile>,
+    /// Ends when the data layer the identity was issued for detaches.
+    lease: Option<LayerLease>,
     /// Dropping it stops the attachment's follower.
     refresh: Option<mpsc::UnboundedSender<RefreshRequest>>,
 }
@@ -94,17 +96,15 @@ impl Attachment {
     fn supersede(&mut self) {
         self.id = None;
         self.file = None;
+        self.lease = None;
         self.refresh = None;
     }
 
     fn identifies(&self, id: &Guid) -> bool {
-        self.id.as_ref() == Some(id)
+        self.id.as_ref() == Some(id) && self.lease.as_ref().is_none_or(LayerLease::is_attached)
     }
 
-    fn placement_result(
-        &mut self,
-        placed: Result<Option<PlacedFile>, Unplaced>,
-    ) -> Result<Option<PlacedFile>, Error> {
+    fn placement_result(&mut self, placed: Result<Placed, Unplaced>) -> Result<Placed, Error> {
         placed.map_err(|Unplaced { error, removed }| {
             if removed {
                 self.supersede();
@@ -147,10 +147,7 @@ impl Mountpoints {
             return Ok(false);
         }
         drop(attachment);
-        match replied.await {
-            Ok(reconciled) => reconciled.map(|()| true),
-            Err(_) => Ok(false),
-        }
+        replied.await.unwrap_or(Ok(false))
     }
 
     pub(crate) async fn remove_subcontainer(&self, guid: &Guid) {
@@ -204,24 +201,26 @@ impl AttachmentGuard {
     /// Returns the new attachment's identity.
     pub(crate) async fn settle(
         &mut self,
-        placed: Result<Option<PlacedFile>, Unplaced>,
+        placed: Result<Placed, Unplaced>,
         place: Place,
     ) -> Result<Guid, Error> {
-        let file = self.attachment.placement_result(placed)?;
-        self.replace(file, place).await
+        let placed = self.attachment.placement_result(placed)?;
+        self.replace(placed, place).await
     }
 
     /// Retires the previous watch after placement and starts following the new file.
     /// Returns the new attachment's identity.
     pub(crate) async fn replace(
         &mut self,
-        file: Option<PlacedFile>,
+        placed: impl Into<Placed>,
         mut place: Place,
     ) -> Result<Guid, Error> {
+        let Placed { file, lease } = placed.into();
         self.attachment.supersede();
         let id = Guid::new();
         self.attachment.id = Some(id.clone());
         self.attachment.file = file;
+        self.attachment.lease = lease;
         if self.attachment.file.is_none() {
             return Ok(id);
         }
@@ -277,7 +276,9 @@ async fn follow(
         let Some(mut attachment) = current(&entry, &id).await else {
             return;
         };
-        let reconciled = reconcile(&mut attachment, &mut watch, &mut place).await;
+        let reconciled = reconcile(&mut attachment, &mut watch, &mut place)
+            .await
+            .map(|()| attachment.identifies(&id));
         watching &= attachment.file.is_some();
         match reply {
             Some(reply) => {
@@ -304,7 +305,13 @@ async fn reconcile(
         match file_inode(&file.path).await? {
             Some(inode) if inode != file.inode => {
                 let placed = place().await;
-                attachment.file = attachment.placement_result(placed)?;
+                let Placed { file, lease } = attachment.placement_result(placed)?;
+                if file.is_none() {
+                    attachment.supersede();
+                    return Ok(());
+                }
+                attachment.file = file;
+                attachment.lease = lease;
             }
             _ => return Ok(()),
         }

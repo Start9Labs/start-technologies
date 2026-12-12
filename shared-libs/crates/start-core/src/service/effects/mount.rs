@@ -21,7 +21,7 @@ use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::SharedVolumeId;
-use crate::shared_volumes::mounts::{Unplaced, confined_relative};
+use crate::shared_volumes::mounts::{Placed, Unplaced, confined_relative};
 #[cfg(target_os = "linux")]
 use crate::volume::data_dir;
 use crate::{PackageId, VolumeId};
@@ -172,8 +172,8 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
             _ => mount_package_data(&context, &params).await.map(Ok),
         };
         let (placed, unavailable) = match placed {
-            Ok(Ok(file)) => (Ok(file), None),
-            Ok(Err(reason)) => (Ok(None), Some(reason)),
+            Ok(Ok(placed)) => (Ok(placed), None),
+            Ok(Err(reason)) => (Ok(Placed::default()), Some(reason)),
             Err(unplaced) => (Err(unplaced), None),
         };
         drop(service);
@@ -223,14 +223,11 @@ pub async fn refresh_mount(
 }
 
 /// Places the source again, returning the file it shows.
-async fn refresh(
-    context: &EffectContext,
-    params: &MountParams,
-) -> Result<Option<PlacedFile>, Unplaced> {
+async fn refresh(context: &EffectContext, params: &MountParams) -> Result<Placed, Unplaced> {
     match &params.source {
         MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params)
             .await
-            .map(|placed| placed.ok().flatten()),
+            .map(Result::unwrap_or_default),
         _ => mount_package_data(context, params).await,
     }
 }
@@ -361,7 +358,7 @@ pub(crate) fn invalid_mount_type() -> Error {
 async fn mount_package_data(
     context: &EffectContext,
     params: &MountParams,
-) -> Result<Option<PlacedFile>, Unplaced> {
+) -> Result<Placed, Unplaced> {
     use std::os::fd::AsFd;
 
     use crate::disk::mount::filesystem::syscall::MountNamespace;
@@ -423,7 +420,7 @@ async fn mount_package_data(
     .with_kind(ErrorKind::Unknown)??;
     let mut mounts = container.shared_volumes.lock().await;
     let subcontainers = container.subcontainers.lock().await;
-    mounts
+    let placed = mounts
         .place(
             params.subcontainer.as_ref(),
             &params.mountpoint,
@@ -437,14 +434,11 @@ async fn mount_package_data(
             }),
         )
         .await?;
-    Ok(file)
+    Ok(Placed { file, ..placed })
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn mount_package_data(
-    _: &EffectContext,
-    _: &MountParams,
-) -> Result<Option<PlacedFile>, Unplaced> {
+async fn mount_package_data(_: &EffectContext, _: &MountParams) -> Result<Placed, Unplaced> {
     Err(mounts_require_linux().into())
 }
 
