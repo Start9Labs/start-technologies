@@ -17,6 +17,11 @@ import { BACKUP_PICKER, Picked } from './picker'
 import { ScheduledBackups } from './scheduled'
 
 @Component({
+  styles: `
+    .g-card {
+      padding: 4rem 1rem 1rem;
+    }
+  `,
   template: `
     <ng-container *title>{{ 'Automatic backups' | i18n }}</ng-container>
     <section class="g-card">

@@ -8415,6 +8415,27 @@ export const InstallingInfo: z.ZodObject<{
 }).meta({
   id: 'InstallingInfo',
 })
+export const RemovingState: z.ZodObject<{
+  manifest: typeof Manifest
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  manifest: Manifest,
+  /**
+   * Preserves service data and shared-volume grants across an interrupted uninstall.
+   */
+  keepData: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Preserves service data and shared-volume grants across an interrupted uninstall.',
+    }),
+}).meta({
+  id: 'RemovingState',
+})
 export const BindInfo: z.ZodObject<{
   enabled: z.ZodBoolean
   options: typeof BindOptions
@@ -8494,7 +8515,7 @@ export const PackageState: z.ZodUnion<
     >,
     z.ZodIntersection<
       z.ZodObject<{ state: z.ZodLiteral<'removing'> }>,
-      typeof InstalledState
+      typeof RemovingState
     >,
   ]
 > = /* @__PURE__ */ z
@@ -8503,7 +8524,7 @@ export const PackageState: z.ZodUnion<
     z.intersection(object({ state: z.literal('restoring') }), InstallingState),
     z.intersection(object({ state: z.literal('updating') }), UpdatingState),
     z.intersection(object({ state: z.literal('installed') }), InstalledState),
-    z.intersection(object({ state: z.literal('removing') }), InstalledState),
+    z.intersection(object({ state: z.literal('removing') }), RemovingState),
   ])
   .meta({
     id: 'PackageState',

@@ -88,10 +88,12 @@ mod v0_4_2;
 mod v0_4_2_1;
 mod v0_4_2_2;
 mod v0_4_3;
+mod v0_4_3_1;
+mod v0_4_4;
 #[cfg(test)]
 pub(crate) use v0_4_1_2::retired_alpha_keys;
 
-pub type Current = v0_4_3::Version; // VERSION_BUMP
+pub type Current = v0_4_4::Version; // VERSION_BUMP
 
 impl Current {
     #[instrument(skip(self, db))]
@@ -250,7 +252,9 @@ enum Version {
     V0_4_2(Wrapper<v0_4_2::Version>),
     V0_4_2_1(Wrapper<v0_4_2_1::Version>),
     V0_4_2_2(Wrapper<v0_4_2_2::Version>),
-    V0_4_3(Wrapper<v0_4_3::Version>), // VERSION_BUMP
+    V0_4_3(Wrapper<v0_4_3::Version>),
+    V0_4_3_1(Wrapper<v0_4_3_1::Version>),
+    V0_4_4(Wrapper<v0_4_4::Version>), // VERSION_BUMP
     Other(exver::Version),
 }
 
@@ -341,7 +345,9 @@ impl Version {
             Self::V0_4_2(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_1(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_2(v) => DynVersion(Box::new(v.0)),
-            Self::V0_4_3(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
+            Self::V0_4_3(v) => DynVersion(Box::new(v.0)),
+            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)),
+            Self::V0_4_4(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
             Self::Other(v) => {
                 return Err(Error::new(
                     eyre!("unknown version {v}"),
@@ -424,7 +430,9 @@ impl Version {
             Version::V0_4_2(Wrapper(x)) => x.semver(),
             Version::V0_4_2_1(Wrapper(x)) => x.semver(),
             Version::V0_4_2_2(Wrapper(x)) => x.semver(),
-            Version::V0_4_3(Wrapper(x)) => x.semver(), // VERSION_BUMP
+            Version::V0_4_3(Wrapper(x)) => x.semver(),
+            Version::V0_4_3_1(Wrapper(x)) => x.semver(),
+            Version::V0_4_4(Wrapper(x)) => x.semver(), // VERSION_BUMP
             Version::Other(x) => x.clone(),
         }
     }
@@ -921,7 +929,9 @@ mod tests {
             ("0.4.1.3", "0.4.2", 0),
             ("0.4.2", "0.4.2.1", 2),
             ("0.4.2.1", "0.4.2.2", 0),
-            ("0.4.2.2", "0.4.3", 5),
+            ("0.4.2.2", "0.4.3", 4),
+            ("0.4.3", "0.4.3.1", 0),
+            ("0.4.3.1", "0.4.4", 0),
         ] {
             let previous = from_value::<Version>(json!(from))
                 .unwrap()
@@ -1147,15 +1157,15 @@ mod tests {
 
     #[tokio::test]
     async fn automatic_backup_release_migrates_from_maintenance_revisions() {
-        let current = Version::from_exver_version(v0_4_3::Version.semver())
+        let current = Version::from_exver_version(v0_4_4::Version.semver())
             .as_version_t()
             .unwrap();
-        assert_eq!(current.previous().semver(), v0_4_2_2::Version.semver());
-        for from in ["0.4.2", "0.4.2.1", "0.4.2.2"] {
+        assert_eq!(current.previous().semver(), v0_4_3_1::Version.semver());
+        for from in ["0.4.3", "0.4.3.1"] {
             let previous = Version::from_exver_version(from.parse().unwrap())
                 .as_version_t()
                 .unwrap();
-            let mut db = json!({ "public": { "serverInfo": {
+            let mut db = json!({ "public": { "scheduledBackups":{"jobs":{"test":{"targetId":"disk-/dev/sdb1"}}},"serverInfo": {
                 "version": from,
                 "packageVersionCompat": ">=0.3.0 <0.5.0",
                 "postInitMigrationTodos": {},
@@ -1164,13 +1174,15 @@ mod tests {
             let packages = db["public"]["packageData"].clone();
             let pre_ups = PreUps::load(&previous, &current).await.unwrap();
             migrate_from_unchecked(&previous, &current, pre_ups, &mut db).unwrap();
-            assert_eq!(db["public"]["serverInfo"]["version"], json!("0.4.3"));
-            let expected = if from == "0.4.2" {
-                json!({ "0.4.2.1": null, "0.4.2.2": null, "0.4.3": null })
-            } else if from == "0.4.2.1" {
-                json!({ "0.4.2.2": null, "0.4.3": null })
+            assert_eq!(db["public"]["serverInfo"]["version"], json!("0.4.4"));
+            let target = db["public"]["scheduledBackups"]["jobs"]["test"]["targetId"]
+                .as_str()
+                .unwrap();
+            assert!(db["public"]["backupTargets"].get(target).is_some());
+            let expected = if from == "0.4.3" {
+                json!({"0.4.3.1":null,"0.4.4":null})
             } else {
-                json!({ "0.4.3": null })
+                json!({"0.4.4":null})
             };
             assert_eq!(
                 db["public"]["serverInfo"]["postInitMigrationTodos"],

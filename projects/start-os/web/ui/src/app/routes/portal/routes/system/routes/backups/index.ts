@@ -98,6 +98,10 @@ import { RECOVER } from './recover.component'
       margin-inline-start: auto;
     }
 
+    .g-card:not(.automatic-backups) {
+      padding: 4rem 1rem 1rem;
+    }
+
     .automatic-backups {
       padding: 0;
     }
