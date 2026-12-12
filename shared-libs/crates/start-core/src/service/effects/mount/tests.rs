@@ -145,6 +145,7 @@ async fn idmap_host_side_remaps_uids() {
     .await
     .unwrap();
     std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let previous_helper = std::env::var_os("STARTOS_TEST_USERNS_HELPER");
     unsafe { std::env::set_var("STARTOS_TEST_USERNS_HELPER", &helper) };
 
     let base = PathBuf::from(format!("/tmp/idmap-it-{}", std::process::id()));
@@ -173,7 +174,10 @@ async fn idmap_host_side_remaps_uids() {
     unmount(&target, true).await.ok();
     tokio::fs::remove_dir_all(&base).await.ok();
     tokio::fs::remove_file(&helper).await.ok();
-    unsafe { std::env::remove_var("STARTOS_TEST_USERNS_HELPER") };
+    match previous_helper {
+        Some(previous) => unsafe { std::env::set_var("STARTOS_TEST_USERNS_HELPER", previous) },
+        None => unsafe { std::env::remove_var("STARTOS_TEST_USERNS_HELPER") },
+    }
 
     // override: on-disk 0 -> 0:1000 lifted by the base offset -> host 101000
     assert_eq!(
