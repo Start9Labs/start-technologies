@@ -293,11 +293,9 @@ async fn replacing_a_file_mount_never_exposes_the_mountpoint_below() {
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"second");
     assert_eq!(mounts_at(&target), 2);
-    crate::disk::mount::util::unmount(&target, false)
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), b"");
     mounts.clear().await.unwrap();
+    assert_eq!(mounts_at(&target), 0);
+    assert_eq!(std::fs::read(&target).unwrap(), b"");
 }
 
 fn mounts_at(path: &Path) -> usize {
