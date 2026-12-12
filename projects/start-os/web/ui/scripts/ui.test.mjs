@@ -95,6 +95,7 @@ boundary(
     'TuiFiles',
     'TuiFade',
     'TuiChevron',
+    'TuiInputNumber',
     'TuiSelect',
     'TuiBlock',
     'TuiRadioList',
@@ -1537,38 +1538,6 @@ test('trusted signer matching ignores PEM whitespace but rejects unrelated keys 
   assert.deepEqual(trustedOsUpdateSigners([key], {}), [])
 })
 
-test('individual keys match PEM, Der64 and legacy base64url signers in both trust contexts', () => {
-  const pem =
-    '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI=\n-----END PUBLIC KEY-----\n'
-  const der64 = 'MCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI='
-  const base64url =
-    'MCowBQYDK2VwAyEAgpcI3hOExv1njCt-zJoYBartdyk4SKiqSIy3-9tcpOI'
-  for (const [publicKey, signer] of [
-    [der64, pem],
-    [pem, der64],
-    [der64, base64url],
-  ]) {
-    const groups = {
-      publisher: {
-        name: 'Publisher',
-        publicKey,
-        marketplace: true,
-        os: true,
-      },
-    }
-    assert.deepEqual(trustedOsUpdateSigners([signer], groups), [publicKey])
-    for (const source of [
-      { s9pks: [['x86_64', { signatures: { [signer]: 'signature' } }]] },
-      { s9pks: [], signers: [signer] },
-    ]) {
-      assert.deepEqual(
-        matchingTrustedKeys(packageSigners(source), groups, 'marketplace'),
-        [{ id: 'publisher', name: 'Publisher', publicKey }],
-      )
-    }
-  }
-})
-
 test('an untrusted update is blocked even when another platform or asset lists a trusted signer', async t => {
   const f = fixture(t, '0.4.0.2')
   await f.load({
@@ -1789,6 +1758,7 @@ test('source editor opens host-named CIFS aliases clean and saves a real hostnam
       {
         id: volumeA,
         hostname: 'new-nas',
+        port: null,
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -1819,6 +1789,7 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
   assert.equal(edit.hostNamed(), false)
   assert.equal(edit.name(), 'Family files')
   edit.hostname.set('new-nas')
+  edit.port.set(4445)
   await edit.save(volumeA, client)
   assert.deepEqual(calls, [
     [
@@ -1826,6 +1797,7 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
       {
         id: volumeA,
         hostname: 'new-nas',
+        port: 4445,
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -2606,6 +2578,7 @@ test('volume sources map blank optional fields to their wire defaults', () => {
     cifsSource({
       name: 'A',
       hostname: 'nas',
+      port: null,
       path: 'share',
       username: null,
       password: null,
@@ -2613,6 +2586,7 @@ test('volume sources map blank optional fields to their wire defaults', () => {
     {
       kind: 'cifs',
       hostname: 'nas',
+      port: null,
       path: 'share',
       username: '',
       password: null,
@@ -3303,6 +3277,38 @@ const { MarketplaceControlsComponent: Controls } =
   await import('src/app/routes/portal/routes/marketplace/components/controls.component')
 const { MarketplaceService } =
   await import('src/app/services/marketplace.service')
+
+test('individual keys match PEM, Der64 and legacy base64url signers in both trust contexts', () => {
+  const pem =
+    '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI=\n-----END PUBLIC KEY-----\n'
+  const der64 = 'MCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI='
+  const base64url =
+    'MCowBQYDK2VwAyEAgpcI3hOExv1njCt-zJoYBartdyk4SKiqSIy3-9tcpOI'
+  for (const [publicKey, signer] of [
+    [der64, pem],
+    [pem, der64],
+    [der64, base64url],
+  ]) {
+    const groups = {
+      publisher: {
+        name: 'Publisher',
+        publicKey,
+        marketplace: true,
+        os: true,
+      },
+    }
+    assert.deepEqual(trustedOsUpdateSigners([signer], groups), [publicKey])
+    for (const source of [
+      { s9pks: [['x86_64', { signatures: { [signer]: 'signature' } }]] },
+      { s9pks: [], signers: [signer] },
+    ]) {
+      assert.deepEqual(
+        matchingTrustedKeys(packageSigners(source), groups, 'marketplace'),
+        [{ id: 'publisher', name: 'Publisher', publicKey }],
+      )
+    }
+  }
+})
 const pkg = {
   id: 'hello-world',
   version: '1.0.0:0',

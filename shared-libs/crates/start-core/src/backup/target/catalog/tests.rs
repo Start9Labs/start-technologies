@@ -507,6 +507,7 @@ fn update(id: BackupTargetId, password: Option<String>) -> UpdateCifsTargetParam
     UpdateCifsTargetParams {
         id,
         hostname: "new-nas.local".into(),
+        port: Some(4445),
         path: "new-share".into(),
         username: "new-user".into(),
         password,
@@ -546,6 +547,7 @@ fn connection_edits_preserve_target_identity_and_name_and_reset_old_observations
         .cifs()
         .unwrap();
     assert_eq!(cifs.hostname, "new-nas.local");
+    assert_eq!(cifs.port, Some(4445));
     assert_eq!(cifs.path, Path::new("/new-share"));
     assert_eq!(cifs.username, "new-user");
     assert_eq!(cifs.password.as_deref(), Some("private-password"));
