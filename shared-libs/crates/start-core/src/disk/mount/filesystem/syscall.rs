@@ -599,13 +599,12 @@ impl DetachedMount {
     pub fn from_fd(fd: OwnedFd) -> Self {
         Self { fd }
     }
-    /// Sets read-only state across the detached tree.
-    pub fn set_readonly(&self, ro: bool) -> Result<(), Error> {
+    /// Makes the detached tree read-only.
+    pub fn set_readonly(&self) -> Result<(), Error> {
         mount_setattr(
             self.fd.as_fd(),
             &MountAttr {
-                attr_set: if ro { MOUNT_ATTR_RDONLY } else { 0 },
-                attr_clr: if ro { 0 } else { MOUNT_ATTR_RDONLY },
+                attr_set: MOUNT_ATTR_RDONLY,
                 ..Default::default()
             },
         )
@@ -620,7 +619,7 @@ impl DetachedMount {
     pub fn configure_bind(&self, readonly: bool) -> Result<(), Error> {
         if readonly {
             self.set_private()?;
-            self.set_readonly(true)
+            self.set_readonly()
         } else {
             self.set_propagation(libc::MS_SLAVE as u64)
         }

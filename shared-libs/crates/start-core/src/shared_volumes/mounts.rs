@@ -45,6 +45,7 @@ impl AttachedMount {
         )
     }
 
+    /// Preserves read-only flags already set on the source tree.
     fn attach(
         detached: DetachedMount,
         destination: &OwnedFd,
@@ -52,7 +53,9 @@ impl AttachedMount {
         namespace: Arc<MountNamespace>,
     ) -> Result<Self, Error> {
         detached.set_private()?;
-        detached.set_readonly(readonly)?;
+        if readonly {
+            detached.set_readonly()?;
+        }
         let mount = namespace.run(|| detached.attach_to_fd(destination.as_fd()))?;
         Ok(Self { mount, namespace })
     }

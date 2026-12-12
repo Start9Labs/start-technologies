@@ -210,6 +210,39 @@ pub(crate) async fn bind_source(contents: &str) -> (tempfile::TempDir, TmpMountG
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[ignore = "requires root + mount privileges"]
+async fn writable_staging_preserves_readonly_submounts() {
+    use nix::sys::statvfs::{FsFlags, statvfs};
+
+    use crate::disk::mount::confined::ConfinedMount;
+    use crate::disk::mount::filesystem::ReadOnly;
+
+    let volume = tempfile::tempdir().unwrap();
+    let backing = tempfile::tempdir().unwrap();
+    let service = tempfile::tempdir().unwrap();
+    let source = confined_fs::Dir::open(volume.path()).unwrap();
+    let nested = ConfinedMount::attach(backing.path(), &source, Path::new("nested"), ReadOnly)
+        .await
+        .unwrap();
+    let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true).unwrap());
+    let mounts = SharedVolumeMounts::new(service.path()).await.unwrap();
+    let stage = mounts
+        .root
+        .as_ref()
+        .unwrap()
+        .stage(PACKAGE_DATA_STAGES, detached, true, false)
+        .await
+        .unwrap();
+    let staged = service.path().join(&stage.path);
+    let readonly = |path: &Path| statvfs(path).unwrap().flags().contains(FsFlags::ST_RDONLY);
+    assert!(!readonly(&staged));
+    assert!(readonly(&staged.join("nested")));
+    stage.retire().await.unwrap();
+    nested.unmount(true).await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 #[ignore = "requires root and STARTOS_TEST_USERNS_HELPER"]
 async fn replacing_a_staged_source_never_exposes_the_placeholder() {
     let (_first_fixture, first) = bind_source("first").await;

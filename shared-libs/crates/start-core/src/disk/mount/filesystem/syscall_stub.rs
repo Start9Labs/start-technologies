@@ -121,7 +121,7 @@ impl DetachedMount {
     pub fn from_fd(_fd: OwnedFd) -> Self {
         Self
     }
-    pub fn set_readonly(&self, _ro: bool) -> Result<(), Error> {
+    pub fn set_readonly(&self) -> Result<(), Error> {
         unsupported()
     }
     pub fn set_private(&self) -> Result<(), Error> {
