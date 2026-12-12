@@ -361,6 +361,7 @@ struct Stage {
 #[cfg(test)]
 thread_local! {
     static FAIL_STAGE_RETIREMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_COVERING_DETACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Stage {
@@ -785,18 +786,7 @@ impl SharedVolumeMounts {
                 return Err(error);
             }
         };
-        if covering {
-            if let Err(error) = namespace.run(|| unmount_fd(destination.as_fd())) {
-                placeholder.leave();
-                if let Some(target) = target {
-                    target.leave();
-                }
-                if let Some(data) = data {
-                    data.retire().await.log_err();
-                }
-                return Err(error);
-            }
-        }
+        // A failed covering detach retains the shared bind for grant reconciliation.
         self.slots.insert(
             key,
             MountSlot {
@@ -806,6 +796,16 @@ impl SharedVolumeMounts {
                     .map(|(target, data)| StagedMount { target, data }),
             },
         );
+        if covering {
+            #[cfg(test)]
+            if FAIL_COVERING_DETACH.get() {
+                return Err(Error::new(
+                    eyre!("covering mount detach failed"),
+                    ErrorKind::Filesystem,
+                ));
+            }
+            namespace.run(|| unmount_fd(destination.as_fd()))?;
+        }
         Ok(())
     }
 

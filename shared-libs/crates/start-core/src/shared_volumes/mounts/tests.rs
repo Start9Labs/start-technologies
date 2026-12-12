@@ -321,6 +321,40 @@ async fn a_replacement_that_fails_to_prepare_leaves_the_previous_mount() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires root + mount privileges"]
+async fn a_failed_covering_detach_keeps_the_shared_bind_owned() {
+    let (_fixture, shared) = bind_source("shared").await;
+    let package = tempfile::tempdir().unwrap();
+    std::fs::write(package.path().join("sentinel"), "package").unwrap();
+    let rootfs = tempfile::tempdir().unwrap();
+    let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
+    let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
+    place_package_in_host_root(&mut mounts, &rootfs, "data", package_clone(package.path()))
+        .await
+        .unwrap();
+    let data = shared_data(&shared).await;
+    let id = data.id.clone();
+    FAIL_COVERING_DETACH.set(true);
+    let result = place_shared_in_host_root(&mut mounts, &rootfs, "data", true, data).await;
+    FAIL_COVERING_DETACH.set(false);
+    assert!(result.is_err());
+    let target = rootfs.join("data");
+    assert_eq!(
+        std::fs::read_to_string(target.join("sentinel")).unwrap(),
+        "package"
+    );
+    let key = (None, PathBuf::from("data"));
+    let owned = mounts.slots[&key].stage.as_ref().unwrap();
+    assert_eq!(owned.data.id, id);
+    mounts.reconcile_grant(&id, None).await.unwrap();
+    assert!(mounts.slots[&key].stage.is_none());
+    mounts.clear().await.unwrap();
+    assert_eq!(mounts_here(&target), 0);
+    shared.unmount().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires root + mount privileges"]
 async fn an_unavailable_slot_shows_data_once_its_source_is_available() {
     let (_first_fixture, first) = bind_source("first").await;
     let (_second_fixture, second) = bind_source("second").await;
