@@ -281,18 +281,11 @@ about.container-list-service-interfaces:
   pl_PL: "Wyświetl interfejsy usługi"
 
 about.container-mount:
-  en_US: "Mount a dependency's volume (JSON parameters on stdin)"
-  de_DE: "Ein Volume einer Abhängigkeit einhängen (JSON-Parameter über stdin)"
-  es_ES: "Montar un volumen de una dependencia (parámetros JSON por stdin)"
-  fr_FR: "Monter un volume d'une dépendance (paramètres JSON sur stdin)"
-  pl_PL: "Zamontuj wolumin zależności (parametry JSON na stdin)"
-
-about.container-mount-shared-volume:
-  en_US: "Mount a granted shared volume into a subcontainer"
-  de_DE: "Ein gewährtes gemeinsames Volume in einen Subcontainer einhängen"
-  es_ES: "Montar un volumen compartido concedido en un subcontenedor"
-  fr_FR: "Monter un volume partagé accordé dans un sous-conteneur"
-  pl_PL: "Zamontuj przyznany współdzielony wolumin w podkontenerze"
+  en_US: "Mount a volume, the assets, a dependency's volume or a shared volume (JSON parameters on stdin)"
+  de_DE: "Ein Volume, die Assets, ein Volume einer Abhängigkeit oder ein geteiltes Volume einhängen (JSON-Parameter über stdin)"
+  es_ES: "Montar un volumen, los recursos, un volumen de una dependencia o un volumen compartido (parámetros JSON por stdin)"
+  fr_FR: "Monter un volume, les ressources, un volume d'une dépendance ou un volume partagé (paramètres JSON sur stdin)"
+  pl_PL: "Zamontuj wolumin, zasoby, wolumin zależności lub wolumin współdzielony (parametry JSON na stdin)"
 
 about.container-notification-create:
   en_US: "Send a notification from this service"
@@ -335,6 +328,13 @@ about.container-rebuild:
   es_ES: "Reconstruir el contenedor de este servicio"
   fr_FR: "Reconstruire le conteneur de ce service"
   pl_PL: "Odbuduj kontener tej usługi"
+
+about.container-refresh-mount:
+  en_US: "Remount a file mount whose source was replaced, unless a later mount superseded it (JSON parameters on stdin)"
+  de_DE: "Eine Dateieinhängung, deren Quelle ersetzt wurde, neu einhängen, sofern keine spätere Einhängung sie abgelöst hat (JSON-Parameter über stdin)"
+  es_ES: "Volver a montar un montaje de archivo cuyo origen fue reemplazado, salvo que un montaje posterior lo haya sustituido (parámetros JSON por stdin)"
+  fr_FR: "Remonter un montage de fichier dont la source a été remplacée, sauf si un montage ultérieur l'a remplacé (paramètres JSON sur stdin)"
+  pl_PL: "Ponownie zamontuj montaż pliku, którego źródło zostało zastąpione, chyba że późniejszy montaż go zastąpił (parametry JSON na stdin)"
 
 about.container-restart:
   en_US: "Restart this service"
@@ -4428,26 +4428,12 @@ service.effects.action.input-not-matches-requires-input:
   pl_PL: "wyzwalacz input-not-matches wymaga określenia wejścia"
 
 # service/effects/dependency.rs
-service.effects.dependency.invalid-mount-location:
-  en_US: 'The mount location must resolve below the container root'
-  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
-  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
-  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
-  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
-
 service.effects.dependency.unknown-dependency-kind:
   en_US: "unknown dependency kind %{kind}"
   de_DE: "unbekannter Abhängigkeitstyp %{kind}"
   es_ES: "tipo de dependencia desconocido %{kind}"
   fr_FR: "type de dépendance inconnu %{kind}"
   pl_PL: "nieznany rodzaj zależności %{kind}"
-service.effects.dependency.volume-missing:
-  en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
-  de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"
-  es_ES: "el volumen %{volume} de %{package} no existe — ¿está instalado %{package}?"
-  fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
-  pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
-
 service.effects.subcontainer.invalid-layer-path:
   en_US: "%{path} cannot be a layer: it lies in the reserved .startos-overlay-work directory"
   de_DE: "%{path} kann keine Ebene sein: Es liegt im reservierten Verzeichnis .startos-overlay-work"
@@ -4503,6 +4489,43 @@ service.effects.subcontainer.volume-not-found:
   es_ES: "el volumen %{volume} no está declarado por este paquete"
   fr_FR: "le volume %{volume} n'est pas déclaré par ce paquet"
   pl_PL: "wolumin %{volume} nie jest zadeklarowany przez ten pakiet"
+
+# service/effects/mount.rs
+service.effects.mount.invalid-mount-location:
+  en_US: 'The mount location must resolve below the container root'
+  de_DE: 'Der Einhängepunkt muss unterhalb des Wurzelverzeichnisses des Containers liegen'
+  es_ES: 'El punto de montaje debe resolverse dentro de la raíz del contenedor'
+  fr_FR: "Le point de montage doit se trouver sous la racine du conteneur"
+  pl_PL: 'Punkt montowania musi znajdować się poniżej katalogu głównego kontenera'
+
+service.effects.mount.invalid-mount-type:
+  en_US: 'The source and mountpoint must match the requested file or directory type'
+  de_DE: 'Quelle und Einhängepunkt müssen dem angeforderten Datei- oder Verzeichnistyp entsprechen'
+  es_ES: 'El origen y el punto de montaje deben coincidir con el tipo de archivo o directorio solicitado'
+  fr_FR: 'La source et le point de montage doivent correspondre au type de fichier ou de répertoire demandé'
+  pl_PL: 'Źródło i punkt montowania muszą odpowiadać żądanemu typowi pliku lub katalogu'
+
+service.effects.mount.mountpoint-view-mismatch:
+  en_US: 'The mountpoint resolves to a different location inside the service container'
+  de_DE: 'Der Einhängepunkt verweist innerhalb des Dienstcontainers auf einen anderen Ort'
+  es_ES: 'El punto de montaje se resuelve en una ubicación distinta dentro del contenedor del servicio'
+  fr_FR: "Le point de montage désigne un autre emplacement dans le conteneur du service"
+  pl_PL: 'Punkt montowania wskazuje inne miejsce wewnątrz kontenera usługi'
+
+service.effects.mount.volume-missing:
+  en_US: "volume %{volume} of %{package} does not exist — is %{package} installed?"
+  de_DE: "Volume %{volume} von %{package} existiert nicht — ist %{package} installiert?"
+  es_ES: "el volumen %{volume} de %{package} no existe — ¿está instalado %{package}?"
+  fr_FR: "le volume %{volume} de %{package} n'existe pas — %{package} est-il installé ?"
+  pl_PL: "wolumin %{volume} pakietu %{package} nie istnieje — czy %{package} jest zainstalowany?"
+
+# service/effects/shared_volumes.rs
+service.effects.shared-volumes.unobservable-file-mount:
+  en_US: 'A single file on a network shared volume cannot be mounted; mount its folder instead'
+  de_DE: 'Eine einzelne Datei auf einem freigegebenen Netzwerk-Volume kann nicht eingehängt werden; hängen Sie stattdessen ihren Ordner ein'
+  es_ES: 'No se puede montar un solo archivo de un volumen compartido de red; monte su carpeta en su lugar'
+  fr_FR: "Un fichier seul d'un volume partagé réseau ne peut pas être monté ; montez plutôt son dossier"
+  pl_PL: 'Nie można zamontować pojedynczego pliku z sieciowego woluminu współdzielonego; zamiast tego zamontuj jego folder'
 
 # service/service_actor.rs
 service.service-actor.error-synchronizing-state:
@@ -5144,6 +5167,20 @@ shared-volumes.not-cifs:
   es_ES: "Solo los volúmenes de recursos compartidos CIFS pueden cambiar sus datos de conexión"
   fr_FR: "Seuls les volumes de partages CIFS peuvent modifier leurs informations de connexion"
   pl_PL: "Tylko woluminy udziałów CIFS mogą zmieniać dane połączenia"
+
+shared-volumes.rejected-mount-retained:
+  en_US: 'The mountpoint still holds a mount that could not be replaced; it is removed when the subcontainer or service stops'
+  de_DE: 'Der Einhängepunkt enthält noch eine Einhängung, die nicht ersetzt werden konnte; sie wird entfernt, wenn der Subcontainer oder Dienst stoppt'
+  es_ES: 'El punto de montaje aún contiene un montaje que no se pudo reemplazar; se eliminará cuando se detenga el subcontenedor o el servicio'
+  fr_FR: "Le point de montage contient encore un montage qui n'a pas pu être remplacé ; il sera retiré à l'arrêt du sous-conteneur ou du service"
+  pl_PL: 'Punkt montowania nadal zawiera montowanie, którego nie udało się zastąpić; zostanie usunięte po zatrzymaniu podkontenera lub usługi'
+
+shared-volumes.replacement-not-committed:
+  en_US: 'The existing mount could not be detached, so the new mount was not applied'
+  de_DE: 'Der bestehende Einhängepunkt konnte nicht gelöst werden, daher wurde der neue nicht übernommen'
+  es_ES: 'No se pudo desmontar el montaje existente, por lo que no se aplicó el nuevo'
+  fr_FR: "Le montage existant n'a pas pu être détaché ; le nouveau montage n'a donc pas été appliqué"
+  pl_PL: 'Nie udało się odłączyć istniejącego montowania, więc nowe nie zostało zastosowane'
 
 shared-volumes.source-unavailable:
   en_US: "The volume source is unavailable. Check the source, network and credentials."
@@ -6154,20 +6191,6 @@ help.arg.mount-beneath:
   fr_FR: "Insérer sous le montage supérieur ; son démontage révèle ce montage"
   pl_PL: "Umieść pod najwyższym montowaniem; jego odmontowanie odsłoni to montowanie"
 
-help.arg.mount-readonly:
-  en_US: "Mount read-only"
-  de_DE: "Schreibgeschützt einhängen"
-  es_ES: "Montar en solo lectura"
-  fr_FR: "Monter en lecture seule"
-  pl_PL: "Zamontuj tylko do odczytu"
-
-help.arg.mountpoint:
-  en_US: "Path to mount at inside the subcontainer"
-  de_DE: "Einhängepfad im Subcontainer"
-  es_ES: "Ruta de montaje dentro del subcontenedor"
-  fr_FR: "Chemin de montage dans le sous-conteneur"
-  pl_PL: "Ścieżka montowania wewnątrz podkontenera"
-
 help.arg.multi-arch-s9pks:
   en_US: "Enable multi-architecture s9pk support"
   de_DE: "Multi-Architektur-s9pk-Unterstützung aktivieren"
@@ -6617,13 +6640,6 @@ help.arg.shared-volume-name:
   fr_FR: "Nom du volume partagé"
   pl_PL: "Nazwa współdzielonego woluminu"
 
-help.arg.shared-volume-subpath:
-  en_US: "Directory within the volume to mount"
-  de_DE: "Zu einhängendes Verzeichnis innerhalb des Volumes"
-  es_ES: "Directorio del volumen que se montará"
-  fr_FR: "Répertoire du volume à monter"
-  pl_PL: "Katalog woluminu do zamontowania"
-
 help.arg.signature-hash:
   en_US: "Hash for signature verification"
   de_DE: "Hash für Signaturüberprüfung"
@@ -6735,13 +6751,6 @@ help.arg.squashfs-image-path:
   es_ES: "Ruta al archivo de imagen squashfs"
   fr_FR: "Chemin vers le fichier image squashfs"
   pl_PL: "Ścieżka do pliku obrazu squashfs"
-
-help.arg.subcontainer-id:
-  en_US: "Subcontainer identifier"
-  de_DE: "Kennung des Subcontainers"
-  es_ES: "Identificador del subcontenedor"
-  fr_FR: "Identifiant du sous-conteneur"
-  pl_PL: "Identyfikator podkontenera"
 
 help.arg.subcontainer-layer:
   en_US: "Read-only layer over the image, as <volume>:<subpath>; repeat to stack, topmost first"

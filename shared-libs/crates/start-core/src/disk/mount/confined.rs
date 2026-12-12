@@ -59,7 +59,7 @@ impl ConfinedMount {
             let detached = DetachedMount::from_fd(open_tree_clone_fd(source.0.as_fd(), true)?);
             detached.set_private()?;
             if mount_type == MountType::ReadOnly {
-                detached.set_readonly(true)?;
+                detached.set_readonly()?;
             }
             let mount = detached.attach_to_fd(target.as_fd())?;
             let path = PathBuf::from(format!(

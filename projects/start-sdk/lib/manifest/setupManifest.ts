@@ -43,17 +43,14 @@ export function setupManifest<
   return manifest
 }
 
-const sharedVolumeOsVersion = '0.4.3'
-
+/** Earlier StartOS releases lack the host `mount` effect every SDK mount uses. */
 function manifestOsVersion(manifest: SDKManifest): string {
-  const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
-  const requested = manifest.osVersion ?? required
+  const requested = manifest.osVersion ?? OSVersion
   if (
-    manifest.sharedVolumes &&
-    StartOsVersion.parse(requested).compare(StartOsVersion.parse(required)) ===
-      'less'
+    StartOsVersion.parse(requested).compare(StartOsVersion.parse(OSVersion)) ===
+    'less'
   ) {
-    throw new Error(`Shared volumes require StartOS ${required} or later`)
+    throw new Error(`This SDK requires StartOS ${OSVersion} or later`)
   }
   return requested
 }

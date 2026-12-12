@@ -231,7 +231,9 @@ mod tests {
         use crate::disk::mount::guard::MountGuard;
         use crate::rpc_continuations::Guid;
         use crate::shared_volumes::SharedVolumeId;
-        use crate::shared_volumes::mounts::{PreparedSource, SharedVolumeMounts};
+        use crate::shared_volumes::mounts::{
+            Layer, PreparedSource, SharedData, SharedVolumeMounts,
+        };
         assert_eq!(std::env::var("VOLUME_CIFS_FIXTURE").as_deref(), Ok("1"));
         fn definition(hostname: &str, path: &str) -> SharedCifs {
             SharedCifs(Cifs {
@@ -298,26 +300,38 @@ mod tests {
                 .unwrap(),
             );
         mounts
-            .prepare_target(
-                &guid,
+            .place(
+                Some(&guid),
                 Path::new("data"),
                 fixture.path(),
                 Path::new(""),
+                Some(true),
                 namespace,
+                Some(Layer::Shared(SharedData {
+                    id: SharedVolumeId::new(),
+                    attachment: PreparedSource::open(source.clone(), None)
+                        .await
+                        .unwrap()
+                        .prepare_attachment(&[crate::disk::mount::filesystem::idmapped::IdMap {
+                            from_id: 0,
+                            to_id: 33,
+                            range: 1,
+                        }])
+                        .await
+                        .unwrap(),
+                    readonly: true,
+                })),
             )
             .await
             .unwrap();
-        mounts
-            .mount_source(
-                &guid,
-                Path::new("data"),
-                &SharedVolumeId::new(),
-                PreparedSource::open(source.clone(), None).await.unwrap(),
-                true,
-                fixture.path(),
-            )
-            .await
-            .unwrap();
+        assert_eq!(
+            tokio::fs::metadata(fixture.path().join("data/sentinel"))
+                .await
+                .unwrap()
+                .uid(),
+            0,
+            "CIFS attachment ignores the package idmap"
+        );
         assert!(
             tokio::fs::write(fixture.path().join("data/forbidden"), b"no")
                 .await

@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
+use rust_i18n::t;
+
 use crate::PackageId;
 use crate::db::model::DatabaseModel;
 use crate::prelude::*;
 use crate::service::effects::callbacks::CallbackHandler;
+use crate::service::effects::mount::{MountParams, MountUnavailableReason, invalid_mount_type};
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
-use crate::shared_volumes::mounts::MountSourceError;
+use crate::shared_volumes::mounts::{Layer, Placed, SharedData, Unplaced};
 use crate::shared_volumes::source::SourceDefinition;
 use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
@@ -137,47 +140,6 @@ pub async fn get_shared_volumes(
     Ok(result)
 }
 
-#[derive(Serialize, Deserialize, VisitFields, Parser)]
-#[group(skip)]
-#[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
-pub struct MountSharedVolumeParams {
-    #[arg(help = "help.arg.shared-volume-id", value_parser = crate::shared_volumes::parse_id)]
-    pub id: SharedVolumeId,
-    #[arg(help = "help.arg.subcontainer-id")]
-    pub subcontainer: crate::rpc_continuations::Guid,
-    #[arg(help = "help.arg.mountpoint")]
-    pub mountpoint: std::path::PathBuf,
-    #[arg(long, help = "help.arg.shared-volume-subpath")]
-    pub subpath: Option<std::path::PathBuf>,
-    #[arg(long, help = "help.arg.mount-readonly")]
-    pub readonly: bool,
-}
-
-rpc_toolkit::reflect_ts!(MountSharedVolumeParams);
-rpc_toolkit::ts_export!(MountSharedVolumeParams, namespaces = [""]);
-
-#[derive(Debug, Clone, Serialize, Deserialize, VisitVariants)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum SharedVolumeMountResult {
-    Mounted,
-    Unavailable {
-        reason: SharedVolumeUnavailableReason,
-    },
-}
-
-rpc_toolkit::reflect_ts!(SharedVolumeMountResult);
-rpc_toolkit::ts_export!(SharedVolumeMountResult, namespaces = [""]);
-
-#[derive(Debug, Clone, Serialize, Deserialize, VisitVariants)]
-#[serde(rename_all = "camelCase")]
-pub enum SharedVolumeUnavailableReason {
-    SourceUnavailable,
-    Timeout,
-}
-
-rpc_toolkit::reflect_ts!(SharedVolumeUnavailableReason);
-
 async fn authorize_mount(
     service: &crate::service::Service,
     id: &SharedVolumeId,
@@ -206,67 +168,92 @@ async fn authorize_mount(
         )
 }
 
-/// Source preparation reports unavailability; request and attachment failures reject.
-fn mount_failure(error: MountSourceError) -> Result<SharedVolumeMountResult, Error> {
-    match error {
-        MountSourceError::Source(error) => Ok(SharedVolumeMountResult::Unavailable {
-            reason: if matches!(error.kind, ErrorKind::Timeout) {
-                SharedVolumeUnavailableReason::Timeout
-            } else {
-                SharedVolumeUnavailableReason::SourceUnavailable
-            },
-        }),
-        MountSourceError::Attachment(error) => Err(error),
+fn source_unavailable(error: Error) -> MountUnavailableReason {
+    if matches!(error.kind, ErrorKind::Timeout) {
+        MountUnavailableReason::Timeout
+    } else {
+        MountUnavailableReason::SourceUnavailable
     }
 }
 
-/// Owns authorization, placeholder installation and data attachment through cancellation.
-pub async fn mount_shared_volume(
-    context: EffectContext,
-    params: MountSharedVolumeParams,
-) -> Result<SharedVolumeMountResult, Error> {
-    tokio::spawn(mount_shared_volume_owned(context, params))
-        .await
-        .with_kind(ErrorKind::Cancelled)?
+/// Rejects a file mount of a source whose replacements startd cannot observe.
+fn check_file_mount(definition: &SourceDefinition) -> Result<(), Error> {
+    if definition.observes_replacements() {
+        return Ok(());
+    }
+    Err(Error::new(
+        eyre!(
+            "{}",
+            t!("service.effects.shared-volumes.unobservable-file-mount")
+        ),
+        ErrorKind::InvalidRequest,
+    ))
 }
 
-async fn mount_shared_volume_owned(
-    context: EffectContext,
-    MountSharedVolumeParams {
-        id,
+/// Returns the placed file, or unavailability when the backing source cannot be opened.
+/// Owns authorization, placeholder installation and data attachment.
+pub(super) async fn mount(
+    context: &EffectContext,
+    id: &SharedVolumeId,
+    MountParams {
         subcontainer,
         mountpoint,
         subpath,
         readonly,
-    }: MountSharedVolumeParams,
-) -> Result<SharedVolumeMountResult, Error> {
+        filetype,
+        idmap,
+        ..
+    }: &MountParams,
+) -> Result<Result<Placed, MountUnavailableReason>, Unplaced> {
+    use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
     use crate::disk::mount::filesystem::{ReadOnly, ReadWrite};
-    use crate::shared_volumes::mounts::confined_relative;
+    let readonly = *readonly;
     let service = context.deref()?;
     let container = &service.seed.persistent_container;
     container.shared_volumes.lock().await.check_allowed()?;
-    authorize_mount(&service, &id, readonly).await?;
-    confined_relative(&mountpoint)?;
-    if let Some(subpath) = &subpath {
-        confined_relative(subpath)?;
+    authorize_mount(&service, id, readonly).await?;
+    if let Some(guid) = subcontainer {
+        container
+            .subcontainers
+            .lock()
+            .await
+            .get(guid)
+            .or_not_found("subcontainer")?;
     }
-    container
-        .subcontainers
-        .lock()
-        .await
-        .get(&subcontainer)
-        .or_not_found("subcontainer")?;
     let source = match crate::shared_volumes::source::open_source(
         &service.seed.ctx,
-        &id,
+        id,
         if readonly { ReadOnly } else { ReadWrite },
     )
     .await
     {
-        Ok(source) => Ok(source.into_subpath(subpath).await),
+        Ok(source) => Ok(source
+            .into_subpath(subpath.clone())
+            .await?
+            .prepare_attachment(idmap)
+            .await?),
         Err(error) => Err(error),
     };
+    let source_directory = source
+        .as_ref()
+        .ok()
+        .map(|source| source.is_directory())
+        .transpose()?;
+    let kind = match filetype {
+        FileType::File => Some(false),
+        FileType::Directory => Some(true),
+        FileType::Infer => source_directory,
+    };
+    if source_directory.is_some_and(|source| Some(source) != kind) {
+        return Err(invalid_mount_type().into());
+    }
+    if kind == Some(false) {
+        check_file_mount(&SourceDefinition::read(
+            &service.seed.ctx.db.peek().await,
+            id,
+        )?)?;
+    }
     let _admission = service
         .seed
         .ctx
@@ -276,44 +263,45 @@ async fn mount_shared_volume_owned(
         .await;
     let mut mounts = container.shared_volumes.lock().await;
     mounts.check_allowed()?;
-    authorize_mount(&service, &id, readonly).await?;
+    authorize_mount(&service, id, readonly).await?;
     let subcontainers = container.subcontainers.lock().await;
     let lxc = container
         .lxc_container
         .get()
         .or_not_found("lxc container")?;
-    let root = subcontainers
-        .get(&subcontainer)
-        .or_not_found("subcontainer")?
-        .rel
-        .as_path();
+    let root = super::mount::service_target_root(&subcontainers, subcontainer.as_ref())?;
     let pid = lxc.pid().await?;
-    let service_root = std::path::PathBuf::from(format!("/proc/{pid}/root"));
+    let service_root = super::mount::service_root(pid);
     let namespace = std::sync::Arc::new(MountNamespace::for_process(pid)?);
-    mounts
-        .prepare_target(&subcontainer, &mountpoint, &service_root, root, namespace)
-        .await?;
-    let source = match source {
-        Ok(prepared) => prepared?,
-        Err(error) => return mount_failure(MountSourceError::Source(error)),
+    let (data, unavailable) = match source {
+        Ok(attachment) => (
+            Some(Layer::Shared(SharedData {
+                id: id.clone(),
+                attachment,
+                readonly,
+            })),
+            None,
+        ),
+        Err(error) => (None, Some(source_unavailable(error))),
     };
-    mounts
-        .mount_source(
-            &subcontainer,
-            &mountpoint,
-            &id,
-            source,
-            readonly,
+    let placed = mounts
+        .place(
+            subcontainer.as_ref(),
+            mountpoint,
             &service_root,
+            root,
+            kind,
+            namespace,
+            data,
         )
-        .await
-        .map(|()| SharedVolumeMountResult::Mounted)
-        .or_else(mount_failure)
+        .await?;
+    Ok(unavailable.map_or(Ok(placed), Err))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::effects::mount::MountResult;
     use crate::shared_volumes::{
         SharedVolumeCredentials, SharedVolumeDrive, SharedVolumeGrant, SharedVolumeSource,
     };
@@ -324,30 +312,13 @@ mod tests {
             (ErrorKind::Filesystem, "sourceUnavailable"),
             (ErrorKind::Timeout, "timeout"),
         ] {
-            let outcome = mount_failure(MountSourceError::Source(Error::new(
-                eyre!("source preparation failed"),
-                kind,
-            )))
-            .unwrap();
+            let outcome = MountResult::Unavailable {
+                reason: source_unavailable(Error::new(eyre!("source preparation failed"), kind)),
+            };
             assert_eq!(
                 serde_json::to_value(outcome).unwrap(),
                 serde_json::json!({"kind": "unavailable", "reason": reason})
             );
-        }
-    }
-
-    #[test]
-    fn attachment_failures_keep_their_error_even_for_source_like_kinds() {
-        for kind in [
-            ErrorKind::Authorization,
-            ErrorKind::InvalidRequest,
-            ErrorKind::Filesystem,
-            ErrorKind::Timeout,
-        ] {
-            let error =
-                mount_failure(Error::new(eyre!("attachment failed"), kind).into()).unwrap_err();
-            assert_eq!(error.kind, kind);
-            assert!(error.to_string().contains("attachment failed"));
         }
     }
 

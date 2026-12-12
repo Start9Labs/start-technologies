@@ -117,14 +117,17 @@ export class DockerProcedureContainer extends Drop {
           )
         } else if (volumeMount.type === 'pointer') {
           await effects.mount({
-            location: path,
-            target: {
+            subcontainer: null,
+            mountpoint: path,
+            source: {
+              kind: 'dependency',
               packageId: volumeMount['package-id'],
-              subpath: volumeMount.path,
-              readonly: volumeMount.readonly,
               volumeId: volumeMount['volume-id'],
-              idmap: [],
             },
+            subpath: volumeMount.path,
+            readonly: volumeMount.readonly,
+            filetype: 'directory',
+            idmap: [],
           })
         } else if (volumeMount.type === 'backup') {
           // Mount the backup target via the same rbind native 0.4 packages

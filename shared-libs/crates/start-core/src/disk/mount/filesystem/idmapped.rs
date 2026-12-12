@@ -106,7 +106,7 @@ impl<Fs: FileSystem> FileSystem for IdMapped<Fs> {
         let detached = DetachedMount::from_fd(fd);
 
         if matches!(mount_type, MountType::ReadOnly) {
-            detached.set_readonly(true)?;
+            detached.set_readonly()?;
         }
 
         detached.attach(mp)?;

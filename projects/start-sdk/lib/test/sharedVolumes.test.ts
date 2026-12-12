@@ -34,6 +34,18 @@ const options = {
   readonly: true,
 }
 const essential = () => Mounts.of<Manifest>().mountSharedVolume(options)
+const sharedSource = { kind: 'sharedVolume', id } as const
+/** The host `mount` request for `options` in a subcontainer. */
+const mountCall = (subcontainer: string, extra: object = {}) => ({
+  subcontainer,
+  mountpoint: options.mountpoint,
+  source: sharedSource,
+  subpath: 'albums',
+  readonly: true,
+  filetype: 'directory',
+  idmap: [],
+  ...extra,
+})
 
 function context() {
   return {
@@ -44,9 +56,11 @@ function context() {
       createFs: jest.fn(async () => ['/rootfs', 'guid']),
       destroyFs: jest.fn(async () => null),
     },
-    mount: jest.fn(async () => null),
-    mountSharedVolume: jest.fn(
-      async (): Promise<T.SharedVolumeMountResult> => ({ kind: 'mounted' }),
+    mount: jest.fn(
+      async (): Promise<T.MountResult> => ({
+        kind: 'mounted',
+        attachment: 'attachment',
+      }),
     ),
     getSharedVolumes: jest.fn(),
   } as unknown as T.Effects
@@ -96,23 +110,29 @@ test('shared mounts are immutable, preserve IDs and access mode, and survive oth
   expect(shared.build()).toEqual([
     {
       mountpoint: options.mountpoint,
-      options: { type: 'shared', id, subpath: 'albums', readonly: true },
+      options: {
+        source: sharedSource,
+        subpath: 'albums',
+        readonly: true,
+        filetype: 'directory',
+        idmap: [],
+      },
     },
   ])
-  expect(built.map(m => m.options.type)).toEqual([
+  expect(built.map(m => m.options.source.kind)).toEqual([
     'volume',
     'assets',
-    'shared',
-    'pointer',
+    'sharedVolume',
+    'dependency',
   ])
-  expect(built.find(m => m.options.type === 'shared')).toEqual(
+  expect(built.find(m => m.options.source.kind === 'sharedVolume')).toEqual(
     shared.build()[0],
   )
 })
 
 test('shared-volume declarations participate in daemon config hashes without materialization', () => {
   const effects = context()
-  const hash = (mountOptions: typeof options) => {
+  const hash = (mountOptions: subcontainers.SharedVolumeMountOptions) => {
     const subcontainer = SubContainer.of<Manifest>(
       effects,
       { imageId: 'main' },
@@ -135,6 +155,7 @@ test('shared-volume declarations participate in daemon config hashes without mat
     { readonly: false },
     { subpath: 'other' },
     { id: 'another' },
+    { idmap: [{ fromId: 1000, toId: 33 }] },
   ]) {
     expect(hash({ ...options, ...changed })).not.toBe(hash(options))
   }
@@ -150,10 +171,79 @@ test('essential shared mounts materialize through the same optional mount primit
     'test',
   )
   try {
-    expect(effects.mountSharedVolume).toHaveBeenCalledWith({
-      ...options,
-      subcontainer: 'guid',
+    expect(effects.mount).toHaveBeenCalledWith(mountCall('guid'))
+  } finally {
+    await sub.destroy()
+  }
+})
+
+test('every mount builder defaults an omitted subpath to the whole resource', () => {
+  const built = Mounts.of<Manifest>()
+    .mountVolume({
+      volume: new Volume('main'),
+      mountpoint: '/data',
+      readonly: false,
     })
+    .mountAssets({ mountpoint: '/assets' })
+    .mountDependency({
+      dependencyId: 'peer',
+      volumeId: 'main',
+      mountpoint: '/peer',
+      readonly: true,
+    })
+    .mountSharedVolume({ id, mountpoint: '/media', readonly: true })
+    .build()
+  expect(built.map(m => m.options.subpath)).toEqual([null, null, null, null])
+})
+
+test('shared-volume idmaps reach the mount effect with dependency-mount defaults', async () => {
+  const idmap = [{ fromId: 1000, toId: 33 }]
+  const normalized = [{ fromId: 1000, toId: 33, range: 1 }]
+  expect(
+    Mounts.of<Manifest>()
+      .mountSharedVolume({ ...options, idmap })
+      .build()[0].options,
+  ).toEqual({
+    source: sharedSource,
+    subpath: 'albums',
+    readonly: true,
+    filetype: 'directory',
+    idmap: normalized,
+  })
+  expect(
+    Mounts.of<Manifest>()
+      .mountDependency({
+        dependencyId: 'peer',
+        volumeId: 'main',
+        mountpoint: '/peer',
+        subpath: null,
+        readonly: true,
+        idmap,
+      })
+      .build()[0].options,
+  ).toMatchObject({ idmap: normalized })
+  const effects = context()
+  const sub = await SubContainer.eager(
+    effects,
+    { imageId: 'main' },
+    Mounts.of<Manifest>().mountSharedVolume({ ...options, idmap }),
+    'test',
+  )
+  try {
+    expect(effects.mount).toHaveBeenCalledWith(
+      mountCall('guid', { idmap: normalized }),
+    )
+    await sub.tryMountSharedVolume({
+      ...options,
+      mountpoint: '/media/other',
+      idmap: [{ fromId: 1000, toId: 33, range: 2 }],
+    })
+    expect(effects.mount).toHaveBeenLastCalledWith(
+      mountCall('guid', {
+        mountpoint: '/media/other',
+        idmap: [{ fromId: 1000, toId: 33, range: 2 }],
+      }),
+    )
   } finally {
     await sub.destroy()
   }
@@ -211,7 +301,7 @@ test.each([
 )
 
 test.each(['eager', 'lazy'] as const)(
-  '%s optional mount prepares its directory and preserves original mountpoint',
+  '%s optional mount delegates to one host mount and preserves original mountpoint',
   async kind => {
     const effects = context()
     const sub =
@@ -227,15 +317,10 @@ test.each(['eager', 'lazy'] as const)(
       expect(sub.dependsOnSharedVolumes).toBe(false)
       await expect(sub.tryMountSharedVolume(options)).resolves.toEqual({
         kind: 'mounted',
+        attachment: 'attachment',
       })
-      expect(fs.mkdir).toHaveBeenCalledWith('/rootfs/media/music', {
-        recursive: true,
-      })
-      expect(effects.mountSharedVolume).toHaveBeenCalledWith({
-        ...options,
-        subcontainer: 'guid',
-      })
-      expect(effects.mount).not.toHaveBeenCalled()
+      expect(effects.mount).toHaveBeenCalledTimes(1)
+      expect(effects.mount).toHaveBeenCalledWith(mountCall('guid'))
       expect(sub.dependsOnSharedVolumes).toBe(true)
     } finally {
       await sub.destroy()
@@ -243,14 +328,15 @@ test.each(['eager', 'lazy'] as const)(
   },
 )
 
-test('shared data and placeholders are owned by one host request, unlike package volume binds', async () => {
+test('a volume mount through an in-container alias does not need an SDK-visible target', async () => {
   const effects = context()
+  const mountpoint = '/var/run/data'
   const sub = await SubContainer.eager<Manifest>(
     effects,
     { imageId: 'main' },
     Mounts.of<Manifest>().mountVolume({
       volume: new Volume('main'),
-      mountpoint: '/data',
+      mountpoint,
       subpath: null,
       readonly: false,
     }),
@@ -264,20 +350,18 @@ test('shared data and placeholders are owned by one host request, unlike package
         ([command, args]) =>
           command === 'start-container' && args?.[0] === 'bind-mount',
       )
-    expect(binds).toHaveLength(1)
-    expect(binds[0][1]).toEqual(
-      expect.arrayContaining([
-        '--source',
-        '/media/startos/volumes/main/',
-        '--target',
-        '/rootfs/data',
-      ]),
-    )
-    expect(effects.mountSharedVolume).toHaveBeenCalledTimes(1)
-    expect(effects.mountSharedVolume).toHaveBeenCalledWith({
-      ...options,
+    expect(binds).toHaveLength(0)
+    expect(effects.mount).toHaveBeenCalledTimes(2)
+    expect(effects.mount).toHaveBeenNthCalledWith(1, {
       subcontainer: 'guid',
+      mountpoint,
+      source: { kind: 'volume', id: 'main' },
+      subpath: null,
+      readonly: false,
+      filetype: 'directory',
+      idmap: [],
     })
+    expect(effects.mount).toHaveBeenNthCalledWith(2, mountCall('guid'))
   } finally {
     await sub.destroy()
   }
@@ -286,10 +370,10 @@ test('shared data and placeholders are owned by one host request, unlike package
 test('each shared remount delegates once without SDK binds or unmounts', async () => {
   const effects = context()
   jest
-    .mocked(effects.mountSharedVolume)
-    .mockResolvedValueOnce({ kind: 'mounted' })
+    .mocked(effects.mount)
+    .mockResolvedValueOnce({ kind: 'mounted', attachment: 'attachment' })
     .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sourceUnavailable' })
-    .mockResolvedValueOnce({ kind: 'mounted' })
+    .mockResolvedValueOnce({ kind: 'mounted', attachment: 'attachment' })
   const sub = await SubContainer.eager<Manifest>(
     effects,
     { imageId: 'main' },
@@ -309,7 +393,7 @@ test('each shared remount delegates once without SDK binds or unmounts', async (
         command === 'start-container' && args?.[0] === 'bind-mount',
     )
     expect(binds).toEqual([])
-    expect(effects.mountSharedVolume).toHaveBeenCalledTimes(3)
+    expect(effects.mount).toHaveBeenCalledTimes(3)
     expect(calls.filter(([command]) => command === 'umount')).toEqual([])
   } finally {
     await sub.destroy()
@@ -318,10 +402,10 @@ test('each shared remount delegates once without SDK binds or unmounts', async (
 
 test('an in-flight shared bind holds the subcontainer until it completes', async () => {
   const effects = context()
-  let release!: (value: T.SharedVolumeMountResult) => void
+  let release!: (value: T.MountResult) => void
   let started!: () => void
   const ready = new Promise<void>(resolve => (started = resolve))
-  jest.mocked(effects.mountSharedVolume).mockImplementation(() => {
+  jest.mocked(effects.mount).mockImplementation(() => {
     started()
     return new Promise(resolve => (release = resolve))
   })
@@ -335,7 +419,7 @@ test('an in-flight shared bind holds the subcontainer until it completes', async
   await ready
   await sub.destroy()
   expect(effects.subcontainer.destroyFs).not.toHaveBeenCalled()
-  release({ kind: 'mounted' })
+  release({ kind: 'mounted', attachment: 'attachment' })
   await mounting
   expect(effects.subcontainer.destroyFs).toHaveBeenCalledWith({ guid: 'guid' })
 })
@@ -343,7 +427,7 @@ test('an in-flight shared bind holds the subcontainer until it completes', async
 test('a rejected host request never falls back to an SDK bind', async () => {
   const effects = context()
   const revoked = new Error('shared-volume grant revoked')
-  jest.mocked(effects.mountSharedVolume).mockRejectedValue(revoked)
+  jest.mocked(effects.mount).mockRejectedValue(revoked)
   const sub = await SubContainer.eager<Manifest>(
     effects,
     { imageId: 'main' },
@@ -369,7 +453,7 @@ test.each(['sourceUnavailable', 'timeout'] as const)(
   async reason => {
     const effects = context()
     jest
-      .mocked(effects.mountSharedVolume)
+      .mocked(effects.mount)
       .mockResolvedValue({ kind: 'unavailable', reason })
     const sub = SubContainer.of<Manifest>(
       effects,
@@ -396,7 +480,7 @@ test.each(['sourceUnavailable', 'timeout'] as const)(
   async reason => {
     const effects = context()
     jest
-      .mocked(effects.mountSharedVolume)
+      .mocked(effects.mount)
       .mockResolvedValue({ kind: 'unavailable', reason })
     await expect(
       SubContainer.eager(effects, { imageId: 'main' }, essential(), 'test'),
@@ -412,7 +496,7 @@ test.each(['Authorization', 'InvalidRequest', 'Filesystem'])(
   async message => {
     const effects = context()
     const error = new Error(message)
-    jest.mocked(effects.mountSharedVolume).mockRejectedValue(error)
+    jest.mocked(effects.mount).mockRejectedValue(error)
     const sub = await SubContainer.eager<Manifest>(
       effects,
       { imageId: 'main' },
@@ -444,7 +528,7 @@ test('invalid traversal cannot prepare a directory outside the subcontainer', as
       sub.tryMountSharedVolume({ ...options, mountpoint: '../../outside' }),
     ).rejects.toThrow('within the subcontainer')
     expect(fs.mkdir).not.toHaveBeenCalled()
-    expect(effects.mountSharedVolume).not.toHaveBeenCalled()
+    expect(effects.mount).not.toHaveBeenCalled()
   } finally {
     await sub.destroy()
   }
@@ -472,9 +556,9 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
     .mocked(effects.subcontainer.createFs)
     .mockImplementation(async () => [`/rootfs/${++created}`, `guid-${created}`])
   jest
-    .mocked(effects.mountSharedVolume)
+    .mocked(effects.mount)
     .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sourceUnavailable' })
-    .mockResolvedValue({ kind: 'mounted' })
+    .mockResolvedValue({ kind: 'mounted', attachment: 'attachment' })
   const reconciler = Daemons.dynamic<Manifest>(effects, async ({ effects }) => {
     await getSharedVolumes(effects).const()
     const sub = SubContainer.of<Manifest>(
@@ -507,8 +591,7 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
   const built = await reconciler.build()
   const waitForMounts = async (count: number) => {
     for (let i = 0; i < 100; i++) {
-      if (jest.mocked(effects.mountSharedVolume).mock.calls.length >= count)
-        return
+      if (jest.mocked(effects.mount).mock.calls.length >= count) return
       await new Promise(resolve => setImmediate(resolve))
     }
     throw new Error(`expected ${count} shared-volume mount attempts`)
@@ -518,14 +601,8 @@ test('dynamic recovery recreates an optional consumer and remounts after an equa
     callback!()
     await waitForMounts(2)
     expect(effects.subcontainer.createFs).toHaveBeenCalledTimes(2)
-    expect(effects.mountSharedVolume).toHaveBeenNthCalledWith(1, {
-      ...options,
-      subcontainer: 'guid-1',
-    })
-    expect(effects.mountSharedVolume).toHaveBeenNthCalledWith(2, {
-      ...options,
-      subcontainer: 'guid-2',
-    })
+    expect(effects.mount).toHaveBeenNthCalledWith(1, mountCall('guid-1'))
+    expect(effects.mount).toHaveBeenNthCalledWith(2, mountCall('guid-2'))
     expect(effects.subcontainer.destroyFs).toHaveBeenCalledWith({
       guid: 'guid-1',
     })

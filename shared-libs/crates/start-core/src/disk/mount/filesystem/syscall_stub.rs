@@ -68,6 +68,26 @@ pub(crate) fn open_beneath_dir(_root: BorrowedFd, _relative: &Path) -> Result<Ow
     unsupported()
 }
 
+pub(crate) fn open_beneath_entry(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
+pub(crate) fn open_literal_dir(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
+pub(crate) fn open_literal_entry(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
+pub(crate) fn create_literal(
+    _root: BorrowedFd,
+    _relative: &Path,
+    _directory: bool,
+) -> Result<OwnedFd, Error> {
+    unsupported()
+}
+
 pub(crate) fn create_beneath(
     _root: BorrowedFd,
     _relative: &Path,
@@ -101,7 +121,7 @@ impl DetachedMount {
     pub fn from_fd(_fd: OwnedFd) -> Self {
         Self
     }
-    pub fn set_readonly(&self, _ro: bool) -> Result<(), Error> {
+    pub fn set_readonly(&self) -> Result<(), Error> {
         unsupported()
     }
     pub fn set_private(&self) -> Result<(), Error> {
@@ -117,6 +137,9 @@ impl DetachedMount {
         unsupported()
     }
     pub fn attach_beneath(self, _mountpoint: &Path) -> Result<(), Error> {
+        unsupported()
+    }
+    pub fn attach_beneath_fd(self, _target: BorrowedFd) -> Result<OwnedFd, Error> {
         unsupported()
     }
 }

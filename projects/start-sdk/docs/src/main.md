@@ -503,7 +503,7 @@ trigger: sdk.trigger.statusTrigger(30_000, {
 
 User-managed local folders, attached drives and CIFS shares use a separate [Shared Volumes API](shared-volumes.md), with explicit user grants and optional mount outcomes. The declarations below concern package-owned storage and assets.
 
-Volume mounts declared `readonly: true` and all asset mounts are read-only; writes through them fail with `EROFS`. Copy assets that need modification into a writable volume and mount that copy. `type: 'infer'` detects existing regular files; use `type: 'file'` when the file may need to be created.
+Every `Mounts` method, and `SubContainer.tryMountSharedVolume`, takes the same options besides the resource it names: `mountpoint`, `subpath`, `readonly`, `type` and `idmap`. Asset mounts take no `readonly`; they are always read-only. Mounts declared `readonly: true` and all asset mounts reject writes with `EROFS`. Copy assets that need modification into a writable volume and mount that copy. `type: 'infer'` detects existing regular files; use `type: 'file'` when the file may need to be created. A file mount follows its source when the file is replaced, including atomic replacements by another service or by the user.
 
 ```typescript
 sdk.Mounts.of()
@@ -553,7 +553,7 @@ sdk.Mounts.of()
 
 ### Remapping Ownership (`idmap`)
 
-**`mountDependency`** takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files the dependency stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here.
+Every `Mounts` builder method, and `tryMountSharedVolume`, takes an optional **`idmap`** — a list of `{ fromId, toId, range? }` entries that remap ownership at the mount boundary, so files stored under one uid/gid appear under the uid/gid your service expects. `fromId` is the id seen on the filesystem, `toId` is the id processes in the container see, and `range` (default `1`) covers that many consecutive ids. The container's own LXC id-mapping is applied automatically — don't include it here. A mapped id takes precedence: with `{ fromId: 0, toId: 1000 }`, files stored as 1000 appear owned by `nobody`. Network (CIFS) shared volumes ignore `idmap`; see [File ownership](shared-volumes.md#file-ownership).
 
 ```typescript
 sdk.Mounts.of().mountDependency({
@@ -565,8 +565,6 @@ sdk.Mounts.of().mountDependency({
   idmap: [{ fromId: 0, toId: 1000 }], // credentials LND wrote as uid 0 appear as uid 1000 in the container
 })
 ```
-
-**Leave `idmap` unset or empty on `mountVolume` and `mountAssets`.** A non-empty idmap there fails with `open_tree_attr IDMAP: Operation not permitted` and the subcontainer never starts. To give a non-root image your own volume, `chown` it in a [oneshot](#oneshots-runtime) instead; that data is yours to re-own, while a dependency's is not.
 
 ## Writing to Subcontainer Rootfs
 
