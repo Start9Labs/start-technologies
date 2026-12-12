@@ -10,7 +10,12 @@ import { FormsModule } from '@angular/forms'
 import { ConvertBytesPipe, i18nPipe } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiIcon, TuiInput } from '@taiga-ui/core'
-import { TuiPassword, TuiTextarea, TuiTooltip } from '@taiga-ui/kit'
+import {
+  TuiInputNumber,
+  TuiPassword,
+  TuiTextarea,
+  TuiTooltip,
+} from '@taiga-ui/kit'
 
 import { ApiClient } from 'src/app/services/api/api.types'
 import { VOLUME_STATUSES, VOLUME_TYPES } from './types'
@@ -35,6 +40,7 @@ export function sourceEdit(
   )
   const name = linkedSignal(storedName)
   const hostname = linkedSignal(() => cifs()?.hostname ?? '')
+  const port = linkedSignal<number | null>(() => cifs()?.port ?? null)
   const path = linkedSignal(() => cifs()?.path ?? '')
   const username = linkedSignal(() => cifs()?.username ?? '')
   const password = signal('')
@@ -44,6 +50,7 @@ export function sourceEdit(
     () =>
       !!cifs() &&
       (hostname().trim() !== cifs()?.hostname ||
+        port() !== (cifs()?.port ?? null) ||
         path().trim() !== cifs()?.path ||
         username().trim() !== (cifs()?.username ?? '') ||
         !!password()),
@@ -54,6 +61,7 @@ export function sourceEdit(
     hostNamed,
     name,
     hostname,
+    port,
     path,
     username,
     password,
@@ -69,6 +77,7 @@ export function sourceEdit(
         await client.updateCifs({
           id,
           hostname: hostname().trim(),
+          port: port() ?? undefined,
           path: path().trim(),
           username: username().trim(),
           password: password() || undefined,
@@ -152,6 +161,23 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
             />
           </tui-textfield>
           <tui-textfield>
+            <label tuiLabel>{{ 'Port' | i18n }}</label>
+            <input
+              tuiInputNumber
+              placeholder="445"
+              [min]="1"
+              [max]="65535"
+              [ngModel]="state.port()"
+              (ngModelChange)="state.port.set($event)"
+            />
+            <tui-icon
+              [tuiTooltip]="
+                'Optional. Leave blank to use 445, the standard SMB port.'
+                  | i18n
+              "
+            />
+          </tui-textfield>
+          <tui-textfield>
             <label tuiLabel>{{ 'Path' | i18n }}</label>
             <input
               tuiInput
@@ -231,6 +257,7 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
     FormsModule,
     TuiIcon,
     TuiInput,
+    TuiInputNumber,
     TuiPassword,
     TuiTextarea,
     TuiTooltip,

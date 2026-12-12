@@ -1118,4 +1118,6 @@ export default {
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
   1329: 'BIOS',
+  1330: 'Port',
+  1331: 'Opcjonalne. Pozostaw puste, aby użyć 445, standardowego portu SMB.',
 } satisfies i18n

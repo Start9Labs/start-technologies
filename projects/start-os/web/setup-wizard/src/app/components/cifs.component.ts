@@ -16,7 +16,12 @@ import {
   TuiInput,
   tuiValidationErrorsProvider,
 } from '@taiga-ui/core'
-import { TuiButtonLoading, TuiPassword } from '@taiga-ui/kit'
+import {
+  TuiButtonLoading,
+  TuiInputNumber,
+  TuiPassword,
+  TuiTooltip,
+} from '@taiga-ui/kit'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { ApiService } from '../services/api.service'
 import { StartOSDiskInfoWithId } from '../types'
@@ -39,6 +44,22 @@ export interface CifsResult {
         />
       </tui-textfield>
       <tui-error formControlName="hostname" [order]="['required']" />
+
+      <tui-textfield class="input">
+        <label tuiLabel>{{ 'Port' | i18n }}</label>
+        <input
+          tuiInputNumber
+          formControlName="port"
+          placeholder="445"
+          [min]="1"
+          [max]="65535"
+        />
+        <tui-icon
+          [tuiTooltip]="
+            'Optional. Leave blank to use 445, the standard SMB port.' | i18n
+          "
+        />
+      </tui-textfield>
 
       <tui-textfield class="input">
         <label tuiLabel>{{ 'Path' | i18n }}*</label>
@@ -99,7 +120,9 @@ export interface CifsResult {
     TuiButton,
     TuiButtonLoading,
     TuiInput,
+    TuiInputNumber,
     TuiPassword,
+    TuiTooltip,
     TuiError,
     TuiIcon,
     i18nPipe,
@@ -125,6 +148,7 @@ export class CifsComponent {
       ],
       nonNullable: true,
     }),
+    port: new FormControl<number | null>(null),
     path: new FormControl('', {
       validators: [Validators.required],
       nonNullable: true,
@@ -144,9 +168,13 @@ export class CifsComponent {
     this.connecting.set(true)
 
     try {
-      const diskInfo = await this.api.rpc.setup.cifs.verify({
+      const cifs = {
         ...this.form.getRawValue(),
-        path: normalizeCifsPath(this.form.getRawValue().path),
+        port: this.form.getRawValue().port ?? undefined,
+      }
+      const diskInfo = await this.api.rpc.setup.cifs.verify({
+        ...cifs,
+        path: normalizeCifsPath(cifs.path),
         password: this.form.value.password
           ? String(this.form.value.password)
           : null,
@@ -158,7 +186,7 @@ export class CifsComponent {
       }))
 
       this.context.completeWith({
-        cifs: { ...this.form.getRawValue() },
+        cifs,
         servers,
       })
     } catch (e) {

@@ -589,6 +589,7 @@ mod tests {
         use crate::disk::mount::filesystem::cifs::Cifs;
         let filesystem = Cifs {
             hostname: crate::shared_volumes::SharedVolumeId::new().to_string(),
+            port: None,
             path: "/share".into(),
             username: "user".into(),
             password: Some("private".into()),

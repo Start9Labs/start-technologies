@@ -292,6 +292,9 @@ pub struct UpdateCifsTargetParams {
     pub id: BackupTargetId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(long, help = "help.arg.cifs-port")]
+    #[serde(default)]
+    pub port: Option<u16>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -344,6 +347,7 @@ fn update_cifs_definition(
     UpdateCifsTargetParams {
         id,
         hostname,
+        port,
         path,
         username,
         password,
@@ -359,6 +363,7 @@ fn update_cifs_definition(
     credentials.update_password(password);
     let (source, credentials) = source::prepare_cifs_source(Cifs {
         hostname,
+        port,
         path,
         username,
         password: credentials.password,

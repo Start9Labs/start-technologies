@@ -60,10 +60,10 @@ async fn resolve_hostname(hostname: &str) -> Result<IpAddr, Error> {
     .await
 }
 
-pub(crate) async fn reachable(hostname: &str) -> bool {
+pub(crate) async fn reachable(hostname: &str, port: Option<u16>) -> bool {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let address = resolve_hostname(hostname).await?;
-        tokio::net::TcpStream::connect((address, SMB_PORT))
+        tokio::net::TcpStream::connect((address, port.unwrap_or(SMB_PORT)))
             .await
             .map_err(|error| Error::new(error, crate::ErrorKind::Network))?;
         Ok::<_, Error>(())
@@ -73,20 +73,25 @@ pub(crate) async fn reachable(hostname: &str) -> bool {
 }
 
 pub(crate) async fn locations_overlap(
-    source: (&str, &Path),
-    destination: (&str, &Path),
+    (source_host, source_port, source_path): (&str, Option<u16>, &Path),
+    (destination_host, destination_port, destination_path): (&str, Option<u16>, &Path),
 ) -> Result<bool, Error> {
-    let source_path = crate::util::io::case_folded(source.1);
-    let destination_path = crate::util::io::case_folded(destination.1);
-    if !crate::util::io::paths_overlap(&source_path, &destination_path) {
+    if source_port.unwrap_or(SMB_PORT) != destination_port.unwrap_or(SMB_PORT)
+        || !crate::util::io::paths_overlap(
+            &crate::util::io::case_folded(source_path),
+            &crate::util::io::case_folded(destination_path),
+        )
+    {
         return Ok(false);
     }
-    if source.0.eq_ignore_ascii_case(destination.0) {
+    if source_host.eq_ignore_ascii_case(destination_host) {
         return Ok(true);
     }
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let (source, destination) =
-            tokio::try_join!(resolve_hostname(source.0), resolve_hostname(destination.0))?;
+        let (source, destination) = tokio::try_join!(
+            resolve_hostname(source_host),
+            resolve_hostname(destination_host)
+        )?;
         Ok(source.to_canonical() == destination.to_canonical())
     })
     .await
@@ -114,32 +119,6 @@ async fn resolve_dns_or_netbios(
             crate::ErrorKind::Network,
         )
     })
-}
-
-#[instrument(skip_all)]
-pub async fn mount_cifs(
-    hostname: &str,
-    path: impl AsRef<Path>,
-    username: &str,
-    password: Option<&str>,
-    mountpoint: impl AsRef<Path>,
-    mount_type: MountType,
-) -> Result<(), Error> {
-    let source = Cifs {
-        hostname: hostname.into(),
-        path: path.as_ref().into(),
-        username: username.into(),
-        password: password.map(str::to_owned),
-    };
-    source
-        .mount_with_options(
-            mountpoint.as_ref(),
-            &format!(
-                "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,nobrl,noserverino,{}",
-                access_options(mount_type)
-            ),
-        )
-        .await
 }
 
 fn cache_mode(mount_type: MountType) -> &'static str {
@@ -174,6 +153,7 @@ mod tests {
     fn filesystem_debug_omits_credentials_without_changing_serialization() {
         let cifs = Cifs {
             hostname: "nas.invalid".into(),
+            port: None,
             path: "backup".into(),
             username: "sensitive username".into(),
             password: Some("sensitive password".into()),
@@ -183,6 +163,7 @@ mod tests {
         assert!(!text.contains("password"));
         let value = serde_json::to_value(&cifs).unwrap();
         assert_eq!(value["username"], "sensitive username");
+        assert!(value.get("port").is_none());
         assert_eq!(value["password"], "sensitive password");
     }
 
@@ -197,24 +178,35 @@ mod tests {
             ("/share", "/other-share", false),
         ] {
             assert_eq!(
-                locations_overlap(("NAS", Path::new(source)), ("nas", Path::new(destination)))
-                    .await
-                    .unwrap(),
+                locations_overlap(
+                    ("NAS", None, Path::new(source)),
+                    ("nas", None, Path::new(destination))
+                )
+                .await
+                .unwrap(),
                 expected
             );
         }
         assert!(
             locations_overlap(
-                ("2001:0db8:0:0:0:0:0:10", Path::new("/share")),
-                ("2001:db8::10", Path::new("/share/backups"))
+                ("2001:0db8:0:0:0:0:0:10", None, Path::new("/share")),
+                ("2001:db8::10", Some(445), Path::new("/share/backups"))
             )
             .await
             .unwrap()
         );
         assert!(
             !locations_overlap(
-                ("192.0.2.1", Path::new("/share")),
-                ("192.0.2.2", Path::new("/share/backups"))
+                ("192.0.2.1", None, Path::new("/share")),
+                ("192.0.2.2", None, Path::new("/share/backups"))
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !locations_overlap(
+                ("nas", Some(4445), Path::new("/share")),
+                ("nas", None, Path::new("/share/backups"))
             )
             .await
             .unwrap()
@@ -236,6 +228,7 @@ mod tests {
         fn definition(hostname: &str, path: &str) -> SharedCifs {
             SharedCifs(Cifs {
                 hostname: hostname.into(),
+                port: None,
                 path: path.into(),
                 username: "start9".into(),
                 password: Some("fixture-only".into()),
@@ -406,16 +399,18 @@ mod tests {
 
     #[test]
     fn invalid_sources_are_rejected_before_network_access() {
-        for (hostname, path, password) in [
-            ("", "/share", None),
-            ("//nas", "/share", None),
-            ("nas", "/", None),
-            ("nas", "/share/../other", None),
-            ("nas", "/share\0", None),
-            ("nas", "/share", Some("secret\0")),
+        for (hostname, port, path, password) in [
+            ("", None, "/share", None),
+            ("//nas", None, "/share", None),
+            ("nas", Some(0), "/share", None),
+            ("nas", None, "/", None),
+            ("nas", None, "/share/../other", None),
+            ("nas", None, "/share\0", None),
+            ("nas", None, "/share", Some("secret\0")),
         ] {
             let error = Cifs {
                 hostname: hostname.into(),
+                port,
                 path: path.into(),
                 username: "guest".into(),
                 password: password.map(str::to_owned),
@@ -428,6 +423,7 @@ mod tests {
         assert!(
             Cifs {
                 hostname: "nas.lan".into(),
+                port: Some(4445),
                 path: "/Family Photos/albums".into(),
                 username: "".into(),
                 password: None
@@ -441,6 +437,7 @@ mod tests {
     async fn mountability_checks_validate_before_reserving_or_mounting_a_source() {
         let error = Cifs {
             hostname: "//invalid".into(),
+            port: None,
             path: "/share".into(),
             username: "user".into(),
             password: None,
@@ -455,6 +452,7 @@ mod tests {
     async fn temporary_mount_identity_includes_credentials_and_runtime_policy() {
         let mut source = Cifs {
             hostname: "nas.lan".into(),
+            port: None,
             path: "/share".into(),
             username: "alice".into(),
             password: Some("secret".into()),
@@ -476,6 +474,7 @@ mod tests {
     async fn mount_identity_preserves_read_caching_and_isolates_uncached_backup_writes() {
         let source = Cifs {
             hostname: "nas.lan".into(),
+            port: None,
             path: "/share".into(),
             username: "reader".into(),
             password: Some("secret".into()),
@@ -593,6 +592,9 @@ mod tests {
 pub struct Cifs {
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(long, help = "help.arg.cifs-port")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -636,6 +638,7 @@ impl std::fmt::Debug for Cifs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Cifs")
             .field("hostname", &self.hostname)
+            .field("port", &self.port)
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
@@ -647,6 +650,7 @@ impl Cifs {
         let path = self.path.as_os_str().as_encoded_bytes();
         if self.hostname.trim().is_empty()
             || self.hostname.contains(['/', '\\', '\0'])
+            || self.port == Some(0)
             || path.contains(&0)
             || !self
                 .path
@@ -685,7 +689,10 @@ impl Cifs {
             ))
             .arg(mountpoint)
             .arg("-o")
-            .arg(options)
+            .arg(match self.port {
+                Some(port) => format!("{options},port={port}"),
+                None => options.to_owned(),
+            })
             .invoke(crate::ErrorKind::Filesystem)
             .await?;
         Ok(())
@@ -704,13 +711,12 @@ impl FileSystem for Cifs {
         mountpoint: P,
         mount_type: MountType,
     ) -> Result<(), Error> {
-        mount_cifs(
-            &self.hostname,
-            &self.path,
-            &self.username,
-            self.password.as_ref().map(|p| p.as_str()),
-            mountpoint,
-            mount_type,
+        self.mount_with_options(
+            mountpoint.as_ref(),
+            &format!(
+                "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,nobrl,noserverino,{}",
+                access_options(mount_type)
+            ),
         )
         .await
     }

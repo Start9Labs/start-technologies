@@ -81,6 +81,9 @@ pub fn cifs<C: Context>() -> ParentHandler<C> {
 pub struct CifsAddParams {
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(long, help = "help.arg.cifs-port")]
+    #[serde(default)]
+    pub port: Option<u16>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -103,6 +106,7 @@ pub async fn add(
     ctx: RpcContext,
     CifsAddParams {
         hostname,
+        port,
         path,
         username,
         password,
@@ -110,6 +114,7 @@ pub async fn add(
 ) -> Result<KeyVal<BackupTargetId, BackupTarget>, Error> {
     let cifs = Cifs {
         hostname,
+        port,
         path,
         username,
         password,
@@ -146,6 +151,9 @@ pub struct CifsUpdateParams {
     pub id: BackupTargetId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(long, help = "help.arg.cifs-port")]
+    #[serde(default)]
+    pub port: Option<u16>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -169,6 +177,7 @@ pub async fn update(
     CifsUpdateParams {
         id,
         hostname,
+        port,
         path,
         username,
         password,
@@ -177,6 +186,7 @@ pub async fn update(
     catalog::ensure_cifs(&ctx.db.peek().await, &id)?;
     let cifs = Cifs {
         hostname,
+        port,
         path,
         username,
         password,
@@ -217,6 +227,7 @@ fn legacy_replacement(id: BackupTargetId, cifs: Cifs) -> catalog::UpdateCifsTarg
     catalog::UpdateCifsTargetParams {
         id,
         hostname: cifs.hostname,
+        port: cifs.port,
         path: cifs.path,
         username: cifs.username,
         password: Some(cifs.password.unwrap_or_default()),
@@ -258,6 +269,7 @@ mod tests {
                 id.clone(),
                 Cifs {
                     hostname: "nas.local".into(),
+                    port: None,
                     path: "/share".into(),
                     username: "owner".into(),
                     password: password.map(str::to_owned),

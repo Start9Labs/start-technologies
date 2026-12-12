@@ -491,6 +491,7 @@ fn invalid_historical_connections_migrate_as_intent_instead_of_blocking_boot() {
         .unwrap()
         .ser(&Cifs {
             hostname: "invalid/hostname".into(),
+            port: None,
             path: "../share".into(),
             username: "family".into(),
             password: Some("private-password".into()),

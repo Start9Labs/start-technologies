@@ -426,6 +426,8 @@ pub fn cifs<C: Context>() -> ParentHandler<C> {
 #[serde(rename_all = "camelCase")]
 pub struct VerifyCifsParams {
     hostname: String,
+    #[serde(default)]
+    port: Option<u16>,
     path: PathBuf,
     username: String,
     password: Option<PasswordType>,
@@ -438,6 +440,7 @@ pub async fn verify_cifs(
     ctx: SetupContext,
     VerifyCifsParams {
         hostname,
+        port,
         path,
         username,
         password,
@@ -449,6 +452,7 @@ pub async fn verify_cifs(
     let guard = TmpMountGuard::mount(
         &Cifs {
             hostname,
+            port,
             path,
             username,
             password,
@@ -751,6 +755,7 @@ pub(crate) mod test {
                 recovery_source: Some(RecoverySource::Backup {
                     target: BackupTargetFS::Cifs(Cifs {
                         hostname: "nas.invalid".into(),
+                        port: None,
                         path: "backup".into(),
                         username: "user".into(),
                         password: None,
@@ -777,6 +782,7 @@ pub(crate) mod test {
             context,
             VerifyCifsParams {
                 hostname: "nas.invalid".into(),
+                port: None,
                 path: "backup".into(),
                 username: "user".into(),
                 password: Some(PasswordType::EncryptedWire(password)),

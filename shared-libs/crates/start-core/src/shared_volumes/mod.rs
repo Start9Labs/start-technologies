@@ -99,6 +99,8 @@ pub enum SharedVolumeSource {
     },
     Cifs {
         hostname: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
         path: PathBuf,
         #[serde(default)]
         username: String,
@@ -609,6 +611,9 @@ pub struct UpdateCifsSharedVolumeParams {
     pub id: SharedVolumeId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    #[arg(long, help = "help.arg.cifs-port")]
+    #[serde(default)]
+    pub port: Option<u16>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -656,6 +661,7 @@ pub async fn update_cifs(
     UpdateCifsSharedVolumeParams {
         id,
         hostname,
+        port,
         path,
         username,
         password,
@@ -685,6 +691,7 @@ pub async fn update_cifs(
             credentials.update_password(password);
             let (source, credentials) = source::prepare_cifs_source(Cifs {
                 hostname,
+                port,
                 path,
                 username,
                 password: credentials.password,

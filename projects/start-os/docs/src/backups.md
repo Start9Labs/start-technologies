@@ -33,7 +33,7 @@ To add a target, select **Add** and choose a type:
 
 Stored CIFS targets and their credentials are carried forward automatically when upgrading.
 
-Select a target's settings button to open **Manage**, where you can see its details, rename it and remove it. For a CIFS share you can also update the hostname, path, username and password; leave the password blank to keep it. Changes apply when you **Save**.
+Select a target's settings button to open **Manage**, where you can see its details, rename it and remove it. For a CIFS share you can also update the hostname, port, path, username and password; leave the password blank to keep it. Changes apply when you **Save**.
 
 Removing an external drive or CIFS share target leaves its backups on the drive or share. A local folder target is deleted together with every backup in it, so its **Delete** button asks you to type the target's name to confirm.
 
@@ -358,7 +358,7 @@ A CIFS share sends your encrypted backup over the LAN to a shared folder on anot
 
 #### Step 2. Add It in StartOS
 
-The **Hostname** field accepts an IP address, a DNS name containing a dot (such as `nas.home.arpa`), a `.local` mDNS name, or a bare NetBIOS computer name. For DNS, enter the full name rather than a bare name such as `nas`.
+The **Hostname** field accepts an IP address, a DNS name containing a dot (such as `nas.home.arpa`), a `.local` mDNS name, or a bare NetBIOS computer name. For DNS, enter the full name rather than a bare name such as `nas`. Leave **Port** blank to use 445, the standard SMB port; fill it in when the share listens on another port, such as `4445` for the Samba service on another StartOS server.
 
 1. In **System → Backup Targets**, select **Add**, then **CIFS share**.
 

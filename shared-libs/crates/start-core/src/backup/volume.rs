@@ -176,9 +176,15 @@ async fn source_overlaps_target(
 ) -> Result<bool, Error> {
     Ok(match (source, destination) {
         (
-            SharedVolumeSource::Cifs { hostname, path, .. },
+            SharedVolumeSource::Cifs {
+                hostname,
+                port,
+                path,
+                ..
+            },
             SharedVolumeSource::Cifs {
                 hostname: target_hostname,
+                port: target_port,
                 path: target_path,
                 ..
             },
@@ -187,8 +193,8 @@ async fn source_overlaps_target(
                 .join(target_path)
                 .join(encrypted_relative_path);
             crate::disk::mount::filesystem::cifs::locations_overlap(
-                (hostname, path),
-                (target_hostname, &target_path),
+                (hostname, *port, path),
+                (target_hostname, *target_port, &target_path),
             )
             .await?
         }

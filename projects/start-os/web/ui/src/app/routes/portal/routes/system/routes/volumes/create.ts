@@ -113,6 +113,18 @@ function cifsFields(i18n: i18nPipe) {
       required: true,
       default: null,
     }),
+    port: ISB.Value.number({
+      name: i18n.transform('Port'),
+      description: i18n.transform(
+        'Optional. Leave blank to use 445, the standard SMB port.',
+      ),
+      placeholder: '445',
+      required: false,
+      default: null,
+      min: 1,
+      max: 65535,
+      integer: true,
+    }),
     path: ISB.Value.text({
       name: i18n.transform('Path'),
       description: i18n.transform(
@@ -149,12 +161,14 @@ export const diskSource = (
 
 export const cifsSource = ({
   hostname,
+  port,
   path,
   username,
   password,
 }: ReturnType<typeof cifsSpec>['_TYPE']): Source => ({
   kind: 'cifs',
   hostname,
+  port: port ?? undefined,
   path,
   username: username || '',
   password,
