@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chacha20::Key;
+use confined_fs::Dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -13,8 +14,8 @@ use crate::util::hex;
 
 const OBJECT_ROOTS: [&str; 2] = ["contents", "dirents"];
 
-/// The format-1 file holding a block or directory bucket.
-pub(crate) fn object_path(data: &Path, key: &Key, object: RecordKey) -> Option<PathBuf> {
+/// The format-1 file holding a block or directory bucket, relative to the store.
+pub(crate) fn object_path(key: &Key, object: RecordKey) -> Option<PathBuf> {
     let mut hash = Sha256::new();
     hash.update(key.as_slice());
     let root = match object {
@@ -35,30 +36,31 @@ pub(crate) fn object_path(data: &Path, key: &Key, object: RecordKey) -> Option<P
     };
     let hash = hash.finalize();
     Some(
-        data.join(root)
+        Path::new(root)
             .join(hex(&hash[..2]))
             .join(hex(&hash[2..16])),
     )
 }
 
 /// Removes a format-1 shard directory and any objects left in it.
-fn remove_shard(shard: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir(shard) {
+fn remove_shard(data: &Dir, shard: &Path) -> std::io::Result<()> {
+    match data.remove_dir(shard) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => std::fs::remove_dir_all(shard),
+        Err(_) => data.remove_dir_all(shard),
         Ok(()) => Ok(()),
     }
 }
 
 /// Best-effort removal of the format-1 object directories.
-pub(crate) fn remove_object_trees(data: &Path) {
+pub(crate) fn remove_object_trees(data: &Dir) {
     let shards = Mutex::new(Vec::new());
     for root in OBJECT_ROOTS {
-        match std::fs::read_dir(data.join(root)) {
-            Ok(entries) => shards
-                .lock()
-                .unwrap()
-                .extend(entries.flatten().map(|entry| entry.path())),
+        match data.read_dir(root) {
+            Ok(entries) => shards.lock().unwrap().extend(
+                entries
+                    .into_iter()
+                    .map(|entry| Path::new(root).join(entry.name)),
+            ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => ::log::warn!("cannot list retired {root} objects: {error}"),
         }
@@ -69,14 +71,14 @@ pub(crate) fn remove_object_trees(data: &Path) {
                 let Some(shard) = shards.lock().unwrap().pop() else {
                     break;
                 };
-                if let Err(error) = remove_shard(&shard) {
+                if let Err(error) = remove_shard(data, &shard) {
                     ::log::warn!("cannot remove retired objects in {shard:?}: {error}");
                 }
             });
         }
     });
     for root in OBJECT_ROOTS {
-        match std::fs::remove_dir(data.join(root)) {
+        match data.remove_dir(root) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 ::log::warn!("cannot remove retired {root} directory: {error}")
             }
@@ -133,9 +135,8 @@ pub(crate) fn fixture(destination: &Path) {
 }
 
 impl Source {
-    pub fn load(data: &Path, key: &Key) -> BkfsResult<Self> {
-        let dir = data.join("segments");
-        let checkpoint = match std::fs::read(dir.join(seglog::INDEX_CACHE_NAME)) {
+    pub fn load(segments: &Dir, key: &Key) -> BkfsResult<Self> {
+        let checkpoint = match segments.read(seglog::INDEX_CACHE_NAME) {
             Ok(bytes) => crate::vault::open_legacy(&bytes, key)
                 .and_then(|plain| {
                     crate::serde::decode::<Checkpoint>(&plain, crate::serde::data_config())
@@ -153,7 +154,7 @@ impl Source {
             winning: HashMap::new(),
         };
         if let Some(checkpoint) = checkpoint {
-            if checkpoint.version == 1 && checkpoint.segments == seglog::list_segments(&dir)? {
+            if checkpoint.version == 1 && checkpoint.segments == seglog::list_segments(segments)? {
                 source.references.extend(
                     checkpoint
                         .index

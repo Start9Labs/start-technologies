@@ -6,6 +6,8 @@ S9PK is the package format for StartOS services. Version 2 uses a merkle archive
 
 S9PK files begin with a 3-byte header: `0x3b 0x3b 0x02` (magic bytes + version 2).
 
+Version 1 (`0x3b 0x3b 0x01`) is accepted only by the 0.3.5 migration, which converts packages that server installed, and by `start-cli s9pk convert`, which re-signs its output with the developer's key. Every other reader rejects it: the v1 signature does not cover the table of contents, and any Ed25519ph `s9pk` signature over a v2 root also verifies as a v1 signature.
+
 The embedded Ed25519ph signature uses context `s9pk` and signs the 32-byte BLAKE3 Merkle root followed by its exact unsigned 64-bit big-endian root TOC bound. Readers always verify the embedded signature, including when no external commitment is supplied.
 
 ## Supplemental signatures (v2)
@@ -36,7 +38,7 @@ Signature collections share the `sign::SignatureMap` BTreeMap alias and serializ
 
 Sideload requests carry a default-empty `signatures` map from DER64 public keys to DER64 signatures, matching the registry's wire format. The browser retains the last trailer signature for each public key; the CLI forwards the local reader's verified map. The backend verifies every submitted signature against the uploaded archive's own commitment and signing context, rejecting invalid signatures. The embedded signature remains mandatory and independently verified. Header loading and install progress do not wait for the trailer.
 
-Package install and sideload accept the same optional `acceptSigners` policy as OS updates, for example `{ "any": [{ "signer": "<DER Base64 key>" }] }`. Server trust and supplied policy both apply. Omission or null preserves the server's policy; an empty `any` rejects installation. A one-install trust override leaves cryptographic verification and supplied pins in force. Legacy v1 sideload policy checks the original verified signer before conversion.
+Package install and sideload accept the same optional `acceptSigners` policy as OS updates, for example `{ "any": [{ "signer": "<DER Base64 key>" }] }`. Server trust and supplied policy both apply. Omission or null preserves the server's policy; an empty `any` rejects installation. A one-install trust override leaves cryptographic verification and supplied pins in force.
 
 ## Archive Structure
 

@@ -979,7 +979,7 @@ cmd_pre_check() {
     if [ "$KIND" = os ]; then
         local docs_tag="${PROJECT}/v${VERSION}" docs_src total good
         docs_src="$REPO_ROOT/projects/start-os/docs/src"
-        if grep -rqF "releases/latest" "$docs_src" 2>/dev/null; then
+        if grep -rqF "${REPO}/releases/latest" "$docs_src" 2>/dev/null; then
             >&2 echo "  ✗ start-os docs still link to releases/latest — pin to https://github.com/${REPO}/releases/tag/${docs_tag}"
             errors=1
         fi

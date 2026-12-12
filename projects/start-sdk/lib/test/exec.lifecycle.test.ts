@@ -28,8 +28,8 @@ function fakeChild(mode = 'fast') {
       void outputClosed.then(() => child.emit('close', code, signal))
     } else {
       setImmediate(() => {
-        child.stdout.emit('data', 'tail')
-        child.stderr.emit('data', 'diagnostic')
+        child.stdout.emit('data', Buffer.from('tail'))
+        child.stderr.emit('data', Buffer.from('diagnostic'))
         child.emit('close', code, signal)
       })
     }

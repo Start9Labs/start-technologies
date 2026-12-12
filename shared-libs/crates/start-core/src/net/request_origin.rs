@@ -6,7 +6,7 @@ use http::Extensions;
 
 use crate::GatewayId;
 use crate::net::gateway::GatewayInfo;
-use crate::net::utils::{is_internal_ip, is_private_client};
+use crate::net::utils::{is_internal_ip, is_private_client, on_container_bridge};
 use crate::net::web_server::TcpMetadata;
 use crate::util::GeneralBoxedGuard;
 use crate::util::sync::SyncMutex;
@@ -52,8 +52,12 @@ impl RequestOrigin {
         }
     }
 
+    /// A connection from the host or a container to one of the host's internal addresses.
     pub fn is_internal(&self) -> bool {
-        !self.public && self.local_ip.is_some_and(is_internal_ip)
+        self.local_ip.is_some_and(is_internal_ip)
+            && self
+                .peer_ip
+                .is_some_and(|peer| peer.is_loopback() || on_container_bridge(peer))
     }
 
     pub fn from_extensions(extensions: &Extensions) -> Self {
@@ -113,6 +117,25 @@ mod tests {
             let origin = RequestOrigin::from_connection(Some(&tcp), Some(&gateway));
             assert_eq!(origin.public, public, "{peer}");
             assert_eq!(origin.gateway, Some("eth0".parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn internal_requires_a_host_or_container_peer() {
+        for (peer, local, internal) in [
+            ("10.0.3.5:1234", "10.0.3.1:443", true),
+            ("[fd00:3::5]:1234", "[fd00:3::1]:443", true),
+            ("127.0.0.1:1234", "127.0.0.1:443", true),
+            ("192.168.1.7:1234", "10.0.3.1:443", false),
+            ("[fd10::7]:1234", "[fd00:3::1]:443", false),
+            ("10.0.3.5:1234", "192.168.1.2:443", false),
+        ] {
+            let tcp = TcpMetadata {
+                peer_addr: peer.parse().unwrap(),
+                local_addr: local.parse().unwrap(),
+            };
+            let origin = RequestOrigin::from_connection(Some(&tcp), None);
+            assert_eq!(origin.is_internal(), internal, "{peer} -> {local}");
         }
     }
 

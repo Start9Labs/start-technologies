@@ -238,7 +238,9 @@ cat > "${FILES_DIR}/lib/upgrade/keep.d/startwrt" << 'KEEPEOF'
 # boot regardless; keeping it just spares one dnsmasq reload after sysupgrade.
 /etc/startwrt/dhcp-fingerprint.sh
 # Per-device IPv6 address history (same atomic-write pattern) — the stability
-# evidence the ipv6_tracker's election needs across reboots.
+# evidence the ipv6_tracker's election needs across reboots — and the history
+# earlier releases kept under bare addresses, which a downgrade reads.
+/etc/startwrt/ipv6_addresses.json
 /etc/startwrt/ipv6_neighbors.json
 # The persistent system log (system.log_file) and its rotated half.
 /var/log/

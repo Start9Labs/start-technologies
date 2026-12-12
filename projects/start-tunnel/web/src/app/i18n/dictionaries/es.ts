@@ -144,7 +144,10 @@ const es: Record<number, string> = {
   139: "Esta conexión se firmó para otro punto de conexión",
   140: "El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo",
   141: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
-  142: 'Pasar las direcciones de los dispositivos al servidor DNS',
+  142: 'Rotar claves',
+  143: '¿Rotar claves?',
+  144: 'Todos los pares se desconectan brevemente mientras StartTunnel aplica el cambio. Este dispositivo seguirá desconectado hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
+  145: 'Pasar las direcciones de los dispositivos al servidor DNS',
 }
 
 export default es

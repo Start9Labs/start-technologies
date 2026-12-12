@@ -183,7 +183,6 @@ export type PackageIdInput = z.input<typeof schemas.PackageId>
 export type PackageVersionCount = z.output<typeof schemas.PackageVersionCount>
 export type PluginId = z.output<typeof schemas.PluginId>
 export type PreDownloadAlertWhen = z.output<typeof schemas.PreDownloadAlertWhen>
-export type ReaderParamsInput = z.input<typeof schemas.ReaderParams>
 
 /**
  * A registry asset with a caller-selected commitment representation.
@@ -208,6 +207,7 @@ export type RemoveVersionParamsInput = z.input<
  * JSON Patch 'replace' operation representation
  */
 export type ReplaceOperation = z.output<typeof schemas.ReplaceOperation>
+export type RequesterParamsInput = z.input<typeof schemas.RequesterParams>
 
 /**
  * One subtree kept, with patterns and depth relative to the dumped or subscribed subtree.
@@ -333,6 +333,10 @@ export type RegistryInfo = z.output<typeof schemas.RegistryInfo>
  */
 export type DiffPatch = z.output<typeof schemas.DiffPatch>
 export type OsIndex = z.output<typeof schemas.OsIndex>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
 export type GetPackageResponse = z.output<typeof schemas.GetPackageResponse>
 export type GetPackageResponseFull = z.output<

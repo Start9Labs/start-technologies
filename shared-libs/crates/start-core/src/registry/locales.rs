@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::PackageId;
 use crate::prelude::*;
-use crate::registry::package::index::Reader;
+use crate::registry::package::index::Requester;
 use crate::registry::{FullIndex, RegistryDatabase};
 use crate::util::future::NonDetachingJoinHandle;
 
@@ -37,12 +37,12 @@ impl IndexLocales {
     pub fn visible_to(
         &self,
         db: &Model<RegistryDatabase>,
-        reader: Option<&Reader>,
+        requester: Option<&Requester>,
     ) -> Result<BTreeSet<&str>, Error> {
         let packages = db.as_index().as_package();
         let mut visible: BTreeSet<&str> = self.unpackaged.iter().map(|l| &**l).collect();
         for (id, languages) in &self.packages {
-            if packages.visible_package(id, reader)?.is_some() {
+            if packages.visible_package(id, requester)?.is_some() {
                 visible.extend(languages.iter().map(|l| &**l));
             }
         }

@@ -39,7 +39,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
 })
 ```
 
-On each run the reconciler diffs entries by `id` and a `configHash` of their structural fields (`imageId`, `sharedRun`, `name`, `mounts`, `exec`, `requires`, and `ready`'s `display`/`gracePeriod`):
+On each run the reconciler diffs entries by `id` and a `configHash` of their structural fields (`imageId`, `sharedRun`, `layers`, `persist`, `name`, `mounts`, `exec`, `requires`, and `ready`'s `display`/`gracePeriod`):
 
 - **absent → present** — start the new daemon
 - **present → absent** — stop the removed daemon

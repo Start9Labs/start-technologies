@@ -48,6 +48,27 @@ pub struct Manifest {
 rpc_toolkit::reflect_ts!(Manifest);
 rpc_toolkit::ts_export!(Manifest, namespaces = [""]);
 impl Manifest {
+    /// Fails unless this manifest declares exactly the requested package and version.
+    /// A trusted signature establishes neither.
+    pub fn ensure_identity(&self, id: &PackageId, version: &VersionString) -> Result<(), Error> {
+        if &self.id == id && &self.version == version {
+            return Ok(());
+        }
+        Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "s9pk.manifest.identity-mismatch",
+                    id = id,
+                    version = version,
+                    actual_id = self.id,
+                    actual_version = self.version
+                )
+            ),
+            ErrorKind::ValidateS9pk,
+        ))
+    }
+
     pub fn validate_for<'a, T: Clone>(
         &self,
         arch: Option<&str>,
@@ -487,9 +508,9 @@ fn locale_resolution_prefers_requested_then_declared_default() {
     );
 }
 
-#[test]
-fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
-    let manifest: Manifest = serde_json::from_value(serde_json::json!({
+#[cfg(test)]
+fn cross_arch_manifest() -> Manifest {
+    serde_json::from_value(serde_json::json!({
         "id": "test",
         "version": "1.0.0:0",
         "canMigrateTo": "*",
@@ -527,7 +548,34 @@ fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
             "arch": ["aarch64"]
         }
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn identity_requires_the_requested_id_and_version() {
+    let manifest = cross_arch_manifest();
+    let id: PackageId = "test".parse().unwrap();
+    let version: VersionString = "1.0.0:0".parse().unwrap();
+    manifest.ensure_identity(&id, &version).unwrap();
+
+    let other_id: PackageId = "other".parse().unwrap();
+    for (id, version) in [
+        (&other_id, version.clone()),
+        (&id, "1.0.1:0".parse().unwrap()),
+        (&id, "1.0.0:1".parse().unwrap()),
+        (&id, "#knots:1.0.0:0".parse().unwrap()),
+    ] {
+        let err = manifest.ensure_identity(id, &version).unwrap_err();
+        assert!(
+            matches!(err.kind, ErrorKind::ValidateS9pk),
+            "{id} {version}"
+        );
+    }
+}
+
+#[test]
+fn legacy_emulation_uses_the_image_kept_in_a_cross_arch_backup() {
+    let manifest = cross_arch_manifest();
     let image = manifest.images.values().next().unwrap();
     assert!(image.emulate_missing);
     let serialized = serde_json::to_value(image).unwrap();

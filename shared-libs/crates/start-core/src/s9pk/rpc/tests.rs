@@ -132,11 +132,9 @@ async fn add_image_resigns_with_workspace_key_and_preserves_original_on_key_fail
     assert!(!original.as_manifest().images.contains_key(&image_id));
 
     let invalid_path = workspace.join("stale-signature.s9pk");
-    let mut stale = super::super::load(
-        MultiCursorFile::from(open_file(&original_path).await.unwrap()),
-        || panic!("V2 loading must not request a signing key"),
-        None,
-    )
+    let mut stale = super::super::load(MultiCursorFile::from(
+        open_file(&original_path).await.unwrap(),
+    ))
     .await
     .unwrap();
     stale.as_manifest_mut().metadata.title = "Changed without re-signing".into();

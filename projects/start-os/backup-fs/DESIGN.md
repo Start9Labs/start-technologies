@@ -133,19 +133,20 @@ In-place segment replacements sync their temporary data before rename, then sync
 the containing directory.
 
 Format-1 block and bucket files referenced by a live inode are then read in
-parallel, resealed as records, and appended to segments. Each committed batch
-of at most 64 MiB deletes its source files; a retry resumes from the committed
-index, deleting already-moved sources without rereading them. Space exhaustion
-retries with smaller batches, so staging needs room for one batch and metadata,
-not a second complete copy. Objects no live inode refers to are not adopted;
+parallel, resealed as records, and appended to segments. When a batch reaches
+64 MiB of appended frames, migration commits it and deletes its source files.
+A retry resumes from the committed index without rereading already-moved
+sources. Space exhaustion retries with smaller batches, so staging needs room
+for one batch and metadata, not a second complete copy. Objects no live inode refers to are not adopted;
 the format-1 object directories are removed after the last batch. Migration
 reads and rewrites each referenced object once and may be slow on a large or
 remote target.
 
-Unreadable blobs remain unreadable: their bytes move into segments as failing
-references, and known references to unreadable frames remain failing references.
-Healthy data can still migrate. Filesystem I/O failures retain the pending
-marker. Migration cannot prove the provenance of legacy data or revoke
+Unreadable objects and known unreadable frames remain unreadable. Corrupt
+blobs retain their bytes; links and other non-regular entries at object paths
+leave failing references without supplying bytes. Healthy data can still migrate.
+Linked parent directories and other backing I/O failures retain the pending
+marker for retry. Migration cannot prove the provenance of legacy data or revoke
 previously captured weak key wraps and the unchanged credentials they protect.
 
 ## Conversion discovery and progress

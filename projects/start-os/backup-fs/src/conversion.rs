@@ -1,8 +1,8 @@
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
 use backup_fs_protocol::FormatStatus;
+use confined_fs::Dir;
 
 use crate::error::BkfsResult;
 use crate::superblock;
@@ -14,12 +14,19 @@ mod tests;
 
 /// Reports unauthenticated discovery hints without opening or changing the store.
 pub fn inspect(data: &Path) -> BkfsResult<FormatStatus> {
-    if data.join(PENDING_HINT).try_exists()? {
+    let data = match Dir::open(data) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FormatStatus::Unknown)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if data.try_exists(PENDING_HINT)? {
         return Ok(FormatStatus::Interrupted);
     }
     let mut format = None;
-    for path in superblock::replica_paths(&data.join("superblock")) {
-        let file = match File::open(path) {
+    for path in superblock::replica_paths() {
+        let file = match data.open_file(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),

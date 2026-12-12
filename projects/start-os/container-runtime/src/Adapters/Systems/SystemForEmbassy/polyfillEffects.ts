@@ -10,6 +10,7 @@ import { DockerProcedureContainer } from './DockerProcedureContainer'
 import * as cp from 'child_process'
 import { Effects } from '../../../Models/Effects'
 import { Mounts } from '@start9labs/start-sdk/lib/mainFn/Mounts'
+import { Volume as SdkVolume } from '@start9labs/start-sdk/lib/util/Volume'
 export const execFile = promisify(cp.execFile)
 export const polyfillEffects = (
   effects: Effects,
@@ -167,7 +168,7 @@ export const polyfillEffects = (
           commands,
           {
             mounts: Mounts.of().mountVolume({
-              volumeId: input.volumeId,
+              volume: new SdkVolume(input.volumeId),
               subpath: null,
               mountpoint: '/drive',
               readonly: false,
@@ -204,7 +205,7 @@ export const polyfillEffects = (
           commands,
           {
             mounts: Mounts.of().mountVolume({
-              volumeId: input.volumeId,
+              volume: new SdkVolume(input.volumeId),
               subpath: null,
               mountpoint: '/drive',
               readonly: false,

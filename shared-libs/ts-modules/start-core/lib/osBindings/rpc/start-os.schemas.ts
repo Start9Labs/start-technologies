@@ -3955,6 +3955,10 @@ export const InstallParams: z.ZodObject<{
   id: typeof PackageId
   version: typeof Version
   /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: z.ZodDefault<z.ZodNullable<typeof literal_0>>
+  /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */
   trust: z.ZodDefault<z.ZodBoolean>
@@ -3963,6 +3967,16 @@ export const InstallParams: z.ZodObject<{
   registry: z.string(),
   id: PackageId,
   version: Version,
+  /**
+   * Root sighash of the registry asset to install. Unset installs the asset preferred for this device.
+   */
+  sighash: literal_0
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Root sighash of the registry asset to install. Unset installs the asset preferred for this device.',
+    }),
   /**
    * Accepts an untrusted signer without skipping signature or integrity verification.
    */

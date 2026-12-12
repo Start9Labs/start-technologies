@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{self, eyre};
+use confined_fs::{Dir, Kind};
 use futures::TryStreamExt;
 use nom::bytes::complete::{tag, take_till1};
 use nom::character::complete::multispace1;
@@ -22,6 +23,7 @@ use crate::disk::mount::guard::GenericMountGuard;
 use crate::hostname::ServerHostname;
 use crate::prelude::*;
 use crate::util::Invoke;
+use crate::util::io::blocking_fs;
 use crate::util::serde::IoFormat;
 
 #[cfg(test)]
@@ -75,15 +77,11 @@ rpc_toolkit::ts_export!(PartitionInfo, namespaces = [""]);
 /// on a mounted target. Scoped to `server_id` so a target shared by several
 /// servers only flags (and later deletes) this server's own legacy backup.
 pub async fn has_legacy_backup(mountpoint: impl AsRef<Path>, server_id: &str) -> bool {
-    tokio::fs::metadata(
-        mountpoint
-            .as_ref()
-            .join(super::LEGACY_BACKUP_DIR_NAME)
-            .join(server_id),
-    )
-    .await
-    .map(|m| m.is_dir())
-    .unwrap_or(false)
+    let root = mountpoint.as_ref().to_owned();
+    let legacy = Path::new(super::LEGACY_BACKUP_DIR_NAME).join(server_id);
+    blocking_fs(move || Dir::open(root)?.metadata(legacy))
+        .await
+        .is_ok_and(|m| m.kind == Kind::Dir)
 }
 
 /// `unencrypted-metadata.json` as stored on a backup target, and the only place
@@ -101,10 +99,12 @@ pub struct BackupUnencryptedMetadata {
     pub wrapped_key: Option<String>,
 }
 impl BackupUnencryptedMetadata {
+    pub const FILE_NAME: &str = "unencrypted-metadata.json";
+
     pub fn path(root: &Path, server_id: &str) -> PathBuf {
         root.join(super::BACKUP_DIR_NAME)
             .join(server_id)
-            .join("unencrypted-metadata.json")
+            .join(Self::FILE_NAME)
     }
 }
 
@@ -362,48 +362,77 @@ pub async fn pvscan() -> Result<BTreeMap<PathBuf, Option<InternedString>>, Error
 }
 
 /// Reads `StartOSBackupsV2` directly beneath the supplied root.
+/// Skips entries without confined regular metadata.
 pub async fn recovery_info(
     mountpoint: impl AsRef<Path>,
 ) -> Result<BTreeMap<String, StartOsRecoveryInfo>, Error> {
-    let backup_root = mountpoint.as_ref().join(super::BACKUP_DIR_NAME);
-    let mut res = BTreeMap::new();
-    if tokio::fs::metadata(&backup_root).await.is_ok() {
-        let mut dir = tokio::fs::read_dir(&backup_root).await?;
-        while let Some(entry) = dir.next_entry().await? {
-            let server_id = entry.file_name().to_string_lossy().into_owned();
-            let backup_unencrypted_metadata_path =
-                BackupUnencryptedMetadata::path(mountpoint.as_ref(), &server_id);
-            if tokio::fs::metadata(&backup_unencrypted_metadata_path)
-                .await
-                .is_ok()
-            {
-                let mut info: StartOsRecoveryInfo = IoFormat::Json
-                    .from_slice::<BackupUnencryptedMetadata>(
-                        &tokio::fs::read(&backup_unencrypted_metadata_path)
-                            .await
-                            .with_ctx(|_| {
-                                (
-                                    crate::ErrorKind::Filesystem,
-                                    backup_unencrypted_metadata_path.display().to_string(),
-                                )
-                            })?,
-                    )?
-                    .into();
-                info.format_status =
-                    match super::mount::filesystem::backupfs::inspect(&entry.path().join("crypt"))
-                        .await
-                    {
-                        Ok(status) => status,
-                        Err(error) => {
-                            tracing::debug!(?error, "backup format inspection failed");
-                            backup_fs_protocol::FormatStatus::Unknown
-                        }
-                    };
-                res.insert(server_id, info);
-            }
-        }
-    }
+    use std::io::ErrorKind as IoErrorKind;
 
+    let root = mountpoint.as_ref().to_owned();
+    let listing = blocking_fs(
+        move || match Dir::open(root)?.open_dir(super::BACKUP_DIR_NAME) {
+            Err(e) if e.kind() == IoErrorKind::NotFound => Ok(None),
+            backups => {
+                let backups = backups?;
+                Ok(Some((backups.read_dir("")?, backups)))
+            }
+        },
+    )
+    .await?;
+    let Some((entries, backups)) = listing else {
+        return Ok(BTreeMap::new());
+    };
+    let mut res = BTreeMap::new();
+    for entry in entries {
+        let (Kind::Dir, Ok(server_id)) = (entry.kind, entry.name.into_string()) else {
+            continue;
+        };
+        let (backups, name) = (backups.try_clone()?, server_id.clone());
+        let candidate = blocking_fs(move || {
+            let dir = match backups.open_dir(&name) {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::NotADirectory)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(None);
+                }
+                dir => dir?,
+            };
+            let metadata = match dir.read(BackupUnencryptedMetadata::FILE_NAME) {
+                Err(e)
+                    if matches!(e.kind(), IoErrorKind::NotFound | IoErrorKind::InvalidData)
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(None);
+                }
+                metadata => metadata?,
+            };
+            Ok(Some((
+                metadata,
+                dir.open_dir(super::ENCRYPTED_DATA_DIR).ok(),
+            )))
+        })
+        .await?;
+        let Some((metadata, crypt)) = candidate else {
+            continue;
+        };
+        let mut info: StartOsRecoveryInfo = IoFormat::Json
+            .from_slice::<BackupUnencryptedMetadata>(&metadata)?
+            .into();
+        info.format_status = match crypt {
+            Some(crypt) => {
+                match super::mount::filesystem::backupfs::inspect(&crypt.pinned_path()).await {
+                    Ok(status) => status,
+                    Err(error) => {
+                        tracing::debug!(?error, "backup format inspection failed");
+                        backup_fs_protocol::FormatStatus::Unknown
+                    }
+                }
+            }
+            None => backup_fs_protocol::FormatStatus::Unknown,
+        };
+        res.insert(server_id, info);
+    }
     Ok(res)
 }
 

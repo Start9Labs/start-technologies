@@ -134,56 +134,71 @@ fn heal_empty_server_host_id(db: &mut Value) {
 /// annotations, and update a not-yet-imported onion-migration.json. All steps
 /// are idempotent and skipped when tor isn't installed.
 async fn migrate_tor_service_identity() -> Result<(), Error> {
-    let hs_root = Path::new(TOR_VOLUMES).join("tor/hidden_services");
-    let legacy = hs_root.join("STARTOS/startos-ui");
-    let target = hs_root.join("start-os/admin");
-    if tokio::fs::metadata(&legacy).await.is_ok() && tokio::fs::metadata(&target).await.is_err() {
-        let target_parent = target.parent().expect("has parent");
-        tokio::fs::create_dir_all(target_parent).await?;
-        copy_ownership(&hs_root, target_parent).await?;
-        tokio::fs::rename(&legacy, &target).await?;
-        let _ = tokio::fs::remove_dir(hs_root.join("STARTOS")).await;
+    if !tokio::fs::try_exists(TOR_VOLUMES).await? {
+        return Ok(());
+    }
+    let root = confined_fs::Dir::open(TOR_VOLUMES)?;
+    crate::util::io::blocking_fs(move || migrate_tor_volume(&root)).await
+}
+
+/// Entries the tor package controls are moved and rewritten without following links.
+fn migrate_tor_volume(root: &confined_fs::Dir) -> std::io::Result<()> {
+    let hs_root = Path::new("tor/hidden_services");
+    if root
+        .try_exists(hs_root.join("STARTOS/startos-ui"))
+        .unwrap_or(false)
+        && !root
+            .try_exists(hs_root.join("start-os/admin"))
+            .unwrap_or(true)
+    {
+        let hs_root = root.open_dir(hs_root)?;
+        let parent = hs_root.create_dir_all("start-os")?;
+        let stat = nix::sys::stat::fstat(&hs_root).map_err(std::io::Error::from)?;
+        std::os::unix::fs::fchown(&parent, Some(stat.st_uid), Some(stat.st_gid))?;
+        hs_root.rename("STARTOS/startos-ui", "start-os/admin")?;
+        let _ = hs_root.remove_dir("STARTOS");
     }
 
-    let torrc_path = Path::new(TOR_VOLUMES).join("tor/torrc");
-    if let Ok(torrc) = tokio::fs::read_to_string(&torrc_path).await {
-        let migrated = migrate_torrc(&torrc);
-        if migrated != torrc {
-            let owner = tokio::fs::metadata(&torrc_path).await?;
-            crate::util::io::write_file_atomic(&torrc_path, migrated).await?;
-            restore_ownership(&owner, &torrc_path).await?;
-        }
-    }
-
-    let onion_migration_path = Path::new(TOR_VOLUMES).join("startos/onion-migration.json");
-    if let Ok(raw) = tokio::fs::read_to_string(&onion_migration_path).await {
-        if let Ok(mut migration) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let mut changed = false;
-            if let Some(addresses) = migration
-                .get_mut("addresses")
-                .and_then(|a| a.as_array_mut())
-            {
-                for entry in addresses {
-                    if entry.get("packageId").and_then(|p| p.as_str()) == Some("STARTOS") {
-                        entry["packageId"] = "start-os".into();
-                        entry["hostId"] = "admin".into();
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                let owner = tokio::fs::metadata(&onion_migration_path).await?;
-                crate::util::io::write_file_atomic(
-                    &onion_migration_path,
-                    serde_json::to_string(&migration).with_kind(ErrorKind::Serialization)?,
-                )
-                .await?;
-                restore_ownership(&owner, &onion_migration_path).await?;
+    rewrite(root, "tor/torrc", |torrc| {
+        Some(migrate_torrc(torrc)).filter(|migrated| migrated != torrc)
+    })?;
+    rewrite(root, "startos/onion-migration.json", |raw| {
+        let mut migration = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        let mut changed = false;
+        for entry in migration.get_mut("addresses")?.as_array_mut()? {
+            if entry.get("packageId").and_then(|p| p.as_str()) == Some("STARTOS") {
+                entry["packageId"] = "start-os".into();
+                entry["hostId"] = "admin".into();
+                changed = true;
             }
         }
-    }
+        changed.then(|| migration.to_string())
+    })
+}
 
+/// Rewrites a regular file in place, keeping its owner; unreadable files are skipped.
+fn rewrite(
+    root: &confined_fs::Dir,
+    rel: &str,
+    migrate: impl FnOnce(&str) -> Option<String>,
+) -> std::io::Result<()> {
+    let Ok(mut file) = root.open_file(rel) else {
+        return Ok(());
+    };
+    let mut raw = String::new();
+    if std::io::Read::read_to_string(&mut file, &mut raw).is_err() {
+        return Ok(());
+    }
+    if let Some(migrated) = migrate(&raw) {
+        root.replace_file(rel, migrated.as_bytes(), Some(owner(&file)?))?;
+    }
     Ok(())
+}
+
+fn owner(file: &std::fs::File) -> std::io::Result<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.uid(), meta.gid()))
 }
 
 fn migrate_torrc(torrc: &str) -> String {
@@ -195,27 +210,67 @@ fn migrate_torrc(torrc: &str) -> String {
         )
 }
 
-/// Files in a package volume belong to the container's (uid-mapped) user;
-/// anything this migration creates as host root must be handed back or the
-/// tor daemon can't read its keys / rewrite its config.
-async fn copy_ownership(from: &Path, to: &Path) -> Result<(), Error> {
-    let meta = tokio::fs::metadata(from).await?;
-    restore_ownership(&meta, to).await
-}
-
-async fn restore_ownership(meta: &std::fs::Metadata, path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::MetadataExt;
-    Command::new("chown")
-        .arg(format!("{}:{}", meta.uid(), meta.gid()))
-        .arg(path)
-        .invoke(ErrorKind::Filesystem)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn tor_migration_never_follows_links_out_of_the_volume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let volume = tmp.path().join("volume");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(volume.join("tor")).unwrap();
+        std::fs::create_dir_all(volume.join("startos")).unwrap();
+        std::fs::create_dir_all(outside.join("STARTOS/startos-ui")).unwrap();
+        let torrc = "# @service STARTOS startos-ui\n";
+        std::fs::write(outside.join("torrc"), torrc).unwrap();
+        let onion = r#"{"addresses":[{"packageId":"STARTOS"}]}"#;
+        std::fs::write(outside.join("onion.json"), onion).unwrap();
+        std::os::unix::fs::symlink(&outside, volume.join("tor/hidden_services")).unwrap();
+        std::os::unix::fs::symlink(outside.join("torrc"), volume.join("tor/torrc")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("onion.json"),
+            volume.join("startos/onion-migration.json"),
+        )
+        .unwrap();
+        migrate_tor_volume(&confined_fs::Dir::open(&volume).unwrap()).unwrap();
+        assert!(outside.join("STARTOS/startos-ui").is_dir());
+        assert!(!outside.join("start-os").exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("torrc")).unwrap(),
+            torrc
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("onion.json")).unwrap(),
+            onion
+        );
+    }
+
+    #[test]
+    fn tor_migration_moves_the_ui_service_and_rewrites_annotations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let volume = tmp.path();
+        std::fs::create_dir_all(volume.join("tor/hidden_services/STARTOS/startos-ui")).unwrap();
+        std::fs::create_dir_all(volume.join("startos")).unwrap();
+        std::fs::write(volume.join("tor/torrc"), "# @service STARTOS startos-ui\n").unwrap();
+        std::fs::write(
+            volume.join("startos/onion-migration.json"),
+            r#"{"addresses":[{"packageId":"STARTOS"}]}"#,
+        )
+        .unwrap();
+        migrate_tor_volume(&confined_fs::Dir::open(volume).unwrap()).unwrap();
+        assert!(volume.join("tor/hidden_services/start-os/admin").is_dir());
+        assert!(!volume.join("tor/hidden_services/STARTOS").exists());
+        assert_eq!(
+            std::fs::read_to_string(volume.join("tor/torrc")).unwrap(),
+            "# @service start-os admin\n"
+        );
+        let migration: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(volume.join("startos/onion-migration.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(migration["addresses"][0]["hostId"], "admin");
+    }
 
     #[test]
     fn heals_empty_host_id_and_leaves_valid_ids_alone() {

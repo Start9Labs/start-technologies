@@ -27,7 +27,7 @@ The scaffold names its arbitrary ids `example-*` (`example-volume`, `example-ima
 
 - Rename the `example-*` placeholder ids to fit your service. Keep them consistent across
   `startos/manifest/index.ts` (the `example-image` key and `example-volume` entry),
-  `startos/main.ts` (`imageId`, `volumeId`, the daemon and subcontainer ids), and
+  `startos/main.ts` (`imageId`, the `sdk.volumes` entry, the daemon and subcontainer ids), and
   `startos/backups.ts` (the backed-up volume).
 - Replace the hello-world image with your service's image: set `images.*.source.dockerTag`
   (or add a `Dockerfile`) in `startos/manifest/index.ts`, and update the `exec.command` in
@@ -55,6 +55,8 @@ The scaffold names its arbitrary ids `example-*` (`example-volume`, `example-ima
 - Write `instructions.md` (per [Writing Instructions](writing-instructions.md)).
 - Fill in `UPDATING.md` — what "upstream" means for this package, where the pin lives, and how
   to bump it.
+- Fill in `SECURITY.md` with your security contact (see
+  [Project Structure](project-structure.md#securitymd)).
 - Replace the comment in `AGENTS.md` with this package's own instructions, or delete it. A
   simple package needs none.
 

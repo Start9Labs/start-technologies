@@ -10,6 +10,7 @@ function fixture() {
       name: 'Music',
       readonly: true,
       availability: 'available',
+      kind: 'disk',
     },
   ]
   const constRetry = jest.fn()

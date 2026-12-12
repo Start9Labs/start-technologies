@@ -309,7 +309,7 @@ pub async fn ensure_dhcp_fingerprint_hook() -> Result<(), Error> {
 
 /// Canonical uppercase-colon MAC (the in-memory convention in `devices.rs`),
 /// or `None` if the input isn't a MAC.
-fn normalize_mac(raw: &str) -> Option<String> {
+pub(crate) fn normalize_mac(raw: &str) -> Option<String> {
     let hex: String = raw
         .chars()
         .filter(|c| *c != ':' && *c != '-')
