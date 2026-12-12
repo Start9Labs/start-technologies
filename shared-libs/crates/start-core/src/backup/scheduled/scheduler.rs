@@ -233,29 +233,31 @@ pub(super) async fn dispatch_due_jobs(ctx: &RpcContext) -> Result<(), Error> {
         Some(coordinator) => coordinator,
         None => return Ok(()),
     };
-    let due_job = ctx
-        .db
-        .mutate(|db| {
-            let model = db.as_public_mut().as_scheduled_backups_mut().as_jobs_mut();
-            let mut jobs: BTreeMap<BackupJobId, BackupJob> = model.de()?;
-            let due_job = claim_oldest_due_job(&mut jobs, now)?;
-            if due_job.is_some() {
-                model.ser(&jobs)?;
-            }
-            Ok(due_job)
-        })
-        .await
-        .result?;
+    reconcile_interrupted_backup_state(ctx).await?;
+    let due_job = ctx.db.mutate(|db| claim_run(db, now)).await.result?;
 
-    if let Some((job_id, trigger)) = due_job {
+    if let Some((job, run)) = due_job {
         tokio::spawn(super::runner::run_job_with_coordinator(
             ctx.clone(),
-            job_id,
-            trigger,
+            job,
+            run,
             coordinator,
         ));
     }
     Ok(())
+}
+
+fn claim_run(
+    db: &mut DatabaseModel,
+    now: chrono::DateTime<Utc>,
+) -> Result<Option<(BackupJob, super::ScheduledBackupRun)>, Error> {
+    let model = db.as_public_mut().as_scheduled_backups_mut().as_jobs_mut();
+    let mut jobs = model.de()?;
+    let Some((id, trigger)) = claim_oldest_due_job(&mut jobs, now)? else {
+        return Ok(None);
+    };
+    model.ser(&jobs)?;
+    super::runner::begin_run(db, &id, trigger, now).map(Some)
 }
 
 fn try_scheduler_slot(
@@ -429,6 +431,43 @@ mod tests {
         [(first.id.clone(), first), (oldest.id.clone(), oldest)]
             .into_iter()
             .collect()
+    }
+
+    #[test]
+    fn restart_during_preflight_reports_each_claim_once() {
+        let now = Utc::now();
+        for trigger in [
+            BackupRunTrigger::Scheduled,
+            BackupRunTrigger::CatchUp,
+            BackupRunTrigger::RunNow,
+        ] {
+            let due = match trigger {
+                BackupRunTrigger::CatchUp => now - chrono::Duration::hours(1),
+                BackupRunTrigger::RunNow => now + chrono::Duration::hours(1),
+                BackupRunTrigger::Scheduled => now,
+            };
+            let mut job = job_with_next_run("2BY2ABKG4HN5F75DNPPL54ALW4PFXPLD", due);
+            job.status.run_requested = trigger == BackupRunTrigger::RunNow;
+            let mut state = ScheduledBackupState::default();
+            state.jobs.insert(job.id.clone(), job);
+            let mut db = DatabaseModel::from(imbl_value::json!({
+                "public": {"packageData": {}, "scheduledBackups": state}
+            }));
+            let (claimed, run) = claim_run(&mut db, now).unwrap().unwrap();
+            assert_eq!(run.trigger, trigger);
+            assert!(claimed.status.next_run_at.unwrap() > now);
+            assert!(!claimed.status.run_requested);
+            let mut saved = db.as_public().as_scheduled_backups().de().unwrap();
+            let repaired = reconcile_interrupted_activities(&mut saved, now, "restart");
+            assert_eq!(repaired.failed_runs.len(), 1);
+            assert_eq!(saved.runs[&run.id].state, BackupRunState::Failed);
+            assert_eq!(saved.activities[&run.id].state, BackupRunState::Failed);
+            assert_eq!(saved.jobs[&claimed.id].status.consecutive_failures, 1);
+            assert_eq!(
+                reconcile_interrupted_activities(&mut saved, now, "restart").repaired,
+                0
+            );
+        }
     }
 
     #[test]

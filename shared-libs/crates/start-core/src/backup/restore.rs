@@ -146,8 +146,23 @@ pub struct RestoreSelectionCliParams {
     pub checkpoints: Vec<(PackageId, ServiceSnapshotId)>,
     #[arg(long, help = "help.arg.server-id")]
     pub server_id: Option<String>,
-    #[arg(long, help = "help.arg.backup-password")]
+    #[arg(long, help = "help.arg.prompt-backup-password")]
+    #[serde(skip)]
+    pub prompt_password: bool,
+    #[arg(skip)]
     pub password: Option<String>,
+}
+
+pub(super) async fn prompt_restore_selection(
+    mut args: rpc_toolkit::HandlerArgs<CliContext, RestoreSelectionCliParams>,
+) -> Result<(), Error> {
+    args.params.password = super::restore_password(
+        args.params.prompt_password
+            || !args.params.manual_ids.is_empty()
+            || args.params.server_id.is_some(),
+    )?;
+    super::call_remote(args).await?;
+    Ok(())
 }
 
 pub async fn restore_selection_cli(
@@ -157,6 +172,7 @@ pub async fn restore_selection_cli(
         manual_ids,
         checkpoints,
         server_id,
+        prompt_password: _,
         password,
     }: RestoreSelectionCliParams,
 ) -> Result<(), Error> {
@@ -187,8 +203,6 @@ mod cli_tests {
             "bitcoind,lnd".to_owned(),
             "--checkpoint".to_owned(),
             format!("core-lightning={snapshot_id}"),
-            "--password".to_owned(),
-            "secret".to_owned(),
         ])
         .unwrap();
 
@@ -198,7 +212,18 @@ mod cli_tests {
             params.checkpoints,
             vec![("core-lightning".parse().unwrap(), snapshot_id)]
         );
-        assert_eq!(params.password.as_deref(), Some("secret"));
+        assert!(params.password.is_none());
+        assert!(
+            RestoreSelectionCliParams::try_parse_from([
+                "restore-mixed",
+                "cifs-7",
+                "--manual-ids",
+                "bitcoind",
+                "--password",
+                "secret"
+            ])
+            .is_err()
+        );
     }
 }
 

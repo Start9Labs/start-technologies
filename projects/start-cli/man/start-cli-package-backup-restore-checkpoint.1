@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-package\-backup\-restore\-checkpoint \- Restore services from selected automatic backup checkpoints
 .SH SYNOPSIS
-\fBstart\-cli package backup restore\-checkpoint\fR [\fB\-\-server\-id\fR] [\fB\-\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET_ID\fR> <\fICHECKPOINTS\fR>
+\fBstart\-cli package backup restore\-checkpoint\fR [\fB\-\-server\-id\fR] [\fB\-\-prompt\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET_ID\fR> <\fICHECKPOINTS\fR>
 .SH DESCRIPTION
 Restore services from selected automatic backup checkpoints
 .SH OPTIONS
@@ -12,8 +12,8 @@ Restore services from selected automatic backup checkpoints
 \fB\-\-server\-id\fR \fI<SERVER_ID>\fR
 Unique server identifier
 .TP
-\fB\-\-password\fR \fI<PASSWORD>\fR
-Password for backup encryption
+\fB\-\-prompt\-password\fR
+Prompt for the backup password instead of using the saved credential
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

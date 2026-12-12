@@ -1106,6 +1106,13 @@ backup.scheduled.metadata-identity-mismatch:
   fr_FR: "L'identité des métadonnées de la cible ne correspond pas"
   pl_PL: "Tożsamość metadanych celu kopii nie jest zgodna"
 
+backup.scheduled.metadata-limit:
+  en_US: "This target's checkpoint history would exceed the metadata limit. Reduce retention or use another target."
+  de_DE: "Der Prüfpunktverlauf dieses Ziels würde das Metadatenlimit überschreiten. Verkürzen Sie die Aufbewahrung oder verwenden Sie ein anderes Ziel."
+  es_ES: "El historial de puntos de control de este destino superaría el límite de metadatos. Reduzca la retención o use otro destino."
+  fr_FR: "L’historique des points de contrôle de cette cible dépasserait la limite de métadonnées. Réduisez la durée de conservation ou utilisez une autre cible."
+  pl_PL: "Historia punktów kontrolnych tego celu przekroczyłaby limit metadanych. Skróć okres przechowywania lub użyj innego celu."
+
 backup.scheduled.no-installed-services:
   en_US: "The schedule has no installed services to back up"
   de_DE: "Der Zeitplan enthält keine installierten Dienste zum Sichern"
@@ -6625,6 +6632,13 @@ help.arg.disable-encryption:
   fr_FR: "Désactiver le chiffrement LUKS trivial"
   pl_PL: "Wyłącz trywialne szyfrowanie LUKS"
 
+help.arg.dismiss-backup-review:
+  en_US: "Dismiss the recommendation and keep all schedule selections"
+  de_DE: "Empfehlung verwerfen und alle Zeitplanauswahlen beibehalten"
+  es_ES: "Descartar la recomendación y conservar las selecciones de todas las programaciones"
+  fr_FR: "Ignorer la recommandation et conserver les sélections de toutes les planifications"
+  pl_PL: "Odrzuć zalecenie i zachowaj wybory we wszystkich harmonogramach"
+
 help.arg.docker-build:
   en_US: "Build Docker image from Dockerfile"
   de_DE: "Docker-Image aus Dockerfile erstellen"
@@ -7254,6 +7268,13 @@ help.arg.port:
   es_ES: "Número de puerto"
   fr_FR: "Numéro de port"
   pl_PL: "Numer portu"
+
+help.arg.prompt-backup-password:
+  en_US: "Prompt for the backup password instead of using the saved credential"
+  de_DE: "Nach dem Backup-Passwort fragen, anstatt die gespeicherten Anmeldedaten zu verwenden"
+  es_ES: "Pedir la contraseña de la copia en lugar de usar la credencial guardada"
+  fr_FR: "Demander le mot de passe de sauvegarde au lieu des identifiants enregistrés"
+  pl_PL: "Pytaj o hasło kopii zapasowej zamiast używać zapisanych danych"
 
 help.arg.proxy-url:
   en_US: "HTTP/SOCKS proxy URL"

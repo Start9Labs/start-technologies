@@ -1740,17 +1740,13 @@ export class ScheduledBackups {
         await this.api.rpc.backup.job.update({
           id: form.id!,
           ...common,
+          confirmedRemovals: Object.fromEntries(
+            retentionChanges.map(({ history, preview }) => [
+              history.packageId,
+              preview.removed.map(snapshot => snapshot.id),
+            ]),
+          ),
         })
-        for (const change of retentionChanges) {
-          await this.api.rpc.backup.policy.update({
-            targetId: change.history.targetId,
-            packageId: change.history.packageId,
-            policy: change.policy,
-            confirmedRemovals: change.preview.removed.map(
-              snapshot => snapshot.id,
-            ),
-          })
-        }
         this.finishSave(form.firstBackupNow ? form.id! : null)
         if (form.firstBackupNow && selectedJob && !selectedJob.enabled) {
           await this.api.rpc.backup.job.setEnabled({
@@ -1775,23 +1771,16 @@ export class ScheduledBackups {
               oldPassword,
               enabled: true,
               runNow: form.firstBackupNow,
+              reviewPackageId:
+                this.pendingReview &&
+                form.packageIds.includes(this.pendingReview.packageId)
+                  ? this.pendingReview.packageId
+                  : null,
             }),
         )
         if (!created) return
         this.selectedJobId.set(created.id)
         this.backupService.showQueuedNotification(created)
-        if (
-          this.pendingReview &&
-          form.packageIds.includes(this.pendingReview.packageId)
-        ) {
-          await this.api.rpc.backup.review.resolve({
-            packageId: this.pendingReview.packageId,
-            decisions: Object.fromEntries([
-              ...this.jobs().map(job => [job.id, false] as const),
-              [created.id, true] as const,
-            ]),
-          })
-        }
       }
       this.finishSave(null)
       await this.reload()
@@ -2047,6 +2036,7 @@ export class ScheduledBackups {
     await this.performAndReload(() =>
       this.api.rpc.backup.review.resolve({
         packageId: review.packageId,
+        dismiss: false,
         decisions,
       }),
     )

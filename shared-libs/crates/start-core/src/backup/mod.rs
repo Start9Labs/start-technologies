@@ -139,6 +139,14 @@ async fn forward_stdin(args: HandlerArgs<CliContext, StdinParams>) -> Result<Val
         .await
 }
 
+fn restore_password(required: bool) -> Result<Option<String>, Error> {
+    if required {
+        read_password().map(Some)
+    } else {
+        Ok(std::env::var("BACKUP_PASSWORD").ok())
+    }
+}
+
 fn read_password() -> Result<String, Error> {
     crate::util::tui::read_password("BACKUP_PASSWORD", &t!("backup.prompt-password"))
 }
@@ -238,17 +246,27 @@ pub fn package_backup<C: Context>() -> ParentHandler<C> {
             "restore-checkpoint",
             from_fn_async(scheduled::restore_automatic_checkpoint_cli)
                 .no_ts()
+                .no_cli(),
+        )
+        .subcommand(
+            "restore-checkpoint",
+            from_fn_async(scheduled::prompt_restore_checkpoint)
+                .no_ts()
                 .no_display()
-                .with_about("about.restore-automatic-backup-checkpoints")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.restore-automatic-backup-checkpoints"),
         )
         .subcommand(
             "restore-mixed",
             from_fn_async(restore::restore_selection_cli)
                 .no_ts()
+                .no_cli(),
+        )
+        .subcommand(
+            "restore-mixed",
+            from_fn_async(restore::prompt_restore_selection)
+                .no_ts()
                 .no_display()
-                .with_about("about.restore-mixed-backup-checkpoints")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.restore-mixed-backup-checkpoints"),
         )
         .subcommand(
             "restore-scheduled",

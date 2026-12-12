@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-package\-backup\-restore\-mixed \- Restore one selection of manual and automatic backup checkpoints
 .SH SYNOPSIS
-\fBstart\-cli package backup restore\-mixed\fR [\fB\-\-manual\-ids\fR] [\fB\-\-checkpoint\fR] [\fB\-\-server\-id\fR] [\fB\-\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET_ID\fR>
+\fBstart\-cli package backup restore\-mixed\fR [\fB\-\-manual\-ids\fR] [\fB\-\-checkpoint\fR] [\fB\-\-server\-id\fR] [\fB\-\-prompt\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fITARGET_ID\fR>
 .SH DESCRIPTION
 Restore one selection of manual and automatic backup checkpoints
 .SH OPTIONS
@@ -18,8 +18,8 @@ Checkpoint as PACKAGE_ID=SNAPSHOT_ID; repeat for multiple services
 \fB\-\-server\-id\fR \fI<SERVER_ID>\fR
 Unique server identifier
 .TP
-\fB\-\-password\fR \fI<PASSWORD>\fR
-Password for backup encryption
+\fB\-\-prompt\-password\fR
+Prompt for the backup password instead of using the saved credential
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -3459,7 +3459,8 @@ export class MockApiService extends ApiService implements StartupApiService {
     params: Params<'backup.job.create'>,
   ): Promise<T.BackupJob> {
     const now = new Date().toISOString()
-    const { runNow, password, oldPassword, ...jobParams } = params
+    const { runNow, password, oldPassword, reviewPackageId, ...jobParams } =
+      params
     const job: T.BackupJob = {
       ...jobParams,
       id: crypto.randomUUID(),
@@ -3490,9 +3491,10 @@ export class MockApiService extends ApiService implements StartupApiService {
   private async updateScheduledBackupJob(
     params: Params<'backup.job.update'>,
   ): Promise<T.BackupJob> {
+    const { confirmedRemovals, ...jobParams } = params
     const job = {
       ...mockPatchData.scheduledBackups.jobs[params.id]!,
-      ...params,
+      ...jobParams,
       updatedAt: new Date().toISOString(),
     }
     return this.saveScheduledBackupJob(job)

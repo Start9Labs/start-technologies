@@ -4774,6 +4774,7 @@ export const ResolveNewServiceBackupReviewParams: z.ZodObject<{
    * Every current job requires an inclusion decision.
    */
   decisions: z.ZodRecord<z.ZodString, z.ZodBoolean>
+  dismiss: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   packageId: PackageId,
   /**
@@ -4782,6 +4783,7 @@ export const ResolveNewServiceBackupReviewParams: z.ZodObject<{
   decisions: z.record(z.string(), z.boolean()).meta({
     description: 'Every current job requires an inclusion decision.',
   }),
+  dismiss: z.boolean().default(() => false),
 }).meta({
   id: 'ResolveNewServiceBackupReviewParams',
   description: 'Complete inclusion decisions for one newly installed service.',
@@ -5909,6 +5911,7 @@ export const CreateBackupJobParams: z.ZodObject<{
    * Queue the job's first run after creation.
    */
   runNow: z.ZodDefault<z.ZodBoolean>
+  reviewPackageId: z.ZodDefault<z.ZodNullable<typeof PackageId>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   targetId: BackupTargetId,
@@ -5935,6 +5938,7 @@ export const CreateBackupJobParams: z.ZodObject<{
     .meta({
       description: "Queue the job's first run after creation.",
     }),
+  reviewPackageId: PackageId.nullable().default(() => null),
 }).meta({
   id: 'CreateBackupJobParams',
 })
@@ -7112,6 +7116,12 @@ export const UpdateBackupJobParams: z.ZodObject<{
   schedule: typeof Schedule
   defaultRetention: typeof RetentionPolicy
   retentionOverrides: z.ZodRecord<z.ZodString, typeof RetentionPolicy>
+  /**
+   * Omit for defaults-only edits. Include empty sets for changes without deletions.
+   */
+  confirmedRemovals: z.ZodDefault<
+    z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodArray<typeof Guid>>>
+  >
 }> = /* @__PURE__ */ object({
   id: Guid,
   name: z.string(),
@@ -7119,6 +7129,17 @@ export const UpdateBackupJobParams: z.ZodObject<{
   schedule: Schedule,
   defaultRetention: RetentionPolicy,
   retentionOverrides: z.record(z.string(), RetentionPolicy),
+  /**
+   * Omit for defaults-only edits. Include empty sets for changes without deletions.
+   */
+  confirmedRemovals: z
+    .record(z.string(), z.array(Guid))
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Omit for defaults-only edits. Include empty sets for changes without deletions.',
+    }),
 }).meta({
   id: 'UpdateBackupJobParams',
 })

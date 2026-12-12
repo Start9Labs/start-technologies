@@ -65,7 +65,71 @@ pub struct ScheduledBackupOnTargetMetadata {
     pub services: BTreeMap<PackageId, OnTargetServiceHistory>,
 }
 
+// Reserve space for IDs, package/version strings, an 80-byte job name, timestamps and sizes.
+// The exact serialized size is checked again on every write, including escaped strings.
+const ESTIMATED_CHECKPOINT_BYTES: u64 = 1024;
+
+pub(super) type PolicyChanges = BTreeMap<PackageId, (RetentionPolicy, BTreeSet<ServiceSnapshotId>)>;
+
 impl ScheduledBackupOnTargetMetadata {
+    pub(super) fn validate_budget(&self) -> Result<(), Error> {
+        // Reserve one extra checkpoint during promotion, before pruning.
+        let mut bytes = IoFormat::Json.to_vec(self)?.len() as u64;
+        for history in self.services.values().filter(|h| !h.archived) {
+            let active = history.snapshots.iter().filter(|s| !s.archived).count() as u64;
+            let projected = history.policy.maximum_projected_snapshot_count()?;
+            let future = projected.saturating_sub(active) + 1;
+            bytes = bytes.saturating_add(future.saturating_mul(ESTIMATED_CHECKPOINT_BYTES));
+        }
+        check_metadata_size(bytes, MAX_BACKUP_TARGET_METADATA_BYTES)
+    }
+
+    pub(super) fn validate_schedule(
+        &self,
+        ids: &BTreeSet<PackageId>,
+        timezone: &str,
+        default: &RetentionPolicy,
+        overrides: &BTreeMap<PackageId, RetentionPolicy>,
+    ) -> Result<(), Error> {
+        if ids.iter().all(|id| {
+            self.services
+                .get(id)
+                .is_some_and(|history| !history.archived)
+        }) {
+            return self.validate_budget();
+        }
+        let mut projected = self.clone();
+        for id in ids {
+            let history =
+                projected
+                    .services
+                    .entry(id.clone())
+                    .or_insert_with(|| OnTargetServiceHistory {
+                        timezone: timezone.to_owned(),
+                        policy: overrides.get(id).unwrap_or(default).clone(),
+                        archived: false,
+                        snapshots: Vec::new(),
+                    });
+            if history.archived && history.snapshots.is_empty() {
+                history.policy = overrides.get(id).unwrap_or(default).clone();
+            }
+            history.archived = false;
+        }
+        projected.validate_budget()
+    }
+
+    pub(super) fn with_policies(&self, changes: &PolicyChanges) -> Result<Self, Error> {
+        let mut staged = self.clone();
+        for (id, (policy, removals)) in changes {
+            let history = staged.services.get_mut(id).or_not_found(id)?;
+            history.change_policy(history.timezone.clone(), policy.clone(), removals)?;
+            history
+                .snapshots
+                .retain(|snapshot| !removals.contains(&snapshot.id));
+        }
+        Ok(staged)
+    }
+
     pub(super) fn refresh_history(&self, local: &mut ServiceTargetHistory) {
         if local.target_instance_id != self.target_instance_id {
             return;
@@ -420,16 +484,17 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
             .services
             .entry(snapshot.package_id.clone())
             .or_insert_with(|| OnTargetServiceHistory {
-                timezone: timezone.clone(),
-                policy: policy.clone(),
+                timezone,
+                policy,
                 archived: false,
                 snapshots: Vec::new(),
             });
-        history.timezone = timezone;
-        history.policy = policy;
         history.snapshots.push(snapshot.clone());
 
-        self.save().await?;
+        if let Err(error) = self.save().await {
+            self.reload_metadata().await?;
+            return Err(error);
+        }
         self.prune(&snapshot.package_id).await?;
         self.remove_unreferenced_runs().await?;
         self.save().await?;
@@ -470,22 +535,15 @@ impl<G: GenericMountGuard> ScheduledBackupMountGuard<G> {
         .await
     }
 
-    pub async fn apply_policy(
+    pub(super) async fn publish_policies(
         &mut self,
-        package_id: &PackageId,
-        timezone: String,
-        policy: RetentionPolicy,
-        confirmed_removals: &BTreeSet<ServiceSnapshotId>,
+        staged: ScheduledBackupOnTargetMetadata,
     ) -> Result<(), Error> {
-        let history = self
-            .metadata
-            .services
-            .get_mut(package_id)
-            .or_not_found(package_id)?;
-        history.change_policy(timezone, policy, confirmed_removals)?;
-        self.prune(package_id).await?;
-        self.remove_unreferenced_runs().await?;
-        self.save().await
+        self.metadata = staged;
+        self.save().await?;
+        crate::disk::mount::util::sync_directory(self.path()).await?;
+        remove_unreferenced_snapshots(self.path(), &self.metadata).await?;
+        self.remove_unreferenced_runs().await
     }
 
     pub async fn delete_archived_snapshots_bulk(
@@ -675,8 +733,20 @@ async fn read_target_metadata(
     read_json_file_bounded(path, MAX_BACKUP_TARGET_METADATA_BYTES).await
 }
 
+fn check_metadata_size(bytes: u64, limit: u64) -> Result<(), Error> {
+    if bytes > limit {
+        return Err(Error::new(
+            eyre!("{}", t!("backup.scheduled.metadata-limit")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
 async fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Error> {
-    write_file_atomic(path, IoFormat::Json.to_vec(value)?).await
+    let encoded = IoFormat::Json.to_vec(value)?;
+    check_metadata_size(encoded.len() as u64, MAX_BACKUP_TARGET_METADATA_BYTES)?;
+    write_file_atomic(path, encoded).await
 }
 
 async fn remove_snapshots(
@@ -787,6 +857,118 @@ mod tests {
             measured_at: Utc::now(),
             archived: false,
         }
+    }
+
+    fn hourly_policy() -> RetentionPolicy {
+        RetentionPolicy {
+            tiers: vec![super::super::RetentionTier {
+                interval_seconds: 3600,
+                coverage_seconds: 365 * 24 * 3600,
+            }],
+        }
+    }
+
+    #[test]
+    fn policy_batch_rejects_stale_second_preview_then_retries_together() {
+        let mut metadata = ScheduledBackupOnTargetMetadata::default();
+        let mut changes = BTreeMap::new();
+        for name in ["first", "second"] {
+            let id: PackageId = name.parse().unwrap();
+            let newest = ServiceSnapshot {
+                package_id: id.clone(),
+                ..snapshot()
+            };
+            let older = ServiceSnapshot {
+                package_id: id.clone(),
+                completed_at: newest.completed_at - chrono::Duration::hours(1),
+                ..snapshot()
+            };
+            changes.insert(
+                id.clone(),
+                (
+                    RetentionPolicy::latest_only(),
+                    BTreeSet::from([older.id.clone()]),
+                ),
+            );
+            metadata.services.insert(
+                id,
+                OnTargetServiceHistory {
+                    timezone: "UTC".into(),
+                    policy: hourly_policy(),
+                    archived: false,
+                    snapshots: vec![older, newest],
+                },
+            );
+        }
+        let mut stale = changes.clone();
+        let second: PackageId = "second".parse().unwrap();
+        stale.get_mut(&second).unwrap().1.clear();
+        assert!(metadata.with_policies(&stale).is_err());
+        for history in metadata.services.values() {
+            assert_eq!(history.policy, hourly_policy());
+            assert_eq!(history.snapshots.len(), 2);
+        }
+        let applied = metadata.with_policies(&changes).unwrap();
+        for (id, history) in &applied.services {
+            assert_eq!(history.policy, RetentionPolicy::latest_only());
+            assert_eq!(history.snapshots.len(), 1);
+            assert!(!changes[id].1.contains(&history.snapshots[0].id));
+        }
+    }
+
+    #[test]
+    fn metadata_projection_accounts_for_other_services_and_archives() {
+        let mut metadata = ScheduledBackupOnTargetMetadata::default();
+        let policy = hourly_policy();
+        let ids: BTreeSet<PackageId> = (0..8)
+            .map(|i| format!("service-{i}").parse().unwrap())
+            .collect();
+        assert!(
+            metadata
+                .validate_schedule(&ids, "UTC", &policy, &BTreeMap::new())
+                .is_err()
+        );
+        let mut existing = ids.clone();
+        let extra = existing.pop_last().unwrap();
+        for id in existing {
+            metadata.services.insert(
+                id,
+                OnTargetServiceHistory {
+                    timezone: "UTC".into(),
+                    policy: policy.clone(),
+                    archived: false,
+                    snapshots: Vec::new(),
+                },
+            );
+        }
+        metadata.validate_budget().unwrap();
+        assert!(
+            metadata
+                .validate_schedule(&BTreeSet::from([extra]), "UTC", &policy, &BTreeMap::new())
+                .is_err()
+        );
+        let history = metadata.services.values_mut().next().unwrap();
+        history.archived = true;
+        history.snapshots.push(ServiceSnapshot {
+            archived: true,
+            ..snapshot()
+        });
+        metadata.validate_budget().unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_metadata_does_not_replace_readable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
+        write_json(&path, &"saved").await.unwrap();
+        check_metadata_size(
+            MAX_BACKUP_TARGET_METADATA_BYTES,
+            MAX_BACKUP_TARGET_METADATA_BYTES,
+        )
+        .unwrap();
+        let oversized = "x".repeat(MAX_BACKUP_TARGET_METADATA_BYTES as usize);
+        assert!(write_json(&path, &oversized).await.is_err());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "\"saved\"");
     }
 
     #[tokio::test]

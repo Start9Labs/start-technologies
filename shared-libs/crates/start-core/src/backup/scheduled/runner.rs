@@ -10,7 +10,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::retention::{CAPACITY_MARGIN_PERCENT, with_margin};
 use super::{
-    BackupJob, BackupJobId, BackupJobPause, BackupRunState, BackupRunTrigger, BackupServiceScope,
+    BackupJob, BackupJobId, BackupJobPause, BackupRunState, BackupRunTrigger,
     BackupTargetFailureState, ScheduledBackupCredential, ScheduledBackupMountGuard,
     ScheduledBackupRun, ServiceSnapshot, ServiceSnapshotId, activity_from_run, insert_activity,
     prune_completed_history,
@@ -62,21 +62,65 @@ pub async fn run_job(
     trigger: BackupRunTrigger,
 ) -> Result<ScheduledBackupRun, Error> {
     let coordinator = crate::backup::try_backup_coordinator(ctx.backup_coordinator.clone())?;
-    // Client disconnects must not release active backup ownership.
-    tokio::spawn(run_job_with_coordinator(ctx, job_id, trigger, coordinator))
+    super::reconcile_interrupted_backup_state(&ctx).await?;
+    let (job, run) = ctx
+        .db
+        .mutate(|db| begin_run(db, &job_id, trigger, Utc::now()))
+        .await
+        .result?;
+    tokio::spawn(run_job_with_coordinator(ctx, job, run, coordinator))
         .await
         .map_err(|error| Error::new(error, ErrorKind::Unknown))?
 }
 
-#[tracing::instrument(skip(ctx, _coordinator), err)]
+pub(super) fn begin_run(
+    db: &mut crate::db::model::DatabaseModel,
+    id: &BackupJobId,
+    trigger: BackupRunTrigger,
+    started_at: chrono::DateTime<Utc>,
+) -> Result<(BackupJob, ScheduledBackupRun), Error> {
+    let job: BackupJob = db
+        .as_public()
+        .as_scheduled_backups()
+        .as_jobs()
+        .as_idx(id)
+        .or_not_found(id)?
+        .de()?;
+    if !job.enabled || job.pause.is_some() {
+        return Err(Error::new(
+            eyre!("{}", t!("backup.scheduled.job-paused")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    let run = ScheduledBackupRun {
+        id: Guid::new(),
+        job_id: job.id.clone(),
+        job_name: job.name.clone(),
+        target_id: job.target_id.clone(),
+        trigger,
+        state: BackupRunState::Running,
+        started_at,
+        completed_at: None,
+        intended_services: job.services.runnable_services(backup_candidates(db)?),
+        services: BTreeMap::new(),
+        error: None,
+    };
+    db.as_public_mut()
+        .as_scheduled_backups_mut()
+        .as_runs_mut()
+        .insert(&run.id, &run)?;
+    insert_activity(db, &activity_from_run(&run))?;
+    Ok((job, run))
+}
+
+#[tracing::instrument(skip_all, fields(job_id = %job.id, run_id = %run.id), err)]
 pub(super) async fn run_job_with_coordinator(
     ctx: RpcContext,
-    job_id: BackupJobId,
-    trigger: BackupRunTrigger,
+    job: BackupJob,
+    run: ScheduledBackupRun,
     _coordinator: OwnedMutexGuard<()>,
 ) -> Result<ScheduledBackupRun, Error> {
-    super::reconcile_interrupted_backup_state(&ctx).await?;
-    let result = run_job_inner(&ctx, &job_id, trigger).await;
+    let result = run_job_inner(&ctx, job, run).await;
     ctx.db
         .mutate(|db| {
             db.as_public_mut()
@@ -92,25 +136,12 @@ pub(super) async fn run_job_with_coordinator(
 
 async fn run_job_inner(
     ctx: &RpcContext,
-    job_id: &BackupJobId,
-    trigger: BackupRunTrigger,
+    job: BackupJob,
+    mut run: ScheduledBackupRun,
 ) -> Result<ScheduledBackupRun, Error> {
-    let db = ctx.db.peek().await;
-    let job: BackupJob = db
-        .as_public()
-        .as_scheduled_backups()
-        .as_jobs()
-        .as_idx(job_id)
-        .or_not_found(job_id)?
-        .de()?;
-    if !job.enabled || job.pause.is_some() {
-        return Err(Error::new(
-            eyre!("{}", t!("backup.scheduled.job-paused")),
-            ErrorKind::InvalidRequest,
-        ));
-    }
-    let target_name = job.target_id.user_facing_name(&db);
-    let package_ids = selected_services(&db, &job.services)?;
+    let target_name = job.target_id.user_facing_name(&ctx.db.peek().await);
+    let trigger = run.trigger;
+    let package_ids = run.intended_services.clone();
     if package_ids.is_empty() {
         let error = Error::new(
             eyre!("{}", t!("backup.scheduled.no-installed-services")),
@@ -120,24 +151,22 @@ async fn run_job_inner(
             .mutate(|db| super::pause_job_without_services(db, &job.id))
             .await
             .result?;
-        record_failed_run(ctx, &job, &package_ids, trigger, error.to_string()).await?;
+        record_failed_run(ctx, &job, &run, error.to_string()).await?;
         return Err(error);
     }
-    drop(db);
     if let Err(error) = ctx
         .db
         .mutate(|db| super::associate_histories(db, &job, &package_ids))
         .await
         .result
     {
-        record_failed_run_and_notify(ctx, &job, &package_ids, trigger, error.to_string()).await?;
+        record_failed_run_and_notify(ctx, &job, &run, error.to_string()).await?;
         return Err(error);
     }
     let system_logical_bytes = match crate::backup::os::system_logical_size(ctx).await {
         Ok(size) => size,
         Err(error) => {
-            record_failed_run_and_notify(ctx, &job, &package_ids, trigger, error.to_string())
-                .await?;
+            record_failed_run_and_notify(ctx, &job, &run, error.to_string()).await?;
             return Err(error);
         }
     };
@@ -177,7 +206,7 @@ async fn run_job_inner(
                 .to_string(),
             )
             .await?;
-            record_failed_run(ctx, &job, &package_ids, trigger, message).await?;
+            record_failed_run(ctx, &job, &run, message).await?;
             return Err(error);
         }
     };
@@ -185,14 +214,14 @@ async fn run_job_inner(
     let target_fs = match job.target_id.clone().load(&db) {
         Ok(target) => target,
         Err(error) => {
-            record_target_failure(ctx, &job, &package_ids, trigger, &error).await?;
+            record_target_failure(ctx, &job, &run, &error).await?;
             return Err(error);
         }
     };
     let target_guard = match mount_target(&target_fs).await {
         Ok(guard) => guard,
         Err(error) => {
-            record_target_failure(ctx, &job, &package_ids, trigger, &error).await?;
+            record_target_failure(ctx, &job, &run, &error).await?;
             return Err(error);
         }
     };
@@ -210,13 +239,19 @@ async fn run_job_inner(
             let message = error.to_string();
             let (pause, title, notification) = target_read_failure(&error, &job.name, &target_name);
             pause_for_intervention(ctx, &job, pause, title, notification).await?;
-            record_failed_run(ctx, &job, &package_ids, trigger, message).await?;
+            record_failed_run(ctx, &job, &run, message).await?;
             return Err(error);
         }
     };
     super::rpc::reconcile_target_histories(&db, &job.target_id, &mut scheduled_guard)?;
     mark_target_connected(ctx, &job.target_id).await?;
     let cleanup = async {
+        scheduled_guard.metadata.validate_schedule(
+            &package_ids,
+            &job.schedule.timezone,
+            &job.default_retention,
+            &job.retention_overrides,
+        )?;
         super::storage::remove_abandoned_staging(scheduled_guard.path()).await?;
         super::storage::remove_unreferenced_snapshots(
             scheduled_guard.path(),
@@ -225,14 +260,14 @@ async fn run_job_inner(
         .await
     };
     if let Err(error) = cleanup.await {
-        record_failed_run_and_notify(ctx, &job, &package_ids, trigger, error.to_string()).await?;
+        record_failed_run_and_notify(ctx, &job, &run, error.to_string()).await?;
         return Err(error);
     }
     let target_available =
         match crate::disk::util::get_available(scheduled_guard.target_path()).await {
             Ok(available) => available,
             Err(error) => {
-                record_target_failure(ctx, &job, &package_ids, trigger, &error).await?;
+                record_target_failure(ctx, &job, &run, &error).await?;
                 return Err(error);
             }
         };
@@ -246,7 +281,7 @@ async fn run_job_inner(
     .await
     {
         let message = error.to_string();
-        record_failed_run(ctx, &job, &package_ids, trigger, message).await?;
+        record_failed_run(ctx, &job, &run, message).await?;
         ctx.db
             .mutate(|db| {
                 notify(
@@ -269,24 +304,9 @@ async fn run_job_inner(
     }
     let mut scheduled_guard = Arc::new(scheduled_guard);
 
-    let now = Utc::now();
-    let mut run = ScheduledBackupRun {
-        id: Guid::new(),
-        job_id: job.id.clone(),
-        job_name: job.name.clone(),
-        target_id: job.target_id.clone(),
-        trigger,
-        state: BackupRunState::Running,
-        started_at: now,
-        completed_at: None,
-        intended_services: package_ids.clone(),
-        services: BTreeMap::new(),
-        error: None,
-    };
-
     if let Err(error) = scheduled_guard.save_run(&run).await {
         let message = error.to_string();
-        record_failed_run_and_notify(ctx, &job, &package_ids, trigger, message).await?;
+        record_failed_run_and_notify(ctx, &job, &run, message).await?;
         return Err(error);
     }
 
@@ -297,11 +317,6 @@ async fn run_job_inner(
                 .as_status_info_mut()
                 .as_backup_progress_mut()
                 .ser(&Some(FullProgress::new()))?;
-            db.as_public_mut()
-                .as_scheduled_backups_mut()
-                .as_runs_mut()
-                .insert(&run.id, &run)?;
-            insert_activity(db, &activity_from_run(&run))?;
             Ok(())
         })
         .await
@@ -391,7 +406,9 @@ async fn run_job_inner(
                     failed_report(started, error)
                 }
             }
-        } else if let Some(service) = &*ctx.services.get(package_id).await {
+        } else if ready_for_backup(&db, package_id)
+            && let Some(service) = &*ctx.services.get(package_id).await
+        {
             match scheduled_guard.staging(&run.id, package_id).await {
                 Ok(staging) => match service.backup(staging, phase).await {
                     Ok(output) => {
@@ -534,6 +551,8 @@ async fn run_job_inner(
             for (package_id, history) in target_metadata.services {
                 let key = history_key(&job.target_id, &package_id);
                 if let Some(public_history) = state.as_histories_mut().as_idx_mut(&key) {
+                    public_history.as_policy_mut().ser(&history.policy)?;
+                    public_history.as_timezone_mut().ser(&history.timezone)?;
                     public_history.as_snapshots_mut().ser(&history.snapshots)?;
                     public_history.as_archived_mut().ser(&history.archived)?;
                 }
@@ -720,19 +739,30 @@ pub(super) fn notify_run_failure(
     )
 }
 
-fn selected_services(
+pub(super) fn backup_candidates(
     db: &crate::db::model::DatabaseModel,
-    scope: &BackupServiceScope,
 ) -> Result<BTreeSet<PackageId>, Error> {
-    let installed: BTreeSet<_> = db
+    use crate::db::model::package::PackageStateMatchModelRef;
+    Ok(db
         .as_public()
         .as_package_data()
         .as_entries()?
         .into_iter()
-        .filter(|(_, package)| package.as_state_info().expect_installed().is_ok())
+        .filter(|(_, package)| {
+            matches!(
+                package.as_state_info().as_match(),
+                PackageStateMatchModelRef::Installed(_) | PackageStateMatchModelRef::Updating(_)
+            )
+        })
         .map(|(id, _)| id)
-        .collect();
-    Ok(scope.runnable_services(installed))
+        .collect())
+}
+
+fn ready_for_backup(db: &crate::db::model::DatabaseModel, id: &PackageId) -> bool {
+    db.as_public()
+        .as_package_data()
+        .as_idx(id)
+        .is_some_and(|pkg| pkg.as_state_info().expect_installed().is_ok())
 }
 
 pub(crate) async fn preflight_new_target_capacity(
@@ -885,15 +915,14 @@ fn capacity_overflow() -> Error {
 async fn record_target_failure(
     ctx: &RpcContext,
     job: &BackupJob,
-    package_ids: &BTreeSet<PackageId>,
-    trigger: BackupRunTrigger,
+    run: &ScheduledBackupRun,
     error: &Error,
 ) -> Result<(), Error> {
     let message = error.to_string();
     if record_connectivity_failure(ctx, job).await? {
-        record_failed_run(ctx, job, package_ids, trigger, message).await?;
+        record_failed_run(ctx, job, run, message).await?;
     } else {
-        record_failed_run_and_notify(ctx, job, package_ids, trigger, message).await?;
+        record_failed_run_and_notify(ctx, job, run, message).await?;
     }
     Ok(())
 }
@@ -901,24 +930,13 @@ async fn record_target_failure(
 async fn record_failed_run(
     ctx: &RpcContext,
     job: &BackupJob,
-    package_ids: &BTreeSet<PackageId>,
-    trigger: BackupRunTrigger,
+    run: &ScheduledBackupRun,
     error: String,
 ) -> Result<ScheduledBackupRun, Error> {
-    let now = Utc::now();
-    let run = ScheduledBackupRun {
-        id: Guid::new(),
-        job_id: job.id.clone(),
-        job_name: job.name.clone(),
-        target_id: job.target_id.clone(),
-        trigger,
-        state: BackupRunState::Failed,
-        started_at: now,
-        completed_at: Some(now),
-        intended_services: package_ids.clone(),
-        services: BTreeMap::new(),
-        error: Some(error),
-    };
+    let mut run = run.clone();
+    run.completed_at = Some(Utc::now());
+    run.state = BackupRunState::Failed;
+    run.error = Some(error);
     ctx.db
         .mutate(|db| {
             let state = db.as_public_mut().as_scheduled_backups_mut();
@@ -931,7 +949,7 @@ async fn record_failed_run(
                 .as_idx(&job.id)
                 .or_not_found(&job.id)?
                 .de()?;
-            persisted.status.last_attempted_at = Some(now);
+            persisted.status.last_attempted_at = Some(run.started_at);
             persisted.status.consecutive_failures =
                 persisted.status.consecutive_failures.saturating_add(1);
             persisted.status.last_result = Some(BackupRunState::Failed);
@@ -947,8 +965,8 @@ async fn record_failed_run(
         job_name = %job.name,
         target = %target_name,
         run_id = %run.id,
-        ?trigger,
-        service_count = package_ids.len(),
+        trigger = ?run.trigger,
+        service_count = run.intended_services.len(),
         error = run.error.as_deref().unwrap_or_default(),
         "automatic backup failed before copying services"
     );
@@ -958,13 +976,12 @@ async fn record_failed_run(
 async fn record_failed_run_and_notify(
     ctx: &RpcContext,
     job: &BackupJob,
-    package_ids: &BTreeSet<PackageId>,
-    trigger: BackupRunTrigger,
+    run: &ScheduledBackupRun,
     error: String,
 ) -> Result<ScheduledBackupRun, Error> {
-    let run = record_failed_run(ctx, job, package_ids, trigger, error).await?;
+    let run = record_failed_run(ctx, job, run, error).await?;
     ctx.db
-        .mutate(|db| notify_run_failure(db, &job.name, &job.target_id, package_ids))
+        .mutate(|db| notify_run_failure(db, &job.name, &job.target_id, &run.intended_services))
         .await
         .result?;
     Ok(run)
@@ -1131,6 +1148,34 @@ fn target_read_failure(error: &Error, job: &str, target: &str) -> (BackupJobPaus
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn updating_services_stay_in_the_attempt_without_being_copied() {
+        use super::*;
+        let db = crate::db::model::DatabaseModel::from(imbl_value::json!({
+            "public":{"packageData":{
+                "updating":{"stateInfo":{"state":"updating"}},
+                "ready":{"stateInfo":{"state":"installed"}},
+                "removing":{"stateInfo":{"state":"removing"}}
+            }}
+        }));
+        let updating: PackageId = "updating".parse().unwrap();
+        let ready: PackageId = "ready".parse().unwrap();
+        let candidates = backup_candidates(&db).unwrap();
+        assert_eq!(
+            candidates,
+            BTreeSet::from([updating.clone(), ready.clone()])
+        );
+        for package_ids in [BTreeSet::from([updating.clone()]), candidates.clone()] {
+            let scope = super::super::BackupServiceScope::Selected {
+                package_ids: package_ids.clone(),
+                include_system: Some(false),
+            };
+            assert_eq!(scope.runnable_services(candidates.clone()), package_ids);
+        }
+        assert!(!ready_for_backup(&db, &updating));
+        assert!(ready_for_backup(&db, &ready));
+    }
+
     #[test]
     fn completed_checkpoints_update_only_successful_installed_services() {
         use super::*;

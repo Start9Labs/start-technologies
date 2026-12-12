@@ -264,22 +264,10 @@ export class ServiceTaskComponent {
             return
           }
 
-          const [jobs, reviews] = await Promise.all([
-            this.api.rpc.backup.job.list({}),
-            this.api.rpc.backup.review.list({}),
-          ])
-          const review = reviews.find(item => item.packageId === packageId)
-          if (!review) {
-            await this.api.rpc.package.action.clearTask({
-              packageId,
-              replayId,
-              force: false,
-            })
-            return
-          }
           await this.api.rpc.backup.review.resolve({
             packageId,
-            decisions: Object.fromEntries(jobs.map(job => [job.id, false])),
+            dismiss: true,
+            decisions: {},
           })
         }),
       )
@@ -313,6 +301,7 @@ export class ServiceTaskComponent {
           await this.tasks.run(async () => {
             await this.api.rpc.backup.review.resolve({
               packageId: task.packageId,
+              dismiss: false,
               decisions: Object.fromEntries(
                 jobs.map(job => [job.id, job.id === jobs[0]!.id]),
               ),
@@ -329,7 +318,10 @@ export class ServiceTaskComponent {
         return
       }
       await this.router.navigate(['/system/backups/automatic'], {
-        queryParams: { addService: task.packageId },
+        queryParams: {
+          addService: task.packageId,
+          createSchedule: jobs.length === 0 || null,
+        },
       })
       return
     }

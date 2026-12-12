@@ -438,8 +438,7 @@ Restore one or more services from selected automatic checkpoints. Obtain the
 snapshot IDs from `start-cli backup checkpoint list` or `backup checkpoint discover`.
 
 - `--server-id <ID>` — Source StartOS server ID; defaults to this server
-- `--password <PASS>` — Master password; required when this server has no saved
-  credential for the target
+- `--prompt-password` — Ask for the backup password when the target has no saved credential. Selecting a source server prompts automatically.
 
 ### Service Host Management
 
@@ -537,7 +536,7 @@ be estimated.
 List automatic backup schedules, their IDs, timing, target state, and next-run
 status.
 
-#### `start-cli backup job add <NAME> <TARGET_ID> <PASSWORD>`
+#### `start-cli backup job add <NAME> <TARGET_ID>`
 
 Create an automatic backup schedule. It defaults to all current and future
 services, daily at 03:00 UTC, and latest-checkpoint-only retention.
@@ -590,25 +589,28 @@ apply` to change an existing history.
 - `start-cli backup job disable <ID>` — Pause an automatic schedule
 - `start-cli backup job delete <ID>` — Delete the schedule definition
 - `start-cli backup job run-now <ID>` — Run the schedule immediately
-- `start-cli backup job retry-target <TARGET_ID> <PASSWORD>` — Reconnect a
+- `start-cli backup job retry-target <TARGET_ID>` — Reconnect a
   target and resume its paused schedules
-- `start-cli backup job reassign-target <ID> <TARGET_ID> <PASSWORD>` — Move a
+- `start-cli backup job reassign-target <ID> <TARGET_ID>` — Move a
   schedule to another target. Pass `--wait-for-schedule` to avoid an immediate
   run.
 
 ### Activity and checkpoint history
 
-Use the current master password for `backup job add`, `retry-target`,
-`reassign-target`, and `backup checkpoint delete-archived`. If the location was
-encrypted with a different password, also pass `--old-password <PASS>` with
-that original backup password. `backup checkpoint discover` takes the backup
-password directly.
+The commands `backup job add`, `retry-target`, `reassign-target`, and
+`backup checkpoint delete-archived` prompt for the current master password.
+If the location needs its original password, StartOS asks for it separately.
+For automation, supply `BACKUP_MASTER_PASSWORD` and, when needed,
+`OLD_BACKUP_PASSWORD` through a protected environment.
+`backup checkpoint discover` and restores use `BACKUP_PASSWORD` for the backup
+password. Automatic restores use the saved credential by default when available.
+Use `--prompt-password` for a local restore without a saved credential.
 
 - `start-cli backup activity list` — List manual backup, automatic backup, and
   restore activity
 - `start-cli backup checkpoint list` — List automatic checkpoint history known to
   this server
-- `start-cli backup checkpoint discover <TARGET_ID> <SERVER_ID> <PASSWORD>` — Read
+- `start-cli backup checkpoint discover <TARGET_ID> <SERVER_ID>` — Read
   automatic history directly from an encrypted target
 - `start-cli backup checkpoint delete-archived` — Delete selected archived
   checkpoint IDs for a target and package. Active checkpoints are rejected; use
@@ -671,8 +673,8 @@ service, use `backup checkpoint delete-archived`.
   Include or exclude the service for a current schedule. Repeat `--decision`
   for every schedule returned by a fresh `backup review list`; if schedules
   change in between, StartOS asks you to list them again rather than applying a
-  partial decision. Omit `--decision` to dismiss a review when no schedules
-  currently exist.
+  partial decision. Use `--dismiss` alone to clear the recommendation and
+  leave all schedules unchanged.
 
 ### `start-cli backup history list`
 

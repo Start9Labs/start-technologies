@@ -25,6 +25,7 @@ pub use credential::*;
 pub use model::*;
 pub use retention::*;
 pub use review::*;
+pub(super) use rpc::prompt_restore_checkpoint;
 pub use rpc::{estimate_capacity_cli, history, job, policy, restore_automatic_checkpoint_cli};
 pub(crate) use rpc::{mount_scheduled_target, parse_checkpoint_selection};
 pub use runner::run_job;

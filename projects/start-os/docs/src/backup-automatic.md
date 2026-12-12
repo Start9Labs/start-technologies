@@ -54,7 +54,7 @@ browser or the command line.
 Pause all and Resume all update every selected schedule together. If a schedule
 cannot be resumed, the schedules keep their previous enabled states.
 When no schedule includes future services, StartOS recommends adding each newly
-installed service to one or more schedules; the recommendation can be dismissed.
+installed service to one or more schedules; dismissing the recommendation leaves existing schedules unchanged.
 
 Only one backup or restore operation runs at a time. Scheduled backups wait for
 an active operation to finish. A second manual backup, restore, or explicit
@@ -81,6 +81,15 @@ existing checkpoints or restrict the new timing. An empty history detached from
 every schedule adopts the new schedule's policy and timezone.
 Editing a schedule's name or timing preserves the location's saved history policy.
 Version-history rules can be changed before the first successful checkpoint.
+When you edit version history, StartOS verifies all confirmed removals against
+the location before saving. If checkpoints have changed, refresh the preview
+and confirm the new list. Shared histories retain their own rules.
+
+Each location has a 64 MiB limit for automatic history metadata. StartOS
+accounts for existing archives and projected checkpoints across services.
+If a schedule exceeds the limit, reduce retention or split the services
+across locations.
+
 Custom rules created through the CLI appear with their saved interval and
 coverage in the web UI. Remove a custom rule and add a replacement to change it
 through the UI.
@@ -121,7 +130,7 @@ Add the replacement as a new target under **System → Backup Targets**. Use
 the schedule with the CLI:
 
 ```sh
-start-cli backup job reassign-target <JOB_ID> <REPLACEMENT_TARGET_ID> <PASSWORD> --wait-for-schedule
+start-cli backup job reassign-target <JOB_ID> <REPLACEMENT_TARGET_ID> --wait-for-schedule
 ```
 
 Deleting a schedule can either leave its automatic checkpoints archived
@@ -152,6 +161,10 @@ available when another service in the same run fails. During restore, StartOS
 selects the newest available checkpoint for each service by default, but any
 retained or archived manual or automatic checkpoint can be chosen instead. See
 [Restoring Backups](backups.md#restoring-backups).
+
+If a service is updating when its backup starts, StartOS reports a failure
+for that service and continues with the other items. The schedule remains
+active. Retry after the update finishes or wait for the next run.
 
 StartOS sends a notification whenever an automatic run fails. It pauses affected
 schedules after three consecutive failures to connect to a backup location. It

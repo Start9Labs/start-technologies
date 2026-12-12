@@ -654,25 +654,7 @@
     "name": "backup.checkpoint.discover",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "allOf": [
-        {
-          "type": "object",
-          "properties": {
-            "format": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
-            }
-          },
-          "additionalProperties": true
-        },
-        { "type": "object", "properties": {}, "additionalProperties": true },
-        { "$ref": "#/$defs/DiscoverScheduledBackupsParams" }
-      ],
       "$defs": {
-        "IoFormat": {
-          "type": "string",
-          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
-        },
         "DiscoverScheduledBackupsParams": {
           "type": "object",
           "properties": {
@@ -688,7 +670,14 @@
           "description": "A registered-target identity; migrated CIFS targets retain their existing IDs."
         }
       },
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "targetId": { "$ref": "#/$defs/BackupTargetId" },
+        "serverId": { "type": "string" },
+        "password": { "type": "string" }
+      },
+      "required": ["targetId", "serverId", "password"],
+      "additionalProperties": true
     }
   },
   {
@@ -1051,6 +1040,10 @@
               "default": false,
               "description": "Queue the job's first run after creation.",
               "type": "boolean"
+            },
+            "reviewPackageId": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/PackageId" }, { "type": "null" }]
             }
           },
           "required": [
@@ -1182,6 +1175,10 @@
           "default": false,
           "description": "Queue the job's first run after creation.",
           "type": "boolean"
+        },
+        "reviewPackageId": {
+          "default": null,
+          "anyOf": [{ "$ref": "#/$defs/PackageId" }, { "type": "null" }]
         }
       },
       "required": [
@@ -1531,25 +1528,7 @@
     "name": "backup.job.reassign-target",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "allOf": [
-        {
-          "type": "object",
-          "properties": {
-            "format": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
-            }
-          },
-          "additionalProperties": true
-        },
-        { "type": "object", "properties": {}, "additionalProperties": true },
-        { "$ref": "#/$defs/ReassignBackupTargetParams" }
-      ],
       "$defs": {
-        "IoFormat": {
-          "type": "string",
-          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
-        },
         "ReassignBackupTargetParams": {
           "type": "object",
           "properties": {
@@ -1580,7 +1559,19 @@
           "additionalProperties": true
         }
       },
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/Guid" },
+        "targetId": { "$ref": "#/$defs/BackupTargetId" },
+        "password": { "$ref": "#/$defs/PasswordType" },
+        "oldPassword": {
+          "default": null,
+          "anyOf": [{ "$ref": "#/$defs/PasswordType" }, { "type": "null" }]
+        },
+        "waitForSchedule": { "default": false, "type": "boolean" }
+      },
+      "required": ["id", "targetId", "password"],
+      "additionalProperties": true
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1853,25 +1844,7 @@
     "name": "backup.job.retry-target",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "allOf": [
-        {
-          "type": "object",
-          "properties": {
-            "format": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
-            }
-          },
-          "additionalProperties": true
-        },
-        { "type": "object", "properties": {}, "additionalProperties": true },
-        { "$ref": "#/$defs/RetryBackupTargetParams" }
-      ],
       "$defs": {
-        "IoFormat": {
-          "type": "string",
-          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
-        },
         "RetryBackupTargetParams": {
           "type": "object",
           "properties": {
@@ -1899,7 +1872,17 @@
           "additionalProperties": true
         }
       },
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "targetId": { "$ref": "#/$defs/BackupTargetId" },
+        "password": { "$ref": "#/$defs/PasswordType" },
+        "oldPassword": {
+          "default": null,
+          "anyOf": [{ "$ref": "#/$defs/PasswordType" }, { "type": "null" }]
+        }
+      },
+      "required": ["targetId", "password"],
+      "additionalProperties": true
     }
   },
   {
@@ -2438,6 +2421,21 @@
               "type": "object",
               "propertyNames": { "type": "string" },
               "additionalProperties": { "$ref": "#/$defs/RetentionPolicy" }
+            },
+            "confirmedRemovals": {
+              "default": null,
+              "description": "Omit for defaults-only edits. Include empty sets for changes without deletions.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Guid" }
+                  }
+                },
+                { "type": "null" }
+              ]
             }
           },
           "required": [
@@ -2544,6 +2542,21 @@
           "type": "object",
           "propertyNames": { "type": "string" },
           "additionalProperties": { "$ref": "#/$defs/RetentionPolicy" }
+        },
+        "confirmedRemovals": {
+          "default": null,
+          "description": "Omit for defaults-only edits. Include empty sets for changes without deletions.",
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": { "type": "string" },
+              "additionalProperties": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/Guid" }
+              }
+            },
+            { "type": "null" }
+          ]
         }
       },
       "required": [
@@ -3506,7 +3519,8 @@
               "propertyNames": { "type": "string" },
               "additionalProperties": { "type": "boolean" },
               "description": "Every current job requires an inclusion decision."
-            }
+            },
+            "dismiss": { "default": false, "type": "boolean" }
           },
           "required": ["packageId", "decisions"],
           "additionalProperties": true,
@@ -3522,7 +3536,8 @@
           "propertyNames": { "type": "string" },
           "additionalProperties": { "type": "boolean" },
           "description": "Every current job requires an inclusion decision."
-        }
+        },
+        "dismiss": { "default": false, "type": "boolean" }
       },
       "required": ["packageId", "decisions"],
       "additionalProperties": true,

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
 use clap::{Parser, ValueEnum};
-use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 
 use super::retention::CAPACITY_MARGIN_PERCENT;
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::auth::{LoginContext, PasswordType};
 use crate::backup::target::{BackupTargetId, TargetMount};
-use crate::context::RpcContext;
+use crate::context::{CliContext, RpcContext};
 use crate::db::model::DatabaseModel;
 use crate::disk::mount::filesystem::ReadWrite;
 use crate::disk::mount::guard::GenericMountGuard;
@@ -24,6 +24,45 @@ use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::util::serde::HandlerExtSerde;
 use crate::{PackageId, SYSTEM_PACKAGE_ID};
+
+async fn authorized_cli<P: Serialize + Send + Sync>(
+    args: HandlerArgs<CliContext, P>,
+) -> Result<Value, Error> {
+    let password = crate::util::tui::read_password(
+        "BACKUP_MASTER_PASSWORD",
+        &t!("diagnostic.prompt-server-password"),
+    )?;
+    let original = std::env::var("OLD_BACKUP_PASSWORD").ok();
+    let mut params = to_value(&args.params)?;
+    params["password"] = to_value(&password)?;
+    params["oldPassword"] = to_value(&original)?;
+    let result = args
+        .context
+        .call_fronted::<Value>(args.parent_method.clone(), args.method.clone(), &params)
+        .await;
+    if original.is_none()
+        && result
+            .as_ref()
+            .is_err_and(|error| error.kind == ErrorKind::BackupPasswordMismatch)
+    {
+        params["oldPassword"] = to_value(&crate::util::tui::read_password(
+            "OLD_BACKUP_PASSWORD",
+            &t!("backup.prompt-password"),
+        )?)?;
+        return args
+            .context
+            .call_fronted(args.parent_method, args.method, &params)
+            .await;
+    }
+    result
+}
+
+async fn discover_cli(
+    mut args: HandlerArgs<CliContext, DiscoverScheduledBackupsParams>,
+) -> Result<Value, Error> {
+    args.params.password = crate::backup::read_password()?;
+    crate::backup::call_remote(args).await
+}
 
 pub fn job<C: Context>() -> ParentHandler<C> {
     ParentHandler::new()
@@ -35,13 +74,13 @@ pub fn job<C: Context>() -> ParentHandler<C> {
                 .with_about("about.list-automatic-backup-jobs")
                 .with_call_remote::<crate::context::CliContext>(),
         )
+        .subcommand("add", from_fn_async(add_cli).no_ts().no_cli())
         .subcommand(
             "add",
-            from_fn_async(add_cli)
+            from_fn_async(authorized_cli::<AddBackupJobCliParams>)
                 .no_ts()
                 .with_display_serializable()
-                .with_about("about.add-automatic-backup-job")
-                .with_call_remote::<crate::context::CliContext>(),
+                .with_about("about.add-automatic-backup-job"),
         )
         .subcommand(
             "edit",
@@ -60,7 +99,7 @@ pub fn job<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "update",
             from_fn_async(update)
-                .with_metadata(EFFECT, Effect::Write.into())
+                .with_metadata(EFFECT, Effect::Destructive.into())
                 .no_cli(),
         )
         .subcommand(
@@ -141,17 +180,27 @@ pub fn job<C: Context>() -> ParentHandler<C> {
             "retry-target",
             from_fn_async(retry_target)
                 .with_metadata(EFFECT, Effect::Write.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "retry-target",
+            from_fn_async(authorized_cli::<RetryBackupTargetParams>)
+                .no_ts()
                 .with_display_serializable()
-                .with_about("about.retry-automatic-backup-target")
-                .with_call_remote::<crate::context::CliContext>(),
+                .with_about("about.retry-automatic-backup-target"),
         )
         .subcommand(
             "reassign-target",
             from_fn_async(reassign_target)
                 .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "reassign-target",
+            from_fn_async(authorized_cli::<ReassignBackupTargetParams>)
+                .no_ts()
                 .with_display_serializable()
-                .with_about("about.reassign-automatic-backup-target")
-                .with_call_remote::<crate::context::CliContext>(),
+                .with_about("about.reassign-automatic-backup-target"),
         )
 }
 
@@ -169,9 +218,14 @@ pub fn history<C: Context>() -> ParentHandler<C> {
             "discover",
             from_fn_async(discover_histories)
                 .with_metadata(EFFECT, Effect::Write.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "discover",
+            from_fn_async(discover_cli)
+                .no_ts()
                 .with_display_serializable()
-                .with_about("about.discover-automatic-backup-history")
-                .with_call_remote::<crate::context::CliContext>(),
+                .with_about("about.discover-automatic-backup-history"),
         )
         .subcommand(
             "refresh",
@@ -204,9 +258,14 @@ pub fn history<C: Context>() -> ParentHandler<C> {
             "delete-archived",
             from_fn_async(delete_archived_snapshots_cli)
                 .no_ts()
+                .no_cli(),
+        )
+        .subcommand(
+            "delete-archived",
+            from_fn_async(authorized_cli::<DeleteArchivedSnapshotsCliParams>)
+                .no_ts()
                 .with_display_serializable()
-                .with_about("about.delete-archived-backup-checkpoints")
-                .with_call_remote::<crate::context::CliContext>(),
+                .with_about("about.delete-archived-backup-checkpoints"),
         )
 }
 
@@ -654,7 +713,7 @@ pub struct DiscoverScheduledBackupsParams {
     pub target_id: BackupTargetId,
     #[arg(help = "help.arg.server-id")]
     pub server_id: String,
-    #[arg(help = "help.arg.backup-password")]
+    #[arg(skip)]
     pub password: String,
 }
 
@@ -946,9 +1005,9 @@ pub struct DeleteArchivedSnapshotsCliParams {
     pub package_id: PackageId,
     #[arg(required = true, help = "help.arg.automatic-backup-snapshot-ids")]
     pub snapshot_ids: Vec<ServiceSnapshotId>,
-    #[arg(long, help = "help.arg.backup-password")]
+    #[arg(skip)]
     pub password: String,
-    #[arg(long, help = "help.arg.old-backup-password")]
+    #[arg(skip)]
     #[serde(default)]
     pub old_password: Option<String>,
 }
@@ -1205,9 +1264,9 @@ fn one_target_instance_id(
 pub struct RetryBackupTargetParams {
     #[arg(help = "help.arg.backup-target-id")]
     pub target_id: BackupTargetId,
-    #[arg(help = "help.arg.backup-password")]
+    #[arg(skip)]
     pub password: PasswordType,
-    #[arg(long, help = "help.arg.old-backup-password")]
+    #[arg(skip)]
     #[serde(default)]
     pub old_password: Option<PasswordType>,
 }
@@ -1387,9 +1446,9 @@ pub struct ReassignBackupTargetParams {
     pub id: BackupJobId,
     #[arg(help = "help.arg.backup-target-id")]
     pub target_id: BackupTargetId,
-    #[arg(help = "help.arg.backup-password")]
+    #[arg(skip)]
     pub password: PasswordType,
-    #[arg(long, help = "help.arg.old-backup-password")]
+    #[arg(skip)]
     #[serde(default)]
     pub old_password: Option<PasswordType>,
     #[arg(long, help = "help.arg.automatic-backup-wait-for-schedule")]
@@ -1443,6 +1502,12 @@ pub async fn reassign_target(
     let target_instance_id = guard.recovery.target_instance_id.clone();
     validate_target_identity(&db, &target_id, &target_instance_id)?;
     reconcile_target_histories(&db, &target_id, &mut guard)?;
+    guard.metadata.validate_schedule(
+        &package_ids,
+        &job.schedule.timezone,
+        &job.default_retention,
+        &job.retention_overrides,
+    )?;
     let target_metadata = guard.metadata.clone();
     guard.save_and_unmount().await?;
 
@@ -1697,14 +1762,12 @@ pub async fn update_policy(
         .snapshots
         .clone();
     persist_histories(&ctx, std::slice::from_ref(&history), None).await?;
-    let change = guard
-        .apply_policy(
-            &package_id,
-            history.timezone.clone(),
-            policy,
-            &confirmed_removals,
-        )
-        .await;
+    let staged = guard.metadata.with_policies(&BTreeMap::from([(
+        package_id,
+        (policy, confirmed_removals),
+    )]))?;
+    staged.validate_budget()?;
+    let change = guard.publish_policies(staged).await;
     let mut histories = finish_history_change(&ctx, guard, vec![history], None, change).await?;
     Ok(histories.pop().expect("one service history"))
 }
@@ -1761,6 +1824,8 @@ pub struct CreateBackupJobParams {
     /// Queue the job's first run after creation.
     #[serde(default)]
     pub run_now: bool,
+    #[serde(default)]
+    pub review_package_id: Option<PackageId>,
 }
 
 rpc_toolkit::reflect_ts!(CreateBackupJobParams);
@@ -1789,9 +1854,9 @@ pub struct AddBackupJobCliParams {
     pub name: String,
     #[arg(help = "help.arg.backup-target-id")]
     pub target_id: BackupTargetId,
-    #[arg(help = "help.arg.backup-password")]
+    #[arg(skip)]
     pub password: PasswordType,
-    #[arg(long, help = "help.arg.old-backup-password")]
+    #[arg(skip)]
     #[serde(default)]
     pub old_password: Option<PasswordType>,
     #[arg(
@@ -1887,6 +1952,7 @@ pub async fn add_cli(
             old_password,
             enabled: !disabled,
             run_now: false,
+            review_package_id: None,
         },
     )
     .await
@@ -2058,6 +2124,7 @@ pub async fn edit_cli(
             schedule,
             default_retention,
             retention_overrides,
+            confirmed_removals: None,
         },
     )
     .await
@@ -2191,6 +2258,13 @@ pub struct ResolveBackupReviewCliParams {
         help = "help.arg.automatic-backup-review-decision"
     )]
     pub decisions: Vec<(BackupJobId, bool)>,
+    #[arg(
+        long,
+        conflicts_with = "decisions",
+        help = "help.arg.dismiss-backup-review"
+    )]
+    #[serde(default)]
+    pub dismiss: bool,
 }
 
 pub async fn resolve_review_cli(
@@ -2198,6 +2272,7 @@ pub async fn resolve_review_cli(
     ResolveBackupReviewCliParams {
         package_id,
         decisions,
+        dismiss,
     }: ResolveBackupReviewCliParams,
 ) -> Result<(), Error> {
     super::review::resolve(
@@ -2205,6 +2280,7 @@ pub async fn resolve_review_cli(
         super::review::ResolveNewServiceBackupReviewParams {
             package_id,
             decisions: decisions.into_iter().collect(),
+            dismiss,
         },
     )
     .await
@@ -2225,8 +2301,21 @@ pub struct RestoreAutomaticCheckpointCliParams {
     pub checkpoints: Vec<(PackageId, ServiceSnapshotId)>,
     #[arg(long, help = "help.arg.server-id")]
     pub server_id: Option<String>,
-    #[arg(long, help = "help.arg.backup-password")]
+    #[arg(long, help = "help.arg.prompt-backup-password")]
+    #[serde(skip)]
+    pub prompt_password: bool,
+    #[arg(skip)]
     pub password: Option<String>,
+}
+
+pub(crate) async fn prompt_restore_checkpoint(
+    mut args: HandlerArgs<CliContext, RestoreAutomaticCheckpointCliParams>,
+) -> Result<(), Error> {
+    args.params.password = crate::backup::restore_password(
+        args.params.prompt_password || args.params.server_id.is_some(),
+    )?;
+    crate::backup::call_remote(args).await?;
+    Ok(())
 }
 
 pub async fn restore_automatic_checkpoint_cli(
@@ -2235,6 +2324,7 @@ pub async fn restore_automatic_checkpoint_cli(
         target_id,
         checkpoints,
         server_id,
+        prompt_password: _,
         password,
     }: RestoreAutomaticCheckpointCliParams,
 ) -> Result<(), Error> {
@@ -2290,6 +2380,7 @@ pub async fn create(
         old_password,
         enabled,
         run_now,
+        review_package_id,
     }: CreateBackupJobParams,
 ) -> Result<BackupJob, Error> {
     validate_job_input(&name, &schedule, &default_retention, &retention_overrides)?;
@@ -2317,6 +2408,12 @@ pub async fn create(
     let target_instance_id = scheduled_guard.recovery.target_instance_id.clone();
     validate_target_identity(&db, &target_id, &target_instance_id)?;
     reconcile_target_histories(&db, &target_id, &mut scheduled_guard)?;
+    scheduled_guard.metadata.validate_schedule(
+        &package_ids,
+        &schedule.timezone,
+        &default_retention,
+        &retention_overrides,
+    )?;
     let target_metadata = scheduled_guard.metadata.clone();
     scheduled_guard.save_and_unmount().await?;
 
@@ -2360,6 +2457,12 @@ pub async fn create(
                 .insert(&id, &job)?;
             import_target_histories(db, &target_id, &target_metadata)?;
             associate_histories(db, &job, &package_ids)?;
+            if let Some(package_id) = review_package_id
+                .as_ref()
+                .filter(|id| package_ids.contains(*id))
+            {
+                super::review::clear_review(db, package_id)?;
+            }
             refresh_archive_state(db, &job.target_id)?;
             Ok(())
         })
@@ -2393,35 +2496,89 @@ pub struct UpdateBackupJobParams {
     pub schedule: Schedule,
     pub default_retention: RetentionPolicy,
     pub retention_overrides: BTreeMap<PackageId, RetentionPolicy>,
+    /// Omit for defaults-only edits. Include empty sets for changes without deletions.
+    #[serde(default)]
+    pub confirmed_removals: Option<BTreeMap<PackageId, BTreeSet<ServiceSnapshotId>>>,
 }
 
 rpc_toolkit::reflect_ts!(UpdateBackupJobParams);
 rpc_toolkit::ts_export!(UpdateBackupJobParams, namespaces = [""]);
 
+fn edited_history_policies<'a>(
+    snapshot: &DatabaseModel,
+    target: &super::ScheduledBackupOnTargetMetadata,
+    job: &BackupJob,
+    params: &mut UpdateBackupJobParams,
+    existing: impl Iterator<Item = &'a PackageId>,
+) -> Result<(Vec<ServiceTargetHistory>, super::PolicyChanges), Error> {
+    let mut histories = Vec::new();
+    let mut changes = BTreeMap::new();
+    if let Some(mut confirmed) = params.confirmed_removals.take() {
+        for package_id in existing {
+            let key = history_key(&job.target_id, package_id);
+            let mut history: ServiceTargetHistory = snapshot
+                .as_public()
+                .as_scheduled_backups()
+                .as_histories()
+                .as_idx(&key)
+                .or_not_found(&key)?
+                .de()?;
+            if history.feeding_jobs.len() != 1 {
+                continue;
+            }
+            let policy = params
+                .retention_overrides
+                .get(package_id)
+                .unwrap_or(&params.default_retention);
+            let previous = job
+                .retention_overrides
+                .get(package_id)
+                .unwrap_or(&job.default_retention);
+            if previous == policy {
+                continue;
+            }
+            target.refresh_history(&mut history);
+            let removals = confirmed.remove(package_id);
+            if history.policy != *policy || removals.is_some() {
+                changes.insert(
+                    package_id.clone(),
+                    (policy.clone(), removals.unwrap_or_default()),
+                );
+            }
+            histories.push(history);
+        }
+        if !confirmed.is_empty() {
+            return Err(Error::new(
+                eyre!("{}", t!("backup.scheduled.prune-confirmation-stale")),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    }
+    Ok((histories, changes))
+}
+
 pub async fn update(
     ctx: RpcContext,
-    UpdateBackupJobParams {
-        id,
-        name,
-        services,
-        schedule,
-        default_retention,
-        retention_overrides,
-    }: UpdateBackupJobParams,
+    mut params: UpdateBackupJobParams,
 ) -> Result<BackupJob, Error> {
-    validate_job_input(&name, &schedule, &default_retention, &retention_overrides)?;
+    validate_job_input(
+        &params.name,
+        &params.schedule,
+        &params.default_retention,
+        &params.retention_overrides,
+    )?;
     let coordinator = crate::backup::try_backup_coordinator(ctx.backup_coordinator.clone())?;
     let snapshot = ctx.db.peek().await;
-    validate_unique_job_name(&snapshot, &name, Some(&id))?;
+    validate_unique_job_name(&snapshot, &params.name, Some(&params.id))?;
     let mut job: BackupJob = snapshot
         .as_public()
         .as_scheduled_backups()
         .as_jobs()
-        .as_idx(&id)
-        .or_not_found(&id)?
+        .as_idx(&params.id)
+        .or_not_found(&params.id)?
         .de()?;
     let server_id = snapshot.as_public().as_server_info().as_id().de()?;
-    let (target_guard, _) = mount_scheduled_target(
+    let (mut target_guard, _) = mount_scheduled_target(
         &snapshot,
         &job.target_id,
         &server_id,
@@ -2429,13 +2586,29 @@ pub async fn update(
         None,
     )
     .await?;
-    target_guard.save_and_unmount().await?;
     let old_services = associated_service_ids(&snapshot, &job)?;
-    let new_services = selected_installed_services(&snapshot, &services)?;
+    let new_services = selected_installed_services(&snapshot, &params.services)?;
     let removed_services = old_services
-        .into_iter()
-        .filter(|package_id| !services.includes(package_id))
+        .iter()
+        .filter(|package_id| !params.services.includes(package_id))
+        .cloned()
         .collect();
+    let (mut histories, changes) = edited_history_policies(
+        &snapshot,
+        &target_guard.metadata,
+        &job,
+        &mut params,
+        new_services.intersection(&old_services),
+    )?;
+    let UpdateBackupJobParams {
+        id,
+        name,
+        services,
+        schedule,
+        default_retention,
+        retention_overrides,
+        ..
+    } = params;
     job.name = name;
     job.services = services;
     job.default_retention = default_retention;
@@ -2443,10 +2616,47 @@ pub async fn update(
     job.updated_at = Utc::now();
     let now = job.updated_at;
     update_job_schedule(&mut job, schedule, now)?;
-
+    let staged = match (!changes.is_empty())
+        .then(|| target_guard.metadata.with_policies(&changes))
+        .transpose()
+    {
+        Ok(staged) => staged,
+        Err(error) => {
+            persist_histories(&ctx, &histories, None).await?;
+            target_guard.unmount().await.log_err();
+            return Err(error);
+        }
+    };
+    staged
+        .as_ref()
+        .unwrap_or(&target_guard.metadata)
+        .validate_schedule(
+            &new_services,
+            &job.schedule.timezone,
+            &job.default_retention,
+            &job.retention_overrides,
+        )?;
+    if let Some(staged) = staged {
+        if let Err(error) = target_guard.publish_policies(staged).await {
+            return finish_history_change(&ctx, target_guard, histories, None, Err(error))
+                .await
+                .map(|_| job);
+        }
+    }
+    for history in &mut histories {
+        target_guard.metadata.refresh_history(history);
+    }
+    let unmount = target_guard.unmount().await;
     ctx.db
         .mutate(|db| {
             validate_unique_job_name(db, &job.name, Some(&id))?;
+            for history in &histories {
+                let key = history_key(&job.target_id, &history.package_id);
+                db.as_public_mut()
+                    .as_scheduled_backups_mut()
+                    .as_histories_mut()
+                    .insert(&key, history)?;
+            }
             disassociate_histories(db, &job, &removed_services)?;
             associate_histories(db, &job, &new_services)?;
             db.as_public_mut()
@@ -2461,6 +2671,7 @@ pub async fn update(
     sync_archive_states(&ctx, &job.target_id, &coordinator)
         .await
         .log_err();
+    unmount?;
     Ok(job)
 }
 
@@ -2814,15 +3025,7 @@ fn selected_installed_services(
     db: &DatabaseModel,
     scope: &BackupServiceScope,
 ) -> Result<BTreeSet<PackageId>, Error> {
-    let installed = db
-        .as_public()
-        .as_package_data()
-        .as_entries()?
-        .into_iter()
-        .filter(|(_, package)| package.as_state_info().expect_installed().is_ok())
-        .map(|(id, _)| id)
-        .collect();
-    Ok(scope.configured_services(installed))
+    Ok(scope.configured_services(super::runner::backup_candidates(db)?))
 }
 
 pub(crate) async fn sync_archive_states(
@@ -2898,29 +3101,46 @@ mod cli_tests {
     }
 
     #[test]
-    fn schedule_cli_accepts_separate_server_and_backup_passwords() {
-        let add = AddBackupJobCliParams::try_parse_from([
-            "test",
-            "Daily",
-            "cifs-0",
-            "current",
-            "--old-password",
-            "original",
-        ])
-        .unwrap();
-        assert!(add.old_password.is_some());
-        let retry = RetryBackupTargetParams::try_parse_from([
-            "test",
-            "cifs-0",
-            "current",
-            "--old-password",
-            "original",
-        ])
-        .unwrap();
-        assert!(retry.old_password.is_some());
-        let without_original =
-            RetryBackupTargetParams::try_parse_from(["test", "cifs-0", "current"]).unwrap();
-        assert!(without_original.old_password.is_none());
+    fn schedule_cli_rejects_secrets_in_arguments() {
+        assert!(AddBackupJobCliParams::try_parse_from(["add", "Daily", "cifs-0"]).is_ok());
+        assert!(
+            AddBackupJobCliParams::try_parse_from(["add", "Daily", "cifs-0", "secret"]).is_err()
+        );
+        assert!(
+            RetryBackupTargetParams::try_parse_from([
+                "retry-target",
+                "cifs-0",
+                "--old-password",
+                "secret"
+            ])
+            .is_err()
+        );
+        assert!(
+            ReassignBackupTargetParams::try_parse_from([
+                "reassign-target",
+                &BackupJobId::new().to_string(),
+                "cifs-0",
+                "secret"
+            ])
+            .is_err()
+        );
+        assert!(
+            DiscoverScheduledBackupsParams::try_parse_from([
+                "discover", "cifs-0", "server", "secret"
+            ])
+            .is_err()
+        );
+        assert!(
+            DeleteArchivedSnapshotsCliParams::try_parse_from([
+                "delete-archived",
+                "cifs-0",
+                "x_system",
+                &ServiceSnapshotId::new().to_string(),
+                "--password",
+                "secret"
+            ])
+            .is_err()
+        );
         let legacy: RetryBackupTargetParams = serde_json::from_value(serde_json::json!({
             "targetId": "cifs-0", "password": "current"
         }))
@@ -3365,8 +3585,6 @@ mod cli_tests {
                     "cifs-0",
                     item,
                     &snapshot_id,
-                    "--password",
-                    "password",
                 ])
                 .is_ok(),
                 valid,
@@ -3405,7 +3623,7 @@ mod cli_tests {
                 );
                 assert_eq!(
                     AddBackupJobCliParams::try_parse_from([
-                        "test", "Daily", "cifs-0", "password", option, value,
+                        "test", "Daily", "cifs-0", option, value,
                     ])
                     .is_ok(),
                     valid,
@@ -3438,7 +3656,6 @@ mod cli_tests {
                 "test",
                 "Daily",
                 "cifs-0",
-                "password",
                 "--package-ids",
                 "x_system",
             ])
@@ -3499,7 +3716,6 @@ mod cli_tests {
             "test",
             "Selected services",
             "cifs-0",
-            "password",
             "--package-ids",
             "bitcoind",
             "--system-data",
@@ -3620,7 +3836,21 @@ mod cli_tests {
     }
 
     #[test]
-    fn review_cli_allows_dismissal_when_no_jobs_exist() {
+    fn review_cli_dismissal_is_distinct_from_membership_decisions() {
+        let dismiss =
+            ResolveBackupReviewCliParams::try_parse_from(["test", "hello-world", "--dismiss"])
+                .unwrap();
+        assert!(dismiss.dismiss);
+        assert!(
+            ResolveBackupReviewCliParams::try_parse_from([
+                "test",
+                "hello-world",
+                "--dismiss",
+                "--decision",
+                &format!("{}=add", BackupJobId::new())
+            ])
+            .is_err()
+        );
         let params = ResolveBackupReviewCliParams::try_parse_from(["test", "hello-world"]).unwrap();
 
         assert!(params.decisions.is_empty());

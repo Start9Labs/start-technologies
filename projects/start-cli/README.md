@@ -121,7 +121,7 @@ start-cli backup estimate-capacity cifs-0 \
   --keep-rule 1h:1d \
   --keep-rule 1d:1w \
   --service-latest-only lnd
-start-cli backup job add "Hourly backups" cifs-0 '<MASTER_PASSWORD>' \
+start-cli backup job add "Hourly backups" cifs-0 \
   --cron '15 * * * *' \
   --timezone 'America/New_York' \
   --keep-rule 1h:1d \
@@ -130,6 +130,11 @@ start-cli backup job add "Hourly backups" cifs-0 '<MASTER_PASSWORD>' \
 start-cli backup job list
 start-cli backup job run-now <JOB_ID>
 ```
+
+Enter the current master password at the hidden prompt. If prompted again,
+enter the original backup password for the location. For unattended operation,
+supply `BACKUP_MASTER_PASSWORD` and, if needed, `OLD_BACKUP_PASSWORD` through a
+protected environment. Discovery and restores use `BACKUP_PASSWORD`.
 
 Use `start-cli backup checkpoint list` to obtain checkpoint IDs and
 `start-cli package backup restore-checkpoint` to restore them. Retention-policy
@@ -150,8 +155,8 @@ the current and future service filters.
 `start-cli backup review list` always reports the current automatic schedules,
 including schedules created after the reviewed service was installed. Pass one
 `--decision JOB_ID=add|skip` for every currently listed job to `backup review
-decide`; StartOS rejects stale or partial decision sets. When no schedules are
-listed, omit `--decision` to dismiss the review just as the UI can.
+decide`; StartOS rejects stale or partial decision sets. Use `--dismiss` alone to
+clear the recommendation without changing schedule membership.
 
 The user-oriented command guide is in the StartOS
 [`start-cli Reference`](../start-os/docs/src/cli-reference.md#backups), while the

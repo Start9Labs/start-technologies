@@ -70,6 +70,8 @@ pub struct ResolveNewServiceBackupReviewParams {
     pub package_id: PackageId,
     /// Every current job requires an inclusion decision.
     pub decisions: BTreeMap<BackupJobId, bool>,
+    #[serde(default)]
+    pub dismiss: bool,
 }
 
 rpc_toolkit::reflect_ts!(ResolveNewServiceBackupReviewParams);
@@ -81,8 +83,22 @@ pub async fn resolve(
     ResolveNewServiceBackupReviewParams {
         package_id,
         decisions,
+        dismiss,
     }: ResolveNewServiceBackupReviewParams,
 ) -> Result<(), Error> {
+    if dismiss {
+        if !decisions.is_empty() {
+            return Err(Error::new(
+                eyre!("{}", t!("backup.scheduled.review-incomplete")),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        return ctx
+            .db
+            .mutate(|db| clear_review(db, &package_id))
+            .await
+            .result;
+    }
     let coordinator = crate::backup::try_backup_coordinator(ctx.backup_coordinator.clone())?;
     let affected_targets = ctx
         .db
@@ -132,16 +148,7 @@ pub async fn resolve(
                 }
                 super::refresh_archive_state(db, &job.target_id)?;
             }
-            db.as_public_mut()
-                .as_scheduled_backups_mut()
-                .as_pending_service_reviews_mut()
-                .remove(&package_id)?;
-            db.as_public_mut()
-                .as_package_data_mut()
-                .as_idx_mut(&package_id)
-                .or_not_found(&package_id)?
-                .as_tasks_mut()
-                .remove(&BACKUP_REVIEW_REPLAY_ID.into())?;
+            clear_review(db, &package_id)?;
             Ok(affected_targets)
         })
         .await
@@ -150,6 +157,23 @@ pub async fn resolve(
         super::rpc::sync_archive_states(&ctx, &target_id, &coordinator)
             .await
             .log_err();
+    }
+    Ok(())
+}
+
+pub(super) fn clear_review(db: &mut DatabaseModel, package_id: &PackageId) -> Result<(), Error> {
+    db.as_public_mut()
+        .as_scheduled_backups_mut()
+        .as_pending_service_reviews_mut()
+        .remove(package_id)?;
+    if let Some(package) = db
+        .as_public_mut()
+        .as_package_data_mut()
+        .as_idx_mut(package_id)
+    {
+        package
+            .as_tasks_mut()
+            .remove(&BACKUP_REVIEW_REPLAY_ID.into())?;
     }
     Ok(())
 }
@@ -292,14 +316,7 @@ pub(crate) fn create_review_for_new_service(
 }
 
 pub(crate) fn pause_empty_selected_jobs(db: &mut DatabaseModel) -> Result<(), Error> {
-    let mut installed: BTreeSet<PackageId> = db
-        .as_public()
-        .as_package_data()
-        .as_entries()?
-        .into_iter()
-        .filter(|(_, package)| package.as_state_info().expect_installed().is_ok())
-        .map(|(package_id, _)| package_id)
-        .collect();
+    let mut installed = super::runner::backup_candidates(db)?;
     installed.insert(SYSTEM_PACKAGE_ID.clone());
     pause_jobs_where(db, |job| {
         selected_scope_has_no_installed_services(&job.services, &installed)
@@ -372,7 +389,43 @@ fn selected_scope_has_no_installed_services(
 
 #[cfg(test)]
 mod tests {
+    use patch_db::ModelExt;
+
     use super::*;
+
+    #[test]
+    fn clearing_review_preserves_schedule_memberships_and_unrelated_tasks() {
+        let id: PackageId = "hello-world".parse().unwrap();
+        let mut db = DatabaseModel::from(imbl_value::json!({
+            "public":{
+                "scheduledBackups":{"pendingServiceReviews":{"hello-world":{}},"jobs":{"existing":{"services":{"packageIds":["hello-world"]}}}},
+                "packageData":{"hello-world":{"tasks":{"startos-add-to-backup-schedule":{},"other":{}}}}
+            }
+        }));
+        for _ in 0..2 {
+            clear_review(&mut db, &id).unwrap();
+            let public = db.as_public();
+            assert!(
+                public
+                    .as_scheduled_backups()
+                    .as_pending_service_reviews()
+                    .as_idx(&id)
+                    .is_none()
+            );
+            let package = public.as_package_data().as_idx(&id).unwrap();
+            assert!(
+                package
+                    .as_tasks()
+                    .as_idx(&BACKUP_REVIEW_REPLAY_ID.into())
+                    .is_none()
+            );
+            assert!(package.as_tasks().as_idx(&"other".into()).is_some());
+            assert_eq!(
+                public.as_scheduled_backups().as_jobs().as_value(),
+                &imbl_value::json!({"existing":{"services":{"packageIds":["hello-world"]}}})
+            );
+        }
+    }
 
     #[test]
     fn pending_review_uses_the_current_job_set() {
