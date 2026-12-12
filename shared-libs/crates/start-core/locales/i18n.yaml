@@ -7038,11 +7038,11 @@ help.arg.cifs-path:
   pl_PL: "Ścieżka na udziale CIFS"
 
 help.arg.cifs-port:
-  en_US: "CIFS server port (default 445)"
-  de_DE: "CIFS-Server-Port (Standard 445)"
-  es_ES: "Puerto del servidor CIFS (predeterminado 445)"
-  fr_FR: "Port du serveur CIFS (445 par défaut)"
-  pl_PL: "Port serwera CIFS (domyślnie 445)"
+  en_US: "CIFS server port (default 445, falling back to 139)"
+  de_DE: "CIFS-Server-Port (Standard 445, Ausweichport 139)"
+  es_ES: "Puerto del servidor CIFS (predeterminado 445, con 139 como alternativa)"
+  fr_FR: "Port du serveur CIFS (445 par défaut, 139 en repli)"
+  pl_PL: "Port serwera CIFS (domyślnie 445, zapasowo 139)"
 
 help.arg.cifs-username:
   en_US: "CIFS authentication username"

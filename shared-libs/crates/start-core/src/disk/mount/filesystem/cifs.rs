@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::eyre;
 use digest::Digest;
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -67,7 +68,9 @@ pub(crate) async fn reachable(hostname: &str, port: Option<u16>) -> bool {
         let Ok(address) = resolve_hostname(hostname).await else {
             return false;
         };
-        let ports = port.as_ref().map_or(DEFAULT_MOUNT_PORTS, std::slice::from_ref);
+        let ports = port
+            .as_ref()
+            .map_or(DEFAULT_MOUNT_PORTS, std::slice::from_ref);
         ports
             .iter()
             .map(|&port| tokio::net::TcpStream::connect((address, port)))
@@ -174,7 +177,9 @@ mod tests {
 
     #[tokio::test]
     async fn reachability_probes_the_configured_port() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(reachable("127.0.0.1", Some(port)).await);
         tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
