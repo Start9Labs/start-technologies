@@ -189,8 +189,8 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
     .with_kind(ErrorKind::Cancelled)?
 }
 
-/// Re-places a mount whose source file was replaced.
-/// False for an attachment a later mount superseded.
+/// Reconciles a current file mount with its source.
+/// False when the identity no longer names a watched attachment.
 pub async fn refresh_mount(
     context: EffectContext,
     RefreshMountParams {

@@ -567,11 +567,10 @@ export class SubContainerEager<
         await this.shareMounts()
         const params = { ...options, subcontainer: this.guid, mountpoint }
         const result = await this.effects.mount(params)
-        this.fileMounts.retire(target)
         if (
           options.source.kind === 'volume' &&
           result.kind === 'mounted' &&
-          (await fs.stat(target)).isFile()
+          options.filetype !== 'directory'
         ) {
           const from = posix.join(
             '/media/startos/volumes',
@@ -586,6 +585,8 @@ export class SubContainerEager<
           await this.fileMounts.add(from, target, () =>
             this.effects.refreshMount(attachment),
           )
+        } else {
+          this.fileMounts.retire(target)
         }
         return result
       })

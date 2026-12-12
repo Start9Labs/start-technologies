@@ -69,14 +69,16 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
         .unwrap();
     let entry = first.entry.clone();
     drop(first);
-    let mut second = mountpoints.lock(key).await;
-    second
+    let second_id = mountpoints
+        .lock(key.clone())
+        .await
         .replace(None, Box::new(|| async { Ok(None) }.boxed()))
         .await
         .unwrap();
     replace(&path, "second");
-    drop(second);
     assert!(current(&entry, &first_id).await.is_none());
+    assert!(!mountpoints.refresh(&key, &first_id).await.unwrap());
+    assert!(!mountpoints.refresh(&key, &second_id).await.unwrap());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
@@ -255,7 +257,11 @@ async fn a_refresh_reconciles_only_the_current_attachment() {
     );
     replace(&path, "second");
     assert!(mountpoints.refresh(&key, &id).await.unwrap());
-    assert_eq!(*shown.lock().unwrap(), placed(&path));
+    let latest = placed(&path);
+    assert_eq!(*shown.lock().unwrap(), latest);
+    std::fs::remove_file(&path).unwrap();
+    assert!(mountpoints.refresh(&key, &id).await.unwrap());
+    assert_eq!(*shown.lock().unwrap(), latest);
     assert_eq!(stale_calls.load(Ordering::SeqCst), 0);
     assert!(calls.load(Ordering::SeqCst) >= 1);
 }

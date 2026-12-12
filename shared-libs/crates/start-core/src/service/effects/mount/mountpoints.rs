@@ -119,8 +119,8 @@ impl Mountpoints {
         }
     }
 
-    /// Reconciles the attachment with its source.
-    /// False when the identity is not the mountpoint's current attachment.
+    /// Reconciles the current watched attachment with its source.
+    /// False when the identity no longer names a watched attachment.
     pub(crate) async fn refresh(&self, key: &MountKey, id: &Guid) -> Result<bool, Error> {
         let Some(entry) = self.0.lock().unwrap().get(key).cloned() else {
             return Ok(false);
@@ -130,7 +130,7 @@ impl Mountpoints {
             return Ok(false);
         }
         let Some(refresh) = &attachment.refresh else {
-            return Ok(true);
+            return Ok(false);
         };
         let (reply, replied) = oneshot::channel();
         if refresh.send(reply).is_err() {

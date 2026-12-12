@@ -1,10 +1,7 @@
-import { type Stats } from 'node:fs'
-import * as fs from 'node:fs/promises'
 import { filePath, withFileQueue } from './fileAccess'
 import { PathQueue } from './PathQueue'
 
 const mounts = new Map<string, Set<FileMount>>()
-const MAX_REBINDS = 3
 
 type FileMount = {
   active: boolean
@@ -44,16 +41,9 @@ export async function refreshFileMounts(
   }
 }
 
-async function sourceStat(path: string): Promise<Stats | null> {
-  return fs.stat(path).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-    return null
-  })
-}
-
 /**
- * The file each mountpoint shows, one registration per mountpoint.
- * Refreshes run in the mountpoint's `queue`, after earlier mounts there.
+ * Links volume files to their startd attachments without inspecting the mountpoint.
+ * Refreshes run in the mountpoint's queue after mounts already queued there.
  */
 export class FileMounts {
   private readonly registrations = new Map<string, Registration>()
@@ -70,13 +60,13 @@ export class FileMounts {
 
   /**
    * Replaces the target's registration and reconciles it.
-   * `refresh` resolves false once another mount superseded this one, which retires the registration.
+   * `refresh` resolves false when startd has no current file watch for the attachment.
    * The caller must hold the target's queue.
    */
   async add(
     source: string,
     target: string,
-    refresh: (signal: AbortSignal) => Promise<boolean>,
+    refresh: () => Promise<boolean>,
   ): Promise<void> {
     this.retire(target)
     const path = await filePath(source)
@@ -86,25 +76,17 @@ export class FileMounts {
       refresh: signal =>
         track(
           mount,
-          this.queue.run(target, () => reconcile(signal)),
+          this.queue.run(target, () => requestRefresh(signal)),
         ),
     }
-    const reconcile = async (signal: AbortSignal) => {
-      for (let rebinds = 0; mount.active; rebinds++) {
-        signal.throwIfAborted()
-        const [from, to] = await Promise.all([
-          sourceStat(path),
-          fs.stat(target),
-        ])
-        if (!from || (from.dev === to.dev && from.ino === to.ino)) return
-        if (rebinds === MAX_REBINDS) {
-          throw new Error(`File mount ${target} does not follow ${path}`)
-        }
-        if (!(await refresh(signal))) {
-          if (this.registrations.get(target)?.mount === mount)
-            this.retire(target)
-          return
-        }
+    const requestRefresh = async (signal: AbortSignal) => {
+      if (!mount.active) return
+      signal.throwIfAborted()
+      if (
+        !(await refresh()) &&
+        this.registrations.get(target)?.mount === mount
+      ) {
+        this.retire(target)
       }
     }
     let set = mounts.get(path)
@@ -114,7 +96,7 @@ export class FileMounts {
     }
     set.add(mount)
     this.registrations.set(target, { path, mount })
-    await track(mount, reconcile(new AbortController().signal))
+    await track(mount, requestRefresh(new AbortController().signal))
   }
 
   async sync(): Promise<void> {

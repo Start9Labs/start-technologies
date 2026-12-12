@@ -328,17 +328,15 @@ test.each(['eager', 'lazy'] as const)(
   },
 )
 
-test('package volume and shared-volume mounts each make one host request and no SDK binds', async () => {
-  jest.mocked(fs.stat).mockResolvedValue({
-    isFile: () => false,
-  } as Awaited<ReturnType<typeof fs.stat>>)
+test('a volume mount through an in-container alias does not need an SDK-visible target', async () => {
   const effects = context()
+  const mountpoint = '/var/run/data'
   const sub = await SubContainer.eager<Manifest>(
     effects,
     { imageId: 'main' },
     Mounts.of<Manifest>().mountVolume({
       volume: new Volume('main'),
-      mountpoint: '/data',
+      mountpoint,
       subpath: null,
       readonly: false,
     }),
@@ -356,7 +354,7 @@ test('package volume and shared-volume mounts each make one host request and no 
     expect(effects.mount).toHaveBeenCalledTimes(2)
     expect(effects.mount).toHaveBeenNthCalledWith(1, {
       subcontainer: 'guid',
-      mountpoint: '/data',
+      mountpoint,
       source: { kind: 'volume', id: 'main' },
       subpath: null,
       readonly: false,
