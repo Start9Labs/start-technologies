@@ -21,7 +21,7 @@ use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::SharedVolumeId;
-use crate::shared_volumes::mounts::confined_relative;
+use crate::shared_volumes::mounts::{Unplaced, confined_relative};
 #[cfg(target_os = "linux")]
 use crate::volume::data_dir;
 use crate::{PackageId, VolumeId};
@@ -167,15 +167,20 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
             .await;
         let placed = match &params.source {
             MountSource::SharedVolume { id } => {
-                super::shared_volumes::mount(&context, id, &params).await?
+                super::shared_volumes::mount(&context, id, &params).await
             }
-            _ => Ok(mount_package_data(&context, &params).await?),
+            _ => mount_package_data(&context, &params).await.map(Ok),
+        };
+        let (placed, unavailable) = match placed {
+            Ok(Ok(file)) => (Ok(file), None),
+            Ok(Err(reason)) => (Ok(None), Some(reason)),
+            Err(unplaced) => (Err(unplaced), None),
         };
         drop(service);
         let params = Arc::new(params);
         let id = attachment
-            .replace(
-                placed.as_ref().ok().cloned().flatten(),
+            .settle(
+                placed,
                 Box::new(move || {
                     let context = context.clone();
                     let params = params.clone();
@@ -183,9 +188,9 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
                 }),
             )
             .await?;
-        Ok(match placed {
-            Ok(_) => MountResult::Mounted { attachment: id },
-            Err(reason) => MountResult::Unavailable { reason },
+        Ok(match unavailable {
+            None => MountResult::Mounted { attachment: id },
+            Some(reason) => MountResult::Unavailable { reason },
         })
     })
     .await
@@ -221,12 +226,11 @@ pub async fn refresh_mount(
 async fn refresh(
     context: &EffectContext,
     params: &MountParams,
-) -> Result<Option<PlacedFile>, Error> {
+) -> Result<Option<PlacedFile>, Unplaced> {
     match &params.source {
-        MountSource::SharedVolume { id } => Ok(super::shared_volumes::mount(context, id, params)
-            .await?
-            .ok()
-            .flatten()),
+        MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params)
+            .await
+            .map(|placed| placed.ok().flatten()),
         _ => mount_package_data(context, params).await,
     }
 }
@@ -357,7 +361,7 @@ pub(crate) fn invalid_mount_type() -> Error {
 async fn mount_package_data(
     context: &EffectContext,
     params: &MountParams,
-) -> Result<Option<PlacedFile>, Error> {
+) -> Result<Option<PlacedFile>, Unplaced> {
     use std::os::fd::AsFd;
 
     use crate::disk::mount::filesystem::syscall::MountNamespace;
@@ -440,8 +444,8 @@ async fn mount_package_data(
 async fn mount_package_data(
     _: &EffectContext,
     _: &MountParams,
-) -> Result<Option<PlacedFile>, Error> {
-    Err(mounts_require_linux())
+) -> Result<Option<PlacedFile>, Unplaced> {
+    Err(mounts_require_linux().into())
 }
 
 #[cfg(not(target_os = "linux"))]

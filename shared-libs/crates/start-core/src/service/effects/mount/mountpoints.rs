@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 use super::place::{fd_path, resolve};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::shared_volumes::mounts::confined_relative;
+use crate::shared_volumes::mounts::{Unplaced, confined_relative};
 use crate::util::io::ReplacementWatch;
 
 /// A subcontainer, or the service container root, and a resolved mountpoint.
@@ -77,7 +77,7 @@ impl PlacedFile {
 
 /// Re-places the current attachment, yielding the file it then shows.
 pub(crate) type Place =
-    Box<dyn FnMut() -> BoxFuture<'static, Result<Option<PlacedFile>, Error>> + Send>;
+    Box<dyn FnMut() -> BoxFuture<'static, Result<Option<PlacedFile>, Unplaced>> + Send>;
 
 type RefreshRequest = oneshot::Sender<Result<(), Error>>;
 
@@ -188,6 +188,24 @@ impl DerefMut for AttachmentGuard {
 }
 
 impl AttachmentGuard {
+    /// Records a placement's outcome; a failure keeps the attachment unless it removed the mount.
+    /// Returns the new attachment's identity.
+    pub(crate) async fn settle(
+        &mut self,
+        placed: Result<Option<PlacedFile>, Unplaced>,
+        place: Place,
+    ) -> Result<Guid, Error> {
+        match placed {
+            Ok(file) => self.replace(file, place).await,
+            Err(Unplaced { error, removed }) => {
+                if removed {
+                    self.attachment.supersede();
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Retires the previous watch after placement and starts following the new file.
     /// Returns the new attachment's identity.
     pub(crate) async fn replace(
@@ -279,7 +297,15 @@ async fn reconcile(
     while let Some(file) = &attachment.file {
         watch.arm(&[&file.path, &file.resolved])?;
         match file_inode(&file.path).await? {
-            Some(inode) if inode != file.inode => attachment.file = place().await?,
+            Some(inode) if inode != file.inode => match place().await {
+                Ok(file) => attachment.file = file,
+                Err(Unplaced { error, removed }) => {
+                    if removed {
+                        attachment.supersede();
+                    }
+                    return Err(error);
+                }
+            },
             _ => return Ok(()),
         }
     }

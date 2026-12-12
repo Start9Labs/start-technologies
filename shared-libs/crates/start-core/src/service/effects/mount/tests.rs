@@ -33,6 +33,7 @@ async fn place_in_host_root(
         )
         .await
         .map(drop)
+        .map_err(|unplaced| unplaced.error)
 }
 
 #[tokio::test]
@@ -384,7 +385,8 @@ async fn a_symlink_on_a_resolved_key_rejects_placement() {
                         None,
                     )
                     .await
-                    .unwrap_err(),
+                    .unwrap_err()
+                    .error,
             );
         }
         assert_eq!(

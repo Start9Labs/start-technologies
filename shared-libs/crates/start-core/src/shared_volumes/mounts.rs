@@ -283,42 +283,41 @@ struct StagingRoot {
     _backing: TmpDir,
 }
 
-/// One managed mountpoint with a placeholder and at most one replacement in progress.
+/// One managed mountpoint: a placeholder, hidden layers, then at most one visible data layer.
+/// A hidden layer is a replacement that attached beneath the visible layer and never took its place.
+/// Unmounting by descriptor reaches the top mount, so layers detach from the top down.
 struct MountSlot {
     placeholder: AttachedMount,
+    /// Bottom to top, all beneath the visible layer.
+    hidden: Vec<DataLayer>,
     data: Option<DataLayer>,
-    lingering: Option<DataLayer>,
 }
 
 impl MountSlot {
     fn top(&self) -> &AttachedMount {
-        self.lingering
+        self.data
             .as_ref()
-            .or(self.data.as_ref())
+            .or(self.hidden.last())
             .map_or(&self.placeholder, |layer| &layer.target)
     }
 
-    /// Retains the covering layer until its detach succeeds.
-    async fn retry_lingering(&mut self) -> Result<(), Error> {
-        if let Some(layer) = self.lingering.take() {
-            if let Err((layer, error)) = layer.detach().await {
-                self.lingering = Some(layer);
+    /// Detaches every data layer from the top down, exposing the placeholder.
+    /// A failed detach keeps the layers still attached tracked.
+    async fn clear_data(&mut self) -> Result<(), Error> {
+        while let Some(layer) = self.data.take().or_else(|| self.hidden.pop()) {
+            if let Err(error) = layer.detach() {
+                self.data = Some(layer);
                 return Err(error);
             }
+            layer.release().await;
         }
         Ok(())
     }
 
-    /// Detaches every layer; the placeholder detaches only after the layers above it.
+    /// Detaches every layer, then the placeholder.
     async fn retire(mut self) -> Result<(), (Self, Error)> {
-        if let Err(error) = self.retry_lingering().await {
+        if let Err(error) = self.clear_data().await {
             return Err((self, error));
-        }
-        if let Some(layer) = self.data.take() {
-            if let Err((layer, error)) = layer.detach().await {
-                self.data = Some(layer);
-                return Err((self, error));
-            }
         }
         match self.placeholder.detach() {
             Ok(()) => {
@@ -329,38 +328,43 @@ impl MountSlot {
         }
     }
 
-    /// Replaces the current data layer, or detaches it when there is no new one.
-    /// A failed attach changes nothing; a failed detach keeps the old layer lingering.
+    /// Replaces the visible data layer, or detaches every data layer when there is no new one.
+    /// A failed attach changes nothing. A replacement whose predecessor fails to detach stays
+    /// hidden beneath it, and the switch fails.
     async fn switch(
         &mut self,
         prepared: Option<PreparedLayer>,
         namespace: Arc<MountNamespace>,
     ) -> Result<(), Error> {
-        if let Err(error) = self.retry_lingering().await {
-            if let Some(prepared) = prepared {
-                prepared.discard().await;
-            }
-            return Err(error);
-        }
-        let new = match prepared {
-            Some(prepared) => Some(prepared.attach(self, namespace).await?),
-            None => None,
+        let Some(prepared) = prepared else {
+            return self.clear_data().await;
         };
-        let replaced = new.is_some();
-        let Some(old) = std::mem::replace(&mut self.data, new) else {
+        let new = prepared.attach(self, namespace).await?;
+        let Some(old) = self.data.take() else {
+            self.data = Some(new);
             return Ok(());
         };
-        if let Err((old, error)) = old.detach().await {
-            if replaced {
-                tracing::warn!("{error}");
-                self.lingering = Some(old);
-            } else {
+        match old.detach() {
+            Ok(()) => {
+                old.release().await;
+                self.data = Some(new);
+                Ok(())
+            }
+            Err(error) => {
                 self.data = Some(old);
-                return Err(error);
+                self.hidden.push(new);
+                Err(replacement_not_committed(error))
             }
         }
-        Ok(())
     }
+}
+
+fn replacement_not_committed(error: Error) -> Error {
+    tracing::warn!("{error}");
+    Error::new(
+        eyre!("{}", t!("shared-volumes.replacement-not-committed")),
+        ErrorKind::Filesystem,
+    )
 }
 
 #[cfg(test)]
@@ -377,23 +381,41 @@ struct DataLayer {
 }
 
 impl DataLayer {
-    /// Returns the layer for retry when its detach fails.
-    async fn detach(self) -> Result<(), (Self, Error)> {
+    /// Detaches the layer, which must be the top mount at its mountpoint.
+    fn detach(&self) -> Result<(), Error> {
         #[cfg(test)]
         if FAIL_LAYER_DETACH.get() {
-            return Err((
-                self,
-                Error::new(eyre!("layer detach failed"), ErrorKind::Filesystem),
+            return Err(Error::new(
+                eyre!("layer detach failed"),
+                ErrorKind::Filesystem,
             ));
         }
-        if let Err(error) = self.target.detach() {
-            return Err((self, error));
-        }
+        self.target.detach()
+    }
+
+    /// Stops tracking a detached layer and retires its stage.
+    async fn release(self) {
         self.target.leave();
         if let Some(shared) = self.shared {
             shared.retire().await.log_err();
         }
-        Ok(())
+    }
+}
+
+/// A placement that failed. Unless `removed`, the visible mount is unchanged.
+#[derive(Debug)]
+pub(crate) struct Unplaced {
+    pub(crate) error: Error,
+    /// Whether the mount the previous attachment described was detached.
+    pub(crate) removed: bool,
+}
+
+impl From<Error> for Unplaced {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            removed: false,
+        }
     }
 }
 
@@ -715,6 +737,7 @@ impl SharedVolumeMounts {
     /// Backup isolation blocks shared volumes only.
     /// The caller holds the management gate and subcontainer lifetime through mounting.
     /// Returns the file a shared file source shows.
+    /// A replacement that cannot detach its predecessor fails and stays hidden beneath it.
     pub(crate) async fn place(
         &mut self,
         guid: Option<&Guid>,
@@ -724,7 +747,7 @@ impl SharedVolumeMounts {
         kind: Option<bool>,
         namespace: Arc<MountNamespace>,
         layer: Option<Layer>,
-    ) -> Result<Option<PlacedFile>, Error> {
+    ) -> Result<Option<PlacedFile>, Unplaced> {
         if !matches!(layer, Some(Layer::PackageData { .. })) {
             self.check_allowed()?;
         }
@@ -842,15 +865,17 @@ impl SharedVolumeMounts {
         placeholder: DetachedMount,
         prepared: Option<PreparedLayer>,
         namespace: Arc<MountNamespace>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Unplaced> {
+        let mut removed = false;
         if let Some(stale) = self.slots.remove(&key) {
             if let Err((stale, error)) = stale.retire().await {
                 self.slots.insert(key, stale);
                 if let Some(prepared) = prepared {
                     prepared.discard().await;
                 }
-                return Err(error);
+                return Err(error.into());
             }
+            removed = true;
         }
         let placeholder = match AttachedMount::place(placeholder, namespace.clone(), |detached| {
             detached.attach_to_fd(destination.as_fd())
@@ -860,22 +885,27 @@ impl SharedVolumeMounts {
                 if let Some(prepared) = prepared {
                     prepared.discard().await;
                 }
-                return Err(error);
+                return Err(Unplaced { error, removed });
             }
         };
         let mut slot = MountSlot {
             placeholder,
+            hidden: Vec::new(),
             data: None,
-            lingering: None,
         };
-        let result = slot.switch(prepared, namespace).await;
-        if result.is_ok() {
-            self.slots.insert(key, slot);
-        } else if let Err((slot, error)) = slot.retire().await {
-            tracing::warn!("{error}");
-            self.slots.insert(key, slot);
+        match slot.switch(prepared, namespace).await {
+            Ok(()) => {
+                self.slots.insert(key, slot);
+                Ok(())
+            }
+            Err(error) => {
+                if let Err((slot, error)) = slot.retire().await {
+                    tracing::warn!("{error}");
+                    self.slots.insert(key, slot);
+                }
+                Err(Unplaced { error, removed })
+            }
         }
-        result
     }
 
     /// Detaches a mountpoint's layers and placeholder; a failed detach keeps the slot for retry.
@@ -910,12 +940,13 @@ impl SharedVolumeMounts {
         };
         let mut errors = ErrorCollection::new();
         for slot in self.slots.values_mut() {
-            if slot.lingering.as_ref().is_some_and(revoked) {
-                errors.handle(slot.retry_lingering().await);
-            }
             if slot.data.as_ref().is_some_and(revoked) {
-                let namespace = slot.placeholder.namespace.clone();
-                errors.handle(slot.switch(None, namespace).await);
+                errors.handle(slot.clear_data().await);
+            }
+            for layer in slot.hidden.iter_mut().filter(|layer| revoked(layer)) {
+                if let Some(shared) = layer.shared.take() {
+                    errors.handle(shared.retire().await);
+                }
             }
         }
         errors.into_result()

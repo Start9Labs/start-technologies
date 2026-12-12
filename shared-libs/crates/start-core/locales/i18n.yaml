@@ -5168,6 +5168,13 @@ shared-volumes.not-cifs:
   fr_FR: "Seuls les volumes de partages CIFS peuvent modifier leurs informations de connexion"
   pl_PL: "Tylko woluminy udziałów CIFS mogą zmieniać dane połączenia"
 
+shared-volumes.replacement-not-committed:
+  en_US: 'The existing mount could not be detached, so the new mount was not applied'
+  de_DE: 'Der bestehende Einhängepunkt konnte nicht gelöst werden, daher wurde der neue nicht übernommen'
+  es_ES: 'No se pudo desmontar el montaje existente, por lo que no se aplicó el nuevo'
+  fr_FR: "Le montage existant n'a pas pu être détaché ; le nouveau montage n'a donc pas été appliqué"
+  pl_PL: 'Nie udało się odłączyć istniejącego montowania, więc nowe nie zostało zastosowane'
+
 shared-volumes.source-unavailable:
   en_US: "The volume source is unavailable. Check the source, network and credentials."
   de_DE: "Die Volume-Quelle ist nicht verfügbar. Quelle, Netzwerk und Zugangsdaten prüfen."
