@@ -186,8 +186,8 @@ jobs:
           setup-docker: 'false'
           setup-sccache: 'false'
 
-      - name: Run rpc-toolkit, visit-rs and backup-fs tests
-        run: make rpc-toolkit-test backup-fs-test
+      - name: Run rpc-toolkit, visit-rs, backup-fs and patch-db tests
+        run: make rpc-toolkit-test backup-fs-test patch-db-test
 
   scripts:
     name: SDK, Runtime & Script Tests
