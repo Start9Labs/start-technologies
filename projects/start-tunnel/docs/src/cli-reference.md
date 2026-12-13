@@ -43,7 +43,7 @@ Retrieve the server's public key.
 
 ### `start-tunnel auth key add <KEY> [--name <NAME>] [--user-agent <USER_AGENT>]`
 
-Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in.
+Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in. A key that is already enrolled is refused; remove it with `auth key remove` to enroll it again.
 
 ### `start-tunnel auth key list`
 
