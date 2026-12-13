@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{BackupTarget, BackupTargetId, catalog};
 use crate::context::{CliContext, RpcContext};
 use crate::disk::mount::filesystem::ReadOnly;
-use crate::disk::mount::filesystem::cifs::Cifs;
+use crate::disk::mount::filesystem::cifs::{Cifs, CifsPortUpdate};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
@@ -227,7 +227,7 @@ fn legacy_replacement(id: BackupTargetId, cifs: Cifs) -> catalog::UpdateCifsTarg
     catalog::UpdateCifsTargetParams {
         id,
         hostname: cifs.hostname,
-        port: cifs.port,
+        port: Some(CifsPortUpdate { port: cifs.port }),
         path: cifs.path,
         username: cifs.username,
         password: Some(cifs.password.unwrap_or_default()),

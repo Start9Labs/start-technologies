@@ -633,6 +633,41 @@ pub struct CifsUpdatePasswordArgs {
     pub keep_password: bool,
 }
 
+/// An absent update keeps the stored port; a null port selects the default SMB connection.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct CifsPortUpdate {
+    pub port: Option<u16>,
+}
+
+rpc_toolkit::reflect_ts!(CifsPortUpdate);
+rpc_toolkit::ts_export!(CifsPortUpdate, namespaces = [""]);
+
+impl CifsPortUpdate {
+    pub fn apply(update: Option<Self>, stored: Option<u16>) -> Option<u16> {
+        update.map_or(stored, |update| update.port)
+    }
+}
+
+/// CLI port handling for changing CIFS connection details.
+#[derive(Deserialize, Serialize, clap::Args)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CifsUpdatePortArgs {
+    /// Keyed apart from the update's `port`, which shares the flattened CLI params.
+    #[arg(long, help = "help.arg.cifs-update-port")]
+    #[serde(rename = "cliPort")]
+    pub port: Option<u16>,
+    #[arg(long, conflicts_with = "port", help = "help.arg.cifs-default-port")]
+    pub default_port: bool,
+}
+
+impl CifsUpdatePortArgs {
+    pub fn update(&self) -> Option<CifsPortUpdate> {
+        (self.default_port || self.port.is_some()).then_some(CifsPortUpdate { port: self.port })
+    }
+}
+
 impl CifsUpdatePasswordArgs {
     /// `None` keeps the stored password; empty clears it.
     pub fn read(&self) -> Result<Option<String>, Error> {

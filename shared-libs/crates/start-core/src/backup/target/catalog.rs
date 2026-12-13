@@ -11,7 +11,9 @@ use crate::context::{CliContext, RpcContext};
 use crate::db::model::DatabaseModel;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
-use crate::disk::mount::filesystem::cifs::{Cifs, CifsUpdatePasswordArgs};
+use crate::disk::mount::filesystem::cifs::{
+    Cifs, CifsPortUpdate, CifsUpdatePasswordArgs, CifsUpdatePortArgs,
+};
 use crate::disk::mount::filesystem::{MountType, ReadOnly};
 use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard, WeakMountGuard};
 use crate::disk::util::{StartOsRecoveryInfo, has_legacy_backup, recovery_info};
@@ -292,9 +294,10 @@ pub struct UpdateCifsTargetParams {
     pub id: BackupTargetId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
-    #[arg(long, help = "help.arg.cifs-port")]
+    /// Omitted keeps the stored port.
+    #[arg(skip)]
     #[serde(default)]
-    pub port: Option<u16>,
+    pub port: Option<CifsPortUpdate>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -317,6 +320,9 @@ pub struct CliUpdateCifsTargetParams {
     #[command(flatten)]
     #[serde(flatten)]
     pub password: CifsUpdatePasswordArgs,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub port: CifsUpdatePortArgs,
 }
 
 pub(super) async fn cli_update_cifs(
@@ -324,14 +330,17 @@ pub(super) async fn cli_update_cifs(
         context,
         parent_method,
         method,
-        params: CliUpdateCifsTargetParams {
-            mut update,
-            password,
-        },
+        params:
+            CliUpdateCifsTargetParams {
+                mut update,
+                password,
+                port,
+            },
         ..
     }: HandlerArgs<CliContext, CliUpdateCifsTargetParams>,
 ) -> Result<(), Error> {
     update.password = password.read()?;
+    update.port = port.update();
     context.call_fronted(parent_method, method, &update).await
 }
 
@@ -353,7 +362,7 @@ fn update_cifs_definition(
         password,
     }: UpdateCifsTargetParams,
 ) -> Result<(), Error> {
-    ensure_cifs(db, &id)?;
+    let stored_port = ensure_cifs(db, &id)?;
     let mut credentials = db
         .as_private()
         .as_backup_target_credentials()
@@ -363,7 +372,7 @@ fn update_cifs_definition(
     credentials.update_password(password);
     let (source, credentials) = source::prepare_cifs_source(Cifs {
         hostname,
-        port,
+        port: CifsPortUpdate::apply(port, stored_port),
         path,
         username,
         password: credentials.password,
@@ -384,21 +393,22 @@ fn update_cifs_definition(
         })
 }
 
-pub(super) fn ensure_cifs(db: &DatabaseModel, id: &BackupTargetId) -> Result<(), Error> {
-    let source = db
+/// Returns the stored CIFS port.
+pub(super) fn ensure_cifs(db: &DatabaseModel, id: &BackupTargetId) -> Result<Option<u16>, Error> {
+    let SharedVolumeSource::Cifs { port, .. } = db
         .as_public()
         .as_backup_targets()
         .as_idx(id)
         .or_not_found(id)?
         .as_source()
-        .de()?;
-    if !matches!(source, SharedVolumeSource::Cifs { .. }) {
+        .de()?
+    else {
         return Err(Error::new(
             eyre!(t!("shared-volumes.not-cifs")),
             ErrorKind::InvalidRequest,
         ));
-    }
-    Ok(())
+    };
+    Ok(port)
 }
 
 pub async fn remove(ctx: RpcContext, TargetParams { id }: TargetParams) -> Result<(), Error> {

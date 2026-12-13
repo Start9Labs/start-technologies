@@ -15,7 +15,9 @@ pub mod source;
 #[cfg(target_os = "linux")]
 pub(crate) mod watch;
 use crate::context::{CliContext, RpcContext};
-use crate::disk::mount::filesystem::cifs::{Cifs, CifsUpdatePasswordArgs};
+use crate::disk::mount::filesystem::cifs::{
+    Cifs, CifsPortUpdate, CifsUpdatePasswordArgs, CifsUpdatePortArgs,
+};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::util::serde::HandlerExtSerde;
@@ -611,9 +613,10 @@ pub struct UpdateCifsSharedVolumeParams {
     pub id: SharedVolumeId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
-    #[arg(long, help = "help.arg.cifs-port")]
+    /// Omitted keeps the stored port.
+    #[arg(skip)]
     #[serde(default)]
-    pub port: Option<u16>,
+    pub port: Option<CifsPortUpdate>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -637,6 +640,9 @@ pub struct CliUpdateCifsSharedVolumeParams {
     #[command(flatten)]
     #[serde(flatten)]
     pub password: CifsUpdatePasswordArgs,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub port: CifsUpdatePortArgs,
 }
 
 async fn cli_update_cifs(
@@ -648,11 +654,13 @@ async fn cli_update_cifs(
             CliUpdateCifsSharedVolumeParams {
                 mut update,
                 password,
+                port,
             },
         ..
     }: HandlerArgs<CliContext, CliUpdateCifsSharedVolumeParams>,
 ) -> Result<(), Error> {
     update.password = password.read()?;
+    update.port = port.update();
     context.call_fronted(parent_method, method, &update).await
 }
 
@@ -675,12 +683,15 @@ pub async fn update_cifs(
                 .as_idx(&id)
                 .or_not_found(&id)?
                 .de()?;
-            if !matches!(volume.source, SharedVolumeSource::Cifs { .. }) {
+            let SharedVolumeSource::Cifs {
+                port: stored_port, ..
+            } = volume.source
+            else {
                 return Err(Error::new(
                     eyre!(t!("shared-volumes.not-cifs")),
                     ErrorKind::InvalidRequest,
                 ));
-            }
+            };
             let mut credentials = db
                 .as_private()
                 .as_shared_volume_credentials()
@@ -691,7 +702,7 @@ pub async fn update_cifs(
             credentials.update_password(password);
             let (source, credentials) = source::prepare_cifs_source(Cifs {
                 hostname,
-                port,
+                port: CifsPortUpdate::apply(port, stored_port),
                 path,
                 username,
                 password: credentials.password,
