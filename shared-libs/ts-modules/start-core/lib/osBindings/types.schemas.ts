@@ -2480,9 +2480,10 @@ export const AddPackageParams: z.ZodObject<{
    */
   private: z.ZodDefault<z.ZodNullable<typeof KeyStreamInfo>>
   /**
-   * Keys in the registry's reader directory allowed to see this private s9pk.
+   * Keys in the registry's reader directory allowed to see this private s9pk. Omitted keeps
+   * the readers of an s9pk the version already lists.
    */
-  readers: z.ZodDefault<z.ZodArray<typeof AnyVerifyingKey>>
+  readers: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof AnyVerifyingKey>>>
 }> = /* @__PURE__ */ object({
   urls: z.array(z.string()),
   commitment: MerkleArchiveCommitment,
@@ -2498,14 +2499,16 @@ export const AddPackageParams: z.ZodObject<{
         'Keystream the hosted bytes are encrypted with. Omitted for a public s9pk.',
     }),
   /**
-   * Keys in the registry's reader directory allowed to see this private s9pk.
+   * Keys in the registry's reader directory allowed to see this private s9pk. Omitted keeps
+   * the readers of an s9pk the version already lists.
    */
   readers: z
     .array(AnyVerifyingKey)
-    .default(() => [])
+    .nullable()
+    .default(() => null)
     .meta({
       description:
-        "Keys in the registry's reader directory allowed to see this private s9pk.",
+        "Keys in the registry's reader directory allowed to see this private s9pk. Omitted keeps\nthe readers of an s9pk the version already lists.",
     }),
 }).meta({
   id: 'AddPackageParams',
@@ -2514,7 +2517,7 @@ export const AddPackageSignerParams: z.ZodObject<{
   id: typeof PackageId
   signer: typeof Guid
   versions: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  merge: z.ZodBoolean
+  merge: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   id: PackageId,
   signer: Guid,
@@ -2522,7 +2525,7 @@ export const AddPackageSignerParams: z.ZodObject<{
     .string()
     .nullable()
     .default(() => null),
-  merge: z.boolean(),
+  merge: z.boolean().default(() => false),
 }).meta({
   id: 'AddPackageSignerParams',
 })
@@ -2576,14 +2579,14 @@ export const AddVersionParams: z.ZodObject<{
   sourceVersion: z.ZodString
   gitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
   expectedGitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
-  security: z.ZodDefault<z.ZodBoolean>
+  security: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>
 }> = /* @__PURE__ */ object({
   version: z.string(),
   releaseNotes: LocaleString,
   sourceVersion: z.string(),
   gitHash: GitHash.nullable().default(() => null),
   expectedGitHash: GitHash.nullable().default(() => null),
-  security: z.boolean().default(() => false),
+  security: z.boolean().nullable().optional(),
 }).meta({
   id: 'AddVersionParams',
 })
