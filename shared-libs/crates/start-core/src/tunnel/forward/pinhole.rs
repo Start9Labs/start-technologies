@@ -220,7 +220,8 @@ fn upsert_pinhole(
     }
 }
 
-/// A failed rule installation rolls back its new pinhole reservation.
+/// A manual reservation retained despite a storage error still reconciles the firewall.
+/// A failed installation attempts to release its new reservation.
 pub async fn add_pinhole(
     ctx: &TunnelContext,
     gua: Ipv6Addr,
@@ -236,14 +237,18 @@ pub async fn add_pinhole(
         SocketAddrV6::new(gua, external_port, 0, 0),
         transport.clone(),
     );
-    let write = ctx
+    let saved = ctx
         .db
         .mutate(|db| {
             db.as_pinholes6_mut()
                 .mutate(|ph| upsert_pinhole(ph, key.clone(), internal_port, count, label, auto))
         })
-        .await
-        .result?;
+        .await;
+    let write = match &saved.result {
+        Ok(write) => write,
+        Err(_) if !auto && saved.is_applied() => &PinholeWrite::Created,
+        Err(_) => return saved.result.map(drop),
+    };
     if matches!(write, PinholeWrite::Renewed { enabled: false }) {
         return Ok(());
     }
@@ -255,9 +260,10 @@ pub async fn add_pinhole(
                 .result
                 .log_err();
         }
+        saved.result.log_err();
         return Err(error);
     }
-    Ok(())
+    saved.result.map(drop)
 }
 
 /// Enable or disable a pinhole, installing or tearing down its nft rules to match.

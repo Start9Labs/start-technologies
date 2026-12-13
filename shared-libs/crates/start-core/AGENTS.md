@@ -47,7 +47,7 @@ project structure, conventions, build process, or product context.
 1. Define serializable request and response types.
 2. A command that changes stored state never changes a field the caller leaves out: omission keeps the stored value or is an error, and clearing is explicit.
    - A flag-built command keeps an omitted field; `null` (`[]` for a list) clears it on the wire and `--clear-<field>` on the CLI. A CLI struct converts into the RPC struct (`CliSetSmtpParams`, `net gateway edit`), whose scalar field reads `Option<Option<T>>` through `util::serde::deserialize_some`.
-   - A command taking a whole value as JSON requires every key, and `null` clears: `#[serde(deserialize_with = "Option::deserialize")]` with its `visit(input_wire …)` hint, and no `#[serde(default)]` (`registry/info.rs`, `NutConfig`).
+   - A command taking a whole value as JSON requires every key, and `null` clears: `#[serde(deserialize_with = "Option::deserialize")]` with a `visit(wire …)` hint (`input_wire` only where the output shape differs), and no `#[serde(default)]` (`registry/info.rs`, `NutConfig`).
    - A boolean takes a value: `#[arg(long, action = clap::ArgAction::Set)]`, never presence.
    - `add` refuses an entry that already exists, unless callers rely on it as an upsert; that upsert keeps the omitted fields of an existing entry.
    - A single-value setter requires the value or `--clear` (`SetDefaultLocaleParams`).

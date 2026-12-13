@@ -239,10 +239,7 @@ pub struct AddPublicDomainParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(
-        input_wire = "Option<AcmeProvider>",
-        type_attributes(visit::input_wire)
-    )]
+    #[visit(wire = "Option<AcmeProvider>", type_attributes(visit::wire))]
     pub acme: Option<Option<AcmeProvider>>,
     pub gateway: GatewayId,
     pub internal_port: u16,
