@@ -1760,7 +1760,7 @@ test('source editor opens host-named CIFS aliases clean and saves a real hostnam
       {
         id: volumeA,
         hostname: 'new-nas',
-        port: null,
+        port: { port: null },
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -1799,7 +1799,7 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
       {
         id: volumeA,
         hostname: 'new-nas',
-        port: 4445,
+        port: { port: 4445 },
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -3092,7 +3092,7 @@ test('production mocks support inspection, independent failed backups and new-lo
   await api.rpc.backup.target.updateCifs({
     id: cifsId,
     hostname: 'new-nas.local',
-    port: 1445,
+    port: { port: 1445 },
     path: '/new-archive',
     username: 'family',
   })
@@ -3141,7 +3141,11 @@ test('production mocks support inspection, independent failed backups and new-lo
     },
   })
   assert.equal(cache.value.value.sharedVolumes[remote].source.port, 4445)
-  for (const port of [1445, null]) {
+  for (const [port, stored] of [
+    [{ port: 1445 }, 1445],
+    [undefined, 1445],
+    [{ port: null }, undefined],
+  ]) {
     await api.rpc.volumes.updateCifs({
       id: remote,
       hostname: 'nas.invalid',
@@ -3149,11 +3153,9 @@ test('production mocks support inspection, independent failed backups and new-lo
       path: '/share',
       username: 'private-user',
     })
-    assert.equal(
-      cache.value.value.sharedVolumes[remote].source.port,
-      port ?? undefined,
-    )
+    assert.equal(cache.value.value.sharedVolumes[remote].source.port, stored)
   }
+
   const diskSource = { kind: 'disk', logicalname: '/dev/sdz1' }
   const disk = await api.rpc.volumes.create({
     name: 'External',
