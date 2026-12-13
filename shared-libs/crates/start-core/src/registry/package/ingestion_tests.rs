@@ -1172,12 +1172,7 @@ async fn package_signer_add_keeps_an_omitted_range_and_requires_one_for_a_new_si
     let signer = ctx
         .db
         .mutate(|db| {
-            let signer = db.as_index_mut().as_signers_mut().add_signer(&SignerInfo {
-                name: "Publisher".into(),
-                contact: vec![],
-                keys: [key.clone()].into(),
-                gpg_exports: Default::default(),
-            })?;
+            let signer = db.as_index().as_signers().get_signer(&key)?;
             db.as_index_mut()
                 .as_package_mut()
                 .as_packages_mut()
