@@ -416,6 +416,7 @@ async fn publish(
         None
     };
     s3_put(&s9pk_path, private.clone(), &s3dest).await?;
+    let readers = (!readers.is_empty()).then_some(readers);
     cli_add_package_impl(ctx, s9pk, vec![s3url], false, private, readers).await
 }
 

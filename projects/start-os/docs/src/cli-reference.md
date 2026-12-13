@@ -1032,7 +1032,11 @@ Over RPC, pass `null` in the setter's `defaultLocale` field to clear it; a value
 
 ### `start-cli registry info set-trust-signers [SIGNER...]`
 
-Select which existing signers the registry offers to StartOS servers for package trust. Run it without signer IDs to clear the selection. See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
+Select which existing signers the registry offers to StartOS servers for package trust. Supply either signer IDs or `--clear`, but not both.
+
+- `--clear` — Offer no signers
+
+See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
 
 ### Registry Admin Management
 
@@ -1089,10 +1093,13 @@ List all packages and categories.
 
 ### `start-cli registry package add <FILE>`
 
-Add a package to the registry from a local s9pk file.
+Add a package to the registry from a local s9pk file. Re-adding the same s9pk appends URLs; use `remove-mirror` to remove an old URL.
 
 - `--url <URL>` — URL of the package
 - `--no-verify` — Skip signature verification
+- `--private` — Index an encrypted s9pk
+- `--reader <KEY>` — Replace the reader list with the supplied keys (repeatable; requires `--private`)
+- `--clear-readers` — Clear the reader list (requires `--private`)
 
 ### `start-cli registry package remove <ID> <VERSION>`
 
@@ -1170,8 +1177,8 @@ Manage cryptographic signers authorized for packages.
 
 Authorize a signer for a package.
 
-- `--versions <RANGE>` — Version range to authorize
-- `--merge` — Merge with existing range instead of replacing
+- `--versions <RANGE>` — Version range to authorize; required for a signer the package does not authorize yet, and an omitted range keeps the stored one
+- `--merge <true|false>` — Merge with the existing range instead of replacing it
 
 ### `start-cli registry package signer remove <ID> <SIGNER>`
 
@@ -1195,7 +1202,10 @@ List all OS versions.
 
 ### `start-cli registry os version add <VERSION> <RELEASE_NOTES> <SOURCE_VERSION>`
 
-Register a new OS version.
+Register an OS version or update its release metadata. Re-registering keeps its existing assets and leaves the recorded commit and security flag unchanged unless supplied.
+
+- `--git-hash <GIT_HASH>` — Commit that produced the images
+- `--security <true|false>` — Whether the release includes security fixes
 
 ### `start-cli registry os version get`
 
