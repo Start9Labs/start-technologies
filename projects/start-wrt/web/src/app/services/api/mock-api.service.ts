@@ -66,6 +66,7 @@ import {
   WanMacSetRequest,
   WanDnsResponse,
   WanDnsSetRequest,
+  DnsServer,
   WanDdnsResponse,
   WanDdnsSetRequest,
   PublishedPortFromApi,
@@ -99,6 +100,7 @@ import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
 import { configDnsServers } from 'src/app/routes/outbound/utils'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
+import { isValidIpv4, isValidIpv4Network } from 'src/app/utils/validators'
 import {
   generateMockDataUsage,
   getMockArpOutput,
@@ -126,6 +128,25 @@ function mockWidths(band: string, channel: number, listed: number[]): number[] {
       (_, i) => blocks[i].length && blocks[i].every(c => listed.includes(c)),
     ),
   ]
+}
+
+// The backend's ErrorKind::InvalidRequest.
+function invalidRequest(details: string): RpcError {
+  return new RpcError({
+    code: 38,
+    message: 'Invalid Request',
+    data: { details },
+  } as RPCErrorDetails)
+}
+
+function checkIpv4Field(
+  name: string,
+  value: string | null,
+  valid = isValidIpv4,
+): void {
+  if (value != null && !valid(value)) {
+    throw invalidRequest(`invalid ${name}: ${value}`)
+  }
 }
 
 @Injectable({
@@ -1612,6 +1633,11 @@ export class MockApiService extends ApiService {
 
   async wanIpv4Set(params: WanIpv4SetRequest): Promise<null> {
     await pauseFor(250)
+    if (params.mode === 'static') {
+      checkIpv4Field('gateway', params.gateway)
+      checkIpv4Field('address', params.address, isValidIpv4Network)
+      checkIpv4Field('netmask', params.netmask)
+    }
     this.mockWanIpv4 = {
       ...this.mockWanIpv4,
       mode: params.mode,
@@ -1704,14 +1730,12 @@ export class MockApiService extends ApiService {
 
   async wanMacSet(params: WanMacSetRequest): Promise<null> {
     await pauseFor(250)
-    this.mockWanMac = {
-      ...this.mockWanMac,
-      strategy: params.strategy,
-      mac:
-        params.strategy === 'custom'
-          ? (params.mac ?? this.mockWanMac.mac)
-          : this.mockWanMac.default_mac,
+    const mac =
+      params.strategy === 'custom' ? params.mac : this.mockWanMac.default_mac
+    if (!mac) {
+      throw invalidRequest('a custom MAC strategy requires a MAC address')
     }
+    this.mockWanMac = { ...this.mockWanMac, strategy: params.strategy, mac }
     return null
   }
 
@@ -1727,10 +1751,14 @@ export class MockApiService extends ApiService {
 
   async wanDnsSet(params: WanDnsSetRequest): Promise<null> {
     await pauseFor(250)
-    this.mockWanDns = {
-      mode: params.mode,
-      servers: params.servers ?? [],
+    let servers: DnsServer[] = []
+    if (params.mode === 'custom') {
+      if (!params.servers?.length) {
+        throw invalidRequest('custom DNS requires at least one server')
+      }
+      servers = params.servers
     }
+    this.mockWanDns = { mode: params.mode, servers }
     return null
   }
 

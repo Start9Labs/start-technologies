@@ -136,7 +136,7 @@ export class PublishedPortsService extends FormService<PublishedPortDisplay[]> {
         protocol: item.protocol,
         ipv4: item.ipv4,
         ipv6: item.ipv6,
-        ipv4_public_port: item.ipv4PublicPort,
+        ipv4_public_port: item.ipv4PublicPort ?? null,
         source: item.source,
         override_wan_ports: item.overrideWanPorts ?? false,
       })),

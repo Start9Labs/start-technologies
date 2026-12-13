@@ -57,6 +57,11 @@ pub fn find_ap_interface_names(cfgs: &Configs) -> Result<Vec<String>, Error> {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields)]
 pub struct Password<Id: Ord> {
     pub label: String,
+    #[serde(
+        deserialize_with = "Option::deserialize",
+        bound(deserialize = "Id: Deserialize<'de>")
+    )]
+    #[visit(input_wire = "Option<Id>", type_attributes(visit::input_wire))]
     pub profile: Option<Id>,
     pub password: String,
 }
@@ -68,7 +73,8 @@ pub struct WifiRadio {
     pub channel: String,
     /// Channel width in MHz. Null when the radio's mode sets none; null on
     /// `set` keeps the current width.
-    #[serde(default)]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<u32>", type_attributes(visit::input_wire))]
     pub width: Option<u32>,
     pub enabled: bool,
     pub broadcast: bool,
@@ -80,7 +86,9 @@ rpc_toolkit::reflect_ts!(WifiRadio);
 pub struct Wifi<Id: Ord = ProfileId> {
     pub ssid: String,
     pub broadcast_separately: bool,
-    /// Unset runs the world regulatory domain.
+    /// Null runs the world regulatory domain.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub country: Option<String>,
     pub radios: BTreeMap<String, WifiRadio>,
     pub passwords: BTreeSet<Password<Id>>,
@@ -4247,5 +4255,23 @@ Band 4:
         assert!(written.contains("option htmode 'HE40'"), "{written}");
         assert!(written.contains("option htmode 'HE80'"), "{written}");
         assert!(written.contains("option country 'US'"), "{written}");
+    }
+
+    #[test]
+    fn set_request_requires_every_key() {
+        assert!(serde_json::from_str::<WifiRadio>(
+            r#"{"band":"2g","channel":"auto","enabled":true,"broadcast":true}"#
+        )
+        .is_err());
+        let config = |country: &str, profile: &str| {
+            format!(
+                r#"{{"ssid":"s","broadcastSeparately":false,{country}"radios":{{}},"passwords":[{{"label":"l",{profile}"password":"pppppppp"}}]}}"#
+            )
+        };
+        let parse = |json: String| serde_json::from_str::<Wifi<ProfileIdOpt>>(&json);
+        assert!(parse(config("", r#""profile":null,"#)).is_err());
+        assert!(parse(config(r#""country":null,"#, "")).is_err());
+        let wifi = parse(config(r#""country":null,"#, r#""profile":null,"#)).unwrap();
+        assert!(wifi.country.is_none());
     }
 }

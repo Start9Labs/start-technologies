@@ -32,18 +32,17 @@ export class WanIpv6Service extends FormService<WanIpv6Form> {
     const { ip } = data
     await this.api.wanIpv6Set({
       mode: ip.mode,
-      address: ip.mode === 'static' ? ip.wan : undefined,
+      address: ip.mode === 'static' ? ip.wan : null,
       prefix:
         IPV6_CONTROLS[ip.mode].includes('prefix') && ip.prefix
           ? ip.prefix
-          : undefined,
-      gateway: ip.mode === 'static' ? ip.gateway : undefined,
-      lan_prefix:
-        ip.mode === 'static' && ip.lan_prefix ? ip.lan_prefix : undefined,
-      ip6prefix: ip.mode === '6rd' ? ip.ip6prefix : undefined,
-      ip6prefixlen: ip.mode === '6rd' ? ip.ip6prefixlen : undefined,
-      ip4prefixlen: ip.mode === '6rd' ? ip.ip4prefixlen : undefined,
-      border_relay: ip.mode === '6rd' ? ip.border : undefined,
+          : null,
+      gateway: ip.mode === 'static' ? ip.gateway : null,
+      lan_prefix: ip.mode === 'static' && ip.lan_prefix ? ip.lan_prefix : null,
+      ip6prefix: ip.mode === '6rd' ? ip.ip6prefix : null,
+      ip6prefixlen: ip.mode === '6rd' ? ip.ip6prefixlen : null,
+      ip4prefixlen: ip.mode === '6rd' ? ip.ip4prefixlen : null,
+      border_relay: ip.mode === '6rd' ? ip.border : null,
     })
   }
 
