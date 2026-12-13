@@ -1,7 +1,10 @@
+use std::net::Ipv4Addr;
+use std::str::FromStr;
+
 use rpc_toolkit::{from_fn_async_local, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
-    DdnsService, InterfaceProto, NetworkDevice, NetworkInterface, UciSystemDns,
+    DdnsService, InterfaceProto, Ipv4Address, NetworkDevice, NetworkInterface, UciSystemDns,
 };
 use uciedit::{dump_all, parse_all, read_all, Arena, TypedSection};
 
@@ -440,6 +443,16 @@ pub async fn ipv4_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanIpv4SetRequest>,
 ) -> Result<(), Error> {
+    let (address, netmask) = match req.mode {
+        WanIpv4Mode::Static => {
+            parse_field::<Ipv4Addr>("gateway", &req.gateway)?;
+            (
+                parse_field::<Ipv4Address>("address", &req.address)?,
+                parse_field::<Ipv4Addr>("netmask", &req.netmask)?,
+            )
+        }
+        WanIpv4Mode::Dhcp | WanIpv4Mode::Pppoe => (None, None),
+    };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -462,8 +475,8 @@ pub async fn ipv4_set<C: CtrlContext>(
                         }
                         WanIpv4Mode::Static => {
                             iface.proto = InterfaceProto::STATIC;
-                            iface.ipaddr = req.address.as_ref().and_then(|a| a.parse().ok());
-                            iface.netmask = req.netmask.as_ref().and_then(|n| n.parse().ok());
+                            iface.ipaddr = address;
+                            iface.netmask = netmask;
                             iface.gateway = req.gateway.clone();
                             iface.username = None;
                             iface.password = None;
@@ -537,6 +550,16 @@ pub async fn ipv4_set<C: CtrlContext>(
             }
         }
     }
+}
+
+fn parse_field<T: FromStr>(name: &str, value: &Option<String>) -> Result<Option<T>, Error> {
+    value
+        .as_deref()
+        .map(|v| {
+            v.parse()
+                .map_err(|_| Error::new(eyre!("invalid {name}: {v}"), ErrorKind::InvalidRequest))
+        })
+        .transpose()
 }
 
 // ── IPv6 handlers ───────────────────────────────────────────
@@ -2827,5 +2850,36 @@ config service 'wan'
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn ipv4_static_rejects_unparsable_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        let before = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        let request = |address: &str, netmask: &str, gateway: &str| WanIpv4SetRequest {
+            mode: WanIpv4Mode::Static,
+            address: Some(address.into()),
+            netmask: Some(netmask.into()),
+            gateway: Some(gateway.into()),
+            username: None,
+            password: None,
+            device: None,
+        };
+        for req in [
+            request("10.0.0.300", "255.255.255.0", "10.0.0.1"),
+            request("10.0.0.2", "255.255.255", "10.0.0.1"),
+            request("10.0.0.2", "255.255.255.0", "gateway"),
+        ] {
+            let err = ipv4_set(ctx.clone(), DeserializeStdin(req))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            before
+        );
     }
 }

@@ -465,7 +465,8 @@ struct WanIpv4Response {
 #[derive(Deserialize)]
 struct WanIpv4SetRequest {
     mode: WanIpv4Mode,
-    /// Required when mode = Static
+    /// Required when mode = Static. In that mode an address, netmask or
+    /// gateway that does not parse fails with InvalidRequest.
     address: Option<String>,
     netmask: Option<String>,
     gateway: Option<String>,
