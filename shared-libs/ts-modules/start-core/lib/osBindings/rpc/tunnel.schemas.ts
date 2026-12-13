@@ -1221,47 +1221,28 @@ export const TransportWire: z.ZodUnion<
   .meta({
     id: 'TransportWire',
   })
-export const UpdatePortForwardLabelParams: z.ZodCodec<
-  z.ZodObject<{
-    source: typeof ForwardAddress
-    label: z.ZodNullable<z.ZodString>
-    /**
-     * Label a single SNI route on `source`; omit to label the DNAT forward.
-     */
-    hostname: z.ZodOptional<z.ZodNullable<z.ZodString>>
-  }>,
-  z.ZodObject<{
-    source: typeof ForwardAddress
-    label: z.ZodNullable<z.ZodString>
-    /**
-     * Label a single SNI route on `source`; omit to label the DNAT forward.
-     */
-    hostname: z.ZodNullable<z.ZodString>
-  }>
-> = /* @__PURE__ */ wire(
-  object({
-    source: ForwardAddress,
-    label: z.string().nullable(),
-    /**
-     * Label a single SNI route on `source`; omit to label the DNAT forward.
-     */
-    hostname: z.string().nullable().optional().meta({
+export const UpdatePortForwardLabelParams: z.ZodObject<{
+  source: typeof ForwardAddress
+  label: z.ZodNullable<z.ZodString>
+  /**
+   * Label a single SNI route on `source`; omit to label the DNAT forward.
+   */
+  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  source: ForwardAddress,
+  label: z.string().nullable(),
+  /**
+   * Label a single SNI route on `source`; omit to label the DNAT forward.
+   */
+  hostname: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
       description:
         'Label a single SNI route on `source`; omit to label the DNAT forward.',
     }),
-  }),
-  object({
-    source: ForwardAddress,
-    label: z.string().nullable(),
-    /**
-     * Label a single SNI route on `source`; omit to label the DNAT forward.
-     */
-    hostname: z.string().nullable().meta({
-      description:
-        'Label a single SNI route on `source`; omit to label the DNAT forward.',
-    }),
-  }),
-).meta({
+}).meta({
   id: 'UpdatePortForwardLabelParams',
 })
 export const WgConfig: z.ZodObject<{
@@ -1465,33 +1446,17 @@ export const SetPinholeEnabledParams: z.ZodObject<{
 }).meta({
   id: 'SetPinholeEnabledParams',
 })
-export const UpdatePinholeLabelParams: z.ZodCodec<
-  z.ZodObject<{
-    gua: z.ZodString
-    externalPort: z.ZodInt
-    label: z.ZodNullable<z.ZodString>
-    transport: z.ZodOptional<typeof Transport>
-  }>,
-  z.ZodObject<{
-    gua: z.ZodString
-    externalPort: z.ZodInt
-    label: z.ZodNullable<z.ZodString>
-    transport: typeof Transport
-  }>
-> = /* @__PURE__ */ wire(
-  object({
-    gua: z.string(),
-    externalPort: z.int(),
-    label: z.string().nullable(),
-    transport: Transport.optional(),
-  }),
-  object({
-    gua: z.string(),
-    externalPort: z.int(),
-    label: z.string().nullable(),
-    transport: Transport,
-  }),
-).meta({
+export const UpdatePinholeLabelParams: z.ZodObject<{
+  gua: z.ZodString
+  externalPort: z.ZodInt
+  label: z.ZodNullable<z.ZodString>
+  transport: z.ZodCodec<z.ZodOptional<typeof Transport>, typeof Transport>
+}> = /* @__PURE__ */ object({
+  gua: z.string(),
+  externalPort: z.int(),
+  label: z.string().nullable(),
+  transport: wire(Transport.optional(), Transport),
+}).meta({
   id: 'UpdatePinholeLabelParams',
 })
 export const WgSubnetConfig: z.ZodObject<{

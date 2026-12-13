@@ -522,10 +522,7 @@ pub(crate) struct NftChainRule<'a> {
 }
 
 /// Reconciles one comment across distinct IPv6 chains in a single transaction.
-pub(crate) async fn nft_rules_v6(
-    comment: &str,
-    rules: &[NftChainRule<'_>],
-) -> Result<(), Error> {
+pub(crate) async fn nft_rules_v6(comment: &str, rules: &[NftChainRule<'_>]) -> Result<(), Error> {
     nft_rules_family("ip6", comment, rules).await
 }
 

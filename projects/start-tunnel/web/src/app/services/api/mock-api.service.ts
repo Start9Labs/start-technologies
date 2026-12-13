@@ -466,7 +466,8 @@ export class MockApiService extends ApiService {
         : this.addSubnet(params),
     'device.add': async params =>
       params.ip != null &&
-      params.ip in (this.snapshot.value.wg.subnets[params.subnet]?.clients ?? {})
+      params.ip in
+        (this.snapshot.value.wg.subnets[params.subnet]?.clients ?? {})
         ? this.editDevice(params as T.Tunnel.AddDeviceParams)
         : this.addDevice(params as T.Tunnel.AddDeviceParams),
   }

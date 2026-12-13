@@ -194,7 +194,10 @@ fn upsert_pinhole(
             Ok(PinholeWrite::Created)
         }
         Entry::Occupied(entry) if !auto => Err(Error::new(
-            eyre!(t!("tunnel.forward.pinhole.already-exists", key = entry.key())),
+            eyre!(t!(
+                "tunnel.forward.pinhole.already-exists",
+                key = entry.key()
+            )),
             ErrorKind::InvalidRequest,
         )),
         Entry::Occupied(mut entry) => {
@@ -586,7 +589,11 @@ mod tests {
         pinholes
     }
 
-    fn upsert(pinholes: &mut Pinholes6, internal_port: u16, auto: bool) -> Result<PinholeWrite, Error> {
+    fn upsert(
+        pinholes: &mut Pinholes6,
+        internal_port: u16,
+        auto: bool,
+    ) -> Result<PinholeWrite, Error> {
         upsert_pinhole(pinholes, KEY.parse().unwrap(), internal_port, 1, None, auto)
     }
 
@@ -635,7 +642,16 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.kind, ErrorKind::Network);
-            assert!(ctx.db.peek().await.as_pinholes6().de().unwrap().0.is_empty());
+            assert!(
+                ctx.db
+                    .peek()
+                    .await
+                    .as_pinholes6()
+                    .de()
+                    .unwrap()
+                    .0
+                    .is_empty()
+            );
             return;
         }
 
