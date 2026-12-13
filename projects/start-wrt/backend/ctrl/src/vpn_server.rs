@@ -197,8 +197,8 @@ pub struct PeerSetDnsInjectionArgs {
     /// Public key of the peer
     #[clap(long)]
     pub public_key: String,
-    /// Grant rather than revoke the permission
-    #[clap(long)]
+    /// Grant (true) or revoke (false) the permission
+    #[clap(long, action = clap::ArgAction::Set)]
     pub allow: bool,
 }
 rpc_toolkit::reflect_ts!(PeerSetDnsInjectionArgs);
@@ -3272,6 +3272,27 @@ config dhcp 'guest'
             .find(|p| p.public_key.as_deref() == Some(peer_key.as_str()))
             .unwrap();
         assert_eq!(listed.allow_dns_injection, Some(true));
+    }
+
+    #[test]
+    fn peer_set_dns_injection_requires_allow_value() {
+        let parse = |args: &[&str]| {
+            PeerSetDnsInjectionArgs::try_parse_from(
+                [
+                    "peer-set-dns-injection",
+                    "--profile",
+                    "guest",
+                    "--public-key",
+                    "k",
+                ]
+                .iter()
+                .chain(args),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--allow"]).is_err());
+        assert!(!parse(&["--allow", "false"]).unwrap().allow);
+        assert!(parse(&["--allow", "true"]).unwrap().allow);
     }
 
     /// Granting and revoking a peer's permission edits its section alone.
