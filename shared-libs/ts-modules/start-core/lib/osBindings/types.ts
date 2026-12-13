@@ -486,6 +486,8 @@ export type SetDefaultLocaleParams = z.output<
 export type SetDefaultLocaleParamsInput = z.input<
   typeof schemas.SetDefaultLocaleParams
 >
+export type SetKeyboardParams = z.output<typeof schemas.SetKeyboardParams>
+export type SetKeyboardParamsInput = z.input<typeof schemas.SetKeyboardParams>
 export type SetLanguageParams = z.output<typeof schemas.SetLanguageParams>
 export type SetLanguageParamsInput = z.input<typeof schemas.SetLanguageParams>
 export type SetMainStatusStatus = z.output<typeof schemas.SetMainStatusStatus>
@@ -1218,6 +1220,8 @@ export type SetOutboundGatewayParams = z.output<
 export type SetOutboundGatewayParamsInput = z.input<
   typeof schemas.SetOutboundGatewayParams
 >
+export type SetSmtpParams = z.output<typeof schemas.SetSmtpParams>
+export type SetSmtpParamsInput = z.input<typeof schemas.SetSmtpParams>
 export type SetStaticDnsParams = z.output<typeof schemas.SetStaticDnsParams>
 export type SetStaticDnsParamsInput = z.input<typeof schemas.SetStaticDnsParams>
 export type SetupResult = z.output<typeof schemas.SetupResult>

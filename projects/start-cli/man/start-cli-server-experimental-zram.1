@@ -4,13 +4,23 @@
 .SH NAME
 start\-cli\-server\-experimental\-zram \- Enable ZRAM
 .SH SYNOPSIS
-\fBstart\-cli server experimental zram\fR [\fB\-\-enable\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBstart\-cli server experimental zram\fR <\fB\-\-enable\fR> [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Enable ZRAM
 .SH OPTIONS
 .TP
-\fB\-\-enable\fR
-Enable zram
+\fB\-\-enable\fR \fI<ENABLE>\fR
+Whether zram compressed swap is on
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

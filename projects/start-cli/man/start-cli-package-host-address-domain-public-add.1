@@ -4,13 +4,16 @@
 .SH NAME
 start\-cli\-package\-host\-address\-domain\-public\-add \- Add a public domain to this host
 .SH SYNOPSIS
-\fBstart\-cli package host address domain public add\fR [\fB\-\-acme\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR> <\fIINTERNAL_PORT\fR>
+\fBstart\-cli package host address domain public add\fR [\fB\-\-acme\fR] [\fB\-\-clear\-acme\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR> <\fIINTERNAL_PORT\fR>
 .SH DESCRIPTION
 Add a public domain to this host
 .SH OPTIONS
 .TP
 \fB\-\-acme\fR \fI<ACME>\fR
 ACME provider identifier or url
+.TP
+\fB\-\-clear\-acme\fR
+Use the server\*(Aqs own root CA instead of an ACME provider
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
