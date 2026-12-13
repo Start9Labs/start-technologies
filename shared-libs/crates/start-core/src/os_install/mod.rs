@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::future::Future;
 use std::io::ErrorKind as IoErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +14,7 @@ use tokio::process::Command;
 use crate::Error;
 use crate::context::config::ServerConfig;
 use crate::context::{CliContext, SetupContext};
+use crate::disk::main::probe_setup_package_data_fs;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::efivarfs::EfiVarFs;
@@ -260,6 +264,35 @@ pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Er
         disks.retain(|disk| disk.logicalname != live);
     }
     Ok(disks)
+}
+
+pub(crate) async fn setup_disk_inventory(ctx: &SetupContext) -> Result<Vec<DiskInfo>, Error> {
+    ctx.inspect_disks(async {
+        let os = OsPartitionInfo::from_fstab().await.unwrap_or_default();
+        let mut disks = installable_disks(&os).await?;
+        inspect_setup_pool_filesystems(&mut disks, probe_setup_package_data_fs).await;
+        Ok(disks)
+    })
+    .await
+}
+
+async fn inspect_setup_pool_filesystems<F>(
+    disks: &mut [DiskInfo],
+    mut probe: impl FnMut(InternedString) -> F,
+) where
+    F: Future<Output = Option<String>>,
+{
+    let mut probed = BTreeMap::new();
+    for (guid, filesystem) in disks.iter_mut().flat_map(DiskInfo::pool_filesystems_mut) {
+        if filesystem.is_some() || !is_startos_pool_guid(guid) {
+            continue;
+        }
+        let observed = match probed.entry(guid.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(probe(guid.clone()).await),
+        };
+        filesystem.clone_from(observed);
+    }
 }
 
 fn unknown_disk(requested: &Path) -> Error {
@@ -836,6 +869,7 @@ async fn install_os_inner(
         data_drive,
     }: InstallOsParams,
 ) -> Result<SetupInfo, Error> {
+    let _access = ctx.disk_access.lock().await;
     let disks = installable_disks(&Default::default()).await?;
     let os_disk = os_drive
         .as_deref()
@@ -1013,8 +1047,6 @@ pub async fn cli_install_os(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::disk::util::PartitionInfo;
 
@@ -1191,6 +1223,39 @@ mod tests {
             partition_for("/dev/disk/by-id/nvme-eui.0025385b21b0e6a1", 2),
             PathBuf::from("/dev/disk/by-id/nvme-eui.0025385b21b0e6a1-part2")
         );
+    }
+
+    #[tokio::test]
+    async fn setup_retries_closed_pools_on_the_next_listing() {
+        let mut disks = vec![
+            disk("/dev/sdb", Some("EMBASSY_AAAA"), vec![]),
+            single_drive_035(),
+            disk("/dev/sdc", Some("data"), vec![]),
+            disk("/dev/sdd", Some("STARTOS_BBBB"), vec![]),
+        ];
+        disks[3].filesystem = Some("btrfs".into());
+
+        let mut failed_probes = Vec::new();
+        inspect_setup_pool_filesystems(&mut disks, |guid| {
+            failed_probes.push(guid);
+            std::future::ready(None)
+        })
+        .await;
+        assert_eq!(failed_probes, vec![InternedString::intern("EMBASSY_AAAA")]);
+        assert_eq!(disks[0].filesystem, None);
+        assert_eq!(disks[1].partitions[3].filesystem, None);
+
+        let mut successful_probes = Vec::new();
+        inspect_setup_pool_filesystems(&mut disks, |guid| {
+            successful_probes.push(guid);
+            std::future::ready(Some("ext2".into()))
+        })
+        .await;
+        assert_eq!(successful_probes, failed_probes);
+        assert_eq!(disks[0].filesystem.as_deref(), Some("ext2"));
+        assert_eq!(disks[1].partitions[3].filesystem.as_deref(), Some("ext2"));
+        assert_eq!(disks[2].filesystem, None);
+        assert_eq!(disks[3].filesystem.as_deref(), Some("btrfs"));
     }
 
     #[test]
