@@ -894,23 +894,26 @@ pub async fn mac_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanMacSetRequest>,
 ) -> Result<(), Error> {
-    if req.strategy == MacStrategy::Custom && req.mac.as_deref().map_or(true, str::is_empty) {
-        return Err(Error::new(
-            eyre!("a custom MAC strategy requires a MAC address"),
-            ErrorKind::InvalidRequest,
-        ));
-    }
+    let mac = match (req.strategy, req.mac) {
+        (MacStrategy::Router, _) => None,
+        (MacStrategy::Custom, Some(mac)) if !mac.is_empty() => Some(mac),
+        (MacStrategy::Custom, _) => {
+            return Err(Error::new(
+                eyre!("a custom MAC strategy requires a MAC address"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
 
-        // Find the WAN interface's device name
         let mut wan_device_name: Option<String> = None;
         for section in &cfgs["network"].sections {
             if section.name().as_deref() == Some(WAN_INTERFACE) {
                 if let Some(iface) = section.get_typed::<NetworkInterface>()? {
-                    wan_device_name = Some(iface.device.clone());
+                    wan_device_name = Some(iface.device);
                 }
             }
         }
@@ -921,36 +924,27 @@ pub async fn mac_set<C: CtrlContext>(
             )
         })?;
 
-        // Set macaddr on the device section, creating it if needed
         let mut found = false;
         for section in &mut cfgs["network"].sections {
             if let Some(mut device) = section.get_typed::<NetworkDevice>().ok().flatten() {
                 if device.name == dev_name {
-                    match req.strategy {
-                        MacStrategy::Custom => {
-                            device.macaddr = req.mac.clone();
-                        }
-                        MacStrategy::Router => {
-                            device.macaddr = None;
-                        }
-                    }
+                    device.macaddr = mac.clone();
                     section.set(&device)?;
                     found = true;
                     break;
                 }
             }
         }
-        if !found {
-            if req.strategy == MacStrategy::Custom {
-                let device = NetworkDevice {
+        if let Some(macaddr) = mac.as_ref().filter(|_| !found) {
+            cfgs["network"].append(
+                &NetworkDevice {
                     name: dev_name,
                     ty: None,
                     ports: vec![],
-                    macaddr: req.mac.clone(),
-                };
-                cfgs["network"].append(&device, None)?;
-            }
-            // Router strategy with no device section = already using hardware default
+                    macaddr: Some(macaddr.clone()),
+                },
+                None,
+            )?;
         }
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
@@ -1007,12 +1001,17 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
-    if req.mode == DnsMode::Custom && req.servers.as_ref().map_or(true, Vec::is_empty) {
-        return Err(Error::new(
-            eyre!("custom DNS requires at least one server"),
-            ErrorKind::InvalidRequest,
-        ));
-    }
+    let custom_servers = match (req.mode, req.servers.as_deref()) {
+        (DnsMode::Isp, _) => None,
+        (DnsMode::Custom, Some(servers)) if !servers.is_empty() => Some(servers),
+        (DnsMode::Custom, _) => {
+            return Err(Error::new(
+                eyre!("custom DNS requires at least one server"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    };
+    let peerdns = if custom_servers.is_some() { "0" } else { "1" };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1023,46 +1022,27 @@ pub async fn dns_set<C: CtrlContext>(
         )
         .await?;
 
-        // Remove existing system_dns section
         cfgs["startwrt"]
             .sections
             .retain(|s| s.name().as_deref() != Some("system_dns"));
+        if let Some(servers) = custom_servers {
+            cfgs["startwrt"].append(
+                &UciSystemDns {
+                    servers: dns::serialize_dns_server_list(servers),
+                },
+                Some("system_dns"),
+            )?;
+        }
 
-        match req.mode {
-            DnsMode::Custom => {
-                let servers = req.servers.clone().unwrap_or_default();
-                cfgs["startwrt"].append(
-                    &UciSystemDns {
-                        servers: dns::serialize_dns_server_list(&servers),
-                    },
-                    Some("system_dns"),
-                )?;
-
-                // Set peerdns=0 on WAN/WAN6 to prevent ISP DNS from appearing in resolvfile
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("0".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
-                }
-            }
-            DnsMode::Isp => {
-                // Restore peerdns=1 on WAN/WAN6
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("1".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
+        for section in &mut cfgs["network"].sections {
+            if matches!(
+                section.name().as_deref(),
+                Some(WAN_INTERFACE | WAN6_INTERFACE)
+            ) {
+                if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
+                    iface.peerdns = Some(peerdns.to_string());
+                    iface.dns.clear();
+                    section.set(&iface)?;
                 }
             }
         }

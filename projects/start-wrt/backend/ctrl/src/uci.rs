@@ -34,6 +34,9 @@ pub fn uci<C: CtrlContext>() -> ParentHandler<C> {
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Section {
     pub ty: String,
+    /// Null writes an anonymous section.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub name: Option<String>,
     pub options: HashMap<String, String>,
     pub lists: HashMap<String, Vec<String>>,
@@ -173,4 +176,23 @@ pub async fn edit<C: CtrlContext>(
     let current_files = get(ctx.clone(), args).await?;
     let modified_files = crate::utils::edit_in_editor(&current_files)?;
     set(ctx, DeserializeStdin(modified_files)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_requires_a_section_name_or_explicit_null() {
+        let mut request = serde_json::json!({
+            "network": {
+                "sections": [{ "ty": "interface", "options": {}, "lists": {} }]
+            }
+        });
+        assert!(serde_json::from_value::<UciFiles>(request.clone()).is_err());
+
+        request["network"]["sections"][0]["name"] = serde_json::Value::Null;
+        let files = serde_json::from_value::<UciFiles>(request).unwrap();
+        assert!(files["network"].sections[0].name.is_none());
+    }
 }

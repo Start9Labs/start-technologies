@@ -111,7 +111,7 @@ rpc_toolkit::reflect_ts!(LanIpv6Response);
 pub struct LanIpv6SetRequest {
     pub slaac: bool,
     pub dhcpv6: bool,
-    /// Null keeps the configured prefix length.
+    /// With SLAAC enabled, null keeps the configured prefix length.
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<u8>", type_attributes(visit::input_wire))]
     pub prefix: Option<u8>,

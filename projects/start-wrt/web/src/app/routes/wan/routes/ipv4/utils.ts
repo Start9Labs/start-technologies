@@ -5,7 +5,11 @@ import {
   Validators,
 } from '@angular/forms'
 import { FormRawValue } from 'src/app/services/form.service'
-import { CustomValidators } from 'src/app/utils/validators'
+import {
+  CustomValidators,
+  ipv4ToNumber,
+  isValidIpv4,
+} from 'src/app/utils/validators'
 import { tpl } from 'src/app/i18n/validation-errors'
 
 export const IPV4_MODES = ['dhcp', 'pppoe', 'static'] as const
@@ -102,14 +106,8 @@ export function updateIpv4Validators(
   ip.password.updateValueAndValidity()
 }
 
-function ipv4ToNumber(ip: string): number | null {
-  const match = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!match) return null
-  const octets = [match[1], match[2], match[3], match[4]].map(Number)
-  if (octets.some(o => o > 255)) return null
-  return (
-    ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0
-  )
+function maskFromPrefixLength(prefix: number): number {
+  return 2 ** 32 - 2 ** (32 - prefix)
 }
 
 function gatewaySubnetValidator(
@@ -120,11 +118,12 @@ function gatewaySubnetValidator(
   const gateway = group.get('gateway')?.value
   const mode = group.get('mode')?.value
 
-  if (mode !== 'static' || !wan || !prefix || !gateway) return null
+  if (mode !== 'static' || !prefix || !isValidIpv4(wan) || !isValidIpv4(gateway)) {
+    return null
+  }
 
   const wanNum = ipv4ToNumber(wan)
   const gwNum = ipv4ToNumber(gateway)
-  if (wanNum === null || gwNum === null) return null
 
   if (wanNum === gwNum) {
     group.get('gateway')?.setErrors({ gatewaySameAsWan: true })
@@ -134,7 +133,7 @@ function gatewaySubnetValidator(
   const prefixNum = parseInt(prefix.replace('/', ''), 10)
   if (isNaN(prefixNum) || prefixNum < 0 || prefixNum > 32) return null
 
-  const mask = prefixNum === 0 ? 0 : (0xffffffff << (32 - prefixNum)) >>> 0
+  const mask = maskFromPrefixLength(prefixNum)
   if ((wanNum & mask) !== (gwNum & mask)) {
     group.get('gateway')?.setErrors({ gatewaySubnet: true })
     return { gatewaySubnet: true }
@@ -155,17 +154,13 @@ export function prefixFromNetmask(netmask: string | undefined): string {
 }
 
 export function netmaskFromPrefix(prefix: string): string {
-  // Remove leading slash if present, handle number input
   const prefixNum = parseInt(prefix.replace('/', ''), 10)
 
   if (isNaN(prefixNum) || prefixNum < 0 || prefixNum > 32) {
     return ''
   }
 
-  // Create a 32-bit mask
-  const mask = (0xffffffff << (32 - prefixNum)) >>> 0
-
-  // Convert to dotted decimal notation
+  const mask = maskFromPrefixLength(prefixNum)
   const octet1 = (mask >>> 24) & 0xff
   const octet2 = (mask >>> 16) & 0xff
   const octet3 = (mask >>> 8) & 0xff

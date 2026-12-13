@@ -2,7 +2,7 @@
 
 Complete RPC API contract for the StartWRT backend. RPC uses **JSON-RPC 2.0** over signed ephemeral-DH WebSocket sessions at `/rpc/v2`; HTTP POST `/rpc/v1` remains for compatibility clients. Browser bootstrap and native missing-key/local-token calls use encrypted admission without enrollment. Request and response types are defined in Rust.
 
-**Update semantics:** a request field left out never changes what is stored. The setters that take a whole config (`ethernet.set`, `wifi.set`, the `wan.*-set` and `lan.ipv6-set` endpoints, `profiles.set`, `published-ports.set` and `vpn-client.update`) require every key listed without `#[serde(default)]`, `Option` ones included, apart from a profile's lookup id: a missing key is a deserialization error, and `null` clears the value unless the field says it keeps it.
+**Update semantics:** omitting a setting either keeps it or rejects the request. Whole-config setters require stored fields, including nullable fields; lookup selectors and request-only controls are not settings. `null` clears a value unless the field documents another meaning. When a setter replaces a collection, the supplied entries are its complete new contents.
 
 **Goal:** The frontend should never touch UCI files, run shell commands, or read raw files. Every operation goes through a purpose-built RPC method. The backend handles all UCI manipulation, service restarts, and system queries internally.
 
@@ -757,7 +757,7 @@ struct LanIpv6Response {
 struct LanIpv6SetRequest {
     slaac: bool,
     dhcpv6: bool,
-    /// Null keeps the configured prefix length (64 when none is set).
+    /// With SLAAC enabled, null uses the configured length (64 when none is set).
     prefix: Option<u8>,
 }
 // Response: null
@@ -2700,3 +2700,5 @@ The following generic endpoints should be removed from the frontend once all sma
 | `file.get` | `ssh-keys.list`                                                                   |
 | `file.set` | `ssh-keys.add`, `ssh-keys.delete`                                                 |
 | `dir.get`  | Absorbed into smart endpoints internally (directory stat/listing; CLI/debug only) |
+
+`uci.set` replaces each supplied file. Each section must supply `name`: use `null` for an anonymous section. The sections, options, and lists passed for a file replace their previous contents.
