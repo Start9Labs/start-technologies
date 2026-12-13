@@ -60,6 +60,15 @@ sit on `--tui-background-base-alt`, drop the shadow on cards,
 `[tuiCardLarge] { --tui-shadow-medium: none }`, and let a darker light `base-alt` carry the
 contrast.
 
+**Cards stacked on a page take their gap from one global rule.** `tuiCardLarge` has no outer
+margin and expects its parent to space it, so a page's cards one after another touch and their
+shadows overlap. Each page adding its own `[tuiCardLarge] + [tuiCardLarge]` margin is the
+copy-per-page bug. Space a routed page's cards once, in the global stylesheet:
+`router-outlet + * > [tuiCardLarge] + [tuiCardLarge] { margin-block-start: 1rem }`. Leave
+stacked cards as direct children of the block-flow page host. Put side-by-side cards in a
+separate grid container with its own `gap`; the selector matches adjacent cards by DOM position,
+not by layout.
+
 **Space with margins, not a flex column.** A page is block flow. The element that needs room
 takes a margin (`header { margin-block-end: 1.25rem }`, `form { margin-block-start: 2rem }`).
 `:host { display: flex; flex-direction: column; gap }` is for a stack of like rows, never just to
