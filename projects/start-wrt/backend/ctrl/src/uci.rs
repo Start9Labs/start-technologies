@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::offset::Utc;
 use chrono::DateTime;
 use clap::Parser;
-use rpc_toolkit::{from_fn_async_local, ParentHandler};
+use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::{parse_all, Arena, Line, LockedConfig, Token};
 
@@ -19,7 +19,11 @@ pub fn uci<C: CtrlContext>() -> ParentHandler<C> {
         )
         .subcommand(
             "set",
-            from_fn_async_local(set::<C>).with_display_serializable(),
+            from_fn_async_local(set::<C>)
+                .with_display_serializable()
+                .with_about(
+                    "Replace whole UCI config files: sections and options left out are deleted",
+                ),
         )
         .subcommand(
             "edit",

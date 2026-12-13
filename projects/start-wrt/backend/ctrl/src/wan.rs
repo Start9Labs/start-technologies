@@ -66,11 +66,24 @@ rpc_toolkit::reflect_ts!(WanIpv4Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv4SetRequest {
     pub mode: WanIpv4Mode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub address: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub netmask: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub gateway: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub username: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub password: Option<String>,
+    /// PPPoE's device. Null keeps the WAN interface's device.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub device: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanIpv4SetRequest);
@@ -109,14 +122,30 @@ rpc_toolkit::reflect_ts!(WanIpv6Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv6SetRequest {
     pub mode: WanIpv6Mode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub address: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub prefix: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub gateway: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip6prefix: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip6prefixlen: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip4prefixlen: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub border_relay: Option<String>,
     /// Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub lan_prefix: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanIpv6SetRequest);
@@ -142,6 +171,8 @@ rpc_toolkit::reflect_ts!(WanMacResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanMacSetRequest {
     pub strategy: MacStrategy,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub mac: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanMacSetRequest);
@@ -166,6 +197,11 @@ rpc_toolkit::reflect_ts!(WanDnsResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanDnsSetRequest {
     pub mode: DnsMode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(
+        input_wire = "Option<Vec<DnsServer>>",
+        type_attributes(visit::input_wire)
+    )]
     pub servers: Option<Vec<DnsServer>>,
 }
 rpc_toolkit::reflect_ts!(WanDnsSetRequest);
@@ -199,10 +235,20 @@ rpc_toolkit::reflect_ts!(WanDdnsResponse);
 pub struct WanDdnsSetRequest {
     pub enabled: bool,
     pub provider: DdnsProvider,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub hostname: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub username: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub password: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub token: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub zone: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanDdnsSetRequest);
@@ -825,6 +871,12 @@ pub async fn mac_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanMacSetRequest>,
 ) -> Result<(), Error> {
+    if req.strategy == MacStrategy::Custom && req.mac.as_deref().map_or(true, str::is_empty) {
+        return Err(Error::new(
+            eyre!("a custom MAC strategy requires a MAC address"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -932,6 +984,12 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    if req.mode == DnsMode::Custom && req.servers.as_ref().map_or(true, Vec::is_empty) {
+        return Err(Error::new(
+            eyre!("custom DNS requires at least one server"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -2729,5 +2787,45 @@ config service 'wan'
         assert!(!raw.contains("use_api_check"));
         assert!(!raw.contains("Bearer"));
         assert!(raw.contains("option interface 'wan'"));
+    }
+
+    #[test]
+    fn set_requests_require_every_key() {
+        assert!(serde_json::from_str::<WanMacSetRequest>(r#"{"strategy":"router"}"#).is_err());
+        assert!(
+            serde_json::from_str::<WanMacSetRequest>(r#"{"strategy":"router","mac":null}"#).is_ok()
+        );
+        assert!(serde_json::from_str::<WanDnsSetRequest>(r#"{"mode":"isp"}"#).is_err());
+        assert!(serde_json::from_str::<WanIpv4SetRequest>(
+            r#"{"mode":"dhcp","address":null,"netmask":null,"gateway":null,"username":null,"password":null}"#
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn custom_settings_without_a_value_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        assert!(mac_set(
+            ctx.clone(),
+            DeserializeStdin(WanMacSetRequest {
+                strategy: MacStrategy::Custom,
+                mac: None,
+            }),
+        )
+        .await
+        .is_err());
+        assert!(dns_set(
+            ctx,
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Custom,
+                servers: Some(vec![]),
+            }),
+        )
+        .await
+        .is_err());
     }
 }
