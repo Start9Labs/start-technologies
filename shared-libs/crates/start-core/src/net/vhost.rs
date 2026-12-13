@@ -412,7 +412,8 @@ impl VHostController {
         self.install_passthrough(info.clone())?;
         let rollback = GeneralGuard::new(|| self.uninstall_passthrough(&hostname, listen_port));
         entries.push(info);
-        self.db
+        let saved = self
+            .db
             .mutate(|db| {
                 db.as_public_mut()
                     .as_server_info_mut()
@@ -420,10 +421,11 @@ impl VHostController {
                     .as_passthroughs_mut()
                     .ser(&entries)
             })
-            .await
-            .result?;
-        rollback.drop_without_action();
-        Ok(())
+            .await;
+        if saved.is_applied() {
+            rollback.drop_without_action();
+        }
+        saved.result
     }
 
     async fn delete_passthrough(
@@ -432,7 +434,8 @@ impl VHostController {
         listen_port: u16,
     ) -> Result<(), Error> {
         let _writer = self.passthrough_write.lock().await;
-        self.db
+        let saved = self
+            .db
             .mutate(|db| {
                 let entries = db
                     .as_public_mut()
@@ -443,10 +446,11 @@ impl VHostController {
                 saved.retain(|entry| !entry.matches(hostname, listen_port));
                 entries.ser(&saved)
             })
-            .await
-            .result?;
-        self.uninstall_passthrough(hostname, listen_port);
-        Ok(())
+            .await;
+        if saved.is_applied() {
+            self.uninstall_passthrough(hostname, listen_port);
+        }
+        saved.result
     }
 
     fn install_passthrough(&self, info: PassthroughInfo) -> Result<(), Error> {
