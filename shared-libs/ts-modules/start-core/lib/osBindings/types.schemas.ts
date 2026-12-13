@@ -2417,23 +2417,6 @@ export const AddAdminParams: z.ZodObject<{ signer: typeof Guid }> =
   /* @__PURE__ */ object({ signer: Guid }).meta({
     id: 'AddAdminParams',
   })
-export const AddAssetParams: z.ZodObject<{
-  version: z.ZodString
-  platform: z.ZodString
-  url: z.ZodString
-  signature: typeof AnySignature
-  signatures: z.ZodDefault<z.ZodRecord<z.ZodString, typeof AnySignature>>
-  commitment: typeof Blake3Commitment
-}> = /* @__PURE__ */ object({
-  version: z.string(),
-  platform: z.string(),
-  url: z.string(),
-  signature: AnySignature,
-  signatures: z.record(z.string(), AnySignature).default(() => ({})),
-  commitment: Blake3Commitment,
-}).meta({
-  id: 'AddAssetParams',
-})
 export const AddCategoryParams: z.ZodObject<{
   id: z.ZodString
   name: typeof LocaleString
@@ -2572,23 +2555,6 @@ export const AddTunnelParams: z.ZodObject<{
   setAsDefaultOutbound: z.boolean(),
 }).meta({
   id: 'AddTunnelParams',
-})
-export const AddVersionParams: z.ZodObject<{
-  version: z.ZodString
-  releaseNotes: typeof LocaleString
-  sourceVersion: z.ZodString
-  gitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
-  expectedGitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
-  security: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>
-}> = /* @__PURE__ */ object({
-  version: z.string(),
-  releaseNotes: LocaleString,
-  sourceVersion: z.string(),
-  gitHash: GitHash.nullable().default(() => null),
-  expectedGitHash: GitHash.nullable().default(() => null),
-  security: z.boolean().nullable().optional(),
-}).meta({
-  id: 'AddVersionParams',
 })
 export const AddressInfo: z.ZodObject<{
   username: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -3872,6 +3838,26 @@ export const NutSettings: z.ZodUnion<
     description:
       'Directly connected UPS server settings or remote NUT client settings.',
   })
+
+/**
+ * Provenance required of an indexed image build.
+ */
+export const OsVersionBuild: z.ZodObject<{
+  /**
+   * Null requires an unrecorded commit.
+   */
+  gitHash: z.ZodNullable<typeof GitHash>
+}> = /* @__PURE__ */ object({
+  /**
+   * Null requires an unrecorded commit.
+   */
+  gitHash: GitHash.nullable().meta({
+    description: 'Null requires an unrecorded commit.',
+  }),
+}).meta({
+  id: 'OsVersionBuild',
+  description: 'Provenance required of an indexed image build.',
+})
 export const OsVersionInfo: z.ZodObject<{
   releaseNotes: typeof LocaleString
   sourceVersion: z.ZodString
@@ -5136,6 +5122,34 @@ export const ActionResultV1: z.ZodObject<{
 }).meta({
   id: 'ActionResultV1',
 })
+export const AddAssetParams: z.ZodObject<{
+  version: z.ZodString
+  platform: z.ZodString
+  url: z.ZodString
+  signature: typeof AnySignature
+  signatures: z.ZodDefault<z.ZodRecord<z.ZodString, typeof AnySignature>>
+  commitment: typeof Blake3Commitment
+  /**
+   * Requires matching image provenance at the time the asset is indexed.
+   */
+  expectedBuild: z.ZodOptional<z.ZodNullable<typeof OsVersionBuild>>
+}> = /* @__PURE__ */ object({
+  version: z.string(),
+  platform: z.string(),
+  url: z.string(),
+  signature: AnySignature,
+  signatures: z.record(z.string(), AnySignature).default(() => ({})),
+  commitment: Blake3Commitment,
+  /**
+   * Requires matching image provenance at the time the asset is indexed.
+   */
+  expectedBuild: OsVersionBuild.nullable().optional().meta({
+    description:
+      'Requires matching image provenance at the time the asset is indexed.',
+  }),
+}).meta({
+  id: 'AddAssetParams',
+})
 export const AddPublicDomainRes: z.ZodObject<{
   dns: typeof QueryDnsRes
   port: typeof CheckPortRes
@@ -5159,6 +5173,34 @@ export const AddPublicDomainRes: z.ZodObject<{
     }),
 }).meta({
   id: 'AddPublicDomainRes',
+})
+export const AddVersionParams: z.ZodObject<{
+  version: z.ZodString
+  releaseNotes: typeof LocaleString
+  sourceVersion: z.ZodString
+  gitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
+  expectedGitHash: z.ZodDefault<z.ZodNullable<typeof GitHash>>
+  security: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>
+  /**
+   * Requires matching image provenance if the version already exists.
+   */
+  expectedBuild: z.ZodOptional<z.ZodNullable<typeof OsVersionBuild>>
+}> = /* @__PURE__ */ object({
+  version: z.string(),
+  releaseNotes: LocaleString,
+  sourceVersion: z.string(),
+  gitHash: GitHash.nullable().default(() => null),
+  expectedGitHash: GitHash.nullable().default(() => null),
+  security: z.boolean().nullable().optional(),
+  /**
+   * Requires matching image provenance if the version already exists.
+   */
+  expectedBuild: OsVersionBuild.nullable().optional().meta({
+    description:
+      'Requires matching image provenance if the version already exists.',
+  }),
+}).meta({
+  id: 'AddVersionParams',
 })
 export const AttachParams: z.ZodObject<{
   password: z.ZodDefault<z.ZodNullable<typeof PasswordType>>

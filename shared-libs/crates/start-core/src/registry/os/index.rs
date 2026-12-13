@@ -103,6 +103,7 @@ impl OsVersionInfo {
 pub struct OsVersionBuild {
     /// Null requires an unrecorded commit.
     #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<GitHash>", type_attributes(visit::input_wire))]
     pub git_hash: Option<GitHash>,
 }
 

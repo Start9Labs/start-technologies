@@ -654,8 +654,6 @@ export type ActionResultValue = z.output<typeof schemas.ActionResultValue>
 export type ActionResultValueInput = z.input<typeof schemas.ActionResultValue>
 export type AddAdminParams = z.output<typeof schemas.AddAdminParams>
 export type AddAdminParamsInput = z.input<typeof schemas.AddAdminParams>
-export type AddAssetParams = z.output<typeof schemas.AddAssetParams>
-export type AddAssetParamsInput = z.input<typeof schemas.AddAssetParams>
 export type AddCategoryParams = z.output<typeof schemas.AddCategoryParams>
 export type AddCategoryParamsInput = z.input<typeof schemas.AddCategoryParams>
 export type AddKeyParams = z.output<typeof schemas.AddKeyParams>
@@ -692,8 +690,6 @@ export type AddReaderParams = z.output<typeof schemas.AddReaderParams>
 export type AddReaderParamsInput = z.input<typeof schemas.AddReaderParams>
 export type AddTunnelParams = z.output<typeof schemas.AddTunnelParams>
 export type AddTunnelParamsInput = z.input<typeof schemas.AddTunnelParams>
-export type AddVersionParams = z.output<typeof schemas.AddVersionParams>
-export type AddVersionParamsInput = z.input<typeof schemas.AddVersionParams>
 export type AddressInfo = z.output<typeof schemas.AddressInfo>
 export type AddressInfoInput = z.input<typeof schemas.AddressInfo>
 
@@ -1020,6 +1016,16 @@ export type NutSettings = z.output<typeof schemas.NutSettings>
  * Directly connected UPS server settings or remote NUT client settings.
  */
 export type NutSettingsInput = z.input<typeof schemas.NutSettings>
+
+/**
+ * Provenance required of an indexed image build.
+ */
+export type OsVersionBuild = z.output<typeof schemas.OsVersionBuild>
+
+/**
+ * Provenance required of an indexed image build.
+ */
+export type OsVersionBuildInput = z.input<typeof schemas.OsVersionBuild>
 export type OsVersionInfo = z.output<typeof schemas.OsVersionInfo>
 export type OsVersionInfoInput = z.input<typeof schemas.OsVersionInfo>
 export type PackageBackupInfo = z.output<typeof schemas.PackageBackupInfo>
@@ -1342,8 +1348,12 @@ export type ActionResultMember = z.output<typeof schemas.ActionResultMember>
 export type ActionResultMemberInput = z.input<typeof schemas.ActionResultMember>
 export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
 export type ActionResultV1Input = z.input<typeof schemas.ActionResultV1>
+export type AddAssetParams = z.output<typeof schemas.AddAssetParams>
+export type AddAssetParamsInput = z.input<typeof schemas.AddAssetParams>
 export type AddPublicDomainRes = z.output<typeof schemas.AddPublicDomainRes>
 export type AddPublicDomainResInput = z.input<typeof schemas.AddPublicDomainRes>
+export type AddVersionParams = z.output<typeof schemas.AddVersionParams>
+export type AddVersionParamsInput = z.input<typeof schemas.AddVersionParams>
 export type AttachParams = z.output<typeof schemas.AttachParams>
 export type AttachParamsInput = z.input<typeof schemas.AttachParams>
 export type BackupInfo = z.output<typeof schemas.BackupInfo>
