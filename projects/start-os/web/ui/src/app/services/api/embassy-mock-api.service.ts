@@ -355,11 +355,15 @@ export class MockApiService extends ApiService implements StartupApiService {
       const { added } = this.importRegistryKeys(normalized, info)
       for (const id of added)
         mockPatchData.serverInfo.trustedKeys[id]!.marketplace = true
+      const connected = Object.entries(
+        mockPatchData.serverInfo.registries,
+      ).find(([saved]) => sameUrl(saved, normalized))
       for (const saved of Object.keys(mockPatchData.serverInfo.registries)) {
         if (sameUrl(saved, normalized))
           delete mockPatchData.serverInfo.registries[saved]
       }
-      mockPatchData.serverInfo.registries[normalized] = name ?? info.name
+      mockPatchData.serverInfo.registries[normalized] =
+        name === undefined ? (connected?.[1] ?? info.name) : (name ?? info.name)
       await this.publishTrust()
       return added
     },
@@ -601,11 +605,29 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.set-keyboard': async params => {
       await pauseFor(1000)
 
+      const stored: T.KeyboardOptions | null = this.mockData(
+        '/serverInfo/keyboard',
+      )
       const patch = [
         {
           op: PatchOp.REPLACE,
           path: '/serverInfo/keyboard',
-          value: params,
+          value: {
+            layout: params.layout,
+            keymap:
+              params.keymap === undefined
+                ? (stored?.keymap ?? null)
+                : params.keymap,
+            model:
+              params.model === undefined
+                ? (stored?.model ?? null)
+                : params.model,
+            variant:
+              params.variant === undefined
+                ? (stored?.variant ?? null)
+                : params.variant,
+            options: params.options ?? stored?.options ?? [],
+          },
         },
       ]
       this.mockRevision(patch)
@@ -901,11 +923,18 @@ export class MockApiService extends ApiService implements StartupApiService {
     },
     'server.set-smtp': async params => {
       await pauseFor(2000)
+      const stored: T.SmtpValue | null = this.mockData('/serverInfo/smtp')
       const patch = [
         {
           op: PatchOp.REPLACE,
           path: '/serverInfo/smtp',
-          value: params,
+          value: {
+            ...params,
+            password:
+              params.password === undefined
+                ? (stored?.password ?? null)
+                : params.password,
+          },
         },
       ]
       this.mockRevision(patch)
@@ -1821,12 +1850,16 @@ export class MockApiService extends ApiService implements StartupApiService {
     'net.acme.init': async params => {
       await pauseFor(2000)
 
+      const provider = toAuthorityUrl(params.provider)
+      const stored: Record<string, T.AcmeSettings> = this.mockData(
+        '/serverInfo/network/acme',
+      )
       const patch = [
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/acme`,
+          path: `/serverInfo/network/acme/${provider.replace(/\//g, '~1')}`,
           value: {
-            [toAuthorityUrl(params.provider)]: { contact: params.contact },
+            contact: params.contact ?? stored[provider]?.contact ?? [],
           },
         },
       ]
@@ -1842,7 +1875,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       const patch: RemoveOperation[] = [
         {
           op: PatchOp.REMOVE,
-          path: `/serverInfo/acme/${params.provider.replace(regex, '~1')}`,
+          path: `/serverInfo/network/acme/${params.provider.replace(regex, '~1')}`,
         },
       ]
       this.mockRevision(patch)
@@ -1865,7 +1898,15 @@ export class MockApiService extends ApiService implements StartupApiService {
           op: PatchOp.ADD,
           path: `/serverInfo/network/host/publicDomains`,
           value: {
-            [params.fqdn]: { gateway: params.gateway, acme: params.acme },
+            [params.fqdn]: {
+              gateway: params.gateway,
+              acme:
+                params.acme === undefined
+                  ? (this.mockData('/serverInfo/network/host/publicDomains')[
+                      params.fqdn
+                    ]?.acme ?? null)
+                  : params.acme,
+            },
           },
         },
         {
@@ -1986,7 +2027,15 @@ export class MockApiService extends ApiService implements StartupApiService {
           op: PatchOp.ADD,
           path: `${this.mockHostPath(params.package, params.host)}/publicDomains`,
           value: {
-            [params.fqdn]: { gateway: params.gateway, acme: params.acme },
+            [params.fqdn]: {
+              gateway: params.gateway,
+              acme:
+                params.acme === undefined
+                  ? (this.mockData(
+                      `${this.mockHostPath(params.package, params.host)}/publicDomains`,
+                    )[params.fqdn]?.acme ?? null)
+                  : params.acme,
+            },
           },
         },
         {
@@ -3405,30 +3454,7 @@ export class MockApiService extends ApiService implements StartupApiService {
 
   private async setNut(params: Params<'server.set-nut'>): Promise<null> {
     await pauseFor(2000)
-    const settings = params.config.settings ?? null
-    const config: T.NutConfig = {
-      enabled: params.config.enabled ?? false,
-      settings: !settings
-        ? null
-        : settings.mode === 'client'
-          ? { ...settings, port: settings.port ?? 3493 }
-          : {
-              ...settings,
-              device: {
-                ...settings.device,
-                vendorId: settings.device.vendorId ?? null,
-                productId: settings.device.productId ?? null,
-                serial: settings.device.serial ?? null,
-                bus: settings.device.bus ?? null,
-                busPort: settings.device.busPort ?? null,
-                vendor: settings.device.vendor ?? null,
-                product: settings.device.product ?? null,
-              },
-              listenAll: settings.listenAll ?? false,
-              remoteUsername: settings.remoteUsername ?? null,
-              remotePassword: settings.remotePassword ?? null,
-            },
-    }
+    const config: T.NutConfig = params.config
     mockPatchData.serverInfo.nut = config
     this.mockRevision([
       {

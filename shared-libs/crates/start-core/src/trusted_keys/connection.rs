@@ -1,5 +1,6 @@
 use clap::Parser;
 use http::HeaderMap;
+use rpc_toolkit::HandlerArgs;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -20,18 +21,67 @@ pub struct TrustedRegistryParams {
 
 rpc_toolkit::reflect_ts!(TrustedRegistryParams);
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
 pub struct ConnectRegistryParams {
+    pub url: String,
+    /// Omitted keeps a connected registry's name; `null` shows the registry's own.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    pub name: Option<Option<String>>,
+}
+
+rpc_toolkit::reflect_ts!(ConnectRegistryParams);
+
+#[derive(Debug, Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CliConnectRegistryParams {
     #[arg(help = "help.arg.registry-url")]
     pub url: String,
     #[arg(long, help = "help.arg.registry-name")]
     pub name: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "name",
+        help = "help.arg.clear-connected-registry-name"
+    )]
+    pub clear_name: bool,
 }
 
-rpc_toolkit::reflect_ts!(ConnectRegistryParams);
+impl From<CliConnectRegistryParams> for ConnectRegistryParams {
+    fn from(
+        CliConnectRegistryParams {
+            url,
+            name,
+            clear_name,
+        }: CliConnectRegistryParams,
+    ) -> Self {
+        Self {
+            url,
+            name: crate::util::serde::clearable(name, clear_name),
+        }
+    }
+}
+
+/// Returns the keys it added, which are trusted for packages.
+pub async fn cli_connect(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        ..
+    }: HandlerArgs<CliContext, CliConnectRegistryParams>,
+) -> Result<BTreeSet<InternedString>, Error> {
+    context
+        .call_fronted(parent_method, method, &ConnectRegistryParams::from(params))
+        .await
+}
 
 pub(crate) fn registry_url(value: &str) -> Result<Url, Error> {
     let mut url = value.parse::<Url>().with_kind(ErrorKind::ParseUrl)?;
@@ -168,8 +218,18 @@ pub async fn connect(
     let info = fetch_info(&ctx.client, &url, ctx.signing_key()?).await?;
     ctx.db
         .mutate(|db| {
-            db.as_public_mut()
-                .mutate(|public| connect_public(public, &url, params.name, &info))
+            db.as_public_mut().mutate(|public| {
+                let name = match params.name {
+                    Some(name) => name,
+                    None => public
+                        .server_info
+                        .registries
+                        .iter()
+                        .find(|(saved, _)| same_registry(saved, url.as_str()))
+                        .and_then(|(_, name)| name.clone()),
+                };
+                connect_public(public, &url, name, &info)
+            })
         })
         .await
         .result

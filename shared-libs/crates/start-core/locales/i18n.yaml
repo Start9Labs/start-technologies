@@ -3040,6 +3040,14 @@ net.host.binding.reassign.server-ui-port:
   fr_FR: "Le port SSL de l'interface du serveur doit rester %{port}"
   pl_PL: "Port SSL interfejsu serwera musi pozostać ustawiony na %{port}"
 
+# net/vhost.rs
+net.vhost.passthrough-exists:
+  en_US: "A passthrough for %{hostname}:%{port} already exists; remove it first"
+  de_DE: "Ein Passthrough für %{hostname}:%{port} existiert bereits; entfernen Sie ihn zuerst"
+  es_ES: "Ya existe un passthrough para %{hostname}:%{port}; elimínelo primero"
+  fr_FR: "Un passthrough pour %{hostname}:%{port} existe déjà ; supprimez-le d'abord"
+  pl_PL: "Passthrough dla %{hostname}:%{port} już istnieje; najpierw go usuń"
+
 # net/ssl.rs
 net.ssl.unreachable:
   en_US: "unreachable"
@@ -5251,6 +5259,13 @@ auth.local-logout-unnecessary:
   fr_FR: "La déconnexion est inutile lorsque le cookie d'authentification local est utilisé."
   pl_PL: "Wylogowanie nie jest potrzebne podczas korzystania z lokalnego pliku cookie uwierzytelniania."
 
+auth.key-already-enrolled:
+  en_US: "This key is already enrolled"
+  de_DE: "Dieser Schlüssel ist bereits registriert"
+  es_ES: "Esta clave ya está registrada"
+  fr_FR: "Cette clé est déjà enregistrée"
+  pl_PL: "Ten klucz jest już zarejestrowany"
+
 tunnel.api.endpoint-required:
   en_US: 'WAN IP %{wan_ip} is not public; supply --endpoint <HOST> with the address the device uses to reach this tunnel server'
   de_DE: 'Die WAN-IP %{wan_ip} ist nicht öffentlich; geben Sie mit --endpoint <HOST> die Adresse an, über die das Gerät diesen Tunnelserver erreicht'
@@ -6252,19 +6267,19 @@ help.arg.nut-device-port:
   fr_FR: "Port du périphérique, tel que signalé par nut-scan"
   pl_PL: "Port urządzenia zgłoszony przez nut-scan"
 
-help.arg.nut-disabled:
-  en_US: "Store the settings without starting monitoring"
-  de_DE: "Die Einstellungen speichern, ohne die Überwachung zu starten"
-  es_ES: "Guardar la configuración sin iniciar la supervisión"
-  fr_FR: "Enregistrer les paramètres sans démarrer la surveillance"
-  pl_PL: "Zapisz ustawienia bez uruchamiania monitorowania"
-
 help.arg.nut-driver:
   en_US: "NUT driver, as reported by nut-scan"
   de_DE: "NUT-Treiber, wie von nut-scan gemeldet"
   es_ES: "Controlador NUT, tal como lo indica nut-scan"
   fr_FR: "Pilote NUT, tel que signalé par nut-scan"
   pl_PL: "Sterownik NUT zgłoszony przez nut-scan"
+
+help.arg.nut-enabled:
+  en_US: "Whether to run monitoring with these settings"
+  de_DE: "Ob die Überwachung mit diesen Einstellungen laufen soll"
+  es_ES: "Si se ejecuta la supervisión con esta configuración"
+  fr_FR: "Si la surveillance s'exécute avec ces paramètres"
+  pl_PL: "Czy uruchomić monitorowanie z tymi ustawieniami"
 
 help.arg.nut-host:
   en_US: "NUT server hostname or IP address"
@@ -6583,11 +6598,11 @@ help.arg.shared-volume-disk-path:
   pl_PL: "Katalog na partycji, tworzony, jeśli nie istnieje"
 
 help.arg.shared-volume-grant-readonly:
-  en_US: "Grant read-only access"
-  de_DE: "Nur-Lese-Zugriff gewähren"
-  es_ES: "Conceder acceso de solo lectura"
-  fr_FR: "Accorder un accès en lecture seule"
-  pl_PL: "Przyznaj dostęp tylko do odczytu"
+  en_US: "Whether the granted access is read-only"
+  de_DE: "Ob der gewährte Zugriff nur lesend ist"
+  es_ES: "Si el acceso concedido es de solo lectura"
+  fr_FR: "Si l'accès accordé est en lecture seule"
+  pl_PL: "Czy przyznany dostęp jest tylko do odczytu"
 
 help.arg.shared-volume-grant-revoke:
   en_US: "Revoke the package's access"
@@ -7044,6 +7059,90 @@ help.arg.cifs-username:
   fr_FR: "Nom d'utilisateur d'authentification CIFS"
   pl_PL: "Nazwa użytkownika uwierzytelniania CIFS"
 
+help.arg.clear-acme-contact:
+  en_US: "Remove the authority's contact emails"
+  de_DE: "Die Kontakt-E-Mails der Zertifizierungsstelle entfernen"
+  es_ES: "Eliminar los correos de contacto de la autoridad"
+  fr_FR: "Supprimer les e-mails de contact de l'autorité"
+  pl_PL: "Usuń kontaktowe adresy e-mail urzędu certyfikacji"
+
+help.arg.clear-connected-registry-name:
+  en_US: "Show the registry's own name instead of a custom one"
+  de_DE: "Den eigenen Namen des Registrys statt eines benutzerdefinierten anzeigen"
+  es_ES: "Mostrar el nombre propio del registro en lugar de uno personalizado"
+  fr_FR: "Afficher le nom propre du registre au lieu d'un nom personnalisé"
+  pl_PL: "Pokazuj własną nazwę rejestru zamiast niestandardowej"
+
+help.arg.clear-default-outbound-gateway:
+  en_US: "Select the outbound gateway automatically"
+  de_DE: "Das ausgehende Gateway automatisch wählen"
+  es_ES: "Seleccionar automáticamente la puerta de enlace de salida"
+  fr_FR: "Sélectionner automatiquement la passerelle sortante"
+  pl_PL: "Wybieraj bramę wychodzącą automatycznie"
+
+help.arg.clear-domain-acme:
+  en_US: "Use the server's own root CA instead of an ACME provider"
+  de_DE: "Die eigene Stammzertifizierungsstelle des Servers statt eines ACME-Anbieters verwenden"
+  es_ES: "Usar la CA raíz propia del servidor en lugar de un proveedor ACME"
+  fr_FR: "Utiliser l'autorité racine du serveur au lieu d'un fournisseur ACME"
+  pl_PL: "Użyj własnego głównego urzędu certyfikacji serwera zamiast dostawcy ACME"
+
+help.arg.clear-echoip-urls:
+  en_US: "Remove every Echo IP service URL"
+  de_DE: "Alle Echo-IP-Dienst-URLs entfernen"
+  es_ES: "Eliminar todas las URL del servicio Echo IP"
+  fr_FR: "Supprimer toutes les URL du service Echo IP"
+  pl_PL: "Usuń wszystkie adresy URL usługi Echo IP"
+
+help.arg.clear-keyboard-keymap:
+  en_US: "Remove the console keymap"
+  de_DE: "Die Konsolen-Tastaturbelegung entfernen"
+  es_ES: "Eliminar el mapa de teclado de consola"
+  fr_FR: "Supprimer la disposition clavier de console"
+  pl_PL: "Usuń mapę klawiszy konsoli"
+
+help.arg.clear-keyboard-model:
+  en_US: "Remove the keyboard model"
+  de_DE: "Das Tastaturmodell entfernen"
+  es_ES: "Eliminar el modelo de teclado"
+  fr_FR: "Supprimer le modèle de clavier"
+  pl_PL: "Usuń model klawiatury"
+
+help.arg.clear-keyboard-options:
+  en_US: "Remove every additional keyboard option"
+  de_DE: "Alle zusätzlichen Tastaturoptionen entfernen"
+  es_ES: "Eliminar todas las opciones adicionales de teclado"
+  fr_FR: "Supprimer toutes les options de clavier supplémentaires"
+  pl_PL: "Usuń wszystkie dodatkowe opcje klawiatury"
+
+help.arg.clear-keyboard-variant:
+  en_US: "Remove the keyboard layout variant"
+  de_DE: "Die Tastaturbelegungsvariante entfernen"
+  es_ES: "Eliminar la variante de distribución de teclado"
+  fr_FR: "Supprimer la variante de disposition du clavier"
+  pl_PL: "Usuń wariant układu klawiatury"
+
+help.arg.clear-package-outbound-gateway:
+  en_US: "Use the server's default outbound gateway"
+  de_DE: "Das standardmäßige ausgehende Gateway des Servers verwenden"
+  es_ES: "Usar la puerta de enlace de salida predeterminada del servidor"
+  fr_FR: "Utiliser la passerelle sortante par défaut du serveur"
+  pl_PL: "Używaj domyślnej bramy wychodzącej serwera"
+
+help.arg.clear-smtp-password:
+  en_US: "Remove the stored SMTP password"
+  de_DE: "Das gespeicherte SMTP-Passwort entfernen"
+  es_ES: "Eliminar la contraseña SMTP guardada"
+  fr_FR: "Supprimer le mot de passe SMTP enregistré"
+  pl_PL: "Usuń zapisane hasło SMTP"
+
+help.arg.clear-static-dns-servers:
+  en_US: "Use the DNS servers the gateway provides"
+  de_DE: "Die vom Gateway bereitgestellten DNS-Server verwenden"
+  es_ES: "Usar los servidores DNS que proporciona la puerta de enlace"
+  fr_FR: "Utiliser les serveurs DNS fournis par la passerelle"
+  pl_PL: "Używaj serwerów DNS dostarczanych przez bramę"
+
 help.arg.registry-default-locale:
   en_US: "Locale the registry's own text falls back to, such as en_US"
   de_DE: "Gebietsschema, auf das die eigenen Texte des Registrys zurückfallen, z. B. en_US"
@@ -7150,11 +7249,11 @@ help.arg.echo-message:
   pl_PL: "Wiadomość do odesłania"
 
 help.arg.enable-zram:
-  en_US: "Enable zram"
-  de_DE: "Zram aktivieren"
-  es_ES: "Habilitar zram"
-  fr_FR: "Activer zram"
-  pl_PL: "Włącz zram"
+  en_US: "Whether zram compressed swap is on"
+  de_DE: "Ob komprimierter zram-Swap aktiv ist"
+  es_ES: "Si el intercambio comprimido zram está activo"
+  fr_FR: "Si le swap compressé zram est actif"
+  pl_PL: "Czy skompresowany swap zram jest włączony"
 
 help.arg.file-path:
   en_US: "Path to the file"

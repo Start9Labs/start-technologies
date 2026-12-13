@@ -197,6 +197,25 @@ async fn add_passthrough(
     let hostname = InternedString::intern(hostname.to_ascii_lowercase());
     let public_gateways: BTreeSet<GatewayId> = public_gateway.into_iter().collect();
     let private_ips: BTreeSet<IpAddr> = private_ip.into_iter().collect();
+    ensure_code!(
+        !ctx.db
+            .peek()
+            .await
+            .as_public()
+            .as_server_info()
+            .as_network()
+            .as_passthroughs()
+            .de()?
+            .iter()
+            .any(|p| p.hostname.eq_ignore_ascii_case(&hostname) && p.listen_port == listen_port),
+        ErrorKind::InvalidRequest,
+        "{}",
+        t!(
+            "net.vhost.passthrough-exists",
+            hostname = hostname,
+            port = listen_port
+        )
+    );
     ctx.net_controller.vhost.add_passthrough(
         hostname.clone(),
         listen_port,
@@ -212,9 +231,6 @@ async fn add_passthrough(
                 .as_network_mut()
                 .as_passthroughs_mut();
             let mut vec: Vec<PassthroughInfo> = pts.de()?;
-            vec.retain(|p| {
-                !(p.hostname.eq_ignore_ascii_case(&hostname) && p.listen_port == listen_port)
-            });
             vec.push(PassthroughInfo {
                 hostname,
                 listen_port,
