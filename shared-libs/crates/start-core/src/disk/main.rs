@@ -684,7 +684,7 @@ fn package_data_lv_path(guid: &str) -> PathBuf {
 }
 
 fn package_data_mapper_name(guid: &str) -> String {
-    format!("{guid}_package-data")
+    format!("{guid}_{PACKAGE_FILESYSTEM}")
 }
 
 async fn active_package_data_path(guid: &str) -> Option<PathBuf> {
