@@ -796,9 +796,12 @@
             "hostname": { "type": "string" },
             "path": { "type": "string" },
             "username": { "type": "string" },
-            "password": { "default": null, "type": ["string", "null"] }
+            "password": {
+              "description": "Null clears the stored password.",
+              "type": ["string", "null"]
+            }
           },
-          "required": ["id", "hostname", "path", "username"],
+          "required": ["id", "hostname", "path", "username", "password"],
           "additionalProperties": true
         },
         "BackupTargetId": {
@@ -812,9 +815,12 @@
         "hostname": { "type": "string" },
         "path": { "type": "string" },
         "username": { "type": "string" },
-        "password": { "default": null, "type": ["string", "null"] }
+        "password": {
+          "description": "Null clears the stored password.",
+          "type": ["string", "null"]
+        }
       },
-      "required": ["id", "hostname", "path", "username"],
+      "required": ["id", "hostname", "path", "username", "password"],
       "additionalProperties": true
     },
     "outputSchema": {
@@ -2844,13 +2850,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -3076,6 +3082,7 @@
               "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
             },
             "dns": {
+              "default": null,
               "anyOf": [
                 { "$ref": "#/$defs/OutboundDnsUpdate" },
                 { "type": "null" }
@@ -3090,13 +3097,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -3107,6 +3114,7 @@
           "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
         },
         "dns": {
+          "default": null,
           "anyOf": [{ "$ref": "#/$defs/OutboundDnsUpdate" }, { "type": "null" }]
         }
       },
@@ -5922,6 +5930,7 @@
               "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
             },
             "dns": {
+              "default": null,
               "anyOf": [
                 { "$ref": "#/$defs/OutboundDnsUpdate" },
                 { "type": "null" }
@@ -5937,13 +5946,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -5955,6 +5964,7 @@
           "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
         },
         "dns": {
+          "default": null,
           "anyOf": [{ "$ref": "#/$defs/OutboundDnsUpdate" }, { "type": "null" }]
         }
       },
