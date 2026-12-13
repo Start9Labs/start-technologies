@@ -4,13 +4,21 @@
 .SH NAME
 start\-cli\-tunnel\-device\-set\-auto\-port\-forward \- Allow or deny a device to auto\-create port forwards
 .SH SYNOPSIS
-\fBstart\-cli tunnel device set\-auto\-port\-forward\fR [\fB\-\-enabled\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
+\fBstart\-cli tunnel device set\-auto\-port\-forward\fR <\fB\-\-enabled\fR> [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
 .SH DESCRIPTION
 Allow or deny a device to auto\-create port forwards
 .SH OPTIONS
 .TP
-\fB\-\-enabled\fR
+\fB\-\-enabled\fR \fI<ENABLED>\fR
 
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

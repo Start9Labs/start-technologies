@@ -1330,6 +1330,7 @@ start-cli() {
         '-c',
         `start-cli() {
   if [ "$3 $4" = 'os index' ]; then printf '{"versions":{}}'; return; fi
+  if [ "$5" = --help ]; then printf '%s\\n' '--security <SECURITY>'; return; fi
   printf '%s\\0' "$@" > "${capture}"
 }\n${shell}`,
       ],
@@ -1345,14 +1346,15 @@ start-cli() {
     )
     assert.equal(result.status, 0, result.stderr)
     const args = text(capture).split('\0').slice(0, -1)
-    const notesIndex = workflow === 'startos-iso.yaml' ? 9 : 6
+    const notesIndex = workflow === 'startos-iso.yaml' ? 10 : 6
     assert.deepEqual(JSON.parse(args[notesIndex]), expected.releaseNotes)
     assert.equal(args.length, notesIndex + 2)
     if (workflow === 'startos-iso.yaml')
-      assert.deepEqual(args.slice(5, 8), [
+      assert.deepEqual(args.slice(5, 9), [
         '--git-hash',
         'fixture-sha',
         '--security',
+        'true',
       ])
     else {
       excludes(args.join(' '), '--git-hash')

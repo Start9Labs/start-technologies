@@ -712,6 +712,11 @@ pub async fn update_cifs(
 pub struct SetSharedVolumeGrantParams {
     pub id: SharedVolumeId,
     pub package_id: PackageId,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(
+        input_wire = "Option<SharedVolumeGrant>",
+        type_attributes(visit::input_wire)
+    )]
     pub grant: Option<SharedVolumeGrant>,
 }
 
@@ -726,13 +731,15 @@ pub struct CliSetSharedVolumeGrantParams {
     pub id: SharedVolumeId,
     #[arg(help = "help.arg.package-id")]
     pub package_id: PackageId,
-    #[arg(long, help = "help.arg.shared-volume-grant-readonly")]
-    pub readonly: bool,
     #[arg(
         long,
-        conflicts_with = "readonly",
-        help = "help.arg.shared-volume-grant-revoke"
+        action = clap::ArgAction::Set,
+        required_unless_present = "revoke",
+        conflicts_with = "revoke",
+        help = "help.arg.shared-volume-grant-readonly"
     )]
+    pub readonly: Option<bool>,
+    #[arg(long, help = "help.arg.shared-volume-grant-revoke")]
     pub revoke: bool,
 }
 
@@ -746,7 +753,7 @@ async fn cli_set_grant(
                 id,
                 package_id,
                 readonly,
-                revoke,
+                ..
             },
         ..
     }: HandlerArgs<CliContext, CliSetSharedVolumeGrantParams>,
@@ -754,7 +761,7 @@ async fn cli_set_grant(
     let params = SetSharedVolumeGrantParams {
         id,
         package_id,
-        grant: (!revoke).then_some(SharedVolumeGrant { readonly }),
+        grant: readonly.map(|readonly| SharedVolumeGrant { readonly }),
     };
     context.call_fronted(parent_method, method, &params).await
 }
@@ -1051,9 +1058,41 @@ mod tests {
                     .chain(args.iter().copied()),
             )
         };
-        assert!(parse(&["--readonly"]).unwrap().readonly);
+        assert_eq!(parse(&["--readonly", "true"]).unwrap().readonly, Some(true));
+        assert_eq!(
+            parse(&["--readonly", "false"]).unwrap().readonly,
+            Some(false)
+        );
         assert!(parse(&["--revoke"]).unwrap().revoke);
-        assert!(parse(&["--readonly", "--revoke"]).is_err());
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--readonly"]).is_err());
+        assert!(parse(&["--readonly", "true", "--revoke"]).is_err());
+    }
+
+    #[test]
+    fn set_grant_rpc_requires_the_grant() {
+        let id = SharedVolumeId::new();
+        let params = |grant: Option<serde_json::Value>| {
+            let mut params = serde_json::json!({ "id": id, "packageId": "hello-world" });
+            if let Some(grant) = grant {
+                params["grant"] = grant;
+            }
+            serde_json::from_value::<SetSharedVolumeGrantParams>(params)
+        };
+        assert!(params(None).is_err());
+        assert!(
+            params(Some(serde_json::Value::Null))
+                .unwrap()
+                .grant
+                .is_none()
+        );
+        assert!(
+            params(Some(serde_json::json!({ "readonly": true })))
+                .unwrap()
+                .grant
+                .unwrap()
+                .readonly
+        );
     }
 
     #[test]

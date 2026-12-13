@@ -18,7 +18,7 @@ use crate::registry::asset::BufferedHttpSource;
 use crate::registry::context::RegistryContext;
 use crate::registry::package::get::GetPackageResponse;
 use crate::registry::package::icon::icons_dir;
-use crate::registry::package::index::{PackageVersionInfo, Requester, Tier};
+use crate::registry::package::index::{MergeAccess, PackageVersionInfo, Requester, Tier};
 use crate::s9pk::S9pk;
 use crate::s9pk::merkle_archive::source::Section;
 use crate::s9pk::merkle_archive::source::encrypted::{KeyStreamInfo, KeyStreamSource};
@@ -44,9 +44,10 @@ pub struct AddPackageParams {
     /// Keystream the hosted bytes are encrypted with. Omitted for a public s9pk.
     #[serde(default)]
     pub private: Option<KeyStreamInfo>,
-    /// Keys in the registry's reader directory allowed to see this private s9pk.
+    /// Keys in the registry's reader directory allowed to see this private s9pk. Omitted keeps
+    /// the readers of an s9pk the version already lists.
     #[serde(default)]
-    pub readers: Vec<AnyVerifyingKey>,
+    pub readers: Option<Vec<AnyVerifyingKey>>,
 }
 
 rpc_toolkit::reflect_ts!(AddPackageParams);
@@ -67,14 +68,16 @@ pub async fn add_package(
     let signature =
         crate::sign::compat::verify_commitment(&uploader, &commitment, SIG_CONTEXT, &signature)?;
     ensure_code!(
-        private.is_some() || readers.is_empty(),
+        private.is_some() || readers.iter().flatten().next().is_none(),
         ErrorKind::InvalidRequest,
         "{}",
         t!("registry.package.add.readers-require-private")
     );
     let peek = ctx.db.peek().await;
     peek.as_index().as_signers().get_signer(&uploader)?;
-    peek.as_index().as_readers().resolve_keys(&readers)?;
+    peek.as_index()
+        .as_readers()
+        .resolve_keys(readers.iter().flatten())?;
 
     let Some(([url], rest)) = urls.split_at_checked(1) else {
         return Err(Error::new(
@@ -96,10 +99,13 @@ pub async fn add_package(
     ctx.db
         .mutate(|db| {
             info.retain_registered_signatures(&db.as_index().as_signers().de()?);
-            let reader_ids = db.as_index().as_readers().resolve_keys(&readers)?;
+            let reader_ids = readers
+                .as_ref()
+                .map(|readers| db.as_index().as_readers().resolve_keys(readers))
+                .transpose()?;
             for (_, asset) in &mut info.s9pks {
                 asset.private = private.clone();
-                asset.readers = reader_ids.clone();
+                asset.readers = reader_ids.clone().unwrap_or_default();
             }
             if signer_tier(db, &uploader, &manifest.id, Some(&manifest.version))? >= Tier::Publisher
             {
@@ -110,7 +116,14 @@ pub async fn add_package(
                     .upsert(&manifest.id, || Ok(Default::default()))?;
                 let v = package.as_versions_mut();
                 if let Some(prev) = v.as_idx_mut(&manifest.version) {
-                    prev.mutate(|p| p.merge_with(info, true))?;
+                    prev.mutate(|p| {
+                        p.merge_with(
+                            info,
+                            MergeAccess::Submitted {
+                                readers: reader_ids.is_some(),
+                            },
+                        )
+                    })?;
                 } else {
                     v.insert(&manifest.version, &info)?;
                 }
@@ -198,6 +211,14 @@ pub struct CliAddPackageParams {
     )]
     #[serde(default)]
     pub readers: Vec<AnyVerifyingKey>,
+    #[arg(
+        long,
+        requires = "private",
+        conflicts_with = "readers",
+        help = "help.arg.clear-s9pk-readers"
+    )]
+    #[serde(default)]
+    pub clear_readers: bool,
 }
 
 pub async fn cli_add_package(
@@ -208,6 +229,7 @@ pub async fn cli_add_package(
         no_verify,
         private,
         readers,
+        clear_readers,
     }: CliAddPackageParams,
 ) -> Result<(), Error> {
     let s9pk = S9pk::open(&file, None).await?;
@@ -216,6 +238,7 @@ pub async fn cli_add_package(
     } else {
         None
     };
+    let readers = (clear_readers || !readers.is_empty()).then_some(readers);
     cli_add_package_impl(ctx, s9pk, url, no_verify, private, readers).await
 }
 
@@ -234,8 +257,8 @@ pub(crate) struct AddPackageRequest<'a> {
     pub commitment: &'a MerkleArchiveCommitment,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private: Option<&'a KeyStreamInfo>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub readers: &'a [AnyVerifyingKey],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readers: Option<&'a [AnyVerifyingKey]>,
 }
 
 /// Hosted bytes are the s9pk encrypted with the keystream when one is given.
@@ -245,7 +268,7 @@ pub async fn cli_add_package_impl(
     url: Vec<Url>,
     no_verify: bool,
     private: Option<KeyStreamInfo>,
-    readers: Vec<AnyVerifyingKey>,
+    readers: Option<Vec<AnyVerifyingKey>>,
 ) -> Result<(), Error> {
     let manifest = s9pk.as_manifest();
 
@@ -302,7 +325,7 @@ pub async fn cli_add_package_impl(
             signatures: &s9pk.signatures().await?,
             commitment: &commitment,
             private: private.as_ref(),
-            readers: &readers,
+            readers: readers.as_deref(),
         })?,
     )
     .await?;
@@ -495,7 +518,7 @@ pub async fn add_mirror(
                     .as_idx_mut(&manifest.id)
                     .and_then(|p| p.as_versions_mut().as_idx_mut(&manifest.version))
                     .or_not_found(&lazy_format!("{}@{}", &manifest.id, &manifest.version))?;
-                package.mutate(|p| p.merge_with(info, false))?;
+                package.mutate(|p| p.merge_with(info, MergeAccess::Stored))?;
 
                 Ok(())
             } else {

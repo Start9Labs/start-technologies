@@ -8,6 +8,7 @@ include build/common.mk
 include build/rust-builder/build.mk
 include shared-libs/crates/start-core/build.mk
 include shared-libs/crates/rpc-toolkit/build.mk
+include shared-libs/crates/patch-db/build.mk
 include shared-libs/ts-modules/build.mk
 include projects/start-sdk/build.mk
 include projects/start-cli/build.mk
@@ -23,7 +24,7 @@ help:
 	@echo "No default target — specify one. Common targets:"
 	@echo "  start-os start-os-deb start-os-squashfs start-os-ui start-os-uis start-os-install   (StartOS)"
 	@echo "  start-cli start-cli-deb start-registry start-tunnel start-wrt start-wrt-image        (other products)"
-	@echo "  test start-core-test start-sdk-test container-runtime-test start-os-scripts-test start-wrt-test release-notes-test (tests)"
+	@echo "  test start-core-test start-sdk-test container-runtime-test start-os-scripts-test start-wrt-test release-notes-test patch-db-test (tests)"
 	@echo "  format format-check start-core-ts-bindings rust-builder rust-builder-check clean     (tooling)"
 	@echo "See AGENTS.md for the full list."
 
@@ -69,4 +70,4 @@ package-ci-test:
 bash-completion-test: build/bash-completion build/tests/bash-completion-test.sh
 	bash build/tests/bash-completion-test.sh
 
-test: | start-core-test start-sdk-test backup-fs-test container-runtime-test start-os-scripts-test bash-completion-test start-wrt-test release-notes-test rpc-toolkit-test
+test: | start-core-test start-sdk-test backup-fs-test container-runtime-test start-os-scripts-test bash-completion-test start-wrt-test release-notes-test rpc-toolkit-test patch-db-test

@@ -40,7 +40,7 @@ export class LanIpv6Service extends FormService<LanIpv6Data> {
       prefix:
         data.strategy.slaac && data.prefixEdited
           ? prefixToNumber(data.subnet.prefix)
-          : undefined,
+          : null,
     })
   }
 

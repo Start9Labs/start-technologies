@@ -15,8 +15,18 @@ Git commit that built the OS release
 \fB\-\-expected\-git\-hash\fR \fI<EXPECTED_GIT_HASH>\fR
 Reject the operation if the indexed OS commit has changed
 .TP
-\fB\-\-security\fR
-Mark the OS release as a security update
+\fB\-\-security\fR \fI<SECURITY>\fR
+Whether the OS release is a security update
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

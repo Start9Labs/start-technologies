@@ -2,23 +2,8 @@ import { AbstractControl, ValidationErrors, ValidatorFn } from '@angular/forms'
 
 export class CustomValidators {
   static ipv4(): ValidatorFn {
-    return (control: AbstractControl): ValidationErrors | null => {
-      if (!control.value) return null
-
-      const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
-      const match = control.value.match(ipv4Regex)
-
-      if (!match) return { ipv4: true }
-
-      // Validate each octet is 0-255
-      const octets = [match[1], match[2], match[3], match[4]]
-      const valid = octets.every(octet => {
-        const num = parseInt(octet, 10)
-        return num >= 0 && num <= 255
-      })
-
-      return valid ? null : { ipv4: true }
-    }
+    return (control: AbstractControl): ValidationErrors | null =>
+      !control.value || isValidIpv4(control.value) ? null : { ipv4: true }
   }
 
   static ipv6(): ValidatorFn {
@@ -37,12 +22,10 @@ export class CustomValidators {
   static ipv4HostIn(network: string): ValidatorFn {
     const [router = '', bits = ''] = network.split('/')
     const size = 2 ** (32 - Number(bits))
-    const toInt = (ip: string) =>
-      ip.split('.').reduce((acc, octet) => acc * 256 + Number(octet), 0)
-    const subnet = Math.floor(toInt(router) / size)
+    const subnet = Math.floor(ipv4ToNumber(router) / size)
     return (control: AbstractControl): ValidationErrors | null => {
-      if (!control.value || CustomValidators.ipv4()(control)) return null
-      const ip = toInt(control.value)
+      if (!isValidIpv4(control.value)) return null
+      const ip = ipv4ToNumber(control.value)
       if (Math.floor(ip / size) !== subnet) return { outsideProfile: true }
       const host = ip % size
       return host === 0 || host === size - 1 || control.value === router
@@ -166,12 +149,25 @@ export class CustomValidators {
   }
 }
 
+const IPV4 =
+  /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+
+/** Dotted decimal with no leading zeros. */
 export function isValidIpv4(ip: string): boolean {
-  const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
-  const match = ip.match(ipv4Regex)
-  if (!match) return false
-  return [match[1], match[2], match[3], match[4]].every(octet => {
-    const num = parseInt(octet, 10)
-    return num >= 0 && num <= 255
-  })
+  return IPV4.test(ip)
+}
+
+/** Numeric value of a validated IPv4 address. */
+export function ipv4ToNumber(ip: string): number {
+  return ip.split('.').reduce((acc, octet) => acc * 256 + Number(octet), 0)
+}
+
+/** Accepts a bare IPv4 address or one with a decimal prefix length. */
+export function isValidIpv4Network(value: string): boolean {
+  const [ip, length, extra] = value.split('/')
+  return (
+    isValidIpv4(ip) &&
+    extra === undefined &&
+    (length === undefined || (/^\+?\d+$/.test(length) && Number(length) <= 32))
+  )
 }

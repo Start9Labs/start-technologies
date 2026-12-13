@@ -805,22 +805,18 @@ export const LanIpv6SetRequest: z.ZodObject<{
   slaac: z.ZodBoolean
   dhcpv6: z.ZodBoolean
   /**
-   * Absent keeps the configured prefix length.
+   * With SLAAC enabled, null keeps the configured prefix length.
    */
-  prefix: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  prefix: z.ZodNullable<z.ZodInt>
 }> = /* @__PURE__ */ object({
   slaac: z.boolean(),
   dhcpv6: z.boolean(),
   /**
-   * Absent keeps the configured prefix length.
+   * With SLAAC enabled, null keeps the configured prefix length.
    */
-  prefix: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'Absent keeps the configured prefix length.',
-    }),
+  prefix: z.int().nullable().meta({
+    description: 'With SLAAC enabled, null keeps the configured prefix length.',
+  }),
 }).meta({
   id: 'LanIpv6SetRequest',
 })
@@ -905,39 +901,30 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
   label: z.ZodString
   target: z.ZodString
   /**
-   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
+   * The user's MTU. Null uses `OutboundVpn::default_mtu`.
    */
-  mtu: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  mtu: z.ZodNullable<z.ZodInt>
   /**
-   * Replaces the resolvers reached through the tunnel. Absent keeps them.
+   * Replaces the resolvers reached through the tunnel. Null keeps them.
    */
-  dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  dns: z.ZodNullable<z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
   target: z.string(),
   /**
-   * The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
+   * The user's MTU. Null uses `OutboundVpn::default_mtu`.
    */
-  mtu: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.",
-    }),
+  mtu: z.int().nullable().meta({
+    description: "The user's MTU. Null uses `OutboundVpn::default_mtu`.",
+  }),
   /**
-   * Replaces the resolvers reached through the tunnel. Absent keeps them.
+   * Replaces the resolvers reached through the tunnel. Null keeps them.
    */
-  dns: z
-    .array(z.string())
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Replaces the resolvers reached through the tunnel. Absent keeps them.',
-    }),
+  dns: z.array(z.string()).nullable().meta({
+    description:
+      'Replaces the resolvers reached through the tunnel. Null keeps them.',
+  }),
 }).meta({
   id: 'OutboundVpnUpdateRequest',
 })
@@ -1052,7 +1039,7 @@ export const PeerSetDnsInjectionArgs: z.ZodObject<{
    */
   public_key: z.ZodString
   /**
-   * Grant rather than revoke the permission
+   * Grant (true) or revoke (false) the permission
    */
   allow: z.ZodBoolean
 }> = /* @__PURE__ */ object({
@@ -1069,10 +1056,10 @@ export const PeerSetDnsInjectionArgs: z.ZodObject<{
     description: 'Public key of the peer',
   }),
   /**
-   * Grant rather than revoke the permission
+   * Grant (true) or revoke (false) the permission
    */
   allow: z.boolean().meta({
-    description: 'Grant rather than revoke the permission',
+    description: 'Grant (true) or revoke (false) the permission',
   }),
 }).meta({
   id: 'PeerSetDnsInjectionArgs',
@@ -1191,15 +1178,20 @@ export const ScheduleWindow: z.ZodObject<{
 })
 export const Section: z.ZodObject<{
   ty: z.ZodString
-  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Null writes an anonymous section.
+   */
+  name: z.ZodNullable<z.ZodString>
   options: z.ZodRecord<z.ZodString, z.ZodString>
   lists: z.ZodRecord<z.ZodString, z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   ty: z.string(),
-  name: z
-    .string()
-    .nullable()
-    .default(() => null),
+  /**
+   * Null writes an anonymous section.
+   */
+  name: z.string().nullable().meta({
+    description: 'Null writes an anonymous section.',
+  }),
   options: z.record(z.string(), z.string()),
   lists: z.record(z.string(), z.array(z.string())),
 }).meta({
@@ -1674,7 +1666,7 @@ export const WifiRadio: z.ZodObject<{
    * Channel width in MHz. Null when the radio's mode sets none; null on
    * `set` keeps the current width.
    */
-  width: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  width: z.ZodNullable<z.ZodInt>
   enabled: z.ZodBoolean
   broadcast: z.ZodBoolean
 }> = /* @__PURE__ */ object({
@@ -1684,14 +1676,10 @@ export const WifiRadio: z.ZodObject<{
    * Channel width in MHz. Null when the radio's mode sets none; null on
    * `set` keeps the current width.
    */
-  width: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
-    }),
+  width: z.int().nullable().meta({
+    description:
+      "Channel width in MHz. Null when the radio's mode sets none; null on\n`set` keeps the current width.",
+  }),
   enabled: z.boolean(),
   broadcast: z.boolean(),
 }).meta({
@@ -2109,15 +2097,18 @@ export const EthernetInfo: z.ZodIntersection<
   }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
-    wan_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    /**
+     * Null on `set` removes the WAN interfaces and every WAN setting.
+     */
+    wan_port: z.ZodNullable<z.ZodString>
     ports: z.ZodRecord<
       z.ZodString,
       z.ZodObject<{
-        profile: z.ZodDefault<z.ZodNullable<typeof ProfileId>>
+        profile: z.ZodNullable<typeof ProfileId>
         /**
          * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
          */
-        trunk: z.ZodDefault<z.ZodBoolean>
+        trunk: z.ZodBoolean
       }>
     >
   }>
@@ -2133,24 +2124,24 @@ export const EthernetInfo: z.ZodIntersection<
     }),
     object({
       wan_ipv6: z.boolean(),
-      wan_port: z
-        .string()
-        .nullable()
-        .default(() => null),
+      /**
+       * Null on `set` removes the WAN interfaces and every WAN setting.
+       */
+      wan_port: z.string().nullable().meta({
+        description:
+          'Null on `set` removes the WAN interfaces and every WAN setting.',
+      }),
       ports: z.record(
         z.string(),
         object({
-          profile: ProfileId.nullable().default(() => null),
+          profile: ProfileId.nullable(),
           /**
            * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
            */
-          trunk: z
-            .boolean()
-            .default(() => false)
-            .meta({
-              description:
-                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
-            }),
+          trunk: z.boolean().meta({
+            description:
+              "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+          }),
         }),
       ),
     }),
@@ -2168,15 +2159,18 @@ export const EthernetSetRequest: z.ZodIntersection<
   z.ZodObject<{ preview: z.ZodDefault<z.ZodBoolean> }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
-    wan_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    /**
+     * Null on `set` removes the WAN interfaces and every WAN setting.
+     */
+    wan_port: z.ZodNullable<z.ZodString>
     ports: z.ZodRecord<
       z.ZodString,
       z.ZodObject<{
-        profile: z.ZodDefault<z.ZodNullable<typeof ProfileIdOpt>>
+        profile: z.ZodNullable<typeof ProfileIdOpt>
         /**
          * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
          */
-        trunk: z.ZodDefault<z.ZodBoolean>
+        trunk: z.ZodBoolean
       }>
     >
   }>
@@ -2185,24 +2179,24 @@ export const EthernetSetRequest: z.ZodIntersection<
     object({ preview: z.boolean().default(() => false) }),
     object({
       wan_ipv6: z.boolean(),
-      wan_port: z
-        .string()
-        .nullable()
-        .default(() => null),
+      /**
+       * Null on `set` removes the WAN interfaces and every WAN setting.
+       */
+      wan_port: z.string().nullable().meta({
+        description:
+          'Null on `set` removes the WAN interfaces and every WAN setting.',
+      }),
       ports: z.record(
         z.string(),
         object({
-          profile: ProfileIdOpt.nullable().default(() => null),
+          profile: ProfileIdOpt.nullable(),
           /**
            * Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
            */
-          trunk: z
-            .boolean()
-            .default(() => false)
-            .meta({
-              description:
-                "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
-            }),
+          trunk: z.boolean().meta({
+            description:
+              "Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.",
+          }),
         }),
       ),
     }),
@@ -2452,7 +2446,7 @@ export const ProfileSetRequest: z.ZodIntersection<
         ]
       >
       wan_access: typeof WanAccess
-      dns_override: z.ZodDefault<z.ZodArray<typeof DnsServer>>
+      dns_override: z.ZodArray<typeof DnsServer>
       dns_source: z.ZodDefault<z.ZodString>
       access_to_new_profiles: z.ZodBoolean
       owns_lan: z.ZodBoolean
@@ -2472,7 +2466,7 @@ export const ProfileSetRequest: z.ZodIntersection<
           object({ other_profiles: z.array(ProfileIdOpt) }),
         ]),
         wan_access: WanAccess,
-        dns_override: z.array(DnsServer).default(() => []),
+        dns_override: z.array(DnsServer),
         dns_source: z.string().default(() => ''),
         access_to_new_profiles: z.boolean(),
         owns_lan: z.boolean(),
@@ -2592,12 +2586,12 @@ export const PublishedPortInput: z.ZodObject<{
   protocol: typeof Protocol
   ipv4: z.ZodBoolean
   ipv6: z.ZodBoolean
-  ipv4_public_port: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  ipv4_public_port: z.ZodNullable<z.ZodString>
   source: z.ZodString
   /**
    * Confirms an enabled IPv4 WAN collision.
    */
-  override_wan_ports: z.ZodDefault<z.ZodBoolean>
+  override_wan_ports: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   id: z.string(),
   enabled: z.boolean(),
@@ -2607,20 +2601,14 @@ export const PublishedPortInput: z.ZodObject<{
   protocol: Protocol,
   ipv4: z.boolean(),
   ipv6: z.boolean(),
-  ipv4_public_port: z
-    .string()
-    .nullable()
-    .default(() => null),
+  ipv4_public_port: z.string().nullable(),
   source: z.string(),
   /**
    * Confirms an enabled IPv4 WAN collision.
    */
-  override_wan_ports: z
-    .boolean()
-    .default(() => false)
-    .meta({
-      description: 'Confirms an enabled IPv4 WAN collision.',
-    }),
+  override_wan_ports: z.boolean().meta({
+    description: 'Confirms an enabled IPv4 WAN collision.',
+  }),
 }).meta({
   id: 'PublishedPortInput',
 })
@@ -2811,34 +2799,19 @@ export const WanDdnsResponse: z.ZodObject<{
 export const WanDdnsSetRequest: z.ZodObject<{
   enabled: z.ZodBoolean
   provider: typeof DdnsProvider
-  hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  token: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  zone: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  hostname: z.ZodNullable<z.ZodString>
+  username: z.ZodNullable<z.ZodString>
+  password: z.ZodNullable<z.ZodString>
+  token: z.ZodNullable<z.ZodString>
+  zone: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   enabled: z.boolean(),
   provider: DdnsProvider,
-  hostname: z
-    .string()
-    .nullable()
-    .default(() => null),
-  username: z
-    .string()
-    .nullable()
-    .default(() => null),
-  password: z
-    .string()
-    .nullable()
-    .default(() => null),
-  token: z
-    .string()
-    .nullable()
-    .default(() => null),
-  zone: z
-    .string()
-    .nullable()
-    .default(() => null),
+  hostname: z.string().nullable(),
+  username: z.string().nullable(),
+  password: z.string().nullable(),
+  token: z.string().nullable(),
+  zone: z.string().nullable(),
 }).meta({
   id: 'WanDdnsSetRequest',
 })
@@ -2853,13 +2826,10 @@ export const WanDnsResponse: z.ZodObject<{
 })
 export const WanDnsSetRequest: z.ZodObject<{
   mode: typeof DnsMode
-  servers: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof DnsServer>>>
+  servers: z.ZodNullable<z.ZodArray<typeof DnsServer>>
 }> = /* @__PURE__ */ object({
   mode: DnsMode,
-  servers: z
-    .array(DnsServer)
-    .nullable()
-    .default(() => null),
+  servers: z.array(DnsServer).nullable(),
 }).meta({
   id: 'WanDnsSetRequest',
 })
@@ -2917,38 +2887,28 @@ export const WanIpv4Response: z.ZodObject<{
 })
 export const WanIpv4SetRequest: z.ZodObject<{
   mode: typeof WanIpv4Mode
-  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  netmask: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  password: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  device: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  address: z.ZodNullable<z.ZodString>
+  netmask: z.ZodNullable<z.ZodString>
+  gateway: z.ZodNullable<z.ZodString>
+  username: z.ZodNullable<z.ZodString>
+  password: z.ZodNullable<z.ZodString>
+  /**
+   * PPPoE's device. Null keeps the WAN interface's device.
+   */
+  device: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   mode: WanIpv4Mode,
-  address: z
-    .string()
-    .nullable()
-    .default(() => null),
-  netmask: z
-    .string()
-    .nullable()
-    .default(() => null),
-  gateway: z
-    .string()
-    .nullable()
-    .default(() => null),
-  username: z
-    .string()
-    .nullable()
-    .default(() => null),
-  password: z
-    .string()
-    .nullable()
-    .default(() => null),
-  device: z
-    .string()
-    .nullable()
-    .default(() => null),
+  address: z.string().nullable(),
+  netmask: z.string().nullable(),
+  gateway: z.string().nullable(),
+  username: z.string().nullable(),
+  password: z.string().nullable(),
+  /**
+   * PPPoE's device. Null keeps the WAN interface's device.
+   */
+  device: z.string().nullable().meta({
+    description: "PPPoE's device. Null keeps the WAN interface's device.",
+  }),
 }).meta({
   id: 'WanIpv4SetRequest',
 })
@@ -3016,58 +2976,33 @@ export const WanIpv6Response: z.ZodObject<{
 })
 export const WanIpv6SetRequest: z.ZodObject<{
   mode: typeof WanIpv6Mode
-  address: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  gateway: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  ip6prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  ip6prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  ip4prefixlen: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  border_relay: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  address: z.ZodNullable<z.ZodString>
+  prefix: z.ZodNullable<z.ZodString>
+  gateway: z.ZodNullable<z.ZodString>
+  ip6prefix: z.ZodNullable<z.ZodString>
+  ip6prefixlen: z.ZodNullable<z.ZodString>
+  ip4prefixlen: z.ZodNullable<z.ZodString>
+  border_relay: z.ZodNullable<z.ZodString>
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  lan_prefix: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   mode: WanIpv6Mode,
-  address: z
-    .string()
-    .nullable()
-    .default(() => null),
-  prefix: z
-    .string()
-    .nullable()
-    .default(() => null),
-  gateway: z
-    .string()
-    .nullable()
-    .default(() => null),
-  ip6prefix: z
-    .string()
-    .nullable()
-    .default(() => null),
-  ip6prefixlen: z
-    .string()
-    .nullable()
-    .default(() => null),
-  ip4prefixlen: z
-    .string()
-    .nullable()
-    .default(() => null),
-  border_relay: z
-    .string()
-    .nullable()
-    .default(() => null),
+  address: z.string().nullable(),
+  prefix: z.string().nullable(),
+  gateway: z.string().nullable(),
+  ip6prefix: z.string().nullable(),
+  ip6prefixlen: z.string().nullable(),
+  ip4prefixlen: z.string().nullable(),
+  border_relay: z.string().nullable(),
   /**
    * Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
    */
-  lan_prefix: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
-    }),
+  lan_prefix: z.string().nullable().meta({
+    description:
+      'Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"',
+  }),
 }).meta({
   id: 'WanIpv6SetRequest',
 })
@@ -3084,13 +3019,10 @@ export const WanMacResponse: z.ZodObject<{
 })
 export const WanMacSetRequest: z.ZodObject<{
   strategy: typeof MacStrategy
-  mac: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  mac: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   strategy: MacStrategy,
-  mac: z
-    .string()
-    .nullable()
-    .default(() => null),
+  mac: z.string().nullable(),
 }).meta({
   id: 'WanMacSetRequest',
 })
@@ -3125,14 +3057,14 @@ export const WifiSetRequest: z.ZodIntersection<
     ssid: z.ZodString
     broadcastSeparately: z.ZodBoolean
     /**
-     * Unset runs the world regulatory domain.
+     * Null runs the world regulatory domain.
      */
-    country: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    country: z.ZodNullable<z.ZodString>
     radios: z.ZodRecord<z.ZodString, typeof WifiRadio>
     passwords: z.ZodArray<
       z.ZodObject<{
         label: z.ZodString
-        profile: z.ZodDefault<z.ZodNullable<typeof ProfileIdOpt>>
+        profile: z.ZodNullable<typeof ProfileIdOpt>
         password: z.ZodString
       }>
     >
@@ -3144,20 +3076,16 @@ export const WifiSetRequest: z.ZodIntersection<
       ssid: z.string(),
       broadcastSeparately: z.boolean(),
       /**
-       * Unset runs the world regulatory domain.
+       * Null runs the world regulatory domain.
        */
-      country: z
-        .string()
-        .nullable()
-        .default(() => null)
-        .meta({
-          description: 'Unset runs the world regulatory domain.',
-        }),
+      country: z.string().nullable().meta({
+        description: 'Null runs the world regulatory domain.',
+      }),
       radios: z.record(z.string(), WifiRadio),
       passwords: z.array(
         object({
           label: z.string(),
-          profile: ProfileIdOpt.nullable().default(() => null),
+          profile: ProfileIdOpt.nullable(),
           password: z.string(),
         }),
       ),
@@ -3778,7 +3706,7 @@ export const Api = {
                     object({ other_profiles: z.array(ProfileIdOpt) }),
                   ]),
                   wan_access: WanAccess,
-                  dns_override: z.array(DnsServer).default(() => []),
+                  dns_override: z.array(DnsServer),
                   dns_source: z.string().default(() => ''),
                   access_to_new_profiles: z.boolean(),
                   owns_lan: z.boolean(),
@@ -3836,7 +3764,7 @@ export const Api = {
                 object({ other_profiles: z.array(ProfileId) }),
               ]),
               wan_access: WanAccess,
-              dns_override: z.array(DnsServer).default(() => []),
+              dns_override: z.array(DnsServer),
               dns_source: z.string().default(() => ''),
               access_to_new_profiles: z.boolean(),
               owns_lan: z.boolean(),
@@ -4550,20 +4478,16 @@ export const Api = {
             ssid: z.string(),
             broadcastSeparately: z.boolean(),
             /**
-             * Unset runs the world regulatory domain.
+             * Null runs the world regulatory domain.
              */
-            country: z
-              .string()
-              .nullable()
-              .default(() => null)
-              .meta({
-                description: 'Unset runs the world regulatory domain.',
-              }),
+            country: z.string().nullable().meta({
+              description: 'Null runs the world regulatory domain.',
+            }),
             radios: z.record(z.string(), WifiRadio),
             passwords: z.array(
               object({
                 label: z.string(),
-                profile: ProfileId.nullable().default(() => null),
+                profile: ProfileId.nullable(),
                 password: z.string(),
               }),
             ),

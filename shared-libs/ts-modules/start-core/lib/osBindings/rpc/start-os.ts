@@ -216,7 +216,6 @@ export type HostId = z.output<typeof schemas.HostId>
 export type HostIdInput = z.input<typeof schemas.HostId>
 export type ImageIdInput = z.input<typeof schemas.ImageId>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
-export type KeyboardOptionsInput = z.input<typeof schemas.KeyboardOptions>
 export type ListKeysParamsInput = z.input<typeof schemas.ListKeysParams>
 export type ListNotificationParamsInput = z.input<
   typeof schemas.ListNotificationParams
@@ -337,6 +336,7 @@ export type SetCountryParamsInput = z.input<typeof schemas.SetCountryParams>
 export type SetEchoipUrlsParamsInput = z.input<
   typeof schemas.SetEchoipUrlsParams
 >
+export type SetKeyboardParamsInput = z.input<typeof schemas.SetKeyboardParams>
 export type SetLanguageParamsInput = z.input<typeof schemas.SetLanguageParams>
 export type SetServerHostnameParamsInput = z.input<
   typeof schemas.SetServerHostnameParams
@@ -596,6 +596,7 @@ export type SetOutboundGatewayParamsInput = z.input<
 export type SetSharedVolumeGrantParamsInput = z.input<
   typeof schemas.SetSharedVolumeGrantParams
 >
+export type SetSmtpParamsInput = z.input<typeof schemas.SetSmtpParams>
 export type SetStaticDnsParamsInput = z.input<typeof schemas.SetStaticDnsParams>
 export type SharedVolumeInspection = z.output<
   typeof schemas.SharedVolumeInspection
@@ -603,7 +604,6 @@ export type SharedVolumeInspection = z.output<
 export type SharedVolumeParamsInput = z.input<typeof schemas.SharedVolumeParams>
 export type SharedVolumeSource = z.output<typeof schemas.SharedVolumeSource>
 export type SideloadResponse = z.output<typeof schemas.SideloadResponse>
-export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
 export type SshAddParamsInput = z.input<typeof schemas.SshAddParams>
 
 /**

@@ -138,10 +138,11 @@ pub struct PublishedPortInput {
     pub protocol: Protocol,
     pub ipv4: bool,
     pub ipv6: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ipv4_public_port: Option<String>,
     pub source: String,
     /// Confirms an enabled IPv4 WAN collision.
-    #[serde(default)]
     pub override_wan_ports: bool,
 }
 rpc_toolkit::reflect_ts!(PublishedPortInput);
@@ -5334,5 +5335,30 @@ config rule 'apf_sni_8444'
             .await
             .unwrap()
             .contains("ether daddr != { aa:bb:cc:dd:ee:ff } counter drop"));
+    }
+
+    #[test]
+    fn set_request_requires_every_key() {
+        let mut port = serde_json::json!({
+            "id": "a",
+            "enabled": true,
+            "label": "web",
+            "device_mac": "aa:bb:cc:dd:ee:ff",
+            "ports": "80",
+            "protocol": "tcp",
+            "ipv4": true,
+            "ipv6": false,
+            "source": "any",
+        });
+        let parse = |port: &serde_json::Value| {
+            serde_json::from_value::<PublishedPortsSetRequest>(
+                serde_json::json!({ "ports": [port] }),
+            )
+        };
+        assert!(parse(&port).is_err());
+        port["ipv4_public_port"] = serde_json::Value::Null;
+        assert!(parse(&port).is_err());
+        port["override_wan_ports"] = false.into();
+        assert!(parse(&port).is_ok());
     }
 }

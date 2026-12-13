@@ -2,6 +2,8 @@
 
 Complete RPC API contract for the StartWRT backend. RPC uses **JSON-RPC 2.0** over signed ephemeral-DH WebSocket sessions at `/rpc/v2`; HTTP POST `/rpc/v1` remains for compatibility clients. Browser bootstrap and native missing-key/local-token calls use encrypted admission without enrollment. Request and response types are defined in Rust.
 
+**Update semantics:** omitting a setting either keeps it or rejects the request. Whole-config setters require stored fields, including nullable fields; lookup selectors and request-only controls are not settings. `null` clears a value unless the field documents another meaning. When a setter replaces a collection, the supplied entries are its complete new contents.
+
 **Goal:** The frontend should never touch UCI files, run shell commands, or read raw files. Every operation goes through a purpose-built RPC method. The backend handles all UCI manipulation, service restarts, and system queries internally.
 
 RPC replies carry generated `FirmwareMetadata` as `meta.gitHash`, including authorization errors; encrypted replies authenticate that value. Every `/rpc/v1` response also retains an `x-startwrt-git-hash` header with the firmware's build stamp (full git hash, `-modified` suffix on dirty builds — same value as `system.info`'s `gitHash`, exposed through CORS). The UI compares authenticated RPC metadata against its baked-in `config.json` gitHash on every response, so an open tab detects a firmware update from its next request (including the periodic background form polls) even when the daemon restart was too quick to drop a connection.
@@ -94,7 +96,8 @@ unsigned local-token request is rejected as unnecessary.
 
 Enrolls a key without a password or the login rate limit. The login page shows
 `startwrt-cli auth key add` with the browser's key and user agent when login is
-rate limited.
+rate limited. A key that is already enrolled is refused; remove it with
+`auth.key.remove` to enroll it again.
 
 ```rust
 #[derive(Deserialize)]
@@ -463,13 +466,15 @@ struct WanIpv4Response {
 #[derive(Deserialize)]
 struct WanIpv4SetRequest {
     mode: WanIpv4Mode,
-    /// Required when mode = Static
+    /// Required when mode = Static. In that mode an address, netmask or
+    /// gateway that does not parse fails with InvalidRequest.
     address: Option<String>,
     netmask: Option<String>,
     gateway: Option<String>,
     /// Required when mode = Pppoe
     username: Option<String>,
     password: Option<String>,
+    /// PPPoE's device. Null keeps the WAN interface's device.
     device: Option<String>,
 }
 // Response: null
@@ -568,7 +573,8 @@ struct WanMacResponse {
 #[derive(Deserialize)]
 struct WanMacSetRequest {
     strategy: MacStrategy,
-    /// Required when strategy = Custom
+    /// Required when strategy = Custom; a custom strategy without one fails
+    /// with InvalidRequest
     mac: Option<String>,
 }
 // Response: null
@@ -602,7 +608,8 @@ struct WanDnsResponse {
 #[derive(Deserialize)]
 struct WanDnsSetRequest {
     mode: DnsMode,
-    /// Required when mode = Custom. Each entry specifies address and protocol.
+    /// Required when mode = Custom, with at least one entry; otherwise the call
+    /// fails with InvalidRequest. Each entry specifies address and protocol.
     servers: Option<Vec<DnsServer>>,
 }
 // Response: null
@@ -750,8 +757,7 @@ struct LanIpv6Response {
 struct LanIpv6SetRequest {
     slaac: bool,
     dhcpv6: bool,
-    /// Absent keeps the configured prefix length (64 when none is set).
-    #[serde(default)]
+    /// With SLAAC enabled, null uses the configured length (64 when none is set).
     prefix: Option<u8>,
 }
 // Response: null
@@ -780,7 +786,6 @@ struct Port<Id = ProfileId> {
     profile: Option<Id>,
     /// Trunk: the port carries every profile as a tagged VLAN and no untagged
     /// traffic, for a managed switch that assigns its own ports to profiles.
-    /// Defaults to `false` when omitted in a request.
     trunk: bool,
 }
 
@@ -788,7 +793,8 @@ struct Port<Id = ProfileId> {
 struct Ethernet {
     /// Whether WAN has a DHCPv6 interface
     wan_ipv6: bool,
-    /// Which port is the WAN uplink, if any
+    /// Which port is the WAN uplink, if any. Null on `ethernet.set` removes
+    /// the `wan`/`wan6` interfaces and every WAN setting.
     wan_port: Option<String>,
     /// Map of physical port name → port config
     ports: BTreeMap<String, Port>,
@@ -1240,7 +1246,6 @@ struct PublishedPortInput {
     /// Confirms forwarding a WAN port already used by a router service or
     /// hostname route. Round-tripped through `list` so confirmation is asked
     /// once per port.
-    #[serde(default)]
     override_wan_ports: bool,
 }
 
@@ -1608,12 +1613,10 @@ struct OutboundVpnUpdateRequest {
     id: String,
     label: String,
     target: String,
-    /// The VPN's own MTU (1280–1500). null/absent uses `default_mtu`. The web
-    /// edit form always submits the field's current value.
-    #[serde(default)]
+    /// The VPN's own MTU (1280–1500). null uses `default_mtu`. The web edit
+    /// form always submits the field's current value.
     mtu: Option<u16>,
-    /// Replaces the interface's `list dns`. null/absent keeps it.
-    #[serde(default)]
+    /// Replaces the interface's `list dns`. null keeps it.
     dns: Option<Vec<IpAddr>>,
 }
 // Response: null
@@ -1778,6 +1781,7 @@ struct PeerRenameArgs {
 struct PeerSetDnsInjectionArgs {
     profile: String,
     public_key: String,
+    /// The CLI takes it as `--allow true|false`.
     allow: bool,
 }
 // Response: null
@@ -2052,7 +2056,6 @@ struct Profile<ProfileId> {
     access_to_new_profiles: bool,
     owns_lan: bool,
     /// Always present in responses — an empty array when unset, never null
-    #[serde(default)]
     dns_override: Vec<DnsServer>,
     /// "system", "custom", "vpn", or "fallback" (a VPN-routed profile
     /// resolving through the tunnel with 1.1.1.1 and its IPv6 address)
@@ -2080,7 +2083,7 @@ struct Profile<ProfileIdOpt> {
     wan_access: WanAccess,
     access_to_new_profiles: bool,
     owns_lan: bool,
-    #[serde(default)]
+    /// Required; an empty array clears the override.
     dns_override: Vec<DnsServer>,
     /// "system", "custom", or "vpn"
     #[serde(default)]
@@ -2697,3 +2700,5 @@ The following generic endpoints should be removed from the frontend once all sma
 | `file.get` | `ssh-keys.list`                                                                   |
 | `file.set` | `ssh-keys.add`, `ssh-keys.delete`                                                 |
 | `dir.get`  | Absorbed into smart endpoints internally (directory stat/listing; CLI/debug only) |
+
+`uci.set` replaces each supplied file. Each section must supply `name`: use `null` for an anonymous section. The sections, options, and lists passed for a file replace their previous contents.

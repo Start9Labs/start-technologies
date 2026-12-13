@@ -614,7 +614,11 @@ mod tests {
 
         let (publisher, mut info) = version_info_signed_by(1);
         let (_, unregistered) = version_info_signed_by(2);
-        info.merge_with(unregistered, true).unwrap();
+        info.merge_with(
+            unregistered,
+            crate::registry::package::index::MergeAccess::Submitted { readers: true },
+        )
+        .unwrap();
         let version: crate::util::VersionString = "1.0.0:0".parse().unwrap();
         let mut database = RegistryDatabase::init();
         database.index.signers = signers_with([publisher.clone()]);

@@ -111,8 +111,9 @@ rpc_toolkit::reflect_ts!(LanIpv6Response);
 pub struct LanIpv6SetRequest {
     pub slaac: bool,
     pub dhcpv6: bool,
-    /// Absent keeps the configured prefix length.
-    #[serde(default)]
+    /// With SLAAC enabled, null keeps the configured prefix length.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<u8>", type_attributes(visit::input_wire))]
     pub prefix: Option<u8>,
 }
 rpc_toolkit::reflect_ts!(LanIpv6SetRequest);
@@ -1744,5 +1745,15 @@ config profile iot
             None,
             "v4-only VPN profile has ip6assign stripped to prevent v6 leak"
         );
+    }
+
+    #[test]
+    fn ipv6_set_requires_prefix() {
+        assert!(
+            serde_json::from_str::<LanIpv6SetRequest>(r#"{"slaac":true,"dhcpv6":true}"#).is_err()
+        );
+        let req: LanIpv6SetRequest =
+            serde_json::from_str(r#"{"slaac":true,"dhcpv6":true,"prefix":null}"#).unwrap();
+        assert!(req.prefix.is_none());
     }
 }

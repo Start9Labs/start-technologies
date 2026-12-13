@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-server\-set\-smtp \- Set SMTP configuration
 .SH SYNOPSIS
-\fBstart\-cli server set\-smtp\fR <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-from\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] <\fB\-\-security\fR> [\fB\-h\fR|\fB\-\-help\fR]
+\fBstart\-cli server set\-smtp\fR <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-from\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] [\fB\-\-clear\-password\fR] <\fB\-\-security\fR> [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Set SMTP configuration
 .SH OPTIONS
@@ -23,6 +23,9 @@ SMTP authentication username
 .TP
 \fB\-\-password\fR \fI<PASSWORD>\fR
 SMTP authentication password
+.TP
+\fB\-\-clear\-password\fR
+Remove the stored SMTP password
 .TP
 \fB\-\-security\fR \fI<SECURITY>\fR
 Connection security mode (starttls or tls)

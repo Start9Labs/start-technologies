@@ -1200,8 +1200,18 @@ pub async fn check_dns(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 struct SetDefaultOutboundParams {
-    #[arg(help = "help.arg.gateway-id")]
+    #[arg(
+        help = "help.arg.gateway-id",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<GatewayId>", type_attributes(visit::wire))]
     gateway: Option<GatewayId>,
+    #[arg(long, help = "help.arg.clear-default-outbound-gateway")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
     #[arg(skip)]
     dns: Option<OutboundDnsUpdate>,
 }
@@ -1270,8 +1280,18 @@ impl SetDefaultOutboundParams {
 pub struct SetOutboundGatewayParams {
     #[arg(help = "help.arg.package-id")]
     package: PackageId,
-    #[arg(help = "help.arg.gateway-id")]
+    #[arg(
+        help = "help.arg.gateway-id",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<GatewayId>", type_attributes(visit::wire))]
     gateway: Option<GatewayId>,
+    #[arg(long, help = "help.arg.clear-package-outbound-gateway")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
     #[arg(skip)]
     dns: Option<OutboundDnsUpdate>,
 }
@@ -4739,12 +4759,17 @@ mod dns_config_tests {
     }
 
     #[test]
-    fn requester_dns_keeps_existing_cli_grammar() {
+    fn outbound_gateway_cli_requires_a_gateway_or_clear() {
         let host =
             SetDefaultOutboundParams::try_parse_from(["set-default-outbound", "eth0"]).unwrap();
         assert!(host.dns.is_none());
+        assert!(SetDefaultOutboundParams::try_parse_from(["set-default-outbound"]).is_err());
         assert!(
-            SetDefaultOutboundParams::try_parse_from(["set-default-outbound"])
+            SetDefaultOutboundParams::try_parse_from(["set-default-outbound", "eth0", "--clear"])
+                .is_err()
+        );
+        assert!(
+            SetDefaultOutboundParams::try_parse_from(["set-default-outbound", "--clear"])
                 .unwrap()
                 .gateway
                 .is_none()
@@ -4753,11 +4778,26 @@ mod dns_config_tests {
             SetOutboundGatewayParams::try_parse_from(["set-outbound-gateway", "pkg", "eth0"])
                 .unwrap();
         assert!(package.dns.is_none());
+        assert!(SetOutboundGatewayParams::try_parse_from(["set-outbound-gateway", "pkg"]).is_err());
         assert!(
-            SetOutboundGatewayParams::try_parse_from(["set-outbound-gateway", "pkg"])
+            SetOutboundGatewayParams::try_parse_from(["set-outbound-gateway", "pkg", "--clear"])
                 .unwrap()
                 .gateway
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn outbound_gateway_rpc_requires_the_gateway_key() {
+        assert!(from_value::<SetDefaultOutboundParams>(imbl_value::json!({})).is_err());
+        assert!(
+            from_value::<SetDefaultOutboundParams>(imbl_value::json!({"gateway": null}))
+                .unwrap()
+                .gateway
+                .is_none()
+        );
+        assert!(
+            from_value::<SetOutboundGatewayParams>(imbl_value::json!({"package": "pkg"})).is_err()
         );
     }
 
