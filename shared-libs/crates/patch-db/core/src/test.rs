@@ -15,7 +15,7 @@ use crate::{self as patch_db};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn unique_db_path(prefix: &str) -> String {
+pub(super) fn unique_db_path(prefix: &str) -> String {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("test-{}-{}.db", prefix, id)
 }
@@ -39,7 +39,7 @@ async fn init_db(db_name: String) -> PatchDb {
     db
 }
 
-async fn cleanup_db(db_name: &str) {
+pub(super) async fn cleanup_db(db_name: &str) {
     let path = Path::new(db_name);
     fs::remove_file(path).await.ok();
     fs::remove_file(path.with_extension("bak")).await.ok();

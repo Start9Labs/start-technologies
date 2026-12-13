@@ -79,7 +79,7 @@ PatchDb::put / apply / apply_function / mutate
   │
   ▼
 Store::apply(DiffPatch)
-  ├─ Apply patch in-memory (with undo on failure)
+  ├─ Apply patch in-memory (with undo before the commit point)
   ├─ For file-backed stores: serialize patch as CBOR, append to file
   ├─ For file-backed stores: compress (rewrite snapshot) every 4096 revisions
   └─ Broadcast::send(Revision)

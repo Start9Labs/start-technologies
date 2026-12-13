@@ -1130,54 +1130,32 @@ export const NotificationLevel: z.ZodEnum<{
 export const NutDevice: z.ZodObject<{
   driver: z.ZodString
   port: z.ZodString
-  vendorId: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  productId: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  serial: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  bus: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  vendorId: z.ZodNullable<z.ZodString>
+  productId: z.ZodNullable<z.ZodString>
+  serial: z.ZodNullable<z.ZodString>
+  bus: z.ZodNullable<z.ZodString>
   /**
    * Pins devices without a serial number to the selected USB port.
    */
-  busPort: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  vendor: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  product: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  busPort: z.ZodNullable<z.ZodString>
+  vendor: z.ZodNullable<z.ZodString>
+  product: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   driver: z.string(),
   port: z.string(),
-  vendorId: z
-    .string()
-    .nullable()
-    .default(() => null),
-  productId: z
-    .string()
-    .nullable()
-    .default(() => null),
-  serial: z
-    .string()
-    .nullable()
-    .default(() => null),
-  bus: z
-    .string()
-    .nullable()
-    .default(() => null),
+  vendorId: z.string().nullable(),
+  productId: z.string().nullable(),
+  serial: z.string().nullable(),
+  bus: z.string().nullable(),
   /**
    * Pins devices without a serial number to the selected USB port.
    */
-  busPort: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Pins devices without a serial number to the selected USB port.',
-    }),
-  vendor: z
-    .string()
-    .nullable()
-    .default(() => null),
-  product: z
-    .string()
-    .nullable()
-    .default(() => null),
+  busPort: z.string().nullable().meta({
+    description:
+      'Pins devices without a serial number to the selected USB port.',
+  }),
+  vendor: z.string().nullable(),
+  product: z.string().nullable(),
 }).meta({
   id: 'NutDevice',
   description:
@@ -1635,6 +1613,103 @@ export const SetDefaultLocaleParams: z.ZodObject<{
   defaultLocale: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({ defaultLocale: z.string().nullable() }).meta({
   id: 'SetDefaultLocaleParams',
+})
+export const SetKeyboardParams: z.ZodCodec<
+  z.ZodObject<{
+    layout: z.ZodString
+    /**
+     * Omitted keeps the stored keymap; `null` clears it.
+     */
+    keymap: z.ZodOptional<z.ZodNullable<z.ZodString>>
+    /**
+     * Omitted keeps the stored model; `null` clears it.
+     */
+    model: z.ZodOptional<z.ZodNullable<z.ZodString>>
+    /**
+     * Omitted keeps the stored variant; `null` clears it.
+     */
+    variant: z.ZodOptional<z.ZodNullable<z.ZodString>>
+    /**
+     * Omitted keeps the stored options; `[]` clears them.
+     */
+    options: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  }>,
+  z.ZodObject<{
+    layout: z.ZodString
+    /**
+     * Omitted keeps the stored keymap; `null` clears it.
+     */
+    keymap: z.ZodOptional<z.ZodNullable<z.ZodNullable<z.ZodString>>>
+    /**
+     * Omitted keeps the stored model; `null` clears it.
+     */
+    model: z.ZodOptional<z.ZodNullable<z.ZodNullable<z.ZodString>>>
+    /**
+     * Omitted keeps the stored variant; `null` clears it.
+     */
+    variant: z.ZodOptional<z.ZodNullable<z.ZodNullable<z.ZodString>>>
+    /**
+     * Omitted keeps the stored options; `[]` clears them.
+     */
+    options: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    layout: z.string(),
+    /**
+     * Omitted keeps the stored keymap; `null` clears it.
+     */
+    keymap: z.string().nullable().optional().meta({
+      description: 'Omitted keeps the stored keymap; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored model; `null` clears it.
+     */
+    model: z.string().nullable().optional().meta({
+      description: 'Omitted keeps the stored model; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored variant; `null` clears it.
+     */
+    variant: z.string().nullable().optional().meta({
+      description: 'Omitted keeps the stored variant; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored options; `[]` clears them.
+     */
+    options: z.array(z.string()).nullable().optional().meta({
+      description: 'Omitted keeps the stored options; `[]` clears them.',
+    }),
+  }),
+  object({
+    layout: z.string(),
+    /**
+     * Omitted keeps the stored keymap; `null` clears it.
+     */
+    keymap: z.string().nullable().nullable().optional().meta({
+      description: 'Omitted keeps the stored keymap; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored model; `null` clears it.
+     */
+    model: z.string().nullable().nullable().optional().meta({
+      description: 'Omitted keeps the stored model; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored variant; `null` clears it.
+     */
+    variant: z.string().nullable().nullable().optional().meta({
+      description: 'Omitted keeps the stored variant; `null` clears it.',
+    }),
+    /**
+     * Omitted keeps the stored options; `[]` clears them.
+     */
+    options: z.array(z.string()).nullable().optional().meta({
+      description: 'Omitted keeps the stored options; `[]` clears them.',
+    }),
+  }),
+).meta({
+  id: 'SetKeyboardParams',
 })
 export const SetLanguageParams: z.ZodObject<{ language: z.ZodString }> =
   /* @__PURE__ */ object({ language: z.string() }).meta({
@@ -2538,17 +2613,51 @@ export const AddPrivateDomainParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ fqdn: z.string(), gateway: GatewayId }).meta({
   id: 'AddPrivateDomainParams',
 })
-export const AddPublicDomainParams: z.ZodObject<{
-  fqdn: z.ZodString
-  acme: z.ZodDefault<z.ZodNullable<typeof AcmeProvider>>
-  gateway: typeof GatewayId
-  internalPort: z.ZodInt
-}> = /* @__PURE__ */ object({
-  fqdn: z.string(),
-  acme: AcmeProvider.nullable().default(() => null),
-  gateway: GatewayId,
-  internalPort: z.int(),
-}).meta({
+export const AddPublicDomainParams: z.ZodCodec<
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Omitted keeps the stored authority; `null` selects the server's own root CA.
+     */
+    acme: z.ZodOptional<z.ZodNullable<typeof AcmeProvider>>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>,
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Omitted keeps the stored authority; `null` selects the server's own root CA.
+     */
+    acme: z.ZodOptional<z.ZodNullable<z.ZodNullable<typeof AcmeProvider>>>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    fqdn: z.string(),
+    /**
+     * Omitted keeps the stored authority; `null` selects the server's own root CA.
+     */
+    acme: AcmeProvider.nullable().optional().meta({
+      description:
+        "Omitted keeps the stored authority; `null` selects the server's own root CA.",
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+  object({
+    fqdn: z.string(),
+    /**
+     * Omitted keeps the stored authority; `null` selects the server's own root CA.
+     */
+    acme: AcmeProvider.nullable().nullable().optional().meta({
+      description:
+        "Omitted keeps the stored authority; `null` selects the server's own root CA.",
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+).meta({
   id: 'AddPublicDomainParams',
 })
 export const AddReaderParams: z.ZodObject<{
@@ -3453,10 +3562,18 @@ export const InfoParams: z.ZodObject<{
 })
 export const InitAcmeParams: z.ZodObject<{
   provider: typeof AcmeProvider
-  contact: z.ZodArray<z.ZodString>
+  /**
+   * Omitted keeps the stored contacts; `[]` clears them.
+   */
+  contact: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>
 }> = /* @__PURE__ */ object({
   provider: AcmeProvider,
-  contact: z.array(z.string()),
+  /**
+   * Omitted keeps the stored contacts; `[]` clears them.
+   */
+  contact: z.array(z.string()).nullable().optional().meta({
+    description: 'Omitted keeps the stored contacts; `[]` clears them.',
+  }),
 }).meta({
   id: 'InitAcmeParams',
 })
@@ -3800,9 +3917,9 @@ export const NutSettings: z.ZodUnion<
       }>,
       z.ZodObject<{
         device: typeof NutDevice
-        listenAll: z.ZodDefault<z.ZodBoolean>
-        remoteUsername: z.ZodDefault<z.ZodNullable<z.ZodString>>
-        remotePassword: z.ZodDefault<z.ZodNullable<z.ZodString>>
+        listenAll: z.ZodBoolean
+        remoteUsername: z.ZodNullable<z.ZodString>
+        remotePassword: z.ZodNullable<z.ZodString>
       }>
     >,
     z.ZodIntersection<
@@ -3815,7 +3932,7 @@ export const NutSettings: z.ZodUnion<
       z.ZodObject<{
         upsName: z.ZodString
         host: z.ZodString
-        port: z.ZodCodec<z.ZodOptional<z.ZodInt>, z.ZodInt>
+        port: z.ZodInt
         monitorUsername: z.ZodString
         monitorPassword: z.ZodString
       }>
@@ -3835,15 +3952,9 @@ export const NutSettings: z.ZodUnion<
       }),
       object({
         device: NutDevice,
-        listenAll: z.boolean().default(() => false),
-        remoteUsername: z
-          .string()
-          .nullable()
-          .default(() => null),
-        remotePassword: z
-          .string()
-          .nullable()
-          .default(() => null),
+        listenAll: z.boolean(),
+        remoteUsername: z.string().nullable(),
+        remotePassword: z.string().nullable(),
       }),
     ),
     z.intersection(
@@ -3858,7 +3969,7 @@ export const NutSettings: z.ZodUnion<
       object({
         upsName: z.string(),
         host: z.string(),
-        port: wire(z.int().optional(), z.int()),
+        port: z.int(),
         monitorUsername: z.string(),
         monitorPassword: z.string(),
       }),
@@ -4433,13 +4544,22 @@ export const ServiceDependencyMetadata: z.ZodObject<{
 }> = /* @__PURE__ */ object({ title: LocaleString }).meta({
   id: 'ServiceDependencyMetadata',
 })
-export const SetDefaultOutboundParams: z.ZodObject<{
-  gateway: z.ZodDefault<z.ZodNullable<typeof GatewayId>>
-  dns: z.ZodDefault<z.ZodNullable<typeof OutboundDnsUpdate>>
-}> = /* @__PURE__ */ object({
-  gateway: GatewayId.nullable().default(() => null),
-  dns: OutboundDnsUpdate.nullable().default(() => null),
-}).meta({
+export const SetDefaultOutboundParams: z.ZodCodec<
+  z.ZodObject<{
+    gateway: z.ZodNullable<typeof GatewayId>
+    dns: z.ZodOptional<z.ZodNullable<typeof OutboundDnsUpdate>>
+  }>,
+  z.ZodObject<{
+    gateway: z.ZodNullable<typeof GatewayId>
+    dns: z.ZodNullable<typeof OutboundDnsUpdate>
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    gateway: GatewayId.nullable(),
+    dns: OutboundDnsUpdate.nullable().optional(),
+  }),
+  object({ gateway: GatewayId.nullable(), dns: OutboundDnsUpdate.nullable() }),
+).meta({
   id: 'SetDefaultOutboundParams',
 })
 export const SetDescriptionParams: z.ZodObject<{
@@ -4469,26 +4589,90 @@ export const SetMainStatus: z.ZodObject<{
 }> = /* @__PURE__ */ object({ status: SetMainStatusStatus }).meta({
   id: 'SetMainStatus',
 })
-export const SetOutboundGatewayParams: z.ZodObject<{
-  package: typeof PackageId
-  gateway: z.ZodDefault<z.ZodNullable<typeof GatewayId>>
-  dns: z.ZodDefault<z.ZodNullable<typeof OutboundDnsUpdate>>
-}> = /* @__PURE__ */ object({
-  package: PackageId,
-  gateway: GatewayId.nullable().default(() => null),
-  dns: OutboundDnsUpdate.nullable().default(() => null),
-}).meta({
+export const SetOutboundGatewayParams: z.ZodCodec<
+  z.ZodObject<{
+    package: typeof PackageId
+    gateway: z.ZodNullable<typeof GatewayId>
+    dns: z.ZodOptional<z.ZodNullable<typeof OutboundDnsUpdate>>
+  }>,
+  z.ZodObject<{
+    package: typeof PackageId
+    gateway: z.ZodNullable<typeof GatewayId>
+    dns: z.ZodNullable<typeof OutboundDnsUpdate>
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    package: PackageId,
+    gateway: GatewayId.nullable(),
+    dns: OutboundDnsUpdate.nullable().optional(),
+  }),
+  object({
+    package: PackageId,
+    gateway: GatewayId.nullable(),
+    dns: OutboundDnsUpdate.nullable(),
+  }),
+).meta({
   id: 'SetOutboundGatewayParams',
+})
+export const SetSmtpParams: z.ZodCodec<
+  z.ZodObject<{
+    host: z.ZodString
+    port: z.ZodInt
+    from: z.ZodString
+    username: z.ZodString
+    /**
+     * Omitted keeps the stored password; `null` clears it.
+     */
+    password: z.ZodOptional<z.ZodNullable<z.ZodString>>
+    security: typeof SmtpSecurity
+  }>,
+  z.ZodObject<{
+    host: z.ZodString
+    port: z.ZodInt
+    from: z.ZodString
+    username: z.ZodString
+    /**
+     * Omitted keeps the stored password; `null` clears it.
+     */
+    password: z.ZodOptional<z.ZodNullable<z.ZodNullable<z.ZodString>>>
+    security: typeof SmtpSecurity
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    host: z.string(),
+    port: z.int(),
+    from: z.string(),
+    username: z.string(),
+    /**
+     * Omitted keeps the stored password; `null` clears it.
+     */
+    password: z.string().nullable().optional().meta({
+      description: 'Omitted keeps the stored password; `null` clears it.',
+    }),
+    security: SmtpSecurity,
+  }),
+  object({
+    host: z.string(),
+    port: z.int(),
+    from: z.string(),
+    username: z.string(),
+    /**
+     * Omitted keeps the stored password; `null` clears it.
+     */
+    password: z.string().nullable().nullable().optional().meta({
+      description: 'Omitted keeps the stored password; `null` clears it.',
+    }),
+    security: SmtpSecurity,
+  }),
+).meta({
+  id: 'SetSmtpParams',
 })
 export const SetStaticDnsParams: z.ZodObject<{
   gateway: typeof GatewayId
-  servers: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  servers: z.ZodNullable<z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   gateway: GatewayId,
-  servers: z
-    .array(z.string())
-    .nullable()
-    .default(() => null),
+  servers: z.array(z.string()).nullable(),
 }).meta({
   id: 'SetStaticDnsParams',
 })
@@ -5670,30 +5854,25 @@ export const NutConfig: z.ZodObject<{
   /**
    * Whether StartOS should run NUT monitoring.
    */
-  enabled: z.ZodDefault<z.ZodBoolean>
+  enabled: z.ZodBoolean
   /**
    * Retained server or client settings, including while monitoring is disabled.
    */
-  settings: z.ZodDefault<z.ZodNullable<typeof NutSettings>>
+  settings: z.ZodNullable<typeof NutSettings>
 }> = /* @__PURE__ */ object({
   /**
    * Whether StartOS should run NUT monitoring.
    */
-  enabled: z
-    .boolean()
-    .default(() => false)
-    .meta({
-      description: 'Whether StartOS should run NUT monitoring.',
-    }),
+  enabled: z.boolean().meta({
+    description: 'Whether StartOS should run NUT monitoring.',
+  }),
   /**
    * Retained server or client settings, including while monitoring is disabled.
    */
-  settings: NutSettings.nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Retained server or client settings, including while monitoring is disabled.',
-    }),
+  settings: NutSettings.nullable().meta({
+    description:
+      'Retained server or client settings, including while monitoring is disabled.',
+  }),
 }).meta({
   id: 'NutConfig',
   description: 'Stored NUT configuration and its independent enabled state.',

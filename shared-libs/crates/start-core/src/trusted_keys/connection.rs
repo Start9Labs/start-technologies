@@ -1,5 +1,6 @@
 use clap::Parser;
 use http::HeaderMap;
+use rpc_toolkit::HandlerArgs;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -20,18 +21,67 @@ pub struct TrustedRegistryParams {
 
 rpc_toolkit::reflect_ts!(TrustedRegistryParams);
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
 pub struct ConnectRegistryParams {
+    pub url: String,
+    /// Omitted keeps a connected registry's name; `null` shows the registry's own.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    pub name: Option<Option<String>>,
+}
+
+rpc_toolkit::reflect_ts!(ConnectRegistryParams);
+
+#[derive(Debug, Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CliConnectRegistryParams {
     #[arg(help = "help.arg.registry-url")]
     pub url: String,
     #[arg(long, help = "help.arg.registry-name")]
     pub name: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "name",
+        help = "help.arg.clear-connected-registry-name"
+    )]
+    pub clear_name: bool,
 }
 
-rpc_toolkit::reflect_ts!(ConnectRegistryParams);
+impl From<CliConnectRegistryParams> for ConnectRegistryParams {
+    fn from(
+        CliConnectRegistryParams {
+            url,
+            name,
+            clear_name,
+        }: CliConnectRegistryParams,
+    ) -> Self {
+        Self {
+            url,
+            name: crate::util::serde::clearable(name, clear_name),
+        }
+    }
+}
+
+/// Returns the keys it added, which are trusted for packages.
+pub async fn cli_connect(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        ..
+    }: HandlerArgs<CliContext, CliConnectRegistryParams>,
+) -> Result<BTreeSet<InternedString>, Error> {
+    context
+        .call_fronted(parent_method, method, &ConnectRegistryParams::from(params))
+        .await
+}
 
 pub(crate) fn registry_url(value: &str) -> Result<Url, Error> {
     let mut url = value.parse::<Url>().with_kind(ErrorKind::ParseUrl)?;
@@ -397,7 +447,7 @@ fn proposed_keys(info: &RegistryInfo, origin: &str) -> Result<TrustedKeys, Error
 fn connect_public(
     public: &mut Public,
     url: &Url,
-    name: Option<String>,
+    name: Option<Option<String>>,
     info: &RegistryInfo,
 ) -> Result<BTreeSet<InternedString>, Error> {
     let origin = url.as_str().trim_end_matches('/');
@@ -417,8 +467,16 @@ fn connect_public(
     merge_individual_keys(&mut keys, proposal);
     let mut registries = public.server_info.registries.clone();
     let mut snapshots = public.server_info.registry_keys.clone();
+    let name = match name {
+        Some(name) => name.or_else(|| info.name.clone()),
+        None => registries
+            .iter()
+            .find(|(saved, _)| same_registry(saved, origin))
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| info.name.clone()),
+    };
     forget_registry(&mut registries, &mut snapshots, origin);
-    registries.insert(origin.into(), name.or_else(|| info.name.clone()));
+    registries.insert(origin.into(), name);
     snapshots.insert(origin.into(), proposed);
     protect_registry_keys(&mut keys, &snapshots, &registries);
     public.server_info.registries = registries;
@@ -475,23 +533,23 @@ mod tests {
 
     #[test]
     fn cli_parses_registry_commands() {
-        let add = ConnectRegistryParams::try_parse_from([
-            "add",
-            "https://registry.example",
-            "--name",
-            "Mine",
-        ])
-        .unwrap();
+        let add = |args: &[&str]| {
+            CliConnectRegistryParams::try_parse_from(
+                ["add", "https://registry.example"]
+                    .iter()
+                    .chain(args)
+                    .copied(),
+            )
+            .map(ConnectRegistryParams::from)
+        };
+        let named = add(&["--name", "Mine"]).unwrap();
         assert_eq!(
-            (add.url.as_str(), add.name.as_deref()),
-            ("https://registry.example", Some("Mine"))
+            (named.url.as_str(), named.name),
+            ("https://registry.example", Some(Some("Mine".into())))
         );
-        assert_eq!(
-            ConnectRegistryParams::try_parse_from(["add", "https://registry.example"])
-                .unwrap()
-                .name,
-            None
-        );
+        assert_eq!(add(&[]).unwrap().name, None);
+        assert_eq!(add(&["--clear-name"]).unwrap().name, Some(None));
+        assert!(add(&["--name", "Mine", "--clear-name"]).is_err());
         assert_eq!(
             TrustedRegistryParams::try_parse_from(["remove", "https://registry.example"])
                 .unwrap()
@@ -839,7 +897,8 @@ mod tests {
             ..Default::default()
         };
         let before = public.server_info.trusted_keys.clone();
-        let added = connect_public(&mut public, &url, Some("Registry".into()), &info).unwrap();
+        let added =
+            connect_public(&mut public, &url, Some(Some("Registry".into())), &info).unwrap();
         assert_eq!(
             added,
             BTreeSet::from([first.interned_der64(), second.interned_der64()])
@@ -995,7 +1054,26 @@ mod tests {
     }
 
     #[test]
-    fn refresh_and_removal_collapse_registry_aliases_and_use_the_fetched_name() {
+    fn omission_preserves_a_connected_registry_without_a_name() {
+        let mut public = public();
+        let url = registry_url("https://registry.example").unwrap();
+        let mut info = RegistryInfo::default();
+        connect_public(&mut public, &url, None, &info).unwrap();
+        info.name = Some("Registry name".into());
+        connect_public(&mut public, &url, None, &info).unwrap();
+        assert_eq!(
+            public.server_info.registries["https://registry.example"],
+            None
+        );
+        connect_public(&mut public, &url, Some(None), &info).unwrap();
+        assert_eq!(
+            public.server_info.registries["https://registry.example"],
+            info.name
+        );
+    }
+
+    #[test]
+    fn connection_and_removal_collapse_registry_aliases_and_use_the_fetched_name() {
         let mut public = public();
         let key = key(44);
         let id = key.interned_der64();
@@ -1013,7 +1091,7 @@ mod tests {
             trust_signers: signers([(id.parse().unwrap(), "Key")]),
             ..Default::default()
         };
-        connect_public(&mut public, &url, None, &info).unwrap();
+        connect_public(&mut public, &url, Some(None), &info).unwrap();
         assert_eq!(public.server_info.registries.len(), 2);
         assert_eq!(
             public.server_info.registries["https://registry.example"],
