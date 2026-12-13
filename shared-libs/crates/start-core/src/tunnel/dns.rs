@@ -627,7 +627,7 @@ mod tests {
         let owner = device(&server, SUBNET_A, "10.59.0.2").psk.0;
         let other = device(&server, SUBNET_A, "10.59.0.3").psk.0;
         let catalog = dns.catalog(net(SUBNET_A)).unwrap();
-        catalog.upsert(
+        catalog.insert(
             InjectedRecord::from_parts("git.lan", "A", "10.59.0.9", 300, v4("0.0.0.0")).unwrap(),
         );
         assert_eq!(
@@ -688,7 +688,7 @@ mod tests {
         let mut server = server();
         let (_dir, dns) = controller(&server).await;
         let psk = device(&server, SUBNET_A, "10.59.0.2").psk.0;
-        dns.catalog(net(SUBNET_A)).unwrap().upsert(
+        dns.catalog(net(SUBNET_A)).unwrap().insert(
             InjectedRecord::from_parts("git.lan", "A", "10.59.0.9", 300, v4("0.0.0.0")).unwrap(),
         );
         assert_eq!(
