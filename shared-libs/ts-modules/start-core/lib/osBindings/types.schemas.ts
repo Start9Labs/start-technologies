@@ -284,6 +284,22 @@ export const CifsAddParams: z.ZodObject<{
 }).meta({
   id: 'CifsAddParams',
 })
+
+/**
+ * An absent update keeps the stored port; a null port selects the default SMB connection.
+ */
+export const CifsPortUpdate: z.ZodObject<{
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'CifsPortUpdate',
+  description:
+    'An absent update keeps the stored port; a null port selects the default SMB connection.',
+})
 export const ClearCallbacksParams: typeof literal_7 =
   /* @__PURE__ */ literal_7.meta({
     id: 'ClearCallbacksParams',

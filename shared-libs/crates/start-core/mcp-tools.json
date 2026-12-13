@@ -1666,12 +1666,9 @@
             "hostname": { "type": "string" },
             "port": {
               "default": null,
+              "description": "Omitted keeps the stored port.",
               "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
+                { "$ref": "#/$defs/CifsPortUpdate" },
                 { "type": "null" }
               ]
             },
@@ -1689,6 +1686,24 @@
         "BackupTargetId": {
           "type": "string",
           "description": "A registered-target identity; migrated CIFS targets retain their existing IDs."
+        },
+        "CifsPortUpdate": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "additionalProperties": true,
+          "description": "An absent update keeps the stored port; a null port selects the default SMB connection."
         }
       },
       "type": "object",
@@ -1697,14 +1712,8 @@
         "hostname": { "type": "string" },
         "port": {
           "default": null,
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            { "type": "null" }
-          ]
+          "description": "Omitted keeps the stored port.",
+          "anyOf": [{ "$ref": "#/$defs/CifsPortUpdate" }, { "type": "null" }]
         },
         "path": { "type": "string" },
         "username": { "type": "string" },
@@ -10251,12 +10260,9 @@
             "hostname": { "type": "string" },
             "port": {
               "default": null,
+              "description": "Omitted keeps the stored port.",
               "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
+                { "$ref": "#/$defs/CifsPortUpdate" },
                 { "type": "null" }
               ]
             },
@@ -10274,6 +10280,24 @@
         "SharedVolumeId": {
           "type": "string",
           "description": "A 32-character uppercase base32 volume identity."
+        },
+        "CifsPortUpdate": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "additionalProperties": true,
+          "description": "An absent update keeps the stored port; a null port selects the default SMB connection."
         }
       },
       "type": "object",
@@ -10282,14 +10306,8 @@
         "hostname": { "type": "string" },
         "port": {
           "default": null,
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            { "type": "null" }
-          ]
+          "description": "Omitted keeps the stored port.",
+          "anyOf": [{ "$ref": "#/$defs/CifsPortUpdate" }, { "type": "null" }]
         },
         "path": { "type": "string" },
         "username": { "type": "string" },

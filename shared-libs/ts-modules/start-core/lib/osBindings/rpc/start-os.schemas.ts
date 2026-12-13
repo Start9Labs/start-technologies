@@ -235,6 +235,22 @@ export const CifsAddParams: z.ZodObject<{
 }).meta({
   id: 'CifsAddParams',
 })
+
+/**
+ * An absent update keeps the stored port; a null port selects the default SMB connection.
+ */
+export const CifsPortUpdate: z.ZodObject<{
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'CifsPortUpdate',
+  description:
+    'An absent update keeps the stored port; a null port selects the default SMB connection.',
+})
 export const ConnectRegistryParams: z.ZodObject<{
   url: z.ZodString
   name: z.ZodDefault<z.ZodNullable<z.ZodString>>
@@ -3582,7 +3598,10 @@ export const UnsetGatewaySecureParams: z.ZodObject<{
 export const UpdateCifsSharedVolumeParams: z.ZodObject<{
   id: typeof SharedVolumeId
   hostname: z.ZodString
-  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: z.ZodDefault<z.ZodNullable<typeof CifsPortUpdate>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3592,10 +3611,14 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   hostname: z.string(),
-  port: z
-    .int()
-    .nullable()
-    .default(() => null),
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: CifsPortUpdate.nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored port.',
+    }),
   path: z.string(),
   username: z.string(),
   /**
@@ -3614,7 +3637,10 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 export const UpdateCifsTargetParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
-  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: z.ZodDefault<z.ZodNullable<typeof CifsPortUpdate>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3624,10 +3650,14 @@ export const UpdateCifsTargetParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
-  port: z
-    .int()
-    .nullable()
-    .default(() => null),
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: CifsPortUpdate.nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored port.',
+    }),
   path: z.string(),
   username: z.string(),
   /**
