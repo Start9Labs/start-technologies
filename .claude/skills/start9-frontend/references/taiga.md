@@ -116,8 +116,8 @@ deprecated aliases.
 
 A date input opens a calendar only when its textfield holds one:
 `<tui-calendar *tuiDropdown />` beside `input[tuiInputDate]` (`TuiCalendar` arrives with the
-`TuiInputDate` bundle). Without it the calendar icon does nothing. A size-`s` textfield draws
-its `tuiLabel` outside the box.
+`TuiInputDate` bundle). Without it the calendar icon does nothing. A label sits inside a
+textfield only at size `m` or `l` (forms.md, Field anatomy).
 
 ### Polymorpheus (`@taiga-ui/polymorpheus`)
 
