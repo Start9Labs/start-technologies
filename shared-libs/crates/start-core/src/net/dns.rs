@@ -233,6 +233,8 @@ pub async fn set_static_dns(
 #[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboundDnsUpdate {
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<Vec<String>>", type_attributes(visit::wire))]
     pub servers: Option<Vec<String>>,
 }
 
@@ -2456,6 +2458,13 @@ mod tests {
             serde_json::from_value::<SetStaticDnsParams>(serde_json::json!({ "gateway": "eth0" }))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn outbound_dns_update_requires_servers_or_explicit_null() {
+        assert!(serde_json::from_str::<OutboundDnsUpdate>("{}").is_err());
+        let update = serde_json::from_str::<OutboundDnsUpdate>(r#"{"servers":null}"#).unwrap();
+        assert!(update.servers.is_none());
     }
 
     #[test]

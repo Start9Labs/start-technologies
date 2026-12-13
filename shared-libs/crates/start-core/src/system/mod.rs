@@ -1240,7 +1240,7 @@ pub struct SetSmtpParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     pub password: Option<Option<String>>,
     pub security: SmtpSecurity,
 }
@@ -1559,10 +1559,7 @@ pub struct SetKeyboardParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(
-        input_wire = "Option<InternedString>",
-        type_attributes(visit::input_wire)
-    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
     pub keymap: Option<Option<InternedString>>,
     /// Omitted keeps the stored model; `null` clears it.
     #[serde(
@@ -1570,10 +1567,7 @@ pub struct SetKeyboardParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(
-        input_wire = "Option<InternedString>",
-        type_attributes(visit::input_wire)
-    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
     pub model: Option<Option<InternedString>>,
     /// Omitted keeps the stored variant; `null` clears it.
     #[serde(
@@ -1581,10 +1575,7 @@ pub struct SetKeyboardParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(
-        input_wire = "Option<InternedString>",
-        type_attributes(visit::input_wire)
-    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
     pub variant: Option<Option<InternedString>>,
     /// Omitted keeps the stored options; `[]` clears them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

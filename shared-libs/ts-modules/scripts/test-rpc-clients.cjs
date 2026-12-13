@@ -1489,6 +1489,28 @@ test('StartOS generated UPS contracts preserve the selected USB location', () =>
   }
 })
 
+test('StartOS outbound gateway schemas distinguish omitted DNS from a reset', () => {
+  const { load } = harness()
+  for (const file of ['types.schemas.ts', 'rpc/start-os.schemas.ts']) {
+    const { SetDefaultOutboundParams, SetOutboundGatewayParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    for (const [schema, target] of [
+      [SetDefaultOutboundParams, {}],
+      [SetOutboundGatewayParams, { package: 'pkg' }],
+    ]) {
+      assert.equal(schema.safeParse(target).success, false)
+      const update = { ...target, gateway: 'eth0' }
+      assert.equal(schema.parse(update).dns, null)
+      assert.equal(schema.safeParse({ ...update, dns: {} }).success, false)
+      assert.equal(
+        schema.parse({ ...update, dns: { servers: null } }).dns.servers,
+        null,
+      )
+    }
+  }
+})
+
 test('Tunnel label schemas still accept an omitted DNAT hostname', () => {
   const { load } = harness()
   for (const file of ['tunnel/types.schemas.ts', 'rpc/tunnel.schemas.ts']) {

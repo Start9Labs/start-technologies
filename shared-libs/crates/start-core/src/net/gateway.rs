@@ -1206,7 +1206,7 @@ struct SetDefaultOutboundParams {
         conflicts_with = "clear"
     )]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<GatewayId>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<GatewayId>", type_attributes(visit::wire))]
     gateway: Option<GatewayId>,
     #[arg(long, help = "help.arg.clear-default-outbound-gateway")]
     #[serde(skip)]
@@ -1286,7 +1286,7 @@ pub struct SetOutboundGatewayParams {
         conflicts_with = "clear"
     )]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<GatewayId>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<GatewayId>", type_attributes(visit::wire))]
     gateway: Option<GatewayId>,
     #[arg(long, help = "help.arg.clear-package-outbound-gateway")]
     #[serde(skip)]

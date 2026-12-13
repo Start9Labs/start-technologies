@@ -31,7 +31,7 @@ pub struct ConnectRegistryParams {
         deserialize_with = "crate::util::serde::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     pub name: Option<Option<String>>,
 }
 

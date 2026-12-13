@@ -150,7 +150,10 @@ pub struct CifsUpdateParams {
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
     pub username: String,
+    /// Null clears the stored password.
     #[arg(skip)]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     pub password: Option<String>,
 }
 rpc_toolkit::reflect_ts!(CifsUpdateParams);
@@ -266,6 +269,24 @@ mod tests {
             assert_eq!(params.id, id);
             assert_eq!(params.password.as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn legacy_updates_require_a_password_key() {
+        let mut params = serde_json::json!({
+            "id": "cifs-7",
+            "hostname": "nas.local",
+            "path": "/share",
+            "username": "owner",
+        });
+        assert!(serde_json::from_value::<CifsUpdateParams>(params.clone()).is_err());
+        params["password"] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<CifsUpdateParams>(params)
+                .unwrap()
+                .password
+                .is_none()
+        );
     }
 
     #[test]
