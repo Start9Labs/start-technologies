@@ -118,7 +118,12 @@ function gatewaySubnetValidator(
   const gateway = group.get('gateway')?.value
   const mode = group.get('mode')?.value
 
-  if (mode !== 'static' || !prefix || !isValidIpv4(wan) || !isValidIpv4(gateway)) {
+  if (
+    mode !== 'static' ||
+    !prefix ||
+    !isValidIpv4(wan) ||
+    !isValidIpv4(gateway)
+  ) {
     return null
   }
 
