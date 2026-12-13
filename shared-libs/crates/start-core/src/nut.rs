@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use rpc_toolkit::{Empty, HandlerArgs};
 use serde::{Deserialize, Serialize};
 use tokio::io::{
@@ -18,6 +18,7 @@ use crate::context::{CliContext, RpcContext};
 use crate::prelude::*;
 use crate::util::Invoke;
 use crate::util::io::{delete_file, write_file_atomic};
+use crate::util::serde::StdinDeserializable;
 
 const NUT_ETC_DIR: &str = "/etc/nut";
 const NUT_OVERLAY_DIR: &str = "/media/startos/config/overlay/etc/nut";
@@ -42,42 +43,30 @@ rpc_toolkit::reflect_ts!(NutConfig);
 rpc_toolkit::ts_export!(NutConfig, namespaces = [""]);
 
 /// Directly connected UPS server settings or remote NUT client settings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Subcommand, VisitVariants)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, VisitVariants)]
 #[serde(
     tag = "mode",
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
-#[command(rename_all = "kebab-case")]
 pub enum NutSettings {
     /// Serve and monitor a UPS connected directly to this StartOS host.
-    #[command(about = "about.set-nut-server")]
     Server {
-        #[command(flatten)]
         device: NutDevice,
-        #[arg(long, help = "help.arg.nut-listen-all")]
         listen_all: bool,
-        #[arg(long, help = "help.arg.nut-remote-username")]
         #[serde(deserialize_with = "Option::deserialize")]
         #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
         remote_username: Option<String>,
-        #[arg(skip)]
         #[serde(deserialize_with = "Option::deserialize")]
         #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
         remote_password: Option<String>,
     },
     /// Monitor a UPS exposed by another NUT server.
-    #[command(about = "about.set-nut-client")]
     Client {
-        #[arg(help = "help.arg.nut-ups-name")]
         ups_name: String,
-        #[arg(help = "help.arg.nut-host")]
         host: String,
-        #[arg(long, default_value_t = NUT_PORT, help = "help.arg.nut-port")]
         port: u16,
-        #[arg(help = "help.arg.nut-monitor-username")]
         monitor_username: String,
-        #[arg(skip)]
         monitor_password: String,
     },
 }
@@ -86,41 +75,30 @@ rpc_toolkit::reflect_ts!(NutSettings);
 rpc_toolkit::ts_export!(NutSettings, namespaces = [""]);
 
 /// A UPS detected on USB, with the driver settings that address it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, clap::Args, VisitFields)]
-#[group(skip)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
 pub struct NutDevice {
-    #[arg(help = "help.arg.nut-driver")]
     pub driver: String,
-    #[arg(help = "help.arg.nut-device-port")]
     pub port: String,
-    #[arg(long, help = "help.arg.nut-vendor-id")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub vendor_id: Option<String>,
-    #[arg(long, help = "help.arg.nut-product-id")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub product_id: Option<String>,
-    #[arg(long, help = "help.arg.nut-serial")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub serial: Option<String>,
-    #[arg(long, help = "help.arg.nut-bus")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub bus: Option<String>,
     /// Pins devices without a serial number to the selected USB port.
-    #[arg(long, help = "help.arg.nut-bus-port")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub bus_port: Option<String>,
-    #[arg(long, help = "help.arg.nut-vendor")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub vendor: Option<String>,
-    #[arg(long, help = "help.arg.nut-product")]
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub product: Option<String>,
@@ -204,44 +182,24 @@ pub async fn set_nut(ctx: RpcContext, SetNutParams { config }: SetNutParams) -> 
 
 #[derive(Deserialize, Serialize, Parser)]
 #[group(skip)]
-#[command(rename_all = "kebab-case")]
+#[serde(transparent)]
 pub struct CliSetNutParams {
-    #[arg(long, action = clap::ArgAction::Set, help = "help.arg.nut-enabled")]
-    pub enabled: bool,
-    #[command(subcommand)]
-    pub settings: NutSettings,
+    #[command(flatten)]
+    config: StdinDeserializable<NutConfig>,
 }
 
-/// Fronts `set_nut`, prompting for the password the settings authenticate with.
+/// Replaces the NUT configuration with a complete value from stdin.
 pub async fn cli_set_nut(
     HandlerArgs {
         context,
         parent_method,
         method,
         params: CliSetNutParams {
-            enabled,
-            mut settings,
+            config: StdinDeserializable(config),
         },
         ..
     }: HandlerArgs<CliContext, CliSetNutParams>,
 ) -> Result<(), Error> {
-    let read_password =
-        || crate::util::tui::read_password("NUT_PASSWORD", &t!("nut.prompt-password"));
-    match &mut settings {
-        NutSettings::Server {
-            remote_username: Some(_),
-            remote_password,
-            ..
-        } => *remote_password = Some(read_password()?),
-        NutSettings::Client {
-            monitor_password, ..
-        } => *monitor_password = read_password()?,
-        NutSettings::Server { .. } => {}
-    }
-    let config = NutConfig {
-        enabled,
-        settings: Some(settings),
-    };
     context
         .call_fronted(parent_method, method, &SetNutParams { config })
         .await
@@ -1025,65 +983,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_nut_cli_selects_a_mode_and_omits_passwords() {
-        let client = CliSetNutParams::try_parse_from([
-            "set-nut",
-            "--enabled",
-            "true",
-            "client",
-            "ups",
-            "nas.local",
-            "monitor",
-        ])
-        .unwrap();
-        assert!(client.enabled);
-        assert_eq!(
-            client.settings,
-            NutSettings::Client {
-                ups_name: "ups".into(),
-                host: "nas.local".into(),
-                port: NUT_PORT,
-                monitor_username: "monitor".into(),
-                monitor_password: String::new(),
-            }
-        );
-        let server = CliSetNutParams::try_parse_from([
-            "set-nut",
-            "--enabled",
-            "false",
-            "server",
-            "usbhid-ups",
-            "auto",
-            "--serial",
-            "ABC",
-            "--listen-all",
-        ])
-        .unwrap();
-        assert!(!server.enabled);
-        let NutSettings::Server {
-            device,
-            listen_all,
-            remote_username,
-            remote_password,
-        } = server.settings
-        else {
-            panic!("expected server settings");
-        };
-        assert_eq!(
-            (device.driver.as_str(), device.port.as_str()),
-            ("usbhid-ups", "auto")
-        );
-        assert_eq!(device.serial.as_deref(), Some("ABC"));
-        assert!(listen_all && remote_username.is_none() && remote_password.is_none());
-        assert!(CliSetNutParams::try_parse_from(["set-nut"]).is_err());
-        assert!(
-            CliSetNutParams::try_parse_from(["set-nut", "client", "ups", "nas.local", "monitor"])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn set_nut_rpc_requires_every_key() {
+    fn set_nut_requires_every_key() {
         let config = serde_json::json!({
             "enabled": true,
             "settings": {
@@ -1110,6 +1010,7 @@ mod tests {
             "/settings",
             "/settings/listenAll",
             "/settings/remoteUsername",
+            "/settings/remotePassword",
             "/settings/device/serial",
         ] {
             let mut config = config.clone();
@@ -1125,6 +1026,24 @@ mod tests {
                 "{pointer}"
             );
         }
+    }
+
+    #[test]
+    fn set_nut_requires_the_client_port() {
+        let mut config = serde_json::json!({
+            "enabled": false,
+            "settings": {
+                "mode": "client",
+                "upsName": "ups",
+                "host": "nas.local",
+                "port": 43493,
+                "monitorUsername": "monitor",
+                "monitorPassword": "test-password",
+            },
+        });
+        serde_json::from_value::<NutConfig>(config.clone()).unwrap();
+        config["settings"].as_object_mut().unwrap().remove("port");
+        assert!(serde_json::from_value::<NutConfig>(config).is_err());
     }
 
     #[tokio::test]

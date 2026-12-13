@@ -197,6 +197,10 @@ Send a test email to verify SMTP configuration.
 
 Remove SMTP configuration and credentials.
 
+### `start-cli server set-nut`
+
+Replace the [UPS Monitor](ups-monitor.md) configuration. Pass the complete configuration as JSON on stdin (`start-cli server set-nut < nut.json`), including `enabled` and `settings`. Use `null` for unset values. Keep the configuration private if it contains passwords.
+
 ### `start-cli server set-language <LANGUAGE>`
 
 Set the system display language.

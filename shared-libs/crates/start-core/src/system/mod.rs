@@ -1505,12 +1505,13 @@ impl KeyboardOptions {
         Ok(())
     }
 
-    /// NOTE: will error if kiosk inactive
+    /// Returns an error when kiosk is inactive.
     pub async fn apply_to_session(&self) -> Result<(), Error> {
         let mut cmd = Command::new("setxkbmap");
         cmd.env("DISPLAY", ":0")
             .env("XAUTHORITY", "/home/kiosk/.Xauthority");
-        cmd.arg("-layout").arg(&*self.layout);
+        // An empty option resets the session's XKB options.
+        cmd.arg("-layout").arg(&*self.layout).args(["-option", ""]);
         if let Some(variant) = self.variant.as_deref() {
             cmd.arg("-variant").arg(variant);
         }
@@ -1688,7 +1689,10 @@ pub async fn cli_set_keyboard(
         .await
 }
 
+/// Omitted fields retain the last saved settings, including concurrent updates.
 pub async fn set_keyboard(ctx: RpcContext, params: SetKeyboardParams) -> Result<(), Error> {
+    static KEYBOARD_WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _writer = KEYBOARD_WRITER.lock().await;
     let options = params.apply(
         ctx.db
             .peek()

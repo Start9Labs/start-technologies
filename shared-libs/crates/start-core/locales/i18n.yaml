@@ -617,25 +617,11 @@ about.rename-shared-volume:
   pl_PL: "Zmień nazwę współdzielonego woluminu"
 
 about.set-nut:
-  en_US: "Configure UPS monitoring with Network UPS Tools"
-  de_DE: "UPS-Überwachung mit Network UPS Tools konfigurieren"
-  es_ES: "Configurar la supervisión del SAI con Network UPS Tools"
-  fr_FR: "Configurer la surveillance de l'onduleur avec Network UPS Tools"
-  pl_PL: "Skonfiguruj monitorowanie UPS za pomocą Network UPS Tools"
-
-about.set-nut-client:
-  en_US: "Monitor a UPS served by another NUT server"
-  de_DE: "Eine von einem anderen NUT-Server bereitgestellte USV überwachen"
-  es_ES: "Supervisar un SAI servido por otro servidor NUT"
-  fr_FR: "Surveiller un onduleur servi par un autre serveur NUT"
-  pl_PL: "Monitoruj UPS udostępniany przez inny serwer NUT"
-
-about.set-nut-server:
-  en_US: "Monitor a UPS connected directly to this server"
-  de_DE: "Eine direkt an diesen Server angeschlossene USV überwachen"
-  es_ES: "Supervisar un SAI conectado directamente a este servidor"
-  fr_FR: "Surveiller un onduleur connecté directement à ce serveur"
-  pl_PL: "Monitoruj UPS podłączony bezpośrednio do tego serwera"
+  en_US: "Replace the UPS monitoring configuration (JSON on stdin)"
+  de_DE: "Konfiguration der USV-Überwachung ersetzen (JSON über stdin)"
+  es_ES: "Reemplazar la configuración de supervisión del SAI (JSON en stdin)"
+  fr_FR: "Remplacer la configuration de surveillance de l'onduleur (JSON sur stdin)"
+  pl_PL: "Zastąp konfigurację monitorowania UPS (JSON przez stdin)"
 
 about.set-shared-volume-grant:
   en_US: "Grant or revoke a package's access to a shared volume"
@@ -3332,13 +3318,6 @@ nut.monitor-not-running:
   es_ES: "El monitor de apagado de NUT no está en ejecución. Compruebe la configuración de NUT y reinicie la monitorización."
   fr_FR: "Le moniteur d’arrêt NUT ne fonctionne pas. Vérifiez la configuration NUT et redémarrez la surveillance."
   pl_PL: "Monitor wyłączania NUT nie działa. Sprawdź konfigurację NUT i uruchom ponownie monitorowanie."
-
-nut.prompt-password:
-  en_US: "NUT Password: "
-  de_DE: "NUT-Passwort: "
-  es_ES: "Contraseña de NUT: "
-  fr_FR: "Mot de passe NUT : "
-  pl_PL: "Hasło NUT: "
 
 nut.scan-failed:
   en_US: "Could not scan for UPS devices: %{error}"
@@ -6246,41 +6225,6 @@ help.arg.nowait:
   fr_FR: "Renvoyer immédiatement au lieu d'attendre la fin de l'arrêt propre"
   pl_PL: "Zwróć natychmiast zamiast czekać na zakończenie kontrolowanego zamykania"
 
-help.arg.nut-bus:
-  en_US: "USB bus"
-  de_DE: "USB-Bus"
-  es_ES: "Bus USB"
-  fr_FR: "Bus USB"
-  pl_PL: "Magistrala USB"
-
-help.arg.nut-bus-port:
-  en_US: "USB port that pins a device without a serial number"
-  de_DE: "USB-Port, der ein Gerät ohne Seriennummer festlegt"
-  es_ES: "Puerto USB que fija un dispositivo sin número de serie"
-  fr_FR: "Port USB qui fixe un périphérique sans numéro de série"
-  pl_PL: "Port USB przypinający urządzenie bez numeru seryjnego"
-
-help.arg.nut-device-port:
-  en_US: "Device port, as reported by nut-scan"
-  de_DE: "Geräteport, wie von nut-scan gemeldet"
-  es_ES: "Puerto del dispositivo, tal como lo indica nut-scan"
-  fr_FR: "Port du périphérique, tel que signalé par nut-scan"
-  pl_PL: "Port urządzenia zgłoszony przez nut-scan"
-
-help.arg.nut-driver:
-  en_US: "NUT driver, as reported by nut-scan"
-  de_DE: "NUT-Treiber, wie von nut-scan gemeldet"
-  es_ES: "Controlador NUT, tal como lo indica nut-scan"
-  fr_FR: "Pilote NUT, tel que signalé par nut-scan"
-  pl_PL: "Sterownik NUT zgłoszony przez nut-scan"
-
-help.arg.nut-enabled:
-  en_US: "Whether to run monitoring with these settings"
-  de_DE: "Ob die Überwachung mit diesen Einstellungen laufen soll"
-  es_ES: "Si se ejecuta la supervisión con esta configuración"
-  fr_FR: "Si la surveillance s'exécute avec ces paramètres"
-  pl_PL: "Czy uruchomić monitorowanie z tymi ustawieniami"
-
 help.arg.nut-host:
   en_US: "NUT server hostname or IP address"
   de_DE: "Hostname oder IP-Adresse des NUT-Servers"
@@ -6288,75 +6232,12 @@ help.arg.nut-host:
   fr_FR: "Nom d'hôte ou adresse IP du serveur NUT"
   pl_PL: "Nazwa hosta lub adres IP serwera NUT"
 
-help.arg.nut-listen-all:
-  en_US: "Serve the UPS to other NUT clients on the network"
-  de_DE: "Die USV anderen NUT-Clients im Netzwerk bereitstellen"
-  es_ES: "Servir el SAI a otros clientes NUT de la red"
-  fr_FR: "Servir l'onduleur aux autres clients NUT du réseau"
-  pl_PL: "Udostępniaj UPS innym klientom NUT w sieci"
-
-help.arg.nut-monitor-username:
-  en_US: "Username for monitoring the remote UPS"
-  de_DE: "Benutzername für die Überwachung der entfernten USV"
-  es_ES: "Nombre de usuario para supervisar el SAI remoto"
-  fr_FR: "Nom d'utilisateur pour surveiller l'onduleur distant"
-  pl_PL: "Nazwa użytkownika do monitorowania zdalnego UPS"
-
 help.arg.nut-port:
   en_US: "NUT server port"
   de_DE: "Port des NUT-Servers"
   es_ES: "Puerto del servidor NUT"
   fr_FR: "Port du serveur NUT"
   pl_PL: "Port serwera NUT"
-
-help.arg.nut-product:
-  en_US: "UPS product name"
-  de_DE: "Produktname der USV"
-  es_ES: "Nombre del producto del SAI"
-  fr_FR: "Nom du produit de l'onduleur"
-  pl_PL: "Nazwa produktu UPS"
-
-help.arg.nut-product-id:
-  en_US: "USB product ID"
-  de_DE: "USB-Produkt-ID"
-  es_ES: "ID de producto USB"
-  fr_FR: "Identifiant produit USB"
-  pl_PL: "Identyfikator produktu USB"
-
-help.arg.nut-remote-username:
-  en_US: "Username remote NUT clients authenticate with"
-  de_DE: "Benutzername, mit dem sich entfernte NUT-Clients anmelden"
-  es_ES: "Nombre de usuario con el que se autentican los clientes NUT remotos"
-  fr_FR: "Nom d'utilisateur des clients NUT distants"
-  pl_PL: "Nazwa użytkownika zdalnych klientów NUT"
-
-help.arg.nut-serial:
-  en_US: "UPS serial number"
-  de_DE: "Seriennummer der USV"
-  es_ES: "Número de serie del SAI"
-  fr_FR: "Numéro de série de l'onduleur"
-  pl_PL: "Numer seryjny UPS"
-
-help.arg.nut-ups-name:
-  en_US: "UPS name on the NUT server"
-  de_DE: "USV-Name auf dem NUT-Server"
-  es_ES: "Nombre del SAI en el servidor NUT"
-  fr_FR: "Nom de l'onduleur sur le serveur NUT"
-  pl_PL: "Nazwa UPS na serwerze NUT"
-
-help.arg.nut-vendor:
-  en_US: "UPS vendor name"
-  de_DE: "Herstellername der USV"
-  es_ES: "Nombre del fabricante del SAI"
-  fr_FR: "Nom du fabricant de l'onduleur"
-  pl_PL: "Nazwa producenta UPS"
-
-help.arg.nut-vendor-id:
-  en_US: "USB vendor ID"
-  de_DE: "USB-Hersteller-ID"
-  es_ES: "ID de fabricante USB"
-  fr_FR: "Identifiant fabricant USB"
-  pl_PL: "Identyfikator producenta USB"
 
 help.arg.nvidia-container:
   en_US: "Enable NVIDIA container support"

@@ -355,15 +355,14 @@ export class MockApiService extends ApiService implements StartupApiService {
       const { added } = this.importRegistryKeys(normalized, info)
       for (const id of added)
         mockPatchData.serverInfo.trustedKeys[id]!.marketplace = true
-      const connected = Object.entries(
-        mockPatchData.serverInfo.registries,
-      ).find(([saved]) => sameUrl(saved, normalized))
-      for (const saved of Object.keys(mockPatchData.serverInfo.registries)) {
-        if (sameUrl(saved, normalized))
-          delete mockPatchData.serverInfo.registries[saved]
-      }
-      mockPatchData.serverInfo.registries[normalized] =
-        name === undefined ? (connected?.[1] ?? info.name) : (name ?? info.name)
+      const registries = mockPatchData.serverInfo.registries
+      const aliases = Object.entries(registries).filter(([saved]) =>
+        sameUrl(saved, normalized),
+      )
+      const [connected] = aliases
+      for (const [saved] of aliases) delete registries[saved]
+      registries[normalized] =
+        name === undefined && connected ? connected[1] : (name ?? info.name)
       await this.publishTrust()
       return added
     },
@@ -608,29 +607,26 @@ export class MockApiService extends ApiService implements StartupApiService {
       const stored: T.KeyboardOptions | null = this.mockData(
         '/serverInfo/keyboard',
       )
-      const patch = [
+      const {
+        layout,
+        keymap = stored?.keymap ?? null,
+        model = stored?.model ?? null,
+        variant = stored?.variant ?? null,
+        options,
+      } = params
+      this.mockRevision([
         {
           op: PatchOp.REPLACE,
           path: '/serverInfo/keyboard',
           value: {
-            layout: params.layout,
-            keymap:
-              params.keymap === undefined
-                ? (stored?.keymap ?? null)
-                : params.keymap,
-            model:
-              params.model === undefined
-                ? (stored?.model ?? null)
-                : params.model,
-            variant:
-              params.variant === undefined
-                ? (stored?.variant ?? null)
-                : params.variant,
-            options: params.options ?? stored?.options ?? [],
+            layout,
+            keymap,
+            model,
+            variant,
+            options: options ?? stored?.options ?? [],
           },
         },
-      ]
-      this.mockRevision(patch)
+      ])
 
       return null
     },
@@ -924,20 +920,14 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.set-smtp': async params => {
       await pauseFor(2000)
       const stored: T.SmtpValue | null = this.mockData('/serverInfo/smtp')
-      const patch = [
+      const { password = stored?.password ?? null, ...smtp } = params
+      this.mockRevision([
         {
           op: PatchOp.REPLACE,
           path: '/serverInfo/smtp',
-          value: {
-            ...params,
-            password:
-              params.password === undefined
-                ? (stored?.password ?? null)
-                : params.password,
-          },
+          value: { ...smtp, password },
         },
-      ]
-      this.mockRevision(patch)
+      ])
 
       return null
     },
@@ -1850,35 +1840,24 @@ export class MockApiService extends ApiService implements StartupApiService {
     'net.acme.init': async params => {
       await pauseFor(2000)
 
-      const provider = toAuthorityUrl(params.provider)
-      const stored: Record<string, T.AcmeSettings> = this.mockData(
-        '/serverInfo/network/acme',
-      )
-      const patch = [
+      const path = this.mockAcmePath(params.provider)
+      const stored: T.AcmeSettings | undefined = this.mockData(path)
+      this.mockRevision([
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/network/acme/${provider.replace(/\//g, '~1')}`,
-          value: {
-            contact: params.contact ?? stored[provider]?.contact ?? [],
-          },
+          path,
+          value: { contact: params.contact ?? stored?.contact ?? [] },
         },
-      ]
-      this.mockRevision(patch)
+      ])
 
       return null
     },
     'net.acme.remove': async params => {
       await pauseFor(2000)
 
-      const regex = new RegExp('/', 'g')
-
-      const patch: RemoveOperation[] = [
-        {
-          op: PatchOp.REMOVE,
-          path: `/serverInfo/network/acme/${params.provider.replace(regex, '~1')}`,
-        },
-      ]
-      this.mockRevision(patch)
+      this.mockRevision([
+        { op: PatchOp.REMOVE, path: this.mockAcmePath(params.provider) },
+      ])
 
       return null
     },
@@ -1890,52 +1869,8 @@ export class MockApiService extends ApiService implements StartupApiService {
 
       return null
     },
-    'server.host.address.domain.public.add': async params => {
-      await pauseFor(2000)
-
-      const patch: Operation<any>[] = [
-        {
-          op: PatchOp.ADD,
-          path: `/serverInfo/network/host/publicDomains`,
-          value: {
-            [params.fqdn]: {
-              gateway: params.gateway,
-              acme:
-                params.acme === undefined
-                  ? (this.mockData('/serverInfo/network/host/publicDomains')[
-                      params.fqdn
-                    ]?.acme ?? null)
-                  : params.acme,
-            },
-          },
-        },
-        {
-          op: PatchOp.ADD,
-          path: `/serverInfo/network/host/bindings/80/addresses/available/-`,
-          value: {
-            ssl: true,
-            public: true,
-            host: params.fqdn,
-            port: 443,
-            metadata: { kind: 'public-domain', gateway: params.gateway },
-          },
-        },
-      ]
-      this.mockRevision(patch)
-
-      return {
-        dns: { ipv4: null, ipv6: null },
-        port: {
-          ip: '0.0.0.0',
-          port: 443,
-          openExternally: false,
-          openInternally: false,
-          hairpinning: false,
-        },
-        portV6: null,
-        challenge: null,
-      }
-    },
+    'server.host.address.domain.public.add': params =>
+      this.mockAddPublicDomain('/serverInfo/network/host', params),
     'server.host.address.domain.public.remove': async params => {
       await pauseFor(2000)
 
@@ -2019,52 +1954,11 @@ export class MockApiService extends ApiService implements StartupApiService {
 
       return null
     },
-    'package.host.address.domain.public.add': async params => {
-      await pauseFor(2000)
-
-      const patch: Operation<any>[] = [
-        {
-          op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/publicDomains`,
-          value: {
-            [params.fqdn]: {
-              gateway: params.gateway,
-              acme:
-                params.acme === undefined
-                  ? (this.mockData(
-                      `${this.mockHostPath(params.package, params.host)}/publicDomains`,
-                    )[params.fqdn]?.acme ?? null)
-                  : params.acme,
-            },
-          },
-        },
-        {
-          op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/bindings/80/addresses/available/-`,
-          value: {
-            ssl: true,
-            public: true,
-            host: params.fqdn,
-            port: 443,
-            metadata: { kind: 'public-domain', gateway: params.gateway },
-          },
-        },
-      ]
-      this.mockRevision(patch)
-
-      return {
-        dns: { ipv4: null, ipv6: null },
-        port: {
-          ip: '0.0.0.0',
-          port: 443,
-          openExternally: false,
-          openInternally: false,
-          hairpinning: false,
-        },
-        portV6: null,
-        challenge: null,
-      }
-    },
+    'package.host.address.domain.public.add': params =>
+      this.mockAddPublicDomain(
+        this.mockHostPath(params.package, params.host),
+        params,
+      ),
     'package.host.address.domain.public.remove': async params => {
       await pauseFor(2000)
 
@@ -2828,6 +2722,69 @@ export class MockApiService extends ApiService implements StartupApiService {
       ]
       this.mockRevision(patch6)
     }, 1000)
+  }
+
+  private mockAcmePath(provider: string): string {
+    return pathFromArray([
+      'serverInfo',
+      'network',
+      'acme',
+      toAuthorityUrl(provider),
+    ])
+  }
+
+  private async mockAddPublicDomain(
+    hostPath: string,
+    params: Params<'server.host.address.domain.public.add'>,
+  ): Promise<Result<'server.host.address.domain.public.add'>> {
+    await pauseFor(2000)
+
+    const { fqdn, gateway, internalPort } = params
+    const domainPath = `${hostPath}${pathFromArray(['publicDomains', fqdn])}`
+    const stored: T.PublicDomainConfig | undefined = this.mockData(domainPath)
+    const { acme = stored?.acme ?? null } = params
+    const patch: Operation<unknown>[] = [
+      { op: PatchOp.ADD, path: domainPath, value: { gateway, acme } },
+    ]
+    const addressesPath = `${hostPath}/bindings/${internalPort}/addresses/available`
+    const addresses: T.HostnameInfo[] | undefined = this.mockData(addressesPath)
+    if (addresses) {
+      const index = addresses.findIndex(
+        address =>
+          address.hostname === fqdn &&
+          address.metadata.kind === 'public-domain',
+      )
+      const address: T.HostnameInfo = {
+        ssl: true,
+        public: true,
+        hostname: fqdn,
+        port: 443,
+        metadata: { kind: 'public-domain', gateway },
+      }
+      patch.push(
+        index === -1
+          ? { op: PatchOp.ADD, path: `${addressesPath}/-`, value: address }
+          : {
+              op: PatchOp.REPLACE,
+              path: `${addressesPath}/${index}`,
+              value: address,
+            },
+      )
+    }
+    await this.mockRevision(patch)
+
+    return {
+      dns: { ipv4: null, ipv6: null },
+      port: {
+        ip: '0.0.0.0',
+        port: 443,
+        openExternally: false,
+        openInternally: false,
+        hairpinning: false,
+      },
+      portV6: null,
+      challenge: null,
+    }
   }
 
   private mockSetAddressEnabled(

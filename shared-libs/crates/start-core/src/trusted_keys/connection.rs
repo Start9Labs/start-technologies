@@ -218,18 +218,8 @@ pub async fn connect(
     let info = fetch_info(&ctx.client, &url, ctx.signing_key()?).await?;
     ctx.db
         .mutate(|db| {
-            db.as_public_mut().mutate(|public| {
-                let name = match params.name {
-                    Some(name) => name,
-                    None => public
-                        .server_info
-                        .registries
-                        .iter()
-                        .find(|(saved, _)| same_registry(saved, url.as_str()))
-                        .and_then(|(_, name)| name.clone()),
-                };
-                connect_public(public, &url, name, &info)
-            })
+            db.as_public_mut()
+                .mutate(|public| connect_public(public, &url, params.name, &info))
         })
         .await
         .result
@@ -457,7 +447,7 @@ fn proposed_keys(info: &RegistryInfo, origin: &str) -> Result<TrustedKeys, Error
 fn connect_public(
     public: &mut Public,
     url: &Url,
-    name: Option<String>,
+    name: Option<Option<String>>,
     info: &RegistryInfo,
 ) -> Result<BTreeSet<InternedString>, Error> {
     let origin = url.as_str().trim_end_matches('/');
@@ -477,8 +467,16 @@ fn connect_public(
     merge_individual_keys(&mut keys, proposal);
     let mut registries = public.server_info.registries.clone();
     let mut snapshots = public.server_info.registry_keys.clone();
+    let name = match name {
+        Some(name) => name.or_else(|| info.name.clone()),
+        None => registries
+            .iter()
+            .find(|(saved, _)| same_registry(saved, origin))
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| info.name.clone()),
+    };
     forget_registry(&mut registries, &mut snapshots, origin);
-    registries.insert(origin.into(), name.or_else(|| info.name.clone()));
+    registries.insert(origin.into(), name);
     snapshots.insert(origin.into(), proposed);
     protect_registry_keys(&mut keys, &snapshots, &registries);
     public.server_info.registries = registries;
@@ -899,7 +897,8 @@ mod tests {
             ..Default::default()
         };
         let before = public.server_info.trusted_keys.clone();
-        let added = connect_public(&mut public, &url, Some("Registry".into()), &info).unwrap();
+        let added =
+            connect_public(&mut public, &url, Some(Some("Registry".into())), &info).unwrap();
         assert_eq!(
             added,
             BTreeSet::from([first.interned_der64(), second.interned_der64()])
@@ -1055,7 +1054,23 @@ mod tests {
     }
 
     #[test]
-    fn refresh_and_removal_collapse_registry_aliases_and_use_the_fetched_name() {
+    fn omission_preserves_a_connected_registry_without_a_name() {
+        let mut public = public();
+        let url = registry_url("https://registry.example").unwrap();
+        let mut info = RegistryInfo::default();
+        connect_public(&mut public, &url, None, &info).unwrap();
+        info.name = Some("Registry name".into());
+        connect_public(&mut public, &url, None, &info).unwrap();
+        assert_eq!(public.server_info.registries["https://registry.example"], None);
+        connect_public(&mut public, &url, Some(None), &info).unwrap();
+        assert_eq!(
+            public.server_info.registries["https://registry.example"],
+            info.name
+        );
+    }
+
+    #[test]
+    fn connection_and_removal_collapse_registry_aliases_and_use_the_fetched_name() {
         let mut public = public();
         let key = key(44);
         let id = key.interned_der64();
@@ -1073,7 +1088,7 @@ mod tests {
             trust_signers: signers([(id.parse().unwrap(), "Key")]),
             ..Default::default()
         };
-        connect_public(&mut public, &url, None, &info).unwrap();
+        connect_public(&mut public, &url, Some(None), &info).unwrap();
         assert_eq!(public.server_info.registries.len(), 2);
         assert_eq!(
             public.server_info.registries["https://registry.example"],
