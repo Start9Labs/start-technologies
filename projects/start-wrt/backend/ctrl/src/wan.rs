@@ -1001,7 +1001,7 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
-    let custom_servers = match (req.mode, req.servers.as_deref()) {
+    let custom_servers = match (&req.mode, req.servers.as_deref()) {
         (DnsMode::Isp, _) => None,
         (DnsMode::Custom, Some(servers)) if !servers.is_empty() => Some(servers),
         (DnsMode::Custom, _) => {

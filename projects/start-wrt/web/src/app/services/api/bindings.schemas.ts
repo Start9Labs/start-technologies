@@ -805,17 +805,17 @@ export const LanIpv6SetRequest: z.ZodObject<{
   slaac: z.ZodBoolean
   dhcpv6: z.ZodBoolean
   /**
-   * Null keeps the configured prefix length.
+   * With SLAAC enabled, null keeps the configured prefix length.
    */
   prefix: z.ZodNullable<z.ZodInt>
 }> = /* @__PURE__ */ object({
   slaac: z.boolean(),
   dhcpv6: z.boolean(),
   /**
-   * Null keeps the configured prefix length.
+   * With SLAAC enabled, null keeps the configured prefix length.
    */
   prefix: z.int().nullable().meta({
-    description: 'Null keeps the configured prefix length.',
+    description: 'With SLAAC enabled, null keeps the configured prefix length.',
   }),
 }).meta({
   id: 'LanIpv6SetRequest',
@@ -1178,15 +1178,20 @@ export const ScheduleWindow: z.ZodObject<{
 })
 export const Section: z.ZodObject<{
   ty: z.ZodString
-  name: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Null writes an anonymous section.
+   */
+  name: z.ZodNullable<z.ZodString>
   options: z.ZodRecord<z.ZodString, z.ZodString>
   lists: z.ZodRecord<z.ZodString, z.ZodArray<z.ZodString>>
 }> = /* @__PURE__ */ object({
   ty: z.string(),
-  name: z
-    .string()
-    .nullable()
-    .default(() => null),
+  /**
+   * Null writes an anonymous section.
+   */
+  name: z.string().nullable().meta({
+    description: 'Null writes an anonymous section.',
+  }),
   options: z.record(z.string(), z.string()),
   lists: z.record(z.string(), z.array(z.string())),
 }).meta({
