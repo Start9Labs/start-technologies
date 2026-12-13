@@ -2570,7 +2570,8 @@ async fn duplicate_passthroughs_do_not_replace_the_saved_or_live_target() {
     let live = vhost.list_passthrough();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].backend, first.backend);
-    vhost.delete_passthrough(&first.hostname, first.listen_port)
+    vhost
+        .delete_passthrough(&first.hostname, first.listen_port)
         .await
         .unwrap();
     vhost.create_passthrough(replacement.clone()).await.unwrap();

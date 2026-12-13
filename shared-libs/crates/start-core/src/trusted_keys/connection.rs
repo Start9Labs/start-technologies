@@ -1061,7 +1061,10 @@ mod tests {
         connect_public(&mut public, &url, None, &info).unwrap();
         info.name = Some("Registry name".into());
         connect_public(&mut public, &url, None, &info).unwrap();
-        assert_eq!(public.server_info.registries["https://registry.example"], None);
+        assert_eq!(
+            public.server_info.registries["https://registry.example"],
+            None
+        );
         connect_public(&mut public, &url, Some(None), &info).unwrap();
         assert_eq!(
             public.server_info.registries["https://registry.example"],
