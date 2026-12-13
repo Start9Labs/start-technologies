@@ -1010,7 +1010,9 @@ Over RPC, pass `null` in the setter's `defaultLocale` field to clear it; a value
 
 ### `start-cli registry info set-trust-signers [SIGNER...]`
 
-Select which existing signers the registry offers to StartOS servers for package trust. Run it without signer IDs to clear the selection. See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
+Select which existing signers the registry offers to StartOS servers for package trust. Supply either signer IDs or `--clear`, but not both.
+
+- `--clear` — Offer no signers See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
 
 ### Registry Admin Management
 
@@ -1148,8 +1150,8 @@ Manage cryptographic signers authorized for packages.
 
 Authorize a signer for a package.
 
-- `--versions <RANGE>` — Version range to authorize
-- `--merge` — Merge with existing range instead of replacing
+- `--versions <RANGE>` — Version range to authorize; required for a signer the package does not authorize yet, and an omitted range keeps the stored one
+- `--merge <true|false>` — Merge with the existing range instead of replacing it
 
 ### `start-cli registry package signer remove <ID> <SIGNER>`
 

@@ -205,7 +205,7 @@ async fn os_asset_ingestion_defaults_old_requests_and_verifies_signatures_atomic
             source_version: ">=0.4.0".parse().unwrap(),
             git_hash: None,
             expected_git_hash: None,
-            security: false,
+            security: Some(false),
             signer: None,
         },
     )
@@ -319,6 +319,67 @@ async fn os_asset_ingestion_defaults_old_requests_and_verifies_signatures_atomic
 }
 
 #[tokio::test]
+async fn os_version_re_adds_keep_omitted_metadata() {
+    let uploader = SigningKey::from_bytes(&[12; 32]);
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(
+        temp.path().join("registry"),
+        AnyVerifyingKey::Ed25519(uploader.verifying_key()),
+    )
+    .await;
+    let version: exver::Version = "0.4.0.5".parse().unwrap();
+    let add = |notes: &str, git_hash: Option<&str>, security: Option<bool>| {
+        add_version(
+            ctx.clone(),
+            AddVersionParams {
+                version: version.clone(),
+                release_notes: notes.parse().unwrap(),
+                source_version: ">=0.4.0".parse().unwrap(),
+                git_hash: git_hash.map(|h| h.parse().unwrap()),
+                expected_git_hash: None,
+                security,
+                signer: None,
+            },
+        )
+    };
+    async fn stored(ctx: &RegistryContext, version: &exver::Version) -> OsVersionInfo {
+        ctx.db
+            .peek()
+            .await
+            .as_index()
+            .de()
+            .unwrap()
+            .os
+            .versions
+            .0
+            .remove(version)
+            .unwrap()
+    }
+
+    add("Notes", None, None).await.unwrap();
+    let info = stored(&ctx, &version).await;
+    assert!(info.git_hash.is_none());
+    assert!(!info.security);
+
+    add("Notes", Some("build"), Some(true)).await.unwrap();
+    add("Revised", None, None).await.unwrap();
+    let info = stored(&ctx, &version).await;
+    assert_eq!(
+        info.release_notes,
+        "Revised"
+            .parse::<crate::s9pk::manifest::LocaleString>()
+            .unwrap()
+    );
+    assert_eq!(info.git_hash.as_deref(), Some("build"));
+    assert!(info.security);
+
+    add("Revised", None, Some(false)).await.unwrap();
+    let info = stored(&ctx, &version).await;
+    assert_eq!(info.git_hash.as_deref(), Some("build"));
+    assert!(!info.security);
+}
+
+#[tokio::test]
 async fn os_version_edits_preserve_omitted_metadata_assets_and_signers() {
     let uploader = SigningKey::from_bytes(&[12; 32]);
     let uploader_key = AnyVerifyingKey::Ed25519(uploader.verifying_key());
@@ -332,7 +393,7 @@ async fn os_version_edits_preserve_omitted_metadata_assets_and_signers() {
             source_version: ">=0.4.0".parse().unwrap(),
             git_hash: Some("old-build".parse().unwrap()),
             expected_git_hash: None,
-            security: true,
+            security: Some(true),
             signer: Some(uploader_key),
         },
     )

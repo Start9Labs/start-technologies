@@ -65,13 +65,24 @@ try {
     save()
   } else if (command === 'registry os version add') {
     const hash = args.indexOf('--git-hash')
+    const security = args.indexOf('--security')
     const [version] = args
       .slice(4)
-      .filter((arg, i, all) => !arg.startsWith('--') && all[i - 1] !== '--git-hash')
+      .filter(
+        (arg, i, all) =>
+          !arg.startsWith('--') && !['--git-hash', '--security'].includes(all[i - 1]),
+      )
+    const stored = state.versions[version] ?? {
+      iso: {},
+      img: {},
+      squashfs: {},
+      gitHash: null,
+      security: false,
+    }
     state.versions[version] = {
-      ...(state.versions[version] ?? { iso: {}, img: {}, squashfs: {} }),
-      gitHash: hash === -1 ? null : args[hash + 1],
-      security: args.includes('--security'),
+      ...stored,
+      gitHash: hash === -1 ? stored.gitHash : args[hash + 1],
+      security: security === -1 ? stored.security : args[security + 1] === 'true',
     }
     save()
   } else if (command === 'registry os asset add') {

@@ -33,7 +33,7 @@ Revoking a key, with `admin signer edit <SIGNER_ID> --remove-key <KEY>` or by de
 
 A registry can offer the keys of selected registered signers to the StartOS servers that connect it. It starts with no selection; registering an administrator or authorizing a package publisher does not select them.
 
-As an administrator, list your registered signers and use the [trust-signer selection command](/start-os/cli-reference.html#start-cli-registry-info-set-trust-signers-signer) to select their IDs. Each call replaces the entire selection; passing no IDs clears it. The registry offers all keys belonging to the selected signers, along with their names and contact details. Select the signers whose signatures users should accept, not every identity allowed to upload.
+As an administrator, list your registered signers and use the [trust-signer selection command](/start-os/cli-reference.html#start-cli-registry-info-set-trust-signers-signer) to select their IDs. Each call replaces the entire selection; `--clear` clears it. The registry offers all keys belonging to the selected signers, along with their names and contact details. Select the signers whose signatures users should accept, not every identity allowed to upload.
 
 For GPG identities and fingerprints, register the armored public-key export with `admin signer add --key` or reimport it with `admin signer edit --add-key`. A record containing only a DER public key needs the complete GPG export to supply those details.
 
@@ -95,7 +95,7 @@ Publish an s9pk as private, listing each reader key:
 start-cli s9pk publish myservice_1.2.0_x86_64.s9pk --private --reader <KEY>
 ```
 
-To host the ciphertext yourself, write it with `start-cli s9pk encrypt <FILE>`, upload the output, then index it with `start-cli registry package add <FILE> --url <URL> --private --reader <KEY>`. Both commands derive the same key from your identity and the archive. `--private` without `--reader` leaves the s9pk visible to admins and publishers only.
+To host the ciphertext yourself, write it with `start-cli s9pk encrypt <FILE>`, upload the output, then index it with `start-cli registry package add <FILE> --url <URL> --private --reader <KEY>`. Both commands derive the same key from your identity and the archive. `--private` without `--reader` leaves a newly indexed s9pk visible to admins and publishers only. Indexing an s9pk the registry already lists keeps its readers unless you pass `--reader` or `--clear-readers`.
 
 ### Removing a package
 

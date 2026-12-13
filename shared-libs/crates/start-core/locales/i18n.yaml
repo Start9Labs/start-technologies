@@ -4103,6 +4103,13 @@ registry.package.index.dependency-metadata-mismatch:
   fr_FR: "discordance des métadonnées de dépendance : supprimez d'abord la version existante, puis ajoutez-la à nouveau"
   pl_PL: "niezgodność metadanych zależności: najpierw usuń istniejącą wersję, a następnie dodaj ponownie"
 
+registry.package.index.keystream-mismatch:
+  en_US: "s9pk encryption mismatch: remove the existing s9pk first, then re-add"
+  de_DE: "s9pk-Verschlüsselung stimmt nicht überein: vorhandenes s9pk zuerst entfernen, dann erneut hinzufügen"
+  es_ES: "discrepancia del cifrado del s9pk: elimine el s9pk existente primero, luego vuelva a agregarlo"
+  fr_FR: "discordance du chiffrement du s9pk : supprimez d'abord le s9pk existant, puis ajoutez-le à nouveau"
+  pl_PL: "niezgodność szyfrowania s9pk: najpierw usuń istniejący s9pk, a następnie dodaj ponownie"
+
 # registry/package/get.rs
 registry.package.get.version-not-found:
   en_US: "Could not find a version of %{id} that satisfies %{version}"
@@ -4125,6 +4132,13 @@ registry.package.signer.not-authorized:
   es_ES: "El firmante %{signer} no está autorizado para firmar %{id}"
   fr_FR: "Le signataire %{signer} n'est pas autorisé à signer pour %{id}"
   pl_PL: "Sygnatariusz %{signer} nie jest autoryzowany do podpisywania %{id}"
+
+registry.package.signer.versions-required:
+  en_US: "Signer %{signer} is not yet authorized for %{id}; specify the versions to authorize"
+  de_DE: "Unterzeichner %{signer} ist für %{id} noch nicht autorisiert; die zu autorisierenden Versionen angeben"
+  es_ES: "El firmante %{signer} aún no está autorizado para %{id}; especifique las versiones que se autorizan"
+  fr_FR: "Le signataire %{signer} n'est pas encore autorisé pour %{id} ; indiquez les versions à autoriser"
+  pl_PL: "Sygnatariusz %{signer} nie jest jeszcze autoryzowany dla %{id}; podaj wersje do autoryzacji"
 
 # registry/sync.rs
 registry.mirror.read-only:
@@ -6106,11 +6120,11 @@ help.arg.max-proxy-conns-per-target:
   pl_PL: "Limit jednoczesnych połączeń proxy odwrotnego na cel; LRU usuwa po przekroczeniu"
 
 help.arg.merge:
-  en_US: "Merge with existing version range instead of replacing"
-  de_DE: "Mit vorhandenem Versionsbereich zusammenführen statt ersetzen"
-  es_ES: "Combinar con el rango de versiones existente en lugar de reemplazar"
-  fr_FR: "Fusionner avec la plage de versions existante au lieu de remplacer"
-  pl_PL: "Połącz z istniejącym zakresem wersji zamiast zastępować"
+  en_US: "Whether to merge the versions into the existing range instead of replacing it"
+  de_DE: "Ob die Versionen mit dem vorhandenen Bereich zusammengeführt werden, statt ihn zu ersetzen"
+  es_ES: "Si se combinan las versiones con el rango existente en lugar de reemplazarlo"
+  fr_FR: "Fusionner ou non les versions avec la plage existante au lieu de la remplacer"
+  pl_PL: "Czy połączyć wersje z istniejącym zakresem zamiast go zastępować"
 
 help.arg.metrics-after:
   en_US: "Start of time range (RFC 3339 timestamp)"
@@ -6379,11 +6393,11 @@ help.arg.os-git-hash:
   pl_PL: "Commit Git użyty do zbudowania wydania systemu"
 
 help.arg.os-security:
-  en_US: "Mark the OS release as a security update"
-  de_DE: "Die OS-Version als Sicherheitsupdate markieren"
-  es_ES: "Marcar la versión del SO como actualización de seguridad"
-  fr_FR: "Marquer la version du système comme mise à jour de sécurité"
-  pl_PL: "Oznacz wydanie systemu jako aktualizację bezpieczeństwa"
+  en_US: "Whether the OS release is a security update"
+  de_DE: "Ob die OS-Version ein Sicherheitsupdate ist"
+  es_ES: "Si la versión del SO es una actualización de seguridad"
+  fr_FR: "Indique si la version du système est une mise à jour de sécurité"
+  pl_PL: "Czy wydanie systemu jest aktualizacją bezpieczeństwa"
 
 help.arg.os-version:
   en_US: "StartOS version number"
@@ -7071,6 +7085,20 @@ help.arg.clear-registry-icon:
   es_ES: "Eliminar el icono del registro"
   fr_FR: "Supprimer l'icône du registre"
   pl_PL: "Usuń ikonę rejestru"
+
+help.arg.clear-registry-trust-signers:
+  en_US: "Propose no signers for package trust"
+  de_DE: "Keine Signierer für Paketvertrauen vorschlagen"
+  es_ES: "No proponer firmantes para confiar en paquetes"
+  fr_FR: "Ne proposer aucun signataire pour la confiance des paquets"
+  pl_PL: "Nie proponuj żadnych podpisujących do zaufania pakietom"
+
+help.arg.clear-s9pk-readers:
+  en_US: "Remove every reader key from the private s9pk"
+  de_DE: "Alle Leserschlüssel vom privaten s9pk entfernen"
+  es_ES: "Eliminar todas las claves de lector del s9pk privado"
+  fr_FR: "Retirer toutes les clés de lecteur du s9pk privé"
+  pl_PL: "Usuń wszystkie klucze czytelników z prywatnego s9pk"
 
 help.arg.database-path:
   en_US: "Path to the database file"

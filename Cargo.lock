@@ -8368,7 +8368,7 @@ dependencies = [
 
 [[package]]
 name = "start-cli"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "start-core",
  "tracing",
@@ -8546,7 +8546,7 @@ dependencies = [
 
 [[package]]
 name = "start-registry"
-version = "1.7.1"
+version = "2.0.0"
 dependencies = [
  "mimalloc",
  "start-core",

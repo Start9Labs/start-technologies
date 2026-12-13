@@ -155,7 +155,7 @@ jobs:
           fi
           NOTES=$(jq -r '.releaseNotes' "$RUNNER_TEMP/release-notes.json")
           SECURITY_ARGS=()
-          if [ "$(cat "$RUNNER_TEMP/release-security")" = true ]; then SECURITY_ARGS+=(--security); fi
+          if [ "$(cat "$RUNNER_TEMP/release-security")" = true ]; then SECURITY_ARGS+=(--security true); fi
           start-cli --registry="$REGISTRY" registry os version add \
             --git-hash "$COMMIT" "${SECURITY_ARGS[@]}" \
             "$VERSION" "$NOTES" ">=0.3.5 <=${VERSION}"

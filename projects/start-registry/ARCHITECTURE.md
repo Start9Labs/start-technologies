@@ -183,6 +183,8 @@ whole package Admin. Versions left without s9pks and packages left without versi
 Browsing endpoints, mirrors, and stored-icon references share these checks; the reader directory
 in the full index is admin-only. `package.add` decrypts each URL
 with the submitted keystream before verifying it; `add-mirror` uses the stored keystream.
+Re-adding a listed s9pk requires its stored keystream, adds its URLs, and replaces its readers
+only when the request carries `readers`.
 `RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS's UI-readable
 `public.registryIndexes` retains the view authorized for the server identity, including private-asset
 keystreams. `package.version.export` returns a version as the requester sees it. Promotion reads it,

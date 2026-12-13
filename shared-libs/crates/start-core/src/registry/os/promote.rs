@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(params.release_notes, info.release_notes);
         assert_eq!(params.source_version, info.source_version);
         assert_eq!(params.git_hash, info.git_hash);
-        assert!(params.security);
+        assert_eq!(params.security, Some(true));
         assert!(params.signer.is_none());
     }
 }
