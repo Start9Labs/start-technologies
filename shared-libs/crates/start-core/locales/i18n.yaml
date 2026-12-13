@@ -5251,6 +5251,13 @@ auth.local-logout-unnecessary:
   fr_FR: "La déconnexion est inutile lorsque le cookie d'authentification local est utilisé."
   pl_PL: "Wylogowanie nie jest potrzebne podczas korzystania z lokalnego pliku cookie uwierzytelniania."
 
+tunnel.api.dns-record-exists:
+  en_US: '%{name} already has a %{rtype} record with value %{value}'
+  de_DE: '%{name} hat bereits einen %{rtype}-Eintrag mit dem Wert %{value}'
+  es_ES: '%{name} ya tiene un registro %{rtype} con el valor %{value}'
+  fr_FR: '%{name} a déjà un enregistrement %{rtype} de valeur %{value}'
+  pl_PL: '%{name} ma już rekord %{rtype} o wartości %{value}'
+
 tunnel.api.endpoint-required:
   en_US: 'WAN IP %{wan_ip} is not public; supply --endpoint <HOST> with the address the device uses to reach this tunnel server'
   de_DE: 'Die WAN-IP %{wan_ip} ist nicht öffentlich; geben Sie mit --endpoint <HOST> die Adresse an, über die das Gerät diesen Tunnelserver erreicht'
@@ -5390,6 +5397,13 @@ tunnel.forward.pcp.sni-listener-failed:
   es_ES: 'No se pudo enlazar el puerto de escucha SNI en %{source}'
   fr_FR: 'L’écouteur SNI sur %{source} n’a pas pu être lié'
   pl_PL: 'Nie udało się powiązać nasłuchiwania SNI na %{source}'
+
+tunnel.forward.pinhole.already-exists:
+  en_US: 'A pinhole at %{key} already exists; remove it before adding it again'
+  de_DE: 'Ein Pinhole auf %{key} existiert bereits; entfernen Sie es, bevor Sie es erneut hinzufügen'
+  es_ES: 'Ya existe un pinhole en %{key}; elimínelo antes de volver a agregarlo'
+  fr_FR: 'Un pinhole existe déjà sur %{key} ; supprimez-le avant de l’ajouter à nouveau'
+  pl_PL: 'Pinhole na %{key} już istnieje; usuń go przed ponownym dodaniem'
 
 util.actor.runtime-exited:
   en_US: The task processor has stopped.
@@ -7051,6 +7065,20 @@ help.arg.registry-default-locale:
   fr_FR: "Paramètre régional de repli pour les textes propres au registre, par exemple en_US"
   pl_PL: "Ustawienia regionalne, do których wracają własne teksty rejestru, np. en_US"
 
+help.arg.clear-ipv6-prefix:
+  en_US: "Remove the subnet's IPv6 prefix, disabling IPv6 on it"
+  de_DE: "Das IPv6-Präfix des Subnetzes entfernen und IPv6 darin deaktivieren"
+  es_ES: "Eliminar el prefijo IPv6 de la subred y desactivar IPv6 en ella"
+  fr_FR: "Supprimer le préfixe IPv6 du sous-réseau et y désactiver l'IPv6"
+  pl_PL: "Usuń prefiks IPv6 podsieci, wyłączając w niej IPv6"
+
+help.arg.clear-label:
+  en_US: "Remove the label"
+  de_DE: "Die Bezeichnung entfernen"
+  es_ES: "Eliminar la etiqueta"
+  fr_FR: "Supprimer le libellé"
+  pl_PL: "Usuń etykietę"
+
 help.arg.clear-registry-default-locale:
   en_US: "Remove the registry default locale"
   de_DE: "Das Standard-Gebietsschema des Registrys entfernen"
@@ -7071,6 +7099,13 @@ help.arg.clear-registry-icon:
   es_ES: "Eliminar el icono del registro"
   fr_FR: "Supprimer l'icône du registre"
   pl_PL: "Usuń ikonę rejestru"
+
+help.arg.clear-wan-ip:
+  en_US: "Remove the pinned WAN IP, falling back to the inherited one"
+  de_DE: "Die festgelegte WAN-IP entfernen und auf die geerbte zurückfallen"
+  es_ES: "Eliminar la IP WAN fijada y volver a la heredada"
+  fr_FR: "Supprimer l'IP WAN épinglée et revenir à celle héritée"
+  pl_PL: "Usuń przypięty adres IP WAN, wracając do dziedziczonego"
 
 help.arg.database-path:
   en_US: "Path to the database file"
@@ -7619,6 +7654,13 @@ about.add-new-backup-target:
   es_ES: "Agregar un nuevo destino de respaldo"
   fr_FR: "Ajouter une nouvelle cible de sauvegarde"
   pl_PL: "Dodaj nowy cel kopii zapasowej"
+
+about.add-new-dns-record:
+  en_US: "Add a new DNS record"
+  de_DE: "Einen neuen DNS-Eintrag hinzufügen"
+  es_ES: "Agregar un nuevo registro DNS"
+  fr_FR: "Ajouter un nouvel enregistrement DNS"
+  pl_PL: "Dodaj nowy rekord DNS"
 
 about.add-new-pinhole:
   en_US: "Add a new IPv6 pinhole"
@@ -9960,13 +10002,6 @@ about.view-edit-gateway-configs:
   es_ES: "Ver y editar configuraciones de gateway"
   fr_FR: "Voir et modifier les configurations de passerelle"
   pl_PL: "Wyświetl i edytuj konfiguracje bramy"
-
-about.add-or-replace-a-dns-record:
-  en_US: "Add or replace a DNS record"
-  de_DE: "Einen DNS-Eintrag hinzufügen oder ersetzen"
-  es_ES: "Agregar o reemplazar un registro DNS"
-  fr_FR: "Ajouter ou remplacer un enregistrement DNS"
-  pl_PL: "Dodaj lub zastąp rekord DNS"
 
 about.allow-or-deny-device-dns-injection:
   en_US: "Allow or deny a device to inject DNS records"

@@ -140,8 +140,9 @@ pub async fn may_auto_forward_gua(ctx: &TunnelContext, gua: Ipv6Addr) -> bool {
     })
 }
 
-/// Returns whether the pinhole is enabled. An existing entry keeps its owner
-/// and enabled state.
+/// Returns whether the pinhole is enabled. A device's request renews an
+/// existing entry, keeping its owner and enabled state; an administrator's is
+/// refused.
 fn upsert_pinhole(
     pinholes: &mut Pinholes6,
     key: PinholeAddress,
@@ -153,6 +154,12 @@ fn upsert_pinhole(
     if let Some(conflict) = pinholes.overlapping(key.clone(), count) {
         return Err(Error::new(
             eyre!("{key} overlaps an existing pinhole at {conflict}"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if !auto && pinholes.0.contains_key(&key) {
+        return Err(Error::new(
+            eyre!(t!("tunnel.forward.pinhole.already-exists", key = key)),
             ErrorKind::InvalidRequest,
         ));
     }
@@ -559,6 +566,17 @@ mod tests {
         let mut pinholes = pinholes(true, false);
         assert!(upsert(&mut pinholes, 8443, true).unwrap());
         assert!(!pinholes.0[&KEY.parse().unwrap()].auto);
+    }
+
+    #[test]
+    fn an_administrator_cannot_re_add_an_existing_pinhole() {
+        for auto in [false, true] {
+            let mut pinholes = pinholes(true, auto);
+            assert!(upsert(&mut pinholes, 443, false).is_err());
+            let pinhole = &pinholes.0[&KEY.parse().unwrap()];
+            assert_eq!(pinhole.internal_port, Some(8443));
+            assert_eq!(pinhole.auto, auto);
+        }
     }
 
     #[test]

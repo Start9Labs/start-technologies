@@ -167,6 +167,19 @@ export class MockApiService extends ApiService {
     'dns.add': async params => {
       await pauseFor(1000)
 
+      if (
+        mockTunnelData.wg.subnets[params.subnet]?.dnsRecords.some(
+          r =>
+            r.name === params.name &&
+            r.type === params.type &&
+            r.value === params.value,
+        )
+      ) {
+        throw new Error(
+          `${params.name} already has a ${params.type} record with value ${params.value}`,
+        )
+      }
+
       const patch: AddOperation<T.Tunnel.DnsRecordEntry>[] = [
         {
           op: PatchOp.ADD,
@@ -353,22 +366,20 @@ export class MockApiService extends ApiService {
       await pauseFor(1000)
 
       const key = `[${params.gua}]:${params.externalPort}`
-      const existing = mockTunnelData.pinholes6[key]
+      if (mockTunnelData.pinholes6[key]) {
+        throw new Error(
+          `A pinhole at ${key} already exists; remove it before adding it again`,
+        )
+      }
       const value: T.Tunnel.Pinhole = {
         label: params.label || null,
-        enabled: existing?.enabled ?? true,
+        enabled: true,
         count: params.count ?? 1,
         internalPort: params.internalPort ?? null,
         auto: false,
       }
       mockTunnelData.pinholes6[key] = value
-      this.mockRevision([
-        {
-          op: existing ? PatchOp.REPLACE : PatchOp.ADD,
-          path: `/pinholes6/${key}`,
-          value,
-        },
-      ])
+      this.mockRevision([{ op: PatchOp.ADD, path: `/pinholes6/${key}`, value }])
 
       return null
     },
