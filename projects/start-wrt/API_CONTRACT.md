@@ -96,7 +96,8 @@ unsigned local-token request is rejected as unnecessary.
 
 Enrolls a key without a password or the login rate limit. The login page shows
 `startwrt-cli auth key add` with the browser's key and user agent when login is
-rate limited.
+rate limited. A key that is already enrolled is refused; remove it with
+`auth.key.remove` to enroll it again.
 
 ```rust
 #[derive(Deserialize)]
