@@ -82,7 +82,6 @@ pub struct Profile<Id: Ord = ProfileId> {
     pub outbound: String,
     pub lan_access: LanAccess<Id>,
     pub wan_access: WanAccess,
-    #[serde(default)]
     pub dns_override: Vec<DnsServer>,
     #[serde(default)]
     pub dns_source: String,
@@ -9575,5 +9574,21 @@ config profile guest
         assert_eq!(admin_wan(&cfgs), 1);
         set_config(ctx.clone(), &mut cfgs, &admin_profile(WanAccess::None)).unwrap();
         assert_eq!(admin_wan(&cfgs), 0);
+    }
+
+    #[test]
+    fn set_request_requires_dns_override() {
+        let mut req = serde_json::json!({
+            "interface": "guest",
+            "gateway_ip": "192.168.5.1",
+            "outbound": "wan",
+            "lan_access": "ALL",
+            "wan_access": "ALL",
+            "access_to_new_profiles": true,
+            "owns_lan": false,
+        });
+        assert!(serde_json::from_value::<ProfileSetRequest>(req.clone()).is_err());
+        req["dns_override"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<ProfileSetRequest>(req).is_ok());
     }
 }

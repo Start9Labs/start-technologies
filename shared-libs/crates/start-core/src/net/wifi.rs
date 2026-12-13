@@ -166,7 +166,7 @@ pub fn wifi<C: Context>() -> ParentHandler<C> {
 #[serde(rename_all = "camelCase")]
 #[command(rename_all = "kebab-case")]
 pub struct SetWifiEnabledParams {
-    #[arg(long, help = "help.arg.wifi-enabled")]
+    #[arg(long, action = clap::ArgAction::Set, help = "help.arg.wifi-enabled")]
     pub enabled: bool,
 }
 

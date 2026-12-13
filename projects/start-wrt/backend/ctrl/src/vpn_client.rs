@@ -104,11 +104,13 @@ pub struct OutboundVpnUpdateRequest {
     pub id: String,
     pub label: String,
     pub target: String,
-    /// The user's MTU. `None` (or absent) uses `OutboundVpn::default_mtu`.
-    #[serde(default)]
+    /// The user's MTU. Null uses `OutboundVpn::default_mtu`.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<u16>", type_attributes(visit::input_wire))]
     pub mtu: Option<u16>,
-    /// Replaces the resolvers reached through the tunnel. Absent keeps them.
-    #[serde(default)]
+    /// Replaces the resolvers reached through the tunnel. Null keeps them.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<Vec<IpAddr>>", type_attributes(visit::input_wire))]
     pub dns: Option<Vec<IpAddr>>,
 }
 rpc_toolkit::reflect_ts!(OutboundVpnUpdateRequest);
@@ -5974,5 +5976,15 @@ config wireguard_wg_inner 'inner_peer0'
             chain_route_snapshot(&cfgs),
             "a rebuild must be stable"
         );
+    }
+
+    #[test]
+    fn update_request_requires_every_key() {
+        let mut req =
+            serde_json::json!({ "id": "vpn0", "label": "Home", "target": "wan", "mtu": null });
+        assert!(serde_json::from_value::<OutboundVpnUpdateRequest>(req.clone()).is_err());
+        req["dns"] = serde_json::Value::Null;
+        let req = serde_json::from_value::<OutboundVpnUpdateRequest>(req).unwrap();
+        assert!(req.mtu.is_none() && req.dns.is_none());
     }
 }

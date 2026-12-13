@@ -198,8 +198,18 @@ pub fn query_dns<C: Context>(
 pub struct SetStaticDnsParams {
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
-    #[arg(help = "help.arg.dns-servers")]
+    #[arg(
+        help = "help.arg.dns-servers",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<Vec<String>>", type_attributes(visit::input_wire))]
     pub servers: Option<Vec<String>>,
+    #[arg(long, help = "help.arg.clear-static-dns-servers")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    pub clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetStaticDnsParams);
@@ -207,7 +217,9 @@ rpc_toolkit::ts_export!(SetStaticDnsParams, namespaces = [""]);
 
 pub async fn set_static_dns(
     ctx: RpcContext,
-    SetStaticDnsParams { gateway, servers }: SetStaticDnsParams,
+    SetStaticDnsParams {
+        gateway, servers, ..
+    }: SetStaticDnsParams,
 ) -> Result<(), Error> {
     let interfaces = ctx.net_controller.net_iface.watcher.ip_info();
     let servers = validate_static_servers(servers, &interfaces)?;
@@ -2428,11 +2440,21 @@ mod tests {
         assert_eq!(params.gateway.as_str(), "eth0");
         assert_eq!(params.servers.unwrap(), ["192.0.2.53", "2001:db8::53"]);
         assert!(SetStaticDnsParams::try_parse_from(["set-static"]).is_err());
+        assert!(SetStaticDnsParams::try_parse_from(["set-static", "eth0"]).is_err());
+        assert!(
+            SetStaticDnsParams::try_parse_from(["set-static", "eth0", "1.1.1.1", "--clear"])
+                .is_err()
+        );
+        let cleared =
+            SetStaticDnsParams::try_parse_from(["set-static", "eth0", "--clear"]).unwrap();
+        assert_eq!(cleared.servers, None);
         assert_eq!(
-            SetStaticDnsParams::try_parse_from(["set-static", "eth0"])
-                .unwrap()
-                .servers,
-            None
+            serde_json::to_value(&cleared).unwrap(),
+            serde_json::json!({ "gateway": "eth0", "servers": null })
+        );
+        assert!(
+            serde_json::from_value::<SetStaticDnsParams>(serde_json::json!({ "gateway": "eth0" }))
+                .is_err()
         );
     }
 

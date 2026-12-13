@@ -36,9 +36,13 @@ pub const DEFAULT_WAN6_INTERFACE: &str = "wan6";
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Port<Id: Ord = ProfileId> {
+    #[serde(
+        deserialize_with = "Option::deserialize",
+        bound(deserialize = "Id: Deserialize<'de>")
+    )]
+    #[visit(input_wire = "Option<Id>", type_attributes(visit::input_wire))]
     pub profile: Option<Id>,
     /// Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
-    #[serde(default)]
     pub trunk: bool,
 }
 rpc_toolkit::reflect_ts!(impl [Id: Ord] for Port<Id> where [Option<Id>: rpc_toolkit::ts::TS]);
@@ -46,6 +50,9 @@ rpc_toolkit::reflect_ts!(impl [Id: Ord] for Port<Id> where [Option<Id>: rpc_tool
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Ethernet<Id: Ord = ProfileId> {
     pub wan_ipv6: bool,
+    /// Null on `set` removes the WAN interfaces and every WAN setting.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub wan_port: Option<String>,
     pub ports: BTreeMap<String, Port<Id>>,
 }
@@ -2862,5 +2869,25 @@ config zone
         )]);
         let changed = changed_vlan_ports(&requested, &old, &lookup).unwrap();
         assert_eq!(changed, HashSet::from(["eth0".to_string()]));
+    }
+
+    #[test]
+    fn set_request_requires_every_key() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<EthernetSetRequest>(v);
+        assert!(parse(serde_json::json!({ "wan_ipv6": false, "ports": {} })).is_err());
+        assert!(parse(serde_json::json!({
+            "wan_ipv6": false,
+            "wan_port": null,
+            "ports": { "eth0": { "profile": null } },
+        }))
+        .is_err());
+        let req = parse(serde_json::json!({
+            "wan_ipv6": false,
+            "wan_port": null,
+            "ports": { "eth0": { "profile": null, "trunk": false } },
+        }))
+        .unwrap();
+        assert!(req.ethernet.wan_port.is_none());
+        assert!(!req.preview);
     }
 }

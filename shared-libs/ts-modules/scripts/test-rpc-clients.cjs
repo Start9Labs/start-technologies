@@ -2413,6 +2413,7 @@ test('WRT mock mutations resolve nullable partial profile queries into full LAN 
     outbound: 'wan',
     lan_access: { other_profiles: [{ fullname: 'Existing', vlan_tag: null }] },
     wan_access: { blacklist: [] },
+    dns_override: [],
     access_to_new_profiles: false,
     owns_lan: false,
   }
@@ -2441,6 +2442,51 @@ test('WRT mock mutations resolve nullable partial profile queries into full LAN 
     }),
     /Profile not found/,
   )
+})
+
+test('WRT mock static WAN follows the IPv4 form validator before writing', async () => {
+  const { load } = harness(wrtMockOverrides())
+  const { MockApiService } = load(
+    'projects/start-wrt/web/src/app/services/api/mock-api.service.ts',
+  )
+  const { CustomValidators } = load(
+    'projects/start-wrt/web/src/app/utils/validators.ts',
+  )
+  const mock = Object.create(MockApiService.prototype)
+  mock.logActivity = () => {}
+  mock.mockWanIpv4 = { carrier: true, device: 'eth1' }
+  const config = {
+    mode: 'static',
+    address: '192.0.2.10',
+    netmask: '255.255.255.0',
+    gateway: '192.0.2.1',
+    username: null,
+    password: null,
+    device: null,
+  }
+  await mock.wanIpv4Set(config)
+  const value = '192.0.2.001'
+  assert.equal(CustomValidators.ipv4()({ value })?.ipv4, true)
+  await assert.rejects(
+    mock.wanIpv4Set({ ...config, gateway: value }),
+    error => error.code === 38,
+  )
+  assert.equal((await mock.wanIpv4Get()).gateway, config.gateway)
+  await mock.wanIpv4Set({ ...config, address: `${config.address}/+24` })
+})
+
+test('WRT static WAN keeps the selected prefix at both ends of the range', () => {
+  const { load } = harness(
+    new Map([
+      ['@angular/forms', {}],
+      ['src/app/i18n/validation-errors', { tpl: key => key }],
+    ]),
+  )
+  const { netmaskFromPrefix } = load(
+    'projects/start-wrt/web/src/app/routes/wan/routes/ipv4/utils.ts',
+  )
+  assert.equal(netmaskFromPrefix('/0'), '0.0.0.0')
+  assert.equal(netmaskFromPrefix('/32'), '255.255.255.255')
 })
 
 test('WRT recognises VPN peer rejections through shared RPC errors', () => {
@@ -2495,6 +2541,7 @@ for (const method of ['lanIpv4Set', 'profileUpdate']) {
       lan_access: 'ALL',
       wan_access: 'ALL',
       outbound: 'wan',
+      dns_override: [],
       access_to_new_profiles: true,
     }
     const guest = {

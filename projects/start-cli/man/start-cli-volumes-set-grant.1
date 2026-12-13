@@ -9,8 +9,18 @@ start\-cli\-volumes\-set\-grant \- Grant or revoke a package\*(Aqs access to a s
 Grant or revoke a package\*(Aqs access to a shared volume
 .SH OPTIONS
 .TP
-\fB\-\-readonly\fR
-Grant read\-only access
+\fB\-\-readonly\fR \fI<READONLY>\fR
+Whether the granted access is read\-only
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-\-revoke\fR
 Revoke the package\*(Aqs access

@@ -463,9 +463,17 @@ pub async fn add_key<C: LoginContext>(
         last_active: now,
         user_agent,
     };
+    let key = key.interned_der64();
     ctx.db()
         .mutate(|db| {
-            C::access_auth_keys(db).insert(&key.interned_der64(), &record)?;
+            let keys = C::access_auth_keys(db);
+            ensure_code!(
+                keys.as_idx(&key).is_none(),
+                ErrorKind::InvalidRequest,
+                "{}",
+                t!("auth.key-already-enrolled")
+            );
+            keys.insert(&key, &record)?;
             Ok(())
         })
         .await

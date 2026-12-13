@@ -14,7 +14,7 @@ use itertools::Itertools;
 use openssl::pkey::{PKey, Private};
 use openssl::x509::X509;
 use regex::Regex;
-use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::CryptoProvider;
@@ -497,9 +497,14 @@ pub fn acme_api<C: Context>() -> ParentHandler<C> {
             from_fn_async(init)
                 .with_metadata(EFFECT, Effect::Destructive.into())
                 .with_metadata("sync_db", Value::Bool(true))
+                .no_cli(),
+        )
+        .subcommand(
+            "init",
+            from_fn_async(cli_init)
+                .no_ts()
                 .no_display()
-                .with_about("about.setup-acme-certificate-acquisition")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.setup-acme-certificate-acquisition"),
         )
         .subcommand(
             "remove",
@@ -655,17 +660,57 @@ impl ValueParserFactory for AcmeProvider {
     }
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 pub struct InitAcmeParams {
-    #[arg(long, help = "help.arg.acme-provider")]
     pub provider: AcmeProvider,
-    #[arg(long, help = "help.arg.acme-contact")]
-    pub contact: Vec<String>,
+    /// Omitted keeps the stored contacts; `[]` clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<Vec<String>>,
 }
 
 rpc_toolkit::reflect_ts!(InitAcmeParams);
 rpc_toolkit::ts_export!(InitAcmeParams, namespaces = [""]);
+
+#[derive(Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CliInitAcmeParams {
+    #[arg(long, help = "help.arg.acme-provider")]
+    pub provider: AcmeProvider,
+    #[arg(long, help = "help.arg.acme-contact")]
+    pub contact: Vec<String>,
+    #[arg(long, conflicts_with = "contact", help = "help.arg.clear-acme-contact")]
+    pub clear_contact: bool,
+}
+
+impl From<CliInitAcmeParams> for InitAcmeParams {
+    fn from(
+        CliInitAcmeParams {
+            provider,
+            contact,
+            clear_contact,
+        }: CliInitAcmeParams,
+    ) -> Self {
+        Self {
+            provider,
+            contact: (clear_contact || !contact.is_empty()).then_some(contact),
+        }
+    }
+}
+
+async fn cli_init(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        ..
+    }: HandlerArgs<CliContext, CliInitAcmeParams>,
+) -> Result<(), Error> {
+    context
+        .call_fronted(parent_method, method, &InitAcmeParams::from(params))
+        .await
+}
 
 lazy_static::lazy_static! {
     static ref EMAIL_REGEX: Regex =
@@ -709,16 +754,29 @@ pub async fn init(
     InitAcmeParams { provider, contact }: InitAcmeParams,
 ) -> Result<(), Error> {
     let contact = contact
-        .into_iter()
-        .map(normalize_contact)
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|contact| {
+            contact
+                .into_iter()
+                .map(normalize_contact)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
     ctx.db
         .mutate(|db| {
-            db.as_public_mut()
+            let acme = db
+                .as_public_mut()
                 .as_server_info_mut()
                 .as_network_mut()
-                .as_acme_mut()
-                .insert(&provider, &AcmeSettings { contact })
+                .as_acme_mut();
+            let contact = match contact {
+                Some(contact) => contact,
+                None => acme
+                    .as_idx(&provider)
+                    .map(|settings| settings.as_contact().de())
+                    .transpose()?
+                    .unwrap_or_default(),
+            };
+            acme.insert(&provider, &AcmeSettings { contact })
         })
         .await
         .result?;
@@ -756,11 +814,45 @@ pub async fn remove(
 mod tests {
     use std::time::{Duration, SystemTime};
 
+    use clap::Parser;
     use instant_acme::{Error as AcmeError, Problem};
 
     use super::{
-        MAX_RETRY_AFTER, normalize_contact, retry_after_from_order_error, validate_contact,
+        CliInitAcmeParams, InitAcmeParams, MAX_RETRY_AFTER, normalize_contact,
+        retry_after_from_order_error, validate_contact,
     };
+
+    #[test]
+    fn init_cli_keeps_contacts_unless_given_or_cleared() {
+        let parse = |args: &[&str]| {
+            InitAcmeParams::from(
+                CliInitAcmeParams::try_parse_from(
+                    ["init", "--provider", "letsencrypt"]
+                        .into_iter()
+                        .chain(args.iter().copied()),
+                )
+                .unwrap(),
+            )
+            .contact
+        };
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--clear-contact"]), Some(Vec::new()));
+        assert_eq!(
+            parse(&["--contact", "a@example.com"]),
+            Some(vec!["a@example.com".to_owned()])
+        );
+        assert!(
+            CliInitAcmeParams::try_parse_from([
+                "init",
+                "--provider",
+                "letsencrypt",
+                "--contact",
+                "a@example.com",
+                "--clear-contact",
+            ])
+            .is_err()
+        );
+    }
 
     fn rate_limit(retry_after: Option<SystemTime>) -> AcmeError {
         AcmeError::RateLimited {

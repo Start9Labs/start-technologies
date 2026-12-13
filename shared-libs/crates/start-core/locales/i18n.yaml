@@ -617,25 +617,11 @@ about.rename-shared-volume:
   pl_PL: "Zmień nazwę współdzielonego woluminu"
 
 about.set-nut:
-  en_US: "Configure UPS monitoring with Network UPS Tools"
-  de_DE: "UPS-Überwachung mit Network UPS Tools konfigurieren"
-  es_ES: "Configurar la supervisión del SAI con Network UPS Tools"
-  fr_FR: "Configurer la surveillance de l'onduleur avec Network UPS Tools"
-  pl_PL: "Skonfiguruj monitorowanie UPS za pomocą Network UPS Tools"
-
-about.set-nut-client:
-  en_US: "Monitor a UPS served by another NUT server"
-  de_DE: "Eine von einem anderen NUT-Server bereitgestellte USV überwachen"
-  es_ES: "Supervisar un SAI servido por otro servidor NUT"
-  fr_FR: "Surveiller un onduleur servi par un autre serveur NUT"
-  pl_PL: "Monitoruj UPS udostępniany przez inny serwer NUT"
-
-about.set-nut-server:
-  en_US: "Monitor a UPS connected directly to this server"
-  de_DE: "Eine direkt an diesen Server angeschlossene USV überwachen"
-  es_ES: "Supervisar un SAI conectado directamente a este servidor"
-  fr_FR: "Surveiller un onduleur connecté directement à ce serveur"
-  pl_PL: "Monitoruj UPS podłączony bezpośrednio do tego serwera"
+  en_US: "Replace the UPS monitoring configuration (JSON on stdin)"
+  de_DE: "Konfiguration der USV-Überwachung ersetzen (JSON über stdin)"
+  es_ES: "Reemplazar la configuración de supervisión del SAI (JSON en stdin)"
+  fr_FR: "Remplacer la configuration de surveillance de l'onduleur (JSON sur stdin)"
+  pl_PL: "Zastąp konfigurację monitorowania UPS (JSON przez stdin)"
 
 about.set-shared-volume-grant:
   en_US: "Grant or revoke a package's access to a shared volume"
@@ -3040,6 +3026,14 @@ net.host.binding.reassign.server-ui-port:
   fr_FR: "Le port SSL de l'interface du serveur doit rester %{port}"
   pl_PL: "Port SSL interfejsu serwera musi pozostać ustawiony na %{port}"
 
+# net/vhost.rs
+net.vhost.passthrough-exists:
+  en_US: "A passthrough for %{hostname}:%{port} already exists; remove it first"
+  de_DE: "Ein Passthrough für %{hostname}:%{port} existiert bereits; entfernen Sie ihn zuerst"
+  es_ES: "Ya existe un passthrough para %{hostname}:%{port}; elimínelo primero"
+  fr_FR: "Un passthrough pour %{hostname}:%{port} existe déjà ; supprimez-le d'abord"
+  pl_PL: "Passthrough dla %{hostname}:%{port} już istnieje; najpierw go usuń"
+
 # net/ssl.rs
 net.ssl.unreachable:
   en_US: "unreachable"
@@ -3324,13 +3318,6 @@ nut.monitor-not-running:
   es_ES: "El monitor de apagado de NUT no está en ejecución. Compruebe la configuración de NUT y reinicie la monitorización."
   fr_FR: "Le moniteur d’arrêt NUT ne fonctionne pas. Vérifiez la configuration NUT et redémarrez la surveillance."
   pl_PL: "Monitor wyłączania NUT nie działa. Sprawdź konfigurację NUT i uruchom ponownie monitorowanie."
-
-nut.prompt-password:
-  en_US: "NUT Password: "
-  de_DE: "NUT-Passwort: "
-  es_ES: "Contraseña de NUT: "
-  fr_FR: "Mot de passe NUT : "
-  pl_PL: "Hasło NUT: "
 
 nut.scan-failed:
   en_US: "Could not scan for UPS devices: %{error}"
@@ -4103,6 +4090,13 @@ registry.package.index.dependency-metadata-mismatch:
   fr_FR: "discordance des métadonnées de dépendance : supprimez d'abord la version existante, puis ajoutez-la à nouveau"
   pl_PL: "niezgodność metadanych zależności: najpierw usuń istniejącą wersję, a następnie dodaj ponownie"
 
+registry.package.index.keystream-mismatch:
+  en_US: "s9pk encryption mismatch: remove the existing s9pk first, then re-add"
+  de_DE: "s9pk-Verschlüsselung stimmt nicht überein: vorhandenes s9pk zuerst entfernen, dann erneut hinzufügen"
+  es_ES: "discrepancia del cifrado del s9pk: elimine el s9pk existente primero, luego vuelva a agregarlo"
+  fr_FR: "discordance du chiffrement du s9pk : supprimez d'abord le s9pk existant, puis ajoutez-le à nouveau"
+  pl_PL: "niezgodność szyfrowania s9pk: najpierw usuń istniejący s9pk, a następnie dodaj ponownie"
+
 # registry/package/get.rs
 registry.package.get.version-not-found:
   en_US: "Could not find a version of %{id} that satisfies %{version}"
@@ -4125,6 +4119,13 @@ registry.package.signer.not-authorized:
   es_ES: "El firmante %{signer} no está autorizado para firmar %{id}"
   fr_FR: "Le signataire %{signer} n'est pas autorisé à signer pour %{id}"
   pl_PL: "Sygnatariusz %{signer} nie jest autoryzowany do podpisywania %{id}"
+
+registry.package.signer.versions-required:
+  en_US: "Signer %{signer} is not yet authorized for %{id}; specify the versions to authorize"
+  de_DE: "Unterzeichner %{signer} ist für %{id} noch nicht autorisiert; die zu autorisierenden Versionen angeben"
+  es_ES: "El firmante %{signer} aún no está autorizado para %{id}; especifique las versiones que se autorizan"
+  fr_FR: "Le signataire %{signer} n'est pas encore autorisé pour %{id} ; indiquez les versions à autoriser"
+  pl_PL: "Sygnatariusz %{signer} nie jest jeszcze autoryzowany dla %{id}; podaj wersje do autoryzacji"
 
 # registry/sync.rs
 registry.mirror.read-only:
@@ -5251,6 +5252,13 @@ auth.local-logout-unnecessary:
   fr_FR: "La déconnexion est inutile lorsque le cookie d'authentification local est utilisé."
   pl_PL: "Wylogowanie nie jest potrzebne podczas korzystania z lokalnego pliku cookie uwierzytelniania."
 
+auth.key-already-enrolled:
+  en_US: "This key is already enrolled"
+  de_DE: "Dieser Schlüssel ist bereits registriert"
+  es_ES: "Esta clave ya está registrada"
+  fr_FR: "Cette clé est déjà enregistrée"
+  pl_PL: "Ten klucz jest już zarejestrowany"
+
 tunnel.api.dns-record-exists:
   en_US: '%{name} already has a %{rtype} record with value %{value}'
   de_DE: '%{name} hat bereits einen %{rtype}-Eintrag mit dem Wert %{value}'
@@ -6127,11 +6135,11 @@ help.arg.max-proxy-conns-per-target:
   pl_PL: "Limit jednoczesnych połączeń proxy odwrotnego na cel; LRU usuwa po przekroczeniu"
 
 help.arg.merge:
-  en_US: "Merge with existing version range instead of replacing"
-  de_DE: "Mit vorhandenem Versionsbereich zusammenführen statt ersetzen"
-  es_ES: "Combinar con el rango de versiones existente en lugar de reemplazar"
-  fr_FR: "Fusionner avec la plage de versions existante au lieu de remplacer"
-  pl_PL: "Połącz z istniejącym zakresem wersji zamiast zastępować"
+  en_US: "Whether to merge the versions into the existing range instead of replacing it"
+  de_DE: "Ob die Versionen mit dem vorhandenen Bereich zusammengeführt werden, statt ihn zu ersetzen"
+  es_ES: "Si se combinan las versiones con el rango existente en lugar de reemplazarlo"
+  fr_FR: "Fusionner ou non les versions avec la plage existante au lieu de la remplacer"
+  pl_PL: "Czy połączyć wersje z istniejącym zakresem zamiast go zastępować"
 
 help.arg.metrics-after:
   en_US: "Start of time range (RFC 3339 timestamp)"
@@ -6252,41 +6260,6 @@ help.arg.nowait:
   fr_FR: "Renvoyer immédiatement au lieu d'attendre la fin de l'arrêt propre"
   pl_PL: "Zwróć natychmiast zamiast czekać na zakończenie kontrolowanego zamykania"
 
-help.arg.nut-bus:
-  en_US: "USB bus"
-  de_DE: "USB-Bus"
-  es_ES: "Bus USB"
-  fr_FR: "Bus USB"
-  pl_PL: "Magistrala USB"
-
-help.arg.nut-bus-port:
-  en_US: "USB port that pins a device without a serial number"
-  de_DE: "USB-Port, der ein Gerät ohne Seriennummer festlegt"
-  es_ES: "Puerto USB que fija un dispositivo sin número de serie"
-  fr_FR: "Port USB qui fixe un périphérique sans numéro de série"
-  pl_PL: "Port USB przypinający urządzenie bez numeru seryjnego"
-
-help.arg.nut-device-port:
-  en_US: "Device port, as reported by nut-scan"
-  de_DE: "Geräteport, wie von nut-scan gemeldet"
-  es_ES: "Puerto del dispositivo, tal como lo indica nut-scan"
-  fr_FR: "Port du périphérique, tel que signalé par nut-scan"
-  pl_PL: "Port urządzenia zgłoszony przez nut-scan"
-
-help.arg.nut-disabled:
-  en_US: "Store the settings without starting monitoring"
-  de_DE: "Die Einstellungen speichern, ohne die Überwachung zu starten"
-  es_ES: "Guardar la configuración sin iniciar la supervisión"
-  fr_FR: "Enregistrer les paramètres sans démarrer la surveillance"
-  pl_PL: "Zapisz ustawienia bez uruchamiania monitorowania"
-
-help.arg.nut-driver:
-  en_US: "NUT driver, as reported by nut-scan"
-  de_DE: "NUT-Treiber, wie von nut-scan gemeldet"
-  es_ES: "Controlador NUT, tal como lo indica nut-scan"
-  fr_FR: "Pilote NUT, tel que signalé par nut-scan"
-  pl_PL: "Sterownik NUT zgłoszony przez nut-scan"
-
 help.arg.nut-host:
   en_US: "NUT server hostname or IP address"
   de_DE: "Hostname oder IP-Adresse des NUT-Servers"
@@ -6294,75 +6267,12 @@ help.arg.nut-host:
   fr_FR: "Nom d'hôte ou adresse IP du serveur NUT"
   pl_PL: "Nazwa hosta lub adres IP serwera NUT"
 
-help.arg.nut-listen-all:
-  en_US: "Serve the UPS to other NUT clients on the network"
-  de_DE: "Die USV anderen NUT-Clients im Netzwerk bereitstellen"
-  es_ES: "Servir el SAI a otros clientes NUT de la red"
-  fr_FR: "Servir l'onduleur aux autres clients NUT du réseau"
-  pl_PL: "Udostępniaj UPS innym klientom NUT w sieci"
-
-help.arg.nut-monitor-username:
-  en_US: "Username for monitoring the remote UPS"
-  de_DE: "Benutzername für die Überwachung der entfernten USV"
-  es_ES: "Nombre de usuario para supervisar el SAI remoto"
-  fr_FR: "Nom d'utilisateur pour surveiller l'onduleur distant"
-  pl_PL: "Nazwa użytkownika do monitorowania zdalnego UPS"
-
 help.arg.nut-port:
   en_US: "NUT server port"
   de_DE: "Port des NUT-Servers"
   es_ES: "Puerto del servidor NUT"
   fr_FR: "Port du serveur NUT"
   pl_PL: "Port serwera NUT"
-
-help.arg.nut-product:
-  en_US: "UPS product name"
-  de_DE: "Produktname der USV"
-  es_ES: "Nombre del producto del SAI"
-  fr_FR: "Nom du produit de l'onduleur"
-  pl_PL: "Nazwa produktu UPS"
-
-help.arg.nut-product-id:
-  en_US: "USB product ID"
-  de_DE: "USB-Produkt-ID"
-  es_ES: "ID de producto USB"
-  fr_FR: "Identifiant produit USB"
-  pl_PL: "Identyfikator produktu USB"
-
-help.arg.nut-remote-username:
-  en_US: "Username remote NUT clients authenticate with"
-  de_DE: "Benutzername, mit dem sich entfernte NUT-Clients anmelden"
-  es_ES: "Nombre de usuario con el que se autentican los clientes NUT remotos"
-  fr_FR: "Nom d'utilisateur des clients NUT distants"
-  pl_PL: "Nazwa użytkownika zdalnych klientów NUT"
-
-help.arg.nut-serial:
-  en_US: "UPS serial number"
-  de_DE: "Seriennummer der USV"
-  es_ES: "Número de serie del SAI"
-  fr_FR: "Numéro de série de l'onduleur"
-  pl_PL: "Numer seryjny UPS"
-
-help.arg.nut-ups-name:
-  en_US: "UPS name on the NUT server"
-  de_DE: "USV-Name auf dem NUT-Server"
-  es_ES: "Nombre del SAI en el servidor NUT"
-  fr_FR: "Nom de l'onduleur sur le serveur NUT"
-  pl_PL: "Nazwa UPS na serwerze NUT"
-
-help.arg.nut-vendor:
-  en_US: "UPS vendor name"
-  de_DE: "Herstellername der USV"
-  es_ES: "Nombre del fabricante del SAI"
-  fr_FR: "Nom du fabricant de l'onduleur"
-  pl_PL: "Nazwa producenta UPS"
-
-help.arg.nut-vendor-id:
-  en_US: "USB vendor ID"
-  de_DE: "USB-Hersteller-ID"
-  es_ES: "ID de fabricante USB"
-  fr_FR: "Identifiant fabricant USB"
-  pl_PL: "Identyfikator producenta USB"
 
 help.arg.nvidia-container:
   en_US: "Enable NVIDIA container support"
@@ -6400,11 +6310,11 @@ help.arg.os-git-hash:
   pl_PL: "Commit Git użyty do zbudowania wydania systemu"
 
 help.arg.os-security:
-  en_US: "Mark the OS release as a security update"
-  de_DE: "Die OS-Version als Sicherheitsupdate markieren"
-  es_ES: "Marcar la versión del SO como actualización de seguridad"
-  fr_FR: "Marquer la version du système comme mise à jour de sécurité"
-  pl_PL: "Oznacz wydanie systemu jako aktualizację bezpieczeństwa"
+  en_US: "Whether the OS release is a security update"
+  de_DE: "Ob die OS-Version ein Sicherheitsupdate ist"
+  es_ES: "Si la versión del SO es una actualización de seguridad"
+  fr_FR: "Indique si la version du système est une mise à jour de sécurité"
+  pl_PL: "Czy wydanie systemu jest aktualizacją bezpieczeństwa"
 
 help.arg.os-version:
   en_US: "StartOS version number"
@@ -6604,11 +6514,11 @@ help.arg.shared-volume-disk-path:
   pl_PL: "Katalog na partycji, tworzony, jeśli nie istnieje"
 
 help.arg.shared-volume-grant-readonly:
-  en_US: "Grant read-only access"
-  de_DE: "Nur-Lese-Zugriff gewähren"
-  es_ES: "Conceder acceso de solo lectura"
-  fr_FR: "Accorder un accès en lecture seule"
-  pl_PL: "Przyznaj dostęp tylko do odczytu"
+  en_US: "Whether the granted access is read-only"
+  de_DE: "Ob der gewährte Zugriff nur lesend ist"
+  es_ES: "Si el acceso concedido es de solo lectura"
+  fr_FR: "Si l'accès accordé est en lecture seule"
+  pl_PL: "Czy przyznany dostęp jest tylko do odczytu"
 
 help.arg.shared-volume-grant-revoke:
   en_US: "Revoke the package's access"
@@ -7065,6 +6975,90 @@ help.arg.cifs-username:
   fr_FR: "Nom d'utilisateur d'authentification CIFS"
   pl_PL: "Nazwa użytkownika uwierzytelniania CIFS"
 
+help.arg.clear-acme-contact:
+  en_US: "Remove the authority's contact emails"
+  de_DE: "Die Kontakt-E-Mails der Zertifizierungsstelle entfernen"
+  es_ES: "Eliminar los correos de contacto de la autoridad"
+  fr_FR: "Supprimer les e-mails de contact de l'autorité"
+  pl_PL: "Usuń kontaktowe adresy e-mail urzędu certyfikacji"
+
+help.arg.clear-connected-registry-name:
+  en_US: "Show the registry's own name instead of a custom one"
+  de_DE: "Den eigenen Namen des Registrys statt eines benutzerdefinierten anzeigen"
+  es_ES: "Mostrar el nombre propio del registro en lugar de uno personalizado"
+  fr_FR: "Afficher le nom propre du registre au lieu d'un nom personnalisé"
+  pl_PL: "Pokazuj własną nazwę rejestru zamiast niestandardowej"
+
+help.arg.clear-default-outbound-gateway:
+  en_US: "Select the outbound gateway automatically"
+  de_DE: "Das ausgehende Gateway automatisch wählen"
+  es_ES: "Seleccionar automáticamente la puerta de enlace de salida"
+  fr_FR: "Sélectionner automatiquement la passerelle sortante"
+  pl_PL: "Wybieraj bramę wychodzącą automatycznie"
+
+help.arg.clear-domain-acme:
+  en_US: "Use the server's own root CA instead of an ACME provider"
+  de_DE: "Die eigene Stammzertifizierungsstelle des Servers statt eines ACME-Anbieters verwenden"
+  es_ES: "Usar la CA raíz propia del servidor en lugar de un proveedor ACME"
+  fr_FR: "Utiliser l'autorité racine du serveur au lieu d'un fournisseur ACME"
+  pl_PL: "Użyj własnego głównego urzędu certyfikacji serwera zamiast dostawcy ACME"
+
+help.arg.clear-echoip-urls:
+  en_US: "Remove every Echo IP service URL"
+  de_DE: "Alle Echo-IP-Dienst-URLs entfernen"
+  es_ES: "Eliminar todas las URL del servicio Echo IP"
+  fr_FR: "Supprimer toutes les URL du service Echo IP"
+  pl_PL: "Usuń wszystkie adresy URL usługi Echo IP"
+
+help.arg.clear-keyboard-keymap:
+  en_US: "Remove the console keymap"
+  de_DE: "Die Konsolen-Tastaturbelegung entfernen"
+  es_ES: "Eliminar el mapa de teclado de consola"
+  fr_FR: "Supprimer la disposition clavier de console"
+  pl_PL: "Usuń mapę klawiszy konsoli"
+
+help.arg.clear-keyboard-model:
+  en_US: "Remove the keyboard model"
+  de_DE: "Das Tastaturmodell entfernen"
+  es_ES: "Eliminar el modelo de teclado"
+  fr_FR: "Supprimer le modèle de clavier"
+  pl_PL: "Usuń model klawiatury"
+
+help.arg.clear-keyboard-options:
+  en_US: "Remove every additional keyboard option"
+  de_DE: "Alle zusätzlichen Tastaturoptionen entfernen"
+  es_ES: "Eliminar todas las opciones adicionales de teclado"
+  fr_FR: "Supprimer toutes les options de clavier supplémentaires"
+  pl_PL: "Usuń wszystkie dodatkowe opcje klawiatury"
+
+help.arg.clear-keyboard-variant:
+  en_US: "Remove the keyboard layout variant"
+  de_DE: "Die Tastaturbelegungsvariante entfernen"
+  es_ES: "Eliminar la variante de distribución de teclado"
+  fr_FR: "Supprimer la variante de disposition du clavier"
+  pl_PL: "Usuń wariant układu klawiatury"
+
+help.arg.clear-package-outbound-gateway:
+  en_US: "Use the server's default outbound gateway"
+  de_DE: "Das standardmäßige ausgehende Gateway des Servers verwenden"
+  es_ES: "Usar la puerta de enlace de salida predeterminada del servidor"
+  fr_FR: "Utiliser la passerelle sortante par défaut du serveur"
+  pl_PL: "Używaj domyślnej bramy wychodzącej serwera"
+
+help.arg.clear-smtp-password:
+  en_US: "Remove the stored SMTP password"
+  de_DE: "Das gespeicherte SMTP-Passwort entfernen"
+  es_ES: "Eliminar la contraseña SMTP guardada"
+  fr_FR: "Supprimer le mot de passe SMTP enregistré"
+  pl_PL: "Usuń zapisane hasło SMTP"
+
+help.arg.clear-static-dns-servers:
+  en_US: "Use the DNS servers the gateway provides"
+  de_DE: "Die vom Gateway bereitgestellten DNS-Server verwenden"
+  es_ES: "Usar los servidores DNS que proporciona la puerta de enlace"
+  fr_FR: "Utiliser les serveurs DNS fournis par la passerelle"
+  pl_PL: "Używaj serwerów DNS dostarczanych przez bramę"
+
 help.arg.registry-default-locale:
   en_US: "Locale the registry's own text falls back to, such as en_US"
   de_DE: "Gebietsschema, auf das die eigenen Texte des Registrys zurückfallen, z. B. en_US"
@@ -7106,6 +7100,20 @@ help.arg.clear-registry-icon:
   es_ES: "Eliminar el icono del registro"
   fr_FR: "Supprimer l'icône du registre"
   pl_PL: "Usuń ikonę rejestru"
+
+help.arg.clear-registry-trust-signers:
+  en_US: "Propose no signers for package trust"
+  de_DE: "Keine Signierer für Paketvertrauen vorschlagen"
+  es_ES: "No proponer firmantes para confiar en paquetes"
+  fr_FR: "Ne proposer aucun signataire pour la confiance des paquets"
+  pl_PL: "Nie proponuj żadnych podpisujących do zaufania pakietom"
+
+help.arg.clear-s9pk-readers:
+  en_US: "Remove every reader key from the private s9pk"
+  de_DE: "Alle Leserschlüssel vom privaten s9pk entfernen"
+  es_ES: "Eliminar todas las claves de lector del s9pk privado"
+  fr_FR: "Retirer toutes les clés de lecteur du s9pk privé"
+  pl_PL: "Usuń wszystkie klucze czytelników z prywatnego s9pk"
 
 help.arg.clear-wan-ip:
   en_US: "Remove the pinned WAN IP, falling back to the inherited one"
@@ -7192,11 +7200,11 @@ help.arg.echo-message:
   pl_PL: "Wiadomość do odesłania"
 
 help.arg.enable-zram:
-  en_US: "Enable zram"
-  de_DE: "Zram aktivieren"
-  es_ES: "Habilitar zram"
-  fr_FR: "Activer zram"
-  pl_PL: "Włącz zram"
+  en_US: "Whether zram compressed swap is on"
+  de_DE: "Ob komprimierter zram-Swap aktiv ist"
+  es_ES: "Si el intercambio comprimido zram está activo"
+  fr_FR: "Si le swap compressé zram est actif"
+  pl_PL: "Czy skompresowany swap zram jest włączony"
 
 help.arg.file-path:
   en_US: "Path to the file"
