@@ -790,7 +790,7 @@ pub async fn set_subnet_dns(
 pub struct SetSubnetWanParams {
     #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<Ipv4Addr>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
     wan_ip: Option<Ipv4Addr>,
     #[arg(long, help = "help.arg.clear-wan-ip")]
     #[serde(skip)]
@@ -831,7 +831,7 @@ pub struct SetSubnetIpv6Params {
     /// a /56 from Linode). `null` disables IPv6 on the subnet.
     #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<Ipv6Net>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<Ipv6Net>", type_attributes(visit::wire))]
     prefix: Option<Ipv6Net>,
     #[arg(long, help = "help.arg.clear-ipv6-prefix")]
     #[serde(skip)]
@@ -952,7 +952,7 @@ pub struct SetDeviceWanParams {
     ip: Ipv4Addr,
     #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<Ipv4Addr>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
     wan_ip: Option<Ipv4Addr>,
     #[arg(long, help = "help.arg.clear-wan-ip")]
     #[serde(skip)]
@@ -1343,10 +1343,13 @@ pub async fn add_forward(
         let disabled = peek.as_http_redirects().de()?.disabled;
         let public = crate::tunnel::redirect::public_ipv4s(&peek.as_gateways().de()?);
         if public.contains(&external_ip) && !disabled.contains(&external_ip) {
+            let command = format!("http-redirect set-enabled {external_ip} --enabled false");
             return Err(Error::new(
-                eyre!(
-                    "port 80 on {external_ip} is used by the HTTP→HTTPS redirect; disable it first (Settings → HTTP Redirect, or `http-redirect set-enabled {external_ip}`)"
-                ),
+                eyre!(t!(
+                    "tunnel.api.http-redirect-owns-port-80",
+                    ip = external_ip,
+                    command = command
+                )),
                 ErrorKind::InvalidRequest,
             ));
         }
@@ -1538,7 +1541,7 @@ pub struct UpdatePortForwardLabelParams {
     source: ForwardAddress,
     #[arg(required_unless_present = "clear", conflicts_with = "clear")]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     label: Option<String>,
     /// Label a single SNI route on `source`; omit to label the DNAT forward.
     #[arg(long)]
@@ -1845,6 +1848,7 @@ pub struct AddPinholeParams {
 rpc_toolkit::reflect_ts!(AddPinholeParams);
 rpc_toolkit::ts_export!(AddPinholeParams, namespaces = ["tunnel"]);
 
+/// An accepted creation finishes after its RPC caller disconnects.
 pub async fn add_pinhole(
     ctx: TunnelContext,
     AddPinholeParams {
@@ -1881,17 +1885,21 @@ pub async fn add_pinhole(
             ErrorKind::InvalidRequest,
         ));
     }
-    pinhole::add_pinhole(
-        &ctx,
-        gua,
-        external_port,
-        internal,
-        count,
-        label,
-        false,
-        Transport::default(),
-    )
+    tokio::spawn(async move {
+        pinhole::add_pinhole(
+            &ctx,
+            gua,
+            external_port,
+            internal,
+            count,
+            label,
+            false,
+            Transport::default(),
+        )
+        .await
+    })
     .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1928,7 +1936,7 @@ pub struct UpdatePinholeLabelParams {
     external_port: u16,
     #[arg(required_unless_present = "clear", conflicts_with = "clear")]
     #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     label: Option<String>,
     #[arg(skip)]
     #[serde(default)]

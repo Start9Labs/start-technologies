@@ -5265,6 +5265,13 @@ tunnel.api.endpoint-required:
   fr_FR: 'L’IP WAN %{wan_ip} n’est pas publique ; indiquez avec --endpoint <HOST> l’adresse utilisée par l’appareil pour joindre ce serveur de tunnel'
   pl_PL: 'Adres IP WAN %{wan_ip} nie jest publiczny; podaj za pomocą --endpoint <HOST> adres, którego urządzenie używa do połączenia z tym serwerem tunelu'
 
+tunnel.api.http-redirect-owns-port-80:
+  en_US: 'The HTTP→HTTPS redirect uses port 80 on %{ip}; disable it in Settings or run `%{command}`'
+  de_DE: 'Die HTTP→HTTPS-Weiterleitung verwendet Port 80 auf %{ip}; deaktivieren Sie sie in den Einstellungen oder führen Sie `%{command}` aus'
+  es_ES: 'La redirección HTTP→HTTPS usa el puerto 80 en %{ip}; desactívela en Ajustes o ejecute `%{command}`'
+  fr_FR: 'La redirection HTTP→HTTPS utilise le port 80 sur %{ip} ; désactivez-la dans les paramètres ou exécutez `%{command}`'
+  pl_PL: 'Przekierowanie HTTP→HTTPS używa portu 80 na %{ip}; wyłącz je w ustawieniach lub uruchom `%{command}`'
+
 tunnel.api.invalid-endpoint:
   en_US: 'Enter an IPv4 address, IPv6 address, or DNS name without a scheme, port, or path'
   de_DE: 'Geben Sie eine IPv4-Adresse, IPv6-Adresse oder einen DNS-Namen ohne Schema, Port oder Pfad ein'

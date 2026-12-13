@@ -12,6 +12,7 @@ const {
   BehaviorSubject,
   Observable,
   filter,
+  firstValueFrom,
   map,
   of,
   throwError,
@@ -1486,6 +1487,64 @@ test('StartOS generated UPS contracts preserve the selected USB location', () =>
     assert.equal(settings.device.bus, '001')
     assert.equal(settings.device.busPort, '003')
   }
+})
+
+test('Tunnel label schemas still accept an omitted DNAT hostname', () => {
+  const { load } = harness()
+  for (const file of ['tunnel/types.schemas.ts', 'rpc/tunnel.schemas.ts']) {
+    const { UpdatePortForwardLabelParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    const source = '203.0.113.10:443'
+    assert.equal(
+      UpdatePortForwardLabelParams.safeParse({ source }).success,
+      false,
+    )
+    const clear = UpdatePortForwardLabelParams.parse({ source, label: null })
+    assert.equal(clear.label, null)
+    assert.equal(clear.hostname, null)
+  }
+})
+
+test('Tunnel DNS mock rejects a duplicate until the live record is removed', async () => {
+  const { load } = harness()
+  const service = new (load(
+    'projects/start-tunnel/web/src/app/services/api/mock-api.service.ts',
+  ).MockApiService)()
+  const record = {
+    subnet: '10.59.1.0/24',
+    name: 'example.test',
+    type: 'AAAA',
+    value: '2001:db8::10',
+    ttl: 60,
+  }
+  const getRecords = async () => {
+    const { value } = await firstValueFrom(service.watchDb$())
+    return value.wg.subnets[record.subnet].dnsRecords
+  }
+
+  await service.rpc.dns.add(record)
+  await assert.rejects(
+    service.rpc.dns.add({
+      ...record,
+      name: 'EXAMPLE.test.',
+      value: '2001:0db8:0:0:0:0:0:10',
+      ttl: 300,
+    }),
+    /already has/,
+  )
+  assert.equal((await getRecords())[0].ttl, 60)
+
+  await service.rpc.dns.add({ ...record, value: '2001:db8::20' })
+  assert.equal((await getRecords()).length, 2)
+  await service.rpc.dns.remove({
+    subnet: record.subnet,
+    name: record.name,
+    type: record.type,
+  })
+  assert.equal((await getRecords()).length, 0)
+  await service.rpc.dns.add(record)
+  assert.equal((await getRecords()).length, 1)
 })
 
 test('StartOS trust mock rejects whole batches and imports the requested trust atomically', async () => {

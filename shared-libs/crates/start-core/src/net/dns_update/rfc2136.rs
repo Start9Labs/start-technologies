@@ -16,9 +16,7 @@
 //! no anti-replay state, so a captured signature replays within `TSIG_FUDGE`.
 //! That's bounded to records the sending device may already mutate and is
 //! idempotent (the client re-asserts every few minutes), so it's accepted as a
-//! limitation rather than tracked. Manual CRUD via [`DnsInjector::upsert`] /
-//! [`DnsInjector::delete`] is an admin path and bypasses both the authorizer and
-//! TSIG.
+//! limitation rather than tracked. Manual changes bypass authorization and TSIG.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -48,6 +46,10 @@ pub struct InjectedRecord {
 }
 
 impl InjectedRecord {
+    fn same_rdata(&self, other: &Self) -> bool {
+        self.rtype == other.rtype && self.rdata == other.rdata
+    }
+
     /// Render to the text form gateways persist and show; `source` is `None`
     /// for a manual record.
     pub fn to_parts(&self) -> (String, String, String, u32, Option<IpAddr>) {
@@ -249,9 +251,7 @@ impl DnsInjector {
     pub fn insert(&self, record: InjectedRecord) -> bool {
         let added = self.records.mutate(|RecordStore(m)| {
             let v = m.entry(LowerName::from(&record.name)).or_default();
-            if v.iter()
-                .any(|r| r.rtype == record.rtype && r.rdata == record.rdata)
-            {
+            if v.iter().any(|r| r.same_rdata(&record)) {
                 return false;
             }
             v.push(record);
@@ -387,7 +387,7 @@ impl DnsInjector {
                         };
                         let v = store.0.entry(key).or_default();
                         if !v.contains(&record) {
-                            v.retain(|r| !(r.rtype == record.rtype && r.rdata == record.rdata));
+                            v.retain(|r| !r.same_rdata(&record));
                             v.push(record);
                             changed = true;
                         }

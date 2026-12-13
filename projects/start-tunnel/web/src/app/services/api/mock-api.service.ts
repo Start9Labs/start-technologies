@@ -1,5 +1,5 @@
-import { inject, Injectable } from '@angular/core'
-import { defer, Observable, startWith, Subject, switchMap, tap } from 'rxjs'
+import { Injectable } from '@angular/core'
+import { defer, Observable, startWith, Subject, switchMap } from 'rxjs'
 import { Api, ApiClient, ApiService } from './api.service'
 import { DatabaseUpdate, pauseFor } from '@start9labs/shared'
 import {
@@ -8,16 +8,16 @@ import {
   T,
   tableTransport,
 } from '@start9labs/start-core'
-import { AuthService } from '../auth.service'
 import {
   AddOperation,
+  applyOperation,
+  Dump,
   Operation,
   PatchOp,
   RemoveOperation,
   ReplaceOperation,
   Revision,
 } from 'patch-db-client'
-import { toObservable } from '@angular/core/rxjs-interop'
 import { mockTunnelData, TunnelData } from '../patch-db/data-model'
 import { parseForwardKey } from '../../routes/home/routes/published-ports/utils'
 
@@ -25,9 +25,8 @@ import { parseForwardKey } from '../../routes/home/routes/published-ports/utils'
   providedIn: 'root',
 })
 export class MockApiService extends ApiService {
-  private readonly auth = inject(AuthService)
-  readonly mockWsSource$ = new Subject<Revision>()
-  sequence = 1
+  private readonly mockWsSource$ = new Subject<Revision>()
+  private snapshot: Dump<TunnelData> = { id: 1, value: mockTunnelData }
   private readonly handlers: RpcHandlers<Api> = {
     'auth.login': async params => {
       await pauseFor(1000)
@@ -167,16 +166,20 @@ export class MockApiService extends ApiService {
     'dns.add': async params => {
       await pauseFor(1000)
 
+      const name = dnsName(params.name)
+      const type = params.type.toUpperCase()
+      const value = dnsValue(type, params.value)
+      const records = this.snapshot.value.wg.subnets[params.subnet]?.dnsRecords
       if (
-        mockTunnelData.wg.subnets[params.subnet]?.dnsRecords.some(
+        records?.some(
           r =>
-            r.name === params.name &&
-            r.type === params.type &&
-            r.value === params.value,
+            dnsName(r.name) === name &&
+            r.type === type &&
+            dnsValue(type, r.value) === value,
         )
       ) {
         throw new Error(
-          `${params.name} already has a ${params.type} record with value ${params.value}`,
+          `${params.name} already has a ${type} record with value ${params.value}`,
         )
       }
 
@@ -184,13 +187,7 @@ export class MockApiService extends ApiService {
         {
           op: PatchOp.ADD,
           path: `/wg/subnets/${replaceSlashes(params.subnet)}/dnsRecords/-`,
-          value: {
-            name: params.name,
-            type: params.type,
-            value: params.value,
-            ttl: params.ttl ?? 300,
-            source: null,
-          },
+          value: { name, type, value, ttl: params.ttl ?? 300, source: null },
         },
       ]
       this.mockRevision(patch)
@@ -200,20 +197,22 @@ export class MockApiService extends ApiService {
     'dns.remove': async params => {
       await pauseFor(1000)
 
-      const subnet = replaceSlashes(params.subnet)
-      const index = mockTunnelData.wg.subnets[
-        params.subnet
-      ]?.dnsRecords.findIndex(
-        r => r.name === params.name && (!params.type || r.type === params.type),
+      const records = this.snapshot.value.wg.subnets[params.subnet]?.dnsRecords
+      if (!records) return null
+
+      const name = dnsName(params.name)
+      const type = params.type?.toUpperCase()
+      const remaining = records.filter(
+        r => dnsName(r.name) !== name || (type && r.type !== type),
       )
-      if (index !== undefined && index >= 0) {
-        const patch: RemoveOperation[] = [
+      if (remaining.length !== records.length) {
+        this.mockRevision([
           {
-            op: PatchOp.REMOVE,
-            path: `/wg/subnets/${subnet}/dnsRecords/${index}`,
+            op: PatchOp.REPLACE,
+            path: `/wg/subnets/${replaceSlashes(params.subnet)}/dnsRecords`,
+            value: remaining,
           },
-        ]
-        this.mockRevision(patch)
+        ])
       }
 
       return null
@@ -223,8 +222,7 @@ export class MockApiService extends ApiService {
 
       // The external IP is fixed server-side to the target device's WAN.
       const source = `${this.deviceWan(params.target)}:${params.externalPort}`
-      const forwards = mockTunnelData.portForwards
-      const existing = forwards[source]
+      const existing = this.snapshot.value.portForwards[source]
 
       if (params.sni?.length) {
         const routes: { [hostname: string]: T.Tunnel.SniRoute } =
@@ -244,7 +242,6 @@ export class MockApiService extends ApiService {
           routes,
           fallback: null,
         }
-        forwards[source] = value
         this.mockRevision([
           {
             op: existing ? PatchOp.REPLACE : PatchOp.ADD,
@@ -261,7 +258,6 @@ export class MockApiService extends ApiService {
           count: params.count ?? 1,
           auto: false,
         }
-        forwards[source] = value
         this.mockRevision([
           {
             op: existing ? PatchOp.REPLACE : PatchOp.ADD,
@@ -276,12 +272,11 @@ export class MockApiService extends ApiService {
     'port-forward.update-label': async params => {
       await pauseFor(1000)
 
-      const entry = mockTunnelData.portForwards[params.source]
+      const entry = this.snapshot.value.portForwards[params.source]
       if (!entry) return null
 
       if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.label = params.label ?? null
+        if (!entry.routes[params.hostname]) return null
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -290,7 +285,6 @@ export class MockApiService extends ApiService {
           },
         ])
       } else if (entry.kind === 'dnat') {
-        entry.label = params.label ?? null
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -305,12 +299,11 @@ export class MockApiService extends ApiService {
     'port-forward.set-enabled': async params => {
       await pauseFor(1000)
 
-      const entry = mockTunnelData.portForwards[params.source]
+      const entry = this.snapshot.value.portForwards[params.source]
       if (!entry) return null
 
       if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.enabled = params.enabled
+        if (!entry.routes[params.hostname]) return null
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -319,7 +312,6 @@ export class MockApiService extends ApiService {
           },
         ])
       } else if (entry.kind === 'dnat') {
-        entry.enabled = params.enabled
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -334,43 +326,35 @@ export class MockApiService extends ApiService {
     'port-forward.remove': async params => {
       await pauseFor(1000)
 
-      const entry = mockTunnelData.portForwards[params.source]
+      const entry = this.snapshot.value.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        delete entry.routes[params.hostname]
-
-        if (Object.keys(entry.routes).length) {
-          this.mockRevision([
-            {
-              op: PatchOp.REMOVE,
-              path: `/portForwards/${params.source}/routes/${params.hostname}`,
-            },
-          ])
-        } else {
-          delete mockTunnelData.portForwards[params.source]
-          this.mockRevision([
-            { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
-          ])
-        }
-      } else {
-        delete mockTunnelData.portForwards[params.source]
-        this.mockRevision([
-          { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
-        ])
-      }
+      const path = `/portForwards/${params.source}`
+      const { hostname } = params
+      this.mockRevision([
+        {
+          op: PatchOp.REMOVE,
+          path:
+            hostname &&
+            entry.kind === 'sni' &&
+            Object.keys(entry.routes).some(route => route !== hostname)
+              ? `${path}/routes/${hostname}`
+              : path,
+        },
+      ])
 
       return null
     },
     'pinhole.add': async params => {
       await pauseFor(1000)
 
-      const key = `[${params.gua}]:${params.externalPort}`
-      if (mockTunnelData.pinholes6[key]) {
+      const [existing] = this.pinholeKeys(params)
+      if (existing) {
         throw new Error(
-          `A pinhole at ${key} already exists; remove it before adding it again`,
+          `A pinhole at ${existing} already exists; remove it before adding it again`,
         )
       }
+      const key = `[${params.gua}]:${params.externalPort}`
       const value: T.Tunnel.Pinhole = {
         label: params.label || null,
         enabled: true,
@@ -378,7 +362,6 @@ export class MockApiService extends ApiService {
         internalPort: params.internalPort ?? null,
         auto: false,
       }
-      mockTunnelData.pinholes6[key] = value
       this.mockRevision([{ op: PatchOp.ADD, path: `/pinholes6/${key}`, value }])
 
       return null
@@ -386,8 +369,7 @@ export class MockApiService extends ApiService {
     'pinhole.update-label': async params => {
       await pauseFor(1000)
 
-      for (const key of pinholeKeys(params)) {
-        mockTunnelData.pinholes6[key]!.label = params.label ?? null
+      for (const key of this.pinholeKeys(params)) {
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -402,8 +384,7 @@ export class MockApiService extends ApiService {
     'pinhole.set-enabled': async params => {
       await pauseFor(1000)
 
-      for (const key of pinholeKeys(params)) {
-        mockTunnelData.pinholes6[key]!.enabled = params.enabled
+      for (const key of this.pinholeKeys(params)) {
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -418,8 +399,7 @@ export class MockApiService extends ApiService {
     'pinhole.remove': async params => {
       await pauseFor(1000)
 
-      for (const key of pinholeKeys(params)) {
-        delete mockTunnelData.pinholes6[key]
+      for (const key of this.pinholeKeys(params)) {
         this.mockRevision([{ op: PatchOp.REMOVE, path: `/pinholes6/${key}` }])
       }
 
@@ -428,19 +408,18 @@ export class MockApiService extends ApiService {
     'http-redirect.set-enabled': async params => {
       await pauseFor(1000)
 
-      const disabled = new Set(mockTunnelData.httpRedirects.disabled)
+      const disabled = new Set(this.snapshot.value.httpRedirects.disabled)
       if (params.enabled) {
         disabled.delete(params.ip)
       } else {
         disabled.add(params.ip)
       }
-      mockTunnelData.httpRedirects.disabled = [...disabled]
 
       const patch: ReplaceOperation<string[]>[] = [
         {
           op: PatchOp.REPLACE,
           path: `/httpRedirects/disabled`,
-          value: mockTunnelData.httpRedirects.disabled,
+          value: [...disabled],
         },
       ]
       this.mockRevision(patch)
@@ -482,36 +461,22 @@ export class MockApiService extends ApiService {
       }
     },
     'subnet.add': async params =>
-      params.subnet in mockTunnelData.wg.subnets
+      params.subnet in this.snapshot.value.wg.subnets
         ? this.editSubnet(params)
         : this.addSubnet(params),
     'device.add': async params =>
       params.ip != null &&
-      params.ip in (mockTunnelData.wg.subnets[params.subnet]?.clients ?? {})
+      params.ip in (this.snapshot.value.wg.subnets[params.subnet]?.clients ?? {})
         ? this.editDevice(params as T.Tunnel.AddDeviceParams)
         : this.addDevice(params as T.Tunnel.AddDeviceParams),
   }
   readonly rpc = createRpcClient<ApiClient>(tableTransport<Api>(this.handlers))
 
-  constructor() {
-    super()
-    toObservable(this.auth.authenticated)
-      .pipe(
-        tap(() => {
-          this.sequence = 1
-        }),
-      )
-      .subscribe()
-  }
-
   override watchDb$(): Observable<DatabaseUpdate<TunnelData>> {
     return defer(() => pauseFor(1000)).pipe(
       switchMap(() =>
         this.mockWsSource$.pipe(
-          startWith<DatabaseUpdate<TunnelData>>({
-            id: 1,
-            value: mockTunnelData,
-          }),
+          startWith<DatabaseUpdate<TunnelData>>(this.snapshot),
         ),
       ),
     )
@@ -525,7 +490,7 @@ export class MockApiService extends ApiService {
   /** The WAN IP a device's traffic egresses (device override > subnet > default). */
   private deviceWan(target: string): string {
     const ip = target.split(':')[0] ?? ''
-    for (const subnet of Object.values(mockTunnelData.wg.subnets)) {
+    for (const subnet of Object.values(this.snapshot.value.wg.subnets)) {
       const client = subnet.clients[ip]
       if (client) return client.wanIp ?? subnet.wanIp ?? this.defaultWan()
     }
@@ -533,17 +498,17 @@ export class MockApiService extends ApiService {
   }
 
   private defaultWan(): string {
-    const gw = Object.values(mockTunnelData.gateways)[0]
+    const gw = Object.values(this.snapshot.value.gateways)[0]
     return gw?.ipInfo?.subnets[0]?.split('/')[0] ?? '0.0.0.0'
   }
 
-  private async mockRevision<T>(patch: Operation<T>[]): Promise<void> {
-    const revision = {
-      id: ++this.sequence,
-      patch,
-    }
-    this.mockWsSource$.next(revision)
+  private mockRevision<T>(patch: Operation<T>[]): void {
+    const next = { ...this.snapshot, id: this.snapshot.id + 1 }
+    for (const operation of patch) applyOperation(next, operation)
+    this.snapshot = next
+    this.mockWsSource$.next({ id: next.id, patch })
   }
+
   private async addSubnet(
     params: T.Tunnel.SubnetParams & T.Tunnel.AddSubnetParams,
   ) {
@@ -619,19 +584,30 @@ export class MockApiService extends ApiService {
 
     return null
   }
+
+  private pinholeKeys(params: T.Tunnel.RemovePinholeParamsInput): string[] {
+    const selected = new Set([params.transport ?? ['tcp', 'udp']].flat())
+    return Object.keys(this.snapshot.value.pinholes6).filter(key => {
+      const { address, transport } = parseForwardKey(key)
+      return (
+        address === `[${params.gua}]:${params.externalPort}` &&
+        ((selected.has('tcp') && selected.has('udp')) ||
+          (selected.size === transport.length &&
+            transport.every(p => selected.has(p))))
+      )
+    })
+  }
 }
 
-function pinholeKeys(params: T.Tunnel.RemovePinholeParamsInput): string[] {
-  const selected = new Set([params.transport ?? ['tcp', 'udp']].flat())
-  return Object.keys(mockTunnelData.pinholes6).filter(key => {
-    const { address, transport } = parseForwardKey(key)
-    return (
-      address === `[${params.gua}]:${params.externalPort}` &&
-      ((selected.has('tcp') && selected.has('udp')) ||
-        (selected.size === transport.length &&
-          transport.every(p => selected.has(p))))
-    )
-  })
+function dnsName(name: string): string {
+  return name.replace(/\.$/, '').toLowerCase()
+}
+
+function dnsValue(type: string, value: string): string {
+  if (type === 'AAAA') {
+    return new URL(`http://[${value}]/`).hostname.slice(1, -1)
+  }
+  return type === 'CNAME' ? dnsName(value) : value
 }
 
 function replaceSlashes(val: string) {

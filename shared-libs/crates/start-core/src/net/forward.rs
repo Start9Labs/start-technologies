@@ -491,10 +491,7 @@ async fn remove_stale_forward_rules() -> Result<(), Error> {
 /// (needed for the mark-restore rule, which must precede the set-mark rules).
 /// Callers must use nft's printed form for no-op detection.
 ///
-/// Lock-free: the only failure is a stale handle — a concurrent reconcile of
-/// the *same* comment replaced the rule between our list and delete. Benign (nft
-/// commits atomically), so we warn, re-read, and retry to convergence. Only
-/// arises for callers without a single-writer guarantee (e.g. tunnel masq).
+/// Retries stale rule handles from concurrent reconciliation.
 pub async fn nft_rule(
     chain: &str,
     comment: &str,
@@ -517,6 +514,21 @@ pub async fn nft_rule_v6(
     nft_rule_family("ip6", chain, comment, undo, prepend, rule).await
 }
 
+pub(crate) struct NftChainRule<'a> {
+    pub chain: &'a str,
+    /// None removes the rules carrying the selected comment in this chain.
+    pub body: Option<&'a str>,
+    pub prepend: bool,
+}
+
+/// Reconciles one comment across distinct IPv6 chains in a single transaction.
+pub(crate) async fn nft_rules_v6(
+    comment: &str,
+    rules: &[NftChainRule<'_>],
+) -> Result<(), Error> {
+    nft_rules_family("ip6", comment, rules).await
+}
+
 async fn nft_rule_family(
     family: &str,
     chain: &str,
@@ -525,40 +537,56 @@ async fn nft_rule_family(
     prepend: bool,
     rule: &str,
 ) -> Result<(), Error> {
+    nft_rules_family(
+        family,
+        comment,
+        &[NftChainRule {
+            chain,
+            body: (!undo).then_some(rule),
+            prepend,
+        }],
+    )
+    .await
+}
+
+async fn nft_rules_family(
+    family: &str,
+    comment: &str,
+    rules: &[NftChainRule<'_>],
+) -> Result<(), Error> {
     nft_ensure_base().await?;
 
     const MAX_ATTEMPTS: usize = 5;
     let mut last_err = None;
     for attempt in 1..=MAX_ATTEMPTS {
-        let existing = nft_rules_with_comment(family, chain, comment).await;
-
-        if undo {
-            if existing.is_empty() {
-                return Ok(());
-            }
-        } else if let [(_, body)] = existing.as_slice() {
-            if body == rule {
-                return Ok(());
-            }
-        }
-
-        // Drop every prior copy, then add the desired rule, in one transaction:
-        // no window where the rule is missing or duplicated.
         let mut script = String::new();
-        for (handle, _) in &existing {
-            writeln!(
-                script,
-                "delete rule {family} startos {chain} handle {handle}"
-            )
-            .unwrap();
-        }
-        if !undo {
-            let verb = if prepend { "insert" } else { "add" };
-            writeln!(
-                script,
-                "{verb} rule {family} startos {chain} {rule} comment \"{comment}\""
-            )
-            .unwrap();
+        for &NftChainRule {
+            chain,
+            body,
+            prepend,
+        } in rules
+        {
+            let existing = nft_rules_with_comment(family, chain, comment).await;
+            if let (Some(rule), [(_, current)]) = (body, existing.as_slice())
+                && current == rule
+            {
+                continue;
+            }
+            for (handle, _) in &existing {
+                writeln!(
+                    script,
+                    "delete rule {family} startos {chain} handle {handle}"
+                )
+                .unwrap();
+            }
+            if let Some(rule) = body {
+                let verb = if prepend { "insert" } else { "add" };
+                writeln!(
+                    script,
+                    "{verb} rule {family} startos {chain} {rule} comment \"{comment}\""
+                )
+                .unwrap();
+            }
         }
         if script.is_empty() {
             return Ok(());
@@ -566,11 +594,9 @@ async fn nft_rule_family(
 
         match nft_apply_script(&script).await {
             Ok(_) => return Ok(()),
-            // Stale handle: a concurrent reconcile won the race; re-read and
-            // retry. Any other error is real and surfaces immediately.
             Err(e) if e.source.to_string().contains("No such file or directory") => {
                 tracing::warn!(
-                    "nft_rule {chain}/{comment}: stale handle on attempt {attempt}/{MAX_ATTEMPTS}"
+                    "nft_rules {family}/{comment}: stale handle on attempt {attempt}/{MAX_ATTEMPTS}"
                 );
                 last_err = Some(e);
             }
