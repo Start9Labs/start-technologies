@@ -47,6 +47,11 @@ const root = ${JSON.stringify(f.root)}
 const args = process.argv.slice(2).filter(arg => !arg.startsWith('--registry='))
 const command = args.slice(0, 4).join(' ')
 const option = name => args.find(arg => arg.startsWith('--' + name + '='))?.split('=')[1]
+const legacy = process.env.SECURITY_CLI === 'legacy'
+if (command === 'registry os version add' && args[4] === '--help') {
+  if (process.env.SECURITY_CLI !== 'unsupported') console.log(legacy ? '--security' : '--security <SECURITY>')
+  process.exit(0)
+}
 // Legs index their files concurrently.
 const lock = root + '/registry.lock'
 for (;;) {
@@ -66,25 +71,28 @@ try {
   } else if (command === 'registry os version add') {
     const hash = args.indexOf('--git-hash')
     const security = args.indexOf('--security')
-    const [version] = args
-      .slice(4)
-      .filter(
-        (arg, i, all) =>
-          !arg.startsWith('--') && !['--git-hash', '--security'].includes(all[i - 1]),
+    const valueGiven = ['true', 'false'].includes(args[security + 1])
+    if (security !== -1 && (legacy ? valueGiven : !valueGiven)) {
+      status = 2
+    } else {
+      const [version] = args.slice(4).filter(
+        (arg, i, all) => !arg.startsWith('--') && all[i - 1] !== '--git-hash'
+          && (legacy || all[i - 1] !== '--security'),
       )
-    const stored = state.versions[version] ?? {
-      iso: {},
-      img: {},
-      squashfs: {},
-      gitHash: null,
-      security: false,
+      const stored = state.versions[version] ?? {
+        iso: {},
+        img: {},
+        squashfs: {},
+        gitHash: null,
+        security: false,
+      }
+      state.versions[version] = {
+        ...stored,
+        gitHash: hash === -1 ? stored.gitHash : args[hash + 1],
+        security: legacy ? security !== -1 : security === -1 ? stored.security : args[security + 1] === 'true',
+      }
+      save()
     }
-    state.versions[version] = {
-      ...stored,
-      gitHash: hash === -1 ? stored.gitHash : args[hash + 1],
-      security: security === -1 ? stored.security : args[security + 1] === 'true',
-    }
-    save()
   } else if (command === 'registry os asset add') {
     const failures = Number(readFileSync(root + '/add-failures', 'utf8'))
     const version = state.versions[option('version')]
@@ -209,7 +217,10 @@ for (const [name, registered, wiped] of [
     const assets = {
       iso: { [PLATFORM]: { urls: ['https://cdn.example/old.iso'] } },
     }
-    const f = deployFixture(t, index({ [VERSION]: entry(registered, assets) }))
+    const f = deployFixture(
+      t,
+      index({ [VERSION]: { ...entry(registered, assets), security: true } }),
+    )
     f.write(
       'runner/release-notes.json',
       JSON.stringify({ releaseNotes: 'Notes.' }),
@@ -223,7 +234,33 @@ for (const [name, registered, wiped] of [
     assert.equal(removed, wiped)
     const version = f.registry().versions[VERSION]
     assert.equal(version.gitHash, SHA)
+    assert.equal(version.security, false)
     assert.deepEqual(version.iso, wiped ? {} : assets.iso)
+  })
+}
+
+for (const cli of ['legacy', 'unsupported']) {
+  test(`deploy-prepare: security publication with the ${cli} CLI`, t => {
+    const previous = index({ [VERSION]: entry(OTHER) })
+    const f = deployFixture(t, previous)
+    f.write(
+      'runner/release-notes.json',
+      JSON.stringify({ releaseNotes: 'Notes.' }),
+    )
+    f.write('runner/release-security', 'true\n')
+    const result = f.run(register, {
+      RUNNER_TEMP: join(f.root, 'runner'),
+      SECURITY_CLI: cli,
+    })
+    if (cli === 'legacy') {
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(f.registry().versions[VERSION].gitHash, SHA)
+      assert.equal(f.registry().versions[VERSION].security, true)
+    } else {
+      assert.notEqual(result.status, 0)
+      assert.deepEqual(f.calls(), [])
+      assert.deepEqual(f.registry(), previous)
+    }
   })
 }
 

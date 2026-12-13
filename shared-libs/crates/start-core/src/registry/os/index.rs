@@ -57,15 +57,56 @@ pub struct OsVersionInfo {
 
 impl OsVersionInfo {
     pub(crate) fn require_git_hash(&self, expected: &GitHash) -> Result<(), Error> {
+        self.require_build(Some(expected))
+    }
+
+    pub(super) fn require_build(&self, expected: Option<&GitHash>) -> Result<(), Error> {
         ensure_code!(
-            self.git_hash.as_ref() == Some(expected),
+            self.git_hash.as_ref() == expected,
             ErrorKind::InvalidRequest,
             "{}",
             t!("registry.os.commit-changed")
         );
         Ok(())
     }
+
+    pub(super) fn update_release_metadata(
+        &mut self,
+        release_notes: Option<LocaleString>,
+        source_version: Option<VersionRange>,
+        git_hash: Option<GitHash>,
+        expected_git_hash: Option<GitHash>,
+        security: Option<bool>,
+    ) -> Result<(), Error> {
+        if let Some(expected) = expected_git_hash {
+            self.require_git_hash(&expected)?;
+        }
+        if let Some(release_notes) = release_notes {
+            self.release_notes = release_notes;
+        }
+        if let Some(source_version) = source_version {
+            self.source_version = source_version;
+        }
+        if let Some(git_hash) = git_hash {
+            self.git_hash = Some(git_hash);
+        }
+        if let Some(security) = security {
+            self.security = security;
+        }
+        Ok(())
+    }
 }
+
+/// Provenance required of an indexed image build.
+#[derive(Clone, Debug, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct OsVersionBuild {
+    /// Null requires an unrecorded commit.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub git_hash: Option<GitHash>,
+}
+
+rpc_toolkit::reflect_ts!(OsVersionBuild);
 
 rpc_toolkit::reflect_ts!(OsVersionInfo);
 rpc_toolkit::ts_export!(OsVersionInfo, namespaces = [""]);

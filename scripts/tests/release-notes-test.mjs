@@ -1330,6 +1330,7 @@ start-cli() {
         '-c',
         `start-cli() {
   if [ "$3 $4" = 'os index' ]; then printf '{"versions":{}}'; return; fi
+  if [ "$5" = --help ]; then printf '%s\\n' '--security <SECURITY>'; return; fi
   printf '%s\\0' "$@" > "${capture}"
 }\n${shell}`,
       ],

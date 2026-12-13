@@ -1012,7 +1012,9 @@ Over RPC, pass `null` in the setter's `defaultLocale` field to clear it; a value
 
 Select which existing signers the registry offers to StartOS servers for package trust. Supply either signer IDs or `--clear`, but not both.
 
-- `--clear` — Offer no signers See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
+- `--clear` — Offer no signers
+
+See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
 
 ### Registry Admin Management
 
@@ -1069,10 +1071,13 @@ List all packages and categories.
 
 ### `start-cli registry package add <FILE>`
 
-Add a package to the registry from a local s9pk file.
+Add a package to the registry from a local s9pk file. Re-adding the same s9pk appends URLs; use `remove-mirror` to remove an old URL.
 
 - `--url <URL>` — URL of the package
 - `--no-verify` — Skip signature verification
+- `--private` — Index an encrypted s9pk
+- `--reader <KEY>` — Replace the reader list with the supplied keys (repeatable; requires `--private`)
+- `--clear-readers` — Clear the reader list (requires `--private`)
 
 ### `start-cli registry package remove <ID> <VERSION>`
 
@@ -1175,7 +1180,10 @@ List all OS versions.
 
 ### `start-cli registry os version add <VERSION> <RELEASE_NOTES> <SOURCE_VERSION>`
 
-Register a new OS version.
+Register an OS version or update its release metadata. Re-registering keeps its existing assets and leaves the recorded commit and security flag unchanged unless supplied.
+
+- `--git-hash <GIT_HASH>` — Commit that produced the images
+- `--security <true|false>` — Whether the release includes security fixes
 
 ### `start-cli registry os version get`
 

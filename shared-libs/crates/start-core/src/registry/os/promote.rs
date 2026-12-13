@@ -7,7 +7,7 @@ use url::Url;
 use crate::context::CliContext;
 use crate::prelude::*;
 use crate::registry::os::SIG_CONTEXT;
-use crate::registry::os::index::OsIndex;
+use crate::registry::os::index::{OsIndex, OsVersionBuild};
 use crate::registry::os::version::AddVersionParams;
 use crate::registry::package::promote::{call_registry, resolve_registry_url};
 use crate::s9pk::git_hash::GitHash;
@@ -64,38 +64,26 @@ pub async fn cli_os_promote(
         version_info.require_git_hash(&expected)?;
     }
 
+    let expected_build = OsVersionBuild {
+        git_hash: version_info.git_hash.clone(),
+    };
+    let mut publication = AddVersionParams::from_info(version.clone(), version_info);
+    publication.expected_build = Some(expected_build.clone());
     call_registry(
         &ctx,
         to_url.clone(),
         "os.version.add",
-        to_value(&AddVersionParams::from_info(version.clone(), version_info))?,
+        to_value(&publication)?,
     )
     .await?;
 
-    promote_assets(
-        &ctx,
-        &to_url,
-        &version,
-        &version_info.iso,
-        "os.asset.add.iso",
-    )
-    .await?;
-    promote_assets(
-        &ctx,
-        &to_url,
-        &version,
-        &version_info.squashfs,
-        "os.asset.add.squashfs",
-    )
-    .await?;
-    promote_assets(
-        &ctx,
-        &to_url,
-        &version,
-        &version_info.img,
-        "os.asset.add.img",
-    )
-    .await?;
+    for (method, assets) in [
+        ("os.asset.add.iso", &version_info.iso),
+        ("os.asset.add.squashfs", &version_info.squashfs),
+        ("os.asset.add.img", &version_info.img),
+    ] {
+        promote_assets(&ctx, &to_url, &version, assets, method, &expected_build).await?;
+    }
 
     Ok(())
 }
@@ -134,6 +122,7 @@ async fn promote_assets(
         crate::registry::asset::RegistryAsset<Blake3Commitment>,
     >,
     method: &str,
+    expected_build: &OsVersionBuild,
 ) -> Result<(), Error> {
     for (platform, asset) in assets {
         let commitment = &asset.commitment;
@@ -154,6 +143,7 @@ async fn promote_assets(
                     "signature": signature,
                     "signatures": &asset.signatures,
                     "commitment": commitment,
+                    "expectedBuild": expected_build,
                 }),
             )
             .await?;

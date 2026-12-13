@@ -14,7 +14,7 @@ use crate::context::CliContext;
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfo;
-use crate::registry::os::index::OsVersionInfo;
+use crate::registry::os::index::{OsVersionBuild, OsVersionInfo};
 use crate::registry::upstream::WRITES_INDEX;
 use crate::s9pk::git_hash::GitHash;
 use crate::s9pk::manifest::LocaleString;
@@ -90,6 +90,10 @@ pub struct AddVersionParams {
     #[arg(long, help = "help.arg.os-security", action = clap::ArgAction::Set)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<bool>,
+    /// Requires matching image provenance if the version already exists.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<OsVersionBuild>,
     #[arg(skip)]
     #[visit(ts(skip))]
     #[serde(rename = "__Auth_signer")]
@@ -108,6 +112,7 @@ impl AddVersionParams {
             git_hash: info.git_hash.clone(),
             expected_git_hash: None,
             security: Some(info.security),
+            expected_build: None,
             signer: None,
         }
     }
@@ -122,6 +127,7 @@ pub async fn add_version(
         git_hash,
         expected_git_hash,
         security,
+        expected_build,
         signer,
     }: AddVersionParams,
 ) -> Result<(), Error> {
@@ -130,23 +136,22 @@ pub async fn add_version(
             let signer = signer
                 .map(|s| db.as_index().as_signers().get_signer(&s))
                 .transpose()?;
-            db.as_index_mut()
-                .as_os_mut()
-                .as_versions_mut()
+            let versions = db.as_index_mut().as_os_mut().as_versions_mut();
+            let existing = expected_build.is_some() && versions.contains_key(&version)?;
+            versions
                 .upsert(&version, || Ok(OsVersionInfo::default()))?
-                .mutate(|i| {
-                    if let Some(expected) = expected_git_hash {
-                        i.require_git_hash(&expected)?;
+                .mutate(|info| {
+                    if let (true, Some(build)) = (existing, expected_build) {
+                        info.require_build(build.git_hash.as_ref())?;
                     }
-                    i.release_notes = release_notes;
-                    i.source_version = source_version;
-                    if let Some(git_hash) = git_hash {
-                        i.git_hash = Some(git_hash);
-                    }
-                    if let Some(security) = security {
-                        i.security = security;
-                    }
-                    i.authorized.extend(signer);
+                    info.update_release_metadata(
+                        Some(release_notes),
+                        Some(source_version),
+                        git_hash,
+                        expected_git_hash,
+                        security,
+                    )?;
+                    info.authorized.extend(signer);
                     Ok(())
                 })
         })
@@ -200,22 +205,13 @@ pub async fn edit_version(
                 .as_idx_mut(&version)
                 .or_not_found(&version)?
                 .mutate(|info| {
-                    if let Some(expected) = expected_git_hash {
-                        info.require_git_hash(&expected)?;
-                    }
-                    if let Some(release_notes) = release_notes {
-                        info.release_notes = release_notes;
-                    }
-                    if let Some(source_version) = source_version {
-                        info.source_version = source_version;
-                    }
-                    if let Some(git_hash) = git_hash {
-                        info.git_hash = Some(git_hash);
-                    }
-                    if let Some(security) = security {
-                        info.security = security;
-                    }
-                    Ok(())
+                    info.update_release_metadata(
+                        release_notes,
+                        source_version,
+                        git_hash,
+                        expected_git_hash,
+                        security,
+                    )
                 })
         })
         .await

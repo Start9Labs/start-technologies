@@ -7,7 +7,7 @@ use crate::developer::write_signing_key;
 use crate::registry::asset::RegistryAsset;
 use crate::registry::os::SIG_CONTEXT;
 use crate::registry::os::asset::add::{AddAssetParams, add_iso};
-use crate::registry::os::index::OsVersionInfo;
+use crate::registry::os::index::{OsVersionBuild, OsVersionInfo};
 use crate::registry::os::promote::{CliOsPromoteParams, cli_os_promote};
 use crate::registry::os::version::{
     AddVersionParams, EditVersionParams, add_version, edit_version,
@@ -46,11 +46,12 @@ fn params(uploader: &SigningKey, signatures: SignatureMap) -> AddAssetParams {
         signature: signature(uploader, &commitment),
         signatures,
         commitment,
+        expected_build: None,
     }
 }
 
 #[tokio::test]
-async fn os_promotion_preserves_all_asset_signatures_and_destination_endorsements() {
+async fn os_promotion_checks_the_destination_build_and_preserves_asset_endorsements() {
     let uploader = SigningKey::from_bytes(&[12; 32]);
     let uploader_key = AnyVerifyingKey::Ed25519(uploader.verifying_key());
     let temp = tempfile::tempdir().unwrap();
@@ -112,6 +113,56 @@ async fn os_promotion_preserves_all_asset_signatures_and_destination_endorsement
         ..Default::default()
     })
     .unwrap();
+    let promote = || {
+        cli_os_promote(
+            cli.clone(),
+            CliOsPromoteParams {
+                from: Some(from.to_string()),
+                to: Some(to.to_string()),
+                version: version.clone(),
+                expected_git_hash: None,
+            },
+        )
+    };
+    target
+        .db
+        .mutate(|db| {
+            db.as_index_mut().as_os_mut().as_versions_mut().insert(
+                &version,
+                &OsVersionInfo {
+                    release_notes: "Destination notes".parse().unwrap(),
+                    git_hash: Some("destination-build".parse().unwrap()),
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .result
+        .unwrap();
+    let recorded_build = snapshot(&target).await;
+    assert!(promote().await.is_err());
+    assert_eq!(snapshot(&target).await, recorded_build);
+
+    let mut stale_asset = params(&uploader, SignatureMap::new());
+    stale_asset.expected_build = Some(OsVersionBuild { git_hash: None });
+    assert_eq!(
+        add_iso(target.clone(), stale_asset).await.unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    assert_eq!(snapshot(&target).await, recorded_build);
+    target
+        .db
+        .mutate(|db| {
+            db.as_index_mut()
+                .as_os_mut()
+                .as_versions_mut()
+                .remove(&version)?;
+            Ok(())
+        })
+        .await
+        .result
+        .unwrap();
+
     let mut expected = asset.signatures.clone();
     expected.insert(uploader_key, signature(&uploader, &commitment));
     let mut expected_urls = asset.urls.clone();
@@ -152,17 +203,7 @@ async fn os_promotion_preserves_all_asset_signatures_and_destination_endorsement
             );
             expected_urls.push(destination_url.clone());
         }
-        cli_os_promote(
-            cli.clone(),
-            CliOsPromoteParams {
-                from: Some(from.to_string()),
-                to: Some(to.to_string()),
-                version: version.clone(),
-                expected_git_hash: None,
-            },
-        )
-        .await
-        .unwrap();
+        promote().await.unwrap();
         let promoted = target.db.peek().await.as_index().de().unwrap();
         let promoted_info = &promoted.os.versions.0[&version];
         assert_eq!(promoted_info.iso.len(), 1);
@@ -206,6 +247,7 @@ async fn os_asset_ingestion_defaults_old_requests_and_verifies_signatures_atomic
             git_hash: None,
             expected_git_hash: None,
             security: Some(false),
+            expected_build: None,
             signer: None,
         },
     )
@@ -338,6 +380,7 @@ async fn os_version_re_adds_keep_omitted_metadata() {
                 git_hash: git_hash.map(|h| h.parse().unwrap()),
                 expected_git_hash: None,
                 security,
+                expected_build: None,
                 signer: None,
             },
         )
@@ -394,6 +437,7 @@ async fn os_version_edits_preserve_omitted_metadata_assets_and_signers() {
             git_hash: Some("old-build".parse().unwrap()),
             expected_git_hash: None,
             security: Some(true),
+            expected_build: None,
             signer: Some(uploader_key),
         },
     )
