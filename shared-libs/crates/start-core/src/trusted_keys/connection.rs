@@ -535,23 +535,23 @@ mod tests {
 
     #[test]
     fn cli_parses_registry_commands() {
-        let add = ConnectRegistryParams::try_parse_from([
-            "add",
-            "https://registry.example",
-            "--name",
-            "Mine",
-        ])
-        .unwrap();
+        let add = |args: &[&str]| {
+            CliConnectRegistryParams::try_parse_from(
+                ["add", "https://registry.example"]
+                    .iter()
+                    .chain(args)
+                    .copied(),
+            )
+            .map(ConnectRegistryParams::from)
+        };
+        let named = add(&["--name", "Mine"]).unwrap();
         assert_eq!(
-            (add.url.as_str(), add.name.as_deref()),
-            ("https://registry.example", Some("Mine"))
+            (named.url.as_str(), named.name),
+            ("https://registry.example", Some(Some("Mine".into())))
         );
-        assert_eq!(
-            ConnectRegistryParams::try_parse_from(["add", "https://registry.example"])
-                .unwrap()
-                .name,
-            None
-        );
+        assert_eq!(add(&[]).unwrap().name, None);
+        assert_eq!(add(&["--clear-name"]).unwrap().name, Some(None));
+        assert!(add(&["--name", "Mine", "--clear-name"]).is_err());
         assert_eq!(
             TrustedRegistryParams::try_parse_from(["remove", "https://registry.example"])
                 .unwrap()
