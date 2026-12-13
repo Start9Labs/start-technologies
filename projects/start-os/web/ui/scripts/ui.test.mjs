@@ -1760,7 +1760,6 @@ test('source editor opens host-named CIFS aliases clean and saves a real hostnam
       {
         id: volumeA,
         hostname: 'new-nas',
-        port: { port: null },
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -1810,6 +1809,37 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
   edit.name.set('Photos')
   await edit.save(volumeA, client)
   assert.deepEqual(calls[0], ['rename', { id: volumeA, name: 'Photos' }])
+})
+
+test('source editor omits an untouched CIFS port and explicitly resets a cleared port', async () => {
+  const entry = signal({
+    name: 'Family files',
+    source: {
+      kind: 'cifs',
+      hostname: 'nas',
+      port: 4445,
+      path: '/files',
+      username: 'reader',
+    },
+    availability: 'available',
+    available: 4096,
+    error: null,
+  })
+  const edit = sourceEdit(entry, { cifsNamedByHost: false })
+  const calls = []
+  const client = {
+    updateCifs: async params => calls.push(params),
+  }
+  edit.password.set('replacement')
+  await edit.save(volumeA, client)
+  assert.equal(calls.length, 1)
+  assert.equal(Object.hasOwn(calls[0], 'port'), false)
+
+  edit.password.set('')
+  edit.port.set(null)
+  await edit.save(volumeA, client)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].port, { port: null })
 })
 
 test('source editor requires a CIFS hostname independently of its volume name', () => {

@@ -40,7 +40,9 @@ export function sourceEdit(
   )
   const name = linkedSignal(storedName)
   const hostname = linkedSignal(() => cifs()?.hostname ?? '')
-  const port = linkedSignal<number | null>(() => cifs()?.port ?? null)
+  const storedPort = computed(() => cifs()?.port ?? null)
+  const port = linkedSignal(storedPort)
+  const portChanged = computed(() => port() !== storedPort())
   const path = linkedSignal(() => cifs()?.path ?? '')
   const username = linkedSignal(() => cifs()?.username ?? '')
   const password = signal('')
@@ -50,7 +52,7 @@ export function sourceEdit(
     () =>
       !!cifs() &&
       (hostname().trim() !== cifs()?.hostname ||
-        port() !== (cifs()?.port ?? null) ||
+        portChanged() ||
         path().trim() !== cifs()?.path ||
         username().trim() !== (cifs()?.username ?? '') ||
         !!password()),
@@ -77,7 +79,7 @@ export function sourceEdit(
         await client.updateCifs({
           id,
           hostname: hostname().trim(),
-          port: { port: port() },
+          ...(portChanged() ? { port: { port: port() } } : {}),
           path: path().trim(),
           username: username().trim(),
           password: password() || undefined,
