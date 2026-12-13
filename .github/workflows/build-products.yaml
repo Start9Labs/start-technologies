@@ -48,6 +48,10 @@ on:
         type: boolean
         description: Replace S3 objects that already exist for this commit
         default: false
+      publish-debs:
+        type: boolean
+        description: Publish the debs to the alpha apt suite (master, Environment NONE, Platform ALL)
+        default: false
   # The `changes` job decides which products a push or pull request rebuilds.
   push:
     branches:
@@ -138,8 +142,16 @@ jobs:
           PLATFORM: ${{ github.event.inputs.platform || 'ALL' }}
           DEPLOY: ${{ github.event.inputs.deploy }}
           START_OS: ${{ steps.classify.outputs.start-os }}
+          PUBLISH_DEBS: ${{ github.event.inputs.publish-debs }}
+          ENVIRONMENT_INPUT: ${{ github.event.inputs.environment }}
         run: |
           set -euo pipefail
+          # A release promotes the debs alpha holds.
+          if [ "$PUBLISH_DEBS" = true ] && { [ "$GITHUB_REF" != refs/heads/master ] \
+            || [ "$ENVIRONMENT_INPUT" != NONE ] || [ "$PLATFORM" != ALL ]; }; then
+            echo "::error::publish-debs requires master, Environment NONE and Platform ALL."
+            exit 1
+          fi
           if [ "$PLATFORM" = ALL ]; then
             platforms='["x86_64","x86_64-nonfree","x86_64-nvidia","aarch64","aarch64-nonfree","aarch64-nvidia","raspberrypi","riscv64","riscv64-nonfree"]'
           else
@@ -164,6 +176,16 @@ jobs:
             echo "macos=$([ "$PLATFORM" = ALL ] && echo true || echo false)"
             echo "channel=$channel"
           } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Mark the debs for alpha
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish-debs == 'true'
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/alpha-debs"
+      - if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish-debs == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: alpha-debs
+          path: ${{ runner.temp }}/alpha-debs
+          retention-days: 14
 
   build:
     name: Build (${{ matrix.arch }})

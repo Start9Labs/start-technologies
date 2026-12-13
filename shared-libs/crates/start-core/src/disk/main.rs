@@ -391,21 +391,7 @@ pub(crate) async fn activate_pool(guid: &str) -> Result<(), Error> {
             crate::ErrorKind::IncorrectDisk,
         ));
     }
-    match Command::new("vgimport")
-        .arg(guid)
-        .invoke(crate::ErrorKind::DiskManagement)
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(e)
-            if format!("{}", e.source)
-                .lines()
-                .any(|l| l.trim() == format!("Volume group \"{}\" is not exported", guid)) =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(e),
-    }?;
+    import_volume_group(guid).await?;
     Command::new("vgchange")
         .arg("-ay")
         .arg(guid)
@@ -693,34 +679,66 @@ pub(crate) async fn import_with_keys(
     result
 }
 
-/// Probes `package-data` on an inactive or exported volume group.
-#[instrument(skip_all)]
-pub async fn probe_package_data_fs(guid: &str) -> Result<Option<String>, Error> {
-    let mapper_name = format!("{guid}_package-data");
-    let lv_path = Path::new("/dev").join(guid).join(PACKAGE_FILESYSTEM);
-    let blockdev_path = if !guid.ends_with("_UNENC") {
-        Path::new("/dev/mapper").join(&mapper_name)
-    } else {
-        lv_path.clone()
-    };
-    if tokio::fs::metadata(&blockdev_path).await.is_ok() {
-        return detect_filesystem(&blockdev_path).await.map(Some);
-    }
-    let was_active = tokio::fs::metadata(&lv_path).await.is_ok();
+fn package_data_lv_path(guid: &str) -> PathBuf {
+    Path::new("/dev").join(guid).join(PACKAGE_FILESYSTEM)
+}
 
-    let imported = match Command::new("vgimport")
+fn package_data_mapper_name(guid: &str) -> String {
+    format!("{guid}_package-data")
+}
+
+async fn active_package_data_path(guid: &str) -> Option<PathBuf> {
+    let device = if guid.ends_with("_UNENC") {
+        package_data_lv_path(guid)
+    } else {
+        Path::new("/dev/mapper").join(package_data_mapper_name(guid))
+    };
+    tokio::fs::metadata(&device).await.ok()?;
+    Some(device)
+}
+
+#[instrument(skip_all, fields(%guid))]
+pub(crate) async fn probe_open_package_data_fs(guid: &str) -> Option<String> {
+    detect_filesystem(active_package_data_path(guid).await?)
+        .await
+        .log_err()
+}
+
+/// The setup disk worker must retain exclusive disk access through cleanup.
+#[instrument(skip_all, fields(%guid))]
+pub(crate) async fn probe_setup_package_data_fs(guid: InternedString) -> Option<String> {
+    if let Some(device) = active_package_data_path(&guid).await {
+        return detect_filesystem(device).await.log_err();
+    }
+    probe_closed_pool(&guid).await.log_err().flatten()
+}
+
+/// Whether import changed the volume group's exported state.
+async fn import_volume_group(guid: &str) -> Result<bool, Error> {
+    match Command::new("vgimport")
         .arg(guid)
         .invoke(ErrorKind::DiskManagement)
         .await
     {
-        Ok(_) => true,
+        Ok(_) => Ok(true),
         Err(e)
             if format!("{}", e.source)
                 .lines()
                 .any(|l| l.trim() == format!("Volume group \"{}\" is not exported", guid)) =>
         {
-            false
+            Ok(false)
         }
+        Err(e) => Err(e),
+    }
+}
+
+async fn probe_closed_pool(guid: &str) -> Result<Option<String>, Error> {
+    let mapper_name = package_data_mapper_name(guid);
+    let lv_path = package_data_lv_path(guid);
+    let was_active = tokio::fs::metadata(&lv_path).await.is_ok();
+
+    let imported = match import_volume_group(guid).await {
+        Ok(imported) => imported,
         Err(e) => {
             tracing::warn!(
                 "{}",
@@ -729,36 +747,20 @@ pub async fn probe_package_data_fs(guid: &str) -> Result<Option<String>, Error> 
             return Ok(None);
         }
     };
-    if let Err(e) = Command::new("vgchange")
-        .arg("-ay")
-        .arg(guid)
-        .invoke(ErrorKind::DiskManagement)
-        .await
-    {
-        if !was_active {
-            Command::new("vgchange")
-                .arg("-an")
-                .arg(guid)
-                .invoke(ErrorKind::DiskManagement)
-                .await
-                .log_err();
-        }
-        if imported {
-            Command::new("vgexport")
-                .arg(guid)
-                .invoke(ErrorKind::DiskManagement)
-                .await
-                .log_err();
-        }
-        tracing::warn!(
-            "{}",
-            t!("disk.main.could-not-activate-vg", guid = guid, error = e)
-        );
-        return Ok(None);
-    }
-
     let mut opened_luks = false;
     let result = async {
+        if let Err(e) = Command::new("vgchange")
+            .arg("-ay")
+            .arg(guid)
+            .invoke(ErrorKind::DiskManagement)
+            .await
+        {
+            tracing::warn!(
+                "{}",
+                t!("disk.main.could-not-activate-vg", guid = guid, error = e)
+            );
+            return Ok(None);
+        }
         if tokio::fs::metadata(&lv_path).await.is_err() {
             return Ok(None);
         }

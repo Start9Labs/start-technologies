@@ -162,13 +162,8 @@ pub fn disk<C: Context>() -> ParentHandler<C> {
     )
 }
 
-pub async fn list_disks(_ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
-    crate::os_install::installable_disks(
-        &crate::disk::OsPartitionInfo::from_fstab()
-            .await
-            .unwrap_or_default(),
-    )
-    .await
+pub async fn list_disks(ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
+    crate::os_install::setup_disk_inventory(&ctx).await
 }
 
 fn setup_hostname(existing: ServerHostname, requested: Option<ServerHostname>) -> ServerHostname {
