@@ -10,7 +10,7 @@ use crate::prelude::*;
 use crate::registry::device_info::WireCompatibility;
 use crate::registry::locales::IndexLocales;
 use crate::registry::package::icon::icons_dir;
-use crate::registry::package::index::Reader;
+use crate::registry::package::index::Requester;
 use crate::registry::{FullIndex, RegistryDatabase};
 use crate::sign::AnyVerifyingKey;
 use crate::util::future::NonDetachingJoinHandle;
@@ -44,8 +44,8 @@ impl IndexView {
         wire: WireCompatibility,
         language: &str,
     ) -> Result<Self, Error> {
-        let reader = Reader::resolve(db, key)?;
-        let visible = locales.visible_to(db, reader.as_ref())?;
+        let requester = Requester::resolve(db, key)?;
+        let visible = locales.visible_to(db, requester.as_ref())?;
         let language = match crate::best_locale(language, visible.iter().copied()) {
             Some(locale) => ViewLanguage::Locale(InternedString::intern(locale)),
             None => ViewLanguage::Default,
@@ -66,10 +66,10 @@ impl IndexView {
             return Ok(true);
         }
         let db: Model<RegistryDatabase> = root.clone().into();
-        let reader = Reader::resolve(&db, key)?;
+        let requester = Requester::resolve(&db, key)?;
         let locales = IndexLocales::of(db.as_index())?;
         let visible = locales
-            .visible_to(&db, reader.as_ref())?
+            .visible_to(&db, requester.as_ref())?
             .into_iter()
             .map(InternedString::intern)
             .collect::<BTreeSet<_>>();
@@ -166,9 +166,13 @@ pub fn mirror_key(
     db: &Model<RegistryDatabase>,
     key: Option<AnyVerifyingKey>,
 ) -> Result<Option<AnyVerifyingKey>, Error> {
-    Ok(match Reader::resolve(db, key.as_ref())? {
-        Some(reader)
-            if reader.admin || db.as_index().as_package().grants_private_access(&reader)? =>
+    Ok(match Requester::resolve(db, key.as_ref())? {
+        Some(requester)
+            if requester.admin
+                || db
+                    .as_index()
+                    .as_package()
+                    .grants_private_access(&requester)? =>
         {
             key
         }
@@ -221,9 +225,9 @@ fn visible_index(
     db: Model<RegistryDatabase>,
     key: Option<&AnyVerifyingKey>,
 ) -> Result<Model<FullIndex>, Error> {
-    let reader = Reader::resolve(&db, key)?;
+    let requester = Requester::resolve(&db, key)?;
     let mut index = db.into_index();
-    index.retain_visible(reader.as_ref())?;
+    index.retain_visible(requester.as_ref())?;
     Ok(index)
 }
 

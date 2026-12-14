@@ -16,16 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.discover.outputs.matrix }}
+      start-cli-channel: ${{ steps.dependencies.outputs.start-cli-channel }}
     steps:
       - name: Checkout services repository
         uses: https://github.com/actions/checkout@v6
         with:
           submodules: recursive
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        id: dependencies
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
       - name: Install start-cli
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-start-cli@master
+        with:
+          channel: ${{ steps.dependencies.outputs.start-cli-channel }}
       - name: Discover build matrix
         id: discover
         run: |
@@ -54,6 +57,8 @@ jobs:
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/free-disk-space@master
       - name: Setup build environment
         uses: https://github.com/Start9Labs/start-technologies/.forgejo/actions/setup-build-env@master
+        with:
+          start-cli-channel: ${{ needs.DiscoverMatrix.outputs.start-cli-channel }}
       - name: Checkout services repository
         uses: https://github.com/actions/checkout@v6
         with:
@@ -73,8 +78,7 @@ jobs:
           cp ~/.startos/id.key.pem .startos/build.key.pem
         shell: bash
       - name: Install package dependencies
-        run: npm ci
-        shell: bash
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
       - name: Build (make ${{ matrix.target || '(default)' }})
         uses: https://github.com/Start9Labs/start-technologies/.github/actions/build-s9pk@master
         with:

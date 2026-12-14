@@ -29,6 +29,24 @@ When you merge `next` into its base, use **`gh pr merge --merge`** — "Create a
 
 Feature branches are the opposite case: they are deleted on merge, so squash them as usual. The rule is about the head branch's **lifetime**, not about the repository. Anything long-lived — `next`, a release line, the scratch branch `syncNext` opens when a sync conflicts — takes a merge commit.
 
+### `preview`, work on what has not shipped
+
+Work that needs an SDK, StartOS, or `start-cli` feature not yet released goes on the package's **`preview`** branch, with its pull request against the base branch. `preview` mirrors `next`: a package with [parallel release lines](#parallel-release-lines) uses **`preview/<base>`** for a line, as it uses `next/<base>`, and every other package uses a bare `preview`. Never cut a `preview/<topic>`: git refuses a bare `preview` while any `preview/…` branch exists, and renaming the head branch of an open pull request closes it. Package CI builds `preview` and `preview/<base>` with the alpha `start-cli` and can [build an unpublished SDK](#pinning-an-sdk-that-npm-does-not-serve-yet) from start-technologies `master`.
+
+Each locked Git dependency requested at `next` installs at the tip of its repository's `preview` branch, and one requested at `next/<base>` at the tip of `preview/<base>`, when that branch exists. The installer resolves siblings introduced by other preview branches before installing dependencies. The dependency edits stay in the build's checkout, and other lock entries remain available for npm to reuse. The install fails if a dependency name is requested from multiple `next` branches. A preview override also fails if any request for that name does not track `next` or `next/<base>`, or if its locked copies have different sources. Newly discovered requests must agree with an existing preview override's repository and branch. The build type-checks each [sibling's](#depending-on-another-packages-repo) `startos/` sources, so a sibling still on the older SDK fails it until it has a `preview` branch of its own.
+
+Use a dedicated Git worktree for local `preview` builds. From that package worktree, install dependencies with the SDK script from a start-technologies checkout on `master`:
+
+```sh
+node /path/to/start-technologies/projects/start-sdk/install-package-deps.mjs && make
+```
+
+The installer restores the package's manifest and lockfile, but `node_modules` retains the preview dependencies. Run `npm ci` before building another branch in the same worktree, even if the lockfile did not change.
+
+- **Keep the pull request a draft until its [lockfile records the published SDK](#pinning-an-sdk-that-npm-does-not-serve-yet).** The release workflow installs with plain `npm ci`. The relock workflow commits that lockfile once npm serves the version.
+- **Test on a StartOS built from `master`** (the alpha channel).
+- **Land siblings in dependency order once the SDK is published.** Builds of the base and of `next` use the committed lockfile. Land the siblings a package imports, then [refresh its lockfile](#track-the-iteration-branch-and-let-the-lockfile-do-the-pinning) to their new commits before merging that package.
+
 ## Parallel release lines
 
 Some packages ship more than one line at once: two upstream major versions that both still receive updates, or two build flavors of the same software. Each line gets its own base branch, and each base branch gets its own paired iteration branch named **`next/<base>`**.
@@ -105,6 +123,30 @@ Packages pin `@start9labs/start-sdk` to an exact version, so a bump is `npm inst
 
 **Then run `npm install` again until `package-lock.json` stops changing.** The first install after an SDK bump is not a fixed point: npm records the SDK's bundled dependencies only once the new tarball is extracted, so the lockfile the first install writes is one the second rewrites. Committing after a single install leaves a half-written lock; two installs have always been enough. Then check that no nested copy of the previous SDK survives in the lock — if one does, a sibling's pin didn't move (see [Keep one copy of the SDK](#keep-one-copy-of-the-sdk)).
 
+### Pinning an SDK that npm does not serve yet
+
+Work against an SDK version that is only on start-technologies `master` goes on the [`preview` branch](#preview-work-on-what-has-not-shipped). Pin the version with `npm install` through `projects/start-sdk/unpublished-sdk.mjs`, which serves a tarball built from a `master` checkout of start-technologies to npm:
+
+```sh
+# In a start-technologies checkout on master
+make -C projects/start-sdk start-sdk.tgz
+
+# In the package
+node <start-technologies>/projects/start-sdk/unpublished-sdk.mjs \
+  <start-technologies>/projects/start-sdk/start-sdk.tgz \
+  npm install --save-exact @start9labs/start-sdk@<version>
+```
+
+Run the install twice, as above, through the same wrapper. The lock entry for `node_modules/@start9labs/start-sdk` must then show the new `version`, a `resolved` URL on `registry.npmjs.org`, and **no `integrity`**. The missing hash tells package CI to check npm and build the SDK from `master` if the version is unpublished. While the lock entry has no `integrity`, CI and `install-package-deps.mjs` resolve the SDK's dependencies afresh: against the tarball they build while the version is unpublished, and against npm once it is published. Either way they leave the committed lockfile intact.
+
+The lockfile must record the published tarball, with its `integrity`, before the pull request merges: `npm ci` uses the dependencies in the committed lockfile, even if the published tarball needs different ones. For the `preview` and `preview/<base>` branches of packages in the Start9Labs and Start9-Community organizations on GitHub, and the Start9 organization on git.start9labs.com, start-technologies does this itself. Its nightly `preview-sdk-relock.yml` workflow commits the published lock once npm serves the version. Any other branch relocks by hand once the version is published, from the package with a start-technologies checkout, then commits the lockfile:
+
+```sh
+node <start-technologies>/projects/start-sdk/relock-sdk.mjs
+```
+
+**Never edit the pin in `package.json` by hand.** The lock keeps the old SDK and its integrity hash. CI reads that lock entry to decide whether to build the unpublished tarball.
+
 ## Depending on another package's repo
 
 A package can depend on another package's repo through npm, to reuse its exported constants and types:
@@ -119,7 +161,7 @@ A package can depend on another package's repo through npm, to reuse its exporte
 
 Pin the git dependency at **`#next`** (or `#next/<base>` for a package with parallel lines) rather than at the base branch, so your package compiles against the sibling's newest types instead of the last integrated ones.
 
-What makes a moving branch safe is the **lockfile**, not the specifier. `package-lock.json` records an exact commit, and CI installs with `npm ci`, so every build is reproducible. The branch only decides what a future `npm update` resolves _to_ — and that arrives as a reviewable lockfile diff rather than as a silent change.
+What makes a moving branch safe is the **lockfile**, not the specifier. `package-lock.json` records an exact commit, and CI installs it with `npm ci` outside [preview builds](#preview-work-on-what-has-not-shipped). Refreshing the dependency brings in a new commit as a reviewable lockfile diff.
 
 > [!WARNING]
 > `npm update` is a **no-op on a git-ref dependency**. npm considers `github:org/repo#next` already satisfied and will not re-fetch it, so the pin stays stale however many times you run it. To actually refresh: delete the git-resolved entries and their subtrees from `package-lock.json`, then `npm install` to re-resolve from `package.json`. That refreshes direct and transitive git dependencies together, which naming one package on the command line does not.

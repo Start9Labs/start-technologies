@@ -25,11 +25,15 @@ export const PATCH_LIVE = new InjectionToken('', {
   factory: () => new BehaviorSubject(false),
 })
 
-/** Paths watched for the whole session; the dashboard is live once they are. */
+/**
+ * Paths watched for the whole session; the dashboard is live once they are.
+ * Pages reading only these render from the cache without a server round trip.
+ */
 export const ALWAYS_WATCHED: readonly (keyof DataModel)[][] = [
   ['serverInfo'],
   ['packageData'],
   ['ui'],
+  ['sharedVolumes'],
 ]
 
 @Injectable({

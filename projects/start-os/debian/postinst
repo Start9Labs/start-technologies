@@ -204,7 +204,11 @@ set_config /etc/default/lxc-net LXC_IPV6_NETWORK '"fd00:3::/64"'
 set_config /etc/default/lxc-net LXC_IPV6_NAT '"true"'
 echo 'port=0' > /etc/dnsmasq.conf
 sed -i 's/\[Service\]/[Service]\nEnvironment=SYSTEMD_LOG_LEVEL=debug/' /lib/systemd/system/systemd-timesyncd.service
-sed -i "s/\.debian\./\./g;s/#FallbackNTP=/FallbackNTP=/"  /etc/systemd/timesyncd.conf
+# The NTP Pool forbids generic hostnames in shipped defaults.
+sed -i \
+    -e 's/#FallbackNTP=/FallbackNTP=/' \
+    -e '/^FallbackNTP=0\.pool\.ntp\.org 1\.pool\.ntp\.org 2\.pool\.ntp\.org 3\.pool\.ntp\.org$/s/\.pool\.ntp\.org/.debian.pool.ntp.org/g' \
+    /etc/systemd/timesyncd.conf
 set_config /etc/systemd/timesyncd.conf RootDistanceMaxSec 10
 
 set_config /etc/default/btrfsmaintenance BTRFS_BALANCE_MOUNTPOINTS '"/media/startos/data/main:/media/startos/data/package-data"'

@@ -121,8 +121,8 @@ pub trait GatewayBackend: Send + Sync {
         async {}
     }
 
-    /// Whether `gua` is a global IPv6 address this gateway has delegated to a
-    /// client — the authorization check for a v6 pinhole. Default: no v6 support.
+    /// Whether `gua` is a client this gateway will create pinholes for.
+    /// Default: no v6 support.
     fn is_known_gua(&self, _gua: Ipv6Addr) -> impl Future<Output = bool> + Send {
         async { false }
     }

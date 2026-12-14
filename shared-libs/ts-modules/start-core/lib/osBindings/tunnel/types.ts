@@ -88,6 +88,10 @@ export type HttpRedirects = z.output<typeof schemas.HttpRedirects>
 export type HttpRedirectsInput = z.input<typeof schemas.HttpRedirects>
 export type ListDevicesParams = z.output<typeof schemas.ListDevicesParams>
 export type ListDevicesParamsInput = z.input<typeof schemas.ListDevicesParams>
+export type ListDnsRecordsParams = z.output<typeof schemas.ListDnsRecordsParams>
+export type ListDnsRecordsParamsInput = z.input<
+  typeof schemas.ListDnsRecordsParams
+>
 export type NetworkInterfaceType = z.output<typeof schemas.NetworkInterfaceType>
 export type NetworkInterfaceTypeInput = z.input<
   typeof schemas.NetworkInterfaceType

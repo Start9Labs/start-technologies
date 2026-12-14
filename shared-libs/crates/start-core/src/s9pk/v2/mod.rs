@@ -331,6 +331,12 @@ impl<S: ArchiveSource + Clone> S9pk<Section<S>> {
         let mut magic_version = [0u8; MAGIC_AND_VERSION.len()];
         header.read_exact(&mut magic_version).await?;
         ensure_code!(
+            &magic_version != compat::MAGIC_AND_VERSION,
+            ErrorKind::ParseS9pk,
+            "{}",
+            t!("s9pk.v1-unsupported")
+        );
+        ensure_code!(
             &magic_version == MAGIC_AND_VERSION,
             ErrorKind::ParseS9pk,
             "Invalid Magic or Unexpected Version"

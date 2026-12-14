@@ -184,7 +184,8 @@ fn block_reads_reject_older_versions_other_blocks_and_missing_segments() {
 }
 
 fn segment_file(data: &Path, segment: u64) -> std::path::PathBuf {
-    crate::seglog::segment_path(&data.join("segments"), segment)
+    data.join("segments")
+        .join(crate::seglog::segment_path(segment))
 }
 
 #[test]
@@ -193,12 +194,27 @@ fn replaying_only_the_snapshot_catalog_cannot_remove_a_newer_name() {
     let mut fs = BackupFS::new(options(data.path())).unwrap();
     fs.create_snapshot("older").unwrap();
     let c = ctrl(&fs);
-    let (state, _) = State::open(&data.path().join("segments"), c.key()).unwrap();
-    let older =
-        std::fs::read(state.catalog().unwrap().path(&data.path().join("segments"))).unwrap();
+    let (state, _) = State::open(
+        &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+        c.key(),
+    )
+    .unwrap();
+    let older = std::fs::read(
+        data.path()
+            .join("segments")
+            .join(state.catalog().unwrap().path()),
+    )
+    .unwrap();
     fs.create_snapshot("newer").unwrap();
-    let (state, _) = State::open(&data.path().join("segments"), c.key()).unwrap();
-    let current = state.catalog().unwrap().path(&data.path().join("segments"));
+    let (state, _) = State::open(
+        &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+        c.key(),
+    )
+    .unwrap();
+    let current = data
+        .path()
+        .join("segments")
+        .join(state.catalog().unwrap().path());
     drop(state);
     drop(c);
     drop(fs);
@@ -211,9 +227,17 @@ fn frozen_legacy_index_cache_is_used_only_for_its_matching_segment_inventory() {
     use std::io::Write;
     let data = tempfile::tempdir().unwrap();
     crate::legacy::fixture(data.path());
-    let sb = crate::superblock::Superblock::load(&data.path().join("superblock"), "password", true)
-        .unwrap();
-    let source = crate::legacy::Source::load(data.path(), &sb.key).unwrap();
+    let sb = crate::superblock::Superblock::load(
+        &confined_fs::Dir::open(data.path()).unwrap(),
+        "password",
+        true,
+    )
+    .unwrap();
+    let source = crate::legacy::Source::load(
+        &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+        &sb.key,
+    )
+    .unwrap();
     for id in [2, 3, 4] {
         assert!(source
             .references
@@ -225,18 +249,27 @@ fn frozen_legacy_index_cache_is_used_only_for_its_matching_segment_inventory() {
         .open(data.path().join("segments/0000000000000000.seg"))
         .unwrap();
     segment.write_all(b"incomplete tail").unwrap();
-    assert!(crate::legacy::Source::load(data.path(), &sb.key)
-        .unwrap()
-        .references
-        .is_empty());
+    assert!(crate::legacy::Source::load(
+        &confined_fs::Dir::open(data.path().join("segments")).unwrap(),
+        &sb.key
+    )
+    .unwrap()
+    .references
+    .is_empty());
     let fs = BackupFS::new(options(data.path())).unwrap();
     assert_eq!(read_inode(&fs, 2), b"frozen-inline");
 }
 
 fn legacy_block(data: &Path, index: u64) -> std::path::PathBuf {
-    let sb =
-        crate::superblock::Superblock::load(&data.join("superblock"), "password", true).unwrap();
-    crate::legacy::object_path(data, &sb.key, crate::seglog::RecordKey::Block(4, index)).unwrap()
+    let sb = crate::superblock::Superblock::load(
+        &confined_fs::Dir::open(data).unwrap(),
+        "password",
+        true,
+    )
+    .unwrap();
+    data.join(
+        crate::legacy::object_path(&sb.key, crate::seglog::RecordKey::Block(4, index)).unwrap(),
+    )
 }
 
 fn add_legacy_orphan(data: &Path) -> std::path::PathBuf {
@@ -322,8 +355,10 @@ fn pending_marker_resume_uses_published_state_instead_of_rebuilding_legacy_sourc
     let blocker = data.path().join("segments/state.tmp");
     std::fs::create_dir(&blocker).unwrap();
     assert!(BackupFS::convert(options(data.path())).is_err());
-    let primary = data.path().join("superblock");
-    let replicas = crate::superblock::replica_paths(&primary);
+    let replicas: Vec<_> = crate::superblock::replica_paths()
+        .into_iter()
+        .map(|path| data.path().join(path))
+        .collect();
     let pending: Vec<_> = replicas
         .iter()
         .map(|path| std::fs::read(path).unwrap())

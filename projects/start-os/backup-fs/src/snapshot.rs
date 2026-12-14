@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 
 use chacha20::Key;
+use confined_fs::Dir;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{BkfsError, BkfsResult};
@@ -50,7 +50,7 @@ impl Default for Catalog {
 }
 
 impl Catalog {
-    pub fn load(segments: &Path, key: &Key, reference: Option<Reference>) -> BkfsResult<Self> {
+    pub fn load(segments: &Dir, key: &Key, reference: Option<Reference>) -> BkfsResult<Self> {
         let Some(reference) = reference else {
             return Ok(Self::default());
         };
@@ -60,7 +60,7 @@ impl Catalog {
         }
         Ok(catalog)
     }
-    pub fn write(&self, segments: &Path, key: &Key, ecc: EccParams) -> BkfsResult<Reference> {
+    pub fn write(&self, segments: &Dir, key: &Key, ecc: EccParams) -> BkfsResult<Reference> {
         Reference::write(segments, key, ecc, Binding::Catalog, self)
     }
     pub fn views(&self) -> Vec<View> {

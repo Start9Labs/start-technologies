@@ -320,4 +320,36 @@ describe('selectLaunchableAddress', () => {
       ).toBe(expected)
     },
   )
+
+  test.each([
+    ['ipv4', '192.168.1.99', 'https://pad.home/app?from=startos'],
+    ['mdns', '', 'https://pad.home/app?from=startos'],
+    ['domain', '', 'https://pad.home/app?from=startos'],
+  ] as const)(
+    'skips the bridge name when falling back from a %s session',
+    (accessType, sessionHostname, expected) => {
+      const bridgeName = hostname('startos.internal', {
+        metadata: { kind: 'private-domain', gateways: ['lxcbr0'] },
+      })
+      expect(
+        select(undefined, accessType, [bridgeName, privateDomain], {
+          hostname: sessionHostname,
+        }),
+      ).toBe(expected)
+      expect(
+        select(undefined, accessType, [bridgeName], {
+          hostname: sessionHostname,
+        }),
+      ).toBe('')
+    },
+  )
+
+  test('launches the bridge name from a session on the server', () => {
+    const bridgeName = hostname('startos.internal', {
+      metadata: { kind: 'private-domain', gateways: ['lxcbr0'] },
+    })
+    expect(select(undefined, 'localhost', [bridgeName])).toBe(
+      'https://startos.internal/app?from=startos',
+    )
+  })
 })

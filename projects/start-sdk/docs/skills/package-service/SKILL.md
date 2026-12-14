@@ -157,7 +157,7 @@ shape needs. What the checklist assumes, and a Start9 reviewer holds a package t
 
 - **The scaffold's `AGENTS.md`, `CLAUDE.md`, `tsconfig.json`, `.gitignore` and
   `.dockerignore` arrive correct — don't drift them.** Service-specific: `README.md`,
-  `instructions.md`, `UPDATING.md`, `LICENSE`, `icon.svg`, and the `Makefile`'s
+  `instructions.md`, `UPDATING.md`, `SECURITY.md`, `LICENSE`, `icon.svg`, and the `Makefile`'s
   `ARCHES`.
 - **i18n is a deliverable, not a scaffold.** Every user-facing string through `i18n()` —
   `main.ts`, `interfaces.ts`, **and each action's name, description, and every result's
@@ -174,12 +174,13 @@ shape needs. What the checklist assumes, and a Start9 reviewer holds a package t
   classifies badly costs a wasted crawl on every run. `writing-instructions.md` §
   Choosing documentation URLs has the rules; check each URL against them before you
   write it.
-- **The package owns the credential.** For a service with accounts, follow
-  `recipe-admin-credentials.md` exactly: one action generates, stores, and returns it,
-  an init watcher raises a `critical` task while it is unset, and the same action
+- **Choose the credential flow through `recipe-admin-credentials.md`.** When it permits
+  upstream's first-run page, point the user at that flow in `instructions.md`.
+  Otherwise the package owns the credential: one action generates, stores, and returns
+  it, an init watcher raises a `critical` task while it is unset, and the same action
   rotates it. Three shapes a reviewer rejects: a separate "show credentials" action
-  (two owners, no reset path); the service's own first-run wizard left reachable, so
-  whoever opens the address first claims the instance; a rotation that rewrites the
+  (two owners, no reset path); a default credential or a first-run wizard
+  left reachable where the recipe says to close it; a rotation that rewrites the
   store but never reaches the app. Drive the flow end to end — old credential rejected,
   new one accepted — before calling it done.
 - **Run down every red flag.** A leftover file, a cast that fights the SDK (`as any`,

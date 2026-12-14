@@ -182,7 +182,7 @@ impl GatewayBackend for TunnelContext {
     }
 
     async fn is_known_gua(&self, gua: Ipv6Addr) -> bool {
-        crate::tunnel::forward::pinhole::is_known_gua(self, gua).await
+        crate::tunnel::forward::pinhole::may_auto_forward_gua(self, gua).await
     }
 
     async fn add_pinhole(

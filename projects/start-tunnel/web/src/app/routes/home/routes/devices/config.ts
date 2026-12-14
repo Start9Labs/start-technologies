@@ -3,6 +3,7 @@ import {
   computed,
   DOCUMENT,
   inject,
+  InjectionToken,
   linkedSignal,
   signal,
 } from '@angular/core'
@@ -24,6 +25,16 @@ import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
+
+type DeviceAddress = Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'>
+
+export type DeviceConfigData = DeviceAddress & {
+  initial?: { endpoint: string; config: string }
+}
+
+export const DEFAULT_DEVICE_ENDPOINT = new InjectionToken('Device endpoint', {
+  factory: () => inject(DOCUMENT).location.hostname,
+})
 
 @Component({
   template: `
@@ -113,13 +124,10 @@ export class DevicesConfig {
   private readonly tasks = inject(TaskService)
 
   protected readonly context =
-    injectContext<
-      TuiDialogContext<
-        void,
-        Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'>
-      >
-    >()
-  protected readonly endpoint = signal(inject(DOCUMENT).location.hostname)
+    injectContext<TuiDialogContext<void, DeviceConfigData>>()
+  protected readonly endpoint = signal(
+    this.context.data.initial?.endpoint ?? inject(DEFAULT_DEVICE_ENDPOINT),
+  )
   protected readonly config = linkedSignal(() => {
     this.endpoint()
     return ''
@@ -131,7 +139,12 @@ export class DevicesConfig {
   )
 
   constructor() {
-    this.generate()
+    const initial = this.context.data.initial
+    if (initial) {
+      this.config.set(initial.config)
+    } else {
+      void this.generate()
+    }
   }
 
   protected async generate() {
@@ -139,9 +152,11 @@ export class DevicesConfig {
     this.generating.set(true)
     try {
       await this.tasks.run(async () => {
+        const { subnet, ip } = this.context.data
         this.config.set(
           await this.api.rpc.device.showConfig({
-            ...this.context.data,
+            subnet,
+            ip,
             endpoint: this.endpoint(),
           }),
         )

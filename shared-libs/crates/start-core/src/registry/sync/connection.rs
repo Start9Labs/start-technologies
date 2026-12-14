@@ -52,7 +52,7 @@ pub(super) fn subscription_request(
 }
 
 /// Streams the registry subtree at the pointer.
-/// Omitting the StartOS version selects the canonical index format.
+/// Omitting the StartOS version selects the registry mirror's wire format.
 pub(crate) fn db_subscribe_request(
     id: u64,
     pointer: &str,

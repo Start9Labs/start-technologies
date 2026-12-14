@@ -543,7 +543,7 @@ impl VersionT for Version {
                             .await
                             .into_private()
                             .into_server_identity_key();
-                        crate::s9pk::load(file, || Ok(key.de()?.0), None).await
+                        crate::s9pk::convert_v1(file, key.de()?.0).await
                     }
                     .await;
                     let s9pk = match converted {

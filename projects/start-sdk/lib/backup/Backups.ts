@@ -6,6 +6,7 @@ import { Affine, asError } from '../util'
 import { InitKind, InitScript } from '@start9labs/start-core/inits'
 import { CommandOptions, SubContainer, execFile } from '../util/SubContainer'
 import { Mounts } from '../mainFn/Mounts'
+import { Volume } from '../util/Volume'
 import {
   FullProgressTracker,
   PhaseHandle,
@@ -23,6 +24,22 @@ const settles = (p: Promise<unknown>, ms: number) =>
     p.then(() => true),
     new Promise<boolean>(r => setTimeout(() => r(false), ms)),
   ])
+
+async function withLogTail<M extends T.SDKManifest>(
+  sub: SubContainer<M>,
+  logFile: string,
+  e: unknown,
+): Promise<Error> {
+  const error = asError(e)
+  const tail = await sub
+    .execFail(['tail', '-n', '20', logFile], { user: 'root' })
+    .then(
+      ({ stdout }) => String(stdout).trim(),
+      () => '',
+    )
+  if (tail) error.message += `\n${tail}`
+  return error
+}
 
 /** A password value, or a function that returns one. Functions are resolved when a backup or restore hook runs. */
 export type LazyPassword = string | (() => string | Promise<string>) | null
@@ -303,10 +320,12 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     // rootfs and `cp` the result through. Likewise on restore, `cp` the dump
     // off the FUSE before pg_restore reads it.
     const tmpDumpFile = `/tmp/${database}-db.dump`
+    // PostgreSQL must not hold pg_ctl's output streams open.
+    const pgLogFile = '/tmp/postgres.log'
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: mountpoint,
         readonly: false,
         subpath: null,
@@ -327,32 +346,38 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
       const pgStartOpts = pgOptions
         ? `-c listen_addresses= ${pgOptions}`
         : '-c listen_addresses='
-      await sub.execFail(
-        [
-          'pg_ctl',
-          'start',
-          '-D',
-          pgdata,
-          '-t',
-          pgCtlTimeout,
-          '-o',
-          pgStartOpts,
-        ],
-        { user: 'postgres', timeout: null },
-      )
-      for (let elapsed = 0; elapsed < readyTimeout; elapsed += 1000) {
-        const { exitCode } = await sub.exec(['pg_isready', '-U', user], {
-          user: 'postgres',
-        })
-        if (exitCode === 0) {
-          console.log(`[${label}] postgres is ready`)
-          return
+      try {
+        await sub.execFail(
+          [
+            'pg_ctl',
+            'start',
+            '-D',
+            pgdata,
+            '-t',
+            pgCtlTimeout,
+            '-l',
+            pgLogFile,
+            '-o',
+            pgStartOpts,
+          ],
+          { user: 'postgres', timeout: null },
+        )
+        for (let elapsed = 0; elapsed < readyTimeout; elapsed += 1000) {
+          const { exitCode } = await sub.exec(['pg_isready', '-U', user], {
+            user: 'postgres',
+          })
+          if (exitCode === 0) {
+            console.log(`[${label}] postgres is ready`)
+            return
+          }
+          await sleep(1000)
         }
-        await new Promise(r => setTimeout(r, 1000))
+        throw new Error(
+          `PostgreSQL failed to become ready within ${readyTimeout / 1000} seconds`,
+        )
+      } catch (e) {
+        throw await withLogTail(sub, pgLogFile, e)
       }
-      throw new Error(
-        `PostgreSQL failed to become ready within ${readyTimeout / 1000} seconds`,
-      )
     }
 
     return new Backups<M>()
@@ -479,10 +504,12 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     // silently drops mysqldump's writes, so stage the dump in the
     // subcontainer rootfs and `cp` through.
     const tmpDumpFile = '/tmp/db.sql'
+    // Daemonization alone leaves MySQL's output streams open.
+    const mysqlLogFile = '/tmp/mysqld.log'
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: datadir,
         readonly: false,
         subpath: null,
@@ -509,17 +536,26 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
     }
 
     async function startMysql(sub: SubContainer<M>) {
-      await sub.execFail(
-        [
-          'mysqld',
-          '--user=mysql',
-          `--datadir=${datadir}`,
-          '--bind-address=127.0.0.1',
-          '--daemonize',
-          ...mysqldOptions,
-        ],
-        { user: 'root', timeout: null },
-      )
+      try {
+        await sub.execFail(
+          [
+            'sh',
+            '-c',
+            'log=$1; shift; exec "$@" > "$log" 2>&1',
+            'sh',
+            mysqlLogFile,
+            'mysqld',
+            '--user=mysql',
+            `--datadir=${datadir}`,
+            '--bind-address=127.0.0.1',
+            '--daemonize',
+            ...mysqldOptions,
+          ],
+          { user: 'root', timeout: null },
+        )
+      } catch (e) {
+        throw await withLogTail(sub, mysqlLogFile, e)
+      }
     }
 
     async function stopMysql(sub: SubContainer<M>) {
@@ -680,7 +716,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
 
     function dbMounts() {
       return Mounts.of<M>().mountVolume({
-        volumeId: dbVolume,
+        volume: new Volume(dbVolume),
         mountpoint: datadir,
         readonly: false,
         subpath: null,
@@ -942,7 +978,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
    * Add a custom sync pair to the backup set.
    * @param sync - A `{ dataPath, backupPath }` object with optional per-sync rsync options
    */
-  addSync(sync: BackupSync<M['volumes'][0]>) {
+  addSync(sync: BackupSync<M['volumes'][number]>) {
     this.backupSet.push(sync)
     return this
   }

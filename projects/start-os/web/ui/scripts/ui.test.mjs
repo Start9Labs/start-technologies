@@ -100,6 +100,7 @@ boundary(
     'TuiRadioList',
     'TuiPassword',
     'TuiSegmented',
+    'TuiSkeleton',
     'TuiSwitch',
     'TuiTextarea',
     'TuiTooltip',
@@ -3306,7 +3307,15 @@ const pkg = {
   id: 'hello-world',
   version: '1.0.0:0',
   flavor: null,
-  s9pks: [['x86_64', { signatures: { [OS_UPDATE_SIGNERS[0]]: 'signature' } }]],
+  s9pks: [
+    [
+      'x86_64',
+      {
+        commitment: { rootSighash: 'preferred-sighash', rootMaxsize: 1 },
+        signatures: { [OS_UPDATE_SIGNERS[0]]: 'signature' },
+      },
+    ],
+  ],
 }
 
 test('PEM and DER public keys share the complete SHA-256 SPKI fingerprint', () => {
@@ -3721,6 +3730,7 @@ test('marketplace installs send the matched signer pins with the explicit overri
     {
       id: pkg.id,
       version: pkg.version,
+      sighash: 'preferred-sighash',
       registry: 'https://registry.test',
       trust: false,
       acceptSigners: { any: [{ signer: OS_UPDATE_SIGNERS[0] }] },
@@ -3728,6 +3738,7 @@ test('marketplace installs send the matched signer pins with the explicit overri
     {
       id: pkg.id,
       version: pkg.version,
+      sighash: 'preferred-sighash',
       registry: 'https://registry.test',
       trust: true,
       acceptSigners: { any: [{ signer: OS_UPDATE_SIGNERS[0] }] },
