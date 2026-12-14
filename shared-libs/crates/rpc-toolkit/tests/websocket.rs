@@ -23,6 +23,7 @@ use rpc_toolkit::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json as wire, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
@@ -296,14 +297,14 @@ async fn connect(options: WebSocketOptions) -> (Socket, TestContext, ServerGuard
     (socket, context, guard)
 }
 
-async fn send(socket: &mut Socket, value: Value) {
+async fn send(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>, value: Value) {
     socket
         .send(Message::Text(value.to_string().into()))
         .await
         .unwrap();
 }
 
-async fn receive(socket: &mut Socket) -> Value {
+async fn receive(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>) -> Value {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match socket.next().await.unwrap().unwrap() {

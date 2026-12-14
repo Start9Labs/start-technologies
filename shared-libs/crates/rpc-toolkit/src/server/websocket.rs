@@ -1,14 +1,16 @@
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{ready, Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message};
 use axum::extract::{FromRequestParts, Request};
 use axum::handler::Handler;
 use axum::response::{IntoResponse, Response};
-use futures::future::BoxFuture;
-use futures::stream::Once;
+use futures::future::{maybe_done, BoxFuture, MaybeDone};
 use futures::{Future, FutureExt, Sink, SinkExt, Stream, StreamExt};
 use imbl_value::imbl::Vector;
 use imbl_value::Value;
@@ -18,6 +20,7 @@ use tokio::time::Instant;
 use tokio_stream::StreamMap;
 use yajrc::{Id, RpcError};
 
+use super::requests::RequestTasks;
 use super::rpcstream::{stream_event, ResponseEvents, RPCSTREAM_CANCELLED_ERROR};
 use super::websocket_upgrade::{RpcWebSocketUpgrade, WebSocketConfig};
 use crate::util::{invalid_request, parse_error};
@@ -317,6 +320,46 @@ struct CompletedCall {
     source: Option<ResponseEvents>,
 }
 
+struct PendingCall(MaybeDone<BoxFuture<'static, CompletedCall>>);
+
+impl Stream for PendingCall {
+    type Item = CompletedCall;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let mut call = Pin::new(&mut self.get_mut().0);
+        if matches!(*call, MaybeDone::Gone) {
+            return Poll::Ready(None);
+        }
+        ready!(call.as_mut().poll(cx));
+        Poll::Ready(call.take_output())
+    }
+}
+
+type PendingCalls = StreamMap<(usize, usize), PendingCall>;
+
+/// A blocked socket write must not delay cancellation of other calls.
+async fn write_with_call_quiescence<T>(
+    calls: &mut PendingCalls,
+    write: impl Future<Output = T>,
+) -> T {
+    let Some(requests) = RequestTasks::current().filter(|_| !calls.is_empty()) else {
+        return write.await;
+    };
+    tokio::pin!(write);
+    tokio::select! {
+        biased;
+        result = &mut write => return result,
+        _ = requests.wait_for_admission_close() => (),
+    }
+    poll_fn(|cx| {
+        for call in calls.values_mut() {
+            let _ = Pin::new(&mut call.0).poll(cx);
+        }
+        write.as_mut().poll(cx)
+    })
+    .await
+}
+
 struct ResponseGroup {
     batch: bool,
     remaining: usize,
@@ -341,7 +384,7 @@ struct Connection<C: Context> {
     context: Arc<C>,
     middleware: Vector<DynMiddleware<C>>,
     options: WebSocketOptions,
-    calls: StreamMap<(usize, usize), Once<BoxFuture<'static, CompletedCall>>>,
+    calls: PendingCalls,
     active: HashMap<Id, TrackedCall>,
     streams: StreamMap<Id, ResponseEvents>,
     groups: HashMap<usize, ResponseGroup>,
@@ -393,7 +436,9 @@ impl<C: Context> Connection<C> {
                     match message {
                         Some(Ok(Message::Text(text))) => self.receive_text(&text).await?,
                         Some(Ok(Message::Ping(_))) => {
-                            self.socket.flush().await.map_err(|_| ())?;
+                            write_with_call_quiescence(&mut self.calls, self.socket.flush())
+                                .await
+                                .map_err(|_| ())?;
                         }
                         Some(Ok(Message::Pong(_))) => (),
                         Some(Ok(Message::Binary(_))) => {
@@ -429,7 +474,9 @@ impl<C: Context> Connection<C> {
     }
 
     async fn send_message(&mut self, message: Message) -> Result<(), ()> {
-        self.socket.send(message).await.map_err(|_| ())
+        write_with_call_quiescence(&mut self.calls, self.socket.send(message))
+            .await
+            .map_err(|_| ())
     }
 
     async fn send_replies(
@@ -619,7 +666,7 @@ impl<C: Context> Connection<C> {
             );
         }
         self.calls
-            .insert((group, member), futures::stream::once(call.boxed()));
+            .insert((group, member), PendingCall(maybe_done(call.boxed())));
         Ok(())
     }
 

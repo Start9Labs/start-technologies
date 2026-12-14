@@ -125,6 +125,11 @@ impl RequestTasks {
         self.0.rejection.lock().unwrap().clone()
     }
 
+    #[cfg(feature = "websocket")]
+    pub(crate) async fn wait_for_admission_close(&self) {
+        self.0.cancellation.cancelled().await;
+    }
+
     /// Closes admission and waits for producer destruction; passive replies remain connected.
     pub async fn quiesce(&self) {
         self.close(REQUEST_CANCELLED_ERROR);

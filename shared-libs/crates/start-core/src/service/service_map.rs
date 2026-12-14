@@ -32,10 +32,13 @@ use crate::service::rpc::{ExitParams, InitKind};
 use crate::service::{LoadDisposition, Service, ServiceRef, get_data_version};
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::status::StatusInfo;
-use crate::util::cleanup::spawn_cleanup;
+use crate::util::cleanup::{CleanupTasks, spawn_cleanup};
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
+
+#[cfg(test)]
+mod tests;
 
 const SERVICE_INIT_CONCURRENCY: usize = 4;
 
@@ -501,27 +504,24 @@ impl ServiceMap {
         Ok(async move {
             reload_guard
                 .handle_last(async move {
-                    if let Some(service) = guard.take() {
-                        let res = service.uninstall(ExitParams::uninstall(), force).await;
-                        drop(guard);
-                        res?.await
-                    } else {
-                        if force {
-                            super::uninstall::cleanup(&ctx, &id, false).await?;
-                            Ok(())
-                        } else {
-                            Err(Error::new(
+                    let removal = match guard.take() {
+                        Some(service) => service.uninstall(ExitParams::uninstall(), force).await?,
+                        None if force => {
+                            let ctx = ctx.clone();
+                            async move { super::uninstall::cleanup(&ctx, &id, false).await }.boxed()
+                        }
+                        None => {
+                            return Err(Error::new(
                                 eyre!(
                                     "service {id} failed to initialize - cannot remove gracefully"
                                 ),
                                 ErrorKind::Uninitialized,
-                            ))
+                            ));
                         }
-                    }
+                    };
+                    finish_uninstall(&ctx.cleanup_tasks, guard, removal).await
                 })
-                .await?;
-
-            Ok(())
+                .await
         }
         .or_else(|e: Error| e.wait().map(Err)))
     }
@@ -546,6 +546,21 @@ impl ServiceMap {
         }
         errors.into_result()
     }
+}
+
+/// Retains the package lock through deletion even if the worker is cancelled.
+async fn finish_uninstall(
+    tasks: &CleanupTasks,
+    package_lock: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    removal: BoxFuture<'static, Result<(), Error>>,
+) -> Result<(), Error> {
+    spawn_cleanup(tasks, async move {
+        let result = removal.await;
+        drop(package_lock);
+        result
+    })
+    .await
+    .with_kind(ErrorKind::Cancelled)?
 }
 
 struct InstallingS9pkGuard {
