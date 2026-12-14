@@ -178,7 +178,7 @@ pub struct CliCifsUpdateParams {
         long,
         required_unless_present = "default_port",
         conflicts_with = "default_port",
-        help = "help.arg.cifs-port"
+        help = "help.arg.port"
     )]
     #[serde(rename = "cliPort")]
     pub port: Option<u16>,
