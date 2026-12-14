@@ -1201,7 +1201,7 @@ export const SetSubnetDnsParams: z.ZodObject<{
    * Relay lookups from the asking device's address when every upstream is a
    * device on the subnet.
    */
-  preserveSource: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  preserveSource: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   mode: DnsMode,
   /**
@@ -1226,10 +1226,13 @@ export const SetSubnetDnsParams: z.ZodObject<{
    * Relay lookups from the asking device's address when every upstream is a
    * device on the subnet.
    */
-  preserveSource: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      "Relay lookups from the asking device's address when every upstream is a\ndevice on the subnet.",
-  }),
+  preserveSource: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Relay lookups from the asking device's address when every upstream is a\ndevice on the subnet.",
+    }),
 }).meta({
   id: 'SetSubnetDnsParams',
 })
@@ -1498,7 +1501,7 @@ export const WgSubnetConfig: z.ZodObject<{
    * Relay lookups from the asking device's own address when every DNS
    * upstream is a device on this subnet.
    */
-  dnsPreserveSource: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+  dnsPreserveSource: z.ZodDefault<z.ZodBoolean>
   /**
    * SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`
    * keeps the default masquerade; a per-device `wan_ip` overrides this.
@@ -1522,10 +1525,13 @@ export const WgSubnetConfig: z.ZodObject<{
    * Relay lookups from the asking device's own address when every DNS
    * upstream is a device on this subnet.
    */
-  dnsPreserveSource: wire(z.boolean().optional(), z.boolean()).meta({
-    description:
-      "Relay lookups from the asking device's own address when every DNS\nupstream is a device on this subnet.",
-  }),
+  dnsPreserveSource: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Relay lookups from the asking device's own address when every DNS\nupstream is a device on this subnet.",
+    }),
   /**
    * SNAT this subnet's egress to this WAN IP instead of `masquerade`. `None`
    * keeps the default masquerade; a per-device `wan_ip` overrides this.
