@@ -189,8 +189,10 @@ preserve that error.
 remaining future may observe completion or assemble a reply; further service work
 requires a separately admitted child scope. This permits waiting shutdown replies
 to stay connected through service teardown while other active/new calls cancel or
-fail admission on the same connection. The host retires those transports afterwards.
-Independent background jobs remain the application's responsibility.
+fail admission on the same connection. A pending write cannot delay quiescence of
+sibling calls; their results wait for normal reply ordering. The host retires
+those transports afterwards. Independent background jobs remain the application's
+responsibility.
 
 HTTP body relays run in the host's existing task owner with one buffered frame.
 They retain producer scope through source destruction even when the peer stops
