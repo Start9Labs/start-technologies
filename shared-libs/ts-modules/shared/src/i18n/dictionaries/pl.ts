@@ -1135,4 +1135,5 @@ export default {
   1344: 'Wybierz serwisy',
   1345: 'Podłącz napęd CD, DVD lub Blu-ray, a pojawi się tutaj.',
   1346: 'Zapomnieć ten napęd? Serwisy utracą dostęp i trzeba będzie wybrać je ponownie po ponownym podłączeniu.',
+  1347: 'Rozpoznawany po porcie, ponieważ nie ma unikalnego numeru seryjnego. Inny taki napęd w tym porcie otrzyma ten sam dostęp.',
 } satisfies i18n

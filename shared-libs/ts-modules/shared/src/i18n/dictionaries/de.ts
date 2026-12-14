@@ -1135,4 +1135,5 @@ export default {
   1344: 'Dienste auswählen',
   1345: 'Schließen Sie ein CD-, DVD- oder Blu-ray-Laufwerk an, dann erscheint es hier.',
   1346: 'Dieses Laufwerk vergessen? Dienste verlieren den Zugriff, und Sie müssen sie erneut auswählen, wenn Sie es wieder anschließen.',
+  1347: 'Wird am Anschluss erkannt, da es keine eindeutige Seriennummer hat. Ein anderes solches Laufwerk an diesem Anschluss erhält denselben Zugriff.',
 } satisfies i18n

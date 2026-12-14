@@ -27,6 +27,14 @@ const CONNECTIONS = { usb: 'USB', builtin: 'Built-in' } as const
       <span [class.g-positive]="device().connected">
         {{ (device().connected ? 'Ready' : 'Unplugged') | i18n }}
       </span>
+      @if (device().identifiedByPort) {
+        <span class="note">
+          {{
+            'Recognized by its port because it has no unique serial number. Another such drive in this port gets the same access.'
+              | i18n
+          }}
+        </span>
+      }
       <ng-content />
     </div>
     <ng-content select="[action]" />
@@ -56,7 +64,8 @@ const CONNECTIONS = { usb: 'USB', builtin: 'Built-in' } as const
       min-inline-size: 12rem;
     }
 
-    .model {
+    .model,
+    .note {
       color: var(--tui-text-secondary);
     }
   `,

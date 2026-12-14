@@ -1135,4 +1135,5 @@ export default {
   1344: 'Elegir servicios',
   1345: 'Conecte una unidad de CD, DVD o Blu-ray y aparecerá aquí.',
   1346: '¿Olvidar esta unidad? Los servicios perderán el acceso y tendrá que volver a elegirlos si la conecta de nuevo.',
+  1347: 'Se reconoce por su puerto porque no tiene un número de serie único. Otra unidad de este tipo en este puerto tendrá el mismo acceso.',
 } satisfies i18n

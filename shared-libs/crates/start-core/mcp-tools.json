@@ -2109,7 +2109,8 @@
             "format": {
               "default": null,
               "anyOf": [{ "$ref": "#/$defs/DiscFormat" }, { "type": "null" }]
-            }
+            },
+            "identifiedByPort": { "default": false, "type": "boolean" }
           },
           "required": [
             "kind",
@@ -2117,7 +2118,8 @@
             "connected",
             "grants",
             "connection",
-            "format"
+            "format",
+            "identifiedByPort"
           ],
           "additionalProperties": true
         },

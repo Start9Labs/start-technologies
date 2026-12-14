@@ -14,7 +14,9 @@ Plugging in a drive gives no service access to it. A service with access can sen
 
 ## Unplug, reconnect and remove access
 
-You can unplug and reconnect a drive while a service is running; you do not need to restart anything. StartOS remembers which services had access and reconnects them when the same drive returns. A drive that does not report a serial number is recognized by the port it is plugged into, so plug it into the same port.
+You can unplug and reconnect a drive while a service is running; you do not need to restart anything. StartOS remembers which services had access and reconnects them when the same drive returns.
+
+A drive without a unique serial number is recognized by the port it is plugged into, and StartOS says so on the drive. Plug it back into the same port: in another port it appears as a new drive that no service can use. Another drive without a unique serial number gets the same access if you plug it into that port, so remove access before you swap drives.
 
 To remove access, switch the service off and **Save**. StartOS removes the drive from the service. Some services restart when their access changes. A program that already has the drive open may keep using it until it closes it or the service restarts.
 

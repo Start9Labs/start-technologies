@@ -1135,4 +1135,5 @@ export default {
   1344: 'Choisir les services',
   1345: 'Branchez un lecteur CD, DVD ou Blu-ray et il apparaîtra ici.',
   1346: 'Oublier ce lecteur ? Les services perdront l’accès et vous devrez les choisir à nouveau si vous le rebranchez.',
+  1347: 'Reconnu par son port, car il n’a pas de numéro de série unique. Un autre lecteur de ce type branché sur ce port aura le même accès.',
 } satisfies i18n

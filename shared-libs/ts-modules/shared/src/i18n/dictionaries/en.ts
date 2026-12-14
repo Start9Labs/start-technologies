@@ -1136,4 +1136,5 @@ export const ENGLISH: Record<string, number> = {
   'Choose services': 1344,
   'Plug in a CD, DVD or Blu-ray drive and it will appear here.': 1345,
   'Forget this drive? Services will lose access to it, and you will need to choose them again if you plug it back in.': 1346,
+  'Recognized by its port because it has no unique serial number. Another such drive in this port gets the same access.': 1347,
 }

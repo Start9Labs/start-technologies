@@ -29,6 +29,8 @@ async fn read_trimmed(path: impl AsRef<Path>) -> Option<String> {
 pub struct OpticalDrive {
     /// Stable across replugs: vendor, model and serial, else the port it is plugged into.
     pub id: String,
+    /// The id follows the port, so another drive identified this way there has the same id.
+    pub identified_by_port: bool,
     pub name: String,
     pub nodes: BTreeSet<OpticalNode>,
     pub connection: DeviceConnection,
@@ -187,15 +189,13 @@ pub async fn scan(sys: &Path, udev: &Path) -> Vec<OpticalDrive> {
         let device = tokio::fs::canonicalize(dir.join("device"))
             .await
             .unwrap_or_else(|_| dir.join("device"));
-        let by_port = || slug(&["optical port", &port(&sys, &device)]);
-        let mut id = match serial(&sys, &device).await {
-            Some(serial) => slug(&["optical", &vendor, &model, &serial]),
-            None => by_port(),
-        };
-        // Some bridges give every unit the same serial.
-        if drives.iter().any(|d| d.id == id) {
-            id = by_port();
-        }
+        let by_serial = serial(&sys, &device)
+            .await
+            .map(|serial| slug(&["optical", &vendor, &model, &serial]))
+            // Some bridges give every unit the same serial.
+            .filter(|id| !drives.iter().any(|d| d.id == *id));
+        let identified_by_port = by_serial.is_none();
+        let id = by_serial.unwrap_or_else(|| slug(&["optical port", &port(&sys, &device)]));
         let label = label(&vendor, &model);
         let connection = if usb_ancestor(&sys, &device).await.is_some() {
             DeviceConnection::Usb
@@ -205,6 +205,7 @@ pub async fn scan(sys: &Path, udev: &Path) -> Vec<OpticalDrive> {
         let format = disc_format(udev, major, minor).await;
         drives.push(OpticalDrive {
             id,
+            identified_by_port,
             name: if label.is_empty() {
                 name.to_string_lossy().into_owned()
             } else {
@@ -275,6 +276,37 @@ mod tests {
         assert_eq!(drives[0].name, "HL-DT-ST BD-RE");
         assert!(drives[0].id.starts_with("optical-hl-dt-st-bd-re-"));
         assert!(drives[0].id.ends_with("ab12"));
+        assert!(!drives[0].identified_by_port);
+    }
+
+    #[tokio::test]
+    async fn identifies_a_drive_without_a_unique_serial_by_port() {
+        let sys = tempfile::tempdir().unwrap();
+        let root = sys.path();
+        for (name, dev, serial) in [
+            ("sr0", "11:0", Some("SAME")),
+            ("sr1", "11:1", Some("SAME")),
+            ("sr2", "11:2", None),
+        ] {
+            let dir = format!("class/block/{name}");
+            write(root, &format!("{dir}/dev"), dev);
+            write(root, &format!("{dir}/device/type"), "5\n");
+            if let Some(serial) = serial {
+                let page = format!("\0\u{80}\0\u{4}{serial}");
+                write(root, &format!("{dir}/device/vpd_pg80"), &page);
+            }
+        }
+
+        let drives = scan(root, &root.join("udev")).await;
+        assert_eq!(
+            drives
+                .iter()
+                .map(|d| d.identified_by_port)
+                .collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        assert!(drives[1].id.starts_with("optical-port-"));
+        assert_ne!(drives[1].id, drives[2].id);
     }
 
     #[test]

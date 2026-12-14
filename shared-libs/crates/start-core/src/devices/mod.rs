@@ -71,6 +71,8 @@ pub struct Device {
     pub connection: Option<DeviceConnection>,
     #[serde(default)]
     pub format: Option<DiscFormat>,
+    #[serde(default)]
+    pub identified_by_port: bool,
 }
 
 rpc_toolkit::reflect_ts!(Device);
@@ -96,10 +98,12 @@ fn reconcile(
             grants: BTreeSet::new(),
             connection: None,
             format: None,
+            identified_by_port: false,
         });
         device.connection = Some(drive.connection);
         // udev may not have probed a drive that was only just plugged in.
         device.format = drive.format.or(device.format);
+        device.identified_by_port = drive.identified_by_port;
         device.name = drive.name.clone();
         device.connected = true;
     }
@@ -298,6 +302,7 @@ mod tests {
             grants,
             connection: None,
             format: None,
+            identified_by_port: false,
         };
         let devices = Devices::from([
             ("granted".into(), device(BTreeSet::from([package.clone()]))),

@@ -2953,6 +2953,7 @@ export const Device: z.ZodObject<{
   grants: z.ZodArray<typeof PackageId>
   connection: z.ZodDefault<z.ZodNullable<typeof DeviceConnection>>
   format: z.ZodDefault<z.ZodNullable<typeof DiscFormat>>
+  identifiedByPort: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   kind: DeviceKind,
   name: z.string(),
@@ -2960,6 +2961,7 @@ export const Device: z.ZodObject<{
   grants: z.array(PackageId),
   connection: DeviceConnection.nullable().default(() => null),
   format: DiscFormat.nullable().default(() => null),
+  identifiedByPort: z.boolean().default(() => false),
 }).meta({
   id: 'Device',
 })
