@@ -175,6 +175,25 @@ mod tests {
         assert_eq!(value["password"], "sensitive password");
     }
 
+    #[test]
+    fn a_port_update_requires_its_port_key() {
+        let update = |value| serde_json::from_value::<CifsPortUpdate>(value);
+        assert!(update(serde_json::json!({})).is_err());
+        assert_eq!(
+            update(serde_json::json!({ "port": null })).unwrap().port,
+            None
+        );
+        assert_eq!(
+            update(serde_json::json!({ "port": 4445 })).unwrap().port,
+            Some(4445)
+        );
+        assert_eq!(CifsPortUpdate::apply(None, Some(4445)), Some(4445));
+        assert_eq!(
+            CifsPortUpdate::apply(Some(CifsPortUpdate { port: None }), Some(4445)),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn reachability_probes_the_configured_port() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -633,10 +652,13 @@ pub struct CifsUpdatePasswordArgs {
     pub keep_password: bool,
 }
 
-/// An absent update keeps the stored port; a null port selects the default SMB connection.
+/// An absent update keeps the stored port.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct CifsPortUpdate {
+    /// Required; null selects the default SMB connection.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<u16>", type_attributes(visit::wire))]
     pub port: Option<u16>,
 }
 
