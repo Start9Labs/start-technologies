@@ -201,6 +201,7 @@ input<T | null>(null)       display: grid on :host of a wrapper around one child
 display: contents [on :host around one Taiga primitive]   outline: none
 [(tuiDropdownOpen)] [for a plain menu]                     .trim() [in a submit handler]
 box-shadow: 0 … rgb(        tui-icon { color              border-radius [on a hand-built pill/avatar/card]
+[tuiCardLarge] + [tuiCardLarge] [in a component's styles]
 tuiTextfieldSize="s" / tuiForm="s" [with a label[tuiLabel] inside the textfield]
 ```
 

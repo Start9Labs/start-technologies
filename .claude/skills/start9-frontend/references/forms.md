@@ -54,6 +54,13 @@ that `strictTemplates` cannot see. Selects:
 - **`tuiForm` lays out its own children**: each `<fieldset>` with its `<legend>` is a row, a
   `<div tuiHeader>` heads a group, a `<footer>` holds the actions — a lone "Back to sign in" link
   included. No flex header, `<hr>` divider, or legend font/padding CSS on top of it.
+- **A repeated line is a `<fieldset>` row in the `tuiForm`**, never a hand-styled flex row: Taiga
+  lays the row out as a wrapping grid. Put `formArrayName` on an `ng-container` and
+  `[formGroupName]` on each `<fieldset>`. The `<legend>` names the line and holds its remove
+  button (`type="button" tuiIconButton appearance="icon" size="xs"`, with an accessible name).
+  Put each field that displays an error and its `<tui-error>` in a `<div tuiForm>` cell. Match
+  the cell's size to the enclosing form, for example `tuiForm="m"` on both. Taiga's negative
+  error margin applies to descendants; the cell's matching gap keeps the error below the field.
 
 - **Error messages are declarative and central**: bare `<tui-error formControlName="x" />` +
   `tuiValidationErrorsProvider({...})` — at root for a monolingual app, in **component
