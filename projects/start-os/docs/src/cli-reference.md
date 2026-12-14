@@ -552,11 +552,15 @@ when it finishes.
 
 ### `start-cli backup target cifs add <HOSTNAME> <PATH> <USERNAME>`
 
-Add a new CIFS/SMB network share as a backup target.
+Add a new CIFS/SMB network share as a backup target. Use `--port <PORT>` for a custom port; the default is 445 with a fallback to 139.
 
 ### `start-cli backup target cifs update <ID> <HOSTNAME> <PATH> <USERNAME>`
 
-Update an existing CIFS backup target.
+Replace the connection details for an existing CIFS backup target. Pass exactly one of `--port <PORT>` or `--default-port`.
+
+### `start-cli backup target update-cifs <ID> <HOSTNAME> <PATH> <USERNAME>`
+
+Update an existing CIFS backup target. Use `--port <PORT>` to select a custom port or `--default-port` to restore the default SMB connection. Omit both flags to keep the saved port.
 
 ### `start-cli backup target cifs remove <ID>`
 
