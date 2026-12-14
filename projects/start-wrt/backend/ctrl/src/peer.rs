@@ -195,7 +195,11 @@ config vpn_server
             ("lo", Some("this router")),
             ("wg_out", None),
         ] {
-            assert_eq!(networks.behind(device).label().as_deref(), label, "{device}");
+            assert_eq!(
+                networks.behind(device).label().as_deref(),
+                label,
+                "{device}"
+            );
         }
     }
 
