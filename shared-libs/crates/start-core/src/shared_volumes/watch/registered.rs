@@ -148,8 +148,8 @@ impl RegisteredSource {
     }
 
     pub async fn retry(&self, ctx: RpcContext) -> Result<(), Error> {
-        if let SharedVolumeSource::Cifs { hostname, .. } = self.definition.source() {
-            if crate::disk::mount::filesystem::cifs::reachable(hostname).await {
+        if let SharedVolumeSource::Cifs { hostname, port, .. } = self.definition.source() {
+            if crate::disk::mount::filesystem::cifs::reachable(hostname, *port).await {
                 self.inspect(ctx).await?;
             }
         }

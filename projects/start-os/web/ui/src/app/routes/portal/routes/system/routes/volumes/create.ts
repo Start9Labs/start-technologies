@@ -1,4 +1,4 @@
-import { convertBytes, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, convertBytes, i18nPipe } from '@start9labs/shared'
 import { ISB } from '@start9labs/start-core'
 
 import { Params } from 'src/app/services/api/api.types'
@@ -113,6 +113,16 @@ function cifsFields(i18n: i18nPipe) {
       required: true,
       default: null,
     }),
+    port: ISB.Value.number({
+      name: i18n.transform(CIFS_PORT_FIELD.label),
+      description: i18n.transform(CIFS_PORT_FIELD.hint),
+      placeholder: CIFS_PORT_FIELD.placeholder,
+      required: false,
+      default: null,
+      min: CIFS_PORT_FIELD.min,
+      max: CIFS_PORT_FIELD.max,
+      integer: CIFS_PORT_FIELD.numberFormat.precision === 0,
+    }),
     path: ISB.Value.text({
       name: i18n.transform('Path'),
       description: i18n.transform(
@@ -149,12 +159,14 @@ export const diskSource = (
 
 export const cifsSource = ({
   hostname,
+  port,
   path,
   username,
   password,
 }: ReturnType<typeof cifsSpec>['_TYPE']): Source => ({
   kind: 'cifs',
   hostname,
+  port,
   path,
   username: username || '',
   password,

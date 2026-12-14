@@ -247,11 +247,13 @@ export const CheckPortV6Res: z.ZodObject<{
 })
 export const Cifs: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z.int().nullable().optional(),
   path: z.string(),
   username: z.string(),
   password: z
@@ -263,11 +265,16 @@ export const Cifs: z.ZodObject<{
 })
 export const CifsAddParams: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: z
@@ -276,6 +283,22 @@ export const CifsAddParams: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'CifsAddParams',
+})
+
+/**
+ * An absent update keeps the stored port; a null port selects the default SMB connection.
+ */
+export const CifsPortUpdate: z.ZodObject<{
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+}> = /* @__PURE__ */ object({
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'CifsPortUpdate',
+  description:
+    'An absent update keeps the stored port; a null port selects the default SMB connection.',
 })
 export const ClearCallbacksParams: typeof literal_7 =
   /* @__PURE__ */ literal_7.meta({
@@ -2724,6 +2747,7 @@ export const CifsRemoveParams: z.ZodObject<{ id: typeof BackupTargetId }> =
 export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -2733,6 +2757,10 @@ export const CifsUpdateParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   /**
@@ -4620,6 +4648,7 @@ export const SharedVolumeSource: z.ZodUnion<
       z.ZodObject<{ kind: z.ZodLiteral<'cifs'> }>,
       z.ZodObject<{
         hostname: z.ZodString
+        port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
         path: z.ZodString
         username: z.ZodDefault<z.ZodString>
       }>
@@ -4655,6 +4684,7 @@ export const SharedVolumeSource: z.ZodUnion<
       object({ kind: z.literal('cifs') }),
       object({
         hostname: z.string(),
+        port: z.int().nullable().optional(),
         path: z.string(),
         username: z.string().default(() => ''),
       }),
@@ -6477,11 +6507,16 @@ export const UrlPluginExportUrlParams: z.ZodObject<{
 })
 export const VerifyCifsParams: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<typeof PasswordType>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: PasswordType.nullable().default(() => null),

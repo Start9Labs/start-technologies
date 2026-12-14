@@ -48,6 +48,7 @@ async fn host_views_carry_no_idmap_and_only_cifs_forces_an_owner() {
     let cifs = SourceDefinition::new(
         SharedVolumeSource::Cifs {
             hostname: "nas.local".into(),
+            port: None,
             path: "share".into(),
             username: "user".into(),
         },
@@ -152,6 +153,7 @@ fn cifs_preparation_separates_private_password_and_preserves_connection_details(
     for path in ["share/photos", "/share/photos"] {
         let (source, credentials) = prepare_cifs_source(Cifs {
             hostname: "nas.local".into(),
+            port: None,
             path: path.into(),
             username: "family".into(),
             password: Some("private-password".into()),
@@ -170,6 +172,7 @@ fn cifs_preparation_separates_private_password_and_preserves_connection_details(
     assert!(
         prepare_cifs_source(Cifs {
             hostname: "nas.local".into(),
+            port: None,
             path: "share/../escape".into(),
             username: "family".into(),
             password: None,
@@ -182,6 +185,7 @@ fn cifs_preparation_separates_private_password_and_preserves_connection_details(
 async fn shared_cifs_mounts_delegate_their_cache_policy() {
     let (source, credentials) = prepare_cifs_source(Cifs {
         hostname: "nas.local".into(),
+        port: None,
         path: "/shared".into(),
         username: "owner".into(),
         password: None,

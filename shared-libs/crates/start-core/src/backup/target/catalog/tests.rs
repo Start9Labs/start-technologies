@@ -491,6 +491,7 @@ fn invalid_historical_connections_migrate_as_intent_instead_of_blocking_boot() {
         .unwrap()
         .ser(&Cifs {
             hostname: "invalid/hostname".into(),
+            port: None,
             path: "../share".into(),
             username: "family".into(),
             password: Some("private-password".into()),
@@ -506,10 +507,86 @@ fn update(id: BackupTargetId, password: Option<String>) -> UpdateCifsTargetParam
     UpdateCifsTargetParams {
         id,
         hostname: "new-nas.local".into(),
+        port: Some(CifsPortUpdate { port: Some(4445) }),
         path: "new-share".into(),
         username: "new-user".into(),
         password,
     }
+}
+
+#[test]
+fn cli_port_flags_survive_the_params_round_trip() {
+    for (flags, expected) in [
+        (&[][..], None),
+        (&["--port", "4445"][..], Some(Some(4445))),
+        (&["--default-port"][..], Some(None)),
+    ] {
+        let parsed = CliUpdateCifsTargetParams::try_parse_from(
+            [
+                "update-cifs",
+                "cifs-0",
+                "nas",
+                "share",
+                "user",
+                "--keep-password",
+            ]
+            .into_iter()
+            .chain(flags.iter().copied()),
+        )
+        .unwrap();
+        let CliUpdateCifsTargetParams { update, port, .. } =
+            serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert!(update.port.is_none());
+        assert_eq!(port.update().map(|update| update.port), expected);
+    }
+    assert!(
+        CliUpdateCifsTargetParams::try_parse_from([
+            "update-cifs",
+            "cifs-0",
+            "nas",
+            "share",
+            "user",
+            "--port",
+            "4445",
+            "--default-port",
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn connection_edits_keep_an_omitted_port_and_reset_a_null_one() {
+    let mut db = database();
+    initialize(&mut db).unwrap();
+    let id: BackupTargetId = "cifs-7".parse().unwrap();
+    let port = |db: &DatabaseModel| {
+        BackupTargetSource::read(db, &id)
+            .unwrap()
+            .definition
+            .cifs()
+            .unwrap()
+            .port
+    };
+    update_cifs_definition(&mut db, update(id.clone(), None)).unwrap();
+    assert_eq!(port(&db), Some(4445));
+    update_cifs_definition(
+        &mut db,
+        UpdateCifsTargetParams {
+            port: None,
+            ..update(id.clone(), None)
+        },
+    )
+    .unwrap();
+    assert_eq!(port(&db), Some(4445));
+    update_cifs_definition(
+        &mut db,
+        UpdateCifsTargetParams {
+            port: Some(CifsPortUpdate { port: None }),
+            ..update(id.clone(), None)
+        },
+    )
+    .unwrap();
+    assert_eq!(port(&db), None);
 }
 
 #[test]
@@ -545,6 +622,7 @@ fn connection_edits_preserve_target_identity_and_name_and_reset_old_observations
         .cifs()
         .unwrap();
     assert_eq!(cifs.hostname, "new-nas.local");
+    assert_eq!(cifs.port, Some(4445));
     assert_eq!(cifs.path, Path::new("/new-share"));
     assert_eq!(cifs.username, "new-user");
     assert_eq!(cifs.password.as_deref(), Some("private-password"));

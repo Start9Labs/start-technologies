@@ -398,6 +398,30 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn cifs_volume_backups_reject_overlapping_paths_across_listener_ports() {
+        let cifs = |hostname: &str, port, path: &str| SharedVolumeSource::Cifs {
+            hostname: hostname.into(),
+            port,
+            path: path.into(),
+            username: String::new(),
+        };
+        let target = cifs("nas.local", Some(4445), "/share");
+        for (source_path, overlaps) in [("/SHARE", true), ("/share/photos", false)] {
+            let source = cifs("NAS.LOCAL", None, source_path);
+            assert_eq!(
+                source_overlaps_target(
+                    &source,
+                    &target,
+                    Path::new("StartOSBackupsV2/server/crypt"),
+                )
+                .await
+                .unwrap(),
+                overlaps,
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn external_volume_backups_reject_overlapping_folders_through_any_device_alias() {
         let fixture = tempfile::tempdir().unwrap();
         let disk = fixture.path().join("disk");

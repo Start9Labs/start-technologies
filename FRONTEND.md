@@ -88,8 +88,8 @@ Before writing a utility or component, look in these.
 - **Pipes and utils** — `convertBytes`, `empty`, `compareExver`, `leafProgress`, `markdown`;
   `escapeHtml`, `Exver`, `convertAnsi`, `formatProgress`, `getPkgId`, `pauseFor`,
   `withAbortSignal`, `@debounce`, `sameUrl`, `isValidHttpUrl`, `registryUrl`,
-  `hostnameValidator`, `hostnameValidationErrors`, `randomHostname`, keyboards/languages data,
-  `defaultRegistries`/`knownRegistries`, the `RELATIVE_URL` token.
+  `hostnameValidator`, `hostnameValidationErrors`, `randomHostname`, `CIFS_PORT_FIELD`,
+  keyboards/languages data, `defaultRegistries`/`knownRegistries`, the `RELATIVE_URL` token.
 
 `@start9labs/marketplace`: the whole storefront kit (shell, tile, preview drawer, about/
 release-notes/flavors/dependencies/links, registry picker) abstracted over

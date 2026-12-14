@@ -2,11 +2,11 @@ import { CommonModule } from '@angular/common'
 import { Component, inject, signal } from '@angular/core'
 import {
   FormControl,
-  FormGroup,
+  NonNullableFormBuilder,
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms'
-import { DialogService, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, DialogService, i18nPipe } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import {
   TuiButton,
@@ -14,9 +14,15 @@ import {
   TuiError,
   TuiIcon,
   TuiInput,
+  TuiNumberFormat,
   tuiValidationErrorsProvider,
 } from '@taiga-ui/core'
-import { TuiButtonLoading, TuiPassword } from '@taiga-ui/kit'
+import {
+  TuiButtonLoading,
+  TuiInputNumber,
+  TuiPassword,
+  TuiTooltip,
+} from '@taiga-ui/kit'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { ApiService } from '../services/api.service'
 import { StartOSDiskInfoWithId } from '../types'
@@ -39,6 +45,18 @@ export interface CifsResult {
         />
       </tui-textfield>
       <tui-error formControlName="hostname" [order]="['required']" />
+
+      <tui-textfield class="input" [tuiNumberFormat]="portField.numberFormat">
+        <label tuiLabel>{{ portField.label | i18n }}</label>
+        <input
+          tuiInputNumber
+          formControlName="port"
+          [placeholder]="portField.placeholder"
+          [min]="portField.min"
+          [max]="portField.max"
+        />
+        <tui-icon [tuiTooltip]="portField.hint | i18n" />
+      </tui-textfield>
 
       <tui-textfield class="input">
         <label tuiLabel>{{ 'Path' | i18n }}*</label>
@@ -99,7 +117,10 @@ export interface CifsResult {
     TuiButton,
     TuiButtonLoading,
     TuiInput,
+    TuiInputNumber,
+    TuiNumberFormat,
     TuiPassword,
+    TuiTooltip,
     TuiError,
     TuiIcon,
     i18nPipe,
@@ -115,25 +136,20 @@ export class CifsComponent {
   private readonly api = inject(ApiService)
   private readonly context = injectContext<TuiDialogContext<CifsResult>>()
 
-  readonly connecting = signal(false)
-
-  readonly form = new FormGroup({
-    hostname: new FormControl('', {
-      validators: [
+  protected readonly portField = CIFS_PORT_FIELD
+  protected readonly connecting = signal(false)
+  protected readonly form = inject(NonNullableFormBuilder).group({
+    hostname: [
+      '',
+      [
         Validators.required,
         Validators.pattern(/^[a-zA-Z0-9._-]+( [a-zA-Z0-9]+)*$/),
       ],
-      nonNullable: true,
-    }),
-    path: new FormControl('', {
-      validators: [Validators.required],
-      nonNullable: true,
-    }),
-    username: new FormControl('', {
-      validators: [Validators.required],
-      nonNullable: true,
-    }),
-    password: new FormControl(),
+    ],
+    port: new FormControl<number | null>(null),
+    path: ['', Validators.required],
+    username: ['', Validators.required],
+    password: new FormControl<string | null>(null),
   })
 
   cancel() {
@@ -144,12 +160,11 @@ export class CifsComponent {
     this.connecting.set(true)
 
     try {
+      const cifs = this.form.getRawValue()
       const diskInfo = await this.api.rpc.setup.cifs.verify({
-        ...this.form.getRawValue(),
-        path: normalizeCifsPath(this.form.getRawValue().path),
-        password: this.form.value.password
-          ? String(this.form.value.password)
-          : null,
+        ...cifs,
+        path: normalizeCifsPath(cifs.path),
+        password: cifs.password || null,
       })
 
       const servers = Object.keys(diskInfo).map(id => ({
@@ -158,7 +173,7 @@ export class CifsComponent {
       }))
 
       this.context.completeWith({
-        cifs: { ...this.form.getRawValue() },
+        cifs,
         servers,
       })
     } catch (e) {
