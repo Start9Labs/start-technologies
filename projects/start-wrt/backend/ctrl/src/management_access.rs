@@ -8,13 +8,11 @@ use axum::response::IntoResponse;
 use axum::Router;
 use color_eyre::eyre::eyre;
 use startos::net::web_server::TcpMetadata;
-use uciedit::Arena;
 
 use crate::bins::daemon::WebserverListener;
 use crate::lan::LAN_INTERFACE;
-use crate::peer::{network_behind, route_device, Network};
-use crate::profiles::Lookup;
-use crate::reservations::{profile_networks, profile_of};
+use crate::peer::{route_device, Network, PeerNetworks};
+use crate::reservations::profile_of;
 use crate::{CtrlContext, Error, ErrorKind, ServerContext};
 
 pub(crate) fn restrict_plain_http(router: Router, ctx: ServerContext) -> Router {
@@ -52,32 +50,24 @@ async fn admits_ipv4(ctx: &impl CtrlContext, peer: Ipv4Addr) -> Result<bool, Err
     admits_ipv4_routed(ctx, peer, |peer| route_device(peer.into())).await
 }
 
-/// A peer outside every profile subnet takes its route device's access.
+/// Off-subnet peers require an identified route device.
 async fn admits_ipv4_routed<R: Future<Output = Option<String>>>(
     ctx: &impl CtrlContext,
     peer: Ipv4Addr,
     route: impl FnOnce(Ipv4Addr) -> R,
 ) -> Result<bool, Error> {
-    const POLICY: &[&str] = &["network", "startwrt"];
-    // Configured subnets keep peers blocked while their bridge is recreated.
-    {
-        let bytes = uciedit::read_all(ctx.uci_root(), POLICY).await?;
-        let arena = Arena::new();
-        let cfgs = bytes.parse(&arena)?;
-        let lookup = Lookup::parse(ctx.clone(), &cfgs)?;
-        if let Some(profile) = profile_of(&profile_networks(&cfgs, &lookup), peer) {
-            return Ok(profile.interface == LAN_INTERFACE);
-        }
+    let networks = PeerNetworks::read(ctx).await?;
+    // Configured non-Admin subnets stay blocked during bridge changes.
+    if let Some(profile) = profile_of(&networks.profiles, peer) {
+        return Ok(profile.interface == LAN_INTERFACE);
     }
     let device = route(peer)
         .await
         .ok_or_else(|| Error::new(eyre!("no route back to {peer}"), ErrorKind::Network))?;
-    let bytes = uciedit::read_all(ctx.uci_root(), POLICY).await?;
-    let arena = Arena::new();
-    Ok(match network_behind(&bytes.parse(&arena)?, &device)? {
-        Network::Profile(interface) | Network::Vpn(interface) => interface == LAN_INTERFACE,
+    Ok(match networks.behind(&device) {
+        Network::Profile(profile) | Network::Vpn(profile) => profile.interface == LAN_INTERFACE,
         Network::Router | Network::Wan => true,
-        Network::Unknown => !device.starts_with("br-"),
+        Network::Unknown => false,
     })
 }
 
@@ -156,16 +146,30 @@ config interface 'guest'
 
     #[tokio::test]
     async fn a_peer_off_every_profile_subnet_takes_its_route_devices_access() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        std::fs::write(
-            dir.path().join("startwrt"),
-            "\
+        const ADMIN_PROFILE: &str = "\
 config profile 'lan'
 \toption fullname 'Admin'
 \toption interface 'lan'
 \toption vlan_tag '1'
-config profile 'guest'
+";
+        const ROUTER_NETWORKS: &str = "\
+config interface 'lan'
+\toption device 'br-lan'
+\toption proto 'static'
+\toption ipaddr '192.168.0.1'
+\toption netmask '255.255.255.0'
+config interface 'wan'
+\toption device 'eth1'
+\toption proto 'dhcp'
+";
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        let policy = dir.path().join("startwrt");
+        let network = dir.path().join("network");
+        std::fs::write(
+            &policy,
+            format!(
+                "{ADMIN_PROFILE}config profile 'guest'
 \toption fullname 'Guest'
 \toption interface 'guest'
 \toption vlan_tag '101'
@@ -181,18 +185,14 @@ config vpn_server
 \toption label 'Visitors'
 \toption listen_port '51821'
 \toption endpoint 'vpn.example.com'
-",
+"
+            ),
         )
         .unwrap();
         std::fs::write(
-            dir.path().join("network"),
-            "\
-config interface 'lan'
-\toption device 'br-lan'
-\toption proto 'static'
-\toption ipaddr '192.168.0.1'
-\toption netmask '255.255.255.0'
-config interface 'guest'
+            &network,
+            format!(
+                "{ROUTER_NETWORKS}config interface 'guest'
 \toption device 'br-lan.101'
 \toption proto 'static'
 \toption ipaddr '192.168.101.1'
@@ -201,10 +201,8 @@ config interface 'wg_lan'
 \toption proto 'wireguard'
 config interface 'wg_guest'
 \toption proto 'wireguard'
-config interface 'wan'
-\toption device 'eth1'
-\toption proto 'dhcp'
-",
+"
+            ),
         )
         .unwrap();
         for (peer, device, admitted) in [
@@ -217,7 +215,7 @@ config interface 'wan'
             ("10.8.0.2", "wg_lan", true),
             ("198.51.100.7", "eth1", true),
             ("198.51.100.7", "pppoe-wan", true),
-            ("198.51.100.8", "wg_out", true),
+            ("198.51.100.8", "wg_out", false),
             ("203.0.113.7", "lo", true),
             ("192.168.101.50", "br-lan", false),
         ] {
@@ -230,6 +228,15 @@ config interface 'wan'
         }
         let unrouted = admits_ipv4_routed(&ctx, "10.50.0.5".parse().unwrap(), |_| async { None });
         assert!(unrouted.await.is_err());
+
+        std::fs::write(network, ROUTER_NETWORKS).unwrap();
+        std::fs::write(policy, ADMIN_PROFILE).unwrap();
+        for peer in ["192.168.101.50", "10.8.1.2"] {
+            let retired_vpn = admits_ipv4_routed(&ctx, peer.parse().unwrap(), |_| async {
+                Some("wg_guest".into())
+            });
+            assert!(!retired_vpn.await.unwrap(), "{peer} via retired VPN");
+        }
     }
 
     #[tokio::test]

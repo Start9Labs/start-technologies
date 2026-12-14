@@ -1,4 +1,4 @@
-//! Names the network a client reaches the router from.
+//! Classifies the networks behind the router's route devices.
 
 use std::net::IpAddr;
 
@@ -6,20 +6,87 @@ use serde::Deserialize;
 use uciedit::openwrt::NetworkInterface;
 use uciedit::{Arena, Configs};
 
+use crate::profiles::Lookup;
+use crate::reservations::{profile_networks, ProfileNetwork};
 use crate::vpn_server::UciVpnServer;
 use crate::wan::WAN_INTERFACE;
-use crate::{Error, ServerContext};
+use crate::{CtrlContext, Error, ServerContext};
 
-/// The network behind a device the router routes through.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Network {
+pub(crate) enum Network<'a> {
     Router,
-    /// A profile's bridge, by the profile's interface.
-    Profile(String),
-    /// An inbound VPN server, by its profile's interface.
-    Vpn(String),
+    Profile(&'a ProfileNetwork),
+    Vpn(&'a ProfileNetwork),
     Wan,
     Unknown,
+}
+
+impl Network<'_> {
+    fn label(self) -> Option<String> {
+        match self {
+            Self::Router => Some("this router".into()),
+            Self::Profile(profile) => Some(format!("{} profile", profile.name)),
+            Self::Vpn(profile) => Some(format!("{} profile, VPN", profile.name)),
+            Self::Wan => Some("WAN".into()),
+            Self::Unknown => None,
+        }
+    }
+}
+
+pub(crate) struct PeerNetworks {
+    pub(crate) profiles: Vec<ProfileNetwork>,
+    vpn_servers: Vec<UciVpnServer>,
+    wan_device: Option<String>,
+}
+
+impl PeerNetworks {
+    pub(crate) async fn read(ctx: &impl CtrlContext) -> Result<Self, Error> {
+        let bytes = uciedit::read_all(ctx.uci_root(), &["network", "startwrt"]).await?;
+        let arena = Arena::new();
+        Self::parse(ctx.clone(), &bytes.parse(&arena)?)
+    }
+
+    fn parse(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Self, Error> {
+        let lookup = Lookup::parse(ctx, cfgs)?;
+        let vpn_servers = cfgs["startwrt"]
+            .sections
+            .iter()
+            .filter_map(|s| s.get::<UciVpnServer>().ok())
+            .collect();
+        let wan_device = cfgs["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some(WAN_INTERFACE))
+            .and_then(|s| s.get::<NetworkInterface>().ok())
+            .map(|iface| iface.device);
+        Ok(Self {
+            profiles: profile_networks(cfgs, &lookup),
+            vpn_servers,
+            wan_device,
+        })
+    }
+
+    pub(crate) fn behind(&self, device: &str) -> Network<'_> {
+        if device == "lo" {
+            return Network::Router;
+        }
+        if let Some(profile) = self.profiles.iter().find(|p| p.device == device) {
+            return Network::Profile(profile);
+        }
+        // netifd names a WireGuard device after its interface section.
+        if let Some(server) = self.vpn_servers.iter().find(|s| s.interface == device) {
+            return self
+                .profiles
+                .iter()
+                .find(|p| p.interface == server.profile_interface)
+                .map_or(Network::Unknown, Network::Vpn);
+        }
+        if device.strip_prefix("pppoe-") == Some(WAN_INTERFACE)
+            || self.wan_device.as_deref() == Some(device)
+        {
+            return Network::Wan;
+        }
+        Network::Unknown
+    }
 }
 
 /// `192.168.0.23 (Admin profile)`, or the bare address when its network is
@@ -34,11 +101,8 @@ pub async fn describe(ip: IpAddr) -> String {
 
 async fn network_of(ip: IpAddr) -> Option<String> {
     let device = route_device(ip).await?;
-    let bytes = uciedit::read_all("/etc/config", &["network", "startwrt"])
-        .await
-        .ok()?;
-    let arena = Arena::new();
-    network_label(&bytes.parse(&arena).ok()?, &device)
+    let networks = PeerNetworks::read(&ServerContext::default()).await.ok()?;
+    networks.behind(&device).label()
 }
 
 /// The interface the router answers the address through.
@@ -64,59 +128,6 @@ fn parse_route_device(json: &[u8]) -> Option<String> {
         .into_iter()
         .next()
         .map(|route| route.dev)
-}
-
-fn network_label(cfgs: &Configs, device: &str) -> Option<String> {
-    let profile_name = |interface: &str| {
-        crate::profiles::list_config(ServerContext::default(), cfgs)
-            .ok()?
-            .into_iter()
-            .find(|p| p.interface == interface)
-            .map(|p| p.fullname)
-    };
-    match network_behind(cfgs, device).ok()? {
-        Network::Router => Some("this router".into()),
-        Network::Profile(interface) => Some(format!("{} profile", profile_name(&interface)?)),
-        Network::Vpn(interface) => Some(format!("{} profile, VPN", profile_name(&interface)?)),
-        Network::Wan => Some("WAN".into()),
-        Network::Unknown => None,
-    }
-}
-
-pub(crate) fn network_behind(cfgs: &Configs, device: &str) -> Result<Network, Error> {
-    if device == "lo" {
-        return Ok(Network::Router);
-    }
-    let interface_device = |section: &str| {
-        cfgs["network"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some(section))?
-            .get::<NetworkInterface>()
-            .ok()
-            .map(|iface| iface.device)
-    };
-    if let Some(profile) = crate::profiles::list_config(ServerContext::default(), cfgs)?
-        .into_iter()
-        .find(|p| interface_device(&p.interface).as_deref() == Some(device))
-    {
-        return Ok(Network::Profile(profile.interface));
-    }
-    // netifd names a WireGuard device after its interface section.
-    if let Some(server) = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciVpnServer>().ok())
-        .find(|server| server.interface == device)
-    {
-        return Ok(Network::Vpn(server.profile_interface));
-    }
-    if device == format!("pppoe-{WAN_INTERFACE}")
-        || interface_device(WAN_INTERFACE).as_deref() == Some(device)
-    {
-        return Ok(Network::Wan);
-    }
-    Ok(Network::Unknown)
 }
 
 #[cfg(test)]
@@ -174,6 +185,7 @@ config vpn_server
         let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
+        let networks = PeerNetworks::parse(ServerContext::default(), &cfgs).unwrap();
         for (device, label) in [
             ("br-lan", Some("Admin profile")),
             ("br-lan.20", Some("IoT profile")),
@@ -183,7 +195,7 @@ config vpn_server
             ("lo", Some("this router")),
             ("wg_out", None),
         ] {
-            assert_eq!(network_label(&cfgs, device).as_deref(), label, "{device}");
+            assert_eq!(networks.behind(device).label().as_deref(), label, "{device}");
         }
     }
 
