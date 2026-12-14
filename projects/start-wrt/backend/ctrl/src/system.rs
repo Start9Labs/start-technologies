@@ -648,57 +648,38 @@ async fn set_preferences<C: CtrlContext>(
         }
     }
 
-    let needs_firewall = req.remote_access.is_some();
-    let configs: &[&str] = if needs_firewall {
-        &["startwrt", "firewall"]
-    } else {
-        &["startwrt"]
-    };
-
+    let mut with_firewall = false;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
+        // Every parsed config is rewritten on dump.
+        let configs: &[&str] = if with_firewall {
+            &["startwrt", "firewall"]
+        } else {
+            &["startwrt"]
+        };
         let mut cfgs = parse_all(ctx.uci_root(), &arena, configs).await?;
 
-        // Find existing preferences section or create one
-        let mut found = false;
-        let mut new_mode = None;
-        for section in &mut cfgs["startwrt"].sections {
-            if section.name().as_deref() == Some("preferences") {
-                if let Some(mut prefs) = section.get_typed::<UciPreferences>()? {
-                    if let Some(lang) = &req.language {
-                        prefs.language = lang.clone();
-                    }
-                    if let Some(theme) = &req.theme {
-                        prefs.theme = theme.clone();
-                    }
-                    if let Some(ra) = &req.remote_access {
-                        new_mode = Some(ra.clone());
-                        prefs.remote_access = ra.clone();
-                    }
-                    section.set(&prefs)?;
-                    found = true;
-                    break;
-                }
-            }
+        let mut prefs = preferences(&cfgs["startwrt"])?;
+        let new_mode = req
+            .remote_access
+            .clone()
+            .filter(|mode| *mode != prefs.remote_access);
+        if new_mode.is_some() && !with_firewall {
+            with_firewall = true;
+            continue;
         }
-
-        if !found {
-            let mut prefs = UciPreferences::default();
-            if let Some(lang) = &req.language {
-                prefs.language = lang.clone();
-            }
-            if let Some(theme) = &req.theme {
-                prefs.theme = theme.clone();
-            }
-            if let Some(ra) = &req.remote_access {
-                new_mode = Some(ra.clone());
-                prefs.remote_access = ra.clone();
-            }
-            cfgs["startwrt"].append(&prefs, Some("preferences"))?;
+        if let Some(lang) = &req.language {
+            prefs.language = lang.clone();
         }
+        if let Some(theme) = &req.theme {
+            prefs.theme = theme.clone();
+        }
+        if let Some(mode) = &new_mode {
+            prefs.remote_access = mode.clone();
+        }
+        crate::profiles::upsert_named(&mut cfgs["startwrt"], "preferences", &prefs)?;
 
-        // Apply firewall rules if remote_access changed
         if let Some(mode) = &new_mode {
             let (wan_ipv4, wan_ipv6s) = if ctx.effectful() {
                 (get_wan_ipv4().await?, get_wan_ipv6s().await?)
@@ -714,15 +695,12 @@ async fn set_preferences<C: CtrlContext>(
                 continue;
             }
             Err(err) => {
-                if needs_firewall {
+                if let Some(mode) = &new_mode {
                     crate::activity::log(
                         "system",
                         "remote-access",
                         false,
-                        &format!(
-                            "Failed to update remote access to '{}'",
-                            new_mode.as_deref().unwrap_or("unknown")
-                        ),
+                        &format!("Failed to update remote access to '{mode}'"),
                         Some(&err.to_string()),
                     );
                 }
@@ -1105,6 +1083,71 @@ mod tests {
         for mode in ["default", "Always", ""] {
             assert_eq!(set(mode).await.unwrap_err().kind, ErrorKind::InvalidValue);
             assert!(stored().contains("option remote_access 'always'"), "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn set_preferences_leaves_the_firewall_alone_for_an_unchanged_remote_access() {
+        let set = |dir: &std::path::Path, theme: &str, mode: &str| {
+            set_preferences(
+                TestContext(dir.to_path_buf()),
+                DeserializeStdin(SetPreferencesReq {
+                    language: None,
+                    theme: Some(theme.to_string()),
+                    remote_access: Some(mode.to_string()),
+                }),
+            )
+        };
+        // A stray rule that reapplying any mode would remove.
+        let stray = format!(
+            "\nconfig rule '{REMOTE_RULE_PREFIX}stray'\n\toption name \
+             '{REMOTE_RULE_PREFIX}stray'\n\toption src 'wan'\n\toption dest_port '22'\n\tlist \
+             proto 'tcp'\n\toption target 'ACCEPT'\n"
+        );
+
+        for (startwrt, mode) in [
+            (
+                "config preferences 'preferences'\n\toption remote_access 'behind-nat'\n",
+                "behind-nat",
+            ),
+            ("", "never"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            setup_firewall_config(dir.path(), startwrt);
+            let firewall = dir.path().join("firewall");
+            let mut content = std::fs::read_to_string(&firewall).unwrap();
+            content.push_str(&stray);
+            std::fs::write(&firewall, &content).unwrap();
+            let modified = std::fs::metadata(&firewall).unwrap().modified().unwrap();
+
+            set(dir.path(), "dark", mode).await.unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&firewall).unwrap(),
+                content,
+                "{mode}"
+            );
+            assert_eq!(
+                std::fs::metadata(&firewall).unwrap().modified().unwrap(),
+                modified,
+                "{mode}"
+            );
+            let stored = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+            assert!(stored.contains("option theme 'dark'"), "{stored}");
+            assert!(
+                stored.contains(&format!("option remote_access '{mode}'")),
+                "{stored}"
+            );
+
+            set(dir.path(), "dark", "always").await.unwrap();
+
+            assert_eq!(
+                count_remote_rules(dir.path()).await,
+                REMOTE_ACCESS_PORTS.len()
+            );
+            assert!(!std::fs::read_to_string(&firewall)
+                .unwrap()
+                .contains(&format!("{REMOTE_RULE_PREFIX}stray")));
         }
     }
 
