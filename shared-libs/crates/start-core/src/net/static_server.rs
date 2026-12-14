@@ -311,7 +311,7 @@ pub fn rpc_router<C: Context + Clone + AsRef<RpcContinuations>>(
         let ctx = ctx.clone();
         move |x::Path(guid): x::Path<Guid>,
               owner: Option<axum::Extension<rpc_toolkit::WebSocketTaskOwner>>,
-              ws: axum::extract::ws::WebSocketUpgrade| async move {
+              ws: rpc_toolkit::RpcWebSocketUpgrade| async move {
             crate::middleware::auth::session::redeem_plaintext_continuation(
                 ctx.as_ref(),
                 guid,

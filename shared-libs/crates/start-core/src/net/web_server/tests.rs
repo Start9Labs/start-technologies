@@ -155,7 +155,7 @@ async fn quiescence_joins_upgrade_ownership_before_the_handshake_completes() {
         "/upgrade",
         axum::routing::get(
             move |owner: axum::Extension<rpc_toolkit::WebSocketTaskOwner>,
-                  upgrade: axum::extract::ws::WebSocketUpgrade| {
+                  upgrade: rpc_toolkit::RpcWebSocketUpgrade| {
                 let started = started.clone();
                 let stopped = stopped.clone();
                 async move {
@@ -164,6 +164,8 @@ async fn quiescence_joins_upgrade_ownership_before_the_handshake_completes() {
                     });
                     let response = rpc_toolkit::on_websocket_upgrade(
                         upgrade,
+                        rpc_toolkit::WebSocketConfig::default(),
+                        Some(rpc_toolkit::WebSocketOptions::default().send_timeout),
                         Some(owner.0),
                         move |_| async move {
                             let _guard = guard;

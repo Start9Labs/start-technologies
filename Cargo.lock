@@ -7152,6 +7152,8 @@ dependencies = [
  "futures",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "imbl",
  "imbl-value",
  "inventory",
@@ -8538,7 +8540,7 @@ dependencies = [
 
 [[package]]
 name = "start-os"
-version = "0.4.3"
+version = "0.4.3-rev.1"
 dependencies = [
  "include_dir",
  "mimalloc",
@@ -8547,7 +8549,7 @@ dependencies = [
 
 [[package]]
 name = "start-registry"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "mimalloc",
  "start-core",
@@ -8555,7 +8557,7 @@ dependencies = [
 
 [[package]]
 name = "start-tunnel"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "include_dir",
  "mimalloc",
