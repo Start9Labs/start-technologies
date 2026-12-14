@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 
 use axum::extract::{Request, State};
@@ -5,15 +6,16 @@ use axum::http::StatusCode;
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::IntoResponse;
 use axum::Router;
+use color_eyre::eyre::eyre;
 use startos::net::web_server::TcpMetadata;
 use uciedit::Arena;
 
 use crate::bins::daemon::WebserverListener;
 use crate::lan::LAN_INTERFACE;
-use crate::port_control::{read_lan_addrs, LanAddr};
+use crate::peer::{network_behind, route_device, Network};
 use crate::profiles::Lookup;
 use crate::reservations::{profile_networks, profile_of};
-use crate::{CtrlContext, Error, ServerContext};
+use crate::{CtrlContext, Error, ErrorKind, ServerContext};
 
 pub(crate) fn restrict_plain_http(router: Router, ctx: ServerContext) -> Router {
     router.layer(from_fn_with_state(
@@ -46,32 +48,37 @@ pub(crate) async fn admits(ctx: &impl CtrlContext, tcp: Option<TcpMetadata>) -> 
     })
 }
 
-/// Non-Admin profiles stay blocked while their bridges are recreated.
 async fn admits_ipv4(ctx: &impl CtrlContext, peer: Ipv4Addr) -> Result<bool, Error> {
-    let bytes = uciedit::read_all(ctx.uci_root(), &["network", "startwrt"]).await?;
-    let admin_device = {
+    admits_ipv4_routed(ctx, peer, |peer| route_device(peer.into())).await
+}
+
+/// A peer outside every profile subnet takes its route device's access.
+async fn admits_ipv4_routed<R: Future<Output = Option<String>>>(
+    ctx: &impl CtrlContext,
+    peer: Ipv4Addr,
+    route: impl FnOnce(Ipv4Addr) -> R,
+) -> Result<bool, Error> {
+    const POLICY: &[&str] = &["network", "startwrt"];
+    // Configured subnets keep peers blocked while their bridge is recreated.
+    {
+        let bytes = uciedit::read_all(ctx.uci_root(), POLICY).await?;
         let arena = Arena::new();
         let cfgs = bytes.parse(&arena)?;
         let lookup = Lookup::parse(ctx.clone(), &cfgs)?;
-        let networks = profile_networks(&cfgs, &lookup);
-        if let Some(profile) = profile_of(&networks, peer) {
+        if let Some(profile) = profile_of(&profile_networks(&cfgs, &lookup), peer) {
             return Ok(profile.interface == LAN_INTERFACE);
         }
-        networks
-            .into_iter()
-            .find(|profile| profile.interface == LAN_INTERFACE)
-            .map(|profile| profile.device)
-    };
-    let live = read_lan_addrs().await?;
-    Ok(admits_on_live_bridges(peer, admin_device.as_deref(), &live))
-}
-
-/// Secondary Admin subnets share the bridge's management access.
-fn admits_on_live_bridges(peer: Ipv4Addr, admin: Option<&str>, bridges: &[LanAddr]) -> bool {
-    bridges
-        .iter()
-        .filter(|addr| addr.network.contains(&peer))
-        .all(|addr| Some(addr.device.as_str()) == admin)
+    }
+    let device = route(peer)
+        .await
+        .ok_or_else(|| Error::new(eyre!("no route back to {peer}"), ErrorKind::Network))?;
+    let bytes = uciedit::read_all(ctx.uci_root(), POLICY).await?;
+    let arena = Arena::new();
+    Ok(match network_behind(&bytes.parse(&arena)?, &device)? {
+        Network::Profile(interface) | Network::Vpn(interface) => interface == LAN_INTERFACE,
+        Network::Router | Network::Wan => true,
+        Network::Unknown => !device.starts_with("br-"),
+    })
 }
 
 #[cfg(test)]
@@ -147,30 +154,82 @@ config interface 'guest'
         }
     }
 
-    #[test]
-    fn live_admission_follows_the_bridge_across_secondary_addresses() {
-        let bridges = [
-            ("br-lan", "192.168.0.1/24"),
-            ("br-lan", "10.0.0.1/24"),
-            ("br-lan.101", "192.168.101.1/24"),
-        ]
-        .map(|(device, network)| LanAddr {
-            device: device.into(),
-            network: network.parse().unwrap(),
-        });
-        let admin = Some("br-lan");
-        for (peer, admitted) in [
-            ("192.168.0.50", true),
-            ("10.0.0.50", true),
-            ("192.168.101.50", false),
-            ("192.168.2.20", true),
+    #[tokio::test]
+    async fn a_peer_off_every_profile_subnet_takes_its_route_devices_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "\
+config profile 'lan'
+\toption fullname 'Admin'
+\toption interface 'lan'
+\toption vlan_tag '1'
+config profile 'guest'
+\toption fullname 'Guest'
+\toption interface 'guest'
+\toption vlan_tag '101'
+config vpn_server
+\toption interface 'wg_lan'
+\toption profile_interface 'lan'
+\toption label 'Home'
+\toption listen_port '51820'
+\toption endpoint 'vpn.example.com'
+config vpn_server
+\toption interface 'wg_guest'
+\toption profile_interface 'guest'
+\toption label 'Visitors'
+\toption listen_port '51821'
+\toption endpoint 'vpn.example.com'
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "\
+config interface 'lan'
+\toption device 'br-lan'
+\toption proto 'static'
+\toption ipaddr '192.168.0.1'
+\toption netmask '255.255.255.0'
+config interface 'guest'
+\toption device 'br-lan.101'
+\toption proto 'static'
+\toption ipaddr '192.168.101.1'
+\toption netmask '255.255.255.0'
+config interface 'wg_lan'
+\toption proto 'wireguard'
+config interface 'wg_guest'
+\toption proto 'wireguard'
+config interface 'wan'
+\toption device 'eth1'
+\toption proto 'dhcp'
+",
+        )
+        .unwrap();
+        for (peer, device, admitted) in [
+            ("10.50.0.5", "br-lan.101", false),
+            ("10.60.0.5", "br-lan", true),
+            ("10.0.0.50", "br-lan", true),
+            ("192.168.150.50", "br-lan.101", false),
+            ("10.70.0.5", "br-lan.300", false),
+            ("10.8.1.2", "wg_guest", false),
+            ("10.8.0.2", "wg_lan", true),
+            ("198.51.100.7", "eth1", true),
+            ("198.51.100.7", "pppoe-wan", true),
+            ("198.51.100.8", "wg_out", true),
+            ("203.0.113.7", "lo", true),
+            ("192.168.101.50", "br-lan", false),
         ] {
-            assert_eq!(
-                admits_on_live_bridges(peer.parse().unwrap(), admin, &bridges),
-                admitted,
-                "{peer}",
-            );
+            let routed = admits_ipv4_routed(&ctx, peer.parse().unwrap(), |_| async {
+                Some(device.to_string())
+            })
+            .await
+            .unwrap();
+            assert_eq!(routed, admitted, "{peer} via {device}");
         }
+        let unrouted = admits_ipv4_routed(&ctx, "10.50.0.5".parse().unwrap(), |_| async { None });
+        assert!(unrouted.await.is_err());
     }
 
     #[tokio::test]

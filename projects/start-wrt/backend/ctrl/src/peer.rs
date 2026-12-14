@@ -1,4 +1,4 @@
-//! Names the network a client reaches the router from, for the activity log.
+//! Names the network a client reaches the router from.
 
 use std::net::IpAddr;
 
@@ -8,7 +8,19 @@ use uciedit::{Arena, Configs};
 
 use crate::vpn_server::UciVpnServer;
 use crate::wan::WAN_INTERFACE;
-use crate::ServerContext;
+use crate::{Error, ServerContext};
+
+/// The network behind a device the router routes through.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Network {
+    Router,
+    /// A profile's bridge, by the profile's interface.
+    Profile(String),
+    /// An inbound VPN server, by its profile's interface.
+    Vpn(String),
+    Wan,
+    Unknown,
+}
 
 /// `192.168.0.23 (Admin profile)`, or the bare address when its network is
 /// unknown.
@@ -30,7 +42,7 @@ async fn network_of(ip: IpAddr) -> Option<String> {
 }
 
 /// The interface the router answers the address through.
-async fn route_device(ip: IpAddr) -> Option<String> {
+pub(crate) async fn route_device(ip: IpAddr) -> Option<String> {
     let output = tokio::process::Command::new("ip")
         .args(["-j", "route", "get", &ip.to_string()])
         .output()
@@ -55,8 +67,25 @@ fn parse_route_device(json: &[u8]) -> Option<String> {
 }
 
 fn network_label(cfgs: &Configs, device: &str) -> Option<String> {
+    let profile_name = |interface: &str| {
+        crate::profiles::list_config(ServerContext::default(), cfgs)
+            .ok()?
+            .into_iter()
+            .find(|p| p.interface == interface)
+            .map(|p| p.fullname)
+    };
+    match network_behind(cfgs, device).ok()? {
+        Network::Router => Some("this router".into()),
+        Network::Profile(interface) => Some(format!("{} profile", profile_name(&interface)?)),
+        Network::Vpn(interface) => Some(format!("{} profile, VPN", profile_name(&interface)?)),
+        Network::Wan => Some("WAN".into()),
+        Network::Unknown => None,
+    }
+}
+
+pub(crate) fn network_behind(cfgs: &Configs, device: &str) -> Result<Network, Error> {
     if device == "lo" {
-        return Some("this router".into());
+        return Ok(Network::Router);
     }
     let interface_device = |section: &str| {
         cfgs["network"]
@@ -67,35 +96,27 @@ fn network_label(cfgs: &Configs, device: &str) -> Option<String> {
             .ok()
             .map(|iface| iface.device)
     };
-    let profiles = crate::profiles::list_config(ServerContext::default(), cfgs).ok()?;
-    let profile_name = |interface: &str| {
-        profiles
-            .iter()
-            .find(|p| p.interface == interface)
-            .map(|p| p.fullname.clone())
-    };
-    if let Some(profile) = profiles
-        .iter()
+    if let Some(profile) = crate::profiles::list_config(ServerContext::default(), cfgs)?
+        .into_iter()
         .find(|p| interface_device(&p.interface).as_deref() == Some(device))
     {
-        return Some(format!("{} profile", profile.fullname));
+        return Ok(Network::Profile(profile.interface));
     }
     // netifd names a WireGuard device after its interface section.
-    if let Some(name) = cfgs["startwrt"]
+    if let Some(server) = cfgs["startwrt"]
         .sections
         .iter()
         .filter_map(|s| s.get::<UciVpnServer>().ok())
         .find(|server| server.interface == device)
-        .and_then(|server| profile_name(&server.profile_interface))
     {
-        return Some(format!("{name} profile, VPN"));
+        return Ok(Network::Vpn(server.profile_interface));
     }
     if device == format!("pppoe-{WAN_INTERFACE}")
         || interface_device(WAN_INTERFACE).as_deref() == Some(device)
     {
-        return Some("WAN".into());
+        return Ok(Network::Wan);
     }
-    None
+    Ok(Network::Unknown)
 }
 
 #[cfg(test)]

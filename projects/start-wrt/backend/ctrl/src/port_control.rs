@@ -527,14 +527,7 @@ impl PortControl {
                 }
             }
         }
-        let addrs = Arc::new(
-            read_lan_addrs()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|addr| addr.network)
-                .collect::<Vec<_>>(),
-        );
+        let addrs = Arc::new(read_lan_addrs().await.unwrap_or_default());
         *self.lan_cache.lock().unwrap() = Some((Instant::now(), addrs.clone()));
         addrs
     }
@@ -2011,12 +2004,7 @@ fn unauthorized_sni_routes(
         .collect()
 }
 
-pub(crate) struct LanAddr {
-    pub(crate) device: String,
-    pub(crate) network: Ipv4Net,
-}
-
-pub(crate) async fn read_lan_addrs() -> Result<Vec<LanAddr>, Error> {
+async fn read_lan_addrs() -> Result<Vec<Ipv4Net>, Error> {
     tokio::task::spawn_blocking(|| {
         let addrs = nix::ifaddrs::getifaddrs().with_kind(ErrorKind::Network)?;
         addrs
@@ -2036,10 +2024,7 @@ pub(crate) async fn read_lan_addrs() -> Result<Vec<LanAddr>, Error> {
                         ErrorKind::Network,
                     )),
                 };
-                Some(network.map(|network| LanAddr {
-                    device: iface.interface_name,
-                    network,
-                }))
+                Some(network)
             })
             .collect::<Result<Vec<_>, _>>()
     })
