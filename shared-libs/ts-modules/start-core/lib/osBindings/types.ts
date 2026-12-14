@@ -82,12 +82,12 @@ export type CifsAddParams = z.output<typeof schemas.CifsAddParams>
 export type CifsAddParamsInput = z.input<typeof schemas.CifsAddParams>
 
 /**
- * An absent update keeps the stored port; a null port selects the default SMB connection.
+ * An absent update keeps the stored port.
  */
 export type CifsPortUpdate = z.output<typeof schemas.CifsPortUpdate>
 
 /**
- * An absent update keeps the stored port; a null port selects the default SMB connection.
+ * An absent update keeps the stored port.
  */
 export type CifsPortUpdateInput = z.input<typeof schemas.CifsPortUpdate>
 export type ClearCallbacksParams = z.output<typeof schemas.ClearCallbacksParams>

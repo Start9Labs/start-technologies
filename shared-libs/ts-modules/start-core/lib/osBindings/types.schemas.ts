@@ -286,19 +286,23 @@ export const CifsAddParams: z.ZodObject<{
 })
 
 /**
- * An absent update keeps the stored port; a null port selects the default SMB connection.
+ * An absent update keeps the stored port.
  */
 export const CifsPortUpdate: z.ZodObject<{
-  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.ZodNullable<z.ZodInt>
 }> = /* @__PURE__ */ object({
-  port: z
-    .int()
-    .nullable()
-    .default(() => null),
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.int().nullable().meta({
+    description: 'Required; null selects the default SMB connection.',
+  }),
 }).meta({
   id: 'CifsPortUpdate',
-  description:
-    'An absent update keeps the stored port; a null port selects the default SMB connection.',
+  description: 'An absent update keeps the stored port.',
 })
 export const ClearCallbacksParams: typeof literal_7 =
   /* @__PURE__ */ literal_7.meta({
@@ -2747,7 +2751,10 @@ export const CifsRemoveParams: z.ZodObject<{ id: typeof BackupTargetId }> =
 export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
-  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.ZodNullable<z.ZodInt>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -2757,10 +2764,12 @@ export const CifsUpdateParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
-  port: z
-    .int()
-    .nullable()
-    .default(() => null),
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.int().nullable().meta({
+    description: 'Required; null selects the default SMB connection.',
+  }),
   path: z.string(),
   username: z.string(),
   /**

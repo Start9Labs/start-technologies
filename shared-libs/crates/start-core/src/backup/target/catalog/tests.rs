@@ -555,6 +555,27 @@ fn cli_port_flags_survive_the_params_round_trip() {
 }
 
 #[test]
+fn update_params_keep_an_omitted_port_and_reject_an_empty_port_update() {
+    let mut params = serde_json::json!({
+        "id": "cifs-7",
+        "hostname": "nas.local",
+        "path": "/share",
+        "username": "owner",
+    });
+    let parse = |params: &serde_json::Value| {
+        serde_json::from_value::<UpdateCifsTargetParams>(params.clone())
+            .map(|params| params.port.map(|update| update.port))
+    };
+    assert_eq!(parse(&params).unwrap(), None);
+    params["port"] = serde_json::json!({});
+    assert!(parse(&params).is_err());
+    params["port"] = serde_json::json!({ "port": null });
+    assert_eq!(parse(&params).unwrap(), Some(None));
+    params["port"] = serde_json::json!({ "port": 4445 });
+    assert_eq!(parse(&params).unwrap(), Some(Some(4445)));
+}
+
+#[test]
 fn connection_edits_keep_an_omitted_port_and_reset_a_null_one() {
     let mut db = database();
     initialize(&mut db).unwrap();

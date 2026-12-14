@@ -1067,6 +1067,25 @@ mod tests {
     }
 
     #[test]
+    fn update_cifs_keeps_an_omitted_port_and_rejects_an_empty_port_update() {
+        let mut params = serde_json::json!({
+            "id": SharedVolumeId::new(),
+            "hostname": "nas",
+            "path": "/share",
+            "username": "media",
+        });
+        let parse = |params: &serde_json::Value| {
+            serde_json::from_value::<UpdateCifsSharedVolumeParams>(params.clone())
+                .map(|params| params.port.map(|update| update.port))
+        };
+        assert_eq!(parse(&params).unwrap(), None);
+        params["port"] = serde_json::json!({});
+        assert!(parse(&params).is_err());
+        params["port"] = serde_json::json!({ "port": null });
+        assert_eq!(parse(&params).unwrap(), Some(None));
+    }
+
+    #[test]
     fn set_grant_cli_revokes_or_grants() {
         let id = SharedVolumeId::new();
         let parse = |args: &[&str]| {
