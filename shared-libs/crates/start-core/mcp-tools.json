@@ -827,7 +827,6 @@
             "id": { "$ref": "#/$defs/BackupTargetId" },
             "hostname": { "type": "string" },
             "port": {
-              "default": null,
               "anyOf": [
                 {
                   "type": "integer",
@@ -835,13 +834,14 @@
                   "maximum": 9007199254740991
                 },
                 { "type": "null" }
-              ]
+              ],
+              "description": "Required; null selects the default SMB connection."
             },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
           },
-          "required": ["id", "hostname", "path", "username"],
+          "required": ["id", "hostname", "port", "path", "username"],
           "additionalProperties": true
         },
         "BackupTargetId": {
@@ -854,7 +854,6 @@
         "id": { "$ref": "#/$defs/BackupTargetId" },
         "hostname": { "type": "string" },
         "port": {
-          "default": null,
           "anyOf": [
             {
               "type": "integer",
@@ -862,13 +861,14 @@
               "maximum": 9007199254740991
             },
             { "type": "null" }
-          ]
+          ],
+          "description": "Required; null selects the default SMB connection."
         },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": { "default": null, "type": ["string", "null"] }
       },
-      "required": ["id", "hostname", "path", "username"],
+      "required": ["id", "hostname", "port", "path", "username"],
       "additionalProperties": true
     },
     "outputSchema": {
@@ -1691,7 +1691,6 @@
           "type": "object",
           "properties": {
             "port": {
-              "default": null,
               "anyOf": [
                 {
                   "type": "integer",
@@ -1699,11 +1698,13 @@
                   "maximum": 9007199254740991
                 },
                 { "type": "null" }
-              ]
+              ],
+              "description": "Required; null selects the default SMB connection."
             }
           },
+          "required": ["port"],
           "additionalProperties": true,
-          "description": "An absent update keeps the stored port; a null port selects the default SMB connection."
+          "description": "An absent update keeps the stored port."
         }
       },
       "type": "object",
@@ -10285,7 +10286,6 @@
           "type": "object",
           "properties": {
             "port": {
-              "default": null,
               "anyOf": [
                 {
                   "type": "integer",
@@ -10293,11 +10293,13 @@
                   "maximum": 9007199254740991
                 },
                 { "type": "null" }
-              ]
+              ],
+              "description": "Required; null selects the default SMB connection."
             }
           },
+          "required": ["port"],
           "additionalProperties": true,
-          "description": "An absent update keeps the stored port; a null port selects the default SMB connection."
+          "description": "An absent update keeps the stored port."
         }
       },
       "type": "object",
