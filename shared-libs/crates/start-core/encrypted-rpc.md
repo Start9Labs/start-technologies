@@ -86,10 +86,9 @@ authentication policy.
 
 Startup HTTP retains its JSON-body gate without permissive CORS. WebSocket upgrades require
 same-origin browser requests; Origin-less native callers remain valid. The dev proxy rewrites
-its trusted upstream Origin alongside Host. `WebServer`'s router watch scopes upgraded RPC
-reads to the selected epoch; router replacement ends pending admission and active/pending
-operations through the existing transport lifecycle. The standard `take_until` adapter
-carries this lifetime without a second socket manager or forwarding task.
+its trusted upstream Origin alongside Host. `WebServer`'s router watch scopes RPC sessions to
+the selected epoch. Router replacement drops pending admission and active sessions, even
+when the session is writing.
 
 Setup/attach/CIFS/recovery password inputs use `PasswordType::decrypt_in_session`:
 unwrapped strings require completed encrypted admission; legacy JWE uses the existing
@@ -190,7 +189,10 @@ Native framing uses `LengthDelimitedCodec`. It accepts split/coalesced records, 
 bytes beyond the handshake and validates logical declarations before reserving bodies.
 Retained prefixes expose header-only truncation without another progress counter. JSON
 is not reserialized by the adapter, preserving numeric tokens, full-width IDs and BOMs.
-The existing actor/wrapper owns backpressure, write deadlines and producer lifetimes.
+The existing actor/wrapper owns backpressure and producer lifetimes. On servers,
+`RpcWebSocketUpgrade` bounds stalled writes beneath WebSocket framing. Accepted
+bytes renew the budget for that upgraded stream independently of sibling HTTP/2
+traffic. Native clients count a whole wire record as progress.
 
 Application close results are authenticated. Physical EOF or Close cannot establish
 success, and a failed acknowledgement cannot discard an already verified result.
@@ -202,10 +204,9 @@ Both initialization boot paths publish their actual result, then retire init obs
 before replacing the router. Accepted typed observers retain a lease through the existing
 connection actor's terminal flush or cancellation. Redeemed legacy GUIDs retain a lease
 through their existing progress/close handling; unopened GUIDs do not delay retirement.
-Retirement rejects new init subscriptions and drains accepted leases within the default RPC
-write deadline. A stalled initial batch can otherwise prevent terminal delivery before a
-write even begins. Deadline expiry permits normal epoch cancellation; no terminal is
-guaranteed across peer loss, reboot or process replacement. Outcome replay remains available
+Retirement rejects new init subscriptions and gives accepted leases a separate total drain
+budget equal to the default write timeout. Deadline expiry permits epoch cancellation.
+No terminal is guaranteed across peer loss, reboot or process replacement. Outcome replay remains available
 while an init context is active, before retirement.
 
 ## Identity observations and browser caller contracts
