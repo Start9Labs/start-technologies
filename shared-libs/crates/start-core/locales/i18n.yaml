@@ -9934,11 +9934,11 @@ about.update-db-record:
   pl_PL: "Zaktualizuj rekord bazy danych"
 
 about.update-existing-backup-target:
-  en_US: "Update an existing backup target"
-  de_DE: "Ein vorhandenes Backup-Ziel aktualisieren"
-  es_ES: "Actualizar un objetivo de copia de seguridad existente"
-  fr_FR: "Mettre à jour une cible de sauvegarde existante"
-  pl_PL: "Zaktualizuj istniejący cel kopii zapasowej"
+  en_US: "Replace a CIFS backup target's connection details. Pass --port or --default-port."
+  de_DE: "Die Verbindungsdaten eines CIFS-Backup-Ziels ersetzen. --port oder --default-port angeben."
+  es_ES: "Reemplazar los datos de conexión de un destino de copia de seguridad CIFS. Indica --port o --default-port."
+  fr_FR: "Remplacer les paramètres de connexion d’une cible de sauvegarde CIFS. Indiquez --port ou --default-port."
+  pl_PL: "Zastąp dane połączenia celu kopii zapasowej CIFS. Podaj --port lub --default-port."
 
 about.update-firmware:
   en_US: "Update firmware"
