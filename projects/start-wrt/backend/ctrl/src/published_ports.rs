@@ -1863,7 +1863,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
 }
 
 /// `learned_on` breaks a tie between equally ranked entries, as in
-/// [`devices::choose_ipv4_entry`].
+/// [`devices::placement_entry`].
 fn neighbor_ipv4_and_interface(
     entries: &[&devices::ArpEntry],
     live_ipv4s: &HashSet<String>,
@@ -1876,8 +1876,7 @@ fn neighbor_ipv4_and_interface(
         .copied()
         .filter(|entry| entry.interface.starts_with("br-lan"))
         .collect();
-    let interface = devices::choose_ipv4_entry(&lan_entries, live_ipv4s, learned_on)
-        .or_else(|| lan_entries.first().copied())
+    let interface = devices::placement_entry(&lan_entries, live_ipv4s, learned_on)
         .map(|entry| entry.interface.clone());
     (ipv4, interface)
 }
@@ -3650,6 +3649,18 @@ config rule 'pp_v6only_v6'
         let (ipv4, interface) =
             neighbor_ipv4_and_interface(&entries, &HashSet::new(), Some("br-lan.101"));
         assert_eq!(ipv4.as_deref(), Some("192.168.101.20"));
+        assert_eq!(interface.as_deref(), Some("br-lan.101"));
+    }
+
+    #[test]
+    fn neighbor_placement_without_ipv4_skips_a_stale_old_profile_entry() {
+        let neighbors = devices::parse_neigh_output(
+            "fe80::1 dev br-lan.1 lladdr aa:bb:cc:dd:ee:ff router STALE\n\
+             fe80::1 dev br-lan.101 lladdr aa:bb:cc:dd:ee:ff router REACHABLE\n",
+        );
+        let entries: Vec<&devices::ArpEntry> = neighbors.iter().collect();
+        let (ipv4, interface) = neighbor_ipv4_and_interface(&entries, &HashSet::new(), None);
+        assert_eq!(ipv4, None);
         assert_eq!(interface.as_deref(), Some("br-lan.101"));
     }
 
