@@ -2207,8 +2207,6 @@ export class MockApiService extends ApiService {
     return null
   }
 
-  // --- Ethernet smart endpoint mocks ---
-
   private mockAccessPoints: AccessPoint[] = [
     {
       name: 'garage',
@@ -2384,6 +2382,16 @@ export class MockApiService extends ApiService {
       c => c.address === params.address,
     )
     if (!candidate) throw new Error('no answer from that address within 5 s')
+    const saved = this.mockAccessPoints.find(s => s.name === params.name)
+    if (saved?.live) {
+      throw new RpcError({
+        code: 53,
+        message: 'Duplicate',
+        data: {
+          details: `access point '${params.name}' is in contact; remove it before adopting another under its name`,
+        },
+      } as RPCErrorDetails)
+    }
     if (params.secret === 'wrong') {
       throw new RpcError({
         code: 7,
@@ -2391,27 +2399,35 @@ export class MockApiService extends ApiService {
         data: { details: 'Wrong adoption code. 4 attempts left.' },
       } as RPCErrorDetails)
     }
-    this.mockCandidates = this.mockCandidates.filter(c => c !== candidate)
     this.mockAccessPoints = this.mockAccessPoints
       .filter(s => s.name !== params.name)
       .concat({
         name: params.name,
         publicKey: candidate.accessPointKey,
-        mgmtAddress: `10.42.${this.mockAccessPoints.length + 2}.2`,
+        mgmtAddress: saved?.mgmtAddress ?? this.freeMockAccessPointAddress(),
         generationApplied: 0,
         lastSeen: 0,
         live: false,
-        ports: {},
+        ports: saved?.ports ?? {},
         clients: [],
         version: '',
         needsUpdate: false,
         behind: false,
         newer: false,
       })
+    this.mockCandidates = this.mockCandidates.filter(c => c !== candidate)
     return {
       name: params.name,
       accessPointKey: candidate.accessPointKey,
       interface: `ap_${params.name}`,
+    }
+  }
+
+  private freeMockAccessPointAddress(): string {
+    for (let subnet = 1; ; subnet++) {
+      const address = `10.42.${subnet}.2`
+      if (this.mockAccessPoints.every(ap => ap.mgmtAddress !== address))
+        return address
     }
   }
 
