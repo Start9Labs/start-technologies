@@ -650,7 +650,7 @@ export default {
   704: 'Port WAN ma podłączony kabel, ale nie ma połączenia z Internetem ani głównego routera StartWRT.',
   705: 'Aby ten router był punktem dostępowym, podłącz jego port WAN do portu trunk w routerze głównym. Aby był routerem głównym, utwórz hasło poniżej.',
   706: 'Nieaktywny',
-  707: 'Router, który był już punktem dostępowym, zachowuje kod, który miał wtedy.',
+  707: 'Router, który był już punktem dostępowym, zachowuje kod, który miał wtedy, chyba że przywrócono jego ustawienia fabryczne.',
   708: 'Przejmuje zapisane ustawienia {name}',
   709: 'Przyjmuje nowy punkt dostępowy',
   710: 'Użyj najwyżej 11 znaków',
@@ -662,4 +662,5 @@ export default {
   716: 'Ponowne uruchamianie',
   717: 'Ostatnio widziany',
   718: 'Przestaje obsługiwać swoje urządzenia i czeka na ponowne przyjęcie z tym samym kodem przyjęcia lub hasłem Wi-Fi z naklejki. Jeśli nie masz już kodu, przywróć go do ustawień fabrycznych, a jego strona konfiguracji pokaże nowy. Przywrócenie ustawień fabrycznych to też jedyny sposób, by używać go jako routera głównego.',
+  719: 'przez Ethernet',
 } satisfies i18n

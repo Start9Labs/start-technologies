@@ -650,7 +650,7 @@ export default {
   704: 'Am WAN-Anschluss steckt ein Kabel, aber es gibt weder Internet noch einen StartWRT-Hauptrouter.',
   705: 'Um diesen Router als Zugangspunkt zu nutzen, verbinde seinen WAN-Anschluss mit einem Trunk-Port deines Hauptrouters. Um ihn zu deinem Hauptrouter zu machen, lege unten ein Passwort fest.',
   706: 'Inaktiv',
-  707: 'Ein Router, der schon einmal Zugangspunkt war, behält seinen damaligen Code.',
+  707: 'Ein Router, der schon einmal Zugangspunkt war, behält seinen damaligen Code, sofern er nicht auf Werkseinstellungen zurückgesetzt wurde.',
   708: 'Übernimmt die gespeicherten Einstellungen von {name}',
   709: 'Nimmt einen neuen Zugangspunkt auf',
   710: 'Höchstens 11 Zeichen',
@@ -662,4 +662,5 @@ export default {
   716: 'Wird neu gestartet',
   717: 'Zuletzt gesehen',
   718: 'Er versorgt seine Geräte nicht mehr und wartet darauf, mit demselben Aufnahmecode oder dem WLAN-Passwort vom Aufkleber erneut aufgenommen zu werden. Hast du den Code nicht mehr, setze ihn auf Werkseinstellungen zurück: Seine Einrichtungsseite zeigt dann einen neuen. Nur nach einem Zurücksetzen auf Werkseinstellungen lässt er sich auch als Hauptrouter nutzen.',
+  719: 'über Ethernet',
 } satisfies i18n

@@ -650,7 +650,7 @@ export default {
   704: 'El puerto WAN tiene un cable, pero no hay conexión a Internet ni un router StartWRT principal.',
   705: 'Para usar este router como punto de acceso, conecta su puerto WAN a un puerto troncal de tu router principal. Para convertirlo en tu router principal, crea una contraseña abajo.',
   706: 'Inactivo',
-  707: 'Un router que ya fue punto de acceso conserva el código que tenía entonces.',
+  707: 'Un router que ya fue punto de acceso conserva el código que tenía entonces, salvo que se haya restablecido de fábrica.',
   708: 'Retoma la configuración guardada de {name}',
   709: 'Adopta un punto de acceso nuevo',
   710: 'Usa 11 caracteres o menos',
@@ -662,4 +662,5 @@ export default {
   716: 'Reiniciando',
   717: 'Visto por última vez',
   718: 'Deja de atender a sus dispositivos y espera a ser adoptado de nuevo con el mismo código de adopción o con su contraseña Wi-Fi de la etiqueta. Si ya no tienes el código, restablécelo de fábrica para que su página de configuración muestre uno nuevo. Restablecerlo de fábrica es también la única forma de usarlo como router principal.',
+  719: 'por Ethernet',
 } satisfies i18n

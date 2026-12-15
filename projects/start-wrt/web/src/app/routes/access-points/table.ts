@@ -66,9 +66,11 @@ const STAGE = {
                 {{ 'In contact' | i18n }}
               </span>
             }
-            <div class="g-secondary">
-              {{ 'Generation' | i18n }} {{ item.generationApplied }}
-            </div>
+            @if (item.generationApplied) {
+              <div class="g-secondary">
+                {{ 'Generation' | i18n }} {{ item.generationApplied }}
+              </div>
+            }
           </td>
           <td tuiTd>
             {{ item.version || '—' }}
@@ -145,9 +147,12 @@ const STAGE = {
           </td>
           <td tuiTd>
             {{ item.clients.length }}
-            @for (row of wifiByProfile(item); track row.name) {
+            @for (row of clientsByProfile(item); track row.key) {
               <div class="g-secondary">
-                {{ row.name }}: {{ row.count }} {{ 'on Wi-Fi' | i18n }}
+                @if (row.profile) {
+                  {{ row.profile }}:
+                }
+                {{ row.count }} {{ row.via | i18n }}
               </div>
             }
             @if (!item.live && item.lastSeen) {
@@ -244,25 +249,34 @@ export class AccessPointsTable {
   portLabel(item: AccessPoint, port: string): string {
     const vlan = item.ports[port]
     if (vlan === null || vlan === undefined) return this.i18n.transform('Off')
+    return this.profileName(vlan)
+  }
+
+  clientsByProfile(item: AccessPoint) {
+    const rows = new Map<
+      string,
+      { key: string; profile: string | null; via: i18nKey; count: number }
+    >()
+    for (const c of item.clients) {
+      const via = c.via.startsWith('Wi-Fi') ? 'on Wi-Fi' : 'on Ethernet'
+      const key = `${c.vlan} ${via}`
+      const row = rows.get(key) ?? {
+        key,
+        profile: c.vlan === null ? null : this.profileName(c.vlan),
+        via,
+        count: 0,
+      }
+      row.count++
+      rows.set(key, row)
+    }
+    return [...rows.values()]
+  }
+
+  private profileName(vlan: number): string {
     return (
       this.service.profiles().find(p => p.vlan_tag === vlan)?.fullname ??
       `VLAN ${vlan}`
     )
-  }
-
-  wifiByProfile(item: AccessPoint): { name: string; count: number }[] {
-    const counts = new Map<number, number>()
-    for (const c of item.clients) {
-      if (c.via.startsWith('Wi-Fi') && c.vlan !== null) {
-        counts.set(c.vlan, (counts.get(c.vlan) ?? 0) + 1)
-      }
-    }
-    return [...counts].map(([vlan, count]) => ({
-      name:
-        this.service.profiles().find(p => p.vlan_tag === vlan)?.fullname ??
-        `VLAN ${vlan}`,
-      count,
-    }))
   }
 
   onPortChange(item: AccessPoint, port: string, vlan: number | null) {

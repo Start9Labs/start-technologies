@@ -116,7 +116,7 @@ function nameCharacters({ value }: AbstractControl): ValidationErrors | null {
         } @else {
           {{ 'The code shown on the router you are adopting.' | i18n }}
           {{
-            'A router that was an access point before keeps the code it had then.'
+            'A router that was an access point before keeps the code it had then, unless it was factory reset.'
               | i18n
           }}
         }

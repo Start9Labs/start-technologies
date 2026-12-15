@@ -655,7 +655,7 @@ export const ENGLISH: Record<string, number> = {
   'The WAN port has a cable, but no Internet connection and no main StartWRT router.': 704,
   'To make this router an access point, connect its WAN port to a trunk port on your main router. To make it your main router, create a password below.': 705,
   'Not serving': 706,
-  'A router that was an access point before keeps the code it had then.': 707,
+  'A router that was an access point before keeps the code it had then, unless it was factory reset.': 707,
   'Takes over the saved settings of {name}': 708,
   'Adopts a new access point': 709,
   'Use 11 characters or fewer': 710,
@@ -667,4 +667,5 @@ export const ENGLISH: Record<string, number> = {
   'Restarting': 716,
   'Last seen': 717,
   'It stops serving its devices and waits to be adopted again with the same adoption code, or its sticker Wi-Fi password. If you no longer have the code, factory reset it to show a new one on its setup page. A factory reset is also the only way to use it as a main router.': 718,
+  'on Ethernet': 719,
 }

@@ -650,7 +650,7 @@ export default {
   704: 'Le port WAN a un câble, mais ni connexion Internet ni routeur StartWRT principal.',
   705: 'Pour faire de ce routeur un point d’accès, reliez son port WAN à un port trunk de votre routeur principal. Pour en faire votre routeur principal, créez un mot de passe ci-dessous.',
   706: 'Inactif',
-  707: 'Un routeur qui a déjà été point d’accès garde le code qu’il avait alors.',
+  707: 'Un routeur qui a déjà été point d’accès garde le code qu’il avait alors, sauf s’il a été réinitialisé aux paramètres d’usine.',
   708: 'Reprend les réglages enregistrés de {name}',
   709: 'Adopte un nouveau point d’accès',
   710: '11 caractères au maximum',
@@ -662,4 +662,5 @@ export default {
   716: 'Redémarrage',
   717: 'Vu pour la dernière fois',
   718: 'Il cesse de servir ses appareils et attend d’être adopté à nouveau avec le même code d’adoption, ou avec le mot de passe Wi-Fi de son étiquette. Si vous n’avez plus le code, réinitialisez-le aux paramètres d’usine pour que sa page de configuration en affiche un nouveau. Une réinitialisation d’usine est aussi le seul moyen de l’utiliser comme routeur principal.',
+  719: 'en Ethernet',
 } satisfies i18n
