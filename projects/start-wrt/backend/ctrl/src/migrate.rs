@@ -686,7 +686,7 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
 async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
-    if crate::profiles::remove_orphaned_routing(&mut cfgs) {
+    if crate::profiles::remove_orphaned_routing(&mut cfgs)? {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())

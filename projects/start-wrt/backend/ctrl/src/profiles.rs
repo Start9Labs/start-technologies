@@ -2514,13 +2514,13 @@ fn profile_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name
 
 /// Removes generated policy routing whose owning profile no longer exists.
 /// Returns whether the network config changed.
-pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> bool {
-    let profiles: BTreeSet<String> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciProfile>().ok())
-        .map(|p| p.interface)
-        .collect();
+pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> Result<bool, Error> {
+    let mut profiles = BTreeSet::new();
+    for section in &cfgs["startwrt"].sections {
+        if let Some(profile) = section.get_typed::<UciProfile>()? {
+            profiles.insert(profile.interface);
+        }
+    }
     let before = cfgs["network"].sections.len();
     cfgs["network"].sections.retain(|s| {
         s.name()
@@ -2528,7 +2528,7 @@ pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> bool {
             .and_then(|name| profile_routing_interface(&s.ty(), name))
             .map_or(true, |interface| profiles.contains(interface))
     });
-    cfgs["network"].sections.len() != before
+    Ok(cfgs["network"].sections.len() != before)
 }
 
 pub(crate) fn rewrite_routing(
@@ -6648,7 +6648,7 @@ config route 'pxr_gone_x'
             .await
             .unwrap();
 
-        assert!(remove_orphaned_routing(&mut cfgs));
+        assert!(remove_orphaned_routing(&mut cfgs).unwrap());
         let left: Vec<String> = cfgs["network"]
             .sections
             .iter()
@@ -6656,10 +6656,41 @@ config route 'pxr_gone_x'
             .collect();
         let mut kept: Vec<_> = routing("guest").into_iter().map(|(_, name)| name).collect();
         kept.extend(
-            ["prt_uplink", "vpr_uplink_200", "vpr_uplink_backup", "pxr_gone_x"].map(String::from),
+            [
+                "prt_uplink",
+                "vpr_uplink_200",
+                "vpr_uplink_backup",
+                "pxr_gone_x",
+            ]
+            .map(String::from),
         );
         assert_eq!(left, kept);
-        assert!(!remove_orphaned_routing(&mut cfgs));
+        assert!(!remove_orphaned_routing(&mut cfgs).unwrap());
+    }
+
+    #[tokio::test]
+    async fn orphaned_routing_keeps_an_unreadable_profiles_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "config route 'prtb_guest'\n\toption interface 'loopback'\n\toption target '0.0.0.0/0'\n\toption table '101'\n\toption type 'unreachable'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+
+        assert!(remove_orphaned_routing(&mut cfgs).is_err());
+        assert!(cfgs["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prtb_guest")));
     }
 
     #[tokio::test]
