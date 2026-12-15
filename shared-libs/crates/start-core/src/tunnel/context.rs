@@ -150,6 +150,17 @@ pub struct TunnelContextSeed {
     pub shutdown: Sender<Option<bool>>,
 }
 
+fn wireguard_egress_rules() -> (String, String, String) {
+    let egress = format!(
+        "iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname != \"{WIREGUARD_INTERFACE_NAME}\""
+    );
+    (
+        format!("{egress} ip daddr {{ 100.100.100.200, 169.254.0.0/16 }} drop"),
+        format!("{egress} ip6 daddr {{ fd00:ec2::254, fd20:ce::254 }} drop"),
+        format!("{egress} ct state new accept"),
+    )
+}
+
 const INTRA_SUBNET_TAG: &str = "tunnel-intra-";
 
 fn intra_subnet_rules(
@@ -302,47 +313,16 @@ impl TunnelContext {
             .await
             .result?;
         let net_iface = Watch::new(net_iface);
-        let forward = PortForwardController::new();
-        nft_rule(
-            "forward",
-            "wg-forward",
-            false,
-            false,
-            &format!(
-                "iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname != \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"
-            ),
-        )
-        .await?;
-        // Devices never reach the VPS provider's instance metadata service.
-        nft_rule(
-            "forward",
-            "wg-metadata-block",
-            false,
-            true,
-            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ip daddr 169.254.0.0/16 drop"),
-        )
-        .await?;
-        nft_rule_v6(
-            "forward",
-            "wg-metadata-block",
-            false,
-            true,
-            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ip6 daddr fd00:ec2::254 drop"),
-        )
-        .await?;
+        let (metadata_v4, metadata_v6, allow) = wireguard_egress_rules();
+        // Metadata drops precede new and established connection accepts.
+        nft_rule("forward", "wg-metadata-block", false, true, &metadata_v4).await?;
+        nft_rule_v6("forward", "wg-metadata-block", false, true, &metadata_v6).await?;
+        nft_rule("forward", "wg-forward", false, false, &allow).await?;
         // The ct rule loads conntrack before its sysctls are accessed.
         crate::tunnel::conntrack::configure().await.log_err();
         // Inbound IPv6 to a client requires a firewall pinhole.
-        nft_rule_v6(
-            "forward",
-            "wg-forward",
-            false,
-            false,
-            &format!(
-                "iifname \"{WIREGUARD_INTERFACE_NAME}\" oifname != \"{WIREGUARD_INTERFACE_NAME}\" ct state new accept"
-            ),
-        )
-        .await?;
+        nft_rule_v6("forward", "wg-forward", false, false, &allow).await?;
+        let forward = PortForwardController::new();
         // Large TLS ClientHellos must fit the WireGuard path MTU.
         nft_rule(
             "mangle_forward",
@@ -1077,6 +1057,21 @@ mod tests {
 
     use super::*;
     use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig};
+
+    #[test]
+    fn metadata_drops_match_wireguard_egress_only() {
+        let (metadata_v4, metadata_v6, allow) = wireguard_egress_rules();
+        let egress = "iifname \"wg-start-tunnel\" oifname != \"wg-start-tunnel\"";
+        assert_eq!(
+            metadata_v4,
+            format!("{egress} ip daddr {{ 100.100.100.200, 169.254.0.0/16 }} drop")
+        );
+        assert_eq!(
+            metadata_v6,
+            format!("{egress} ip6 daddr {{ fd00:ec2::254, fd20:ce::254 }} drop")
+        );
+        assert_eq!(allow, format!("{egress} ct state new accept"));
+    }
 
     #[test]
     fn subnet_forward_rules_admit_only_flows_within_a_subnet() {
