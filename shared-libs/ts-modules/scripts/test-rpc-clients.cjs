@@ -2769,6 +2769,7 @@ test('WRT mock update and log streams use local typed items without networking',
       .MockApiService.prototype,
   )
   mock.mockSystemInfo = { version: '1.4.0' }
+  mock.mockAccessPoints = []
   const update = await mock.systemUpdate({ targetVersion: '1.5.0' })
   assert.equal(update.initial.target, '1.5.0')
   assert.equal(update.initial.progress, null)
@@ -2803,6 +2804,7 @@ test(
         .MockApiService.prototype,
     )
     mock.mockSystemInfo = { version: '1.4.0' }
+    mock.mockAccessPoints = []
 
     const updateAbort = new AbortController()
     const update = await mock.systemUpdate(
@@ -3036,6 +3038,7 @@ function wrtUpdateObserver(systemUpdate) {
   let updating = false
   Object.assign(service, {
     api: { systemUpdate },
+    updateAccessPoints: () => true,
     updating: Object.assign(() => updating, {
       set: value => {
         updating = value
