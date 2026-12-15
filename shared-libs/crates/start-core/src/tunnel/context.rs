@@ -313,6 +313,23 @@ impl TunnelContext {
             ),
         )
         .await?;
+        // Devices never reach the VPS provider's instance metadata service.
+        nft_rule(
+            "forward",
+            "wg-metadata-block",
+            false,
+            true,
+            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ip daddr 169.254.0.0/16 drop"),
+        )
+        .await?;
+        nft_rule_v6(
+            "forward",
+            "wg-metadata-block",
+            false,
+            true,
+            &format!("iifname \"{WIREGUARD_INTERFACE_NAME}\" ip6 daddr fd00:ec2::254 drop"),
+        )
+        .await?;
         // The ct rule loads conntrack before its sysctls are accessed.
         crate::tunnel::conntrack::configure().await.log_err();
         // Inbound IPv6 to a client requires a firewall pinhole.
