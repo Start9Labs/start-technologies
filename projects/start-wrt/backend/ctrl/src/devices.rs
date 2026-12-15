@@ -745,7 +745,7 @@ enum Joined {
     Authorized,
 }
 
-/// Roaming stations stay listed on the access point they left.
+/// Keeps the band of the access point each station has joined furthest.
 fn merge_station_bands(stations: &mut HashMap<String, (Joined, &'static str)>, get_clients: &str) {
     let Ok(reply) = serde_json::from_str::<serde_json::Value>(get_clients) else {
         return;
@@ -1065,7 +1065,7 @@ fn presence(
         }
     }
     let neighbor_alive = neighbors.iter().any(|entry| entry.has_usable_nud_state());
-    // Mixed Wi-Fi and Ethernet FDB entries need a live neighbor for Ethernet.
+    // Either of mixed Wi-Fi and wired entries may be the stale one.
     let ethernet = if wifi_port {
         wired_port && neighbor_alive
     } else {
