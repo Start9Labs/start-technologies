@@ -1187,7 +1187,13 @@ fn delete_config(
         true
     });
 
-    remove_orphaned_routing(cfgs);
+    // A reused VLAN table must not inherit the deleted profile's routing.
+    cfgs["network"].sections.retain(|s| {
+        s.name()
+            .as_deref()
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
+            != Some(id.interface.as_str())
+    });
 
     // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
     crate::vpn_server::remove_wireguard_firewall_rule(cfgs, &wg_interface_name)?;
@@ -2482,20 +2488,32 @@ pub fn rewrite_dhcp(
     Ok(())
 }
 
-/// Prefixes of a profile's policy routing section names, each followed by the
-/// profile's interface.
-const ROUTING_SECTION_PREFIXES: [&str; 8] = [
-    "prt_", "prtb_", "plr_", "prr_", "prt6_", "prt6b_", "prl6_", "prr6_",
+const OUTBOUND_ROUTING_SECTIONS: [(&str, &str); 8] = [
+    (NetworkRoute::TY, "prt_"),
+    (NetworkRoute::TY, "prtb_"),
+    (NetworkRoute::TY, "plr_"),
+    (NetworkRule::TY, "prr_"),
+    (NetworkRoute6::TY, "prt6_"),
+    (NetworkRoute6::TY, "prt6b_"),
+    (NetworkRule6::TY, "prl6_"),
+    (NetworkRule6::TY, "prr6_"),
 ];
 
-fn routing_section_interface(name: &str) -> Option<&str> {
-    ROUTING_SECTION_PREFIXES
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix))
+fn outbound_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    OUTBOUND_ROUTING_SECTIONS
+        .into_iter()
+        .filter(|&(section_ty, _)| section_ty == ty)
+        .find_map(|(_, prefix)| name.strip_prefix(prefix))
 }
 
-/// Removes the policy routing, its inbound VPN servers' included, of every
-/// interface that is no profile's. Returns whether the network config changed.
+/// Ownership requires a generated name paired with its UCI section type.
+fn profile_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    outbound_routing_interface(ty, name)
+        .or_else(|| crate::vpn_server::peer_routing_interface(ty, name))
+}
+
+/// Removes generated policy routing whose owning profile no longer exists.
+/// Returns whether the network config changed.
 pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> bool {
     let profiles: BTreeSet<String> = cfgs["startwrt"]
         .sections
@@ -2507,10 +2525,7 @@ pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> bool {
     cfgs["network"].sections.retain(|s| {
         s.name()
             .as_deref()
-            .and_then(|name| {
-                routing_section_interface(name)
-                    .or_else(|| crate::vpn_server::peer_routing_interface(name))
-            })
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
             .map_or(true, |interface| profiles.contains(interface))
     });
     cfgs["network"].sections.len() != before
@@ -2523,14 +2538,15 @@ pub(crate) fn rewrite_routing(
 ) -> Result<(), Error> {
     let interface = profile.id.interface.as_str();
     let [route, block, local_route, rule, route6, block6, local6_rule, rule6] =
-        ROUTING_SECTION_PREFIXES.map(|prefix| format!("{prefix}{interface}"));
+        OUTBOUND_ROUTING_SECTIONS.map(|(_, prefix)| format!("{prefix}{interface}"));
     let mark_rule_name = format!("dnat_mark_{interface}");
 
-    // 1. Remove old route/rule/mark for this profile (both v4 and v6 siblings,
-    //    incl. the kill-switch fallback routes)
-    cfgs["network"]
-        .sections
-        .retain(|s| s.name().as_deref().and_then(routing_section_interface) != Some(interface));
+    cfgs["network"].sections.retain(|s| {
+        s.name()
+            .as_deref()
+            .and_then(|name| outbound_routing_interface(&s.ty(), name))
+            != Some(interface)
+    });
     cfgs["firewall"]
         .sections
         .retain(|s| s.name().as_deref() != Some(mark_rule_name.as_str()));
@@ -6484,6 +6500,10 @@ config wireguard_wg_guest 'wg_guest_0'
 \toption public_key 'aGkmAm6PEDDjyZx/Lwc8AfwlVWuJOaKB6E5Hp+JqgVc='
 \toption route_allowed_ips '1'
 \tlist allowed_ips '192.168.101.200/32'
+
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
 ",
         );
         std::fs::write(dir.path().join("network"), network).unwrap();
@@ -6568,6 +6588,10 @@ config wireguard_wg_guest 'wg_guest_0'
                 "{name} should be removed on profile delete"
             );
         }
+        assert!(cfgs2["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prt_uplink")));
     }
 
     #[tokio::test]
@@ -6578,27 +6602,46 @@ config wireguard_wg_guest 'wg_guest_0'
             "config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
         )
         .unwrap();
-        let names = |interface: &str| {
+        let routing = |interface: &str| {
             [
-                format!("prt_{interface}"),
-                format!("prtb_{interface}"),
-                format!("plr_{interface}"),
-                format!("prr_{interface}"),
-                format!("prt6_{interface}"),
-                format!("prt6b_{interface}"),
-                format!("prl6_{interface}"),
-                format!("prr6_{interface}"),
-                format!("vpr_{interface}_200"),
-                format!("vsl6_{interface}"),
-                format!("vsr6_{interface}"),
+                ("route", format!("prt_{interface}")),
+                ("route", format!("prtb_{interface}")),
+                ("route", format!("plr_{interface}")),
+                ("rule", format!("prr_{interface}")),
+                ("route6", format!("prt6_{interface}")),
+                ("route6", format!("prt6b_{interface}")),
+                ("rule6", format!("prl6_{interface}")),
+                ("rule6", format!("prr6_{interface}")),
+                ("route", format!("vpr_{interface}_200")),
+                ("rule6", format!("vsl6_{interface}")),
+                ("rule6", format!("vsr6_{interface}")),
             ]
         };
-        let network: String = names("guest")
-            .iter()
-            .chain(&names("gone"))
-            .map(|name| format!("config route '{name}'\n\toption interface 'x'\n\n"))
-            .chain(["config route 'pxr_gone_x'\n\toption interface 'x'\n".to_string()])
+        let mut network: String = routing("guest")
+            .into_iter()
+            .chain(routing("gone"))
+            .map(|(ty, name)| format!("config {ty} '{name}'\n\n"))
             .collect();
+        network.push_str(
+            "\
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
+
+config interface 'vpr_uplink_200'
+\toption proto 'dhcp'
+\toption device 'eth2'
+
+config route 'vpr_uplink_backup'
+\toption interface 'prt_uplink'
+\toption target '192.0.2.0/24'
+
+config route 'pxr_gone_x'
+\toption interface 'guest'
+\toption target '192.168.101.0/24'
+\toption table '103'
+",
+        );
         std::fs::write(dir.path().join("network"), network).unwrap();
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
@@ -6611,8 +6654,10 @@ config wireguard_wg_guest 'wg_guest_0'
             .iter()
             .filter_map(|s| s.name().map(|n| n.to_string()))
             .collect();
-        let mut kept = names("guest").to_vec();
-        kept.push("pxr_gone_x".to_string());
+        let mut kept: Vec<_> = routing("guest").into_iter().map(|(_, name)| name).collect();
+        kept.extend(
+            ["prt_uplink", "vpr_uplink_200", "vpr_uplink_backup", "pxr_gone_x"].map(String::from),
+        );
         assert_eq!(left, kept);
         assert!(!remove_orphaned_routing(&mut cfgs));
     }
