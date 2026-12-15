@@ -216,7 +216,7 @@ pub struct ClientInfo {
     pub mac: String,
     /// A port name, or a Wi-Fi band label such as `Wi-Fi 2.4GHz`.
     #[serde(deserialize_with = "ClientInfo::deserialize_via")]
-    #[visit(input_wire = "String", type_attributes(visit::input_wire))]
+    #[visit(wire = "String", type_attributes(visit::wire))]
     pub via: String,
     pub vlan: Option<u16>,
 }
