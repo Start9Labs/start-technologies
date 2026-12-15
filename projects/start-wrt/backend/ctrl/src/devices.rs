@@ -4311,8 +4311,8 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
     #[test]
     fn departed_station_with_a_stale_wired_entry_is_offline() {
         let fdb = parse_bridge_fdb(
-            "aa:bb:cc:dd:ee:01 dev phy0-ap0 vlan 1 master br-lan\n\
-             aa:bb:cc:dd:ee:01 dev eth0 vlan 20 master br-lan\n",
+            "aa:bb:cc:dd:ee:01 dev phy0-ap0-guest vlan 20 master br-lan\n\
+             aa:bb:cc:dd:ee:01 dev eth0 vlan 1 master br-lan\n",
         );
         let (status, connection) = presence(
             None,
