@@ -242,7 +242,7 @@ pub fn write_base_layout(
     Ok(())
 }
 
-fn is_wireless_port(port: &str) -> bool {
+pub(crate) fn is_wireless_port(port: &str) -> bool {
     port.starts_with("wlan") || port.starts_with("phy")
 }
 

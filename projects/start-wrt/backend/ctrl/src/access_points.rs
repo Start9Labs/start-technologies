@@ -215,10 +215,33 @@ pub struct ClientInfo {
     /// Upper-case.
     pub mac: String,
     /// A port name, or a Wi-Fi band label such as `Wi-Fi 2.4GHz`.
+    #[serde(deserialize_with = "ClientInfo::deserialize_via")]
+    #[visit(input_wire = "String", type_attributes(visit::input_wire))]
     pub via: String,
     pub vlan: Option<u16>,
 }
 rpc_toolkit::reflect_ts!(ClientInfo);
+
+impl ClientInfo {
+    /// Wi-Fi bridge ports report Wi-Fi even without a station band.
+    pub(crate) fn via_for_bridge_port(port: String, band: Option<&str>) -> String {
+        if crate::ap::is_wireless_port(&port) {
+            band.unwrap_or_else(|| crate::devices::wifi_band_label(None))
+                .to_owned()
+        } else {
+            port
+        }
+    }
+
+    fn deserialize_via<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<String, D::Error> {
+        Ok(Self::via_for_bridge_port(
+            String::deserialize(deserializer)?,
+            None,
+        ))
+    }
+}
 
 /// An access point's hardware as it reports it: no assumed port count, and
 /// radios from the kernel, not from its wireless config.
@@ -960,6 +983,24 @@ mod tests {
         assert_eq!(json["name"], "garage");
         assert_eq!(json["behind"], false);
         assert_eq!(json["newer"], false);
+    }
+
+    #[test]
+    fn a_saved_wireless_bridge_port_is_not_reported_as_ethernet() {
+        for (via, expected) in [
+            ("phy0-ap0-guest", "Wi-Fi"),
+            ("Wi-Fi 5GHz", "Wi-Fi 5GHz"),
+            ("eth0", "eth0"),
+        ] {
+            let report: ClientInfo = serde_json::from_value(serde_json::json!({
+                "mac": "02:00:00:00:00:01",
+                "via": via,
+                "vlan": 20,
+            }))
+            .unwrap();
+            assert_eq!(report.via, expected);
+            assert_eq!(report.vlan, Some(20));
+        }
     }
 
     #[test]

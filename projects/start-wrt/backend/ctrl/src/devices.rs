@@ -755,7 +755,7 @@ pub(crate) async fn get_wifi_clients(
 }
 
 /// Connection label for an access point's operating frequency in MHz.
-fn wifi_band_label(freq: Option<u64>) -> &'static str {
+pub(crate) fn wifi_band_label(freq: Option<u64>) -> &'static str {
     match freq.and_then(crate::wifi::frequency_band) {
         Some("2g") => "Wi-Fi 2.4GHz",
         Some("5g") => "Wi-Fi 5GHz",

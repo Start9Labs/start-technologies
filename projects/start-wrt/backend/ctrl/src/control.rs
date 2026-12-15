@@ -7,6 +7,7 @@
 //! WireGuard's cryptokey routing binds that address to the main router's key,
 //! and the access point's firewall admits the port from the tunnel zone only.
 
+use std::collections::HashMap;
 use std::future::ready;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +27,7 @@ use crate::access_points::{
     self, ApUpdate, ApUpdateState, ClientInfo, Inventory, PortInfo, RadioInfo, SyncSnapshot,
     TunnelStatus,
 };
+use crate::devices::FdbEntry;
 use crate::prelude::*;
 use crate::utils::DeserializeStdin;
 use crate::ServerContext;
@@ -513,17 +515,22 @@ pub fn inventory(uplink: &str) -> Inventory {
     }
 }
 
-/// The devices behind this access point: every MAC the bridge learned on a
-/// port other than the uplink, by Wi-Fi band when hostapd knows it, else by
-/// port.
+/// Clients learned on the access point's Wi-Fi and Ethernet ports.
 pub async fn clients(uplink: &str) -> Vec<ClientInfo> {
     let (wifi, _) = crate::devices::get_wifi_clients().await;
-    let mut out: Vec<ClientInfo> = crate::devices::get_bridge_fdb()
-        .await
+    clients_from_bridge(uplink, &wifi, crate::devices::get_bridge_fdb().await)
+}
+
+fn clients_from_bridge(
+    uplink: &str,
+    wifi: &HashMap<String, String>,
+    fdb: HashMap<String, FdbEntry>,
+) -> Vec<ClientInfo> {
+    let mut out: Vec<ClientInfo> = fdb
         .into_iter()
         .filter(|(_, e)| e.port != uplink && !e.port.starts_with("br-"))
         .map(|(mac, e)| ClientInfo {
-            via: wifi.get(&mac).cloned().unwrap_or(e.port),
+            via: ClientInfo::via_for_bridge_port(e.port, wifi.get(&mac).map(String::as_str)),
             mac,
             vlan: e.vlan,
         })
@@ -689,6 +696,32 @@ mod tests {
         assert_eq!(
             format!("{:#}", e.source),
             "apply at 10.42.1.2: no such profile"
+        );
+    }
+
+    #[test]
+    fn a_missing_station_report_does_not_turn_a_wireless_bridge_client_into_ethernet() {
+        let fdb = crate::devices::parse_bridge_fdb(
+            "02:00:00:00:00:01 dev phy0-ap0-guest vlan 20 master br-lan\n\
+             02:00:00:00:00:02 dev eth0 vlan 20 master br-lan\n\
+             02:00:00:00:00:03 dev phy0-ap1 vlan 30 master br-lan\n\
+             02:00:00:00:00:04 dev eth1 vlan 20 master br-lan\n",
+        );
+        let wifi = HashMap::from([
+            ("02:00:00:00:00:02".into(), "Wi-Fi 2.4GHz".into()),
+            ("02:00:00:00:00:03".into(), "Wi-Fi 5GHz".into()),
+        ]);
+        let clients = clients_from_bridge("eth1", &wifi, fdb);
+        assert_eq!(
+            clients
+                .iter()
+                .map(|c| (c.mac.as_str(), c.via.as_str(), c.vlan))
+                .collect::<Vec<_>>(),
+            [
+                ("02:00:00:00:00:01", "Wi-Fi", Some(20)),
+                ("02:00:00:00:00:02", "eth0", Some(20)),
+                ("02:00:00:00:00:03", "Wi-Fi 5GHz", Some(30)),
+            ],
         );
     }
 

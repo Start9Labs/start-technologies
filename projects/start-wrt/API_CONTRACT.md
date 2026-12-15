@@ -2637,8 +2637,10 @@ counts as behind for the serving gate), `status` (params `{ mainGeneration, main
 `TunnelStatus { generation, needsSync, tunnelLive, dark, inventory, clients, version, format, needsUpdate,
 update, platform, interruptions }`, where
 `clients` lists every device the access point's bridge learned on a port other than its uplink as
-`{ mac, via, vlan }`, `via` being a Wi-Fi band label when hostapd knows the device or else the port
-name, `format` the newest payload format the access point reads, `update` its own firmware state
+`{ mac, via, vlan }`. The bridge port determines the connection type. A Wi-Fi port reports its band
+when known and `Wi-Fi` otherwise; an Ethernet port reports its name. The main router also reads raw
+Wi-Fi port names in older reports and cached observations as `Wi-Fi`.
+`format` is the newest payload format the access point reads, `update` its own firmware state
 (`queued` for a replaceable order awaiting an image, `updating` if the update lock is held with
 an order pending or an image in progress, `failed` on failure), `platform` its board, and `interruptions`
 `{ instance, items: [{ seq, endedSecsAgo, durationSecs, cause }] }` the last 32 ended interruptions
