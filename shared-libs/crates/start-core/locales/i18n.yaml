@@ -983,6 +983,13 @@ s9pk.pack.git-hash-omitted:
   fr_FR: "Aucun commit git trouvé dans %{path} — la construction n'inclut pas de hash de commit dans le manifeste. Faites un commit de votre travail (ou vérifiez que git est configuré) pour l'inclure."
   pl_PL: "Nie znaleziono commita git w %{path} — kompilacja nie zawiera hasha commita w manifeście. Zatwierdź swoją pracę (lub sprawdź, czy git jest skonfigurowany), aby go dołączyć."
 
+s9pk.pack.image-owner-out-of-range:
+  en_US: "Image %{image} (%{arch}): %{path} is owned by ID %{id}, but service containers map only IDs 0–%{max}. Change its owner in the Dockerfile, and any user or group entries that use that ID."
+  de_DE: "Image %{image} (%{arch}): %{path} gehört der ID %{id}, Service-Container bilden aber nur die IDs 0–%{max} ab. Ändere den Eigentümer im Dockerfile, ebenso alle Benutzer- und Gruppeneinträge mit dieser ID."
+  es_ES: "Imagen %{image} (%{arch}): %{path} pertenece al ID %{id}, pero los contenedores de servicio solo asignan los ID 0–%{max}. Cambia su propietario en el Dockerfile, así como cualquier entrada de usuario o grupo que use ese ID."
+  fr_FR: "Image %{image} (%{arch}) : %{path} appartient à l'ID %{id}, mais les conteneurs de service ne mappent que les ID 0–%{max}. Changez son propriétaire dans le Dockerfile, ainsi que toute entrée d'utilisateur ou de groupe utilisant cet ID."
+  pl_PL: "Obraz %{image} (%{arch}): właścicielem %{path} jest ID %{id}, ale kontenery usług mapują tylko ID 0–%{max}. Zmień właściciela w pliku Dockerfile, a także wszystkie wpisy użytkowników i grup używające tego ID."
+
 s9pk.pack.image-unavailable-emulating:
   en_US: "Image %{image} is not available for %{requested}, emulating as %{emulated}"
   de_DE: "Image %{image} ist für %{requested} nicht verfügbar; Emulation als %{emulated}"

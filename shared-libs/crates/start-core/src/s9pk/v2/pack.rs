@@ -676,10 +676,42 @@ impl ImageSource {
                     super::image::from_path(path, &docker_platform, reference.as_deref()).await?
                 }
             };
+            check_owners(&filesystem, image_id, arch)?;
             write_image((filesystem, config), tmp_dir, image_id, arch, into).await
         }
         .boxed()
     }
+}
+
+/// Fails on a file owner outside the service container's ID range.
+fn check_owners(
+    filesystem: &Squashfs<DynFileSource>,
+    image_id: &ImageId,
+    arch: &str,
+) -> Result<(), Error> {
+    let range = crate::lxc::BASE_IDMAP.range;
+    filesystem.try_for_each_metadata(|path, metadata| {
+        match [metadata.uid, metadata.gid]
+            .into_iter()
+            .find(|id| *id >= range)
+        {
+            None => Ok(()),
+            Some(id) => Err(Error::new(
+                eyre!(
+                    "{}",
+                    t!(
+                        "s9pk.pack.image-owner-out-of-range",
+                        image = image_id.to_string(),
+                        arch = arch,
+                        path = path.display().to_string(),
+                        id = id.to_string(),
+                        max = (range - 1).to_string(),
+                    )
+                ),
+                ErrorKind::ParseS9pk,
+            )),
+        }
+    })
 }
 
 pub(super) async fn write_image<S: From<TmpSource<PackSource>> + FileSource + Clone>(
@@ -1181,6 +1213,41 @@ mod test {
             !schemas.contains("\"emulateMissingAs\": z.string(),"),
             "{schemas}"
         );
+    }
+
+    fn image_with_owner(uid: u32, gid: u32) -> Squashfs<DynFileSource> {
+        use crate::util::squashfs::{DirectoryContents, Entry, Metadata, NodeContents};
+
+        let mut owned = Metadata::new(0o777);
+        owned.uid = uid;
+        owned.gid = gid;
+        let mut contents = DirectoryContents::new();
+        contents
+            .insert_path(
+                "opt/protobuf/link",
+                Entry::new(owned, NodeContents::Symlink("target".into())),
+            )
+            .unwrap();
+        Squashfs::new(Metadata::new(0o755), contents)
+    }
+
+    #[test]
+    fn pack_accepts_owners_the_service_container_maps() {
+        let main = "main".parse().unwrap();
+        check_owners(&image_with_owner(65535, 0), &main, "x86_64").unwrap();
+        check_owners(&image_with_owner(0, 65535), &main, "x86_64").unwrap();
+    }
+
+    #[test]
+    fn pack_rejects_owners_outside_the_service_container_range() {
+        let main = "main".parse().unwrap();
+        for (uid, gid, id) in [(199791, 0, 199791), (0, 65536, 65536)] {
+            let error = check_owners(&image_with_owner(uid, gid), &main, "x86_64").unwrap_err();
+            assert_eq!(error.kind, ErrorKind::ParseS9pk);
+            let message = error.to_string();
+            assert!(message.contains("/opt/protobuf/link"), "{message}");
+            assert!(message.contains(&id.to_string()), "{message}");
+        }
     }
 
     #[test]
