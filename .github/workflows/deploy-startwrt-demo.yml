@@ -54,13 +54,8 @@ jobs:
           npm --prefix shared-libs/ts-modules/start-core ci
           cd shared-libs/ts-modules/start-core && make dist
 
-      # shared's database subscription imports patch-db-client
-      # (file:shared-libs/crates/patch-db/client), whose exports map resolves only to its
-      # built dist, so it must be built too.
       - name: Build patch-db client
-        run: |
-          npm --prefix shared-libs/crates/patch-db/client ci
-          npm --prefix shared-libs/crates/patch-db/client run build
+        run: npm run build:patch-db
 
       - name: Install web dependencies
         run: npm ci
