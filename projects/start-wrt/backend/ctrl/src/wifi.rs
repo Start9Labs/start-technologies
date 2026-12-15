@@ -3381,6 +3381,62 @@ config wifi-iface 'default_radio1'
         );
     }
 
+    async fn activity_after(id: i64) -> Vec<crate::activity::ActivityEntry> {
+        let params = crate::activity::ActivityListParams {
+            offset: None,
+            limit: Some(crate::activity::MAX_ENTRIES),
+        };
+        crate::activity::list(crate::ServerContext::default(), params)
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.id > id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn auto_enabled_radios_is_logged_only_for_a_written_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_unkeyed(dir.path());
+        let first_admin_password = |radios| Wifi {
+            ssid: "TestNet".into(),
+            broadcast_separately: false,
+            country: None,
+            radios,
+            passwords: BTreeSet::from([Password {
+                label: "Admin".into(),
+                profile: None,
+                password: "adminpass1".into(),
+            }]),
+        };
+        let auto_enabled = |entries: Vec<crate::activity::ActivityEntry>| {
+            entries
+                .iter()
+                .filter(|e| e.action == "auto-enabled-radios")
+                .count()
+        };
+        let start = activity_after(0).await.first().map_or(0, |e| e.id);
+
+        let mut radios = make_dual_radios_disabled();
+        radios.get_mut("default_radio1").unwrap().width = Some(40);
+        let err = set(ctx.clone(), DeserializeStdin(first_admin_password(radios)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+        assert_eq!(auto_enabled(activity_after(start).await), 0);
+
+        set(
+            ctx,
+            DeserializeStdin(first_admin_password(make_dual_radios_disabled())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auto_enabled(activity_after(start).await), 1);
+    }
+
     #[test]
     fn test_days_to_cron() {
         // [Sun..Sat]; 0 = Sunday.
