@@ -1205,15 +1205,7 @@ pub async fn set<C: CtrlContext>(
                 ));
             }
         }
-        if auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)? && !preview {
-            crate::activity::log(
-                "wifi",
-                "auto-enabled-radios",
-                true,
-                "Auto-enabled radios for first admin password",
-                None,
-            );
-        }
+        let auto_enabled_radios = auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)?;
         let width_check = if country_changed {
             check_country_change_widths(&cfgs, &wifi.radios)
         } else if let Some(bands) = &bands {
@@ -1231,39 +1223,15 @@ pub async fn set<C: CtrlContext>(
             );
             return Err(err);
         }
-        let restart = match set_config(&ctx, &mut cfgs, &wifi, &lookup) {
-            Err(Error {
-                kind: ErrorKind::CorruptedWifi,
-                ..
-            }) if ctx.effectful() && !preview => {
-                // try recreating the config from scratch — drop arena before await
-                let _ = tokio::fs::remove_file(ctx.uci_root().join("wireless")).await;
-                drop(cfgs);
-                drop(arena);
-                crate::run_quiet_async(tokio::process::Command::new("wifi").arg("config"))
-                    .await
-                    .map_err(|e| Error::new(eyre!("wifi config: {e}"), ErrorKind::Filesystem))?;
-                crate::activity::log(
-                    "wifi",
-                    "recovered",
-                    true,
-                    "Recovered corrupted WiFi config (auto-regenerated)",
-                    None,
-                );
-                continue;
-            }
-            Err(err) => {
-                crate::activity::log(
-                    "wifi",
-                    "updated",
-                    false,
-                    "Failed to update WiFi settings",
-                    Some(&err.to_string()),
-                );
-                return Err(err);
-            }
-            Ok(v) => v,
-        };
+        let restart = set_config(&ctx, &mut cfgs, &wifi, &lookup).inspect_err(|err| {
+            crate::activity::log(
+                "wifi",
+                "updated",
+                false,
+                "Failed to update WiFi settings",
+                Some(&err.to_string()),
+            );
+        })?;
         if preview {
             return Ok(WifiSetResult { leaving_profile });
         }
@@ -1285,6 +1253,15 @@ pub async fn set<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                if auto_enabled_radios {
+                    crate::activity::log(
+                        "wifi",
+                        "auto-enabled-radios",
+                        true,
+                        "Auto-enabled radios for first admin password",
+                        None,
+                    );
+                }
                 if ctx.effectful() {
                     if country_changed {
                         // Blackouts defer Wi-Fi reloads, not regulatory-domain changes.

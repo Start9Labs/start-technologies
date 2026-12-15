@@ -68,18 +68,13 @@ export class EthernetService extends FormService<EthernetPortView[]> {
   }
 
   /** The devices that keep settings for the profile a port leaves; null when refused. */
-  async previewPorts(
+  previewPorts(
     items: EthernetPortView[],
   ): Promise<DeviceLeavingProfile[] | null> {
-    let leaving: DeviceLeavingProfile[] | null = null
-    await this.actions.run(
-      async () => {
-        const result = await this.api.ethernetSet(this.buildConfig(items, true))
-        leaving = result.leaving_profile
-      },
-      { loading: this.i18n.transform('Loading...') },
-    )
-    return leaving
+    return this.actions.preview(async () => {
+      const result = await this.api.ethernetSet(this.buildConfig(items, true))
+      return result.leaving_profile
+    })
   }
 
   private buildConfig(

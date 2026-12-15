@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- A preview of an Ethernet or Wi-Fi change (`ethernet.set` or `wifi.set` with `preview`) now fails with the error saving the change would return, instead of reporting a change the router refuses as valid.
+- Ethernet and Wi-Fi previews (`ethernet.set` or `wifi.set` with `preview`) now use the same validation as saving, so they no longer report invalid changes as valid.
