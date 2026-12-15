@@ -28,7 +28,7 @@ const REGULATORY_DB: &str = "/lib/firmware/regulatory.db";
 /// Whether wifi needs a full restart or just a PSK hot-reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WifiRestart {
-    /// New VLANs or interface config changes — full restart needed
+    /// New VLANs, interface config changes or a password moved between profiles
     Full,
     /// Only PSK entries changed — hot reload sufficient
     PskOnly,
@@ -926,6 +926,7 @@ fn set_config(
         }
     }
 
+    let mut old_vids: HashMap<String, Option<u16>> = HashMap::new();
     cfgs["wireless"].sections.retain(|s| {
         if let Ok(station) = s.get::<WifiStation>() {
             if let Some(iface) = &station.iface {
@@ -933,10 +934,17 @@ fn set_config(
                     return true;
                 }
             }
+            old_vids.insert(station.key, station.vid);
             return false;
         }
         // wifi-vlan sections are managed by profiles — don't remove them here
         true
+    });
+    // hostapd's PSK reload keeps a connected device on the VLAN it joined with.
+    let password_moved = wifi.passwords.iter().any(|p| {
+        old_vids
+            .get(&p.password)
+            .is_some_and(|vid| *vid != p.profile.as_ref().map(|pr| pr.vlan_tag))
     });
 
     for psswd in wifi.passwords.iter().filter(|p| p.profile.is_none()) {
@@ -1011,7 +1019,7 @@ fn set_config(
         }
     }
 
-    if vlans_created || iface_config_changed {
+    if vlans_created || iface_config_changed || password_moved {
         Ok(WifiRestart::Full)
     } else {
         Ok(WifiRestart::PskOnly)
@@ -3079,6 +3087,70 @@ config wifi-station
             restart,
             WifiRestart::PskOnly,
             "password-only change should use PSK reload"
+        );
+    }
+
+    async fn set_config_passwords(
+        ctx: &TestContext,
+        passwords: &[(&str, &str, Option<&str>)],
+    ) -> WifiRestart {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["wireless", "startwrt", "network", "firewall"],
+        )
+        .await
+        .unwrap();
+        let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs).unwrap();
+        let wifi = Wifi {
+            ssid: "TestNet".into(),
+            broadcast_separately: false,
+            country: None,
+            radios: make_radios(),
+            passwords: passwords
+                .iter()
+                .map(|(label, password, profile)| Password {
+                    label: (*label).into(),
+                    profile: profile.map(|p| lookup.from_fullname(p).unwrap().clone()),
+                    password: (*password).into(),
+                })
+                .collect(),
+        };
+        let restart = set_config(ctx, &mut cfgs, &wifi, &lookup).unwrap();
+        dump_all(ctx.uci_root(), cfgs).await.unwrap();
+        restart
+    }
+
+    #[tokio::test]
+    async fn test_set_config_returns_full_when_password_moves_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config(dir.path(), "");
+        let admin = ("Admin", "adminpass1", None);
+        let tv = ("TV", "tvpass123", Some("Guest"));
+
+        set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", Some("Guest")), tv]).await;
+
+        assert_eq!(
+            set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", None), tv]).await,
+            WifiRestart::Full,
+            "moving a password from Guest to Admin should require full restart"
+        );
+        assert_eq!(
+            set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", Some("Guest")), tv]).await,
+            WifiRestart::Full,
+            "moving a password from Admin to Guest should require full restart"
+        );
+        assert_eq!(
+            set_config_passwords(
+                &ctx,
+                &[admin, ("Work laptop", "laptoppass", Some("Guest")), tv]
+            )
+            .await,
+            WifiRestart::PskOnly,
+            "relabeling a password should use PSK reload"
         );
     }
 

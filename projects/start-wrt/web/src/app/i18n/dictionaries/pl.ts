@@ -609,4 +609,5 @@ export default {
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  662: 'Przeniesienie tego hasła do innego profilu na krótko rozłącza wszystkie urządzenia Wi-Fi. Urządzenia, które go używają, połączą się ponownie w nowym profilu.',
 } satisfies i18n

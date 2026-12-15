@@ -609,4 +609,5 @@ export default {
   659: 'Esta conexión se firmó para otro punto de conexión',
   660: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   661: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
+  662: 'Mover esta contraseña a otro perfil desconecta brevemente todos los dispositivos Wi-Fi. Los dispositivos que la usan se reconectan en el nuevo perfil.',
 } satisfies i18n

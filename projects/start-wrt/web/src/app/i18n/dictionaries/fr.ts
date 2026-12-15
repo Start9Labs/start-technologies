@@ -609,4 +609,5 @@ export default {
   659: 'Cette connexion a été signée pour un autre point de terminaison',
   660: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   661: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
+  662: 'Déplacer ce mot de passe vers un autre profil déconnecte brièvement tous les appareils Wi-Fi. Les appareils qui l’utilisent se reconnectent dans le nouveau profil.',
 } satisfies i18n
