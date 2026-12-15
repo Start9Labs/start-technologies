@@ -21,7 +21,8 @@ fn serde_name(v: &impl Serialize) -> String {
 }
 
 pub const WAN_INTERFACE: &str = "wan";
-/// Ranks equal-prefix WAN routes behind profile routes.
+/// The default for `wan` on creation and migration.
+/// Equal-prefix profile routes take precedence at this metric.
 /// More-specific WAN routes retain precedence. Explicit WAN metrics are preserved.
 pub const WAN_ROUTE_METRIC: u32 = 10;
 pub const WAN6_INTERFACE: &str = "wan6";
