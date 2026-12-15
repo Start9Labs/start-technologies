@@ -325,6 +325,7 @@ pub async fn set<C: CtrlContext>(
         })
         .unwrap_or_default();
 
+    let mut leaving_profile = Vec::new();
     let changed_ports: HashSet<String> = if ctx.effectful() {
         let arena = Arena::new();
         let cfgs = parse_all(
@@ -361,19 +362,13 @@ pub async fn set<C: CtrlContext>(
                 })
                 .collect();
             let names = crate::port_control::device_display_names(&cfgs["dhcp"])?;
-            return Ok(EthernetSetResult {
-                leaving_profile: crate::published_ports::devices_leaving_profile(
-                    &cfgs, &lookup, &leaving, &names,
-                ),
-            });
+            leaving_profile =
+                crate::published_ports::devices_leaving_profile(&cfgs, &lookup, &leaving, &names);
         }
         changed_ports
     } else {
         HashSet::new()
     };
-    if preview {
-        return Ok(EthernetSetResult::default());
-    }
 
     let mut retries = 4;
     loop {
@@ -410,6 +405,9 @@ pub async fn set<C: CtrlContext>(
                 Some(&err.to_string()),
             );
             return Err(err);
+        }
+        if preview {
+            return Ok(EthernetSetResult { leaving_profile });
         }
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -2291,6 +2289,57 @@ config interface 'guest'
         .await
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidTrunkPort);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_refuses_what_set_refuses_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_usb(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let before = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let preview = |eth1, usb_eth0, wan_port: Option<&str>| {
+            super::set(
+                ctx.clone(),
+                DeserializeStdin(super::EthernetSetRequest {
+                    ethernet: Ethernet {
+                        wan_ipv6: false,
+                        wan_port: wan_port.map(Into::into),
+                        ports: BTreeMap::from([
+                            ("eth0".into(), admin_port()),
+                            ("eth1".into(), eth1),
+                            ("usb_eth0".into(), usb_eth0),
+                        ]),
+                    },
+                    preview: true,
+                }),
+            )
+        };
+        let trunk = |profile| Port {
+            profile,
+            trunk: true,
+        };
+        let plain = || Port {
+            profile: None,
+            trunk: false,
+        };
+
+        let err = preview(trunk(admin_port().profile), plain(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidTrunkPort);
+        let err = preview(admin_port(), trunk(None), None).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidTrunkPort);
+        let err = preview(admin_port(), plain(), Some("eth1"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::WanPortWithProfile);
+
+        let result = preview(trunk(None), plain(), None).await.unwrap();
+        assert!(result.leaving_profile.is_empty());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("network")).unwrap(),
             before

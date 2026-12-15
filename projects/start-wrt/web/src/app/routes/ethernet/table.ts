@@ -224,10 +224,8 @@ export class EthernetTable {
       p === item ? { ...p, trunk, profile } : p,
     )
 
-    let leaving
-    try {
-      leaving = await this.service.previewPorts(items)
-    } catch {
+    const leaving = await this.service.previewPorts(items)
+    if (!leaving) {
       model.reset(current)
       return
     }

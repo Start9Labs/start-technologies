@@ -1104,14 +1104,11 @@ pub async fn set<C: CtrlContext>(
         }
     }
 
-    if preview {
-        let leaving_profile = if ctx.effectful() {
-            wifi_devices_leaving_profile(&ctx, &wifi).await?
-        } else {
-            Vec::new()
-        };
-        return Ok(WifiSetResult { leaving_profile });
-    }
+    let leaving_profile = if preview && ctx.effectful() {
+        wifi_devices_leaving_profile(&ctx, &wifi).await?
+    } else {
+        Vec::new()
+    };
 
     let bands = if ctx.effectful() {
         Some(band_channels(&iw_channels().await?))
@@ -1208,7 +1205,7 @@ pub async fn set<C: CtrlContext>(
                 ));
             }
         }
-        if auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)? {
+        if auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)? && !preview {
             crate::activity::log(
                 "wifi",
                 "auto-enabled-radios",
@@ -1238,7 +1235,7 @@ pub async fn set<C: CtrlContext>(
             Err(Error {
                 kind: ErrorKind::CorruptedWifi,
                 ..
-            }) if ctx.effectful() => {
+            }) if ctx.effectful() && !preview => {
                 // try recreating the config from scratch — drop arena before await
                 let _ = tokio::fs::remove_file(ctx.uci_root().join("wireless")).await;
                 drop(cfgs);
@@ -1267,6 +1264,9 @@ pub async fn set<C: CtrlContext>(
             }
             Ok(v) => v,
         };
+        if preview {
+            return Ok(WifiSetResult { leaving_profile });
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -3352,6 +3352,56 @@ config wifi-iface 'default_radio1'
 
         let err = set(ctx, DeserializeStdin(wifi)).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidValue);
+    }
+
+    #[tokio::test]
+    async fn preview_refuses_what_set_refuses_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_with_htmode(dir.path(), "HT20", "NOHT");
+        let before = std::fs::read_to_string(dir.path().join("wireless")).unwrap();
+        let preview = |passwords: &[&str], radios| {
+            super::set(
+                ctx.clone(),
+                DeserializeStdin(super::WifiSetRequest {
+                    wifi: Wifi {
+                        ssid: "Renamed".into(),
+                        broadcast_separately: false,
+                        country: None,
+                        radios,
+                        passwords: passwords
+                            .iter()
+                            .enumerate()
+                            .map(|(i, password)| Password {
+                                label: format!("Password {i}"),
+                                profile: None,
+                                password: password.to_string(),
+                            })
+                            .collect(),
+                    },
+                    preview: true,
+                }),
+            )
+        };
+
+        let err = preview(&["short"], make_dual_radios()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+        let err = preview(&["adminpass1", "adminpass1"], make_dual_radios())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::DuplicatePassword);
+        let mut radios = make_dual_radios();
+        radios.get_mut("default_radio1").unwrap().width = Some(40);
+        let err = preview(&["adminpass1"], radios).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+
+        let result = preview(&["adminpass2"], make_dual_radios()).await.unwrap();
+        assert!(result.leaving_profile.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("wireless")).unwrap(),
+            before
+        );
     }
 
     #[test]
