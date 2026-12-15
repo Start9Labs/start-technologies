@@ -233,6 +233,12 @@ pub(crate) struct ArpEntry {
     pub(crate) state: String,
 }
 
+impl ArpEntry {
+    fn has_usable_nud_state(&self) -> bool {
+        matches!(self.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE")
+    }
+}
+
 pub(crate) struct DhcpLease {
     pub(crate) mac: String,
     pub(crate) ip: String,
@@ -711,33 +717,21 @@ fn parse_nlbw_json(output: &str) -> Vec<(String, u64, u64)> {
 /// of the access points hostapd serves.
 async fn get_wifi_clients() -> (HashMap<String, String>, HashSet<String>) {
     let mut access_points = HashSet::new();
-
-    // 1. List hostapd interfaces via ubus
+    let mut stations = HashMap::new();
     let ubus_list = run_cmd("ubus", &["list"]).await;
-    let hostapd_ifaces: Vec<&str> = ubus_list
-        .lines()
-        .filter(|l| l.starts_with("hostapd."))
-        .collect();
-
-    // 2. Query each hostapd interface for its band and clients
-    let mut replies = Vec::new();
-    for hostapd in hostapd_ifaces {
-        // hostapd.phy0-ap0 → phy0-ap0
-        let wlan_name = hostapd.strip_prefix("hostapd.").unwrap_or(hostapd);
-        access_points.insert(wlan_name.to_string());
-        let status = run_cmd("ubus", &["call", hostapd, "get_status"]).await;
-        let band = wifi_band_label(
-            serde_json::from_str::<serde_json::Value>(&status)
-                .ok()
-                .and_then(|s| s.get("freq")?.as_u64()),
-        );
-        replies.push((
-            band,
-            run_cmd("ubus", &["call", hostapd, "get_clients"]).await,
-        ));
+    for object in ubus_list.lines() {
+        let Some(access_point) = object.strip_prefix("hostapd.") else {
+            continue;
+        };
+        access_points.insert(access_point.to_string());
+        let reply = run_cmd("ubus", &["call", object, "get_clients"]).await;
+        merge_station_bands(&mut stations, &reply);
     }
-
-    (station_bands(&replies), access_points)
+    let bands = stations
+        .into_iter()
+        .map(|(mac, (_, band))| (mac, band.to_string()))
+        .collect();
+    (bands, access_points)
 }
 
 /// How far a station has joined an access point.
@@ -748,48 +742,28 @@ enum Joined {
     Authorized,
 }
 
-/// The stations a `get_clients` reply lists, by uppercase MAC.
-fn listed_stations(get_clients: &str) -> Vec<(String, Joined)> {
+/// Roaming stations stay listed on the access point they left.
+fn merge_station_bands(stations: &mut HashMap<String, (Joined, &'static str)>, get_clients: &str) {
     let Ok(reply) = serde_json::from_str::<serde_json::Value>(get_clients) else {
-        return Vec::new();
+        return;
     };
     let Some(clients) = reply.get("clients").and_then(|c| c.as_object()) else {
-        return Vec::new();
+        return;
     };
-    let flag = |station: &serde_json::Value, name: &str| {
-        station.get(name).and_then(|v| v.as_bool()) == Some(true)
-    };
-    clients
-        .iter()
-        .map(|(mac, station)| {
-            let joined = if flag(station, "authorized") {
-                Joined::Authorized
-            } else if flag(station, "assoc") {
-                Joined::Associated
-            } else {
-                Joined::Listed
-            };
-            (mac.to_uppercase(), joined)
-        })
-        .collect()
-}
-
-/// The connection label of each listed station, by MAC: that of the access
-/// point it has joined furthest. A roaming station stays listed on the access
-/// point it left, and is authorized on neither until its handshake completes.
-fn station_bands(replies: &[(&str, String)]) -> HashMap<String, String> {
-    let mut furthest: HashMap<String, (Joined, &str)> = HashMap::new();
-    for (band, reply) in replies {
-        for (mac, joined) in listed_stations(reply) {
-            if furthest.get(&mac).map_or(true, |(held, _)| joined > *held) {
-                furthest.insert(mac, (joined, *band));
-            }
+    let band = wifi_band_label(reply.get("freq").and_then(|freq| freq.as_u64()));
+    for (mac, station) in clients {
+        let joined = if station.get("authorized").and_then(|flag| flag.as_bool()) == Some(true) {
+            Joined::Authorized
+        } else if station.get("assoc").and_then(|flag| flag.as_bool()) == Some(true) {
+            Joined::Associated
+        } else {
+            Joined::Listed
+        };
+        let mac = mac.to_uppercase();
+        if stations.get(&mac).is_none_or(|(held, _)| joined > *held) {
+            stations.insert(mac, (joined, band));
         }
     }
-    furthest
-        .into_iter()
-        .map(|(mac, (_, band))| (mac, band.to_string()))
-        .collect()
 }
 
 /// Whether a bridge port carries an access point's stations: the access point
@@ -1078,17 +1052,23 @@ fn presence(
     if let Some(band) = wifi_band {
         return (DeviceStatus::Online, Some(band.clone()));
     }
-    // A departed station's bridge entries outlive it by the ageing time.
-    let departed_station = fdb.is_some_and(|e| {
-        !e.ports.is_empty()
-            && e.ports
-                .iter()
-                .all(|port| serves_wifi_stations(port, access_points))
-    });
-    let neighbor_alive = neighbors
-        .iter()
-        .any(|e| matches!(e.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE"));
-    if !departed_station && !unreachable && (neighbor_alive || fdb.is_some()) {
+    let mut wifi_port = false;
+    let mut wired_port = false;
+    for port in fdb.into_iter().flat_map(|entry| &entry.ports) {
+        if serves_wifi_stations(port, access_points) {
+            wifi_port = true;
+        } else {
+            wired_port = true;
+        }
+    }
+    let neighbor_alive = neighbors.iter().any(|entry| entry.has_usable_nud_state());
+    // Mixed Wi-Fi and Ethernet FDB entries need a live neighbor for Ethernet.
+    let ethernet = if wifi_port {
+        wired_port && neighbor_alive
+    } else {
+        wired_port || neighbor_alive
+    };
+    if ethernet && !unreachable {
         (DeviceStatus::Online, Some("Ethernet".to_string()))
     } else {
         (DeviceStatus::Offline, None)
@@ -1131,11 +1111,7 @@ fn non_wifi_probe_candidates(
         if wifi_clients.contains_key(&entry.mac) {
             continue;
         }
-        // Only consider alive states.
-        if !matches!(
-            entry.state.as_str(),
-            "REACHABLE" | "STALE" | "DELAY" | "PROBE"
-        ) {
+        if !entry.has_usable_nud_state() {
             continue;
         }
         alive_non_wifi_macs.insert(entry.mac.clone());
@@ -1527,7 +1503,7 @@ fn solicitations(
             e.mac == mac
                 && e.interface == profile.device
                 && e.ip.parse() == Ok(ip)
-                && matches!(e.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE")
+                && e.has_usable_nud_state()
         });
         out.push(Solicitation {
             ip,
@@ -4233,30 +4209,46 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         );
     }
 
-    fn get_clients(assoc: bool, authorized: bool) -> String {
+    fn get_clients(freq: u64, assoc: bool, authorized: bool) -> String {
         format!(
-            r#"{{"freq": 2412, "clients": {{"aa:bb:cc:dd:ee:01":
+            r#"{{"freq": {freq}, "clients": {{"aa:bb:cc:dd:ee:01":
                 {{"auth": true, "assoc": {assoc}, "authorized": {authorized}, "aid": 1}}}}}}"#
         )
     }
 
-    #[test]
-    fn roamed_station_takes_the_band_it_is_authorized_on() {
-        let joined = ("Wi-Fi 2.4GHz", get_clients(true, true));
-        let left = ("Wi-Fi 5GHz", get_clients(false, false));
-        for replies in [[joined.clone(), left.clone()], [left, joined]] {
-            assert_eq!(station_bands(&replies)["AA:BB:CC:DD:EE:01"], "Wi-Fi 2.4GHz");
+    fn assert_station_band(a: &str, b: &str, band: &str) {
+        for replies in [[a, b], [b, a]] {
+            let mut stations = HashMap::new();
+            for reply in replies {
+                merge_station_bands(&mut stations, reply);
+            }
+            assert_eq!(stations["AA:BB:CC:DD:EE:01"].1, band);
         }
     }
 
     #[test]
+    fn roamed_station_takes_the_band_it_is_authorized_on() {
+        assert_station_band(
+            &get_clients(2412, true, true),
+            &get_clients(5180, false, false),
+            "Wi-Fi 2.4GHz",
+        );
+    }
+
+    #[test]
     fn station_mid_roam_takes_the_band_it_is_joining() {
-        let joining = ("Wi-Fi 5GHz", get_clients(true, false));
-        let left = ("Wi-Fi 2.4GHz", get_clients(false, false));
-        for replies in [[joining.clone(), left.clone()], [left, joining]] {
-            assert_eq!(station_bands(&replies)["AA:BB:CC:DD:EE:01"], "Wi-Fi 5GHz");
-        }
-        assert!(station_bands(&[("Wi-Fi", String::new())]).is_empty());
+        assert_station_band(
+            &get_clients(5180, true, false),
+            &get_clients(2412, false, false),
+            "Wi-Fi 5GHz",
+        );
+    }
+
+    #[test]
+    fn malformed_station_reply_adds_no_bands() {
+        let mut stations = HashMap::new();
+        merge_station_bands(&mut stations, "");
+        assert!(stations.is_empty());
     }
 
     fn access_points() -> HashSet<String> {
@@ -4311,6 +4303,23 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         );
         assert!(matches!(status, DeviceStatus::Online));
         assert_eq!(connection.as_deref(), Some("Ethernet"));
+    }
+
+    #[test]
+    fn departed_station_with_a_stale_wired_entry_is_offline() {
+        let fdb = parse_bridge_fdb(
+            "aa:bb:cc:dd:ee:01 dev phy0-ap0 vlan 1 master br-lan\n\
+             aa:bb:cc:dd:ee:01 dev eth0 vlan 20 master br-lan\n",
+        );
+        let (status, connection) = presence(
+            None,
+            fdb.get("AA:BB:CC:DD:EE:01"),
+            &access_points(),
+            false,
+            &[],
+        );
+        assert!(matches!(status, DeviceStatus::Offline));
+        assert_eq!(connection, None);
     }
 
     #[test]
