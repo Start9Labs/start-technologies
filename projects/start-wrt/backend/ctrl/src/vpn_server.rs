@@ -547,19 +547,22 @@ fn get_vpn_peer_ips(cfgs: &Configs, wg_interface_name: &str) -> BTreeSet<Ipv4Add
         .collect()
 }
 
-/// Section name prefixes of an inbound VPN server's policy routing, each
-/// followed by its profile's interface. A peer route's name ends in `_` and
-/// the peer address's last octet.
 const PEER_ROUTE_PREFIX: &str = "vpr_";
 const PEER_LOCAL6_RULE_PREFIX: &str = "vsl6_";
 const PEER_RULE6_PREFIX: &str = "vsr6_";
 
-pub(crate) fn peer_routing_interface(name: &str) -> Option<&str> {
-    if let Some(route) = name.strip_prefix(PEER_ROUTE_PREFIX) {
-        return route.rsplit_once('_').map(|(interface, _)| interface);
+pub(crate) fn peer_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    match ty {
+        NetworkRoute::TY => {
+            let (interface, octet) = name.strip_prefix(PEER_ROUTE_PREFIX)?.rsplit_once('_')?;
+            octet.parse::<u8>().ok()?;
+            Some(interface)
+        }
+        NetworkRule6::TY => name
+            .strip_prefix(PEER_LOCAL6_RULE_PREFIX)
+            .or_else(|| name.strip_prefix(PEER_RULE6_PREFIX)),
+        _ => None,
     }
-    name.strip_prefix(PEER_LOCAL6_RULE_PREFIX)
-        .or_else(|| name.strip_prefix(PEER_RULE6_PREFIX))
 }
 
 /// Sync /32 host routes for VPN peers in the profile's policy routing table.
@@ -582,11 +585,11 @@ pub(crate) fn sync_peer_policy_routes(
     let vsl6_name = format!("{PEER_LOCAL6_RULE_PREFIX}{profile_interface}");
     let vsr6_name = format!("{PEER_RULE6_PREFIX}{profile_interface}");
 
-    // 1. Remove all existing VPN peer routes and v6 steering rules for this
-    //    profile (idempotent recompute; also cleans them up if the profile
-    //    became wan-routed or lost its inbound server in the gates below).
     cfgs["network"].sections.retain(|s| {
-        s.name().as_deref().and_then(peer_routing_interface) != Some(profile_interface)
+        s.name()
+            .as_deref()
+            .and_then(|name| peer_routing_interface(&s.ty(), name))
+            != Some(profile_interface)
     });
 
     // 2. Find the profile's outbound and vlan_tag
