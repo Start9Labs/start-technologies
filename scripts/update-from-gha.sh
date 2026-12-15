@@ -4,7 +4,7 @@
 #
 # Uses the same reserved image upload as `make start-os-update-squashfs`,
 # with the squashfs fetched from CI instead of results/.
-# The server must provide receive-os-image; older servers reject before upload.
+# Missing receivers are bootstrapped with their image-store helpers in private RAM.
 # The server uses the new image after its next reboot.
 #
 # Usage: scripts/update-from-gha.sh [options] <remote>

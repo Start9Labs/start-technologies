@@ -3,7 +3,7 @@ set -euo pipefail
 
 # The image-store lease spans recovery, validation, publication and upgrade.
 receive_os_image() (
-    local volume=$1 needed=$2 checksum=$3 scripts=$4 actual
+    local volume=$1 needed=$2 checksum=$3 scripts=$4 updater=$5 actual
     local output="$volume/images/next.rootfs" partial="$volume/images/next.rootfs.partial"
     if ! [[ $needed =~ ^[1-9][0-9]{0,17}$ && $checksum =~ ^[0-9a-f]{64}$ ]]; then
         >&2 echo 'Expected image size and complete BLAKE3 checksum'
@@ -29,8 +29,8 @@ receive_os_image() (
         return 1
     fi
     mv -fT -- "$partial" "$output"
-    unsquashfs -n -f -d / "$output" /usr/lib/startos/scripts/upgrade
-    CHECKSUM="${checksum:0:32}" "$scripts/upgrade" "$output" "${checksum:0:32}"
+    unsquashfs -n -f -d / "$output" "$updater"
+    CHECKSUM="${checksum:0:32}" "$updater" "$output" "${checksum:0:32}"
 )
 
 if [[ $UID -ne 0 ]]; then
@@ -41,4 +41,4 @@ if [[ $# -ne 2 ]]; then
     >&2 echo "usage: $0 <SIZE> <BLAKE3>"
     exit 2
 fi
-receive_os_image /media/startos "$1" "$2" "$(dirname -- "${BASH_SOURCE[0]}")"
+receive_os_image /media/startos "$1" "$2" "$(dirname -- "${BASH_SOURCE[0]}")" /usr/lib/startos/scripts/upgrade

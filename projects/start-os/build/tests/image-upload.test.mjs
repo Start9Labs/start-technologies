@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  readdirSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -99,12 +100,13 @@ function fixture(t) {
   }
   const args = (size = bytes.length, hash = checksum) => [
     '-ec',
-    `${operation}\nreceive_os_image "$1" "$2" "$3" "$4"`,
+    `${operation}\nreceive_os_image "$1" "$2" "$3" "$4" "$5"`,
     'fixture',
     volume,
     String(size),
     hash,
     tools,
+    path.join(tools, 'upgrade'),
   ]
   return {
     directory,
@@ -380,35 +382,258 @@ test('local and GHA callers share a raw-stream uploader rather than independent 
   )
 })
 
-test('host uploader preserves raw bytes and fails explicitly on an unsupported receiver', t => {
+test('host uploader preserves raw bytes through an installed receiver without bootstrap effects', t => {
   const f = fixture(t)
   const image = path.join(f.directory, 'image with space.squashfs')
   const received = path.join(f.directory, 'received')
   writeFileSync(image, bytes)
   f.executable(f.bin, 'sudo', 'exec "$@"')
-  f.executable(f.tools, 'receive-os-image', '/bin/cat > "$RECEIVED"')
+  f.executable(
+    f.tools,
+    'receive-os-image',
+    'printf "%s\\n" "$@" > "$RECEIVER_ARGS"\n/bin/cat > "$RECEIVED"\nexit "${RECEIVER_STATUS:-0}"',
+  )
+  f.executable(f.bin, 'mktemp', 'exit 92')
   f.executable(
     f.bin,
     'ssh',
-    'printf "%s\\n" "$@" > "$ARGS"\ncommand=${@: -1}\ncommand=${command//\\/usr\\/lib\\/startos\\/scripts\\/receive-os-image/$RECEIVER}\nexec bash -c "$command"',
+    'printf "%s\\n" "$@" > "$ARGS"\ncommand=${@: -1}\ncommand=${command//\\/usr\\/lib\\/startos\\/scripts\\/receive-os-image/$RECEIVER}\nexec sh -c "$command"',
   )
   const env = {
     ...f.env,
     RECEIVER: path.join(f.tools, 'receive-os-image'),
     RECEIVED: received,
     ARGS: path.join(f.directory, 'args'),
+    RECEIVER_ARGS: path.join(f.directory, 'receiver-args'),
     SSHPASS: '',
   }
   const args = [path.join(root, 'scripts/upload-os-image.sh'), 'fixture', image]
   assert.equal(spawnSync('bash', args, { env }).status, 0)
   assert.deepEqual(readFileSync(received), bytes)
-  assert.match(
-    readFileSync(env.ARGS, 'utf8'),
-    new RegExp(`receive-os-image ${bytes.length} ${checksum}`),
+  assert.equal(
+    readFileSync(env.RECEIVER_ARGS, 'utf8'),
+    `${bytes.length}\n${checksum}\n`,
   )
-  assert.match(readFileSync(env.ARGS, 'utf8'), /exit 69/)
-  rmSync(received)
-  rmSync(env.RECEIVER)
-  assert.equal(spawnSync('bash', args, { env }).status, 69)
-  assert.equal(existsSync(received), false)
+  assert.match(readFileSync(env.ARGS, 'utf8'), /sudo bash -c/)
+  assert.equal(
+    spawnSync('bash', args, { env: { ...env, RECEIVER_STATUS: '76' } }).status,
+    76,
+  )
+})
+
+function bootstrapFixture(t) {
+  const f = fixture(t)
+  const checkout = path.join(f.directory, 'checkout')
+  const localScripts = path.join(checkout, 'scripts')
+  const helpers = path.join(checkout, 'projects/start-os/build/lib/scripts')
+  const temporary = path.join(f.directory, 'bootstrap temporary')
+  mkdirSync(localScripts, { recursive: true })
+  mkdirSync(helpers, { recursive: true })
+  mkdirSync(temporary)
+  const uploader = path.join(localScripts, 'upload-os-image.sh')
+  copyFileSync(path.join(root, 'scripts/upload-os-image.sh'), uploader)
+  for (const name of [
+    'receive-os-image',
+    'os-image-store',
+    'prune-boot',
+    'os-image-lock-name',
+    'os-image-lock-fd-name',
+    'os-public-source-cache-name',
+    'os-public-source-prune-name',
+    'os-image-prune-name',
+  ])
+    copyFileSync(path.join(scripts, name), path.join(helpers, name))
+  writeFileSync(
+    path.join(helpers, 'receive-os-image'),
+    receiver
+      .replace('if [[ $UID -ne 0 ]]', 'if false')
+      .replace('receive_os_image /media/startos', 'receive_os_image "$VOLUME"')
+      .replace('/usr/lib/startos/scripts/upgrade', '"$UPDATER"'),
+  )
+  copyFileSync(
+    path.join(f.tools, 'prune-boot'),
+    path.join(helpers, 'prune-boot'),
+  )
+  f.executable(f.bin, 'sudo', 'exec "$@"')
+  f.executable(
+    f.bin,
+    'ssh',
+    `command=\${@: -1}
+installed=/usr/lib/startos/scripts/receive-os-image
+command=\${command//"$installed"/$INSTALLED_RECEIVER}
+if [[ -n \${TRANSPORT:-} ]]; then exec sh -c "$command" < "$TRANSPORT"; fi
+if [[ \${HOLD_TRANSPORT:-0} = 1 ]]; then
+    { head -c 3; IFS= read -r gate < "$GATE"; /bin/cat; } | sh -c "$command"
+    exit "$?"
+fi
+exec sh -c "$command"`,
+  )
+  f.executable(
+    f.bin,
+    'mktemp',
+    `test "$1" = -d
+test "$2" = /run/startos-image-upload.XXXXXX
+directory=$(/usr/bin/mktemp -d "$TEMPORARY/startos-image-upload.XXXXXX")
+stat -c '%a %u' "$directory" > "$DIRECTORY_MODE"
+printf '%s' "$directory"`,
+  )
+  f.executable(
+    f.bin,
+    'chmod',
+    `/bin/chmod "$@"
+directory=$(dirname -- "$2")
+find "$directory" -maxdepth 1 -type f -printf '%f %m\\n' | sort > "$HELPER_MODES"
+cmp "$directory/os-image-store" "$EXPECTED_OWNER"
+exit "\${BOOTSTRAP_STATUS:-0}"`,
+  )
+  const image = path.join(f.directory, 'image with space.squashfs')
+  writeFileSync(image, bytes)
+  const env = {
+    ...f.env,
+    SSHPASS: '',
+    INSTALLED_RECEIVER: path.join(f.directory, 'absent-receiver'),
+    UPDATER: path.join(f.tools, 'upgrade'),
+    TEMPORARY: temporary,
+    DIRECTORY_MODE: path.join(f.directory, 'directory-mode'),
+    HELPER_MODES: path.join(f.directory, 'helper-modes'),
+    EXPECTED_OWNER: path.join(scripts, 'os-image-store'),
+  }
+  const args = [uploader, 'fixture', image]
+  return {
+    ...f,
+    helpers,
+    temporary,
+    env,
+    uploadArgs: args,
+    upload(extra = {}) {
+      const result = spawnSync('bash', args, {
+        env: { ...env, ...extra },
+        encoding: 'utf8',
+        timeout: 10000,
+      })
+      assert.equal(result.signal, null, result.stderr)
+      assert.deepEqual(readdirSync(temporary), [])
+      return result
+    },
+  }
+}
+
+test('released-server bootstrap uses private helpers and the guarded receiver through incoming upgrade', t => {
+  const f = bootstrapFixture(t)
+  writeFileSync(f.output, 'stale output')
+  assert.equal(f.upload().status, 0)
+  assert.deepEqual(readFileSync(f.output), bytes)
+  assert.equal(
+    readFileSync(f.events, 'utf8'),
+    'admission\nboot\nextract\nupgrade\n',
+  )
+  assert.equal(
+    readFileSync(f.env.DIRECTORY_MODE, 'utf8'),
+    `700 ${process.getuid()}\n`,
+  )
+  assert.equal(
+    readFileSync(f.env.HELPER_MODES, 'utf8'),
+    'os-image-lock-fd-name 600\nos-image-lock-name 600\nos-image-prune-name 600\nos-image-store 600\nos-public-source-cache-name 600\nos-public-source-prune-name 600\nprune-boot 700\nreceive-os-image 700\n',
+  )
+  assert.equal(existsSync(f.env.INSTALLED_RECEIVER), false)
+})
+
+test('bootstrapped receiver rejects changed and truncated streams without publication', t => {
+  for (const input of [bytes.subarray(0, 3), Buffer.alloc(bytes.length, 1)]) {
+    const f = bootstrapFixture(t)
+    const transport = path.join(f.directory, 'transport')
+    writeFileSync(transport, input)
+    const result = f.upload({ TRANSPORT: transport })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /(?:size|checksum) mismatch/)
+    assert.equal(existsSync(f.output), false)
+    assert.equal(existsSync(f.partial), false)
+    assert.equal(readFileSync(f.events, 'utf8'), 'admission\nboot\n')
+  }
+})
+
+test('bootstrap failures clean private storage before receiving or changing images', t => {
+  for (const stage of ['decode', 'permissions']) {
+    const f = bootstrapFixture(t)
+    writeFileSync(f.output, 'preserve before receiver')
+    if (stage === 'decode')
+      f.executable(f.bin, 'base64', '/bin/cat > /dev/null\nexit 72')
+    const result = f.upload({ BOOTSTRAP_STATUS: '73' })
+    assert.equal(result.status, stage === 'decode' ? 72 : 73)
+    assert.equal(readFileSync(f.output, 'utf8'), 'preserve before receiver')
+    assert.equal(existsSync(f.events), false)
+  }
+})
+
+test('bootstrapped admission and incoming upgrade errors propagate with guarded retention', t => {
+  for (const [extra, status, published] of [
+    [{ FAIL_ADMISSION: '1' }, 74, false],
+    [{ UPGRADE_STATUS: '77' }, 77, true],
+  ]) {
+    const f = bootstrapFixture(t)
+    const rollback = path.join(f.volume, 'images/rollback.rootfs')
+    writeFileSync(rollback, 'rollback')
+    assert.equal(f.upload(extra).status, status)
+    assert.equal(readFileSync(rollback, 'utf8'), 'rollback')
+    assert.equal(existsSync(f.output), published)
+    assert.equal(existsSync(f.partial), false)
+  }
+})
+
+test('bootstrap does not bypass unsupported retained-cache ownership on an older server', t => {
+  const f = bootstrapFixture(t)
+  const cacheName = readFileSync(
+    path.join(scripts, 'os-public-source-cache-name'),
+    'utf8',
+  ).trim()
+  mkdirSync(path.join(f.volume, 'images', cacheName))
+  const rollback = path.join(f.volume, 'images/rollback.rootfs')
+  writeFileSync(rollback, 'rollback')
+  f.executable(f.bin, 'startbox', 'echo unsupported-cache-owner >&2\nexit 69')
+  const result = f.upload()
+  assert.equal(result.status, 69)
+  assert.match(result.stderr, /unsupported-cache-owner/)
+  assert.equal(readFileSync(rollback, 'utf8'), 'rollback')
+  assert.equal(existsSync(f.output), false)
+  assert.equal(existsSync(f.events), false)
+})
+
+test('handled bootstrap interruption retires private helpers and partial bytes after lease exclusion', async t => {
+  const f = bootstrapFixture(t)
+  const gate = path.join(f.directory, 'gate')
+  execFileSync('mkfifo', [gate])
+  const child = spawn('bash', f.uploadArgs, {
+    env: { ...f.env, HOLD_TRANSPORT: '1', GATE: gate },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const finished = once(child, 'close')
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      process.kill(-child.pid, 'SIGKILL')
+    await finished
+  })
+  const admitted = new Promise(resolve => {
+    let output = ''
+    child.stdout.on('data', chunk => {
+      output += chunk
+      if (output.includes('ready')) resolve()
+    })
+  })
+  await Promise.race([
+    admitted,
+    finished.then(() => {
+      throw new Error('bootstrap exited before admission')
+    }),
+  ])
+  assert.equal(readdirSync(f.temporary).length, 1)
+  const lock = path.join(f.volume, 'config', lockName)
+  assert.equal(spawnSync('flock', ['--nonblock', lock, '-c', 'true']).status, 1)
+  assert.equal(existsSync(f.output), false)
+  process.kill(-child.pid, 'SIGTERM')
+  const [status, signal] = await finished
+  assert.ok(signal === 'SIGTERM' || (signal === null && status === 143))
+  assert.equal(existsSync(f.partial), false)
+  assert.deepEqual(readdirSync(f.temporary), [])
+  assert.equal(spawnSync('flock', ['--nonblock', lock, '-c', 'true']).status, 0)
 })

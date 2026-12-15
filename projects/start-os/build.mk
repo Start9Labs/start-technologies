@@ -68,7 +68,7 @@ start-os-upgrade-identity-test: projects/start-os/build/tests/upgrade-identity.t
 	node --test projects/start-os/build/tests/upgrade-identity.test.mjs
 
 .PHONY: start-os-image-upload-test
-start-os-image-upload-test: projects/start-os/build/tests/image-upload.test.mjs projects/start-os/build/lib/scripts/receive-os-image projects/start-os/build/lib/scripts/os-image-store scripts/upload-os-image.sh scripts/update-from-gha.sh
+start-os-image-upload-test: projects/start-os/build/tests/image-upload.test.mjs projects/start-os/build/lib/scripts/receive-os-image projects/start-os/build/lib/scripts/os-image-store projects/start-os/build/lib/scripts/prune-boot $(wildcard projects/start-os/build/lib/scripts/os-image-*-name projects/start-os/build/lib/scripts/os-public-source-*-name) scripts/upload-os-image.sh scripts/update-from-gha.sh
 	node --test --test-timeout=15000 projects/start-os/build/tests/image-upload.test.mjs
 
 start-os-scripts-test: start-os-upgrade-identity-test start-os-image-upload-test
