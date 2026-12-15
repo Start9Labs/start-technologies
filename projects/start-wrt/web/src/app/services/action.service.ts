@@ -36,6 +36,18 @@ export class ActionService {
   private readonly connection = inject(ConnectionService)
   private readonly i18n = inject(i18nPipe)
 
+  /** Null when the preview fails. */
+  async preview<T>(request: () => Promise<T>): Promise<T | null> {
+    let result: T | null = null
+    await this.run(
+      async () => {
+        result = await request()
+      },
+      { loading: this.i18n.transform('Loading...') },
+    )
+    return result
+  }
+
   async run(
     action: () => Promise<unknown>,
     options: Partial<ActionOptions> = {},

@@ -25,16 +25,11 @@ export class WifiService extends FormService<WifiConfig> {
   }
 
   /** The Wi-Fi devices that keep settings for a profile losing its last password; null when refused. */
-  async previewWifi(data: WifiConfig): Promise<DeviceLeavingProfile[] | null> {
-    let leaving: DeviceLeavingProfile[] | null = null
-    await this.actions.run(
-      async () => {
-        const result = await this.api.wifiSet({ ...data, preview: true })
-        leaving = result.leavingProfile
-      },
-      { loading: this.i18n.transform('Loading...') },
-    )
-    return leaving
+  previewWifi(data: WifiConfig): Promise<DeviceLeavingProfile[] | null> {
+    return this.actions.preview(async () => {
+      const result = await this.api.wifiSet({ ...data, preview: true })
+      return result.leavingProfile
+    })
   }
 
   async addPassword(password: WifiPassword) {
