@@ -547,6 +547,21 @@ fn get_vpn_peer_ips(cfgs: &Configs, wg_interface_name: &str) -> BTreeSet<Ipv4Add
         .collect()
 }
 
+/// Section name prefixes of an inbound VPN server's policy routing, each
+/// followed by its profile's interface. A peer route's name ends in `_` and
+/// the peer address's last octet.
+const PEER_ROUTE_PREFIX: &str = "vpr_";
+const PEER_LOCAL6_RULE_PREFIX: &str = "vsl6_";
+const PEER_RULE6_PREFIX: &str = "vsr6_";
+
+pub(crate) fn peer_routing_interface(name: &str) -> Option<&str> {
+    if let Some(route) = name.strip_prefix(PEER_ROUTE_PREFIX) {
+        return route.rsplit_once('_').map(|(interface, _)| interface);
+    }
+    name.strip_prefix(PEER_LOCAL6_RULE_PREFIX)
+        .or_else(|| name.strip_prefix(PEER_RULE6_PREFIX))
+}
+
 /// Sync /32 host routes for VPN peers in the profile's policy routing table.
 ///
 /// When a profile uses an outbound VPN, policy routing directs traffic from the
@@ -564,19 +579,15 @@ pub(crate) fn sync_peer_policy_routes(
     use crate::profiles::UciProfile;
 
     let wg_interface_name = format!("wg_{}", profile_interface);
-    let route_prefix = format!("vpr_{}_", profile_interface);
-    let vsl6_name = format!("vsl6_{}", profile_interface);
-    let vsr6_name = format!("vsr6_{}", profile_interface);
+    let vsl6_name = format!("{PEER_LOCAL6_RULE_PREFIX}{profile_interface}");
+    let vsr6_name = format!("{PEER_RULE6_PREFIX}{profile_interface}");
 
     // 1. Remove all existing VPN peer routes and v6 steering rules for this
     //    profile (idempotent recompute; also cleans them up if the profile
     //    became wan-routed or lost its inbound server in the gates below).
-    cfgs["network"]
-        .sections
-        .retain(|s| match s.name().as_deref() {
-            Some(n) => !n.starts_with(&route_prefix) && n != vsl6_name && n != vsr6_name,
-            None => true,
-        });
+    cfgs["network"].sections.retain(|s| {
+        s.name().as_deref().and_then(peer_routing_interface) != Some(profile_interface)
+    });
 
     // 2. Find the profile's outbound and vlan_tag
     let profile = cfgs["startwrt"]
@@ -609,7 +620,7 @@ pub(crate) fn sync_peer_policy_routes(
 
     // 4. Add a /32 route for each peer in the policy routing table
     for ip in get_vpn_peer_ips(cfgs, &wg_interface_name) {
-        let route_name = format!("vpr_{}_{}", profile_interface, ip.octets()[3]);
+        let route_name = format!("{PEER_ROUTE_PREFIX}{profile_interface}_{}", ip.octets()[3]);
         cfgs["network"].append(
             &NetworkRoute {
                 interface: wg_interface_name.clone(),
