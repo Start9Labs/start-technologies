@@ -28,9 +28,9 @@ const REGULATORY_DB: &str = "/lib/firmware/regulatory.db";
 /// Whether wifi needs a full restart or just a PSK hot-reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WifiRestart {
-    /// New VLANs, interface config changes or a password moved between profiles
+    /// Required when a retained password changes VLAN on any updated AP.
     Full,
-    /// Only PSK entries changed — hot reload sufficient
+    /// hostapd keeps matching stations on their old VLAN during PSK reload.
     PskOnly,
 }
 
@@ -926,7 +926,12 @@ fn set_config(
         }
     }
 
-    let mut old_vids: HashMap<String, Option<u16>> = HashMap::new();
+    let requested_vids: HashMap<_, _> = wifi
+        .passwords
+        .iter()
+        .map(|p| (p.password.as_str(), p.profile.as_ref().map(|pr| pr.vlan_tag)))
+        .collect();
+    let mut password_moved = false;
     cfgs["wireless"].sections.retain(|s| {
         if let Ok(station) = s.get::<WifiStation>() {
             if let Some(iface) = &station.iface {
@@ -934,42 +939,24 @@ fn set_config(
                     return true;
                 }
             }
-            old_vids.insert(station.key, station.vid);
+            password_moved |= requested_vids
+                .get(station.key.as_str())
+                .is_some_and(|vid| *vid != station.vid);
             return false;
         }
-        // wifi-vlan sections are managed by profiles — don't remove them here
+        // Profiles own wifi-vlan sections.
         true
     });
-    // hostapd's PSK reload keeps a connected device on the VLAN it joined with.
-    let password_moved = wifi.passwords.iter().any(|p| {
-        old_vids
-            .get(&p.password)
-            .is_some_and(|vid| *vid != p.profile.as_ref().map(|pr| pr.vlan_tag))
-    });
 
-    for psswd in wifi.passwords.iter().filter(|p| p.profile.is_none()) {
+    let admin_passwords = wifi.passwords.iter().filter(|p| p.profile.is_none());
+    let profile_passwords = wifi.passwords.iter().filter(|p| p.profile.is_some());
+    for psswd in admin_passwords.chain(profile_passwords) {
+        let vid = requested_vids[psswd.password.as_str()];
         for (niface, _, _, _) in &relevant_interfaces {
             cfgs["wireless"].append(
                 &WifiStation {
                     key: psswd.password.clone(),
-                    vid: None,
-                    iface: Some(niface.clone()),
-                    label: Some(psswd.label.clone()),
-                },
-                None,
-            )?;
-        }
-    }
-    for psswd in &wifi.passwords {
-        let Some(profile) = &psswd.profile else {
-            // admin passwords are handled above
-            continue;
-        };
-        for (niface, _, _, _) in &relevant_interfaces {
-            cfgs["wireless"].append(
-                &WifiStation {
-                    key: psswd.password.clone(),
-                    vid: Some(profile.vlan_tag),
+                    vid,
                     iface: Some(niface.clone()),
                     label: Some(psswd.label.clone()),
                 },
@@ -3092,6 +3079,7 @@ config wifi-station
 
     async fn set_config_passwords(
         ctx: &TestContext,
+        radios: BTreeMap<String, WifiRadio>,
         passwords: &[(&str, &str, Option<&str>)],
     ) -> WifiRestart {
         let arena = Arena::new();
@@ -3107,7 +3095,7 @@ config wifi-station
             ssid: "TestNet".into(),
             broadcast_separately: false,
             country: None,
-            radios: make_radios(),
+            radios,
             passwords: passwords
                 .iter()
                 .map(|(label, password, profile)| Password {
@@ -3130,27 +3118,53 @@ config wifi-station
         write_wireless_config(dir.path(), "");
         let admin = ("Admin", "adminpass1", None);
         let tv = ("TV", "tvpass123", Some("Guest"));
+        let laptop_guest = [admin, ("Laptop", "laptoppass", Some("Guest")), tv];
+        let laptop_admin = [admin, ("Laptop", "laptoppass", None), tv];
 
-        set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", Some("Guest")), tv]).await;
+        set_config_passwords(&ctx, make_radios(), &laptop_guest).await;
 
         assert_eq!(
-            set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", None), tv]).await,
+            set_config_passwords(&ctx, make_radios(), &laptop_admin).await,
             WifiRestart::Full,
             "moving a password from Guest to Admin should require full restart"
         );
         assert_eq!(
-            set_config_passwords(&ctx, &[admin, ("Laptop", "laptoppass", Some("Guest")), tv]).await,
+            set_config_passwords(&ctx, make_radios(), &laptop_guest).await,
             WifiRestart::Full,
             "moving a password from Admin to Guest should require full restart"
         );
         assert_eq!(
             set_config_passwords(
                 &ctx,
+                make_radios(),
                 &[admin, ("Work laptop", "laptoppass", Some("Guest")), tv]
             )
             .await,
             WifiRestart::PskOnly,
             "relabeling a password should use PSK reload"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_set_config_returns_full_when_password_moves_on_one_radio() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_dual_radio(dir.path(), "TestNet", "TestNet", "");
+        let admin = ("Admin", "adminpass1", None);
+        let tv = ("TV", "tvpass123", Some("Guest"));
+        let laptop_admin = [admin, ("Laptop", "laptoppass", None), tv];
+        let laptop_guest = [admin, ("Laptop", "laptoppass", Some("Guest")), tv];
+
+        set_config_passwords(&ctx, make_dual_radios(), &laptop_admin).await;
+        let mut radio_5g = make_dual_radios();
+        radio_5g.remove("default_radio0");
+        set_config_passwords(&ctx, radio_5g, &laptop_guest).await;
+
+        assert_eq!(
+            set_config_passwords(&ctx, make_dual_radios(), &laptop_guest).await,
+            WifiRestart::Full,
+            "converging the radios on the same VLAN must reassociate clients on the old VLAN"
         );
     }
 
