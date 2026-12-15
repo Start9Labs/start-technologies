@@ -591,8 +591,9 @@ impl ImageSource {
             Self::OciLayout { path, .. } => vec![path.clone()],
         }
     }
+    /// Packs an image after checking ownership in its merged filesystem.
     #[instrument(skip_all)]
-    pub fn load<'a, S: From<TmpSource<PackSource>> + FileSource + Clone>(
+    pub(super) fn pack_into<'a, S: From<TmpSource<PackSource>> + FileSource + Clone>(
         &'a self,
         tmp_dir: Arc<TmpDir>,
         image_id: &'a ImageId,
@@ -670,7 +671,7 @@ impl ImageSource {
                     }
                 }
                 ImageSource::DockerTag(tag) => {
-                    image_from_tag(*CONTAINER_TOOL, tag, &docker_platform).await?
+                    image_from_tag(tag, &docker_platform).await?
                 }
                 ImageSource::OciLayout { path, reference } => {
                     super::image::from_path(path, &docker_platform, reference.as_deref()).await?
@@ -759,11 +760,11 @@ pub(super) async fn write_image<S: From<TmpSource<PackSource>> + FileSource + Cl
     Ok(())
 }
 
-async fn image_from_tag(
-    tool: &str,
+pub(super) async fn image_from_tag(
     image: &str,
     platform: &str,
 ) -> Result<(Squashfs<DynFileSource>, DockerImageConfig), Error> {
+    let tool = *CONTAINER_TOOL;
     match image_from_command(
         &mut image_save_command(tool, image, platform),
         platform,

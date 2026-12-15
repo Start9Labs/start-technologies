@@ -16,7 +16,7 @@ use crate::s9pk::merkle_archive::{Entry, MerkleArchive};
 use crate::s9pk::v1::manifest::{Manifest as ManifestV1, PackageProcedure};
 use crate::s9pk::v1::reader::S9pkReader;
 use crate::s9pk::v2::pack::{
-    ImageSource, PackSource, SqfsDir, docker_platform, javascript_squashfs, write_image,
+    PackSource, SqfsDir, docker_platform, image_from_tag, javascript_squashfs, write_image,
 };
 use crate::s9pk::v2::{S9pk, SIG_CONTEXT};
 use crate::util::io::{TmpDir, create_file};
@@ -28,6 +28,7 @@ pub const MAGIC_AND_VERSION: &[u8] = &[0x3b, 0x3b, 0x01];
 const STUB_INSTRUCTIONS: &[u8] = b"# Instructions\n\nThis package was migrated from an earlier version of StartOS and did not include instructions. See the service's website or upstream documentation for setup and usage.\n";
 
 impl S9pk<TmpSource<PackSource>> {
+    /// Converts a legacy package while preserving the image filesystems' ownership.
     #[instrument(skip_all)]
     pub async fn from_v1<R: AsyncRead + AsyncSeek + Unpin + Send + Sync>(
         reader: S9pkReader<R>,
@@ -106,39 +107,29 @@ impl S9pk<TmpSource<PackSource>> {
 
         for saved_arch in reader.docker_arches().await? {
             let arch = super::image::package_architecture(&saved_arch);
+            let platform = docker_platform(arch);
             let saved = Squashfs::from_tar(reader.docker_images(&saved_arch).await?).await?;
             for (image, system) in &images {
                 let mut image_config = new_manifest.images.remove(image).unwrap_or_default();
                 image_config.arch.insert(arch.into());
                 new_manifest.images.insert(image.clone(), image_config);
-                if *system {
+                let filesystem = if *system {
                     let path = system_images
                         .join(arch)
                         .join(format!("start9_{image}_latest.tar"));
-                    let source = match tokio::fs::metadata(&path).await {
-                        Ok(_) => ImageSource::OciLayout {
-                            path,
-                            reference: Some(format!("start9/{image}:latest")),
-                        },
+                    let reference = format!("start9/{image}:latest");
+                    match tokio::fs::metadata(&path).await {
+                        Ok(_) => super::image::from_path(&path, &platform, Some(&reference)).await?,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            ImageSource::DockerTag(format!("start9/{image}:latest"))
+                            image_from_tag(&reference, &platform).await?
                         }
                         Err(error) => return Err(error.into()),
-                    };
-                    source
-                        .load(tmp_dir.clone(), image, &arch, &mut archive)
-                        .await?;
+                    }
                 } else {
-                    let image_name =
-                        format!("start9/{}/{}:{}", manifest.id, image, manifest.version);
-                    let filesystem = super::image::from_archive(
-                        &saved,
-                        &docker_platform(&arch),
-                        Some(&image_name),
-                    )
-                    .await?;
-                    write_image(filesystem, tmp_dir.clone(), image, &arch, &mut archive).await?;
-                }
+                    let reference = format!("start9/{}/{}:{}", manifest.id, image, manifest.version);
+                    super::image::from_archive(&saved, &platform, Some(&reference)).await?
+                };
+                write_image(filesystem, tmp_dir.clone(), image, arch, &mut archive).await?;
             }
         }
 

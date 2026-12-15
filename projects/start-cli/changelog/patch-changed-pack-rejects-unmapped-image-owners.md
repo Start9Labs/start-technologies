@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- `s9pk pack` fails when an image contains files owned by a user or group ID of 65536 or above, naming the file and ID. Service containers cannot map those IDs, so such files were unusable after install.
+- `s9pk pack` and `s9pk edit add-image` reject new images with file owners outside the service container's UID and GID range (0–65535), reporting the offending path and ID before they can cause permission errors after installation.

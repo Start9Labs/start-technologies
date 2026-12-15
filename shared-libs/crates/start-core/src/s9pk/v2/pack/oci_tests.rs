@@ -145,7 +145,7 @@ esac
     };
     let mut files = DirectoryContents::<TmpSource<PackSource>>::new();
     let result = source
-        .load(
+        .pack_into(
             temp.clone(),
             &"main".parse().unwrap(),
             "aarch64",
