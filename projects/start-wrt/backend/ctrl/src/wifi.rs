@@ -28,7 +28,7 @@ const REGULATORY_DB: &str = "/lib/firmware/regulatory.db";
 /// Whether wifi needs a full restart or just a PSK hot-reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WifiRestart {
-    /// Required when a retained password changes VLAN on any updated AP.
+    /// Required for new VLANs, interface changes, or a kept password changing VLAN.
     Full,
     /// hostapd keeps matching stations on their old VLAN during PSK reload.
     PskOnly,
@@ -929,7 +929,12 @@ fn set_config(
     let requested_vids: HashMap<_, _> = wifi
         .passwords
         .iter()
-        .map(|p| (p.password.as_str(), p.profile.as_ref().map(|pr| pr.vlan_tag)))
+        .map(|p| {
+            (
+                p.password.as_str(),
+                p.profile.as_ref().map(|pr| pr.vlan_tag),
+            )
+        })
         .collect();
     let mut password_moved = false;
     cfgs["wireless"].sections.retain(|s| {
