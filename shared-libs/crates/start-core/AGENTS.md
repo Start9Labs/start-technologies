@@ -27,10 +27,11 @@ Native Cargo commands need generated metadata: run `PLATFORM="$(uname -m)" make 
 in the same build checkout before Cargo.
 
 - `cargo check -p start-core` — type-check the library.
-- `make start-core-test` — run the start-core and exver test suites (wraps `run-tests.sh`, which builds `testenv.Dockerfile`
+- `make start-core-test` — run the start-core and exver library and integration test suites (wraps `run-tests.sh`, which builds `testenv.Dockerfile`
   over the Rust builder with Node 24, SquashFS/verity and native archive tools, uses the `test` and `ts` features and the
   `unit-test` Cargo profile, and skips `export_` tests). `RUST_BUILDER_IMAGE` selects a prebuilt test image instead. Or run a single
   test directly: `cargo test -p start-core <name> --features=test` (add `ts` for binding tests).
+  The `secret_json` integration executable inspects live allocations at deallocation to cover credential JSON growth/error/drop/unwind, partial outputs, encoding temporaries and failed GCM authentication, with ordinary serde/OpenSSL controls. Its inspecting allocator is confined to that test executable. `cargo test -p start-core --test secret_json` selects it without other suites.
   The runner also executes the conversion worker lifecycle cases with the controlled `testdata/backup-conversion` subprocess fixture on PATH. The ignored `real_helper_converts_the_frozen_backup_through_the_background_worker` case instead requires the built real `startos-backup-fs` on PATH.
   Native SquashFS interoperability tests require `mksquashfs`, `unsquashfs` and `veritysetup`; backup filesystem
   tests require `btrfs-progs`; manifest tests require Node. Descriptor preparation tests use actual Node/CPIO/gzip data archives without mount privileges or firmware.

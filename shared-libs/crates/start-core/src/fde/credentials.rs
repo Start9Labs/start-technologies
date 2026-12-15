@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use openssl::pkey::{PKey, Private, Public};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use zeroize::Zeroizing;
 
 use crate::db::model::DatabaseModel;
@@ -177,13 +178,14 @@ impl Credentials {
 
     pub fn encrypt(&self, key: &[u8; 32]) -> Result<Vec<u8>, Error> {
         let plaintext =
-            Zeroizing::new(serde_json::to_vec(self).with_kind(ErrorKind::Serialization)?);
+            crate::util::serde::secret::to_vec(self).with_kind(ErrorKind::Serialization)?;
         super::bootstrap::encrypt(&plaintext, key)
     }
 
     pub fn decrypt(envelope: &[u8], key: &[u8; 32]) -> Result<Self, Error> {
         let plaintext = super::bootstrap::decrypt(envelope, key)?;
-        serde_json::from_slice(&plaintext).with_kind(ErrorKind::Deserialization)
+        crate::util::serde::secret::from_slice(&plaintext)
+            .map_err(|_| super::bootstrap::invalid_envelope())
     }
 
     /// Writes credentials beneath `/run`; the saved data-drive profiles remain authoritative.
@@ -550,6 +552,43 @@ mod tests {
                 .windows(b"test-secret".len())
                 .any(|bytes| bytes == b"test-secret")
         );
+    }
+
+    #[test]
+    fn encrypted_credentials_keep_legacy_json_and_reject_secret_bearing_errors() {
+        let mut original = credentials();
+        original
+            .network_profiles
+            .get_mut("private.nmconnection")
+            .unwrap()
+            .contents = Zeroizing::new("secret\\\"\n\tκλειδί".repeat(4096));
+        let key = super::super::bootstrap::generate_key().unwrap();
+        let legacy = Zeroizing::new(serde_json::to_vec(&original).unwrap());
+        let legacy_envelope = super::super::bootstrap::encrypt(&legacy, &key).unwrap();
+        let decoded = Credentials::decrypt(&legacy_envelope, &key).unwrap();
+        assert_eq!(
+            decoded.network_profiles["private.nmconnection"].contents,
+            original.network_profiles["private.nmconnection"].contents
+        );
+        let envelope = original.encrypt(&key).unwrap();
+        assert_eq!(
+            *super::super::bootstrap::decrypt(&envelope, &key).unwrap(),
+            *legacy
+        );
+        for plaintext in [
+            br#"{"diskGuid":"private-secret-value", "hostname":false}"#.as_slice(),
+            br#"{"private-secret-field":true}"#.as_slice(),
+            br#"{"diskGuid":"private-secret-value\q"}"#.as_slice(),
+        ] {
+            let envelope = super::super::bootstrap::encrypt(plaintext, &key).unwrap();
+            let error = Credentials::decrypt(&envelope, &key).err().unwrap();
+            assert_eq!(error.kind, ErrorKind::Deserialization);
+            assert!(!format!("{error:?}").contains("private-secret"));
+        }
+        let mut trailing = legacy.to_vec();
+        trailing.extend_from_slice(b" null");
+        let envelope = super::super::bootstrap::encrypt(&trailing, &key).unwrap();
+        assert!(Credentials::decrypt(&envelope, &key).is_err());
     }
 
     #[test]

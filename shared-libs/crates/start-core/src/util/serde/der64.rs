@@ -6,8 +6,9 @@ use clap::builder::ValueParserFactory;
 use openssl::pkey::{PKey, Private, Public};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use visit_rs::VisitFields;
+use zeroize::Zeroizing;
 
-use super::{BASE64, Base64};
+use super::BASE64;
 use crate::prelude::*;
 use crate::util::FromStrParser;
 
@@ -83,25 +84,51 @@ pub fn serialize<T: DerEncoding, S: Serializer>(
 pub fn deserialize<'de, T: DerEncoding, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
-    let value = String::deserialize(deserializer)?;
-    decode(&value)
+    struct Visitor<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DerEncoding> serde::de::Visitor<'de> for Visitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a Base64 DER or PEM string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<T, E> {
+            decode(value)
+        }
+
+        fn visit_string<E: serde::de::Error>(self, value: String) -> Result<T, E> {
+            self.visit_str(&Zeroizing::new(value))
+        }
+    }
+    deserializer.deserialize_str(Visitor(std::marker::PhantomData))
 }
 
-fn encode<T: DerEncoding, E: serde::ser::Error>(value: &T) -> Result<String, E> {
-    Ok(Base64(value.to_der::<E>()?).to_padded_string())
+fn encode<T: DerEncoding, E: serde::ser::Error>(value: &T) -> Result<Zeroizing<String>, E> {
+    let der = Zeroizing::new(value.to_der::<E>()?);
+    Ok(Zeroizing::new(
+        base64::engine::general_purpose::STANDARD.encode(&der),
+    ))
 }
 
 fn decode<T: DerEncoding, E: serde::de::Error>(value: &str) -> Result<T, E> {
-    let der = if value.starts_with("-----BEGIN ") {
-        der::pem::decode_vec(value.as_bytes())
-            .map(|(_, der)| der)
+    let mut der = Zeroizing::new(vec![0; value.len()]);
+    let bytes = if value.starts_with("-----BEGIN ") {
+        der::pem::decode(value.as_bytes(), &mut der)
+            .map(|(_, bytes)| bytes)
             .map_err(E::custom)?
     } else {
-        BASE64
-            .decode(value.replace('-', "+").replace('_', "/"))
-            .map_err(E::custom)?
+        let mut encoded = Zeroizing::new(value.as_bytes().to_vec());
+        for byte in encoded.iter_mut() {
+            *byte = match *byte {
+                b'-' => b'+',
+                b'_' => b'/',
+                byte => byte,
+            };
+        }
+        let size = BASE64.decode_slice(&encoded, &mut der).map_err(E::custom)?;
+        &der[..size]
     };
-    T::from_der(&der)
+    T::from_der(bytes)
 }
 
 /// Standard Base64 DER with padding. Deserialization also accepts legacy PEM armor.

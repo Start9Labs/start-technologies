@@ -1,4 +1,4 @@
-use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+use openssl::symm::{Cipher, encrypt_aead};
 use zeroize::Zeroizing;
 
 use crate::prelude::*;
@@ -35,24 +35,27 @@ pub fn encrypt(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, Error> {
     Ok(envelope)
 }
 
+pub(super) fn invalid_envelope() -> Error {
+    Error::new(
+        eyre!("{}", t!("fde.bootstrap.invalid-envelope")),
+        ErrorKind::Deserialization,
+    )
+}
+
 pub fn decrypt(envelope: &[u8], key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let header_length = FORMAT.len() + NONCE_LENGTH + TAG_LENGTH;
     if envelope.len() < header_length || !envelope.starts_with(FORMAT) {
-        return Err(Error::new(
-            eyre!("{}", t!("fde.bootstrap.invalid-envelope")),
-            ErrorKind::Deserialization,
-        ));
+        return Err(invalid_envelope());
     }
     let nonce = &envelope[FORMAT.len()..FORMAT.len() + NONCE_LENGTH];
     let tag = &envelope[FORMAT.len() + NONCE_LENGTH..header_length];
-    Ok(Zeroizing::new(decrypt_aead(
-        Cipher::aes_256_gcm(),
+    Ok(crate::util::crypto::decrypt_aes256_gcm(
         key,
-        Some(nonce),
+        nonce,
         FORMAT,
         &envelope[header_length..],
         tag,
-    )?))
+    )?)
 }
 
 #[cfg(test)]
