@@ -106,6 +106,7 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases recreated the WAN without a metric on an Ethernet save.
     RestoreWanRouteMetric,
 }
 
