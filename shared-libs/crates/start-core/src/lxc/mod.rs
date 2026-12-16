@@ -27,6 +27,7 @@ use crate::prelude::*;
 use crate::service::ServiceStats;
 use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
+use crate::util::sync::SyncMutex;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
 
@@ -124,6 +125,8 @@ impl ValueParserFactory for ContainerId {
 #[derive(Default)]
 pub struct LxcManager {
     containers: Mutex<Vec<Weak<ContainerId>>>,
+    /// Retained until garbage collection confirms its container stopped.
+    after_stop: SyncMutex<BTreeMap<ContainerId, BoxFuture<'static, Result<(), Error>>>>,
 }
 
 impl LxcManager {
@@ -151,7 +154,7 @@ impl LxcManager {
         Ok(container)
     }
 
-    /// Kills and destroys untracked LXC containers.
+    /// Kills and destroys untracked LXC containers, then runs the work deferred until their stop.
     ///
     /// Fails when an untracked container may still be running; destroy failures are only logged.
     /// Startup requires success before volume maintenance or service initialization.
@@ -166,26 +169,44 @@ impl LxcManager {
         let running = lxc_ls(&["--running"]).await?;
         let listed = lxc_ls(&[]).await?;
         let mut errs = ErrorCollection::new();
-        for res in futures::future::join_all(listed.difference(&expected).map(|container| {
-            let running = running.contains(container);
-            async move {
-                if running {
-                    Command::new("lxc-stop")
-                        .arg("--kill")
-                        .arg("--name")
-                        .arg(&**container)
-                        .invoke(ErrorKind::Lxc)
-                        .await?;
+        let mut unstopped = BTreeSet::new();
+        for (container, res) in
+            futures::future::join_all(listed.difference(&expected).map(|container| {
+                let running = running.contains(container);
+                async move {
+                    if running {
+                        if let Err(e) = Command::new("lxc-stop")
+                            .arg("--kill")
+                            .arg("--name")
+                            .arg(&**container)
+                            .invoke(ErrorKind::Lxc)
+                            .await
+                        {
+                            return (container, Err(e));
+                        }
+                    }
+                    destroy_stopped(container).await.log_err();
+                    (container, Ok(()))
                 }
-                destroy_stopped(container).await.log_err();
-                Ok::<_, Error>(())
-            }
-        }))
-        .await
+            }))
+            .await
         {
+            if res.is_err() {
+                unstopped.insert(container.clone());
+            }
             errs.handle(res);
         }
+        let stopped: BTreeMap<_, _> = self.after_stop.mutate(|after_stop| {
+            let (stopped, pending) = std::mem::take(after_stop)
+                .into_iter()
+                .partition(|(id, _)| !expected.contains(id) && !unstopped.contains(id));
+            *after_stop = pending;
+            stopped
+        });
         drop(containers);
+        for res in futures::future::join_all(stopped.into_values()).await {
+            res.log_err();
+        }
         errs.into_result()
     }
 }
@@ -531,6 +552,33 @@ impl LxcContainer {
             ));
         }
         Ok(String::from_utf8(output.stdout)?)
+    }
+
+    /// Runs the work once the container stops.
+    /// After a failed exit, the manager retains it until garbage collection confirms the stop.
+    pub async fn exit_then(
+        self,
+        after_stop: BoxFuture<'static, Result<(), Error>>,
+    ) -> Result<(), Error> {
+        let id = (*self.guid).clone();
+        let manager = self.manager.upgrade();
+        let unowned = match &manager {
+            Some(manager) => {
+                manager
+                    .after_stop
+                    .mutate(|pending| pending.insert(id.clone(), after_stop));
+                None
+            }
+            None => Some(after_stop),
+        };
+        self.exit().await?;
+        match manager
+            .and_then(|manager| manager.after_stop.mutate(|pending| pending.remove(&id)))
+            .or(unowned)
+        {
+            Some(after_stop) => after_stop.await,
+            None => Ok(()),
+        }
     }
 
     #[instrument(skip_all)]

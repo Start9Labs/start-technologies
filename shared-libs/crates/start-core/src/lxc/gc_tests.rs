@@ -1,20 +1,22 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
 
 use super::*;
 
-#[test]
-fn gc_stops_untracked_containers_and_reports_failures() {
-    const CHILD: &str = "STARTOS_LXC_GC_TEST_DIR";
-    let test = format!(
-        "{}::gc_stops_untracked_containers_and_reports_failures",
-        module_path!().split_once("::").unwrap().1
-    );
-    let Some(directory) = std::env::var_os(CHILD) else {
-        let directory = tempfile::tempdir().unwrap();
-        let cli = directory.path().join("cli");
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
+const CHILD: &str = "STARTOS_LXC_GC_TEST_DIR";
+
+/// Reruns the named test in a child whose PATH holds fake LXC commands.
+/// Returns the fake directory inside the child and None in the parent.
+fn in_fake_lxc(name: &str) -> Option<PathBuf> {
+    let test = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
+    if let Some(directory) = std::env::var_os(CHILD) {
+        return Some(directory.into());
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let cli = directory.path().join("cli");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
 set -eu
 case "${0##*/}" in
     lxc-ls)
@@ -45,31 +47,36 @@ case "${0##*/}" in
     *) exit 2 ;;
 esac
 "#,
-        )
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for command in ["lxc-ls", "lxc-stop", "lxc-destroy"] {
+        symlink(&cli, directory.path().join(command)).unwrap();
+    }
+    std::fs::write(directory.path().join("fail-stop"), "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD, directory.path())
+        .env("PATH", directory.path())
+        .env("GC_TRACKED", &*new_guid())
+        .env("GC_RUNNING", &*new_guid())
+        .env("GC_STOPPED", &*new_guid())
+        .env("GC_FAILED", &*new_guid())
+        .output()
         .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for command in ["lxc-ls", "lxc-stop", "lxc-destroy"] {
-            symlink(&cli, directory.path().join(command)).unwrap();
-        }
-        std::fs::write(directory.path().join("fail-stop"), "").unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--nocapture"])
-            .env(CHILD, directory.path())
-            .env("PATH", directory.path())
-            .env("GC_TRACKED", &*new_guid())
-            .env("GC_RUNNING", &*new_guid())
-            .env("GC_STOPPED", &*new_guid())
-            .env("GC_FAILED", &*new_guid())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("running 1 test"), "{stdout}\n{stderr}");
-        assert!(output.status.success(), "{stdout}\n{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("running 1 test"), "{stdout}\n{stderr}");
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    None
+}
+
+#[test]
+fn gc_stops_untracked_containers_and_reports_failures() {
+    let Some(directory) = in_fake_lxc("gc_stops_untracked_containers_and_reports_failures") else {
         return;
     };
-
-    let directory = Path::new(&directory);
+    let directory = directory.as_path();
     let tracked = std::env::var("GC_TRACKED").unwrap();
     let running = std::env::var("GC_RUNNING").unwrap();
     let stopped = std::env::var("GC_STOPPED").unwrap();
@@ -112,6 +119,83 @@ esac
         for container in [&running, &failed] {
             assert_stop_precedes_destroy(&events, container);
         }
+    });
+}
+
+#[test]
+fn gc_retains_after_stop_work_until_the_container_is_confirmed_stopped() {
+    let Some(directory) =
+        in_fake_lxc("gc_retains_after_stop_work_until_the_container_is_confirmed_stopped")
+    else {
+        return;
+    };
+    let [tracked, running, stopped, failed] =
+        ["GC_TRACKED", "GC_RUNNING", "GC_STOPPED", "GC_FAILED"]
+            .map(|var| ContainerId::try_from(std::env::var(var).unwrap().as_str()).unwrap());
+    let tracked = Arc::new(tracked);
+    let unlisted = ContainerId::try_from(&*new_guid()).unwrap();
+    let manager = LxcManager::new();
+    let access = crate::shared_volumes::access::SharedVolumeAccess::default();
+    let package: PackageId = "consumer".parse().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        manager
+            .containers
+            .lock()
+            .await
+            .push(Arc::downgrade(&tracked));
+        let ran = Arc::new(SyncMutex::new(BTreeSet::new()));
+        for id in [&*tracked, &running, &stopped, &unlisted] {
+            let ran = ran.clone();
+            let id = id.clone();
+            manager.after_stop.mutate(|pending| {
+                pending.insert(
+                    id.clone(),
+                    async move {
+                        ran.mutate(|ran| ran.insert(id));
+                        Ok(())
+                    }
+                    .boxed(),
+                )
+            });
+        }
+        let table = Arc::new(Mutex::new(
+            crate::shared_volumes::mounts::SharedVolumeMounts::default(),
+        ));
+        access.register(&package, &table);
+        let retained = table.clone();
+        manager.after_stop.mutate(|pending| {
+            pending.insert(
+                failed.clone(),
+                async move { retained.lock().await.teardown().await }.boxed(),
+            )
+        });
+        drop(table);
+
+        manager.gc().await.unwrap_err();
+        assert_eq!(
+            ran.peek(|ran| ran.clone()),
+            BTreeSet::from([running.clone(), stopped.clone(), unlisted.clone()])
+        );
+        assert_eq!(access.live_stages()[&package].len(), 1);
+        access
+            .reconcile_grant(
+                &package,
+                &crate::shared_volumes::SharedVolumeId::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(access.live_stages()[&package].len(), 1);
+
+        std::fs::remove_file(directory.join("fail-stop")).unwrap();
+        manager.gc().await.unwrap();
+        assert!(access.live_stages().is_empty());
+        assert!(!ran.peek(|ran| ran.contains(&*tracked)));
+        assert_eq!(manager.after_stop.peek(|pending| pending.len()), 1);
     });
 }
 
