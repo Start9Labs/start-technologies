@@ -115,6 +115,7 @@ pub(crate) type ResponseEvents = BoxStream<'static, (Result<Value, RpcError>, bo
 pub struct RpcStream<Item = crate::Never, Final = ()> {
     events: mpsc::Sender<Value>,
     terminal: oneshot::Sender<Terminal>,
+    started: Option<oneshot::Receiver<()>>,
     types: PhantomData<fn(Item) -> Final>,
 }
 
@@ -123,7 +124,9 @@ impl RpcStream {
     pub(crate) fn new(capacity: NonZeroUsize) -> (Self, ResponseEvents) {
         let (events, mut receiver) = mpsc::channel(capacity.get());
         let (terminal, result) = oneshot::channel();
+        let (started, start) = oneshot::channel();
         let source = async_stream::stream! {
+            let _ = started.send(());
             while let Some(value) = receiver.recv().await {
                 yield (Ok(value), false, None);
             }
@@ -135,6 +138,7 @@ impl RpcStream {
             Self {
                 events,
                 terminal,
+                started: Some(start),
                 types: PhantomData,
             },
             source,
@@ -145,12 +149,21 @@ impl RpcStream {
         RpcStream {
             events: self.events,
             terminal: self.terminal,
+            started: self.started,
             types: PhantomData,
         }
     }
 }
 
 impl<Item, Final> RpcStream<Item, Final> {
+    /// Resolves once the initiating result has been written to the transport, or the
+    /// connection has dropped the stream.
+    pub async fn started(&mut self) {
+        if let Some(started) = self.started.take() {
+            let _ = started.await;
+        }
+    }
+
     /// Serializes an event immediately; awaiting waits for bounded queue capacity.
     ///
     /// A serialization error sends nothing and leaves the handle usable. Filling
@@ -294,6 +307,24 @@ mod tests {
         assert_eq!(error.code, -32800);
         assert_eq!(error.message, "Response stream canceled");
         assert!(error.data.is_none());
+    }
+
+    #[tokio::test]
+    async fn started_waits_for_the_transport_to_poll_events_or_drop_them() {
+        let (mut producer, mut events) = pair::<u64, ()>();
+        producer.send(1u64).await.unwrap();
+        {
+            let started = producer.started();
+            futures::pin_mut!(started);
+            assert!(futures::poll!(started.as_mut()).is_pending());
+            events.next().await.unwrap().0.unwrap();
+            started.await;
+        }
+        producer.started().await;
+
+        let (mut dropped, events) = pair::<u64, ()>();
+        drop(events);
+        dropped.started().await;
     }
 
     #[tokio::test]
