@@ -121,12 +121,11 @@ pub struct RpcStream<Item = crate::Never, Final = ()> {
 
 impl RpcStream {
     #[cfg(feature = "websocket")]
-    pub(crate) fn new(capacity: NonZeroUsize) -> (Self, ResponseEvents) {
+    pub(crate) fn new(capacity: NonZeroUsize) -> (Self, ResponseEvents, oneshot::Sender<()>) {
         let (events, mut receiver) = mpsc::channel(capacity.get());
         let (terminal, result) = oneshot::channel();
         let (started, start) = oneshot::channel();
         let source = async_stream::stream! {
-            let _ = started.send(());
             while let Some(value) = receiver.recv().await {
                 yield (Ok(value), false, None);
             }
@@ -142,6 +141,7 @@ impl RpcStream {
                 types: PhantomData,
             },
             source,
+            started,
         )
     }
 
@@ -157,10 +157,11 @@ impl RpcStream {
 
 impl<Item, Final> RpcStream<Item, Final> {
     /// Resolves once the initiating result has been written to the transport, or the
-    /// connection has dropped the stream.
+    /// connection will not write that result. Await outside the initiating handler.
     pub async fn started(&mut self) {
-        if let Some(started) = self.started.take() {
+        if let Some(started) = &mut self.started {
             let _ = started.await;
+            self.started = None;
         }
     }
 
@@ -299,7 +300,7 @@ mod tests {
     use super::*;
 
     fn pair<Item, Final>() -> (RpcStream<Item, Final>, ResponseEvents) {
-        let (producer, events) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        let (producer, events, _) = RpcStream::new(NonZeroUsize::new(1).unwrap());
         (producer.typed(), events)
     }
 
@@ -310,21 +311,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn started_waits_for_the_transport_to_poll_events_or_drop_them() {
-        let (mut producer, mut events) = pair::<u64, ()>();
-        producer.send(1u64).await.unwrap();
-        {
-            let started = producer.started();
-            futures::pin_mut!(started);
-            assert!(futures::poll!(started.as_mut()).is_pending());
-            events.next().await.unwrap().0.unwrap();
-            started.await;
-        }
+    async fn started_waits_for_the_reply_even_after_a_cancelled_wait() {
+        let (mut producer, events, receipt) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        assert!(futures::poll!(Box::pin(producer.started())).is_pending());
+        drop(events);
+        assert!(futures::poll!(Box::pin(producer.started())).is_pending());
+        receipt.send(()).unwrap();
+        producer.started().await;
         producer.started().await;
 
-        let (mut dropped, events) = pair::<u64, ()>();
-        drop(events);
-        dropped.started().await;
+        let (mut producer, _, receipt) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        drop(receipt);
+        producer.started().await;
     }
 
     #[tokio::test]

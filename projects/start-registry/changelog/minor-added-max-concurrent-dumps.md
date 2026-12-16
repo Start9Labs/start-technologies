@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- Added `--max-concurrent-dumps` (default 16), the most full indexes the registry sends at once. Subscribers that need one beyond that are refused after a short wait and retry later.
+- Added `--max-concurrent-dumps` (default 16) to protect the registry during reconnect waves. Subscribers that need a full index outside `/index/os` wait briefly for a permit; when none is available, the registry asks them to retry later.

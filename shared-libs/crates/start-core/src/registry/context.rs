@@ -100,6 +100,21 @@ impl RegistryConfig {
         Ok(self)
     }
 
+    fn dump_semaphore(&self) -> Result<tokio::sync::Semaphore, Error> {
+        let permits = self
+            .max_concurrent_dumps
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS)
+            .get();
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        if permits > max {
+            return Err(Error::new(
+                eyre!("{}", t!("registry.context.dump-limit-too-large", max = max)),
+                ErrorKind::ConfigSpecViolation,
+            ));
+        }
+        Ok(tokio::sync::Semaphore::new(permits))
+    }
+
     fn initialize_database(
         &self,
         db: &mut Model<RegistryDatabase>,
@@ -118,7 +133,7 @@ pub struct RegistryContextSeed {
     pub listen: SocketAddr,
     pub db: TypedPatchDb<RegistryDatabase>,
     pub index_mirrors: IndexMirrors,
-    /// One per full index dump being sent.
+    /// Admission to full dumps outside `/index/os`.
     pub dump_permits: Arc<tokio::sync::Semaphore>,
     pub index_locales: IndexLocaleTracker,
     pub datadir: PathBuf,
@@ -165,6 +180,7 @@ impl RegistryContext {
 impl RegistryContext {
     #[instrument(skip_all)]
     pub async fn init(config: &RegistryConfig) -> Result<Self, Error> {
+        let dump_permits = Arc::new(config.dump_semaphore()?);
         let (shutdown, _) = tokio::sync::broadcast::channel(1);
         let datadir = config
             .datadir
@@ -252,12 +268,7 @@ impl RegistryContext {
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
                 index_mirrors,
-                dump_permits: Arc::new(tokio::sync::Semaphore::new(
-                    config
-                        .max_concurrent_dumps
-                        .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS)
-                        .get(),
-                )),
+                dump_permits,
                 index_locales,
                 datadir,
                 startwrt: config.startwrt,
@@ -597,6 +608,19 @@ impl SignatureAuthorizationContext for RegistryContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dump_limit_rejects_capacities_above_tokios_maximum() {
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        let mut config = RegistryConfig {
+            max_concurrent_dumps: NonZeroUsize::new(max),
+            ..Default::default()
+        };
+        assert!(config.dump_semaphore().is_ok());
+        config.max_concurrent_dumps = NonZeroUsize::new(max + 1);
+        let error = config.dump_semaphore().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ConfigSpecViolation);
+    }
 
     #[test]
     fn public_registry_methods_do_not_require_authentication() {

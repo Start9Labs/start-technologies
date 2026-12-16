@@ -320,6 +320,7 @@ fn stream_subscription(
     permit: Option<OwnedSemaphorePermit>,
 ) {
     tokio::spawn(async move {
+        // Canceling revisions leaves a buffered initiating dump subject to admission.
         if let Some(permit) = permit {
             stream.started().await;
             drop(permit);

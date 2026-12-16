@@ -83,8 +83,9 @@ when it cannot replay. Clients that read only `{ id, value }` are unaffected.
 
 Full dumps outside `/index/os` are admitted by a semaphore of `--max-concurrent-dumps` permits
 (default 16). A dump waits up to 10 seconds for a permit, then fails with `RateLimited`; a streamed
-dump holds its permit until its initiating response has been written to the transport. Replays need
-no permit.
+dump holds its permit until its initiating response is written to the transport or discarded.
+Legacy continuation requests hold a permit through handler completion, not response transmission.
+Replays need no permit.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale
