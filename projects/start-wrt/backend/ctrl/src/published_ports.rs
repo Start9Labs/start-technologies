@@ -2300,7 +2300,8 @@ async fn ensure_hairpin_accept() -> Result<bool, Error> {
 /// Loaded by fw4 in the same transaction as the rules it guards.
 const V6_MAC_BIND_PATH: &str = "/usr/share/nftables.d/ruleset-pre/11-startwrt-pp-v6-bind.nft";
 
-/// Renders the IPv6 published-port MAC binding for tagged and untagged bridge output.
+/// Renders the bridge table that sends traffic for each enabled IPv6 published
+/// port's address only to the MAC the port was published for.
 fn v6_mac_bind_ruleset(firewall: &uciedit::Config<'_>) -> String {
     let mut bindings: BTreeMap<Ipv6Addr, BTreeSet<String>> = BTreeMap::new();
     for section in &firewall.sections {
@@ -2332,6 +2333,7 @@ fn v6_mac_bind_ruleset(firewall: &uciedit::Config<'_>) -> String {
     );
     for (addr, macs) in &bindings {
         let macs: Vec<&str> = macs.iter().map(String::as_str).collect();
+        // A copy leaving a tagged port has ether type 802.1Q.
         out.push_str(&format!(
             "\t\tmeta protocol ip6 @nh,192,128 {:#034x} ether daddr != {{ {} }} counter drop\n",
             u128::from(*addr),
