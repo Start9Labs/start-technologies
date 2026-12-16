@@ -135,13 +135,23 @@ impl State {
         let tmp = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o600))
             .tempfile_in(dir)
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create history in {dir:?}")))?;
+            .with_ctx(|_| {
+                (
+                    ErrorKind::Filesystem,
+                    lazy_format!("create history in {dir:?}"),
+                )
+            })?;
         let mut file = std::io::BufWriter::new(tmp);
         let mut written_bytes = 0;
         let mut write = |line: Vec<u8>| {
             file.write_all(&line)
                 .and_then(|()| file.write_all(b"\n"))
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write history for {path:?}")))?;
+                .with_ctx(|_| {
+                    (
+                        ErrorKind::Filesystem,
+                        lazy_format!("write history for {path:?}"),
+                    )
+                })?;
             written_bytes += line.len() + 1;
             Ok::<_, Error>(())
         };
@@ -157,15 +167,24 @@ impl State {
         let file = file
             .into_inner()
             .map_err(|e| e.into_error())
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("flush history for {path:?}")))?;
-        file.as_file()
-            .sync_all()
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("sync history for {path:?}")))?;
-        self.file = Some(
-            file.persist(path)
-                .map_err(|e| e.error)
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("publish history to {path:?}")))?,
-        );
+            .with_ctx(|_| {
+                (
+                    ErrorKind::Filesystem,
+                    lazy_format!("flush history for {path:?}"),
+                )
+            })?;
+        file.as_file().sync_all().with_ctx(|_| {
+            (
+                ErrorKind::Filesystem,
+                lazy_format!("sync history for {path:?}"),
+            )
+        })?;
+        self.file = Some(file.persist(path).map_err(|e| e.error).with_ctx(|_| {
+            (
+                ErrorKind::Filesystem,
+                lazy_format!("publish history to {path:?}"),
+            )
+        })?);
         self.written_bytes = written_bytes;
         self.lines = self.records.len();
         Ok(())

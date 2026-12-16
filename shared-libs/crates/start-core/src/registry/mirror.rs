@@ -655,7 +655,10 @@ mod tests {
             .await
             .unwrap();
         let mut saved = Vec::new();
-        for ptr in ["/index".parse().unwrap(), categories.clone().join_end_idx(2)] {
+        for ptr in [
+            "/index".parse().unwrap(),
+            categories.clone().join_end_idx(2),
+        ] {
             let (start, _) = subscription_start(&first, ptr.clone(), None).await.unwrap();
             let cursor = DbCursor {
                 epoch: start.epoch,

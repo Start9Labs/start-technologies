@@ -393,7 +393,9 @@ mod tests {
     async fn subscription_preserves_dump_and_revision_wire_format() {
         let (db, mirror) = named_mirror().await;
         let name = "/index/name".parse::<JsonPointer>().unwrap();
-        let (start, mut sub) = subscription_start(&mirror, name.clone(), None).await.unwrap();
+        let (start, mut sub) = subscription_start(&mirror, name.clone(), None)
+            .await
+            .unwrap();
         let wire = serde_json::to_value(SubscribeIndexResult::Stream(start)).unwrap();
         assert_eq!(wire["value"], "registry");
         assert!(wire["revisions"].is_null());
@@ -412,7 +414,9 @@ mod tests {
     async fn subscription_replays_only_within_its_epoch() {
         let (db, mirror) = named_mirror().await;
         let name = "/index/name".parse::<JsonPointer>().unwrap();
-        let (start, mut first) = subscription_start(&mirror, name.clone(), None).await.unwrap();
+        let (start, mut first) = subscription_start(&mirror, name.clone(), None)
+            .await
+            .unwrap();
         db.put(&name, &"renamed").await.unwrap();
         assert!(first.recv().await.unwrap().is_some());
         let cursor = DbCursor {
@@ -432,7 +436,9 @@ mod tests {
         assert_eq!(next.id, resumed.id + 1);
 
         let (_other_db, other) = named_mirror().await;
-        let (other, _) = subscription_start(&other, name, Some(&cursor)).await.unwrap();
+        let (other, _) = subscription_start(&other, name, Some(&cursor))
+            .await
+            .unwrap();
         assert_ne!(other.epoch, start.epoch);
         assert!(other.revisions.is_none());
         assert_eq!(other.value, Some(imbl_value::json!("registry")));
