@@ -401,7 +401,13 @@ async fn perform_backup(
         phase.start();
         let (info, report) = volume::measure_backup(
             name,
-            volume::backup_volume(ctx, &backup_guard, id, destination),
+            volume::backup_volume(
+                ctx,
+                &backup_guard,
+                id,
+                destination,
+                backup_guard.metadata.shared_volume_backups.get(id),
+            ),
         )
         .await;
         if let Some(info) = info {
