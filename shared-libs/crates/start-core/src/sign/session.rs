@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use hkdf::Hkdf;
-use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+use openssl::symm::{Cipher, Crypter, Mode, decrypt_aead, encrypt_aead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -480,6 +480,41 @@ impl SessionCipher {
         output[ciphertext.len()..ciphertext.len() + TAG_BYTES].copy_from_slice(&tag);
         self.send.counter += 1;
         Ok(ciphertext.len() + TAG_BYTES)
+    }
+
+    /// Appends the ciphertext of the concatenated parts, then its tag, to the output.
+    pub fn seal_into(
+        &mut self,
+        parts: &[&[u8]],
+        output: &mut bytes::BytesMut,
+    ) -> Result<(), Error> {
+        let cipher = Cipher::aes_256_gcm();
+        let mut crypter = Crypter::new(
+            cipher,
+            Mode::Encrypt,
+            &*self.send.key,
+            Some(&self.send.nonce()?),
+        )
+        .map_err(|_| invalid())?;
+        crypter.aad_update(&self.send.aad).map_err(|_| invalid())?;
+        let start = output.len();
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
+        output.resize(start + length + cipher.block_size(), 0);
+        let mut written = 0;
+        for part in parts {
+            written += crypter
+                .update(part, &mut output[start + written..])
+                .map_err(|_| invalid())?;
+        }
+        written += crypter
+            .finalize(&mut output[start + written..])
+            .map_err(|_| invalid())?;
+        output.truncate(start + written);
+        let mut tag = [0; TAG_BYTES];
+        crypter.get_tag(&mut tag).map_err(|_| invalid())?;
+        output.extend_from_slice(&tag);
+        self.send.counter += 1;
+        Ok(())
     }
 
     /// Authentication failure requires the caller to terminate the channel.

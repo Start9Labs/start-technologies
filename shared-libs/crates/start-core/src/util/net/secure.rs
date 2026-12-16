@@ -163,12 +163,28 @@ struct SessionCodec {
     state: SessionCipher,
     incoming: NonZeroUsize,
     record_reader: LengthDelimitedCodec,
-    record_writer: LengthDelimitedCodec,
     records: BytesMut,
     message_reader: LengthDelimitedCodec,
-    message_writer: LengthDelimitedCodec,
     messages: BytesMut,
-    plaintext: Vec<u8>,
+}
+
+/// A message sealed one record at a time, as the transport accepts them.
+struct Outgoing {
+    header: [u8; MESSAGE_HEADER + MESSAGE_KIND],
+    data: Bytes,
+    sealed: usize,
+    closing: bool,
+}
+
+impl Outgoing {
+    fn len(&self) -> usize {
+        self.header.len() + self.data.len()
+    }
+}
+
+enum Sealed {
+    Records(Outgoing),
+    Control(Message),
 }
 
 impl SessionCodec {
@@ -177,7 +193,6 @@ impl SessionCodec {
             state,
             incoming,
             record_reader: retaining_decoder(RECORD_HEADER, MAX_RECORD),
-            record_writer: framing(RECORD_HEADER, MAX_RECORD).new_codec(),
             records,
             message_reader: retaining_decoder(
                 MESSAGE_HEADER,
@@ -186,9 +201,7 @@ impl SessionCodec {
                     .max(MAX_CLOSE_PAYLOAD_BYTES)
                     .saturating_add(MESSAGE_KIND),
             ),
-            message_writer: framing(MESSAGE_HEADER, u32::MAX as usize).new_codec(),
             messages: BytesMut::new(),
-            plaintext: vec![0; MAX_RECORD],
         }
     }
 
@@ -229,18 +242,27 @@ impl SessionCodec {
                 .decode(&mut self.records)
                 .map_err(|_| invalid_message())?
             else {
+                // Idle connections hold no buffer.
+                if self.records.is_empty() {
+                    self.records = BytesMut::new();
+                }
+                if self.messages.is_empty() {
+                    self.messages = BytesMut::new();
+                }
                 return Ok(None);
             };
             record.advance(RECORD_HEADER);
+            let start = self.messages.len();
+            self.messages.resize(start + record.len(), 0);
             let length = self
                 .state
-                .read_message(&record, &mut self.plaintext)
+                .read_message(&record, &mut self.messages[start..])
                 .with_kind(ErrorKind::InvalidSignature)?;
-            self.messages.extend_from_slice(&self.plaintext[..length]);
+            self.messages.truncate(start + length);
         }
     }
 
-    fn seal(&mut self, message: Message) -> Result<VecDeque<Message>, Error> {
+    fn seal(&mut self, message: Message) -> Result<Sealed, Error> {
         let (kind, data): (MessageKind, Bytes) = match message {
             Message::Text(text) => (MessageKind::Text, text.into()),
             Message::Binary(data) => (MessageKind::Binary, data),
@@ -253,33 +275,46 @@ impl SessionCodec {
                 }
                 (MessageKind::Close, payload.freeze())
             }
-            control => return Ok(VecDeque::from([control])),
+            control => return Ok(Sealed::Control(control)),
         };
-        let closing = matches!(kind, MessageKind::Close);
-        let mut body = BytesMut::with_capacity(MESSAGE_KIND + data.len());
-        body.extend_from_slice(&[kind.into()]);
-        body.extend_from_slice(&data);
-        let mut framed = BytesMut::new();
-        self.message_writer
-            .encode(body.freeze(), &mut framed)
-            .map_err(|_| invalid_message())?;
-        let mut output = VecDeque::new();
-        let mut encrypted = vec![0; MAX_RECORD];
-        for plaintext in framed.chunks(MAX_PLAINTEXT) {
-            let length = self
-                .state
-                .write_message(plaintext, &mut encrypted)
-                .with_kind(ErrorKind::InvalidSignature)?;
-            let mut record = BytesMut::new();
-            self.record_writer
-                .encode(Bytes::copy_from_slice(&encrypted[..length]), &mut record)
-                .map_err(|_| invalid_message())?;
-            output.push_back(Message::Binary(record.freeze()));
+        let mut header = [0; MESSAGE_HEADER + MESSAGE_KIND];
+        header[..MESSAGE_HEADER].copy_from_slice(
+            &u32::try_from(MESSAGE_KIND + data.len())
+                .map_err(|_| invalid_message())?
+                .to_be_bytes(),
+        );
+        header[MESSAGE_HEADER] = kind.into();
+        Ok(Sealed::Records(Outgoing {
+            header,
+            closing: matches!(kind, MessageKind::Close),
+            data,
+            sealed: 0,
+        }))
+    }
+
+    /// The next record of the message, or `None` once all of it is sealed.
+    fn next_record(&mut self, outgoing: &mut Outgoing) -> Result<Option<Message>, Error> {
+        let (start, end) = (
+            outgoing.sealed,
+            (outgoing.sealed + MAX_PLAINTEXT).min(outgoing.len()),
+        );
+        if start == end {
+            return Ok(None);
         }
-        if closing {
-            output.push_back(Message::Close(None));
-        }
-        Ok(output)
+        let header = outgoing.header.len();
+        let mut record = BytesMut::with_capacity(RECORD_HEADER + end - start + TAG_SIZE);
+        record.put_u16((end - start + TAG_SIZE) as u16);
+        self.state
+            .seal_into(
+                &[
+                    &outgoing.header[start.min(header)..end.min(header)],
+                    &outgoing.data[start.max(header) - header..end.max(header) - header],
+                ],
+                &mut record,
+            )
+            .with_kind(ErrorKind::InvalidSignature)?;
+        outgoing.sealed = end;
+        Ok(Some(Message::Binary(record.freeze())))
     }
 }
 
@@ -341,6 +376,7 @@ async fn send_handshake(socket: &mut BoxWebSocket, payload: &[u8]) -> Result<(),
 pub struct EncryptedSocket {
     inner: BoxWebSocket,
     codec: SessionCodec,
+    outgoing: Option<Outgoing>,
     pending: VecDeque<Message>,
     closing: Option<Message>,
     fused: bool,
@@ -356,6 +392,7 @@ impl EncryptedSocket {
         Self {
             inner,
             codec: SessionCodec::new(state, incoming, records.buffered),
+            outgoing: None,
             pending: VecDeque::new(),
             closing: None,
             fused: false,
@@ -427,11 +464,26 @@ impl EncryptedSocket {
 
     fn fail(&mut self, error: Error) -> axum::Error {
         self.fused = true;
+        self.outgoing = None;
         self.pending.clear();
         axum::Error::new(error.source)
     }
 
+    /// Sends the outgoing message's records, then queued controls.
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
+        while let Some(outgoing) = &mut self.outgoing {
+            ready!(self.inner.poll_ready_unpin(cx))?;
+            match self.codec.next_record(outgoing) {
+                Ok(Some(record)) => self.inner.start_send_unpin(record)?,
+                Ok(None) => {
+                    if outgoing.closing {
+                        self.pending.push_front(Message::Close(None));
+                    }
+                    self.outgoing = None;
+                }
+                Err(error) => return Poll::Ready(Err(self.fail(error))),
+            }
+        }
         while !self.pending.is_empty() {
             ready!(self.inner.poll_ready_unpin(cx))?;
             self.inner
@@ -505,7 +557,10 @@ impl Sink<Message> for EncryptedSocket {
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
         let this = self.get_mut();
-        this.pending = this.codec.seal(message).map_err(|error| this.fail(error))?;
+        match this.codec.seal(message).map_err(|error| this.fail(error))? {
+            Sealed::Records(outgoing) => this.outgoing = Some(outgoing),
+            Sealed::Control(control) => this.pending.push_back(control),
+        }
         Ok(())
     }
 
