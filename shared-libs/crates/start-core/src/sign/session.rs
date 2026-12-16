@@ -519,7 +519,9 @@ impl SessionCipher {
 
     /// Authentication failure requires the caller to terminate the channel.
     pub(crate) fn open_record(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
-        let (data, tag) = ciphertext.split_last_chunk::<TAG_BYTES>().ok_or_else(invalid)?;
+        let (data, tag) = ciphertext
+            .split_last_chunk::<TAG_BYTES>()
+            .ok_or_else(invalid)?;
         let plaintext = decrypt_aead(
             Cipher::aes_256_gcm(),
             &*self.receive.key,
