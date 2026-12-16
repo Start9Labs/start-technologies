@@ -12,6 +12,7 @@ import {
 } from '@angular/core'
 import { provideRouter, TitleStrategy, withRouterConfig } from '@angular/router'
 import {
+  AUTH_KEY_ENROLL_ON_LOAD,
   AUTH_KEY_STORAGE_KEY,
   i18nService,
   Languages,
@@ -67,6 +68,10 @@ export const appConfig: ApplicationConfig = {
     {
       provide: ApiService,
       useClass: useMocks ? MockApiService : LiveApiService,
+    },
+    {
+      provide: AUTH_KEY_ENROLL_ON_LOAD,
+      useValue: useMocks,
     },
     {
       provide: RELATIVE_URL,

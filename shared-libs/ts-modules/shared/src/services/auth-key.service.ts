@@ -15,6 +15,12 @@ export const AUTH_KEY_STORAGE_KEY = new InjectionToken<string>(
   { factory: () => '_startos/authKey' },
 )
 
+/** Whether a page load that finds no stored device key enrolls one. Mock backends set it to start logged in. */
+export const AUTH_KEY_ENROLL_ON_LOAD = new InjectionToken<boolean>(
+  'AUTH_KEY_ENROLL_ON_LOAD',
+  { factory: () => false },
+)
+
 /** The server identity requests are signed for. */
 export const AUTH_SIGNING_HOST = new InjectionToken<string>(
   'AUTH_SIGNING_HOST',
@@ -39,21 +45,16 @@ export class AuthKeyService {
   private readonly win = inject(WA_WINDOW)
   private readonly storageKey = inject(AUTH_KEY_STORAGE_KEY)
   private readonly host = inject(AUTH_SIGNING_HOST)
+  private readonly enrollOnLoad = inject(AUTH_KEY_ENROLL_ON_LOAD)
   private cached: auth.AuthKey | null | undefined
+  private loading?: Promise<void>
   private lifetime = new AbortController()
   private admissionKey?: Promise<auth.RequestSigner>
   /** Preserves another tab's displaced key across a failed login. */
   private displaced: auth.AuthKey | null = null
 
   async get(): Promise<auth.AuthKey | null> {
-    if (this.cached === undefined) {
-      try {
-        const stored = await this.idb('readonly', s => s.get(this.storageKey))
-        if (this.cached === undefined) this.cached = stored ?? null
-      } catch {
-        if (this.cached === undefined) await this.delete().catch(() => {})
-      }
-    }
+    if (this.cached === undefined) await (this.loading ??= this.load())
     return this.cached ?? null
   }
 
@@ -133,6 +134,29 @@ export class AuthKeyService {
     const proof = await auth.signRequest(lease.key, this.host, bytes)
     lease.signal.throwIfAborted()
     return result.set(auth.AUTH_SIG_HEADER, proof)
+  }
+
+  private async load(): Promise<void> {
+    let stored: auth.AuthKey | undefined
+    try {
+      stored = await this.idb('readonly', s => s.get(this.storageKey))
+    } catch {
+      if (this.cached === undefined) await this.delete().catch(() => {})
+      return
+    }
+    if (this.cached !== undefined) return
+    if (stored || !this.enrollOnLoad) {
+      this.cached = stored ?? null
+      return
+    }
+    const key = await auth.generateAuthKey().catch(() => null)
+    if (this.cached !== undefined) return
+    this.cached = key
+    if (key) {
+      await this.idb('readwrite', s => s.put(key, this.storageKey)).catch(
+        () => {},
+      )
+    }
   }
 
   private async put(key: auth.AuthKey): Promise<void> {

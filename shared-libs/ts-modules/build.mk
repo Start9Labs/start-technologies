@@ -55,8 +55,8 @@ start-os-uis: $(WEB_UIS)
 
 start-os-ui: projects/start-os/web/dist/raw/ui/immutable-assets.txt
 
-# Mock-data dev servers. PORT and BASE_PATH set the port and serve path.
-web-mock-serve = npm --prefix . exec -- ng serve --project $1 --configuration mock --host localhost $(if $(PORT),--port $(PORT)) $(if $(BASE_PATH),--serve-path $(BASE_PATH))
+# Mock-data dev servers. HOST, PORT and BASE_PATH set the listen address, port and serve path.
+web-mock-serve = npm --prefix . exec -- ng serve --project $1 --configuration mock --host $(or $(HOST),localhost) $(if $(PORT),--port $(PORT)) $(if $(BASE_PATH),--serve-path $(BASE_PATH))
 
 .PHONY: start-os-ui-mock start-os-setup-wizard-mock start-tunnel-ui-mock brochure-marketplace-mock
 start-os-ui-mock: .angular/.updated config.json

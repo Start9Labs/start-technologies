@@ -9,9 +9,11 @@ if [[ "$(cat build/env/ENVIRONMENT.txt)" =~ (^|-)beta($|-) ]]; then
     BETA='beta-'
 fi
 
-CONFIG=$(if [ -f config.json ]; then cat config.json; else cat shared-libs/ts-modules/config-sample.json; fi)
-echo "$CONFIG" \
-    | jq '.useMocks = false' \
-    | jq ".gitHash = \"$(cat build/env/GIT_HASH.txt)\"" \
-    | jq ".defaultRegistry = \"https://${BETA}registry.start9.com\"" \
-    > config.json
+node -e '
+const fs = require("fs")
+const [gitHash, defaultRegistry] = process.argv.slice(1)
+const source = fs.existsSync("config.json") ? "config.json" : "shared-libs/ts-modules/config-sample.json"
+const config = JSON.parse(fs.readFileSync(source, "utf8"))
+Object.assign(config, { useMocks: false, gitHash, defaultRegistry })
+fs.writeFileSync("config.json", JSON.stringify(config, null, 2) + "\n")
+' "$(cat build/env/GIT_HASH.txt)" "https://${BETA}registry.start9.com"

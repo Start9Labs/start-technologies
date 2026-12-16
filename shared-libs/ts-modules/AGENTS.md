@@ -42,7 +42,7 @@ cp shared-libs/ts-modules/config-sample.json config.json
 
 ## Development Server
 
-You can develop using mocks (recommended to start) or against a live server. Code changes will live reload the browser.
+You can develop using mocks (recommended to start) or against a live server. Code changes will live reload the browser. With mocks, the StartOS UI, StartTunnel and StartWRT start logged in (`AUTH_KEY_ENROLL_ON_LOAD`); logging out reaches the login page, which accepts any password.
 
 ### Using mocks
 
@@ -53,9 +53,9 @@ npm run start:ui
 
 ### Mock servers under a sub-path
 
-Each app has a `make` recipe that installs and builds its dependencies, then serves it on mocks with no `config.json` edits: `start-os-ui-mock`, `start-os-setup-wizard-mock`, `start-tunnel-ui-mock`, `start-wrt-ui-mock` and `brochure-marketplace-mock`. `PORT` sets the port and `BASE_PATH` (leading and trailing slashes) the path the app is served under. The `mock` configuration of each app in `angular.json` swaps the generated config for its committed sample.
+Each app has a `make` recipe that installs and builds its dependencies, then serves it on mocks with no `config.json` edits: `start-os-ui-mock`, `start-os-setup-wizard-mock`, `start-tunnel-ui-mock`, `start-wrt-ui-mock` and `brochure-marketplace-mock`. `HOST` sets the listen address (default `localhost`), `PORT` the port and `BASE_PATH` (leading and trailing slashes) the path the app is served under. The recipes need only Node 24, Make and git. The `mock` configuration of each app in `angular.json` swaps the generated config for its committed sample.
 
-The root `helix.json` declares these recipes for Helix's PR-review Mock UI tab, which runs each `cmd` from the repo root with only a minimal environment, interpolating `{{ port }}` and `{{ base_path }}`, and proxies the app under that base path with `<base href>` rewritten to it. Add an app there when it gains a mock recipe.
+The root `helix.json` declares these recipes for Helix's PR-review Mock UI tab. Helix runs each `cmd` in a `node:24` container (or the entry's `image`) with the repo mounted as the working directory and a minimal environment, interpolating `{{ port }}` and `{{ base_path }}`. It publishes that port on the host's loopback, so the server listens on `HOST=0.0.0.0`, and proxies the app under the base path with `<base href>` rewritten to it. Add an app there when it gains a mock recipe.
 
 Apps must work under any base path: reference assets relative to the base (`assets/…`), never root-absolute (`/assets/…`). Every app's `externalDependencies` includes `assets/*`, leaving stylesheet `url(assets/…)` for the browser to resolve against `<base href>`.
 

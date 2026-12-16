@@ -18,7 +18,11 @@ import {
   withRouterConfig,
 } from '@angular/router'
 import { WA_WINDOW } from '@ng-web-apis/common'
-import { AUTH_KEY_STORAGE_KEY, RELATIVE_URL } from '@start9labs/shared'
+import {
+  AUTH_KEY_ENROLL_ON_LOAD,
+  AUTH_KEY_STORAGE_KEY,
+  RELATIVE_URL,
+} from '@start9labs/shared'
 import { tuiSheetDialogOptionsProvider } from '@taiga-ui/addon-mobile'
 import {
   provideTaiga,
@@ -86,6 +90,10 @@ export const appConfig: ApplicationConfig = {
     },
     {
       provide: IS_MOCK,
+      useValue: useMocks,
+    },
+    {
+      provide: AUTH_KEY_ENROLL_ON_LOAD,
       useValue: useMocks,
     },
     {

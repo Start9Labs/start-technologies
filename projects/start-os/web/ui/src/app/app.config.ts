@@ -30,6 +30,7 @@ import {
   MarketplaceTrust,
 } from '@start9labs/marketplace'
 import {
+  AUTH_KEY_ENROLL_ON_LOAD,
   AUTH_SIGNING_HOST,
   I18N_PROVIDERS,
   I18N_STORAGE,
@@ -130,6 +131,7 @@ export const APP_CONFIG: ApplicationConfig = {
     tuiHintOptionsProvider({ appearance: 'primary-grayscale' }),
     useMocks ? MockApiService : LiveApiService,
     tuiProvide(ApiService, useMocks ? MockApiService : LiveApiService),
+    { provide: AUTH_KEY_ENROLL_ON_LOAD, useValue: useMocks },
     tuiProvide(
       StartupApiService,
       useMocks ? MockApiService : StartupLiveApiService,

@@ -75,7 +75,8 @@ Before writing a utility or component, look in these.
 
 `@start9labs/shared`:
 
-- **Transport and auth** — `HttpService`, `RpcSocketService`, `AuthKeyService`,
+- **Transport and auth** — `HttpService`, `RpcSocketService`, `AuthKeyService`
+  (+`AUTH_KEY_ENROLL_ON_LOAD`, set by mock backends to start logged in),
   `ServerIdentityService`, `localRpcRequest`, `databaseSource`.
 - **Actions and errors** — `TaskService`, `ErrorService` + `getErrorMessage` /
   `isNetworkError`, `HttpError`/`RpcError`.
