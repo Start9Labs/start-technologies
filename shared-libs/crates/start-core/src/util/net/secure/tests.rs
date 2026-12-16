@@ -108,8 +108,8 @@ fn seal(sender: &mut SessionCodec, message: Message) -> Result<VecDeque<Message>
         Sealed::Records(outgoing) => outgoing,
     };
     let mut records = VecDeque::new();
-    while let Some(record) = sender.next_record(&mut outgoing)? {
-        records.push_back(record);
+    while !outgoing.is_finished() {
+        records.push_back(sender.seal_record(&mut outgoing)?);
     }
     if outgoing.closing {
         records.push_back(Message::Close(None));
@@ -301,6 +301,24 @@ async fn large_outgoing_messages_are_independent_of_incoming_budget() {
 }
 
 #[tokio::test]
+async fn final_record_fits_the_reserved_message_buffer() {
+    let payload = Bytes::from(vec![0; 3 * MAX_PLAINTEXT]);
+    let (mut sender, mut receiver) = codecs(payload.len()).await;
+    let mut records = seal(&mut sender, Message::Binary(payload.clone())).unwrap();
+    let Message::Binary(last) = records.pop_back().unwrap() else {
+        panic!("expected encrypted record");
+    };
+    receiver.feed(&wire_bytes(records));
+    assert!(receiver.next_message().unwrap().is_none());
+    receiver.feed(&last);
+    assert_eq!(
+        receiver.next_message().unwrap(),
+        Some(Message::Binary(payload))
+    );
+    assert!(receiver.messages.capacity() < MAX_PLAINTEXT);
+}
+
+#[tokio::test]
 async fn incoming_budget_counts_payload_without_type_or_record_overhead() {
     for length in [1023, 1024, 1025] {
         let (mut sender, mut receiver) = codecs(1024).await;
@@ -435,8 +453,8 @@ impl Sink<Message> for PacedSocket {
         this.next.as_mut().reset(next);
         Ok(())
     }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.poll_ready(cx)
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
     }
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.poll_ready(cx)
@@ -479,7 +497,8 @@ async fn a_message_written_record_by_record_outlasts_the_stall_timeout() {
         .await
         .unwrap();
     assert_eq!(accepted.load(Ordering::SeqCst), 5);
-    assert!(started.elapsed() >= interval * 4);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= interval * 4 && elapsed < interval * 5);
 }
 
 #[tokio::test(start_paused = true)]
