@@ -277,6 +277,7 @@ impl SessionCodec {
             }
             control => return Ok(Sealed::Control(control)),
         };
+        let closing = matches!(kind, MessageKind::Close);
         let mut header = [0; MESSAGE_HEADER + MESSAGE_KIND];
         header[..MESSAGE_HEADER].copy_from_slice(
             &u32::try_from(MESSAGE_KIND + data.len())
@@ -286,7 +287,7 @@ impl SessionCodec {
         header[MESSAGE_HEADER] = kind.into();
         Ok(Sealed::Records(Outgoing {
             header,
-            closing: matches!(kind, MessageKind::Close),
+            closing,
             data,
             sealed: 0,
         }))
