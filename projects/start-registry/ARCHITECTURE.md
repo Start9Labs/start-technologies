@@ -68,11 +68,16 @@ may select `/index` or any descendant; omitting it or passing `null` selects `/i
 contract also applies to ordinary calls on the shared WebSocket.
 
 With `rpcstream`, the initial response is `{ epoch, id, value, revisions }`. `since: { epoch, id }`
-from an earlier response replays the revisions after `id` in `revisions`, with `value` null, when
-the view that reported it is still the one serving the request and its retained history reaches
-back that far; otherwise the response is a dump with `revisions` null. Each view is its own
-in-memory database with a random epoch, so a cursor from another view, or from one released with
-its last subscriber and rebuilt, always dumps. Clients that read only `{ id, value }` are unaffected.
+from an earlier response of the same view replays what the subscriber lacks in `revisions`, with
+`value` null; otherwise the response is a dump with `revisions` null. Revision ids are the
+registry database's own, so they increase but may skip numbers. A view's epoch is derived from
+the database lineage and the view, so it survives the view being rebuilt and the registry
+restarting; a cursor from another view always dumps. When the view's own history does not reach
+the cursor, `IndexHistory` (`registry/history.rs`) rebuilds the database as of the cursor from the
+inverse patches it keeps in `<datadir>/index-history`, and the view sends the difference as one
+revision, computed once per view and cursor. The lineage changes, and every cursor dumps, when
+the database opened is not the one that file last recorded. Clients that read only `{ id, value }`
+are unaffected.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale

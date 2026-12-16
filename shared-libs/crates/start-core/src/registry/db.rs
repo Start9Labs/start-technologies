@@ -169,20 +169,41 @@ async fn subscription(
     ))
 }
 
-/// Each view's mirror has its own epoch, so a cursor from another view, or from a
-/// released and rebuilt one, dumps.
+/// Each view's mirror has its own epoch, so a cursor from another view dumps. A cursor older
+/// than the mirror's own history resumes through `mirror`'s database history.
 async fn subscription_start(
     db: &PatchDb,
     pointer: Option<JsonPointer>,
     since: Option<&DbCursor>,
+    mirror: Option<&IndexMirror>,
 ) -> Result<(SubscribeStart, JsonSubscriber), Error> {
-    let (epoch, catchup, sub) = db
+    let pointer = subscription_pointer(pointer)?;
+    let (mut epoch, mut catchup, mut sub) = db
         .catch_up_and_sub_json(
-            subscription_pointer(pointer)?,
+            pointer.clone(),
             since.map(|since| (&*since.epoch, since.id)),
             SUBSCRIPTION_CAPACITY,
         )
         .await?;
+    let mut bridge = None;
+    let dumped = matches!(catchup, JsonCatchup::Dump(_));
+    if let (true, Some(since), Some(mirror)) = (dumped, since, mirror) {
+        if since.epoch == epoch {
+            if let Some(revision) = mirror.resume(since.id).await {
+                let resumed = db
+                    .catch_up_and_sub_json(
+                        pointer.clone(),
+                        Some((&epoch, revision.id)),
+                        SUBSCRIPTION_CAPACITY,
+                    )
+                    .await?;
+                if matches!(resumed.1, JsonCatchup::Replay { .. }) {
+                    (epoch, catchup, sub) = resumed;
+                    bridge = Some(revision.for_path(&pointer)).filter(|r| !r.patch.is_empty());
+                }
+            }
+        }
+    }
     let start = match catchup {
         JsonCatchup::Dump(json) => {
             let Dump { id, value } =
@@ -199,7 +220,7 @@ async fn subscription_start(
             epoch,
             id,
             value: None,
-            revisions: Some(revisions),
+            revisions: Some(bridge.into_iter().chain(revisions).collect()),
             subscription: None,
         },
     };
@@ -268,7 +289,8 @@ pub async fn subscribe(
     let pointer = subscription_pointer(pointer)?;
     let mirror = visible_mirror(&context, os_version, language, requester).await?;
     if let Some(stream) = rpc_stream {
-        let (start, sub) = subscription_start(&mirror.db, Some(pointer), since.as_ref()).await?;
+        let (start, sub) =
+            subscription_start(&mirror.db, Some(pointer), since.as_ref(), Some(&mirror)).await?;
         stream_subscription(stream, mirror, sub);
         Ok(SubscribeIndexResult::Stream(start))
     } else {
@@ -375,7 +397,7 @@ mod tests {
             .await
             .unwrap();
         crate::sign::instance::load(&db).await.unwrap();
-        let (start, mut sub) = subscription_start(&db, None, None).await.unwrap();
+        let (start, mut sub) = subscription_start(&db, None, None, None).await.unwrap();
         let wire = serde_json::to_value(SubscribeIndexResult::Stream(start)).unwrap();
         assert_eq!(wire["value"], serde_json::json!({"name": "registry"}));
         assert!(wire["revisions"].is_null());
@@ -398,7 +420,7 @@ mod tests {
         db.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
             .await
             .unwrap();
-        let (start, _) = subscription_start(&db, None, None).await.unwrap();
+        let (start, _) = subscription_start(&db, None, None, None).await.unwrap();
         db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
             .await
             .unwrap();
@@ -406,7 +428,9 @@ mod tests {
             epoch: start.epoch.clone(),
             id: start.id,
         };
-        let (resumed, mut sub) = subscription_start(&db, None, Some(&cursor)).await.unwrap();
+        let (resumed, mut sub) = subscription_start(&db, None, Some(&cursor), None)
+            .await
+            .unwrap();
         assert!(resumed.value.is_none());
         let revisions = resumed.revisions.unwrap();
         assert_eq!(revisions.len(), 1);
@@ -422,7 +446,7 @@ mod tests {
         view.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
             .await
             .unwrap();
-        let (other, _) = subscription_start(&view, None, Some(&cursor))
+        let (other, _) = subscription_start(&view, None, Some(&cursor), None)
             .await
             .unwrap();
         assert_ne!(other.epoch, start.epoch);

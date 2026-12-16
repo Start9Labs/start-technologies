@@ -32,6 +32,7 @@ use crate::middleware::auth::signature::{
 };
 use crate::prelude::*;
 use crate::registry::RegistryDatabase;
+use crate::registry::history::IndexHistory;
 use crate::registry::locales::IndexLocaleTracker;
 use crate::registry::migrations::run_migrations;
 use crate::registry::mirror::IndexMirrors;
@@ -231,12 +232,13 @@ impl RegistryContext {
             })
             .transpose()?;
         let index_locales = IndexLocaleTracker::spawn(db.clone()).await?;
+        let index_mirrors = IndexMirrors::new(IndexHistory::spawn(&db, &datadir).await?);
         Ok(Self(
             Arc::new(RegistryContextSeed {
                 hostnames: config.registry_hostname.clone(),
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
-                index_mirrors: IndexMirrors::default(),
+                index_mirrors,
                 index_locales,
                 datadir,
                 startwrt: config.startwrt,

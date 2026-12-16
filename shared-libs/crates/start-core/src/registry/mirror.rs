@@ -1,22 +1,58 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-use patch_db::json_ptr::JsonPointer;
-use patch_db::{ModelExt, PatchDb};
-use tokio::sync::watch;
+use patch_db::json_ptr::{JsonPointer, ROOT};
+use patch_db::{Dump, ModelExt, PatchDb, Revision};
+use tokio::sync::{MutexGuard, OnceCell, watch};
 
 use crate::prelude::*;
 use crate::registry::device_info::WireCompatibility;
+use crate::registry::history::IndexHistory;
 use crate::registry::locales::IndexLocales;
 use crate::registry::package::icon::icons_dir;
 use crate::registry::package::index::Requester;
 use crate::registry::{FullIndex, RegistryDatabase};
+use crate::rpc_continuations::Guid;
 use crate::sign::AnyVerifyingKey;
 use crate::util::future::NonDetachingJoinHandle;
 
-pub type IndexMirrors =
-    tokio::sync::Mutex<BTreeMap<(Option<InternedString>, IndexView), Weak<IndexMirror>>>;
+/// Bump whenever [`projected_root`] projects an unchanged database differently.
+const PROJECTION_VERSION: u32 = 1;
+const CACHED_RESUMES: usize = 8;
+
+type MirrorMap = BTreeMap<(Option<InternedString>, IndexView), Weak<IndexMirror>>;
+
+pub struct IndexMirrors {
+    mirrors: tokio::sync::Mutex<MirrorMap>,
+    history: Option<Arc<IndexHistory>>,
+    lineage: InternedString,
+}
+
+impl Default for IndexMirrors {
+    /// Mirrors that resume only cursors they issued themselves.
+    fn default() -> Self {
+        Self {
+            mirrors: Default::default(),
+            history: None,
+            lineage: InternedString::intern(Guid::new().as_ref()),
+        }
+    }
+}
+
+impl IndexMirrors {
+    pub fn new(history: IndexHistory) -> Self {
+        Self {
+            mirrors: Default::default(),
+            lineage: history.lineage().clone(),
+            history: Some(Arc::new(history)),
+        }
+    }
+
+    pub async fn lock(&self) -> MutexGuard<'_, MirrorMap> {
+        self.mirrors.lock().await
+    }
+}
 
 /// Client-specific presentation of the index; equal views share one mirror.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,15 +123,35 @@ impl From<WireCompatibility> for IndexView {
     }
 }
 
+/// Numbers its revisions with the main database's, under an epoch fixed by the database
+/// lineage and the view, so a rebuilt mirror resumes its predecessor's cursors.
 /// Localized mirrors retire when their visible locale inventory changes.
 pub struct IndexMirror {
     pub db: PatchDb,
+    epoch: InternedString,
+    key: Option<AnyVerifyingKey>,
+    view: IndexView,
+    icons: PathBuf,
+    history: Option<Arc<IndexHistory>>,
+    resumes: tokio::sync::Mutex<VecDeque<(u64, Arc<OnceCell<Option<Revision>>>)>>,
     completion: watch::Receiver<Option<Arc<Error>>>,
     _sync: NonDetachingJoinHandle<()>,
 }
 
+fn view_epoch(lineage: &str, key: Option<&AnyVerifyingKey>, view: &IndexView) -> InternedString {
+    let key = key.map(|key| key.interned_der64());
+    let identity = format!(
+        "{PROJECTION_VERSION}\0{lineage}\0{}\0{:?}\0{:?}",
+        key.as_deref().unwrap_or(""),
+        view.wire,
+        view.language,
+    );
+    InternedString::intern(&blake3::hash(identity.as_bytes()).to_hex()[..16])
+}
+
 impl IndexMirror {
     async fn spawn(
+        mirrors: &IndexMirrors,
         main: &TypedPatchDb<RegistryDatabase>,
         key: Option<AnyVerifyingKey>,
         view: IndexView,
@@ -111,40 +167,89 @@ impl IndexMirror {
         );
         let icons = icons_dir(datadir);
         let visible = projected_root(&root, key.as_ref(), &view, &icons).await?;
-        let db = PatchDb::in_memory();
-        db.put(&JsonPointer::<&str>::default(), &visible).await?;
+        let epoch = view_epoch(&mirrors.lineage, key.as_ref(), &view);
+        let db = PatchDb::in_memory_at(visible, dump.id, epoch.clone());
         let mirror = db.clone();
         let (completed, completion) = watch::channel(None);
-        let sync = tokio::spawn(async move {
-            while let Some(rev) = sub.recv().await {
-                let res = async {
-                    patch_db::json_patch::patch(&mut root, &rev.patch)
-                        .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
-                    if !view.has_current_locales(&root, key.as_ref())? {
-                        return Ok(false);
+        let sync = tokio::spawn({
+            let (key, view, icons) = (key.clone(), view.clone(), icons.clone());
+            async move {
+                while let Some(rev) = sub.recv().await {
+                    let res = async {
+                        patch_db::json_patch::patch(&mut root, &rev.patch)
+                            .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
+                        if !view.has_current_locales(&root, key.as_ref())? {
+                            return Ok(false);
+                        }
+                        let next = projected_root(&root, key.as_ref(), &view, &icons).await?;
+                        mirror.put_at(&ROOT, &next, rev.id).await?;
+                        Ok::<_, Error>(true)
                     }
-                    let next = projected_root(&root, key.as_ref(), &view, &icons).await?;
-                    mirror.put(&JsonPointer::<&str>::default(), &next).await?;
-                    Ok::<_, Error>(true)
-                }
-                .await;
-                match res {
-                    Ok(true) => (),
-                    Ok(false) => break,
-                    Err(e) => {
-                        tracing::error!("Error mirroring registry index: {e}");
-                        tracing::debug!("{e:?}");
-                        completed.send_replace(Some(Arc::new(e)));
-                        break;
+                    .await;
+                    match res {
+                        Ok(true) => (),
+                        Ok(false) => break,
+                        Err(e) => {
+                            tracing::error!("Error mirroring registry index: {e}");
+                            tracing::debug!("{e:?}");
+                            completed.send_replace(Some(Arc::new(e)));
+                            break;
+                        }
                     }
                 }
             }
         });
         Ok(Arc::new(Self {
             db,
+            epoch,
+            key,
+            view,
+            icons,
+            history: mirrors.history.clone(),
+            resumes: Default::default(),
             completion,
             _sync: sync.into(),
         }))
+    }
+
+    pub fn epoch(&self) -> &InternedString {
+        &self.epoch
+    }
+
+    /// One revision taking a subscriber of this view at main revision `since` to the mirror's
+    /// current revision, computed once per `since` from the database history.
+    pub async fn resume(&self, since: u64) -> Option<Revision> {
+        let cell = {
+            let mut resumes = self.resumes.lock().await;
+            match resumes.iter().find(|(id, _)| *id == since) {
+                Some((_, cell)) => cell.clone(),
+                None => {
+                    if resumes.len() >= CACHED_RESUMES {
+                        resumes.pop_front();
+                    }
+                    let cell = Arc::new(OnceCell::new());
+                    resumes.push_back((since, cell.clone()));
+                    cell
+                }
+            }
+        };
+        cell.get_or_init(|| async {
+            let old = self.history.as_ref()?.state_at(since)?;
+            let Dump { id, value } = self.db.dump(&ROOT).await;
+            if id <= since {
+                return None;
+            }
+            let old = projected_root(&old, self.key.as_ref(), &self.view, &self.icons)
+                .await
+                .inspect_err(|e| tracing::debug!("Cannot resume registry index view: {e:?}"))
+                .ok()?;
+            Some(Revision {
+                id,
+                patch: patch_db::diff(&old, &value),
+            })
+        })
+        .await
+        .clone()
     }
 
     pub async fn closed(&self) -> Result<(), Error> {
@@ -188,17 +293,17 @@ pub async fn index_mirror(
     datadir: &Path,
 ) -> Result<Arc<IndexMirror>, Error> {
     let identity = (key.as_ref().map(|key| key.interned_der64()), view.clone());
-    let mut mirrors = mirrors.lock().await;
-    if let Some(mirror) = mirrors
+    let mut map = mirrors.lock().await;
+    if let Some(mirror) = map
         .get(&identity)
         .and_then(Weak::upgrade)
         .filter(|m| m.is_running())
     {
         return Ok(mirror);
     }
-    let mirror = IndexMirror::spawn(main, key, view, datadir).await?;
-    mirrors.retain(|_, m| m.strong_count() > 0);
-    mirrors.insert(identity, Arc::downgrade(&mirror));
+    let mirror = IndexMirror::spawn(mirrors, main, key, view, datadir).await?;
+    map.retain(|_, m| m.strong_count() > 0);
+    map.insert(identity, Arc::downgrade(&mirror));
     Ok(mirror)
 }
 
@@ -478,7 +583,7 @@ mod tests {
                 .unwrap();
             assert!(canonical.is_running());
 
-            let stale = IndexMirror::spawn(&main, None, view, Path::new("")).await;
+            let stale = IndexMirror::spawn(&mirrors, &main, None, view, Path::new("")).await;
             assert!(matches!(stale, Err(error) if error.kind == ErrorKind::Cancelled));
             let snapshot = main.peek().await;
             let view = IndexView::localized(
@@ -502,6 +607,60 @@ mod tests {
                 json!(expected)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rebuilt_mirrors_resume_cursors_through_the_database_history() {
+        let datadir = tempfile::tempdir().unwrap();
+        let main = TypedPatchDb::<RegistryDatabase>::load_unchecked(
+            PatchDb::open(datadir.path().join("registry.db"))
+                .await
+                .unwrap(),
+        );
+        let reader = Guid::new();
+        main.put(&JsonPointer::<&str>::default(), &root(false, &reader, &[]))
+            .await
+            .unwrap();
+        let mirrors = IndexMirrors::new(IndexHistory::spawn(&main, datadir.path()).await.unwrap());
+        let first = index_mirror(&mirrors, &main, None, IndexView::default(), Path::new(""))
+            .await
+            .unwrap();
+        let (epoch, catchup, _) = first.db.catch_up_and_sub(ROOT.to_owned(), None).await;
+        let patch_db::Catchup::Dump(dump) = catchup else {
+            panic!("a fresh subscription dumps");
+        };
+        drop(first);
+
+        let mut renamed = root(false, &reader, &[]);
+        renamed["index"]["name"] = json!("renamed");
+        main.put(&JsonPointer::<&str>::default(), &renamed)
+            .await
+            .unwrap();
+        let history = mirrors.history.clone().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while history.state_at(main.sequence().await).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let rebuilt = index_mirror(&mirrors, &main, None, IndexView::default(), Path::new(""))
+            .await
+            .unwrap();
+        assert_eq!(rebuilt.epoch(), &epoch);
+        let (_, catchup, _) = rebuilt
+            .db
+            .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, dump.id)))
+            .await;
+        assert!(matches!(catchup, patch_db::Catchup::Dump(_)));
+        let bridge = rebuilt.resume(dump.id).await.unwrap();
+        assert!(bridge.id > dump.id);
+        let mut value = dump.value;
+        patch_db::json_patch::patch(&mut value, &bridge.patch).unwrap();
+        assert_eq!(value, rebuilt.db.dump(&ROOT).await.value);
+        assert_eq!(value["index"]["name"], json!("renamed"));
+        assert!(rebuilt.resume(main.sequence().await + 1).await.is_none());
     }
 
     #[tokio::test]
