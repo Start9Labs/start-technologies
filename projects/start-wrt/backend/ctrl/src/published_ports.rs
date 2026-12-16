@@ -2300,8 +2300,7 @@ async fn ensure_hairpin_accept() -> Result<bool, Error> {
 /// Loaded by fw4 in the same transaction as the rules it guards.
 const V6_MAC_BIND_PATH: &str = "/usr/share/nftables.d/ruleset-pre/11-startwrt-pp-v6-bind.nft";
 
-/// Renders the bridge table that sends traffic for each enabled IPv6 published
-/// port's address only to the MAC the port was published for.
+/// Renders the IPv6 published-port MAC binding for tagged and untagged bridge output.
 fn v6_mac_bind_ruleset(firewall: &uciedit::Config<'_>) -> String {
     let mut bindings: BTreeMap<Ipv6Addr, BTreeSet<String>> = BTreeMap::new();
     for section in &firewall.sections {
@@ -2334,7 +2333,7 @@ fn v6_mac_bind_ruleset(firewall: &uciedit::Config<'_>) -> String {
     for (addr, macs) in &bindings {
         let macs: Vec<&str> = macs.iter().map(String::as_str).collect();
         out.push_str(&format!(
-            "\t\tether type ip6 @nh,192,128 {:#034x} ether daddr != {{ {} }} counter drop\n",
+            "\t\tmeta protocol ip6 @nh,192,128 {:#034x} ether daddr != {{ {} }} counter drop\n",
             u128::from(*addr),
             macs.join(", "),
         ));
@@ -5228,7 +5227,7 @@ config rule 'apf_sni_8444'
         ));
         assert_eq!(
             lines,
-            ["ether type ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { aa:bb:cc:dd:ee:ff } counter drop"]
+            ["meta protocol ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { aa:bb:cc:dd:ee:ff } counter drop"]
         );
     }
 
@@ -5243,7 +5242,7 @@ config rule 'apf_sni_8444'
         .concat();
         assert_eq!(
             bind_lines(&content),
-            ["ether type ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { 11:22:33:44:55:66, aa:bb:cc:dd:ee:ff } counter drop"]
+            ["meta protocol ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { 11:22:33:44:55:66, aa:bb:cc:dd:ee:ff } counter drop"]
         );
     }
 
