@@ -81,16 +81,24 @@ pub async fn destroy_subcontainer_fs(
         None
     };
     container.mountpoints.remove_subcontainer(&guid).await;
-    container
-        .shared_volumes
-        .lock()
-        .await
-        .remove_subcontainer(&guid)
-        .await?;
-    if let Some(subcontainer) = subcontainer {
-        subcontainer.unmount().await?;
-    }
-    Ok(())
+    let Some(subcontainer) = subcontainer else {
+        return container
+            .shared_volumes
+            .lock()
+            .await
+            .remove_subcontainer(&guid)
+            .await;
+    };
+    let mut errors = ErrorCollection::new();
+    let unmounted = subcontainer.unmount().await;
+    let mut mounts = container.shared_volumes.lock().await;
+    errors.handle(if unmounted.is_ok() {
+        mounts.release_subcontainer(&guid).await
+    } else {
+        mounts.remove_subcontainer(&guid).await
+    });
+    errors.handle(unmounted);
+    errors.into_result()
 }
 
 const OVERLAY_WORK_DIR: &str = ".startos-overlay-work";

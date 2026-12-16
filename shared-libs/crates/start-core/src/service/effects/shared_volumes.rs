@@ -11,7 +11,7 @@ use crate::service::effects::mount::{
 };
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
-use crate::shared_volumes::mounts::{Layer, SharedData, Unplaced};
+use crate::shared_volumes::mounts::{Layer, LayerLease, SharedData, Unplaced};
 use crate::shared_volumes::source::SourceDefinition;
 use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeKind,
@@ -206,6 +206,7 @@ pub(super) async fn mount(
         idmap,
         ..
     }: &MountParams,
+    replacing: Option<LayerLease>,
 ) -> Result<MountPlacement, Unplaced> {
     use crate::disk::mount::filesystem::bind::FileType;
     use crate::disk::mount::filesystem::syscall::MountNamespace;
@@ -295,6 +296,7 @@ pub(super) async fn mount(
             kind,
             namespace,
             data,
+            replacing.as_ref(),
         )
         .await?;
     Ok(unavailable.map_or(Ok(placed), Err))

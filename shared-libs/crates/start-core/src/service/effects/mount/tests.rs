@@ -30,6 +30,7 @@ async fn place_in_host_root(
             Some(directory),
             Arc::new(MountNamespace::for_process(std::process::id())?),
             Some(Layer::PackageData { detached, readonly }),
+            None,
         )
         .await
         .map(drop)
@@ -386,6 +387,7 @@ async fn a_symlink_on_a_resolved_key_rejects_placement() {
                         Path::new(""),
                         kind,
                         namespace.clone(),
+                        None,
                         None,
                     )
                     .await

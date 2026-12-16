@@ -13,7 +13,9 @@ use super::place::{fd_path, resolve};
 use super::{MountPlacement, MountResult, MountUnavailableReason};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::shared_volumes::mounts::{LayerLease, Placed, Unplaced, confined_relative};
+use crate::shared_volumes::mounts::{
+    LayerLease, Placed, SharedVolumeMounts, Unplaced, confined_relative,
+};
 use crate::util::io::ReplacementWatch;
 
 /// A subcontainer, or the service container root, and a resolved mountpoint.
@@ -77,8 +79,13 @@ impl PlacedFile {
 }
 
 /// Re-places the current attachment, reporting backing-source unavailability separately.
-pub(crate) type Place =
-    Box<dyn FnMut() -> BoxFuture<'static, Result<MountPlacement, Unplaced>> + Send>;
+/// Replaces only the layer the given lease was issued for.
+pub(crate) type Place = Box<
+    dyn FnMut(Option<LayerLease>) -> BoxFuture<'static, Result<MountPlacement, Unplaced>> + Send,
+>;
+
+/// The slot owner whose lock orders lease checks against placement and revocation.
+type Owner = Arc<Mutex<SharedVolumeMounts>>;
 
 /// Replies whether the attachment is still current.
 type RefreshRequest = oneshot::Sender<Result<bool, Error>>;
@@ -102,8 +109,15 @@ impl Attachment {
         self.refresh = None;
     }
 
-    fn identifies(&self, id: &Guid) -> bool {
-        self.id.as_ref() == Some(id) && self.lease.as_ref().is_none_or(LayerLease::is_attached)
+    /// The caller must not hold the owner's lock.
+    async fn identifies(&self, id: &Guid, owner: &Owner) -> bool {
+        if self.id.as_ref() != Some(id) {
+            return false;
+        }
+        match &self.lease {
+            Some(lease) => owner.lock().await.holds(lease),
+            None => true,
+        }
     }
 
     fn placement_result(
@@ -119,27 +133,38 @@ impl Attachment {
 
 /// Serializes explicit mounts and source refreshes per mountpoint.
 /// A failed preparation leaves the current attachment and watch intact.
-#[derive(Default)]
-pub(crate) struct Mountpoints(std::sync::Mutex<BTreeMap<MountKey, Arc<Mutex<Attachment>>>>);
+/// An attachment lock is taken before the owner's lock, never while holding it.
+pub(crate) struct Mountpoints {
+    entries: std::sync::Mutex<BTreeMap<MountKey, Arc<Mutex<Attachment>>>>,
+    owner: Owner,
+}
 
 impl Mountpoints {
+    pub(crate) fn new(owner: Owner) -> Self {
+        Self {
+            entries: Default::default(),
+            owner,
+        }
+    }
+
     pub(crate) async fn lock(&self, key: MountKey) -> AttachmentGuard {
-        let entry = self.0.lock().unwrap().entry(key).or_default().clone();
+        let entry = self.entries.lock().unwrap().entry(key).or_default().clone();
         let attachment = entry.clone().lock_owned().await;
         AttachmentGuard {
             attachment,
             entry: Arc::downgrade(&entry),
+            owner: self.owner.clone(),
         }
     }
 
     /// Reconciles the current watched attachment with its source.
     /// False when the identity no longer names a watched attachment.
     pub(crate) async fn refresh(&self, key: &MountKey, id: &Guid) -> Result<bool, Error> {
-        let Some(entry) = self.0.lock().unwrap().get(key).cloned() else {
+        let Some(entry) = self.entries.lock().unwrap().get(key).cloned() else {
             return Ok(false);
         };
         let attachment = entry.lock().await;
-        if !attachment.identifies(id) {
+        if !attachment.identifies(id, &self.owner).await {
             return Ok(false);
         }
         let Some(refresh) = &attachment.refresh else {
@@ -155,7 +180,7 @@ impl Mountpoints {
 
     pub(crate) async fn remove_subcontainer(&self, guid: &Guid) {
         let removed = {
-            let mut entries = self.0.lock().unwrap();
+            let mut entries = self.entries.lock().unwrap();
             let keys = entries
                 .keys()
                 .filter(|(subcontainer, _)| subcontainer.as_ref() == Some(guid))
@@ -169,7 +194,7 @@ impl Mountpoints {
     }
 
     pub(crate) async fn clear(&self) {
-        let removed = std::mem::take(&mut *self.0.lock().unwrap());
+        let removed = std::mem::take(&mut *self.entries.lock().unwrap());
         retire(removed.into_values().collect()).await
     }
 }
@@ -184,6 +209,7 @@ async fn retire(entries: Vec<Arc<Mutex<Attachment>>>) {
 pub(crate) struct AttachmentGuard {
     attachment: OwnedMutexGuard<Attachment>,
     entry: Weak<Mutex<Attachment>>,
+    owner: Owner,
 }
 
 impl Deref for AttachmentGuard {
@@ -234,6 +260,7 @@ impl AttachmentGuard {
             self.attachment.refresh = Some(refresh);
             tokio::spawn(follow(
                 self.entry.clone(),
+                self.owner.clone(),
                 id.clone(),
                 watch,
                 requests,
@@ -249,15 +276,18 @@ impl AttachmentGuard {
 
 async fn current(
     entry: &Weak<Mutex<Attachment>>,
+    owner: &Owner,
     id: &Guid,
 ) -> Option<OwnedMutexGuard<Attachment>> {
     let attachment = entry.upgrade()?.lock_owned().await;
-    attachment.identifies(id).then_some(attachment)
+    attachment.identifies(id, owner).await.then_some(attachment)
 }
 
 /// Reconciles on each replacement and refresh request until superseded.
+/// A refresh replies true only while the owner still holds the attachment's lease.
 async fn follow(
     entry: Weak<Mutex<Attachment>>,
+    owner: Owner,
     id: Guid,
     mut watch: ReplacementWatch,
     mut requests: mpsc::UnboundedReceiver<RefreshRequest>,
@@ -279,12 +309,18 @@ async fn follow(
                 None => return,
             },
         };
-        let Some(mut attachment) = current(&entry, &id).await else {
+        let Some(mut attachment) = current(&entry, &owner, &id).await else {
             return;
         };
-        let reconciled = reconcile(&mut attachment, &mut watch, &mut place)
-            .await
-            .map(|_| attachment.file.is_some() && attachment.identifies(&id));
+        let reconciled = reconcile(&mut attachment, &mut watch, &mut place).await;
+        let held = attachment.file.is_some() && attachment.identifies(&id, &owner).await;
+        let reconciled = match reconciled {
+            Err(error) if !held => {
+                tracing::warn!("{error}");
+                Ok(false)
+            }
+            reconciled => reconciled.map(|_| held),
+        };
         watching &= attachment.file.is_some();
         match reply {
             Some(reply) => {
@@ -312,7 +348,7 @@ async fn reconcile(
         if inode.is_none_or(|inode| inode == file.inode) {
             break;
         }
-        match attachment.placement_result(place().await)? {
+        match attachment.placement_result(place(attachment.lease.clone()).await)? {
             Ok(Placed { file, lease }) => {
                 attachment.file = file;
                 attachment.lease = lease;

@@ -21,7 +21,7 @@ use crate::rpc_continuations::Guid;
 use crate::service::effects::prelude::*;
 use crate::service::persistent_container::{PersistentContainer, Subcontainer};
 use crate::shared_volumes::SharedVolumeId;
-use crate::shared_volumes::mounts::{Placed, Unplaced, confined_relative};
+use crate::shared_volumes::mounts::{LayerLease, Placed, Unplaced, confined_relative};
 #[cfg(target_os = "linux")]
 use crate::volume::data_dir;
 use crate::{PackageId, VolumeId};
@@ -177,16 +177,16 @@ pub async fn mount(context: EffectContext, mut params: MountParams) -> Result<Mo
             .mountpoints
             .lock((params.subcontainer.clone(), params.mountpoint.clone()))
             .await;
-        let placed = place_mount(&context, &params).await;
+        let placed = place_mount(&context, &params, None).await;
         drop(service);
         let params = Arc::new(params);
         attachment
             .settle(
                 placed,
-                Box::new(move || {
+                Box::new(move |replacing| {
                     let context = context.clone();
                     let params = params.clone();
-                    async move { place_mount(&context, &params).await }.boxed()
+                    async move { place_mount(&context, &params, replacing).await }.boxed()
                 }),
             )
             .await
@@ -220,13 +220,17 @@ pub async fn refresh_mount(
     .with_kind(ErrorKind::Cancelled)?
 }
 
+/// Replaces only the layer the lease was issued for, when one is given.
 async fn place_mount(
     context: &EffectContext,
     params: &MountParams,
+    replacing: Option<LayerLease>,
 ) -> Result<MountPlacement, Unplaced> {
     match &params.source {
-        MountSource::SharedVolume { id } => super::shared_volumes::mount(context, id, params).await,
-        _ => mount_package_data(context, params).await.map(Ok),
+        MountSource::SharedVolume { id } => {
+            super::shared_volumes::mount(context, id, params, replacing).await
+        }
+        _ => mount_package_data(context, params, replacing).await.map(Ok),
     }
 }
 
@@ -356,6 +360,7 @@ pub(crate) fn invalid_mount_type() -> Error {
 async fn mount_package_data(
     context: &EffectContext,
     params: &MountParams,
+    replacing: Option<LayerLease>,
 ) -> Result<Placed, Unplaced> {
     use std::os::fd::AsFd;
 
@@ -430,13 +435,18 @@ async fn mount_package_data(
                 detached: prepared.detached,
                 readonly,
             }),
+            replacing.as_ref(),
         )
         .await?;
     Ok(Placed { file, ..placed })
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn mount_package_data(_: &EffectContext, _: &MountParams) -> Result<Placed, Unplaced> {
+async fn mount_package_data(
+    _: &EffectContext,
+    _: &MountParams,
+    _: Option<LayerLease>,
+) -> Result<Placed, Unplaced> {
     Err(mounts_require_linux().into())
 }
 

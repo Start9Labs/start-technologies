@@ -25,7 +25,7 @@ fn recorder(
 ) -> Place {
     let path = path.to_owned();
     let after_open = Arc::new(after_open);
-    Box::new(move || {
+    Box::new(move |_| {
         let path = path.clone();
         let calls = calls.clone();
         let shown = shown.clone();
@@ -55,7 +55,7 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let key = (None, PathBuf::from("etc/config"));
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
@@ -73,12 +73,19 @@ async fn a_refresh_after_a_newer_explicit_mount_does_nothing() {
     let second_id = mountpoints
         .lock(key.clone())
         .await
-        .replace(None, Box::new(|| async { Ok(Ok(Placed::default())) }.boxed()))
+        .replace(
+            None,
+            Box::new(|_| async { Ok(Ok(Placed::default())) }.boxed()),
+        )
         .await
         .unwrap()
         .mounted_attachment();
     replace(&path, "second");
-    assert!(current(&entry, &first_id).await.is_none());
+    assert!(
+        current(&entry, &mountpoints.owner, &first_id)
+            .await
+            .is_none()
+    );
     assert!(!mountpoints.refresh(&key, &first_id).await.unwrap());
     assert!(!mountpoints.refresh(&key, &second_id).await.unwrap());
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -90,7 +97,7 @@ async fn an_uncommitted_replacement_keeps_following_the_active_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let key = (None, PathBuf::from("etc/config"));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
     let mut attachment = mountpoints.lock(key.clone()).await;
@@ -113,7 +120,7 @@ async fn a_replacement_during_a_rebind_is_followed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
     let mut attachment = mountpoints.lock((None, PathBuf::from("etc/config"))).await;
@@ -143,7 +150,7 @@ async fn an_explicit_mount_reconciles_a_replacement_before_returning() {
     std::fs::write(&path, "first").unwrap();
     let before = placed(&path);
     replace(&path, "second");
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(before.clone()));
     let mut attachment = mountpoints
@@ -165,7 +172,7 @@ async fn removing_a_subcontainer_stops_its_watches() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let guid = Guid::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
@@ -181,7 +188,7 @@ async fn removing_a_subcontainer_stops_its_watches() {
         .unwrap();
     drop(attachment);
     mountpoints.remove_subcontainer(&guid).await;
-    assert!(mountpoints.0.lock().unwrap().is_empty());
+    assert!(mountpoints.entries.lock().unwrap().is_empty());
     replace(&path, "second");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -227,7 +234,7 @@ async fn a_refresh_reconciles_only_the_current_attachment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let key = (None, PathBuf::from("etc/config"));
     let stale_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -281,7 +288,7 @@ async fn a_replaced_symlink_target_is_followed() {
     std::fs::write(&target, "first").unwrap();
     let path = links.join("config");
     std::os::unix::fs::symlink("../targets/config", &path).unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let calls = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
     let mut attachment = mountpoints.lock((None, PathBuf::from("etc/config"))).await;
@@ -318,7 +325,7 @@ async fn a_mount_at_an_alias_is_superseded_at_its_real_name() {
     let root = aliased_root(&dir.path().join("rootfs"));
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let alias = key(&root, "/etc/app/config");
     let direct = key(&root, "/opt/app/config");
     let stale_calls = Arc::new(AtomicUsize::new(0));
@@ -344,7 +351,7 @@ async fn a_mount_at_an_alias_is_superseded_at_its_real_name() {
         .await
         .unwrap()
         .mounted_attachment();
-    assert!(current(&entry, &stale).await.is_none());
+    assert!(current(&entry, &mountpoints.owner, &stale).await.is_none());
     replace(&path, "second");
     assert!(!mountpoints.refresh(&alias, &stale).await.unwrap());
     assert!(mountpoints.refresh(&direct, &id).await.unwrap());
@@ -423,14 +430,14 @@ async fn a_refresh_that_leaves_only_the_placeholder_ends_the_attachment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
     std::fs::write(&path, "first").unwrap();
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let key = (None, PathBuf::from("etc/config"));
     let id = mountpoints
         .lock(key.clone())
         .await
         .replace(
             Some(placed(&path)),
-            Box::new(|| async { Ok(Err(MountUnavailableReason::SourceUnavailable)) }.boxed()),
+            Box::new(|_| async { Ok(Err(MountUnavailableReason::SourceUnavailable)) }.boxed()),
         )
         .await
         .unwrap()
@@ -447,12 +454,12 @@ async fn an_explicit_mount_reports_unavailability_during_its_initial_reconciliat
     std::fs::write(&path, "first").unwrap();
     let first = placed(&path);
     replace(&path, "second");
-    let mountpoints = Mountpoints::default();
+    let mountpoints = Mountpoints::new(Default::default());
     let mut attachment = mountpoints.lock((None, PathBuf::from("config"))).await;
     let outcome = attachment
         .settle(
             Ok(Ok(Some(first).into())),
-            Box::new(|| async { Ok(Err(MountUnavailableReason::Timeout)) }.boxed()),
+            Box::new(|_| async { Ok(Err(MountUnavailableReason::Timeout)) }.boxed()),
         )
         .await
         .unwrap();
@@ -462,4 +469,67 @@ async fn an_explicit_mount_reports_unavailability_during_its_initial_reconciliat
             reason: MountUnavailableReason::Timeout
         }
     ));
+}
+
+#[tokio::test]
+async fn a_refresh_whose_replacement_was_superseded_reports_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let mountpoints = Mountpoints::new(Default::default());
+    let key = (None, PathBuf::from("etc/config"));
+    let id = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(
+            Some(placed(&path)),
+            Box::new(|_| {
+                async {
+                    Err(Unplaced {
+                        error: Error::new(eyre!("superseded"), ErrorKind::InvalidRequest),
+                        removed: true,
+                    })
+                }
+                .boxed()
+            }),
+        )
+        .await
+        .unwrap()
+        .mounted_attachment();
+    replace(&path, "second");
+    assert!(!mountpoints.refresh(&key, &id).await.unwrap());
+    assert!(!mountpoints.refresh(&key, &id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_refresh_commits_under_the_slot_owner_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "first").unwrap();
+    let owner: Owner = Default::default();
+    let mountpoints = Arc::new(Mountpoints::new(owner.clone()));
+    let key = (None, PathBuf::from("etc/config"));
+    let shown = Arc::new(std::sync::Mutex::new(placed(&path)));
+    let id = mountpoints
+        .lock(key.clone())
+        .await
+        .replace(
+            Placed {
+                file: Some(placed(&path)),
+                lease: Some(LayerLease::default()),
+            },
+            recorder(&path, Arc::new(AtomicUsize::new(0)), shown, |_| {}),
+        )
+        .await
+        .unwrap()
+        .mounted_attachment();
+    let held = owner.lock().await;
+    let refresh = tokio::spawn({
+        let mountpoints = mountpoints.clone();
+        async move { mountpoints.refresh(&key, &id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!refresh.is_finished());
+    drop(held);
+    assert!(refresh.await.unwrap().unwrap());
 }

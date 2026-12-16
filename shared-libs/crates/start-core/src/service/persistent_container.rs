@@ -339,7 +339,9 @@ impl PersistentContainer {
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
-            mountpoints: Default::default(),
+            mountpoints: Arc::new(crate::service::effects::Mountpoints::new(
+                shared_volumes.clone(),
+            )),
             shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
             net_service: None,
@@ -523,8 +525,17 @@ impl PersistentContainer {
             if let Some(js_mount) = js_mount {
                 errs.handle(js_mount.unmount(true).await);
             }
-            if let Some(lxc_container) = lxc_container {
-                errs.handle(lxc_container.exit().await);
+            let stopped = match lxc_container {
+                Some(lxc_container) => {
+                    let exited = lxc_container.exit().await;
+                    let stopped = exited.is_ok();
+                    errs.handle(exited);
+                    stopped
+                }
+                None => true,
+            };
+            if stopped {
+                errs.handle(shared_volumes.lock().await.teardown().await);
             }
             errs.into_result()
         })
