@@ -865,9 +865,11 @@ async fn cancelling_a_buffered_stream_keeps_its_start_receipt_until_the_batch_re
     assert!(futures::poll!(Box::pin(producer.started())).is_pending());
     context.release.notify_one();
     let response = receive(&mut socket).await;
-    assert!(response.as_array().unwrap().iter().any(|reply| {
-        reply["id"] == 25 && reply["result"] == wire!({"snapshot":1})
-    }));
+    assert!(response
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reply| { reply["id"] == 25 && reply["result"] == wire!({"snapshot":1}) }));
     tokio::time::timeout(Duration::from_secs(3), producer.started())
         .await
         .unwrap();
