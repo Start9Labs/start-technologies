@@ -242,7 +242,10 @@ impl DumpAdmission {
                 at: Instant::now(),
             });
         });
-        Err(Error::new(eyre!("{}", t!("registry.db.busy")), ErrorKind::RateLimited))
+        Err(Error::new(
+            eyre!("{}", t!("registry.db.busy")),
+            ErrorKind::RateLimited,
+        ))
     }
 }
 
@@ -586,18 +589,27 @@ mod tests {
         use axum::http::{Request, StatusCode, header};
         use tower_service::Service;
 
+        use crate::registry::context::test_context;
         use crate::registry::registry_router;
-        use crate::registry::test_utils::context;
         use crate::sign::AnySigningKey;
 
         let temp = tempfile::tempdir().unwrap();
-        let ctx = context(temp.path().into(), AnySigningKey::generate().verifying_key()).await;
+        let ctx = test_context(
+            temp.path().into(),
+            AnySigningKey::generate().verifying_key(),
+        )
+        .await;
         let mut held = Vec::new();
         for _ in 0..ctx.dump_admission.limit() {
             held.push(ctx.dump_admission.acquire().await.unwrap());
         }
         let mut router = registry_router(ctx.clone());
-        let request = || Request::builder().uri("/health").body(Body::empty()).unwrap();
+        let request = || {
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap()
+        };
         let response = router.call(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -625,7 +637,10 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(router.call(request()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            router.call(request()).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]
