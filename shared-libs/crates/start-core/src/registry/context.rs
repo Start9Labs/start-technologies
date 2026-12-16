@@ -33,6 +33,7 @@ use crate::middleware::auth::signature::{
 };
 use crate::prelude::*;
 use crate::registry::RegistryDatabase;
+use crate::registry::db::DumpAdmission;
 use crate::registry::health::SubscriptionStats;
 use crate::registry::history::IndexHistory;
 use crate::registry::locales::IndexLocaleTracker;
@@ -119,10 +120,8 @@ pub struct RegistryContextSeed {
     pub listen: SocketAddr,
     pub db: TypedPatchDb<RegistryDatabase>,
     pub index_mirrors: IndexMirrors,
-    /// One per full index dump being sent.
-    pub dump_permits: Arc<tokio::sync::Semaphore>,
-    pub max_concurrent_dumps: usize,
-    pub subscription_stats: SubscriptionStats,
+    pub(super) dump_admission: DumpAdmission,
+    pub(super) subscription_stats: Arc<SubscriptionStats>,
     pub index_locales: IndexLocaleTracker,
     pub datadir: PathBuf,
     pub startwrt: bool,
@@ -242,10 +241,6 @@ impl RegistryContext {
             })
             .transpose()?;
         let index_locales = IndexLocaleTracker::spawn(db.clone()).await?;
-        let max_concurrent_dumps = config
-            .max_concurrent_dumps
-            .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS)
-            .get();
         let index_mirrors = match IndexHistory::spawn(&db, &datadir).await {
             Ok(history) => IndexMirrors::new(history),
             Err(error) => {
@@ -259,8 +254,11 @@ impl RegistryContext {
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
                 index_mirrors,
-                dump_permits: Arc::new(tokio::sync::Semaphore::new(max_concurrent_dumps)),
-                max_concurrent_dumps,
+                dump_admission: DumpAdmission::new(
+                    config
+                        .max_concurrent_dumps
+                        .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS),
+                ),
                 subscription_stats: Default::default(),
                 index_locales,
                 datadir,
@@ -735,10 +733,7 @@ pub(crate) async fn test_context_for_hosts(
             listen: "127.0.0.1:0".parse().unwrap(),
             db,
             index_mirrors: Default::default(),
-            dump_permits: Arc::new(tokio::sync::Semaphore::new(
-                DEFAULT_MAX_CONCURRENT_DUMPS.get(),
-            )),
-            max_concurrent_dumps: DEFAULT_MAX_CONCURRENT_DUMPS.get(),
+            dump_admission: DumpAdmission::new(DEFAULT_MAX_CONCURRENT_DUMPS),
             subscription_stats: Default::default(),
             index_locales,
             datadir,

@@ -1,30 +1,25 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
-use crate::util::sync::SyncMutex;
 
-/// How long after refusing a dump the registry reports itself degraded.
 const DEGRADED_AFTER_REFUSAL: Duration = Duration::from_secs(300);
 
-/// Index subscription counters since the registry started.
 #[derive(Default)]
-pub struct SubscriptionStats {
+pub(super) struct SubscriptionStats {
     streams: AtomicUsize,
     dumps: AtomicU64,
     replays: AtomicU64,
-    refused: AtomicU64,
-    last_refusal: SyncMutex<Option<Instant>>,
 }
 
-/// Counts an open streamed subscription until dropped.
-pub struct OpenStream<'a>(&'a SubscriptionStats);
+/// Counts a stream producer until it exits, including a redeemed continuation.
+pub(super) struct OpenStream<'a>(&'a SubscriptionStats);
 
 impl Drop for OpenStream<'_> {
     fn drop(&mut self) {
@@ -33,38 +28,41 @@ impl Drop for OpenStream<'_> {
 }
 
 impl SubscriptionStats {
-    pub fn opened(&self) -> OpenStream<'_> {
+    pub(super) fn opened(&self) -> OpenStream<'_> {
         self.streams.fetch_add(1, Ordering::Relaxed);
         OpenStream(self)
     }
 
-    pub fn dumped(&self) {
+    pub(super) fn dumped(&self) {
         self.dumps.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn replayed(&self) {
+    pub(super) fn replayed(&self) {
         self.replays.fetch_add(1, Ordering::Relaxed);
     }
+}
 
-    /// Passes the result through, counting a `RateLimited` error as a refused dump.
-    pub fn counting_refusal<T>(&self, res: Result<T, Error>) -> Result<T, Error> {
-        if res
-            .as_ref()
-            .is_err_and(|e| e.kind == ErrorKind::RateLimited)
-        {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            self.last_refusal
-                .mutate(|last| *last = Some(Instant::now()));
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum HealthStatus {
+    Ok,
+    /// At least one dump admission failed in the last five minutes.
+    Degraded,
+}
+
+impl HealthStatus {
+    fn code(&self) -> StatusCode {
+        match self {
+            Self::Ok => StatusCode::OK,
+            Self::Degraded => StatusCode::SERVICE_UNAVAILABLE,
         }
-        res
     }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Health {
-    /// `degraded` within five minutes of refusing a dump.
-    status: &'static str,
+struct Health {
+    status: HealthStatus,
     streams: usize,
     mirrors: usize,
     dumps_in_flight: usize,
@@ -94,11 +92,8 @@ fn proc_status_bytes(status: &str, field: &str) -> Option<u64> {
 }
 
 impl Health {
-    pub async fn of(ctx: &RegistryContext) -> Self {
+    async fn of(ctx: &RegistryContext) -> Self {
         let stats = &ctx.subscription_stats;
-        let since_refusal = stats
-            .last_refusal
-            .peek(|last| last.map(|last| last.elapsed()));
         let history = match ctx.index_mirrors.history() {
             Some(history) => {
                 let (floor, revision) = history.reach().await;
@@ -110,39 +105,40 @@ impl Health {
             }
             None => None,
         };
-        let status = tokio::fs::read_to_string("/proc/self/status")
+        let proc_status = tokio::fs::read_to_string("/proc/self/status")
             .await
             .unwrap_or_default();
+        let mirrors = ctx.index_mirrors.live().await;
+        let (refused, since_refusal) = ctx.dump_admission.refusals();
         Self {
             status: if since_refusal.is_some_and(|since| since < DEGRADED_AFTER_REFUSAL) {
-                "degraded"
+                HealthStatus::Degraded
             } else {
-                "ok"
+                HealthStatus::Ok
             },
             streams: stats.streams.load(Ordering::Relaxed),
-            mirrors: ctx.index_mirrors.live().await,
-            dumps_in_flight: ctx.max_concurrent_dumps - ctx.dump_permits.available_permits(),
-            max_concurrent_dumps: ctx.max_concurrent_dumps,
+            mirrors,
+            dumps_in_flight: ctx.dump_admission.in_flight(),
+            max_concurrent_dumps: ctx.dump_admission.limit(),
             dumps: stats.dumps.load(Ordering::Relaxed),
             replays: stats.replays.load(Ordering::Relaxed),
-            refused: stats.refused.load(Ordering::Relaxed),
+            refused,
             seconds_since_refusal: since_refusal.map(|since| since.as_secs()),
             history,
-            rss_bytes: proc_status_bytes(&status, "VmRSS:"),
-            peak_rss_bytes: proc_status_bytes(&status, "VmHWM:"),
+            rss_bytes: proc_status_bytes(&proc_status, "VmRSS:"),
+            peak_rss_bytes: proc_status_bytes(&proc_status, "VmHWM:"),
         }
     }
 }
 
-/// `GET /health`: 200 while ok, 503 while degraded.
-pub async fn health(ctx: &RegistryContext) -> Response {
+pub(super) async fn health(ctx: &RegistryContext) -> Response {
     let health = Health::of(ctx).await;
-    let code = if health.status == "ok" {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    (code, Json(health)).into_response()
+    (
+        health.status.code(),
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(health),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ mod compat;
 pub mod context;
 pub mod db;
 pub mod device_info;
-pub mod health;
+mod health;
 pub mod history;
 pub mod info;
 pub mod locales;

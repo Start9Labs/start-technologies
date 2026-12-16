@@ -38,6 +38,7 @@ Defined in `shared-libs/crates/start-core/src/registry/mod.rs`:
 - `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority.
   For `.onion`, `.local`, `localhost`, `*.localhost`, and private, loopback, link-local, or shared IP literals, the registry URL
   uses the scheme from `X-Forwarded-Proto` or the absolute request URI, defaulting to HTTP. Other hosts use HTTPS.
+- `GET /health` — uncached load and health status for HTTP monitors.
 - `POST /rpc/{*path}` — JSON-RPC through outer CORS and shared `Auth` (local + signature auth) and `DeviceInfoMiddleware`.
 - `GET /rpc/v2` — encrypted multiplexed JSON-RPC and opt-in `rpcstream` responses. Signed ephemeral-DH admission uses two consecutive CBOR objects per hello, without URL selectors. Valid unknown keys can call public methods; per-method authorization observes current enrollment and permissions on the same open connection. Upgrade headers cannot replace its verified peer identity.
 - `GET /rpc/v2/{*path}` — encrypted WebSocket RPC continuations, requiring a fresh signed hello for the exact `Guid` from any identity valid for the server's names.
@@ -86,10 +87,10 @@ Full dumps outside `/index/os` are admitted by a semaphore of `--max-concurrent-
 dump holds its permit until its initiating response has been written to the transport. Replays need
 no permit.
 
-`GET /health` (`registry/health.rs`) reports open streamed subscriptions, live mirrors, dumps in
-flight against the limit, dump, replay and refusal counts since start, the history's lineage and
-reach, and the process's resident and peak memory. It answers 503 with `status: "degraded"` for
-five minutes after any refused dump, and 200 otherwise.
+`GET /health` (`registry/health.rs`) reports open streamed subscriptions, including redeemed
+legacy continuations, live mirrors, dumps in flight against the limit, dump, replay and refusal
+counts since start, the history's lineage and reach, and the process's resident and peak memory.
+It answers 503 with `status: "degraded"` for five minutes after any refused dump, and 200 otherwise.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale

@@ -16,7 +16,7 @@ use crate::registry::registry_router;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::logger::LOGGER;
 
-/// Unredeemed continuations expire even when no new one arrives.
+/// Removes expired continuation entries even when no new one arrives.
 const CONTINUATION_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[instrument(skip_all)]
