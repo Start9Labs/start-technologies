@@ -127,7 +127,8 @@ impl State {
     }
 
     fn rewrite(&mut self, hash: &str) -> Result<(), Error> {
-        let tmp = self.path.with_extension("tmp");
+        let path = &self.path;
+        let tmp = &path.with_extension("tmp");
         let mut file = std::io::BufWriter::new(
             std::fs::File::create(&tmp)
                 .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create {tmp:?}")))?,
@@ -153,17 +154,17 @@ impl State {
             .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {tmp:?}")))?;
         file.sync_all()
             .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("sync {tmp:?}")))?;
-        std::fs::rename(&tmp, &self.path).with_ctx(|_| {
+        std::fs::rename(tmp, path).with_ctx(|_| {
             (
                 ErrorKind::Filesystem,
-                lazy_format!("mv {tmp:?} {:?}", self.path),
+                lazy_format!("mv {tmp:?} -> {path:?}"),
             )
         })?;
         self.file = Some(
             std::fs::OpenOptions::new()
                 .append(true)
-                .open(&self.path)
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("open {:?}", self.path)))?,
+                .open(path)
+                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("open {path:?}")))?,
         );
         self.lines = self.records.len();
         Ok(())
@@ -186,11 +187,12 @@ impl State {
         if self.lines >= 2 * self.records.len() + 64 {
             return self.rewrite(&hash);
         }
+        let path = &self.path;
         let Some(file) = &mut self.file else {
             return Ok(());
         };
         file.write_all(&line)
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {:?}", self.path)))?;
+            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {path:?}")))?;
         self.lines += 1;
         Ok(())
     }
