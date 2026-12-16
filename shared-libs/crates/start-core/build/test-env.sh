@@ -32,4 +32,4 @@ fi
 echo "FEATURES=\"$FEATURES\""
 echo "RUSTFLAGS=\"$RUSTFLAGS\""
 
-TEST_ARGS=(--manifest-path=./Cargo.toml "${BUILD_FLAGS[@]}" --features=test,ts,$FEATURES -p start-core -p exver --locked)
+TEST_ARGS=(--manifest-path=./Cargo.toml "${BUILD_FLAGS[@]}" --features=test,ts,$FEATURES -p start-core -p exver --locked --tests)

@@ -222,6 +222,14 @@ async fn startup_recovery_skips_active_and_inherited_image_store_ownership() {
 
 #[tokio::test]
 async fn startup_recovery_failure_preserves_candidates_and_releases_admission_for_retry() {
+    #[cfg(target_os = "linux")]
+    if crate::util::file_lock_tests::isolated_test(
+        "os_overlay::orphan_tests::startup_recovery_failure_preserves_candidates_and_releases_admission_for_retry",
+    )
+    .await
+    {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path();
     let store = crate::fde::boot::create_generation_store(config).unwrap();

@@ -207,6 +207,13 @@ assert_log_contains "RUST_BUILDER_IMAGE=$image"
 assert_log_contains start9/start-core-testenv
 assert_log_contains sha256:1111111111111111111111111111111111111111111111111111111111111111
 assert_log_contains --features=test,ts,dev,unstable
+assert_log_contains --tests
+
+: > "$DOCKER_LOG"
+RUST_BUILDER_IMAGE="$custom" bash shared-libs/crates/start-core/build/build-manpage.sh
+assert_log_contains --features=test,ts,dev,unstable
+assert_log_contains --tests
+assert_log_contains export_manpage_
 
 : > "$DOCKER_LOG"
 RUST_BUILDER_IMAGE=start9/start-core-testenv bash shared-libs/crates/start-core/run-tests.sh

@@ -747,7 +747,7 @@ async fn drains_large_transport_padding() {
 
 #[tokio::test]
 async fn working_overlay_import_retains_filesystem_metadata_without_mutating_sources() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in("/dev/shm").unwrap();
     let lower = temp.path().join("lower");
     let upper = temp.path().join("upper");
     std::fs::create_dir(&lower).unwrap();
