@@ -13,7 +13,11 @@ use crate::net::web_server::{Acceptor, WebServer};
 use crate::prelude::*;
 use crate::registry::context::{RegistryConfig, RegistryContext};
 use crate::registry::registry_router;
+use crate::util::future::NonDetachingJoinHandle;
 use crate::util::logger::LOGGER;
+
+/// Unredeemed continuations expire even when no new one arrives.
+const CONTINUATION_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[instrument(skip_all)]
 async fn inner_main(config: &RegistryConfig) -> Result<(), Error> {
@@ -25,6 +29,17 @@ async fn inner_main(config: &RegistryConfig) -> Result<(), Error> {
         );
 
         let mut shutdown_recv = ctx.shutdown.subscribe();
+        let _sweeper: NonDetachingJoinHandle<()> = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                let mut sweep = tokio::time::interval(CONTINUATION_SWEEP);
+                loop {
+                    sweep.tick().await;
+                    ctx.rpc_continuations.clean().await;
+                }
+            }
+        })
+        .into();
 
         let sig_handler_ctx = ctx;
         let sig_handler = tokio::spawn(async move {

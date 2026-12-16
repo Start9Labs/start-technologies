@@ -292,18 +292,28 @@ pub async fn subscribe(
     } = params;
     let pointer = subscription_pointer(pointer)?;
     let mirror = visible_mirror(&context, os_version, language, requester).await?;
+    let stats = &context.subscription_stats;
     if let Some(stream) = rpc_stream {
-        let (start, sub, permit) = subscription_start(
-            &mirror,
-            pointer,
-            since.as_ref(),
-            Some(&context.dump_permits),
-        )
-        .await?;
-        stream_subscription(stream, mirror, sub, permit);
+        let (start, sub, permit) = stats.counting_refusal(
+            subscription_start(
+                &mirror,
+                pointer,
+                since.as_ref(),
+                Some(&context.dump_permits),
+            )
+            .await,
+        )?;
+        if start.value.is_some() {
+            stats.dumped();
+        } else {
+            stats.replayed();
+        }
+        stream_subscription(context.clone(), stream, mirror, sub, permit);
         Ok(SubscribeIndexResult::Stream(start))
     } else {
-        let _permit = admit_dump(Some(&context.dump_permits), &pointer).await?;
+        let _permit =
+            stats.counting_refusal(admit_dump(Some(&context.dump_permits), &pointer).await)?;
+        stats.dumped();
         let (dump, sub) = subscription(&mirror.db, pointer).await;
         let guid = legacy_subscription(&context, mirror, sub).await;
         Ok(SubscribeIndexResult::Continuation(SubscribeRes {
@@ -314,12 +324,14 @@ pub async fn subscribe(
 }
 
 fn stream_subscription(
+    ctx: RegistryContext,
     mut stream: rpc_toolkit::RpcStream<patch_db::Revision>,
     mirror: Arc<IndexMirror>,
     mut sub: JsonSubscriber,
     permit: Option<OwnedSemaphorePermit>,
 ) {
     tokio::spawn(async move {
+        let _open = ctx.subscription_stats.opened();
         if let Some(permit) = permit {
             stream.started().await;
             drop(permit);

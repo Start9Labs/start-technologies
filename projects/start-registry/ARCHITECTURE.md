@@ -86,6 +86,11 @@ Full dumps outside `/index/os` are admitted by a semaphore of `--max-concurrent-
 dump holds its permit until its initiating response has been written to the transport. Replays need
 no permit.
 
+`GET /health` (`registry/health.rs`) reports open streamed subscriptions, live mirrors, dumps in
+flight against the limit, dump, replay and refusal counts since start, the history's lineage and
+reach, and the process's resident and peak memory. It answers 503 with `status: "degraded"` for
+five minutes after any refused dump, and 200 otherwise.
+
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale
 (`PackageMetadata::default_locale` for package text, `FullIndex::default_locale` for

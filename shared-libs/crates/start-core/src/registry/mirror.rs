@@ -52,6 +52,19 @@ impl IndexMirrors {
     pub async fn lock(&self) -> MutexGuard<'_, MirrorMap> {
         self.mirrors.lock().await
     }
+
+    pub fn history(&self) -> Option<&Arc<IndexHistory>> {
+        self.history.as_ref()
+    }
+
+    /// Mirrors some subscriber still holds.
+    pub async fn live(&self) -> usize {
+        self.lock()
+            .await
+            .values()
+            .filter(|mirror| mirror.strong_count() > 0)
+            .count()
+    }
 }
 
 /// Client-specific presentation of the index; equal views share one mirror.

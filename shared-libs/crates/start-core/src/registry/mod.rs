@@ -36,6 +36,7 @@ mod compat;
 pub mod context;
 pub mod db;
 pub mod device_info;
+pub mod health;
 pub mod history;
 pub mod info;
 pub mod locales;
@@ -286,6 +287,13 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
     });
     Router::new()
         .route("/", get(marketplace_redirect))
+        .route(
+            "/health",
+            get({
+                let ctx = ctx.clone();
+                move || async move { health::health(&ctx).await }
+            }),
+        )
         .route("/rpc/{*path}", any(server.clone()).layer(cors::layer()))
         .route(RpcSessionUpgrader::PATH, RpcSessionUpgrader::route(server))
         .route(

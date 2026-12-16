@@ -290,6 +290,12 @@ impl IndexHistory {
         &self.lineage
     }
 
+    /// The oldest revision a cursor can resume from, and the newest recorded.
+    pub async fn reach(&self) -> (u64, u64) {
+        let state = self.state.lock().await;
+        (state.floor, state.revision)
+    }
+
     /// Whether this revision is in the recorded window at the time of the check.
     pub async fn covers(&self, id: u64) -> bool {
         self.state.lock().await.covers(id)
