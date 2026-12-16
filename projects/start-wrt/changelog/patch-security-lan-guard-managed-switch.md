@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- DHCP, DHCPv6 and IPv6 router advertisements from another device are no longer forwarded to a port delegated to a managed switch, matching the router's other ports. A device without permission can no longer hand addresses, routes or DNS servers to devices behind the switch.
+- On ports delegated to a managed switch, StartWRT now blocks forwarded DHCP and DHCPv6 server replies and forwards IPv6 router advertisements only from devices with permission.
