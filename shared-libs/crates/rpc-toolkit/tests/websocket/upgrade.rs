@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{Message as ServerMessage, WebSocket};
+use axum::extract::ws::Message as ServerMessage;
 use futures::future::BoxFuture;
 use futures::{FutureExt, SinkExt, StreamExt};
 use rpc_toolkit::{
@@ -38,11 +38,11 @@ impl WebSocketUpgrader<ScopedContext> for FixtureUpgrader {
         &self,
         context: Arc<ScopedContext>,
         _request: axum::http::request::Parts,
-        mut socket: WebSocket,
+        mut socket: BoxWebSocket,
         _: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<ScopedContext>, axum::Error>> {
         async move {
-            let message = tokio::time::timeout(Duration::from_secs(3), socket.recv())
+            let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
                 .await
                 .map_err(axum::Error::new)?;
             let peer = match message {
@@ -56,7 +56,7 @@ impl WebSocketUpgrader<ScopedContext> for FixtureUpgrader {
             scoped.peer = Some(peer);
             Ok(UpgradedWebSocket {
                 context: Arc::new(scoped),
-                socket: Box::new(socket) as BoxWebSocket,
+                socket,
             })
         }
         .boxed()
@@ -162,7 +162,7 @@ impl WebSocketUpgrader<ScopedContext> for BinaryUpgrader {
         &self,
         context: Arc<ScopedContext>,
         request: axum::http::request::Parts,
-        socket: WebSocket,
+        socket: BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<ScopedContext>, axum::Error>> {
         async move {

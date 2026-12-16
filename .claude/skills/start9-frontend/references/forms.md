@@ -35,6 +35,13 @@ protected readonly form = inject(NonNullableFormBuilder).group({
 </form>
 ```
 
+**A label goes inside the textfield only at size `m` or `l`.** A size-`s` textfield has no room
+for one, so Taiga draws an inner `label[tuiLabel]` above the box, over whatever sits there. Size
+`s` comes from `tuiTextfieldSize="s"`, from a `tuiForm="s"` (which passes its size to its
+textfields), or from an `s` set by `tuiTextfieldOptionsProvider`. There, the label wraps the
+textfield instead, and Taiga stacks the two:
+`<label tuiLabel>Fiscal year<tui-textfield>…</tui-textfield></label>`.
+
 Password reveal: `<tui-icon tuiPassword />` inside the textfield — **import `TuiIcon`
 alongside `TuiPassword`**, or `TuiPassword` matches the bare element name, `TuiIcons`
 never applies, and the page dies at runtime with `NG0201: No provider for TuiIcons`
@@ -47,6 +54,13 @@ that `strictTemplates` cannot see. Selects:
 - **`tuiForm` lays out its own children**: each `<fieldset>` with its `<legend>` is a row, a
   `<div tuiHeader>` heads a group, a `<footer>` holds the actions — a lone "Back to sign in" link
   included. No flex header, `<hr>` divider, or legend font/padding CSS on top of it.
+- **A repeated line is a `<fieldset>` row in the `tuiForm`**, never a hand-styled flex row: Taiga
+  lays the row out as a wrapping grid. Put `formArrayName` on an `ng-container` and
+  `[formGroupName]` on each `<fieldset>`. The `<legend>` names the line and holds its remove
+  button (`type="button" tuiIconButton appearance="icon" size="xs"`, with an accessible name).
+  Put each field that displays an error and its `<tui-error>` in a `<div tuiForm>` cell. Match
+  the cell's size to the enclosing form, for example `tuiForm="m"` on both. Taiga's negative
+  error margin applies to descendants; the cell's matching gap keeps the error below the field.
 
 - **Error messages are declarative and central**: bare `<tui-error formControlName="x" />` +
   `tuiValidationErrorsProvider({...})` — at root for a monolingual app, in **component
