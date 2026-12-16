@@ -3822,6 +3822,13 @@ registry.asset.failed-to-load-http-url:
   pl_PL: "Nie udało się załadować żadnego adresu HTTP"
 
 # registry/context.rs
+registry.context.dump-limit-too-large:
+  en_US: "max-concurrent-dumps must not exceed %{max}"
+  de_DE: "max-concurrent-dumps darf %{max} nicht überschreiten"
+  es_ES: "max-concurrent-dumps no debe superar %{max}"
+  fr_FR: "max-concurrent-dumps ne doit pas dépasser %{max}"
+  pl_PL: "max-concurrent-dumps nie może przekraczać %{max}"
+
 registry.context.missing-hostname:
   en_US: "Missing required configuration: registry-hostname"
   de_DE: "Fehlende erforderliche Konfiguration: registry-hostname"
@@ -6492,11 +6499,11 @@ help.arg.registry-name:
   pl_PL: "Nazwa rejestru"
 
 help.arg.registry-max-concurrent-dumps:
-  en_US: "Most full index dumps to send at once; further subscribers that need one are refused after a short wait (default 16)"
-  de_DE: "Höchstzahl gleichzeitig gesendeter vollständiger Index-Abzüge; weitere Abonnenten, die einen benötigen, werden nach kurzer Wartezeit abgewiesen (Standard 16)"
-  es_ES: "Máximo de volcados completos del índice enviados a la vez; los demás suscriptores que necesiten uno se rechazan tras una breve espera (predeterminado 16)"
-  fr_FR: "Nombre maximal d'exports complets de l'index envoyés simultanément ; les autres abonnés qui en ont besoin sont refusés après une courte attente (16 par défaut)"
-  pl_PL: "Maksymalna liczba pełnych zrzutów indeksu wysyłanych jednocześnie; kolejni subskrybenci, którzy ich potrzebują, są odrzucani po krótkim oczekiwaniu (domyślnie 16)"
+  en_US: "Concurrent full dump permits outside /index/os; further subscribers that need one are refused after a short wait (default 16)"
+  de_DE: "Gleichzeitige Freigaben für vollständige Index-Abzüge außerhalb von /index/os; weitere Abonnenten werden nach kurzer Wartezeit abgewiesen (Standard 16)"
+  es_ES: "Permisos simultáneos para volcados completos fuera de /index/os; los demás suscriptores se rechazan tras una breve espera (predeterminado 16)"
+  fr_FR: "Autorisations simultanées d'exports complets hors de /index/os ; les autres abonnés sont refusés après une courte attente (16 par défaut)"
+  pl_PL: "Liczba równoczesnych zezwoleń na pełne zrzuty poza /index/os; kolejni subskrybenci są odrzucani po krótkim oczekiwaniu (domyślnie 16)"
 
 help.arg.registry-mirror-of:
   en_US: "Registry URL to mirror; this registry's index becomes read-only"

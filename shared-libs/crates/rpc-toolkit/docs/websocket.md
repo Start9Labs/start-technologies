@@ -87,6 +87,9 @@ not cloneable; clone context and parameter fields separately when needed.
   the connection actor's transport flush. Cancellation, initial failure and failed writes
   release the waiter with `RPCSTREAM_CANCELLED_ERROR`. Serialization still occurs
   synchronously. Await outside the initiating handler: its response precedes the terminal.
+- `started().await` waits until the successful initiating response is written or
+  discarded. Canceling a stream with a buffered batch reply does not discard that reply.
+  Await outside the initiating handler.
 - `closed().await` resolves when the transport drops the receiver. Pending sends
   then fail with `RPCSTREAM_CANCELLED_ERROR`; producers waiting on other work can
   select on `closed()` to stop promptly.
