@@ -93,6 +93,10 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
+.PHONY: start-wrt-ui-mock
+start-wrt-ui-mock: .angular/.updated $(STARTWRT_WEB_CONFIG)
+	$(call web-mock-serve,start-wrt)
+
 # Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and
 # containerized — mirrors start-core-test. See build/run-tests.sh.
 .PHONY: start-wrt-test

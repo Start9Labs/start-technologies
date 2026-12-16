@@ -120,7 +120,7 @@ import { HeaderComponent } from './components/header/header.component'
 
       &::after {
         z-index: -1;
-        background: url(/assets/img/background_dark.jpeg) fixed center/cover;
+        background: url(assets/img/background_dark.jpeg) fixed center/cover;
       }
     }
 

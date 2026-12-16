@@ -21,7 +21,9 @@ Angular + Taiga app in this repo. Each app's own file adds to this one:
 - Every UI but brochure-marketplace is embedded into a Rust binary at compile time, so the web
   build precedes cargo; build products through `make`.
 - A new app is a root `angular.json` project pointing into `projects/<product>/web`, with
-  `start:x`, `build:x` and `check:x` scripts in the root `package.json`. Its styles layer
+  `start:x`, `build:x` and `check:x` scripts in the root `package.json`, plus a mock recipe
+  and `helix.json` entry ([mock servers](shared-libs/ts-modules/AGENTS.md#mock-servers-under-a-sub-path)).
+  Assets are referenced relative to the base path. Its styles layer
   `@taiga-ui/styles/taiga-ui-theme.less` → `shared-libs/ts-modules/shared/styles/taiga.scss` +
   `shared.scss` (brand apps) → the app's `styles.scss`. Copy start-wrt, the newest app.
 - Icons are the asset copy (`node_modules/@taiga-ui/icons/src` → `assets/taiga-ui/icons`),

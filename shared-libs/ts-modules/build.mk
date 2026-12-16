@@ -55,6 +55,22 @@ start-os-uis: $(WEB_UIS)
 
 start-os-ui: projects/start-os/web/dist/raw/ui/immutable-assets.txt
 
+# Mock-data dev servers. PORT and BASE_PATH set the port and serve path.
+web-mock-serve = npm --prefix . exec -- ng serve --project $1 --configuration mock --host localhost $(if $(PORT),--port $(PORT)) $(if $(BASE_PATH),--serve-path $(BASE_PATH))
+
+.PHONY: start-os-ui-mock start-os-setup-wizard-mock start-tunnel-ui-mock brochure-marketplace-mock
+start-os-ui-mock: .angular/.updated config.json
+	$(call web-mock-serve,ui)
+
+start-os-setup-wizard-mock: .angular/.updated config.json
+	$(call web-mock-serve,setup-wizard)
+
+start-tunnel-ui-mock: .angular/.updated config.json
+	$(call web-mock-serve,start-tunnel)
+
+brochure-marketplace-mock: .angular/.updated
+	$(call web-mock-serve,brochure-marketplace)
+
 .PHONY: web-clean
 # Owns the Angular workspace, the patch-db TS client it consumes, and brochure (built via this workspace).
 web-clean:

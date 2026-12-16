@@ -24,6 +24,7 @@ help:
 	@echo "  start-os start-os-deb start-os-squashfs start-os-ui start-os-uis start-os-install   (StartOS)"
 	@echo "  start-cli start-cli-deb start-registry start-tunnel start-wrt start-wrt-image        (other products)"
 	@echo "  test start-core-test start-sdk-test container-runtime-test start-os-scripts-test start-wrt-test release-notes-test (tests)"
+	@echo "  start-os-ui-mock start-os-setup-wizard-mock start-tunnel-ui-mock start-wrt-ui-mock brochure-marketplace-mock (mock UI dev servers)"
 	@echo "  format format-check start-core-ts-bindings rust-builder rust-builder-check clean     (tooling)"
 	@echo "See AGENTS.md for the full list."
 
