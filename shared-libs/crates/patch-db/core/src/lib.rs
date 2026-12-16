@@ -18,7 +18,7 @@ pub use imbl_value::Value;
 pub use json_patch;
 pub use json_ptr;
 pub use model::{DestructureMut, HasModel, Model, ModelExt, Pointer};
-pub use patch::{Catchup, DiffPatch, Dump, JsonCatchup, Revision};
+pub use patch::{diff, Catchup, DiffPatch, Dump, JsonCatchup, Revision};
 pub use patch_db_macro::HasModel;
 pub use projection::{shifted_arrays, Projection, Reach, Selector};
 pub use store::{MutateResult, PatchDb, Store, TypedPatchDb};
@@ -55,4 +55,8 @@ pub enum Error {
     Panic(String),
     #[error("Would Block")]
     WouldBlock(#[from] TryLockError),
+    #[error("Revision {id} does not follow revision {current}")]
+    RevisionOrder { id: u64, current: u64 },
+    #[error("A persisted store numbers its own revisions")]
+    PersistedRevision,
 }

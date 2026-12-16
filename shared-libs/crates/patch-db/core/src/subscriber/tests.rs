@@ -196,3 +196,61 @@ async fn dropping_the_database_closes_json_subscriptions() {
     assert!(revisions.recv().await.unwrap().is_none());
     assert!(revisions.recv().await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn explicit_revision_ids_replay_across_gaps_within_a_chosen_epoch() {
+    let epoch = imbl_value::InternedString::intern("view");
+    let db = PatchDb::in_memory_at(json!({ "n": 0 }), 10, epoch.clone());
+    db.put_at(&"/n".parse::<json_ptr::JsonPointer>().unwrap(), &1, 14)
+        .await
+        .unwrap();
+    db.put_at(&"/n".parse::<json_ptr::JsonPointer>().unwrap(), &2, 20)
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.put_at(&ROOT, &json!({ "n": 3 }), 20).await,
+        Err(crate::Error::RevisionOrder {
+            id: 20,
+            current: 20
+        })
+    ));
+
+    for since in [10, 12, 14] {
+        let (got, catchup, _) = db
+            .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, since)))
+            .await;
+        assert_eq!(got, epoch);
+        let crate::Catchup::Replay { id, revisions } = catchup else {
+            panic!("{since} should replay");
+        };
+        assert_eq!(id, 20);
+        assert!(revisions.iter().all(|r| r.id > since));
+        assert_eq!(revisions.last().unwrap().id, 20);
+    }
+    for since in [
+        Some((&*epoch, 9)),
+        Some(("other", 14)),
+        Some((&*epoch, 21)),
+        None,
+    ] {
+        let (_, catchup, _) = db.catch_up_and_sub(ROOT.to_owned(), since).await;
+        assert!(matches!(catchup, crate::Catchup::Dump(Dump { id: 20, .. })));
+    }
+}
+
+#[tokio::test]
+async fn replay_reaches_back_to_the_last_dropped_revision() {
+    let db = PatchDb::in_memory();
+    for i in 0..super::HISTORY_LEN as u64 + 5 {
+        db.put(&ROOT, &json!({ "n": i })).await.unwrap();
+    }
+    let (epoch, ..) = db.catch_up_and_sub(ROOT.to_owned(), None).await;
+    let (_, at_floor, _) = db
+        .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 5)))
+        .await;
+    assert!(matches!(at_floor, crate::Catchup::Replay { .. }));
+    let (_, below, _) = db
+        .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 4)))
+        .await;
+    assert!(matches!(below, crate::Catchup::Dump(_)));
+}

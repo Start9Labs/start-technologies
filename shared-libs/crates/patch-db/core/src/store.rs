@@ -123,7 +123,7 @@ impl Store {
                 }),
                 persistent,
                 revision,
-                broadcast: Broadcast::new(),
+                broadcast: Broadcast::with_epoch(Broadcast::new().epoch().clone(), revision),
             })
         })
         .await??;
@@ -199,12 +199,20 @@ impl Store {
         ptr: &JsonPointer<S, V>,
         value: &Value,
     ) -> Result<Option<Arc<Revision>>, Error> {
+        self.put_value_at(ptr, value, None).await
+    }
+    async fn put_value_at<S: AsRef<str>, V: SegList>(
+        &mut self,
+        ptr: &JsonPointer<S, V>,
+        value: &Value,
+        id: Option<u64>,
+    ) -> Result<Option<Arc<Revision>>, Error> {
         let mut patch = match ptr.get(&self.persistent) {
             Some(existing) => diff(existing, value),
             None => DiffPatch::add(value.clone()),
         };
         patch.prepend(ptr);
-        self.apply(patch).await
+        self.apply_at(patch, id).await
     }
     pub(crate) async fn put<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
         &mut self,
@@ -252,8 +260,27 @@ impl Store {
         Ok(())
     }
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
+        self.apply_at(patch, None).await
+    }
+    /// Numbers the revision `id` when given, which must exceed the current revision.
+    async fn apply_at(
+        &mut self,
+        patch: DiffPatch,
+        id: Option<u64>,
+    ) -> Result<Option<Arc<Revision>>, Error> {
         use tokio::io::AsyncWriteExt;
 
+        if let Some(id) = id {
+            if self.storage.is_some() {
+                return Err(Error::PersistedRevision);
+            }
+            if id <= self.revision {
+                return Err(Error::RevisionOrder {
+                    id,
+                    current: self.revision,
+                });
+            }
+        }
         if (patch.0).0.is_empty() {
             return Ok(None);
         }
@@ -261,14 +288,21 @@ impl Store {
         struct TentativeUpdated<'a> {
             store: &'a mut Store,
             undo: Option<json_patch::Undo<'a>>,
+            previous: u64,
         }
         impl<'a> TentativeUpdated<'a> {
-            fn new(store: &'a mut Store, patch: &'a DiffPatch) -> Result<Self, PatchError> {
+            fn new(
+                store: &'a mut Store,
+                patch: &'a DiffPatch,
+                id: Option<u64>,
+            ) -> Result<Self, PatchError> {
                 let undo = json_patch::patch(&mut store.persistent, &*patch)?;
-                store.revision += 1;
+                let previous = store.revision;
+                store.revision = id.unwrap_or(previous + 1);
                 Ok(Self {
                     store,
                     undo: Some(undo),
+                    previous,
                 })
             }
         }
@@ -276,7 +310,7 @@ impl Store {
             fn drop(&mut self) {
                 if let Some(undo) = self.undo.take() {
                     undo.apply(&mut self.store.persistent);
-                    self.store.revision -= 1;
+                    self.store.revision = self.previous;
                 }
             }
         }
@@ -284,7 +318,7 @@ impl Store {
         #[cfg(feature = "tracing")]
         tracing::trace!("Attempting to apply patch: {:?}", patch);
 
-        let mut updated = TentativeUpdated::new(self, &patch)?;
+        let mut updated = TentativeUpdated::new(self, &patch, id)?;
 
         if let Some(storage) = &mut updated.store.storage {
             let patch_bin = serde_cbor::to_vec(&*patch)?;
@@ -422,6 +456,21 @@ impl PatchDb {
                 persistent: Value::Null,
                 revision: 0,
                 broadcast: Broadcast::new(),
+            })),
+        }
+    }
+
+    /// An in-memory database holding `value` at `revision`, whose cursors carry `epoch`.
+    ///
+    /// Cursors from before `revision` dump. Pair with [`put_at`](Self::put_at) to number
+    /// revisions after another database's.
+    pub fn in_memory_at(value: Value, revision: u64, epoch: InternedString) -> Self {
+        Self {
+            store: Arc::new(RwLock::new(Store {
+                storage: None,
+                persistent: value,
+                revision,
+                broadcast: Broadcast::with_epoch(epoch, revision),
             })),
         }
     }
@@ -599,6 +648,21 @@ impl PatchDb {
         let mut store = self.store.write().await;
         let rev = store.put(ptr, value).await?;
         Ok(rev)
+    }
+    /// [`put`](Self::put) numbering the revision `id`, which must exceed the current one.
+    /// In-memory databases only.
+    pub async fn put_at<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
+        &self,
+        ptr: &JsonPointer<S, V>,
+        value: &T,
+        id: u64,
+    ) -> Result<Option<Arc<Revision>>, Error> {
+        let value = imbl_value::to_value(&value)?;
+        self.store
+            .write()
+            .await
+            .put_value_at(ptr, &value, Some(id))
+            .await
     }
     pub async fn apply(&self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
         let mut store = self.store.write().await;

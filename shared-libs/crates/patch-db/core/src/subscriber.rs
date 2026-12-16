@@ -96,20 +96,19 @@ pub struct Broadcast {
     next_projected: u64,
     /// Each retained revision with the arrays it shifted.
     history: VecDeque<(Arc<Revision>, Arc<[JsonPointer]>)>,
+    /// Every revision broadcast after this one is retained.
+    pub(crate) floor: u64,
     epoch: InternedString,
 }
 impl Default for Broadcast {
     fn default() -> Self {
-        Self {
-            listeners: BTreeMap::new(),
-            projected: BTreeMap::new(),
-            next_projected: 0,
-            history: VecDeque::new(),
-            epoch: InternedString::from_display(&format_args!(
+        Self::with_epoch(
+            InternedString::from_display(&format_args!(
                 "{:016x}",
                 RandomState::new().build_hasher().finish()
             )),
-        }
+            0,
+        )
     }
 }
 impl Broadcast {
@@ -133,6 +132,18 @@ impl Broadcast {
         Default::default()
     }
 
+    /// A broadcast whose history starts after revision `floor`, under a caller-chosen epoch.
+    pub fn with_epoch(epoch: InternedString, floor: u64) -> Self {
+        Self {
+            listeners: BTreeMap::new(),
+            projected: BTreeMap::new(),
+            next_projected: 0,
+            history: VecDeque::new(),
+            floor,
+            epoch,
+        }
+    }
+
     /// Distinguishes this broadcast's revision history from any other's.
     pub fn epoch(&self) -> &InternedString {
         &self.epoch
@@ -147,13 +158,7 @@ impl Broadcast {
         since: u64,
         current: u64,
     ) -> Option<Vec<Revision>> {
-        if since > current
-            || since < current
-                && self
-                    .history
-                    .front()
-                    .map_or(true, |(rev, _)| rev.id > since + 1)
-        {
+        if since > current || since < self.floor {
             return None;
         }
         self.history
@@ -168,7 +173,9 @@ impl Broadcast {
     pub fn send(&mut self, value: &Arc<Revision>, after: &Value) {
         self.prune();
         while self.history.len() >= HISTORY_LEN {
-            self.history.pop_front();
+            if let Some((dropped, _)) = self.history.pop_front() {
+                self.floor = dropped.id;
+            }
         }
         let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
         self.history.push_back((value.clone(), shifted.clone()));
