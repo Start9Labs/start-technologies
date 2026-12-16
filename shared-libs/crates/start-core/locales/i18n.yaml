@@ -3844,6 +3844,13 @@ registry.context.unauthorized:
   pl_PL: "Brak autoryzacji"
 
 # registry/db.rs
+registry.db.busy:
+  en_US: "The registry is sending too many full indexes; try again later"
+  de_DE: "Das Registry sendet zu viele vollständige Indizes; versuche es später erneut"
+  es_ES: "El registro está enviando demasiados índices completos; inténtalo más tarde"
+  fr_FR: "Le registre envoie trop d'index complets ; réessayez plus tard"
+  pl_PL: "Rejestr wysyła zbyt wiele pełnych indeksów; spróbuj ponownie później"
+
 registry.db.pointer-outside-index:
   en_US: "Subscription pointer must be at or below /index"
   de_DE: "Der Abonnement-Zeiger muss auf oder unter /index liegen"
@@ -6483,6 +6490,13 @@ help.arg.registry-name:
   es_ES: "Nombre del registro"
   fr_FR: "Nom du registre"
   pl_PL: "Nazwa rejestru"
+
+help.arg.registry-max-concurrent-dumps:
+  en_US: "Most full index dumps to send at once; further subscribers that need one are refused after a short wait (default 16)"
+  de_DE: "Höchstzahl gleichzeitig gesendeter vollständiger Index-Abzüge; weitere Abonnenten, die einen benötigen, werden nach kurzer Wartezeit abgewiesen (Standard 16)"
+  es_ES: "Máximo de volcados completos del índice enviados a la vez; los demás suscriptores que necesiten uno se rechazan tras una breve espera (predeterminado 16)"
+  fr_FR: "Nombre maximal d'exports complets de l'index envoyés simultanément ; les autres abonnés qui en ont besoin sont refusés après une courte attente (16 par défaut)"
+  pl_PL: "Maksymalna liczba pełnych zrzutów indeksu wysyłanych jednocześnie; kolejni subskrybenci, którzy ich potrzebują, są odrzucani po krótkim oczekiwaniu (domyślnie 16)"
 
 help.arg.registry-mirror-of:
   en_US: "Registry URL to mirror; this registry's index becomes read-only"

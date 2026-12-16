@@ -12,6 +12,7 @@ use patch_db::{Catchup, Dump, JsonSubscriber};
 use rpc_toolkit::yajrc::RpcError;
 use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::instrument;
 
 use crate::context::CliContext;
@@ -32,6 +33,7 @@ use crate::util::serde::{HandlerExtSerde, apply_expr};
 
 lazy_static::lazy_static! {
     static ref INDEX: JsonPointer = "/index".parse().unwrap();
+    static ref OS_INDEX: JsonPointer = "/index/os".parse().unwrap();
 }
 
 pub fn db_api<C: Context>() -> ParentHandler<C> {
@@ -187,20 +189,46 @@ async fn subscription_replay(
     Some((Catchup::Replay { id, revisions }, sub))
 }
 
+const DUMP_ADMISSION_WAIT: Duration = Duration::from_secs(10);
+
+/// A permit to send a full dump of the subtree, once one frees within the admission wait.
+/// OS dumps are small enough to need none.
+async fn admit_dump(
+    permits: Option<&Arc<Semaphore>>,
+    pointer: &JsonPointer,
+) -> Result<Option<OwnedSemaphorePermit>, Error> {
+    let Some(permits) = permits.filter(|_| !pointer.starts_with(&*OS_INDEX)) else {
+        return Ok(None);
+    };
+    tokio::time::timeout(DUMP_ADMISSION_WAIT, permits.clone().acquire_owned())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(Some)
+        .ok_or_else(|| Error::new(eyre!("{}", t!("registry.db.busy")), ErrorKind::RateLimited))
+}
+
+/// The dump's admission permit is returned with it; replays need none.
 pub(super) async fn subscription_start(
     mirror: &IndexMirror,
     pointer: JsonPointer,
     since: Option<&DbCursor>,
-) -> Result<(SubscribeStart, JsonSubscriber), Error> {
-    let (catchup, sub) = if let Some(since) = since
-        && let Some(replay) = subscription_replay(mirror, &pointer, since).await
+    permits: Option<&Arc<Semaphore>>,
+) -> Result<(SubscribeStart, JsonSubscriber, Option<OwnedSemaphorePermit>), Error> {
+    let (catchup, sub, permit) = if let Some(since) = since
+        && let Some((catchup, sub)) = subscription_replay(mirror, &pointer, since).await
     {
-        replay
+        (catchup, sub, None)
     } else {
+        let permit = admit_dump(permits, &pointer).await?;
         let (dump, sub) = subscription(&mirror.db, pointer).await;
-        (Catchup::Dump(dump), sub)
+        (Catchup::Dump(dump), sub, permit)
     };
-    Ok((subscribe_start_from(mirror.epoch().clone(), catchup), sub))
+    Ok((
+        subscribe_start_from(mirror.epoch().clone(), catchup),
+        sub,
+        permit,
+    ))
 }
 
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
@@ -265,10 +293,17 @@ pub async fn subscribe(
     let pointer = subscription_pointer(pointer)?;
     let mirror = visible_mirror(&context, os_version, language, requester).await?;
     if let Some(stream) = rpc_stream {
-        let (start, sub) = subscription_start(&mirror, pointer, since.as_ref()).await?;
-        stream_subscription(stream, mirror, sub);
+        let (start, sub, permit) = subscription_start(
+            &mirror,
+            pointer,
+            since.as_ref(),
+            Some(&context.dump_permits),
+        )
+        .await?;
+        stream_subscription(stream, mirror, sub, permit);
         Ok(SubscribeIndexResult::Stream(start))
     } else {
+        let _permit = admit_dump(Some(&context.dump_permits), &pointer).await?;
         let (dump, sub) = subscription(&mirror.db, pointer).await;
         let guid = legacy_subscription(&context, mirror, sub).await;
         Ok(SubscribeIndexResult::Continuation(SubscribeRes {
@@ -279,11 +314,16 @@ pub async fn subscribe(
 }
 
 fn stream_subscription(
-    stream: rpc_toolkit::RpcStream<patch_db::Revision>,
+    mut stream: rpc_toolkit::RpcStream<patch_db::Revision>,
     mirror: Arc<IndexMirror>,
     mut sub: JsonSubscriber,
+    permit: Option<OwnedSemaphorePermit>,
 ) {
     tokio::spawn(async move {
+        if let Some(permit) = permit {
+            stream.started().await;
+            drop(permit);
+        }
         let result = async {
             loop {
                 let revision = tokio::select! {
@@ -389,7 +429,7 @@ mod tests {
     async fn subscription_preserves_dump_and_revision_wire_format() {
         let (db, mirror) = named_mirror().await;
         let name = "/index/name".parse::<JsonPointer>().unwrap();
-        let (start, mut sub) = subscription_start(&mirror, name.clone(), None)
+        let (start, mut sub, _) = subscription_start(&mirror, name.clone(), None, None)
             .await
             .unwrap();
         let wire = serde_json::to_value(SubscribeIndexResult::Stream(start)).unwrap();
@@ -410,7 +450,7 @@ mod tests {
     async fn subscription_replays_only_within_its_epoch() {
         let (db, mirror) = named_mirror().await;
         let name = "/index/name".parse::<JsonPointer>().unwrap();
-        let (start, mut first) = subscription_start(&mirror, name.clone(), None)
+        let (start, mut first, _) = subscription_start(&mirror, name.clone(), None, None)
             .await
             .unwrap();
         db.put(&name, &"renamed").await.unwrap();
@@ -419,7 +459,7 @@ mod tests {
             epoch: start.epoch.clone(),
             id: start.id,
         };
-        let (resumed, mut sub) = subscription_start(&mirror, name.clone(), Some(&cursor))
+        let (resumed, mut sub, _) = subscription_start(&mirror, name.clone(), Some(&cursor), None)
             .await
             .unwrap();
         assert!(resumed.value.is_none());
@@ -432,12 +472,51 @@ mod tests {
         assert_eq!(next.id, resumed.id + 1);
 
         let (_other_db, other) = named_mirror().await;
-        let (other, _) = subscription_start(&other, name, Some(&cursor))
+        let (other, _, _) = subscription_start(&other, name, Some(&cursor), None)
             .await
             .unwrap();
         assert_ne!(other.epoch, start.epoch);
         assert!(other.revisions.is_none());
         assert_eq!(other.value, Some(imbl_value::json!("registry")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dumps_wait_for_a_permit_and_replays_and_os_dumps_need_none() {
+        let (_db, mirror) = named_mirror().await;
+        let name = "/index/name".parse::<JsonPointer>().unwrap();
+        let permits = Arc::new(Semaphore::new(1));
+        let (start, _, held) = subscription_start(&mirror, name.clone(), None, Some(&permits))
+            .await
+            .unwrap();
+        assert!(held.is_some());
+
+        let refused = subscription_start(&mirror, name.clone(), None, Some(&permits)).await;
+        assert!(matches!(refused, Err(e) if e.kind == ErrorKind::RateLimited));
+        let cursor = DbCursor {
+            epoch: start.epoch.clone(),
+            id: start.id,
+        };
+        let (replay, _, none) =
+            subscription_start(&mirror, name.clone(), Some(&cursor), Some(&permits))
+                .await
+                .unwrap();
+        assert!(replay.revisions.is_some() && none.is_none());
+        let (_, _, none) = subscription_start(&mirror, OS_INDEX.clone(), None, Some(&permits))
+            .await
+            .unwrap();
+        assert!(none.is_none());
+
+        let waiting = tokio::spawn({
+            let (mirror, name, permits) = (mirror.clone(), name.clone(), permits.clone());
+            async move {
+                subscription_start(&mirror, name, None, Some(&permits))
+                    .await
+                    .map(|(_, _, permit)| permit.is_some())
+            }
+        });
+        tokio::time::sleep(DUMP_ADMISSION_WAIT / 2).await;
+        drop(held);
+        assert!(waiting.await.unwrap().unwrap());
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,7 @@ use crate::sign::AnyVerifyingKey;
 use crate::util::io::append_file;
 use crate::util::sync::SyncMutex;
 
+const DEFAULT_MAX_CONCURRENT_DUMPS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 const DEFAULT_REGISTRY_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 5959);
 
@@ -72,6 +74,8 @@ pub struct RegistryConfig {
     pub startwrt: bool,
     #[arg(long, help = "help.arg.registry-mirror-of")]
     pub mirror_of: Option<Url>,
+    #[arg(long, help = "help.arg.registry-max-concurrent-dumps")]
+    pub max_concurrent_dumps: Option<NonZeroUsize>,
 }
 impl ContextConfig for RegistryConfig {
     fn next(&mut self) -> Option<PathBuf> {
@@ -84,6 +88,7 @@ impl ContextConfig for RegistryConfig {
         self.datadir = self.datadir.take().or(other.datadir);
         self.startwrt |= other.startwrt;
         self.mirror_of = self.mirror_of.take().or(other.mirror_of);
+        self.max_concurrent_dumps = self.max_concurrent_dumps.or(other.max_concurrent_dumps);
     }
 }
 
@@ -113,6 +118,8 @@ pub struct RegistryContextSeed {
     pub listen: SocketAddr,
     pub db: TypedPatchDb<RegistryDatabase>,
     pub index_mirrors: IndexMirrors,
+    /// One per full index dump being sent.
+    pub dump_permits: Arc<tokio::sync::Semaphore>,
     pub index_locales: IndexLocaleTracker,
     pub datadir: PathBuf,
     pub startwrt: bool,
@@ -245,6 +252,12 @@ impl RegistryContext {
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
                 index_mirrors,
+                dump_permits: Arc::new(tokio::sync::Semaphore::new(
+                    config
+                        .max_concurrent_dumps
+                        .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS)
+                        .get(),
+                )),
                 index_locales,
                 datadir,
                 startwrt: config.startwrt,
@@ -718,6 +731,9 @@ pub(crate) async fn test_context_for_hosts(
             listen: "127.0.0.1:0".parse().unwrap(),
             db,
             index_mirrors: Default::default(),
+            dump_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_MAX_CONCURRENT_DUMPS.get(),
+            )),
             index_locales,
             datadir,
             startwrt: false,
