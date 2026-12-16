@@ -1250,7 +1250,7 @@ impl SharedVolumeMounts {
                 line.split_ascii_whitespace()
                     .next()
                     .or_not_found("mount ID")?
-                    .parse()
+                    .parse::<u64>()
                     .with_kind(ErrorKind::Filesystem)
             })
             .collect::<Result<BTreeSet<u64>, Error>>()?;

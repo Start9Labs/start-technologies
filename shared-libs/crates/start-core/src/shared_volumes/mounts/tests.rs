@@ -659,7 +659,13 @@ async fn changing_a_directory_mount_ends_the_leases_of_mounts_inside_it() {
     assert!(mounts.holds(&sibling));
     assert!(std::fs::read_to_string(rootfs.join("data/subcontainer/nested/sentinel")).is_err());
 
-    let nested = place_package(&mut mounts, &rootfs, "data/subcontainer/nested", inner.path()).await;
+    let nested = place_package(
+        &mut mounts,
+        &rootfs,
+        "data/subcontainer/nested",
+        inner.path(),
+    )
+    .await;
     place_in_host_root(&mut mounts, &rootfs, "data", Some(true), None)
         .await
         .unwrap();

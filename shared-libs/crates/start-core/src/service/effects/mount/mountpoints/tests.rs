@@ -415,7 +415,13 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
         assert!(owner_key(root.as_fd(), [], None, mountpoint).is_err());
     }
     assert!(
-        owner_key(subroot.as_fd(), subcontainers, Some(guid.clone()), Path::new("/")).is_err()
+        owner_key(
+            subroot.as_fd(),
+            subcontainers,
+            Some(guid.clone()),
+            Path::new("/")
+        )
+        .is_err()
     );
     assert_eq!(
         owner_key(
