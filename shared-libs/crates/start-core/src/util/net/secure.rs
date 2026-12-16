@@ -180,6 +180,10 @@ impl Outgoing {
     fn len(&self) -> usize {
         self.header.len() + self.data.len()
     }
+
+    fn is_finished(&self) -> bool {
+        self.sealed == self.len()
+    }
 }
 
 enum Sealed {
@@ -242,7 +246,6 @@ impl SessionCodec {
                 .decode(&mut self.records)
                 .map_err(|_| invalid_message())?
             else {
-                // Idle connections hold no buffer.
                 if self.records.is_empty() {
                     self.records = BytesMut::new();
                 }
@@ -252,13 +255,11 @@ impl SessionCodec {
                 return Ok(None);
             };
             record.advance(RECORD_HEADER);
-            let start = self.messages.len();
-            self.messages.resize(start + record.len(), 0);
-            let length = self
+            let plaintext = self
                 .state
-                .read_message(&record, &mut self.messages[start..])
+                .open_record(&record)
                 .with_kind(ErrorKind::InvalidSignature)?;
-            self.messages.truncate(start + length);
+            self.messages.extend_from_slice(&plaintext);
         }
     }
 
@@ -293,15 +294,10 @@ impl SessionCodec {
         }))
     }
 
-    /// The next record of the message, or `None` once all of it is sealed.
-    fn next_record(&mut self, outgoing: &mut Outgoing) -> Result<Option<Message>, Error> {
-        let (start, end) = (
-            outgoing.sealed,
-            (outgoing.sealed + MAX_PLAINTEXT).min(outgoing.len()),
-        );
-        if start == end {
-            return Ok(None);
-        }
+    /// Requires an unfinished message.
+    fn seal_record(&mut self, outgoing: &mut Outgoing) -> Result<Message, Error> {
+        let start = outgoing.sealed;
+        let end = (start + MAX_PLAINTEXT).min(outgoing.len());
         let header = outgoing.header.len();
         let mut record = BytesMut::with_capacity(RECORD_HEADER + end - start + TAG_SIZE);
         record.put_u16((end - start + TAG_SIZE) as u16);
@@ -315,7 +311,7 @@ impl SessionCodec {
             )
             .with_kind(ErrorKind::InvalidSignature)?;
         outgoing.sealed = end;
-        Ok(Some(Message::Binary(record.freeze())))
+        Ok(Message::Binary(record.freeze()))
     }
 }
 
@@ -373,6 +369,7 @@ async fn send_handshake(socket: &mut BoxWebSocket, payload: &[u8]) -> Result<(),
 
 /// An authenticated channel retaining WebSocket text, binary and control semantics.
 /// Close results are encrypted; physical controls carry no application close reason.
+/// Flush does not wait for readiness to accept another message.
 /// Peer authentication does not enroll keys or grant RPC roles.
 pub struct EncryptedSocket {
     inner: BoxWebSocket,
@@ -470,25 +467,25 @@ impl EncryptedSocket {
         axum::Error::new(error.source)
     }
 
-    /// Sends the outgoing message's records, then queued controls.
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
-        while let Some(outgoing) = &mut self.outgoing {
+        while self.outgoing.is_some() || !self.pending.is_empty() {
             ready!(self.inner.poll_ready_unpin(cx))?;
-            match self.codec.next_record(outgoing) {
-                Ok(Some(record)) => self.inner.start_send_unpin(record)?,
-                Ok(None) => {
+            let message = if let Some(outgoing) = &mut self.outgoing {
+                let record = match self.codec.seal_record(outgoing) {
+                    Ok(record) => record,
+                    Err(error) => return Poll::Ready(Err(self.fail(error))),
+                };
+                if outgoing.is_finished() {
                     if outgoing.closing {
                         self.pending.push_front(Message::Close(None));
                     }
                     self.outgoing = None;
                 }
-                Err(error) => return Poll::Ready(Err(self.fail(error))),
-            }
-        }
-        while !self.pending.is_empty() {
-            ready!(self.inner.poll_ready_unpin(cx))?;
-            self.inner
-                .start_send_unpin(self.pending.pop_front().unwrap())?;
+                record
+            } else {
+                self.pending.pop_front().unwrap()
+            };
+            self.inner.start_send_unpin(message)?;
         }
         Poll::Ready(Ok(()))
     }

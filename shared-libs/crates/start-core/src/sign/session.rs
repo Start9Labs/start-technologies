@@ -518,11 +518,8 @@ impl SessionCipher {
     }
 
     /// Authentication failure requires the caller to terminate the channel.
-    pub fn read_message(&mut self, ciphertext: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-        if ciphertext.len() < TAG_BYTES || output.len() < ciphertext.len() - TAG_BYTES {
-            return Err(invalid());
-        }
-        let (data, tag) = ciphertext.split_at(ciphertext.len() - TAG_BYTES);
+    pub(crate) fn open_record(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        let (data, tag) = ciphertext.split_last_chunk::<TAG_BYTES>().ok_or_else(invalid)?;
         let plaintext = decrypt_aead(
             Cipher::aes_256_gcm(),
             &*self.receive.key,
@@ -532,8 +529,17 @@ impl SessionCipher {
             tag,
         )
         .map_err(|_| invalid())?;
-        output[..plaintext.len()].copy_from_slice(&plaintext);
         self.receive.counter += 1;
+        Ok(plaintext)
+    }
+
+    /// Authentication failure requires the caller to terminate the channel.
+    pub fn read_message(&mut self, ciphertext: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+        if output.len() < ciphertext.len().saturating_sub(TAG_BYTES) {
+            return Err(invalid());
+        }
+        let plaintext = self.open_record(ciphertext)?;
+        output[..plaintext.len()].copy_from_slice(&plaintext);
         Ok(plaintext.len())
     }
 }
