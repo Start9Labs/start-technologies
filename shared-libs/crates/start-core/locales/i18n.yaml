@@ -6499,11 +6499,11 @@ help.arg.registry-name:
   pl_PL: "Nazwa rejestru"
 
 help.arg.registry-max-concurrent-dumps:
-  en_US: "Concurrent full dump permits outside /index/os; further subscribers that need one are refused after a short wait"
-  de_DE: "Gleichzeitige Freigaben für vollständige Index-Abzüge außerhalb von /index/os; weitere Abonnenten werden nach kurzer Wartezeit abgewiesen"
-  es_ES: "Permisos simultáneos para volcados completos fuera de /index/os; los demás suscriptores se rechazan tras una breve espera"
-  fr_FR: "Autorisations simultanées d'exports complets hors de /index/os ; les autres abonnés sont refusés après une courte attente"
-  pl_PL: "Liczba równoczesnych zezwoleń na pełne zrzuty poza /index/os; kolejni subskrybenci są odrzucani po krótkim oczekiwaniu"
+  en_US: "Concurrent full dump permits outside /index/os; further subscribers that need one are refused after a short wait (default 16)"
+  de_DE: "Gleichzeitige Freigaben für vollständige Index-Abzüge außerhalb von /index/os; weitere Abonnenten werden nach kurzer Wartezeit abgewiesen (Standard 16)"
+  es_ES: "Permisos simultáneos para volcados completos fuera de /index/os; los demás suscriptores se rechazan tras una breve espera (predeterminado 16)"
+  fr_FR: "Autorisations simultanées d'exports complets hors de /index/os ; les autres abonnés sont refusés après une courte attente (16 par défaut)"
+  pl_PL: "Liczba równoczesnych zezwoleń na pełne zrzuty poza /index/os; kolejni subskrybenci są odrzucani po krótkim oczekiwaniu (domyślnie 16)"
 
 help.arg.registry-mirror-of:
   en_US: "Registry URL to mirror; this registry's index becomes read-only"
