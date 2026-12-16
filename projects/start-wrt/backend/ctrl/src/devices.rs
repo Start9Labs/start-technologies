@@ -233,6 +233,12 @@ pub(crate) struct ArpEntry {
     pub(crate) state: String,
 }
 
+impl ArpEntry {
+    pub(crate) fn ipv4(&self) -> Option<&str> {
+        (!self.ip.contains(':')).then_some(self.ip.as_str())
+    }
+}
+
 pub(crate) struct DhcpLease {
     pub(crate) mac: String,
     pub(crate) ip: String,
@@ -1034,7 +1040,7 @@ fn non_wifi_probe_candidates(
     // Collect MACs that have any REACHABLE entry.
     let reachable_macs: std::collections::HashSet<&str> = arp_entries
         .iter()
-        .filter(|e| e.state == "REACHABLE" && !e.ip.contains(':'))
+        .filter(|e| e.state == "REACHABLE" && e.ipv4().is_some())
         .map(|e| e.mac.as_str())
         .collect();
 
@@ -1058,8 +1064,7 @@ fn non_wifi_probe_candidates(
             continue;
         }
         alive_non_wifi_macs.insert(entry.mac.clone());
-        // Only probe IPv4 (ping6 would add complexity).
-        if entry.ip.contains(':') {
+        if entry.ipv4().is_none() {
             continue;
         }
         has_ipv4.insert(entry.mac.clone());
@@ -1250,7 +1255,7 @@ fn live_ipv6_candidates<'a>(
 ) -> Vec<&'a str> {
     arp_list
         .iter()
-        .filter(|e| e.ip.contains(':'))
+        .filter(|e| e.ipv4().is_none())
         .filter(|e| match verified {
             None => true,
             Some(live) => e.state == "REACHABLE" || live.contains(&e.ip),
@@ -1269,78 +1274,48 @@ fn ipv6_confirmed_macs(
 ) -> std::collections::HashSet<String> {
     arp_entries
         .iter()
-        .filter(|e| e.ip.contains(':') && ipv6_only.contains(&e.mac))
+        .filter(|e| e.ipv4().is_none() && ipv6_only.contains(&e.mac))
         .filter(|e| e.state == "REACHABLE" || verified.is_some_and(|live| live.contains(&e.ip)))
         .map(|e| e.mac.clone())
         .collect()
 }
 
-/// Among a MAC's neighbor entries, the one most likely current. A device that
-/// moved to another VLAN leaves an entry under the same MAC on its old bridge.
-/// Ranking (lower = better):
-///   0  REACHABLE       — kernel-confirmed this poll
-///   1  probe-confirmed — its address is in `live`
-///   2  DELAY / PROBE   — kernel mid-resolution
-///   3  STALE
-///   4  anything else
-/// A probe-confirmed STALE entry outranks an unconfirmed DELAY one: a moved
-/// device's old entry is often DELAY while its live one is only STALE.
-/// Ties go to an entry on `learned_on` (see [`learned_bridge`]), then to
-/// kernel order.
-fn freshest_entry<'a>(
-    entries: impl IntoIterator<Item = &'a ArpEntry>,
-    live: &std::collections::HashSet<String>,
-    learned_on: Option<&str>,
-) -> Option<&'a ArpEntry> {
-    fn rank(e: &ArpEntry, live: &std::collections::HashSet<String>) -> u8 {
-        if e.state == "REACHABLE" {
-            0
-        } else if live.contains(&e.ip) {
-            1
-        } else if matches!(e.state.as_str(), "DELAY" | "PROBE") {
-            2
-        } else if e.state == "STALE" {
-            3
-        } else {
-            4
-        }
-    }
-    entries.into_iter().min_by_key(|e| {
-        (
-            rank(e, live),
-            learned_on.is_some_and(|bridge| e.interface != bridge),
-        )
-    })
-}
-
-/// The IPv4 neighbor entry most likely to be the device's current address,
-/// ranked as [`freshest_entry`] ranks them.
-///
-/// Residual window: if a just-roamed device still has a REACHABLE entry on its
-/// *old* bridge (not yet decayed), `non_wifi_probe_candidates` skips probing the
-/// new STALE entry, so the new IP is absent from `live_ipv4s` and the old
-/// REACHABLE entry wins (rank 0) until it ages to STALE — a few tens of seconds.
+/// The best IPv4 neighbor entry. An old REACHABLE entry can win until it ages.
 pub(crate) fn choose_ipv4_entry<'a>(
     arp_list: &[&'a ArpEntry],
     live_ipv4s: &std::collections::HashSet<String>,
     learned_on: Option<&str>,
 ) -> Option<&'a ArpEntry> {
-    freshest_entry(
-        arp_list.iter().copied().filter(|e| !e.ip.contains(':')),
+    placement_entry(
+        arp_list.iter().copied().filter(|e| e.ipv4().is_some()),
         live_ipv4s,
         learned_on,
     )
 }
 
-/// The neighbor entry on the bridge the device is on: its current IPv4 entry,
-/// else its freshest IPv6 one.
+/// The best neighbor for placement: IPv4 first, then reachability.
+/// Unanswered IPv6 probes rank with STALE entries.
+/// Ties favor the learned bridge, then kernel order.
 pub(crate) fn placement_entry<'a>(
-    arp_list: &[&'a ArpEntry],
+    entries: impl IntoIterator<Item = &'a ArpEntry>,
     live_ipv4s: &std::collections::HashSet<String>,
     learned_on: Option<&str>,
 ) -> Option<&'a ArpEntry> {
-    choose_ipv4_entry(arp_list, live_ipv4s, learned_on)
-        .or_else(|| freshest_entry(arp_list.iter().copied(), live_ipv4s, learned_on))
+    entries.into_iter().min_by_key(|e| {
+        let ipv4 = e.ipv4();
+        let reachability = match e.state.as_str() {
+            "REACHABLE" => 0,
+            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
+            "DELAY" | "PROBE" if ipv4.is_some() => 2,
+            "DELAY" | "PROBE" | "STALE" => 3,
+            _ => 4,
+        };
+        (
+            ipv4.is_none(),
+            reachability,
+            learned_on.is_some_and(|bridge| e.interface != bridge),
+        )
+    })
 }
 
 /// The bridge the device was last seen on: that of the VLAN the FDB learned
@@ -1372,17 +1347,11 @@ pub(crate) async fn live_device_vlan(mac: &str, networks: &[ProfileNetwork]) -> 
         .filter(|e| e.mac == mac)
         .collect();
     let live_ipv4s = verified_ipv4_neighbors(&arp).await;
-    let arp_list: Vec<&ArpEntry> = arp.iter().collect();
     let lease = leases.and_then(|mut l| l.remove(mac));
     let learned_on = learned_bridge(fdb.get(mac), lease.as_deref(), networks);
-    let chosen = choose_ipv4_entry(&arp_list, &live_ipv4s, learned_on);
-    let live_ipv4 = chosen.map(|e| e.ip.clone()).or(lease);
-    device_vlan(
-        placement_entry(&arp_list, &live_ipv4s, learned_on),
-        fdb.get(mac),
-        live_ipv4.as_deref(),
-        networks,
-    )
+    let placed = placement_entry(&arp, &live_ipv4s, learned_on);
+    let live_ipv4 = placed.and_then(ArpEntry::ipv4).or(lease.as_deref());
+    device_vlan(placed, fdb.get(mac), live_ipv4, networks)
 }
 
 fn device_vlan(
@@ -2065,16 +2034,15 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
             DeviceStatus::Offline
         };
 
-        // A reservation in the profile's subnet outranks the live address the
-        // device holds until its lease renews.
         let learned_on = learned_bridge(
             fdb_by_mac.get(mac),
             lease.map(|l| l.ip.as_str()),
             &profile_networks,
         );
-        let chosen_arp = choose_ipv4_entry(&arp_list, &live_ipv4s, learned_on);
-        let live_ipv4 = chosen_arp
-            .map(|e| e.ip.clone())
+        let placed = placement_entry(arp_list.iter().copied(), &live_ipv4s, learned_on);
+        let live_ipv4 = placed
+            .and_then(ArpEntry::ipv4)
+            .map(str::to_string)
             .or_else(|| lease.map(|l| l.ip.clone()));
         let reserved = reservations_by_mac
             .get(mac)
@@ -2086,7 +2054,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         let ipv6 = pick_ipv6(live_ipv6_candidates(&arp_list, live_ipv6s.as_ref()).into_iter());
 
         let vlan = device_vlan(
-            placement_entry(&arp_list, &live_ipv4s, learned_on),
+            placed,
             fdb_by_mac.get(mac),
             live_ipv4.as_deref(),
             &profile_networks,
@@ -4099,7 +4067,7 @@ config host 'host_aabbccddeeff_2'
             Some(20)
         );
         let v6 = arp("fe80::1", "br-lan.20", "STALE");
-        let placed = placement_entry(&[&v6], &std::collections::HashSet::new(), None);
+        let placed = placement_entry([&v6], &std::collections::HashSet::new(), None);
         assert_eq!(
             device_vlan(placed, None, Some("192.168.1.9"), &profile_networks()),
             Some(20)
@@ -4113,12 +4081,32 @@ config host 'host_aabbccddeeff_2'
         let fdb = fdb_entry(Some(1));
         let old = arp("fe80::1", "br-lan.20", "STALE");
         let current = arp("fe80::1", "br-lan.1", "REACHABLE");
-        let placed = placement_entry(&[&old, &current], &none, None);
+        let placed = placement_entry([&old, &current], &none, None);
         assert_eq!(device_vlan(placed, Some(&fdb), None, &networks), Some(1));
         let current = arp("fe80::1", "br-lan.1", "STALE");
         let learned_on = learned_bridge(Some(&fdb), None, &networks);
-        let placed = placement_entry(&[&old, &current], &none, learned_on);
+        let placed = placement_entry([&old, &current], &none, learned_on);
         assert_eq!(device_vlan(placed, Some(&fdb), None, &networks), Some(1));
+    }
+
+    #[test]
+    fn placement_keeps_the_learned_bridge_during_an_old_ipv6_probe() {
+        let current = arp("fe80::1", "br-lan.1", "STALE");
+        let none = std::collections::HashSet::new();
+        for state in ["DELAY", "PROBE"] {
+            let old = arp("fd20::1", "br-lan.20", state);
+            let placed = placement_entry([&current, &old], &none, Some("br-lan.1"));
+            assert_eq!(placed.map(|e| e.interface.as_str()), Some("br-lan.1"));
+        }
+    }
+
+    #[test]
+    fn placement_preserves_ipv4_preference() {
+        let ipv6 = arp("fe80::1", "br-lan.20", "REACHABLE");
+        let ipv4 = arp("192.168.1.2", "br-lan.1", "STALE");
+        let none = std::collections::HashSet::new();
+        let placed = placement_entry([&ipv6, &ipv4], &none, Some("br-lan.20"));
+        assert_eq!(placed.and_then(ArpEntry::ipv4), Some("192.168.1.2"));
     }
 
     #[test]

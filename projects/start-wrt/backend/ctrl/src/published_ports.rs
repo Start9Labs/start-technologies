@@ -1800,7 +1800,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
             mac.clone(),
             entries
                 .iter()
-                .filter(|entry| entry.ip.contains(':'))
+                .filter(|entry| entry.ipv4().is_none())
                 .map(|entry| (entry.ip.clone(), entry.interface.clone()))
                 .collect(),
         );
@@ -1862,8 +1862,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
     result
 }
 
-/// `learned_on` breaks a tie between equally ranked entries, as in
-/// [`devices::placement_entry`].
+/// The IPv4 lookup includes non-LAN neighbors.
 fn neighbor_ipv4_and_interface(
     entries: &[&devices::ArpEntry],
     live_ipv4s: &HashSet<String>,
@@ -1871,12 +1870,11 @@ fn neighbor_ipv4_and_interface(
 ) -> (Option<String>, Option<String>) {
     let ipv4 =
         devices::choose_ipv4_entry(entries, live_ipv4s, learned_on).map(|entry| entry.ip.clone());
-    let lan_entries: Vec<&devices::ArpEntry> = entries
+    let lan_entries = entries
         .iter()
         .copied()
-        .filter(|entry| entry.interface.starts_with("br-lan"))
-        .collect();
-    let interface = devices::placement_entry(&lan_entries, live_ipv4s, learned_on)
+        .filter(|entry| entry.interface.starts_with("br-lan"));
+    let interface = devices::placement_entry(lan_entries, live_ipv4s, learned_on)
         .map(|entry| entry.interface.clone());
     (ipv4, interface)
 }
