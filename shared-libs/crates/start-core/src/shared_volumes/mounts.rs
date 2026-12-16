@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::disk::mount::filesystem::idmapped::IdMap;
+#[cfg(target_os = "linux")]
+use crate::disk::mount::filesystem::syscall::mount_id;
 use crate::disk::mount::filesystem::syscall::{
     DetachedMount, MountNamespace, open_beneath, open_beneath_entry, open_tree_attr_idmap_fd,
     open_tree_clone_fd, same_mount, unmount_fd, userns_fd_from_idmap,
@@ -78,7 +82,7 @@ impl AttachedMount {
         self.namespace.run(|| unmount_fd(self.mount.as_fd()))
     }
 
-    /// Releases the handle and leaves the mount attached.
+    /// Disables detachment on drop.
     fn leave(&mut self) {
         self.detach_on_drop = false;
     }
@@ -289,6 +293,7 @@ struct StagingRoot {
 /// over it, which only teardown of the namespace's use of the target may do.
 /// Dropping a slot ends its leases and leaves a slot holding a hidden layer attached.
 struct MountSlot {
+    subcontainer: Option<Guid>,
     placeholder: AttachedMount,
     hidden: Option<DataLayer>,
     data: Option<DataLayer>,
@@ -318,6 +323,28 @@ impl MountSlot {
             .as_ref()
             .or(self.hidden.as_ref())
             .map_or(&self.placeholder, |layer| &layer.target)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_detached(&self, mounted: &BTreeSet<u64>) -> Result<bool, Error> {
+        let layers = [&self.data, &self.hidden]
+            .into_iter()
+            .flatten()
+            .map(|layer| &layer.target);
+        for mount in std::iter::once(&self.placeholder).chain(layers) {
+            if mounted.contains(&mount_id(mount.mount.as_fd())?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn release_detached(mut self, unretired: &mut Vec<Unretired>) {
+        self.placeholder.leave();
+        for layer in [self.data.take(), self.hidden.take()].into_iter().flatten() {
+            layer.release(unretired).await;
+        }
     }
 
     /// Detaches the visible data layer, exposing the placeholder.
@@ -459,13 +486,6 @@ impl MountSlot {
     }
 }
 
-fn attachment_superseded() -> Error {
-    Error::new(
-        eyre!("{}", t!("shared-volumes.attachment-superseded")),
-        ErrorKind::InvalidRequest,
-    )
-}
-
 fn rejected_mount_retained() -> Error {
     Error::new(
         eyre!("{}", t!("shared-volumes.rejected-mount-retained")),
@@ -548,8 +568,20 @@ impl DataLayer {
 #[derive(Debug)]
 pub(crate) struct Unplaced {
     pub(crate) error: Error,
-    /// Whether the mount the previous attachment described was detached.
+    /// Whether the previous attachment is no longer current.
     pub(crate) removed: bool,
+}
+
+impl Unplaced {
+    fn superseded() -> Self {
+        Self {
+            error: Error::new(
+                eyre!("{}", t!("shared-volumes.attachment-superseded")),
+                ErrorKind::InvalidRequest,
+            ),
+            removed: true,
+        }
+    }
 }
 
 impl From<Error> for Unplaced {
@@ -837,7 +869,8 @@ pub(crate) fn require_descendant(root: BorrowedFd, target: BorrowedFd) -> Result
 #[derive(Default)]
 pub struct SharedVolumeMounts {
     blocked: bool,
-    slots: BTreeMap<(Option<Guid>, PathBuf), MountSlot>,
+    /// Keyed by the resolved service-relative target, independent of its subcontainer owner.
+    slots: BTreeMap<PathBuf, MountSlot>,
     /// Stages whose bind failed to detach; retried by revocation and teardown.
     unretired: Vec<Unretired>,
     root: Option<StagingRoot>,
@@ -906,7 +939,7 @@ impl SharedVolumeMounts {
     /// Returns what the placement left visible.
     /// An absent target of unknown kind gets no placeholder.
     /// A mountpoint holding a hidden layer refuses every change until teardown.
-    /// A lease to replace proceeds only while it holds, and is removed otherwise.
+    /// Re-placement requires the leased mount to remain at the resolved target.
     /// Callers hold the subcontainer lifetime and, for shared mounts, the management gate.
     pub(crate) async fn place(
         &mut self,
@@ -922,7 +955,7 @@ impl SharedVolumeMounts {
         if !matches!(layer, Some(Layer::PackageData { .. })) {
             self.check_allowed()?;
         }
-        let key = (guid.cloned(), confined_relative(location)?);
+        let key = container_root.join(confined_relative(location)?);
         if let Some(lease) = replacing {
             let current = self
                 .slots
@@ -930,10 +963,7 @@ impl SharedVolumeMounts {
                 .and_then(|slot| slot.data.as_ref())
                 .is_some_and(|data| data.lease.is(lease));
             if !current || !self.holds(lease) {
-                return Err(Unplaced {
-                    error: attachment_superseded(),
-                    removed: true,
-                });
+                return Err(Unplaced::superseded());
             }
         }
         if self
@@ -944,15 +974,18 @@ impl SharedVolumeMounts {
             return Err(rejected_mount_retained().into());
         }
         let target = Target::open(service_root, container_root, location)?;
+        let reuse = match (self.slots.get(&key), target.entry.as_ref()) {
+            (Some(slot), Some(entry)) => same_mount(slot.top().mount.as_fd(), entry.as_fd())?,
+            _ => false,
+        };
+        if replacing.is_some() && !reuse {
+            return Err(Unplaced::superseded());
+        }
         let Some(directory) = target_kind(kind, target.kind()?)? else {
             self.retire_slot(&key).await?;
             return Ok(Placed::default());
         };
         let destination = target.into_entry(directory)?;
-        let reuse = match self.slots.get(&key) {
-            Some(slot) => same_mount(slot.top().mount.as_fd(), destination.as_fd())?,
-            None => false,
-        };
         let placeholder = if reuse {
             None
         } else {
@@ -980,8 +1013,15 @@ impl SharedVolumeMounts {
                 slot.switch(prepared, namespace, &mut self.unretired).await
             }
             Some(placeholder) => {
-                self.install(key.clone(), destination, placeholder, prepared, namespace)
-                    .await
+                self.install(
+                    key.clone(),
+                    guid.cloned(),
+                    destination,
+                    placeholder,
+                    prepared,
+                    namespace,
+                )
+                .await
             }
         };
         if matches!(placed, Ok(()) | Err(Unplaced { removed: true, .. })) {
@@ -1080,7 +1120,8 @@ impl SharedVolumeMounts {
     /// Installs a new slot at the destination, retiring any stale slot for the key.
     async fn install(
         &mut self,
-        key: (Option<Guid>, PathBuf),
+        key: PathBuf,
+        subcontainer: Option<Guid>,
         destination: OwnedFd,
         placeholder: DetachedMount,
         prepared: Option<PreparedLayer>,
@@ -1107,6 +1148,7 @@ impl SharedVolumeMounts {
             }
         };
         let mut slot = MountSlot {
+            subcontainer,
             placeholder,
             hidden: None,
             data: None,
@@ -1129,7 +1171,7 @@ impl SharedVolumeMounts {
 
     /// Retires a slot in the live namespace; one holding a hidden layer is refused.
     /// Keeps a partially detached slot for retry. False when no slot existed.
-    async fn retire_slot(&mut self, key: &(Option<Guid>, PathBuf)) -> Result<bool, Unplaced> {
+    async fn retire_slot(&mut self, key: &Path) -> Result<bool, Unplaced> {
         if self
             .slots
             .get(key)
@@ -1140,8 +1182,8 @@ impl SharedVolumeMounts {
         self.teardown_slot(key).await
     }
 
-    /// Retires a slot whose namespace no longer uses the target, hidden layer included.
-    async fn teardown_slot(&mut self, key: &(Option<Guid>, PathBuf)) -> Result<bool, Unplaced> {
+    /// The caller must ensure any covered slot is no longer reachable.
+    async fn teardown_slot(&mut self, key: &Path) -> Result<bool, Unplaced> {
         let Some(slot) = self.slots.remove(key) else {
             return Ok(false);
         };
@@ -1154,26 +1196,25 @@ impl SharedVolumeMounts {
             self.end_nested_leases(key);
         }
         if let Err((slot, unplaced)) = retired {
-            self.slots.insert(key.clone(), slot);
+            self.slots.insert(key.to_owned(), slot);
             return Err(unplaced);
         }
         Ok(true)
     }
 
-    /// Ends the leases of slots below a mountpoint whose mounts changed, which detached or covered them.
-    fn end_nested_leases(&self, (guid, mountpoint): &(Option<Guid>, PathBuf)) {
-        for ((container, path), slot) in &self.slots {
-            if container == guid && path != mountpoint && path.starts_with(mountpoint) {
+    fn end_nested_leases(&self, mountpoint: &Path) {
+        for (path, slot) in &self.slots {
+            if path.as_path() != mountpoint && path.starts_with(mountpoint) {
                 slot.end_leases();
             }
         }
     }
 
-    fn subcontainer_keys(&self, guid: &Guid) -> Vec<(Option<Guid>, PathBuf)> {
+    fn subcontainer_keys(&self, guid: &Guid) -> Vec<PathBuf> {
         self.slots
-            .keys()
-            .filter(|(container, _)| container.as_ref() == Some(guid))
-            .cloned()
+            .iter()
+            .filter(|(_, slot)| slot.subcontainer.as_ref() == Some(guid))
+            .map(|(path, _)| path.clone())
             .collect()
     }
 
@@ -1191,10 +1232,43 @@ impl SharedVolumeMounts {
         errors.into_result()
     }
 
-    /// Retires a subcontainer's slots, covered ones included.
-    /// The caller must first detach the subcontainer's root, which takes every slot beneath it.
-    pub async fn release_subcontainer(&mut self, guid: &Guid) -> Result<(), Error> {
-        self.teardown_slots(self.subcontainer_keys(guid)).await
+    /// Covered stacks leave tracking only after disappearing from the service's mount table.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn release_subcontainer(
+        &mut self,
+        guid: &Guid,
+        pid: u32,
+    ) -> Result<(), Error> {
+        let keys = self.subcontainer_keys(guid);
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mountinfo = tokio::fs::read(format!("/proc/{pid}/mountinfo")).await?;
+        let mounted = String::from_utf8_lossy(&mountinfo)
+            .lines()
+            .map(|line| {
+                line.split_ascii_whitespace()
+                    .next()
+                    .or_not_found("mount ID")?
+                    .parse()
+                    .with_kind(ErrorKind::Filesystem)
+            })
+            .collect::<Result<BTreeSet<u64>, Error>>()?;
+        let mut errors = ErrorCollection::new();
+        for key in keys {
+            if errors.handle(self.slots[&key].is_detached(&mounted)) == Some(true) {
+                if let Some(slot) = self.slots.remove(&key) {
+                    slot.release_detached(&mut self.unretired).await;
+                }
+            }
+        }
+        errors.handle(self.remove_subcontainer(guid).await);
+        errors.into_result()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) async fn release_subcontainer(&mut self, guid: &Guid, _: u32) -> Result<(), Error> {
+        self.remove_subcontainer(guid).await
     }
 
     /// Success requires incompatible targets and stages to be detached.
@@ -1246,7 +1320,7 @@ impl SharedVolumeMounts {
         errors.into_result()
     }
 
-    async fn teardown_slots(&mut self, keys: Vec<(Option<Guid>, PathBuf)>) -> Result<(), Error> {
+    async fn teardown_slots(&mut self, keys: Vec<PathBuf>) -> Result<(), Error> {
         let mut errors = ErrorCollection::new();
         for key in keys {
             errors.handle(

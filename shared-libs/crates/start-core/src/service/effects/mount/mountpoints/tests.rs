@@ -388,7 +388,7 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
     use std::os::fd::AsFd;
     let dir = tempfile::tempdir().unwrap();
     let guid = Guid::new();
-    let rel = PathBuf::from("media/startos/subcontainers").join(guid.as_ref());
+    let rel = Path::new(SUBCONTAINERS_DIR).join(guid.as_ref());
     let subroot = aliased_root(&dir.path().join(&rel));
     let root = open_beneath(dir.path(), Path::new("")).unwrap();
     let subcontainers = [(&guid, rel.as_path())];
@@ -409,9 +409,13 @@ fn a_service_root_mountpoint_inside_a_subcontainer_is_owned_by_it() {
         .unwrap(),
         expected
     );
-    assert_eq!(
-        owner_key(root.as_fd(), subcontainers, None, &rel).unwrap(),
-        (None, rel.clone())
+    std::os::unix::fs::symlink(&rel, dir.path().join("alias")).unwrap();
+    for mountpoint in [rel.as_path(), Path::new("alias")] {
+        assert!(owner_key(root.as_fd(), subcontainers, None, mountpoint).is_err());
+        assert!(owner_key(root.as_fd(), [], None, mountpoint).is_err());
+    }
+    assert!(
+        owner_key(subroot.as_fd(), subcontainers, Some(guid.clone()), Path::new("/")).is_err()
     );
     assert_eq!(
         owner_key(

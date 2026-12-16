@@ -55,52 +55,43 @@ pub async fn destroy_subcontainer_fs(
 ) -> Result<(), Error> {
     let context = context.deref()?;
     let container = &context.seed.persistent_container;
+    let container_init = container
+        .lxc_container
+        .get()
+        .or_not_found("lxc container")?
+        .pid()
+        .await?;
     let subcontainer = container.subcontainers.lock().await.remove(&guid);
-    #[cfg(target_os = "linux")]
-    let subcontainer = if let Some(subcontainer) = subcontainer {
-        let container_init = container
-            .lxc_container
-            .get()
-            .or_not_found("lxc container")?
-            .pid()
-            .await?;
-        Some(
-            tokio::task::spawn_blocking(move || {
-                let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
-                    .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
-                sync::kill_init(
-                    std::os::fd::AsFd::as_fd(&owner),
-                    subcontainer.attached.path(),
-                )?;
-                Ok::<_, Error>(subcontainer)
-            })
-            .await
-            .with_kind(ErrorKind::Unknown)??,
-        )
-    } else {
-        None
-    };
     container.mountpoints.remove_subcontainer(&guid).await;
-    let Some(subcontainer) = subcontainer else {
-        return container
+    let mut errors = ErrorCollection::new();
+    if let Some(subcontainer) = subcontainer {
+        #[cfg(target_os = "linux")]
+        let subcontainer = tokio::task::spawn_blocking(move || {
+            let owner = std::fs::File::open(format!("/proc/{container_init}/ns/pid"))
+                .with_ctx(|_| (ErrorKind::Filesystem, "open container pid namespace"))?;
+            sync::kill_init(
+                std::os::fd::AsFd::as_fd(&owner),
+                subcontainer.attached.path(),
+            )?;
+            Ok::<_, Error>(subcontainer)
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)??;
+        errors.handle(subcontainer.unmount().await);
+    }
+    errors.handle(
+        container
             .shared_volumes
             .lock()
             .await
-            .remove_subcontainer(&guid)
-            .await;
-    };
-    let mut errors = ErrorCollection::new();
-    let unmounted = subcontainer.unmount().await;
-    let mut mounts = container.shared_volumes.lock().await;
-    errors.handle(if unmounted.is_ok() {
-        mounts.release_subcontainer(&guid).await
-    } else {
-        mounts.remove_subcontainer(&guid).await
-    });
-    errors.handle(unmounted);
+            .release_subcontainer(&guid, container_init)
+            .await,
+    );
     errors.into_result()
 }
 
+/// Directory reserved for subcontainer roots, relative to the service root.
+pub(crate) const SUBCONTAINERS_DIR: &str = "media/startos/subcontainers";
 const OVERLAY_WORK_DIR: &str = ".startos-overlay-work";
 
 /// A path within one of the package's own volumes.
@@ -353,7 +344,7 @@ pub async fn create_subcontainer_fs(
         })?;
         let container_guid = &lxc_container.guid;
         let rootfs = confined_fs::Dir::open(lxc_container.rootfs_dir())?;
-        let rel = Path::new("media/startos/subcontainers").join(guid.as_ref());
+        let rel = Path::new(SUBCONTAINERS_DIR).join(guid.as_ref());
         let container_mountpoint = Path::new("/").join(&rel);
         tracing::info!("Mounting overlay {guid} for {image_id}");
 

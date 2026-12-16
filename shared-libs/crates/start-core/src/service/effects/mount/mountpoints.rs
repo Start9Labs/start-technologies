@@ -10,9 +10,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[cfg(target_os = "linux")]
 use super::place::{fd_path, resolve};
-use super::{MountPlacement, MountResult, MountUnavailableReason};
+use super::{MountPlacement, MountResult, MountUnavailableReason, invalid_mount_location};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::service::effects::subcontainer::SUBCONTAINERS_DIR;
 use crate::shared_volumes::mounts::{
     LayerLease, Placed, SharedVolumeMounts, Unplaced, confined_relative,
 };
@@ -21,9 +22,7 @@ use crate::util::io::ReplacementWatch;
 /// A subcontainer, or the service container root, and a resolved mountpoint.
 pub(crate) type MountKey = (Option<Guid>, PathBuf);
 
-/// The key of the destination a mountpoint resolves to beneath its root in the service view.
-/// Every in-root alias of one target shares its key.
-/// A service-root destination strictly inside a subcontainer belongs to that subcontainer.
+/// In-root aliases share a key. Subcontainer roots are not mount targets.
 pub(crate) fn owner_key<'a>(
     root: BorrowedFd,
     subcontainers: impl IntoIterator<Item = (&'a Guid, &'a Path)>,
@@ -31,14 +30,18 @@ pub(crate) fn owner_key<'a>(
     mountpoint: &Path,
 ) -> Result<MountKey, Error> {
     let mountpoint = resolve(root, &confined_relative(mountpoint)?)?;
+    if mountpoint.as_os_str().is_empty() {
+        return Err(invalid_mount_location());
+    }
     if subcontainer.is_some() {
         return Ok((subcontainer, mountpoint));
     }
+    if mountpoint.parent() == Some(Path::new(SUBCONTAINERS_DIR)) {
+        return Err(invalid_mount_location());
+    }
     for (guid, rel) in subcontainers {
         if let Ok(inner) = mountpoint.strip_prefix(rel) {
-            if !inner.as_os_str().is_empty() {
-                return Ok((Some(guid.clone()), inner.to_owned()));
-            }
+            return Ok((Some(guid.clone()), inner.to_owned()));
         }
     }
     Ok((None, mountpoint))

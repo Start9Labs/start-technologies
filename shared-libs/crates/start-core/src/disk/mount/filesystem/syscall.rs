@@ -342,7 +342,8 @@ pub fn unmount_fd(mount: BorrowedFd) -> Result<(), Error> {
     check(raw as i64, "umount fd")
 }
 
-fn mount_id(fd: BorrowedFd) -> Result<u64, Error> {
+/// The mountinfo ID, pinned for the descriptor's lifetime.
+pub(crate) fn mount_id(fd: BorrowedFd) -> Result<u64, Error> {
     let empty = cstr_str("")?;
     let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
     check(

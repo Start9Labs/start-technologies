@@ -239,7 +239,7 @@ fn mounts_here(path: &Path) -> usize {
 
 /// Whether a slot has visible data, and how many layers it hides beneath it.
 fn tracked(mounts: &SharedVolumeMounts, location: &str) -> (bool, usize) {
-    let slot = &mounts.slots[&(None, PathBuf::from(location))];
+    let slot = &mounts.slots[Path::new(location)];
     (slot.data.is_some(), usize::from(slot.hidden.is_some()))
 }
 
@@ -327,7 +327,7 @@ async fn a_replacement_that_fails_to_prepare_or_attach_leaves_the_previous_mount
     assert_eq!(mounts_here(&rootfs.join("shared")), 2);
     assert_eq!(tracked(&mounts, "shared"), (true, 0));
     assert!(
-        mounts.slots[&(None, PathBuf::from("shared"))]
+        mounts.slots[Path::new("shared")]
             .data
             .as_ref()
             .unwrap()
@@ -430,7 +430,7 @@ async fn a_replacement_that_cannot_detach_its_predecessor_is_not_committed() {
     assert_eq!(read().unwrap(), "package");
     assert_eq!(tracked(&mounts, "data"), (true, 1));
     assert_eq!(mounts_here(&target), 3);
-    let slot = &mounts.slots[&key];
+    let slot = &mounts.slots[&key.1];
     assert!(slot.data.as_ref().unwrap().shared.is_none());
     assert_eq!(
         slot.hidden.as_ref().unwrap().shared.as_ref().unwrap().id,
@@ -454,7 +454,7 @@ async fn a_replacement_that_cannot_detach_its_predecessor_is_not_committed() {
             .is_err()
     );
     assert!(mounts.reconcile_grant(&id, None).await.is_err());
-    let hidden = mounts.slots[&key].hidden.as_ref().unwrap();
+    let hidden = mounts.slots[&key.1].hidden.as_ref().unwrap();
     let grant = hidden.shared.as_ref().unwrap();
     assert_eq!(grant.id, id);
     assert!(grant.staged.is_none());
@@ -579,22 +579,20 @@ async fn a_covered_subcontainer_slot_waits_for_its_root_to_detach() {
     .await;
 
     assert!(mounts.remove_subcontainer(&guid).await.is_err());
+    let pid = std::process::id();
+    assert!(mounts.release_subcontainer(&guid, pid).await.is_err());
     assert_eq!(
         std::fs::read_to_string(target.join("sentinel")).unwrap(),
         "visible"
     );
     assert_eq!(mounts_here(&target), 3);
-    assert!(
-        mounts
-            .slots
-            .contains_key(&(Some(guid.clone()), "data".into()))
-    );
+    assert!(mounts.slots.contains_key(Path::new("subcontainer/data")));
 
     assert!(run(std::process::Command::new("umount")
         .arg("--lazy")
         .arg(&subroot)));
     assert_eq!(mounts_here(&target), 0);
-    mounts.release_subcontainer(&guid).await.unwrap();
+    mounts.release_subcontainer(&guid, pid).await.unwrap();
     assert!(mounts.slots.is_empty());
     mounts.teardown().await.unwrap();
 }
@@ -625,18 +623,32 @@ async fn place_package(
 #[ignore = "requires root + mount privileges"]
 async fn changing_a_directory_mount_ends_the_leases_of_mounts_inside_it() {
     let outer = tempfile::tempdir().unwrap();
-    std::fs::create_dir(outer.path().join("nested")).unwrap();
+    std::fs::create_dir_all(outer.path().join("subcontainer/nested")).unwrap();
     let inner = tempfile::tempdir().unwrap();
     std::fs::write(inner.path().join("sentinel"), "inner").unwrap();
     let rootfs = tempfile::tempdir().unwrap();
     let rootfs = std::fs::canonicalize(rootfs.path()).unwrap();
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
     let parent = place_package(&mut mounts, &rootfs, "data", outer.path()).await;
-    let nested = place_package(&mut mounts, &rootfs, "data/nested", inner.path()).await;
+    let nested = mounts
+        .place(
+            Some(&Guid::new()),
+            Path::new("nested"),
+            &rootfs,
+            Path::new("data/subcontainer"),
+            Some(true),
+            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
+            Some(package_layer(inner.path())),
+            None,
+        )
+        .await
+        .unwrap()
+        .lease
+        .unwrap();
     let sibling = place_package(&mut mounts, &rootfs, "database", inner.path()).await;
     assert!(mounts.holds(&nested));
     assert_eq!(
-        std::fs::read_to_string(rootfs.join("data/nested/sentinel")).unwrap(),
+        std::fs::read_to_string(rootfs.join("data/subcontainer/nested/sentinel")).unwrap(),
         "inner"
     );
 
@@ -645,9 +657,9 @@ async fn changing_a_directory_mount_ends_the_leases_of_mounts_inside_it() {
     assert!(mounts.holds(&replaced));
     assert!(!mounts.holds(&nested));
     assert!(mounts.holds(&sibling));
-    assert!(std::fs::read_to_string(rootfs.join("data/nested/sentinel")).is_err());
+    assert!(std::fs::read_to_string(rootfs.join("data/subcontainer/nested/sentinel")).is_err());
 
-    let nested = place_package(&mut mounts, &rootfs, "data/nested", inner.path()).await;
+    let nested = place_package(&mut mounts, &rootfs, "data/subcontainer/nested", inner.path()).await;
     place_in_host_root(&mut mounts, &rootfs, "data", Some(true), None)
         .await
         .unwrap();
@@ -803,7 +815,7 @@ async fn revocation_ends_the_attachment_and_reports_stage_detach_failure() {
         .unwrap()
         .mounted_attachment();
     assert!(mountpoints.refresh(&key, &attachment).await.unwrap());
-    let stage = mounts.slots[&key]
+    let stage = mounts.slots[&key.1]
         .data
         .as_ref()
         .unwrap()
@@ -845,7 +857,7 @@ async fn a_stale_slot_keeps_its_identity_until_it_is_removed() {
     let key = (None, PathBuf::from("parent/data"));
     let moved = rootfs.join("moved/data");
 
-    place_in_host_root(
+    let lease = place_in_host_root(
         &mut mounts,
         &rootfs,
         "parent/data",
@@ -853,11 +865,29 @@ async fn a_stale_slot_keeps_its_identity_until_it_is_removed() {
         Some(package_layer(package.path())),
     )
     .await
+    .unwrap()
+    .lease
     .unwrap();
     let visible =
         watched_attachment(&mountpoints, "parent/data", &package.path().join("config")).await;
     std::fs::rename(rootfs.join("parent"), rootfs.join("moved")).unwrap();
     std::fs::create_dir_all(rootfs.join("parent/data")).unwrap();
+
+    let refresh = mounts
+        .place(
+            None,
+            Path::new("parent/data"),
+            &rootfs,
+            Path::new(""),
+            Some(true),
+            Arc::new(MountNamespace::for_process(std::process::id()).unwrap()),
+            Some(package_layer(package.path())),
+            Some(&lease),
+        )
+        .await;
+    assert!(matches!(refresh, Err(Unplaced { removed: true, .. })));
+    assert_eq!(mounts_here(&rootfs.join("parent/data")), 0);
+    assert_eq!(mounts_here(&moved), 2);
 
     FAIL_LAYER_DETACH.set(true);
     let placed = place_in_host_root(
@@ -873,7 +903,7 @@ async fn a_stale_slot_keeps_its_identity_until_it_is_removed() {
     assert!(settle(&mountpoints, "parent/data", placed).await.is_err());
     assert!(mountpoints.refresh(&key, &visible).await.unwrap());
     assert_eq!(mounts_here(&moved), 2);
-    assert!(mounts.slots.contains_key(&key));
+    assert!(mounts.slots.contains_key(&key.1));
 
     FAIL_PLACEHOLDER_DETACH.set(true);
     let placed = place_in_host_root(
@@ -889,7 +919,7 @@ async fn a_stale_slot_keeps_its_identity_until_it_is_removed() {
     assert!(settle(&mountpoints, "parent/data", placed).await.is_err());
     assert!(!mountpoints.refresh(&key, &visible).await.unwrap());
     assert_eq!(mounts_here(&moved), 1);
-    assert!(mounts.slots.contains_key(&key));
+    assert!(mounts.slots.contains_key(&key.1));
 
     FAIL_LAYER_ATTACH.set(true);
     let placed = place_in_host_root(
@@ -920,7 +950,7 @@ async fn failed_revocation_and_subcontainer_cleanup_keep_the_layer_for_retry() {
     let mut mounts = SharedVolumeMounts::new(&rootfs).await.unwrap();
     let target = rootfs.join("data");
     let guid = Guid::new();
-    let key = (Some(guid.clone()), PathBuf::from("data"));
+    let key = Path::new("data");
     let data = shared_data(&shared).await;
     let id = data.id.clone();
     mounts
@@ -942,10 +972,10 @@ async fn failed_revocation_and_subcontainer_cleanup_keep_the_layer_for_retry() {
     FAIL_LAYER_DETACH.set(false);
     assert!(revoked.is_err());
     assert!(removed.is_err());
-    assert!(mounts.slots[&key].data.is_some());
+    assert!(mounts.slots[key].data.is_some());
     assert_eq!(mounts_here(&target), 2);
     mounts.reconcile_grant(&id, None).await.unwrap();
-    assert!(mounts.slots[&key].data.is_none());
+    assert!(mounts.slots[key].data.is_none());
     assert_eq!(mounts_here(&target), 1);
     mounts.remove_subcontainer(&guid).await.unwrap();
     mounts.remove_subcontainer(&guid).await.unwrap();
@@ -1388,12 +1418,7 @@ async fn package_data_lands_in_the_service_view_under_a_namespace_local_mount() 
         .await
         .unwrap();
     assert_eq!(mounts_in(pid, &target), 2);
-    assert!(
-        mounts
-            .retire_slot(&(None, location.to_owned()))
-            .await
-            .unwrap()
-    );
+    assert!(mounts.retire_slot(location).await.unwrap());
     assert_eq!(mounts_in(pid, &target), 0);
     assert!(std::fs::symlink_metadata(&sentinel).is_err());
 
