@@ -36,12 +36,16 @@ pub(crate) async fn isolated_test(name: &str) -> bool {
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return false;
     }
-    tokio::process::Command::new(std::env::current_exe().unwrap())
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, name)
         .invoke(ErrorKind::Filesystem)
         .await
         .unwrap();
+    assert!(
+        String::from_utf8_lossy(&output).contains("test result: ok. 1 passed;"),
+        "isolated test {name} did not run exactly once"
+    );
     true
 }
 
