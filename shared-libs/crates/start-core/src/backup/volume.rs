@@ -46,7 +46,8 @@ enum Owners {
 
 /// Preserves symlinks, hard links, permissions, times, ACLs and xattrs, and owners as requested.
 /// CIFS metadata fidelity is limited by what the mounted source exposes.
-/// Unchanged files share inodes with the link base.
+/// Reuse treats matching size and nanosecond mtime as identical contents.
+/// Reuse can retain hard links the source split.
 async fn copy_folder(
     source: &Path,
     destination: &Path,

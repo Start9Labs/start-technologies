@@ -17,7 +17,9 @@ Back up your server's services and shared volumes to a backup target, review pas
 
 1. Select [shared volumes](shared-volumes.md) independently of services. A service backup excludes its attached volume contents; an unavailable volume source fails that volume's item without preventing unrelated service backups.
 
-1. Each backup updates the current state on its target. A volume's first backup to a target copies its entire backing folder; later backups copy only the files that changed and share the rest with the previous successful copy, which is retained until its replacement has been saved. A volume containing symbolic links is copied in full each time. Keep backups on multiple targets for protection against loss of a drive or network share.
+1. StartOS keeps a volume's previous successful backup on a target until its replacement is saved. A repeat backup can reuse files when their size, modification time (to the nanosecond), and other preserved attributes match. A same-size edit that preserves the modification time can be missed. If the source splits a hard link and both paths still match the previous backup, the restored paths may still be linked.
+
+   StartOS makes a full copy when it has no previous copy on that target or when the previous copy contains symbolic links. Keep backups on multiple targets for protection against loss of a drive or network share.
 
 1. A backup keeps each service image for the server's architecture (x86, ARM, or RISC-V). On another architecture, StartOS restores that image under emulation. Reinstall or update the service from the marketplace after the restore so StartOS can select its package for the new server architecture, including a native image where available.
 
