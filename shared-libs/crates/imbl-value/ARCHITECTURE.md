@@ -48,7 +48,8 @@ so consumers don't need to add those crates themselves.
   and arbitrary `Serialize`/`Deserialize` types.
 - **`ser.rs` / `de.rs`** implement (de)serialization for `Value` by hand rather than deferring to
   `serde_json`. `ser.rs` also defines a custom `Serializer` that drives the `T -> Value` conversion behind
-  `to_value`; `de.rs` defines the visitors that build a `Value` from any deserializer.
+  `to_value`, which takes a `Value` nested anywhere in its input by reference count instead of copying
+  it; `de.rs` defines the visitors that build a `Value` from any deserializer.
 - **`from.rs`** carries the cheap, infallible conversions: `serde_json::Value` ↔ `Value`, and
   slices/arrays/`&str` → `Value`.
 - **`index.rs`** implements indexing (`value["key"]`, `value[0]`) via a private `Index` trait, with

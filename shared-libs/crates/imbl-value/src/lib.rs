@@ -967,3 +967,43 @@ fn test_serialize_loop() {
 
     assert_eq!(value["f"]["h"].as_str().unwrap(), "i");
 }
+
+#[test]
+fn to_value_shares_embedded_values() {
+    struct Wrapper<'a> {
+        value: &'a Value,
+        list: Vec<Value>,
+    }
+    impl Serialize for Wrapper<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+            let mut s = serializer.serialize_struct("Wrapper", 3)?;
+            s.serialize_field("id", &1)?;
+            s.serialize_field("value", self.value)?;
+            s.serialize_field("list", &self.list)?;
+            s.end()
+        }
+    }
+    let value = json!({ "big": { "nested": [1, 2, 3] } });
+    let wrapped = to_value(&Wrapper {
+        value: &value,
+        list: vec![value.clone()],
+    })
+    .unwrap();
+    let (Value::Object(a), Value::Object(b), Value::Object(c)) =
+        (&value, &wrapped["value"], &wrapped["list"][0])
+    else {
+        panic!("expected objects");
+    };
+    assert!(a.ptr_eq(b) && a.ptr_eq(c));
+    assert_eq!(wrapped["id"], json!(1));
+    assert_eq!(to_value(&value).unwrap(), value);
+    assert_eq!(
+        serde_json::to_value(&value).unwrap(),
+        serde_json::json!({ "big": { "nested": [1, 2, 3] } })
+    );
+    assert_eq!(
+        serde_json::to_string(&wrapped).unwrap(),
+        r#"{"id":1,"value":{"big":{"nested":[1,2,3]}},"list":[{"big":{"nested":[1,2,3]}}]}"#
+    );
+}
