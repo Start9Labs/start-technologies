@@ -157,12 +157,8 @@ fn subscription_pointer(pointer: Option<JsonPointer>) -> Result<JsonPointer, Err
 
 const SUBSCRIPTION_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 
-async fn subscription(db: &PatchDb, pointer: JsonPointer) -> Result<(Dump, JsonSubscriber), Error> {
-    let (dump, sub) = db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await?;
-    Ok((
-        serde_json::from_slice(&dump).with_kind(ErrorKind::Deserialization)?,
-        sub,
-    ))
+async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscriber) {
+    db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await
 }
 
 async fn subscription_replay(
@@ -201,7 +197,7 @@ pub(super) async fn subscription_start(
     {
         replay
     } else {
-        let (dump, sub) = subscription(&mirror.db, pointer).await?;
+        let (dump, sub) = subscription(&mirror.db, pointer).await;
         (Catchup::Dump(dump), sub)
     };
     Ok((subscribe_start_from(mirror.epoch().clone(), catchup), sub))
@@ -273,7 +269,7 @@ pub async fn subscribe(
         stream_subscription(stream, mirror, sub);
         Ok(SubscribeIndexResult::Stream(start))
     } else {
-        let (dump, sub) = subscription(&mirror.db, pointer).await?;
+        let (dump, sub) = subscription(&mirror.db, pointer).await;
         let guid = legacy_subscription(&context, mirror, sub).await;
         Ok(SubscribeIndexResult::Continuation(SubscribeRes {
             dump,
@@ -450,7 +446,7 @@ mod tests {
         db.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
             .await
             .unwrap();
-        let (_, mut sub) = subscription(&db, INDEX.clone()).await.unwrap();
+        let (_, mut sub) = subscription(&db, INDEX.clone()).await;
         for i in 0..32 {
             db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &i)
                 .await
@@ -463,7 +459,7 @@ mod tests {
                 .unwrap();
         }
         assert!(sub.recv().await.unwrap().is_none());
-        let (dump, _) = subscription(&db, INDEX.clone()).await.unwrap();
+        let (dump, _) = subscription(&db, INDEX.clone()).await;
         assert_eq!(dump.value, imbl_value::json!({"name": 65}));
     }
 

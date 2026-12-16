@@ -73,7 +73,6 @@ struct ScopedBroadcast {
     unbounded: Vec<mpsc::UnboundedSender<Revision>>,
     projected: BTreeMap<u64, mpsc::UnboundedSender<Update>>,
     json: BTreeMap<NonZeroUsize, broadcast::Sender<JsonRevision>>,
-    dump: Option<Bytes>,
 }
 impl ScopedBroadcast {
     fn prune_unbounded(&mut self) {
@@ -184,7 +183,6 @@ impl Broadcast {
         let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
         self.history.push_back((value.clone(), shifted.clone()));
         self.listeners.retain(|(ptr, projection), listeners| {
-            listeners.dump = None;
             let Some(scoped) = projection.project_scoped(ptr, value, &shifted, Some(after)) else {
                 return true;
             };
@@ -283,28 +281,8 @@ impl Broadcast {
         true
     }
 
-    pub fn subscribe_json(
-        &mut self,
-        ptr: JsonPointer,
-        dump: Dump,
-        capacity: NonZeroUsize,
-    ) -> Result<(Bytes, JsonSubscriber), Error> {
-        let listeners = self
-            .listeners
-            .entry((ptr.clone(), Projection::default()))
-            .or_default();
-        let json = match &listeners.dump {
-            Some(json) => json.clone(),
-            None => {
-                let json = Bytes::from(serde_json::to_vec(&dump).map_err(Arc::new)?);
-                listeners.dump = Some(json.clone());
-                json
-            }
-        };
-        Ok((json, self.subscribe_json_revisions(ptr, capacity)))
-    }
-
-    /// A bounded JSON revision stream without a dump, for subscribers resuming from a replay.
+    /// A bounded JSON revision stream; revisions scoped to one pointer serialize once for all
+    /// of its subscribers.
     pub fn subscribe_json_revisions(
         &mut self,
         ptr: JsonPointer,

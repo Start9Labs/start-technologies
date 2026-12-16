@@ -8,7 +8,6 @@ use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use fd_lock_rs::FdLock;
 use futures::{Future, FutureExt};
 use imbl::Vector;
@@ -22,7 +21,7 @@ use tokio::fs::File;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
-use crate::patch::{diff, Catchup, DiffPatch, Dump, JsonCatchup, Revision};
+use crate::patch::{diff, Catchup, DiffPatch, Dump, Revision};
 use crate::subscriber::Broadcast;
 use crate::{
     DbWatch, Error, HasModel, JsonSubscriber, ProjectedSubscriber, Projection, Subscriber,
@@ -589,25 +588,25 @@ impl PatchDb {
         } = &mut *store;
         broadcast.reproject(id, projection, persistent, *revision)
     }
-    /// [`catch_up_and_sub`](Self::catch_up_and_sub) with the shared JSON dump of
-    /// [`dump_and_sub_json`](Self::dump_and_sub_json) when it cannot replay.
+    /// [`catch_up_and_sub`](Self::catch_up_and_sub) with the bounded JSON revision stream of
+    /// [`dump_and_sub_json`](Self::dump_and_sub_json).
     pub async fn catch_up_and_sub_json(
         &self,
         ptr: JsonPointer,
         since: Option<(&str, u64)>,
         capacity: NonZeroUsize,
-    ) -> Result<(InternedString, JsonCatchup, JsonSubscriber), Error> {
+    ) -> (InternedString, Catchup, JsonSubscriber) {
         let mut store = self.store.write().await;
         let epoch = store.broadcast.epoch().clone();
         let replay = since.and_then(|since| store.replay_and_sub_json(&ptr, since, capacity));
-        Ok(match replay {
-            Some((id, revisions, sub)) => (epoch, JsonCatchup::Replay { id, revisions }, sub),
+        match replay {
+            Some((id, revisions, sub)) => (epoch, Catchup::Replay { id, revisions }, sub),
             None => {
                 let dump = store.dump(&ptr);
-                let (json, sub) = store.broadcast.subscribe_json(ptr, dump, capacity)?;
-                (epoch, JsonCatchup::Dump(json), sub)
+                let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
+                (epoch, Catchup::Dump(dump), sub)
             }
-        })
+        }
     }
     /// Atomically returns the replay tip, scoped revisions and bounded stream for a cursor.
     /// The cursor must match the store's epoch and the same subtree. A miss opens no subscription.
@@ -622,11 +621,11 @@ impl PatchDb {
             .await
             .replay_and_sub_json(ptr, since, capacity)
     }
-    /// Atomically captures a shared JSON dump and a bounded JSON revision stream.
+    /// Atomically captures a dump and a bounded JSON revision stream.
     ///
-    /// Dumps and scoped revisions serialize once per pointer, shared across
-    /// subscribers. Capacity counts revisions and may be rounded up by Tokio.
-    /// Overflow closes the subscription; recovery requires a fresh call.
+    /// The dump shares structure with the store. Scoped revisions serialize once per
+    /// pointer, shared across subscribers. Capacity counts revisions and may be rounded up
+    /// by Tokio. Overflow closes the subscription; recovery requires a fresh call.
     ///
     /// # Panics
     ///
@@ -635,10 +634,13 @@ impl PatchDb {
         &self,
         ptr: JsonPointer,
         capacity: NonZeroUsize,
-    ) -> Result<(Bytes, JsonSubscriber), Error> {
+    ) -> (Dump, JsonSubscriber) {
         let mut store = self.store.write().await;
         let dump = store.dump(&ptr);
-        store.broadcast.subscribe_json(ptr, dump, capacity)
+        (
+            dump,
+            store.broadcast.subscribe_json_revisions(ptr, capacity),
+        )
     }
     pub async fn watch(&self, ptr: JsonPointer) -> DbWatch {
         let (dump, sub) = self.dump_and_sub(ptr).await;

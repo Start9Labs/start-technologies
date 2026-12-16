@@ -18,7 +18,7 @@ pub use imbl_value::Value;
 pub use json_patch;
 pub use json_ptr;
 pub use model::{DestructureMut, HasModel, Model, ModelExt, Pointer};
-pub use patch::{diff, Catchup, DiffPatch, Dump, JsonCatchup, Revision};
+pub use patch::{diff, Catchup, DiffPatch, Dump, Revision};
 pub use patch_db_macro::HasModel;
 pub use projection::{shifted_arrays, Projection, Reach, Selector};
 pub use store::{MutateResult, PatchDb, Store, TypedPatchDb};

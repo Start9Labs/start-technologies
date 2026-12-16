@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use imbl_value::{json, Value};
 use json_ptr::{JsonPointer, ROOT};
-use patch_db::{Catchup, DiffPatch, Error, JsonCatchup, PatchDb, Revision};
+use patch_db::{Catchup, DiffPatch, Error, PatchDb, Revision};
 use proptest::prelude::*;
 use tokio::fs;
 use tokio::runtime::Builder;
@@ -239,12 +239,10 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
     let capacity = NonZeroUsize::new(8).unwrap();
     let (epoch, catchup, _) = db
         .catch_up_and_sub_json(index.clone(), None, capacity)
-        .await
-        .unwrap();
-    let JsonCatchup::Dump(json) = catchup else {
+        .await;
+    let Catchup::Dump(dump) = catchup else {
         panic!("expected a dump")
     };
-    let dump: patch_db::Dump = serde_json::from_slice(&json).unwrap();
     db.put(&"/other".parse::<JsonPointer>().unwrap(), &1)
         .await
         .unwrap();
@@ -254,9 +252,8 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
 
     let (_, catchup, mut sub) = db
         .catch_up_and_sub_json(index.clone(), Some((&epoch, dump.id)), capacity)
-        .await
-        .unwrap();
-    let JsonCatchup::Replay { id, revisions } = catchup else {
+        .await;
+    let Catchup::Replay { id, revisions } = catchup else {
         panic!("expected a replay")
     };
     assert_eq!(id, dump.id + 2);
@@ -277,9 +274,8 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
 
     let (_, catchup, _) = db
         .catch_up_and_sub_json(index, Some(("other", dump.id)), capacity)
-        .await
-        .unwrap();
-    assert!(matches!(catchup, JsonCatchup::Dump(_)));
+        .await;
+    assert!(matches!(catchup, Catchup::Dump(_)));
 }
 
 #[tokio::test]
