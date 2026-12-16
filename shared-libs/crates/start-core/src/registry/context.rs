@@ -232,7 +232,13 @@ impl RegistryContext {
             })
             .transpose()?;
         let index_locales = IndexLocaleTracker::spawn(db.clone()).await?;
-        let index_mirrors = IndexMirrors::new(IndexHistory::spawn(&db, &datadir).await?);
+        let index_mirrors = match IndexHistory::spawn(&db, &datadir).await {
+            Ok(history) => IndexMirrors::new(history),
+            Err(error) => {
+                tracing::warn!("Registry index history unavailable: {error}");
+                IndexMirrors::default()
+            }
+        };
         Ok(Self(
             Arc::new(RegistryContextSeed {
                 hostnames: config.registry_hostname.clone(),

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use patch_db::json_ptr::{JsonPointer, ROOT};
-use patch_db::{Dump, ModelExt, PatchDb, Revision};
+use patch_db::{Dump, ModelExt, PatchDb, Projection, Revision, shifted_arrays};
 use tokio::sync::{MutexGuard, OnceCell, watch};
 
 use crate::prelude::*;
@@ -30,7 +30,7 @@ pub struct IndexMirrors {
 }
 
 impl Default for IndexMirrors {
-    /// Mirrors that resume only cursors they issued themselves.
+    /// Mirrors without durable history.
     fn default() -> Self {
         Self {
             mirrors: Default::default(),
@@ -133,9 +133,35 @@ pub struct IndexMirror {
     view: IndexView,
     icons: PathBuf,
     history: Option<Arc<IndexHistory>>,
-    resumes: tokio::sync::Mutex<VecDeque<(u64, Arc<OnceCell<Option<Revision>>>)>>,
+    resumes: tokio::sync::Mutex<VecDeque<CachedBridge>>,
     completion: watch::Receiver<Option<Arc<Error>>>,
     _sync: NonDetachingJoinHandle<()>,
+}
+
+type CachedBridge = ((u64, u64), Arc<OnceCell<Option<ResumeBridge>>>);
+
+struct ResumeBridge {
+    revision: Revision,
+    after: Value,
+    shifted: Vec<JsonPointer>,
+}
+
+impl ResumeBridge {
+    fn new(before: &Value, after: Dump) -> Self {
+        let patch = patch_db::diff(before, &after.value);
+        Self {
+            shifted: shifted_arrays(&patch, &after.value),
+            revision: Revision {
+                id: after.id,
+                patch,
+            },
+            after: after.value,
+        }
+    }
+
+    fn for_path(&self, ptr: &JsonPointer) -> Option<Revision> {
+        Projection::default().project_scoped(ptr, &self.revision, &self.shifted, Some(&self.after))
+    }
 }
 
 fn view_epoch(lineage: &str, key: Option<&AnyVerifyingKey>, view: &IndexView) -> InternedString {
@@ -216,40 +242,40 @@ impl IndexMirror {
         &self.epoch
     }
 
-    /// One revision taking a subscriber of this view at main revision `since` to the mirror's
-    /// current revision, computed once per `since` from the database history.
-    pub async fn resume(&self, since: u64) -> Option<Revision> {
+    /// A revision from the subscriber's saved subtree to the captured mirror revision.
+    pub(super) async fn resume(&self, since: u64, ptr: &JsonPointer) -> Option<Revision> {
+        let history = self.history.as_ref()?;
+        let target = self.db.dump(&ROOT).await;
+        // History can catch up without a mirror revision.
+        if since >= target.id || !history.covers(since).await {
+            return None;
+        }
+        let key = (since, target.id);
         let cell = {
             let mut resumes = self.resumes.lock().await;
-            match resumes.iter().find(|(id, _)| *id == since) {
+            match resumes.iter().find(|(revisions, _)| *revisions == key) {
                 Some((_, cell)) => cell.clone(),
                 None => {
                     if resumes.len() >= CACHED_RESUMES {
                         resumes.pop_front();
                     }
                     let cell = Arc::new(OnceCell::new());
-                    resumes.push_back((since, cell.clone()));
+                    resumes.push_back((key, cell.clone()));
                     cell
                 }
             }
         };
         cell.get_or_init(|| async {
-            let old = self.history.as_ref()?.state_at(since)?;
-            let Dump { id, value } = self.db.dump(&ROOT).await;
-            if id <= since {
-                return None;
-            }
+            let old = history.state_at(since).await?;
             let old = projected_root(&old, self.key.as_ref(), &self.view, &self.icons)
                 .await
                 .inspect_err(|e| tracing::debug!("Cannot resume registry index view: {e:?}"))
                 .ok()?;
-            Some(Revision {
-                id,
-                patch: patch_db::diff(&old, &value),
-            })
+            Some(ResumeBridge::new(&old, target))
         })
         .await
-        .clone()
+        .as_ref()?
+        .for_path(ptr)
     }
 
     pub async fn closed(&self) -> Result<(), Error> {
@@ -343,6 +369,7 @@ mod tests {
     use imbl_value::json;
 
     use super::*;
+    use crate::registry::db::{DbCursor, subscription_start};
     use crate::rpc_continuations::Guid;
 
     fn key() -> AnyVerifyingKey {
@@ -618,27 +645,32 @@ mod tests {
                 .unwrap(),
         );
         let reader = Guid::new();
-        main.put(&JsonPointer::<&str>::default(), &root(false, &reader, &[]))
+        let categories: JsonPointer = "/index/package/packages/public/categories".parse().unwrap();
+        main.put(&ROOT, &root(false, &reader, &[])).await.unwrap();
+        main.put(&categories, &["first", "second", "third"])
             .await
             .unwrap();
         let mirrors = IndexMirrors::new(IndexHistory::spawn(&main, datadir.path()).await.unwrap());
         let first = index_mirror(&mirrors, &main, None, IndexView::default(), Path::new(""))
             .await
             .unwrap();
-        let (epoch, catchup, _) = first.db.catch_up_and_sub(ROOT.to_owned(), None).await;
-        let patch_db::Catchup::Dump(dump) = catchup else {
-            panic!("a fresh subscription dumps");
-        };
+        let mut saved = Vec::new();
+        for ptr in ["/index".parse().unwrap(), categories.clone().join_end_idx(2)] {
+            let (start, _) = subscription_start(&first, ptr.clone(), None).await.unwrap();
+            let cursor = DbCursor {
+                epoch: start.epoch,
+                id: start.id,
+            };
+            saved.push((ptr, cursor, start.value.unwrap()));
+        }
+        assert_eq!(saved[1].2, json!("third"));
         drop(first);
 
-        let mut renamed = root(false, &reader, &[]);
-        renamed["index"]["name"] = json!("renamed");
-        main.put(&JsonPointer::<&str>::default(), &renamed)
-            .await
-            .unwrap();
-        let history = mirrors.history.clone().unwrap();
+        main.put(&categories, &["first"]).await.unwrap();
+        let tip = main.sequence().await;
+        let history = mirrors.history.as_ref().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while history.state_at(main.sequence().await).is_none() {
+            while !history.covers(tip).await {
                 tokio::task::yield_now().await;
             }
         })
@@ -648,19 +680,20 @@ mod tests {
         let rebuilt = index_mirror(&mirrors, &main, None, IndexView::default(), Path::new(""))
             .await
             .unwrap();
-        assert_eq!(rebuilt.epoch(), &epoch);
-        let (_, catchup, _) = rebuilt
-            .db
-            .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, dump.id)))
-            .await;
-        assert!(matches!(catchup, patch_db::Catchup::Dump(_)));
-        let bridge = rebuilt.resume(dump.id).await.unwrap();
-        assert!(bridge.id > dump.id);
-        let mut value = dump.value;
-        patch_db::json_patch::patch(&mut value, &bridge.patch).unwrap();
-        assert_eq!(value, rebuilt.db.dump(&ROOT).await.value);
-        assert_eq!(value["index"]["name"], json!("renamed"));
-        assert!(rebuilt.resume(main.sequence().await + 1).await.is_none());
+        for (ptr, cursor, mut value) in saved {
+            let (start, _) = subscription_start(&rebuilt, ptr.clone(), Some(&cursor))
+                .await
+                .unwrap();
+            assert_eq!(start.epoch, cursor.epoch);
+            assert_eq!(start.id, tip);
+            assert!(start.value.is_none());
+            let revisions = start.revisions.unwrap();
+            assert_eq!(revisions.len(), 1, "{ptr}");
+            assert_eq!(revisions[0].id, tip);
+            patch_db::json_patch::patch(&mut value, &revisions[0].patch).unwrap();
+            assert_eq!(value, rebuilt.db.dump(&ptr).await.value, "{ptr}");
+        }
+        assert!(rebuilt.resume(tip + 1, &categories).await.is_none());
     }
 
     #[tokio::test]

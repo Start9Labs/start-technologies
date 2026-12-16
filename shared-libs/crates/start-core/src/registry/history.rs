@@ -1,11 +1,13 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use patch_db::json_ptr::ROOT;
 use patch_db::{DiffPatch, Dump, PatchDb, Revision};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
@@ -22,7 +24,7 @@ struct Header {
     root: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Record {
     id: u64,
     /// Turns the database at `id` into the database at the revision before it.
@@ -47,9 +49,10 @@ struct State {
     revision: u64,
     /// Inverses cover every revision after this one.
     floor: u64,
-    records: VecDeque<(Record, usize)>,
+    records: VecDeque<(Arc<Record>, usize)>,
     bytes: usize,
     file: Option<std::fs::File>,
+    written_bytes: usize,
     lines: usize,
 }
 
@@ -59,21 +62,21 @@ fn root_hash(root: &Value) -> Result<String, Error> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn read_history(path: &Path) -> Option<(Header, Vec<Record>)> {
+fn read_history(path: &Path) -> Option<(Header, Vec<(Record, usize)>)> {
     let mut lines = BufReader::new(std::fs::File::open(path).ok()?).lines();
     let header: Header = serde_json::from_str(&lines.next()?.ok()?).ok()?;
-    let mut records: Vec<Record> = Vec::new();
-    for line in lines {
-        let Some(record) = line
-            .ok()
-            .and_then(|line| serde_json::from_str::<Record>(&line).ok())
-        else {
+    let mut records: Vec<(Record, usize)> = Vec::new();
+    for line in lines.map_while(Result::ok) {
+        let Ok(record) = serde_json::from_str::<Record>(&line) else {
             break;
         };
-        if records.last().is_some_and(|last| last.id + 1 != record.id) {
+        if records
+            .last()
+            .is_some_and(|(last, _)| last.id + 1 != record.id)
+        {
             records.clear();
         }
-        records.push(record);
+        records.push((record, line.len() + 1));
     }
     Some((header, records))
 }
@@ -85,7 +88,7 @@ impl State {
             Some((header, records))
                 if records
                     .last()
-                    .map_or((header.id, &header.root), |r| (r.id, &r.root))
+                    .map_or((header.id, &header.root), |(r, _)| (r.id, &r.root))
                     == (dump.id, &hash) =>
             {
                 (header.lineage, records)
@@ -97,75 +100,73 @@ impl State {
             lineage,
             root: dump.value,
             revision: dump.id,
-            floor: records.first().map_or(dump.id, |r| r.id - 1),
+            floor: records.first().map_or(dump.id, |(r, _)| r.id - 1),
             records: VecDeque::new(),
             bytes: 0,
             file: None,
+            written_bytes: 0,
             lines: 0,
         };
-        for record in records {
-            state.retain(record)?;
+        for (record, len) in records {
+            state.retain(record, len);
         }
         state.rewrite(&hash)?;
         Ok(state)
     }
 
-    fn retain(&mut self, record: Record) -> Result<usize, Error> {
-        let len = serde_json::to_vec(&record)
-            .with_kind(ErrorKind::Serialization)?
-            .len();
-        self.records.push_back((record, len));
+    fn retain(&mut self, record: Record, len: usize) {
+        self.records.push_back((Arc::new(record), len));
         self.bytes += len;
         while self.records.len() > RETAINED_REVISIONS || self.bytes > RETAINED_BYTES {
-            let Some((dropped, len)) = self.records.pop_front() else {
-                break;
-            };
+            let (dropped, len) = self.records.pop_front().unwrap();
             self.bytes -= len;
             self.floor = dropped.id;
         }
-        Ok(len)
+    }
+
+    fn covers(&self, id: u64) -> bool {
+        (self.floor..=self.revision).contains(&id)
     }
 
     fn rewrite(&mut self, hash: &str) -> Result<(), Error> {
         let path = &self.path;
-        let tmp = &path.with_extension("tmp");
-        let mut file = std::io::BufWriter::new(
-            std::fs::File::create(&tmp)
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create {tmp:?}")))?,
-        );
+        let dir = path.parent().unwrap();
+        // Inverses carry the same private data as registry.db.
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o600))
+            .tempfile_in(dir)
+            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("create history in {dir:?}")))?;
+        let mut file = std::io::BufWriter::new(tmp);
+        let mut written_bytes = 0;
         let mut write = |line: Vec<u8>| {
-            file.write_all(&line)?;
-            file.write_all(b"\n")
+            file.write_all(&line)
+                .and_then(|()| file.write_all(b"\n"))
+                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write history for {path:?}")))?;
+            written_bytes += line.len() + 1;
+            Ok::<_, Error>(())
         };
         let header = Header {
             lineage: self.lineage.clone(),
             id: self.revision,
             root: hash.to_owned(),
         };
-        write(serde_json::to_vec(&header).with_kind(ErrorKind::Serialization)?)
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {tmp:?}")))?;
+        write(serde_json::to_vec(&header).with_kind(ErrorKind::Serialization)?)?;
         for (record, _) in &self.records {
-            write(serde_json::to_vec(record).with_kind(ErrorKind::Serialization)?)
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {tmp:?}")))?;
+            write(serde_json::to_vec(record.as_ref()).with_kind(ErrorKind::Serialization)?)?;
         }
         let file = file
             .into_inner()
             .map_err(|e| e.into_error())
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {tmp:?}")))?;
-        file.sync_all()
-            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("sync {tmp:?}")))?;
-        std::fs::rename(tmp, path).with_ctx(|_| {
-            (
-                ErrorKind::Filesystem,
-                lazy_format!("mv {tmp:?} -> {path:?}"),
-            )
-        })?;
+            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("flush history for {path:?}")))?;
+        file.as_file()
+            .sync_all()
+            .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("sync history for {path:?}")))?;
         self.file = Some(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(path)
-                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("open {path:?}")))?,
+            file.persist(path)
+                .map_err(|e| e.error)
+                .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("publish history to {path:?}")))?,
         );
+        self.written_bytes = written_bytes;
         self.lines = self.records.len();
         Ok(())
     }
@@ -183,8 +184,10 @@ impl State {
         let mut line = serde_json::to_vec(&record).with_kind(ErrorKind::Serialization)?;
         line.push(b'\n');
         let hash = record.root.clone();
-        self.retain(record)?;
-        if self.lines >= 2 * self.records.len() + 64 {
+        self.retain(record, line.len());
+        if self.lines >= 2 * self.records.len() + 64
+            || self.written_bytes + line.len() > 2 * RETAINED_BYTES
+        {
             return self.rewrite(&hash);
         }
         let path = &self.path;
@@ -194,6 +197,7 @@ impl State {
         file.write_all(&line)
             .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("write {path:?}")))?;
         self.lines += 1;
+        self.written_bytes += line.len();
         Ok(())
     }
 
@@ -223,17 +227,17 @@ impl IndexHistory {
         let task = tokio::spawn(async move {
             while let Some(revision) = sub.recv().await {
                 let state = writer.clone();
-                let current = state.lock().unwrap().revision;
+                let current = state.lock().await.revision;
                 if revision.id <= current {
                     continue;
                 }
-                let dump = (revision.id != current + 1).then_some(db.dump(&ROOT));
-                let dump = match dump {
-                    Some(dump) => Some(dump.await),
-                    None => None,
+                let dump = if revision.id == current + 1 {
+                    None
+                } else {
+                    Some(db.dump(&ROOT).await)
                 };
                 let res = tokio::task::spawn_blocking(move || {
-                    let mut state = state.lock().unwrap();
+                    let mut state = state.blocking_lock();
                     match dump {
                         Some(dump) => state.reset(dump),
                         None => state.record(&revision),
@@ -248,7 +252,7 @@ impl IndexHistory {
                     let dump = db.dump(&ROOT).await;
                     let state = writer.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        let mut state = state.lock().unwrap();
+                        let mut state = state.blocking_lock();
                         state.file = None;
                         state.reset(dump)
                     })
@@ -267,25 +271,34 @@ impl IndexHistory {
         &self.lineage
     }
 
+    /// Whether this revision is in the recorded window at the time of the check.
+    pub async fn covers(&self, id: u64) -> bool {
+        self.state.lock().await.covers(id)
+    }
+
     /// The database as of revision `id`, while the retained history reaches back to it.
-    pub fn state_at(&self, id: u64) -> Option<Value> {
-        let state = self.state.lock().unwrap();
-        if id < state.floor || id > state.revision {
+    pub async fn state_at(&self, id: u64) -> Option<Value> {
+        let state = self.state.lock().await;
+        if !state.covers(id) {
             return None;
         }
         let mut root = state.root.clone();
-        let inverses = state
+        let newer = state
             .records
             .iter()
             .rev()
             .take_while(|(r, _)| r.id > id)
-            .map(|(r, _)| r.inverse.clone())
+            .map(|(r, _)| r.clone())
             .collect::<Vec<_>>();
         drop(state);
-        for inverse in &inverses {
-            patch_db::json_patch::patch(&mut root, inverse).ok()?;
-        }
-        Some(root)
+        tokio::task::spawn_blocking(move || {
+            for record in newer {
+                patch_db::json_patch::patch(&mut root, &record.inverse).ok()?;
+            }
+            Some(root)
+        })
+        .await
+        .ok()?
     }
 }
 
@@ -297,7 +310,7 @@ mod tests {
 
     async fn settled(history: &IndexHistory, id: u64) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while history.state.lock().unwrap().revision < id {
+            while history.state.lock().await.revision < id {
                 tokio::task::yield_now().await;
             }
         })
@@ -329,16 +342,16 @@ mod tests {
         }
         settled(&history, start + 3).await;
         for (id, value) in &states {
-            assert_eq!(history.state_at(*id).as_ref(), Some(value));
+            assert_eq!(history.state_at(*id).await.as_ref(), Some(value));
         }
-        assert_eq!(history.state_at(start - 1), None);
-        assert_eq!(history.state_at(start + 4), None);
+        assert_eq!(history.state_at(start - 1).await, None);
+        assert_eq!(history.state_at(start + 4).await, None);
 
         drop(history);
         let reopened = IndexHistory::spawn(&db, datadir.path()).await.unwrap();
         assert_eq!(reopened.lineage(), &lineage);
         for (id, value) in &states {
-            assert_eq!(reopened.state_at(*id).as_ref(), Some(value));
+            assert_eq!(reopened.state_at(*id).await.as_ref(), Some(value));
         }
 
         drop(reopened);
@@ -347,6 +360,24 @@ mod tests {
             .unwrap();
         let replaced = IndexHistory::spawn(&db, datadir.path()).await.unwrap();
         assert_ne!(replaced.lineage(), &lineage);
-        assert_eq!(replaced.state_at(start + 3), None);
+        assert_eq!(replaced.state_at(start + 3).await, None);
+    }
+
+    #[tokio::test]
+    async fn history_is_private_after_creation_and_replacement() {
+        let datadir = tempfile::tempdir().unwrap();
+        let db = PatchDb::in_memory();
+        let path = datadir.path().join(HISTORY_FILE);
+
+        for replacing in [false, true] {
+            if replacing {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let _history = IndexHistory::spawn(&db, datadir.path()).await.unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 }

@@ -465,7 +465,7 @@ impl From<Update> for SubscriptionUpdate {
     }
 }
 
-fn subscribe_start_from(epoch: InternedString, catchup: Catchup) -> SubscribeStart {
+pub(crate) fn subscribe_start_from(epoch: InternedString, catchup: Catchup) -> SubscribeStart {
     match catchup {
         Catchup::Dump(Dump { id, value }) => SubscribeStart {
             epoch,

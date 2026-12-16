@@ -114,6 +114,7 @@ PatchDb::dump_projected(ptr, projection) → Dump
 PatchDb::catch_up_and_sub_mutable(ptr, projection, since) → (epoch, Catchup, ProjectedSubscriber)
 PatchDb::reproject(id, projection) → bool
 PatchDb::catch_up_and_sub_json(ptr, since, capacity) → Result<(epoch, JsonCatchup, JsonSubscriber)>
+PatchDb::replay_and_sub_json(ptr, since, capacity) → Option<(tip, Vec<Revision>, JsonSubscriber)>
 PatchDb::dump_and_sub_json(ptr, capacity) → Result<(Bytes, JsonSubscriber)>
 ```
 

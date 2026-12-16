@@ -97,18 +97,12 @@ pub struct Broadcast {
     /// Each retained revision with the arrays it shifted.
     history: VecDeque<(Arc<Revision>, Arc<[JsonPointer]>)>,
     /// Every revision broadcast after this one is retained.
-    pub(crate) floor: u64,
+    floor: u64,
     epoch: InternedString,
 }
 impl Default for Broadcast {
     fn default() -> Self {
-        Self::with_epoch(
-            InternedString::from_display(&format_args!(
-                "{:016x}",
-                RandomState::new().build_hasher().finish()
-            )),
-            0,
-        )
+        Self::starting_at(0)
     }
 }
 impl Broadcast {
@@ -130,6 +124,16 @@ impl Broadcast {
 
     pub fn new() -> Self {
         Default::default()
+    }
+
+    pub(crate) fn starting_at(floor: u64) -> Self {
+        Self::with_epoch(
+            InternedString::from_display(&format_args!(
+                "{:016x}",
+                RandomState::new().build_hasher().finish()
+            )),
+            floor,
+        )
     }
 
     /// A broadcast whose history starts after revision `floor`, under a caller-chosen epoch.

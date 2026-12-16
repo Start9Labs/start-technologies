@@ -123,7 +123,7 @@ impl Store {
                 }),
                 persistent,
                 revision,
-                broadcast: Broadcast::with_epoch(Broadcast::new().epoch().clone(), revision),
+                broadcast: Broadcast::starting_at(revision),
             })
         })
         .await??;
@@ -180,8 +180,7 @@ impl Store {
     ) -> (InternedString, Catchup) {
         let epoch = self.broadcast.epoch().clone();
         let catchup = since
-            .filter(|(since_epoch, _)| *since_epoch == &*epoch)
-            .and_then(|(_, id)| self.broadcast.replay(ptr, projection, id, self.revision))
+            .and_then(|since| self.replay(ptr, projection, since))
             .map_or_else(
                 || Catchup::Dump(projection.project_dump(self.dump(ptr))),
                 |revisions| Catchup::Replay {
@@ -190,6 +189,29 @@ impl Store {
                 },
             );
         (epoch, catchup)
+    }
+    fn replay(
+        &self,
+        ptr: &JsonPointer,
+        projection: &Projection,
+        (epoch, id): (&str, u64),
+    ) -> Option<Vec<Revision>> {
+        if epoch != &**self.broadcast.epoch() {
+            return None;
+        }
+        self.broadcast.replay(ptr, projection, id, self.revision)
+    }
+    fn replay_and_sub_json(
+        &mut self,
+        ptr: &JsonPointer,
+        since: (&str, u64),
+        capacity: NonZeroUsize,
+    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
+        let revisions = self.replay(ptr, &Projection::default(), since)?;
+        let sub = self
+            .broadcast
+            .subscribe_json_revisions(ptr.clone(), capacity);
+        Some((self.revision, revisions, sub))
     }
     pub(crate) fn subscribe(&mut self, ptr: JsonPointer) -> Subscriber {
         self.broadcast.subscribe(ptr)
@@ -577,25 +599,28 @@ impl PatchDb {
     ) -> Result<(InternedString, JsonCatchup, JsonSubscriber), Error> {
         let mut store = self.store.write().await;
         let epoch = store.broadcast.epoch().clone();
-        let replay = since
-            .filter(|(since_epoch, _)| *since_epoch == &*epoch)
-            .and_then(|(_, id)| {
-                store
-                    .broadcast
-                    .replay(&ptr, &Projection::default(), id, store.revision)
-            });
+        let replay = since.and_then(|since| store.replay_and_sub_json(&ptr, since, capacity));
         Ok(match replay {
-            Some(revisions) => {
-                let id = store.revision;
-                let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
-                (epoch, JsonCatchup::Replay { id, revisions }, sub)
-            }
+            Some((id, revisions, sub)) => (epoch, JsonCatchup::Replay { id, revisions }, sub),
             None => {
                 let dump = store.dump(&ptr);
                 let (json, sub) = store.broadcast.subscribe_json(ptr, dump, capacity)?;
                 (epoch, JsonCatchup::Dump(json), sub)
             }
         })
+    }
+    /// Atomically returns the replay tip, scoped revisions and bounded stream for a cursor.
+    /// The cursor must match the store's epoch and the same subtree. A miss opens no subscription.
+    pub async fn replay_and_sub_json(
+        &self,
+        ptr: &JsonPointer,
+        since: (&str, u64),
+        capacity: NonZeroUsize,
+    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
+        self.store
+            .write()
+            .await
+            .replay_and_sub_json(ptr, since, capacity)
     }
     /// Atomically captures a shared JSON dump and a bounded JSON revision stream.
     ///
