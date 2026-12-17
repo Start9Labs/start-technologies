@@ -702,7 +702,7 @@ export const ENGLISH: Record<string, number> = {
   'Any domain — real or made-up.': 830,
   'This server as your gateway’s DNS server': 831,
   'Client devices connected to the same LAN': 832,
-  'Client devices to trust your Root CA': 833,
+  'Trust in your Root CA if selected as the certificate provider': 833,
   'Add Private Domain': 834,
   'Default': 835,
   'Off': 836,

@@ -5,7 +5,7 @@ import {
   i18nPipe,
   TaskService,
 } from '@start9labs/shared'
-import { ISB, T, utils } from '@start9labs/start-core'
+import { ISB, IST, T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiIcon } from '@taiga-ui/core'
 import { PatchDB } from 'patch-db-client'
 import { firstValueFrom } from 'rxjs'
@@ -18,7 +18,12 @@ import { TableComponent } from 'src/app/routes/portal/components/table.component
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
-import { certProviderOptions, isAcmeProvider } from 'src/app/utils/acme'
+import {
+  certProviderFromChoice,
+  certProviderOptions,
+  isAcmeProvider,
+  privateCertProviderChoices,
+} from 'src/app/utils/acme'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 import {
   GatewayAddressGroup,
@@ -27,8 +32,6 @@ import {
 import { DomainHealthService } from './domain-health.service'
 import { DOMAIN_TYPE_PICKER, DomainType } from './domain-type-picker.component'
 import { GatewayItemComponent } from './item.component'
-
-const KEEP_PROVIDER = ''
 
 @Component({
   selector: 'section[gatewayGroup]',
@@ -164,11 +167,14 @@ export class GatewayComponent {
       }).map(f => f.toLowerCase()),
       ...(iface?.anyAddSsl
         ? {
-            certProvider: this.certProviderSpec(network, KEEP_PROVIDER, {
-              [KEEP_PROVIDER]: this.i18n.transform(
-                'Keep the current provider (Root CA for a new domain)',
-              )!,
-            }),
+            certProvider: this.certProviderSpec(
+              privateCertProviderChoices(
+                network,
+                this.i18n.transform(
+                  'Keep the current provider (Root CA for a new domain)',
+                )!,
+              ),
+            ),
           }
         : {}),
     })
@@ -210,10 +216,10 @@ export class GatewayComponent {
       }).map(f => f.toLowerCase()),
       ...(iface.anyAddSsl
         ? {
-            certProvider: this.certProviderSpec(
-              network,
-              Object.keys(network.acme)[0] || 'local',
-            ),
+            certProvider: this.certProviderSpec({
+              default: Object.keys(network.acme)[0] || 'local',
+              values: certProviderOptions(network),
+            }),
           }
         : {}),
     })
@@ -237,10 +243,9 @@ export class GatewayComponent {
 
   private async savePrivateDomain(
     fqdn: string,
-    selected: string = KEEP_PROVIDER,
+    selected?: string,
   ): Promise<boolean> {
-    // An omitted provider keeps the one the name already has.
-    const certProvider = selected === KEEP_PROVIDER ? undefined : selected
+    const certProvider = certProviderFromChoice(selected)
     const iface = this.value()
     const gatewayId = this.gatewayGroup().gatewayId
 
@@ -282,17 +287,14 @@ export class GatewayComponent {
   }
 
   private certProviderSpec(
-    network: T.NetworkInfo,
-    defaultProvider: string,
-    extra: Record<string, string> = {},
+    choices: Pick<IST.ValueSpecSelect, 'default' | 'values'>,
   ) {
     return ISB.Value.select({
       name: this.i18n.transform('Certificate provider'),
       description: this.i18n.transform(
         'Select who issues the SSL/TLS certificates for this domain: the root CA of this server, a Certificate Authority, or certificates you imported',
       ),
-      values: { ...extra, ...certProviderOptions(network) },
-      default: defaultProvider,
+      ...choices,
     })
   }
 

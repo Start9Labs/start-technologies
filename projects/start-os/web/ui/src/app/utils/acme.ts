@@ -1,5 +1,8 @@
 import { T } from '@start9labs/start-core'
 
+// Provider names cannot contain NUL.
+const KEEP_PROVIDER = '\0keep-provider'
+
 export function toAuthorityName(
   url: string | null,
   addSsl = true,
@@ -30,6 +33,23 @@ export function certProviderOptions(
     ...Object.keys(network.acme).map(url => [url, toAuthorityName(url)]),
     ...Object.keys(network.importedCertificates).map(name => [name, name]),
   ])
+}
+
+export function privateCertProviderChoices(
+  network: T.NetworkInfo,
+  keepLabel: string,
+) {
+  return {
+    default: KEEP_PROVIDER,
+    values: { [KEEP_PROVIDER]: keepLabel, ...certProviderOptions(network) },
+  }
+}
+
+/** Unset leaves the provider already assigned to the domain. */
+export function certProviderFromChoice(
+  choice: string = KEEP_PROVIDER,
+): T.CertProvider | undefined {
+  return choice === KEEP_PROVIDER ? undefined : choice
 }
 
 /** The public DNS answers must match the probes that reached port 443. */
