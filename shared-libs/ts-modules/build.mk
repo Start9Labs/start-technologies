@@ -48,24 +48,24 @@ projects/start-tunnel/web/dist/static/%/immutable-assets.txt: projects/start-tun
 	./shared-libs/ts-modules/compress-uis.sh $* projects/start-tunnel/web
 
 config.json: $(GIT_HASH_FILE) $(ENVIRONMENT_FILE) shared-libs/ts-modules/config-sample.json shared-libs/ts-modules/update-config.sh
-	./shared-libs/ts-modules/update-config.sh	
+	./shared-libs/ts-modules/update-config.sh
 
 # convenience steps to build the StartOS web UIs (OS-product targets; not referenced elsewhere)
 start-os-uis: $(WEB_UIS)
 
 start-os-ui: projects/start-os/web/dist/raw/ui/immutable-assets.txt
 
-# Mock-data dev servers. HOST, PORT and BASE_PATH set the listen address, port and serve path.
+# Non-root BASE_PATH requires a proxy that rewrites <base href>.
 web-mock-serve = npm --prefix . exec -- ng serve --project $1 --configuration mock --host $(or $(HOST),localhost) $(if $(PORT),--port $(PORT)) $(if $(BASE_PATH),--serve-path $(BASE_PATH))
 
 .PHONY: start-os-ui-mock start-os-setup-wizard-mock start-tunnel-ui-mock brochure-marketplace-mock
-start-os-ui-mock: .angular/.updated config.json
+start-os-ui-mock: .angular/.updated
 	$(call web-mock-serve,ui)
 
-start-os-setup-wizard-mock: .angular/.updated config.json
+start-os-setup-wizard-mock: .angular/.updated
 	$(call web-mock-serve,setup-wizard)
 
-start-tunnel-ui-mock: .angular/.updated config.json
+start-tunnel-ui-mock: .angular/.updated
 	$(call web-mock-serve,start-tunnel)
 
 brochure-marketplace-mock: .angular/.updated

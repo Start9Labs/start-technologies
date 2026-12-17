@@ -43,20 +43,15 @@ import { ICONS } from 'src/app/app.icons'
 import { I18N_PROVIDERS } from 'src/app/i18n/i18n.providers'
 import { i18nService } from 'src/app/i18n/i18n.service'
 
+import { enrollOnLoad, workspaceConfig } from '../../config'
 import { routes } from './app.routes'
 import { ApiService } from './services/api/api.service'
 import { LiveApiService } from './services/api/live-api.service'
 import { MockApiService } from './services/api/mock-api.service'
 import { AuthService } from './services/auth.service'
-import {
-  GIT_HASH,
-  IS_MOCK,
-  MASK_AS_HTTPS,
-  WorkspaceConfig,
-} from './utils/workspace-config'
+import { GIT_HASH, IS_MOCK, MASK_AS_HTTPS } from './utils/workspace-config'
 
-const { useMocks, api, gitHash, mocks } =
-  require('../../config.json') as WorkspaceConfig
+const { useMocks, api, gitHash, mocks } = workspaceConfig
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -94,7 +89,7 @@ export const appConfig: ApplicationConfig = {
     },
     {
       provide: AUTH_KEY_ENROLL_ON_LOAD,
-      useValue: useMocks,
+      useValue: enrollOnLoad,
     },
     {
       provide: MASK_AS_HTTPS,

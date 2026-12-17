@@ -38,7 +38,6 @@ import {
   Languages,
   RELATIVE_URL,
   VERSION,
-  WorkspaceConfig,
 } from '@start9labs/shared'
 import {
   tuiObfuscateOptionsProvider,
@@ -87,12 +86,16 @@ import {
 } from 'src/app/utils/value-transformers'
 import { environment } from 'src/environments/environment'
 
+import {
+  enrollOnLoad,
+  workspaceConfig,
+} from '../../../../../../shared-libs/ts-modules/config'
 import { ROUTES } from './app.routes'
 
 const {
   useMocks,
   ui: { api },
-} = require('../../../../../../config.json') as WorkspaceConfig
+} = workspaceConfig
 
 export const APP_CONFIG: ApplicationConfig = {
   providers: [
@@ -131,7 +134,7 @@ export const APP_CONFIG: ApplicationConfig = {
     tuiHintOptionsProvider({ appearance: 'primary-grayscale' }),
     useMocks ? MockApiService : LiveApiService,
     tuiProvide(ApiService, useMocks ? MockApiService : LiveApiService),
-    { provide: AUTH_KEY_ENROLL_ON_LOAD, useValue: useMocks },
+    { provide: AUTH_KEY_ENROLL_ON_LOAD, useValue: enrollOnLoad },
     tuiProvide(
       StartupApiService,
       useMocks ? MockApiService : StartupLiveApiService,

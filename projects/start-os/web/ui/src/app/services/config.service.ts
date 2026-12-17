@@ -1,13 +1,15 @@
 import { DOCUMENT, inject, Injectable } from '@angular/core'
-import { AccessType, WorkspaceConfig } from '@start9labs/shared'
+import { AccessType } from '@start9labs/shared'
 import { utils } from '@start9labs/start-core'
+
+import { workspaceConfig } from '../../../../../../../shared-libs/ts-modules/config'
 
 const {
   gitHash,
   useMocks,
   ui: { api, mocks },
   defaultRegistry,
-} = require('../../../../../../../config.json') as WorkspaceConfig
+} = workspaceConfig
 
 @Injectable({
   providedIn: 'root',
