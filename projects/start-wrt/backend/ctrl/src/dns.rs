@@ -246,7 +246,7 @@ pub async fn load_forwarder_groups(
 }
 
 fn config_files(groups: &[ForwarderGroup]) -> Vec<(String, String)> {
-    let relays = crate::dnscrypt_lists::automatic_relays(Path::new(crate::dnscrypt_lists::DIR));
+    let relays = crate::dnscrypt_lists::automatic_relays();
     groups
         .iter()
         .filter_map(|g| Some((format!("{}.json", g.name), forwarder_config(g, &relays)?)))
