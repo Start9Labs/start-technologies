@@ -637,11 +637,9 @@ fn reconcile_dns_redirect(
     sync_dns_server_set(cfgs)
 }
 
-/// The addresses entered as DNS servers, which the DNS-Override redirects skip.
-const DNS_SERVER_SET: &str = "startwrt_dns_servers";
+const DNS_SERVER_SET: &str = include_str!("../../nftables/dns-server-set.name").trim_ascii();
 
-/// Defines the set exactly while a redirect names it. fw4 drops a redirect
-/// naming an absent set.
+/// An fw4 redirect requires its named set, even when empty.
 fn sync_dns_server_set(cfgs: &mut Configs) -> Result<(), Error> {
     let reference = format!("!{DNS_SERVER_SET}");
     let referenced = cfgs["firewall"].sections.iter().any(|section| {
@@ -671,8 +669,6 @@ fn sync_dns_server_set(cfgs: &mut Configs) -> Result<(), Error> {
     reconcile_owned(&mut cfgs["firewall"], DNS_SERVER_SET, &desired)
 }
 
-/// Every firewall section a profile generates is named with this prefix; a
-/// profile save leaves sections without it in place.
 fn owned_prefix(interface: &str) -> String {
     format!("profile_{interface}_")
 }
@@ -6744,30 +6740,6 @@ config dhcp 'lan'
             .collect()
     }
 
-    fn guest_with_dns(dns_override: &[&str]) -> Profile<ProfileIdOpt> {
-        Profile {
-            id: ProfileIdOpt {
-                fullname: Some("Guest".into()),
-                interface: Some("guest".into()),
-                vlan_tag: Some(101),
-            },
-            gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
-            lan_access: LanAccess::SameProfile,
-            wan_access: WanAccess::All,
-            dns_override: dns_override
-                .iter()
-                .map(|address| DnsServer {
-                    address: address.to_string(),
-                    ssl: false,
-                })
-                .collect(),
-            dns_source: String::new(),
-            access_to_new_profiles: false,
-            owns_lan: false,
-        }
-    }
-
     #[tokio::test]
     async fn dns_override_redirect_skips_the_profiles_dns_servers() {
         let dir = tempfile::tempdir().unwrap();
@@ -6785,7 +6757,7 @@ config dhcp 'lan'
         set_config(
             ctx.clone(),
             &mut cfgs,
-            &guest_with_dns(&["192.168.101.53", "9.9.9.9"]),
+            &guest_via("wan", vec![plain("192.168.101.53"), plain("9.9.9.9")]),
         )
         .unwrap();
 
@@ -6798,7 +6770,7 @@ config dhcp 'lan'
         assert_eq!(set.matches, vec!["src_ip"]);
         assert_eq!(set.entry, vec!["9.9.9.9", "192.168.101.53"]);
 
-        set_config(ctx, &mut cfgs, &guest_with_dns(&[])).unwrap();
+        set_config(ctx, &mut cfgs, &guest_via("wan", Vec::new())).unwrap();
         assert!(dns_override_redirects(&cfgs).is_empty());
         assert!(
             dns_server_set(&cfgs).is_none(),
@@ -6862,7 +6834,12 @@ config dhcp 'lan'
         .await
         .unwrap();
         rewrite_all_dns_forwarding(&mut cfgs).unwrap();
-        set_config(ctx.clone(), &mut cfgs, &guest_with_dns(&["192.168.101.53"])).unwrap();
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &guest_via("wan", vec![plain("192.168.101.53")]),
+        )
+        .unwrap();
         assert_eq!(
             dns_server_set(&cfgs).unwrap().entry,
             vec!["1.1.1.1", "192.168.101.53"]
