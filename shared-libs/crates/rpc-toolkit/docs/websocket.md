@@ -33,6 +33,12 @@ wire overhead must not expand the RPC payload budget. Adapters must bound partia
 message buffering and preserve control frames. Without an upgrader, the raw socket
 and its original context are used directly.
 
+Replies and stream events reach the transport through `start_send_text` as compact
+JSON segments, with each shared `Value` encoding (`imbl_value::Value::shared_json`)
+as its own segment. The default joins the segments into one text message; a
+transport that encodes incrementally overrides it to keep shared segments shared
+until it consumes them. Wrap a plain message sink with `box_websocket`.
+
 ## Opting into a response stream
 
 A client adds `rpcstream: "1.0"` to an ordinary request with a non-null ID:
@@ -77,6 +83,8 @@ not cloneable; clone context and parameter fields separately when needed.
   serialization boundary. It stops when the source ends, fails, or the transport closes.
   It does not consume the producer or choose its terminal value; the caller closes it
   separately and may select on application revocation around forwarding.
+- `send_value(value).await` sends a `Value` already in the `Item`'s wire form,
+  keeping the shared encoding it carries. The caller vouches for its shape.
 - `blocking_send(value)` performs the same operation from an
   ordinary thread. Tokio panics if it is used inside an async execution context.
 - `close<E: Into<RpcError>>(Result<Final, E>)` consumes the handle and queues

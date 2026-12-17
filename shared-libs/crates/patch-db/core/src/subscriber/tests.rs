@@ -82,20 +82,18 @@ async fn json_subscribers_share_dumps_and_scoped_revisions_across_capacities() {
     let (_, mut raw) = db.dump_and_sub(pointer.clone()).await;
 
     db.put(&pointer, &2).await.unwrap();
-    let first_json = first.recv().await.unwrap().unwrap();
-    let second_json = second.recv().await.unwrap().unwrap();
-    assert_eq!(first_json.as_ptr(), second_json.as_ptr());
+    let first_json = first.recv().await.unwrap().unwrap().shared_json();
+    let second_json = second.recv().await.unwrap().unwrap().shared_json();
+    assert!(std::sync::Arc::ptr_eq(&first_json, &second_json));
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&first_json).unwrap(),
+        serde_json::from_str::<serde_json::Value>(first_json.get()).unwrap(),
         serde_json::json!({
             "id": 2, "patch": [{ "op": "replace", "path": "", "value": 2 }]
         })
     );
     assert_eq!(
-        first_json.as_ref(),
-        serde_json::to_vec(&raw.recv().await.unwrap())
-            .unwrap()
-            .as_slice()
+        first_json.get(),
+        serde_json::to_string(&raw.recv().await.unwrap()).unwrap()
     );
 
     db.put(&"/secret".parse::<json_ptr::JsonPointer>().unwrap(), &8)
@@ -111,6 +109,30 @@ async fn json_subscribers_share_dumps_and_scoped_revisions_across_capacities() {
 }
 
 #[tokio::test]
+async fn json_dumps_of_one_revision_share_one_encoding() {
+    let db = PatchDb::in_memory();
+    db.put(&ROOT, &json!({ "index": { "name": "registry" } }))
+        .await
+        .unwrap();
+    let index: json_ptr::JsonPointer = "/index".parse().unwrap();
+    let capacity = NonZeroUsize::new(1).unwrap();
+    let (first, _) = db.dump_and_sub_json(index.clone(), capacity).await;
+    let (second, _) = db.dump_and_sub_json(index.clone(), capacity).await;
+    let json = first.value.shared_json();
+    assert!(std::sync::Arc::ptr_eq(&json, &second.value.shared_json()));
+
+    db.put(
+        &"/index/name".parse::<json_ptr::JsonPointer>().unwrap(),
+        &"renamed",
+    )
+    .await
+    .unwrap();
+    let (third, _) = db.dump_and_sub_json(index, capacity).await;
+    assert_eq!(third.value.shared_json().get(), r#"{"name":"renamed"}"#);
+    assert_eq!(json.get(), r#"{"name":"registry"}"#);
+}
+
+#[tokio::test]
 async fn a_lagging_json_subscriber_closes_and_recovers_only_from_a_fresh_dump() {
     let db = PatchDb::in_memory();
     db.put(&ROOT, &0).await.unwrap();
@@ -120,8 +142,8 @@ async fn a_lagging_json_subscriber_closes_and_recovers_only_from_a_fresh_dump() 
     assert_eq!(initial.value, json!(0));
     for value in 1..=2 {
         db.put(&ROOT, &value).await.unwrap();
-        let json = fast.recv().await.unwrap().unwrap();
-        let revision: crate::Revision = serde_json::from_slice(&json).unwrap();
+        let revision: crate::Revision =
+            imbl_value::from_value(fast.recv().await.unwrap().unwrap()).unwrap();
         assert_eq!(revision.id, value + 1);
     }
     assert!(slow.recv().await.unwrap().is_none());
@@ -130,8 +152,9 @@ async fn a_lagging_json_subscriber_closes_and_recovers_only_from_a_fresh_dump() 
     assert_eq!(dump.value, json!(2));
     db.put(&ROOT, &3).await.unwrap();
     assert!(slow.recv().await.unwrap().is_none());
-    let next = reconnected.recv().await.unwrap().unwrap();
-    assert_eq!(next.as_ptr(), fast.recv().await.unwrap().unwrap().as_ptr());
+    let next = reconnected.recv().await.unwrap().unwrap().shared_json();
+    let shared = fast.recv().await.unwrap().unwrap().shared_json();
+    assert!(std::sync::Arc::ptr_eq(&next, &shared));
 }
 
 #[tokio::test]
@@ -145,8 +168,8 @@ async fn json_dump_and_subscription_cover_changes_before_the_dump_is_read() {
         .await
         .unwrap();
     assert_eq!(dump.value["count"], json!(0));
-    let json = revisions.recv().await.unwrap().unwrap();
-    let revision: crate::Revision = serde_json::from_slice(&json).unwrap();
+    let revision: crate::Revision =
+        imbl_value::from_value(revisions.recv().await.unwrap().unwrap()).unwrap();
     assert_eq!(revision.id, dump.id + 1);
     crate::json_patch::patch(&mut dump.value, &revision.patch).unwrap();
     assert_eq!(dump.value, db.dump(&ROOT).await.value);

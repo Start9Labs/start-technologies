@@ -171,18 +171,38 @@ struct SessionCodec {
 /// A message sealed one record at a time, as the transport accepts them.
 struct Outgoing {
     header: [u8; MESSAGE_HEADER + MESSAGE_KIND],
-    data: Bytes,
+    /// The payload, in order; shared segments stay shared until sealed.
+    data: Vec<Bytes>,
+    len: usize,
     sealed: usize,
     closing: bool,
 }
 
 impl Outgoing {
     fn len(&self) -> usize {
-        self.header.len() + self.data.len()
+        self.header.len() + self.len
     }
 
     fn is_finished(&self) -> bool {
         self.sealed == self.len()
+    }
+
+    /// The slices covering this byte range of header and payload.
+    fn slices(&self, start: usize, end: usize) -> Vec<&[u8]> {
+        let mut slices = Vec::new();
+        let mut offset = 0;
+        for part in std::iter::once(&self.header[..]).chain(self.data.iter().map(|data| &data[..]))
+        {
+            let (from, to) = (start.max(offset), end.min(offset + part.len()));
+            if from < to {
+                slices.push(&part[from - offset..to - offset]);
+            }
+            offset += part.len();
+            if offset >= end {
+                break;
+            }
+        }
+        slices
     }
 }
 
@@ -265,8 +285,16 @@ impl SessionCodec {
 
     fn seal(&mut self, message: Message) -> Result<Sealed, Error> {
         let (kind, data): (MessageKind, Bytes) = match message {
-            Message::Text(text) => (MessageKind::Text, text.into()),
-            Message::Binary(data) => (MessageKind::Binary, data),
+            Message::Text(text) => {
+                return Ok(Sealed::Records(
+                    self.records(MessageKind::Text, vec![text.into()])?,
+                ));
+            }
+            Message::Binary(data) => {
+                return Ok(Sealed::Records(
+                    self.records(MessageKind::Binary, vec![data])?,
+                ));
+            }
             Message::Close(frame) => {
                 let mut payload = BytesMut::new();
                 if let Some(frame) = frame {
@@ -278,37 +306,36 @@ impl SessionCodec {
             }
             control => return Ok(Sealed::Control(control)),
         };
+        Ok(Sealed::Records(self.records(kind, vec![data])?))
+    }
+
+    fn records(&self, kind: MessageKind, data: Vec<Bytes>) -> Result<Outgoing, Error> {
+        let len = data.iter().map(Bytes::len).sum::<usize>();
         let closing = matches!(kind, MessageKind::Close);
         let mut header = [0; MESSAGE_HEADER + MESSAGE_KIND];
         header[..MESSAGE_HEADER].copy_from_slice(
-            &u32::try_from(MESSAGE_KIND + data.len())
+            &u32::try_from(MESSAGE_KIND + len)
                 .map_err(|_| invalid_message())?
                 .to_be_bytes(),
         );
         header[MESSAGE_HEADER] = kind.into();
-        Ok(Sealed::Records(Outgoing {
+        Ok(Outgoing {
             header,
             closing,
             data,
+            len,
             sealed: 0,
-        }))
+        })
     }
 
     /// Requires an unfinished message.
     fn seal_record(&mut self, outgoing: &mut Outgoing) -> Result<Message, Error> {
         let start = outgoing.sealed;
         let end = (start + MAX_PLAINTEXT).min(outgoing.len());
-        let header = outgoing.header.len();
         let mut record = BytesMut::with_capacity(RECORD_HEADER + end - start + TAG_SIZE);
         record.put_u16((end - start + TAG_SIZE) as u16);
         self.state
-            .seal_into(
-                &[
-                    &outgoing.header[start.min(header)..end.min(header)],
-                    &outgoing.data[start.max(header) - header..end.max(header) - header],
-                ],
-                &mut record,
-            )
+            .seal_into(&outgoing.slices(start, end), &mut record)
             .with_kind(ErrorKind::InvalidSignature)?;
         outgoing.sealed = end;
         Ok(Message::Binary(record.freeze()))
@@ -572,6 +599,18 @@ impl Sink<Message> for EncryptedSocket {
         let this = self.get_mut();
         ready!(this.poll_pending(cx))?;
         this.inner.poll_close_unpin(cx)
+    }
+}
+
+impl rpc_toolkit::WebSocketTransport for EncryptedSocket {
+    /// Seals each record straight from the segments; none is joined into one buffer.
+    fn start_send_text(&mut self, segments: Vec<Bytes>) -> Result<(), axum::Error> {
+        let outgoing = self
+            .codec
+            .records(MessageKind::Text, segments)
+            .map_err(|error| self.fail(error))?;
+        self.outgoing = Some(outgoing);
+        Ok(())
     }
 }
 

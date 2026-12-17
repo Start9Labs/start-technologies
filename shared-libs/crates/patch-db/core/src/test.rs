@@ -269,7 +269,7 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
     db.put(&"/index/package/b".parse::<JsonPointer>().unwrap(), &1)
         .await
         .unwrap();
-    let next: Revision = serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
+    let next: Revision = imbl_value::from_value(sub.recv().await.unwrap().unwrap()).unwrap();
     assert_eq!(next.id, id + 1);
 
     let (_, catchup, _) = db

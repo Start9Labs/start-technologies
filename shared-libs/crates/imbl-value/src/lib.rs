@@ -15,6 +15,7 @@ pub mod in_order_map;
 pub mod index;
 pub mod macros;
 pub mod ser;
+mod shared;
 
 #[cfg(feature = "arbitrary")]
 mod arbitrary;
@@ -22,6 +23,7 @@ mod arbitrary;
 pub use imbl;
 pub use in_order_map::InOMap;
 pub use serde_json::{Error as ErrorSource, Number};
+pub use shared::{json_bytes, to_json_segments};
 pub use yasi::InternedString;
 
 pub const NULL: Value = Value::Null;

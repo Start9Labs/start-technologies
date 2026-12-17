@@ -58,9 +58,10 @@ the last handle drops, without creating or accessing files.
 
 `dump_and_sub_json(pointer, capacity)` atomically returns a dump and a bounded revision stream. Pass a
 `NonZeroUsize` capacity measured in revisions; Tokio may round it up. The dump shares structure with
-the store. Revisions arrive as shared `bytes::Bytes` buffers: each scoped revision serializes once
-across all JSON subscribers at that pointer, including different capacities. Send these buffers
-directly rather than serializing them again.
+the store, including the compact JSON `Value::shared_json` encodes once per revision and pointer.
+Revisions arrive as `Value`s whose compact JSON every subscriber at that pointer shares, including
+different capacities. Send them as `Value`s, or their `shared_json`, rather than serializing them
+again.
 
 `JsonSubscriber::recv()` returns `Ok(None)` on closure or overflow. Overflow is terminal: obtain a
 fresh dump and subscription rather than continuing with missing patches. Ordinary typed subscribers

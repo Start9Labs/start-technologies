@@ -158,8 +158,12 @@ fn subscription_pointer(pointer: Option<JsonPointer>) -> Result<JsonPointer, Err
 
 const SUBSCRIPTION_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 
+/// The dump's compact JSON is encoded once per revision and subtree, shared by every subscriber.
 async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscriber) {
-    db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await
+    let (dump, sub) = db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await;
+    let value = dump.value.clone();
+    let _ = tokio::task::spawn_blocking(move || value.shared_json()).await;
+    (dump, sub)
 }
 
 async fn subscription_replay(
@@ -288,7 +292,7 @@ pub async fn subscribe(
 
 fn stream_subscription(
     stats: Arc<SubscriptionStats>,
-    mut stream: rpc_toolkit::RpcStream<patch_db::Revision>,
+    stream: rpc_toolkit::RpcStream<patch_db::Revision>,
     mirror: Arc<IndexMirror>,
     mut sub: JsonSubscriber,
 ) {
@@ -304,12 +308,7 @@ fn stream_subscription(
                 let Some(revision) = revision else {
                     return Ok(());
                 };
-                stream
-                    .send(
-                        serde_json::from_slice::<patch_db::Revision>(&revision)
-                            .with_kind(ErrorKind::Deserialization)?,
-                    )
-                    .await?;
+                stream.send_value(revision).await?;
             }
         }
         .await;
@@ -343,7 +342,7 @@ async fn legacy_subscription(
                                         return ws.normal_close("complete").await;
                                     };
                                     ws.send(ws::Message::Text(
-                                        Utf8Bytes::try_from(rev)
+                                        Utf8Bytes::try_from(imbl_value::json_bytes(rev.shared_json()))
                                             .with_kind(ErrorKind::Serialization)?,
                                     ))
                                     .await
@@ -408,8 +407,7 @@ mod tests {
         assert!(wire["epoch"].is_string());
         let dump: Dump = serde_json::from_value(wire).unwrap();
         db.put(&name, &"renamed").await.unwrap();
-        let revision: patch_db::Revision =
-            serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
+        let revision: patch_db::Revision = from_value(sub.recv().await.unwrap().unwrap()).unwrap();
         assert_eq!(revision.id, dump.id + 1);
         let mut value = dump.value;
         patch_db::json_patch::patch(&mut value, &revision.patch).unwrap();
@@ -433,8 +431,7 @@ mod tests {
         assert_eq!(revisions.len(), 1);
         assert_eq!(resumed.id, start.id + 1);
         db.put(&name, &"again").await.unwrap();
-        let next: patch_db::Revision =
-            serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
+        let next: patch_db::Revision = from_value(sub.recv().await.unwrap().unwrap()).unwrap();
         assert_eq!(next.id, resumed.id + 1);
 
         let (_other_db, other) = named_mirror().await;

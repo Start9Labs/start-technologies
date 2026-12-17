@@ -92,7 +92,7 @@ async fn server_socket<I: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     config: WebSocketConfig,
 ) -> BoxWebSocket {
     let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
-    Box::new(
+    super::websocket::box_websocket(
         socket
             .sink_map_err(axum::Error::new)
             .with(|message| ready(Ok::<_, axum::Error>(to_wire(message))))

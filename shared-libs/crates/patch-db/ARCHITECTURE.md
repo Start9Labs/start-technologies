@@ -246,6 +246,6 @@ is a sequence of CBOR values:
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
-- JSON subscribers receive a structurally shared snapshot. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
+- JSON subscribers receive a structurally shared snapshot whose `Value::shared_json` encodes once for every clone. Scoped revisions encode once per pointer and share that encoding across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
 - `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
 - `FdLock` provides OS-level file locking for cross-process safety

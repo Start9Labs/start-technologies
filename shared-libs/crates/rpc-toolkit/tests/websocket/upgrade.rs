@@ -189,7 +189,7 @@ impl WebSocketUpgrader<ScopedContext> for BinaryUpgrader {
                 });
             Ok(UpgradedWebSocket {
                 context: admitted.context,
-                socket: Box::new(socket),
+                socket: rpc_toolkit::box_websocket(socket),
             })
         }
         .boxed()

@@ -148,6 +148,30 @@ async fn text_binary_fragmentation_and_message_boundaries_are_preserved() {
 }
 
 #[tokio::test]
+async fn segmented_text_seals_as_its_concatenation_across_record_boundaries() {
+    let (mut sender, mut receiver) = codecs(4 * MAX_PLAINTEXT).await;
+    let segments = vec![
+        Bytes::from_static(b"{\"a\":\""),
+        Bytes::from("y".repeat(2 * MAX_PLAINTEXT + 7)),
+        Bytes::new(),
+        Bytes::from_static(b"\"}"),
+    ];
+    let text = String::from_utf8(segments.concat()).unwrap();
+    let mut outgoing = sender.records(MessageKind::Text, segments).unwrap();
+    let mut records = VecDeque::new();
+    while !outgoing.is_finished() {
+        records.push_back(sender.seal_record(&mut outgoing).unwrap());
+    }
+    assert_eq!(records.len(), 3);
+    receiver.feed(&wire_bytes(records));
+    assert_eq!(
+        receiver.next_message().unwrap(),
+        Some(Message::Text(text.into()))
+    );
+    assert!(!receiver.has_partial_message());
+}
+
+#[tokio::test]
 async fn profile_kind_values_match_frozen_wire_messages() {
     let (mut sender, mut receiver) = codecs(1024).await;
     for (plaintext, expected) in [
@@ -406,6 +430,8 @@ async fn wire_budget_covers_record_boundaries() {
 }
 
 struct StalledSocket;
+
+impl rpc_toolkit::WebSocketTransport for StalledSocket {}
 impl Stream for StalledSocket {
     type Item = Result<Message, axum::Error>;
     fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -434,6 +460,8 @@ struct PacedSocket {
     next: Pin<Box<tokio::time::Sleep>>,
     accepted: Arc<AtomicUsize>,
 }
+
+impl rpc_toolkit::WebSocketTransport for PacedSocket {}
 impl Stream for PacedSocket {
     type Item = Result<Message, axum::Error>;
     fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -710,7 +738,7 @@ async fn actual_close_result_keeps_application_outcomes_encrypted() {
             }
         });
         let (_, mut socket) = EncryptedSocket::initiate(
-            Box::new(raw),
+            rpc_toolkit::box_websocket(raw),
             PreparedClient::new(&signer(41), CONTEXT, Target::Rpc)
                 .await
                 .unwrap(),
@@ -753,7 +781,7 @@ async fn actual_close_result_keeps_application_outcomes_encrypted() {
 async fn authenticated_close_result_survives_failed_transport_acknowledgement() {
     let (url, completion, _server) = closing_server(Ok("completed result")).await;
     let mut socket = connect(&url, 41).await;
-    socket.inner = Box::new(socket.inner.with(|_: Message| {
+    socket.inner = rpc_toolkit::box_websocket(socket.inner.with(|_: Message| {
         futures::future::ready(Err::<Message, _>(axum::Error::new(std::io::Error::from(
             std::io::ErrorKind::BrokenPipe,
         ))))
@@ -775,7 +803,7 @@ async fn authenticated_close_result_survives_failed_transport_acknowledgement() 
 async fn plaintext_close_cannot_fabricate_an_authenticated_success() {
     let (url, _context, _server) = server().await;
     let mut socket = connect(&url, 41).await;
-    socket.inner = Box::new(socket.inner.map(|result| {
+    socket.inner = rpc_toolkit::box_websocket(socket.inner.map(|result| {
         result.map(|_| {
             Message::Close(Some(CloseFrame {
                 code: 1000,

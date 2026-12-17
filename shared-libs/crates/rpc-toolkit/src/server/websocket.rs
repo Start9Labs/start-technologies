@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::convert::TryFrom;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message};
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
 use axum::extract::{FromRequestParts, Request};
 use axum::handler::Handler;
 use axum::response::{IntoResponse, Response};
@@ -57,14 +60,79 @@ impl Default for WebSocketOptions {
 pub trait WebSocketTransport:
     Stream<Item = Result<Message, axum::Error>> + Sink<Message, Error = axum::Error> + Send + Unpin
 {
+    /// Queues one text message made of these segments, after `poll_ready` like `start_send`.
+    /// The default joins them into one buffer; a transport that encodes incrementally can
+    /// keep shared segments shared until it consumes them.
+    fn start_send_text(&mut self, segments: Vec<Bytes>) -> Result<(), axum::Error> {
+        let text = Utf8Bytes::try_from(Bytes::from(segments.concat())).map_err(axum::Error::new)?;
+        Pin::new(self).start_send(Message::Text(text))
+    }
 }
 
-impl<T> WebSocketTransport for T where
+impl<T: WebSocketTransport + ?Sized> WebSocketTransport for Box<T> {
+    fn start_send_text(&mut self, segments: Vec<Bytes>) -> Result<(), axum::Error> {
+        (**self).start_send_text(segments)
+    }
+}
+
+/// A transport that sends each text message as one contiguous buffer.
+pub struct ContiguousText<T>(pub T);
+
+impl<T: Stream + Unpin> Stream for ContiguousText<T> {
+    type Item = T::Item;
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_next_unpin(cx)
+    }
+}
+
+impl<T: Sink<Message> + Unpin> Sink<Message> for ContiguousText<T> {
+    type Error = T::Error;
+    fn poll_ready(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.0.poll_ready_unpin(cx)
+    }
+    fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
+        self.0.start_send_unpin(message)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.0.poll_flush_unpin(cx)
+    }
+    fn poll_close(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.0.poll_close_unpin(cx)
+    }
+}
+
+impl<T> WebSocketTransport for ContiguousText<T> where
     T: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
         + Send
         + Unpin
 {
+}
+
+impl WebSocketTransport for axum::extract::ws::WebSocket {}
+
+/// Boxes a transport that sends each text message as one contiguous buffer.
+pub fn box_websocket<T>(transport: T) -> BoxWebSocket
+where
+    T: Stream<Item = Result<Message, axum::Error>>
+        + Sink<Message, Error = axum::Error>
+        + Send
+        + Unpin
+        + 'static,
+{
+    Box::new(ContiguousText(transport))
 }
 
 /// A connection-owned transport supplied by a WebSocket upgrader.
@@ -372,9 +440,16 @@ impl<C: Context> Connection<C> {
         }
     }
 
+    /// Shared encodings inside the value reach the transport as their own segments.
     async fn send<T: Serialize + Sync>(&mut self, value: &T) -> Result<(), ()> {
-        let text = serde_json::to_string(value).map_err(|_| ())?;
-        self.send_message(Message::Text(text.into())).await
+        let segments = imbl_value::to_json_segments(value).map_err(|_| ())?;
+        futures::future::poll_fn(|cx| self.socket.poll_ready_unpin(cx))
+            .await
+            .map_err(|_| ())?;
+        self.socket.start_send_text(segments).map_err(|_| ())?;
+        futures::future::poll_fn(|cx| self.socket.poll_flush_unpin(cx))
+            .await
+            .map_err(|_| ())
     }
 
     async fn send_message(&mut self, message: Message) -> Result<(), ()> {

@@ -6,7 +6,6 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::task::{ready, Poll};
 
-use bytes::Bytes;
 use futures::Stream;
 use imbl_value::{InternedString, Value};
 use json_patch::patch;
@@ -37,7 +36,7 @@ pub struct ProjectedSubscriber {
     pub receiver: mpsc::UnboundedReceiver<Update>,
 }
 
-type JsonRevision = Result<Bytes, Arc<serde_json::Error>>;
+type JsonRevision = Result<Value, Arc<serde_json::Error>>;
 
 /// A bounded JSON revision stream. Overflow permanently closes the subscription.
 ///
@@ -48,9 +47,10 @@ pub struct JsonSubscriber {
     receiver: Option<broadcast::Receiver<JsonRevision>>,
 }
 impl JsonSubscriber {
-    /// Returns shared JSON bytes, or `None` after closure or overflow.
+    /// Returns a revision whose compact JSON every subscriber of its pointer shares through
+    /// [`Value::shared_json`], or `None` after closure or overflow.
     /// An encoding error also terminates the subscription.
-    pub async fn recv(&mut self) -> Result<Option<Bytes>, Error> {
+    pub async fn recv(&mut self) -> Result<Option<Value>, Error> {
         let Some(receiver) = &mut self.receiver else {
             return Ok(None);
         };
@@ -194,9 +194,12 @@ impl Broadcast {
                     .projected
                     .retain(|_, sender| sender.send(Update::Revision(scoped.clone())).is_ok());
                 if !listeners.json.is_empty() {
-                    let json = serde_json::to_vec(&scoped)
-                        .map(Bytes::from)
-                        .map_err(Arc::new);
+                    let json = imbl_value::to_value(&scoped)
+                        .map(|revision| {
+                            revision.shared_json();
+                            revision
+                        })
+                        .map_err(|error| Arc::new(error.source));
                     for sender in listeners.json.values() {
                         let _ = sender.send(json.clone());
                     }
