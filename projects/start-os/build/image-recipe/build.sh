@@ -128,8 +128,6 @@ mkdir -p config/packages.chroot/
 cp $RESULTS_DIR/$IMAGE_BASENAME.deb config/packages.chroot/
 dpkg-name config/packages.chroot/*.deb
 
-"$SOURCE_DIR/kernel-backports/stage.sh" "$IB_SUITE" "$IB_TARGET_PLATFORM" "$IB_TARGET_ARCH" "$RESULTS_DIR"
-
 mkdir -p config/includes.chroot/etc
 echo start > config/includes.chroot/etc/hostname
 cat > config/includes.chroot/etc/hosts << EOT
@@ -430,14 +428,7 @@ else
 	cat ./chroot/debootstrap/debootstrap.log
 	exit $EXIT
 fi
-# live-build's failure cleanup unmounts the local archives but keeps the
-# `chroot_archives` stagefile, which would skip binding them again.
-lb_chroot() {
-	rm -f .build/chroot_archives
-	lb chroot
-}
-retry lb_chroot
-"$SOURCE_DIR/kernel-backports/verify-kernel-backports.sh" chroot "$IB_TARGET_ARCH"
+retry lb chroot
 
 # riscv64 binaries target RVA23, which the build host may lack.
 RUN_TARGET=()
