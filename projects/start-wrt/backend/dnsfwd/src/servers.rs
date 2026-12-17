@@ -58,6 +58,14 @@ impl Servers {
             } => state.lock().await.refresh(file, provider, tls),
         }
     }
+
+    /// The upstreams from the last call to `current`, without re-reading the file.
+    pub async fn last(&self) -> Arc<[Upstream]> {
+        match self {
+            Self::Fixed(upstreams) => upstreams.clone(),
+            Self::File { state, .. } => state.lock().await.upstreams.clone(),
+        }
+    }
 }
 
 impl FileState {
@@ -121,6 +129,7 @@ mod tests {
             listen: "127.0.0.1:5300".parse().unwrap(),
             interface: None,
             method: Method::InOrder,
+            dnssec: crate::config::Dnssec::Off,
             servers: Vec::new(),
             resolv_file: Some(ResolvFile {
                 path: path.to_owned(),
@@ -181,6 +190,7 @@ mod tests {
             listen: "127.0.0.1:5300".parse().unwrap(),
             interface: None,
             method: Method::InOrder,
+            dnssec: crate::config::Dnssec::Off,
             servers: Vec::new(),
             resolv_file: Some(ResolvFile {
                 path,

@@ -16,7 +16,7 @@ use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
-use crate::dns_list::{self, DnsList};
+use crate::dns_list::{self, DnsDnssec, DnsList};
 use crate::ethernet::{find_lan_bridge, lan_vlan, DEFAULT_LAN_BRIDGE, VLAN_IDS};
 use crate::invoke::Invoke;
 use crate::prelude::*;
@@ -825,9 +825,14 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
     }
 
     let dns = profile_dns(cfgs, profile);
-    let port = match dns {
-        dns::ProfileDns::Group { .. } => dns::forwarder_port_for_vlan(profile.id.vlan_tag),
-        dns::ProfileDns::System | dns::ProfileDns::Isp => dns::FORWARDER_SYSTEM_PORT,
+    let (port, dnssec) = match &dns {
+        dns::ProfileDns::Group { dnssec, .. } => {
+            (dns::forwarder_port_for_vlan(profile.id.vlan_tag), *dnssec)
+        }
+        dns::ProfileDns::System | dns::ProfileDns::Isp => (
+            dns::FORWARDER_SYSTEM_PORT,
+            dns_list::read_list(cfgs, dns_list::WAN_LIST).dnssec,
+        ),
     };
 
     // Every profile has its own instance: its addn-hosts file is where the
@@ -858,6 +863,8 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             authoritative: Some("1".to_string()),
             domainneeded: Some("1".to_string()),
             cachesize: Some("0".to_string()),
+            // Passes on the AD bit, which dnsmasq clears by default.
+            proxydnssec: (dnssec != DnsDnssec::Off).then(|| "1".to_string()),
             ednspacket_max: Some("1232".to_string()),
             localuse: Some("0".to_string()),
             leasefile: Some(dnsmasq_leasefile(&profile.id.interface)),
@@ -9410,6 +9417,63 @@ config dhcp 'guest'
 
     fn plain(address: &str) -> DnsList {
         dns_list::plain_list(&[address.parse().unwrap()])
+    }
+
+    #[tokio::test]
+    async fn dnsmasq_passes_on_the_ad_bit_only_from_a_list_that_checks_dnssec() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_configs_with_ipv6_vpn(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            dir.path(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+        let checked = |list: DnsList, dnssec| DnsList { dnssec, ..list };
+        let vpn = checked(plain("10.3.0.1"), DnsDnssec::Check);
+        dns_list::write_list(&mut cfgs, &dns_list::vpn_list("wg_v4"), &vpn).unwrap();
+        let own = plain("9.9.9.9");
+        let own_enforced = checked(own.clone(), DnsDnssec::Enforce);
+
+        let custom = checked(plain("1.1.1.1"), DnsDnssec::Enforce);
+        let isp = checked(DnsList::default(), DnsDnssec::Enforce);
+        for wan in [custom, isp] {
+            dns_list::write_list(&mut cfgs, dns_list::WAN_LIST, &wan).unwrap();
+            for (outbound, own, proxied) in [
+                ("wan", DnsList::default(), Some("1")),
+                ("wan", own.clone(), None),
+                ("wan", own_enforced.clone(), Some("1")),
+                ("wg_v4", DnsList::default(), Some("1")),
+                ("wg_v4", own.clone(), None),
+            ] {
+                let guest = Profile {
+                    id: ProfileId {
+                        fullname: "Guest".into(),
+                        interface: "guest".into(),
+                        vlan_tag: 101,
+                    },
+                    gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
+                    outbound: outbound.into(),
+                    lan_access: LanAccess::SameProfile,
+                    wan_access: WanAccess::All,
+                    dns: own,
+                    dns_source: String::new(),
+                    access_to_new_profiles: false,
+                    owns_lan: false,
+                };
+                rewrite_dns_forwarding(&mut cfgs, &guest).unwrap();
+                let section = cfgs["dhcp"]
+                    .sections
+                    .iter()
+                    .find(|s| s.name().as_deref() == Some("dns_guest"))
+                    .unwrap()
+                    .get::<ProfileDnsmasq>()
+                    .unwrap();
+                assert_eq!(section.proxydnssec.as_deref(), proxied, "{outbound}");
+            }
+        }
     }
 
     fn guest_dnsmasq_servers(cfgs: &Configs) -> Option<Vec<String>> {

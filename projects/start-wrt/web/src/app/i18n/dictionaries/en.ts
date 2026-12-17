@@ -667,4 +667,8 @@ export const ENGLISH: Record<string, number> = {
   'Choose relays': 722,
   'Enter a valid DNSCrypt stamp': 723,
   'Choose at least one relay': 724,
+  'DNSSEC': 725,
+  "Don't check": 726,
+  "Check, don't block": 727,
+  'Enforce': 728,
 }
