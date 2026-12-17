@@ -6,6 +6,7 @@ pub mod dns_update;
 pub mod domain_redirect;
 pub mod forward;
 pub mod gateway;
+pub(crate) mod happy_eyeballs;
 pub mod host;
 pub mod http;
 pub mod isolation;
