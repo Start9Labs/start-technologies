@@ -1,3 +1,5 @@
+mod dnssec;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +13,7 @@ use hickory_net::proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use crate::config::{Config, InterfaceName, Method, Server, Transport};
+use crate::config::{Config, Dnssec, InterfaceName, Method, Server, Transport};
 use crate::Forwarder;
 
 #[derive(Clone, Default)]
@@ -158,6 +160,8 @@ async fn respond(
             behavior.ttl,
             RData::A(A(marker)),
         ));
+    }
+    if !reply.metadata.truncation {
         for _ in 0..behavior.txt_records {
             let txt = TXT::new(vec!["x".repeat(100)]);
             reply.answers.push(Record::from_rdata(
@@ -189,6 +193,7 @@ fn query(id: u16) -> Message {
 
 fn forwarder(method: Method, interface: Option<&str>, servers: Vec<Server>) -> Forwarder {
     Forwarder::new(&Config {
+        dnssec: Dnssec::Off,
         listen: "127.0.0.1:0".parse().unwrap(),
         interface: interface.map(|name| InterfaceName::try_from(name.to_owned()).unwrap()),
         method,

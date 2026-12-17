@@ -2,6 +2,7 @@ import { NonNullableFormBuilder, ValidatorFn, Validators } from '@angular/forms'
 import { i18nKey } from 'src/app/i18n/i18n.providers'
 import { TranslatedErrors } from 'src/app/i18n/validation-errors'
 import {
+  DnsDnssec,
   DnsList,
   DnsListServer,
   DnsMethod,
@@ -20,6 +21,12 @@ export const DNS_METHODS: Record<DnsMethod, i18nKey> = {
   fastest: 'Fastest',
   in_order: 'In order',
   random: 'Random',
+}
+
+export const DNS_DNSSEC_MODES: Record<DnsDnssec, i18nKey> = {
+  off: "Don't check",
+  check: "Check, don't block",
+  enforce: 'Enforce',
 }
 
 export const DNS_TRANSPORTS: Record<DnsTransport, i18nKey> = {
@@ -123,6 +130,7 @@ export function dnsListForm<M extends string>(
   return builder.group({
     mode: builder.control<M | 'custom'>(mode),
     method: ['fastest' as DnsMethod],
+    dnssec: ['off' as DnsDnssec],
     servers: builder.array<ServerForm>([], enabledServer),
   })
 }
@@ -135,12 +143,12 @@ export type DnsListForm<M extends string = string> = ReturnType<
 export function fillDnsList<M extends string>(
   builder: NonNullableFormBuilder,
   form: DnsListForm<M>,
-  { enabled, method, servers }: DnsList,
+  { enabled, method, dnssec, servers }: DnsList,
   off: M,
 ) {
   form.controls.servers.clear()
   servers.forEach(s => form.controls.servers.push(serverForm(builder, s)))
-  form.reset({ mode: enabled ? 'custom' : off, method })
+  form.reset({ mode: enabled ? 'custom' : off, method, dnssec })
 }
 
 /** Cloudflare's 1.1.1.1 over DoT, or its IPv6 address for a tunnel without IPv4. */
@@ -165,6 +173,7 @@ export function tunnelList(servers: DnsListServer[], ipv4: boolean): DnsList {
   return {
     enabled: true,
     method: 'fastest',
+    dnssec: 'off',
     servers: servers.length ? servers : [tunnelDefault(ipv4)],
   }
 }
@@ -190,6 +199,7 @@ export function toDnsList(
   return {
     enabled: value.mode === 'custom',
     method: value.method,
+    dnssec: value.dnssec,
     servers: value.servers.map(s => ({
       ...s,
       address:

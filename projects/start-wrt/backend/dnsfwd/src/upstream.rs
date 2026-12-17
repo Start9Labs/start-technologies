@@ -18,7 +18,7 @@ use crate::config::{Server, Transport};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Written by dnsmasq's NTP hotplug once the clock has been synchronized.
-const CLOCK_TRUSTED: &str = "/var/state/dnsmasqsec";
+pub const CLOCK_TRUSTED: &str = "/var/state/dnsmasqsec";
 
 type StreamExchange = Arc<DnsExchange<BoundProvider>>;
 
