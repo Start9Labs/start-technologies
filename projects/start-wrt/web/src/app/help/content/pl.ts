@@ -426,7 +426,7 @@ DNS (Domain Name System) tłumaczy nazwy domen na adresy IP.
 Wybierz **Dodaj serwer DNS**, aby dodać serwery Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad lub LibreDNS albo własny serwer. Przeciągnij serwer, aby zmienić jego miejsce na liście, lub wyłącz serwer, aby go zachować bez używania.
 
 -   **Protokół:** DNS **bez szyfrowania** nie jest szyfrowany. **DoT** (DNS over TLS) i **DoH** (DNS over HTTPS) szyfrują każde zapytanie, więc nikt po drodze nie może go odczytać ani zmienić. Zmiana protokołu serwera dostawcy przełącza go na serwer tego dostawcy dla nowego protokołu.
--   **DNSCrypt:** Szyfruje i podpisuje każde zapytanie własnymi kluczami serwera. Wybierz serwer z publicznej listy DNSCrypt, którą router pobiera i sprawdza według jej podpisu, albo wklej stempel \`sdns://\` serwera.
+-   **DNSCrypt:** Szyfruje i podpisuje każde zapytanie własnymi kluczami serwera. Wybierz serwer z podpisanej publicznej listy DNSCrypt, dostarczanej z oprogramowaniem układowym, albo wklej stempel \`sdns://\` serwera.
 -   **Przekaźniki:** Dla serwera DNSCrypt opcja **Wyłączone** pyta serwer bezpośrednio. **Automatyczne** wysyła każde zapytanie przez przekaźnik z listy przekaźników DNSCrypt, więc serwer nigdy nie widzi Twojego adresu. **Wybrane** używa tylko wybranych przez Ciebie przekaźników. Nie każdy serwer DNSCrypt przyjmuje zapytania przez przekaźniki.
 -   **Nazwa certyfikatu:** Nazwa, którą musi zawierać certyfikat szyfrowanego serwera. Gdy pole jest puste, certyfikat musi zawierać adres serwera.
 -   **Ścieżka:** Ścieżka zapytań DoH. Gdy pole jest puste, jest to \`/dns-query\`.

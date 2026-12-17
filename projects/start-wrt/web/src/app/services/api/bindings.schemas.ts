@@ -2244,24 +2244,9 @@ export const DnsListServer: z.ZodObject<{
   description: 'One upstream server of a DNS list.',
 })
 export const DnscryptPresets: z.ZodObject<{
-  /**
-   * Unix seconds of the last verified download. Unset before the first.
-   */
-  fetchedAt: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   resolvers: z.ZodArray<typeof DnscryptPreset>
   relays: z.ZodArray<typeof DnscryptPreset>
 }> = /* @__PURE__ */ object({
-  /**
-   * Unix seconds of the last verified download. Unset before the first.
-   */
-  fetchedAt: z
-    .int()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'Unix seconds of the last verified download. Unset before the first.',
-    }),
   resolvers: z.array(DnscryptPreset),
   relays: z.array(DnscryptPreset),
 }).meta({

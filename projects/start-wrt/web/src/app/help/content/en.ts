@@ -426,7 +426,7 @@ DNS (Domain Name System) translates domain names to IP addresses.
 Choose **Add DNS server** to add the servers of Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad or LibreDNS, or a server of your own. Drag a server to change its place in the list, or switch a server off to keep it without using it.
 
 -   **Protocol:** **Plain** DNS is unencrypted. **DoT** (DNS over TLS) and **DoH** (DNS over HTTPS) encrypt each query, so others on the path can't read or change it. Changing the protocol of a provider's server moves it to that provider's server for the new protocol.
--   **DNSCrypt:** Encrypts and signs each query with the server's own keys. Pick a server from DNSCrypt's public list, which the router downloads and checks against the list's signature, or paste a server's \`sdns://\` stamp.
+-   **DNSCrypt:** Encrypts and signs each query with the server's own keys. Pick a server from DNSCrypt's signed public list, which ships with the firmware, or paste a server's \`sdns://\` stamp.
 -   **Relays:** For a DNSCrypt server, **Off** asks the server directly. **Automatic** sends each query through a relay from DNSCrypt's relay list, so the server never sees your address. **Chosen** uses only the relays you pick. Not every DNSCrypt server accepts relayed queries.
 -   **Certificate name:** The name that an encrypted server's certificate must carry. Left empty, the certificate must carry the server's address.
 -   **Path:** The DoH request path. Left empty, it is \`/dns-query\`.

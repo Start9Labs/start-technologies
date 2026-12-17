@@ -1873,7 +1873,6 @@ export class MockApiService extends ApiService {
   async wanDnscryptPresets(): Promise<DnscryptPresets> {
     await pauseFor(250)
     return {
-      fetchedAt: Math.floor(Date.now() / 1000),
       resolvers: [
         {
           name: 'quad9-dnscrypt-ip4-filter-pri',

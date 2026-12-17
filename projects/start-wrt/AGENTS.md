@@ -326,7 +326,8 @@ Releases stage through a beta registry before promotion to production, mirroring
 1. Set the release version in `backend/ctrl/Cargo.toml`, add changelog fragments under the
    root rules, including each fragment's explicit `release-notes` selection. The release
    manager may add necessary `## Important` notices at `release-notes/<version>.md`;
-   Highlights compile from selected fragments. Land release inputs on `master`.
+   Highlights compile from selected fragments. Refresh the DNSCrypt resolver and relay lists
+   that the firmware ships with `build/gen-dnscrypt-lists.sh`. Land release inputs on `master`.
 2. Run the **start-wrt** workflow with `deploy: release`. It builds the OpenWrt image, uploads
    the images to `s3://startwrt-images`, and registers + indexes the version into the **beta
    registry** (signing with the `DEV_KEY` repo secret). Beta routers — any router whose UCI

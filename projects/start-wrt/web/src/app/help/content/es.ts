@@ -426,7 +426,7 @@ DNS (Sistema de Nombres de Dominio) traduce nombres de dominio a direcciones IP.
 Elija **Añadir servidor DNS** para añadir los servidores de Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, DNS.SB, Control D, DNS4EU, Mullvad o LibreDNS, o un servidor propio. Arrastre un servidor para cambiar su lugar en la lista, o desactive un servidor para conservarlo sin usarlo.
 
 -   **Protocolo:** El DNS **sin cifrar** no está cifrado. **DoT** (DNS sobre TLS) y **DoH** (DNS sobre HTTPS) cifran cada consulta, de modo que otros en el camino no pueden leerla ni cambiarla. Al cambiar el protocolo del servidor de un proveedor, pasa al servidor de ese proveedor para el nuevo protocolo.
--   **DNSCrypt:** Cifra y firma cada consulta con las claves propias del servidor. Elija un servidor de la lista pública de DNSCrypt, que el router descarga y comprueba con la firma de la lista, o pegue el sello \`sdns://\` de un servidor.
+-   **DNSCrypt:** Cifra y firma cada consulta con las claves propias del servidor. Elija un servidor de la lista pública firmada de DNSCrypt, que se incluye con el firmware, o pegue el sello \`sdns://\` de un servidor.
 -   **Relés:** Con un servidor DNSCrypt, **Desactivado** consulta al servidor directamente. **Automático** envía cada consulta a través de un relé de la lista de relés de DNSCrypt, de modo que el servidor nunca ve su dirección. **Elegidos** usa solo los relés que usted elija. No todos los servidores DNSCrypt aceptan consultas a través de relés.
 -   **Nombre del certificado:** El nombre que debe llevar el certificado de un servidor cifrado. Si se deja vacío, el certificado debe llevar la dirección del servidor.
 -   **Ruta:** La ruta de las consultas DoH. Si se deja vacía, es \`/dns-query\`.
