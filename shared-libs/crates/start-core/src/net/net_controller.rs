@@ -25,7 +25,6 @@ use crate::net::forward::{
     ForwardRequirements, InterfacePortForwardController, START9_BRIDGE_IFACE, nft_rule, nft_rule_v6,
 };
 use crate::net::gateway::{NetworkInterfaceController, WildcardListener};
-use crate::net::host::address::HostAddress;
 use crate::net::host::binding::{BindId, BindOptions, UpstreamCertValidation};
 use crate::net::host::{Host, Hosts, host_for, host_for_existing, reconcile_domain_conflicts};
 use crate::net::port_map::{PortMapController, candidate_gateways};
@@ -339,14 +338,15 @@ fn named_vhost_leg(addr_info: &HostnameInfo, assigned_ssl_port: u16) -> Option<(
     }
 }
 
-/// Where a name's certificate comes from on one leg. An ACME name served both
-/// ways orders on its public leg alone, so its LAN side keeps working while
-/// the order is pending.
+/// Where a name's certificate comes from on one leg. An ACME name orders on
+/// its live public leg; its private leg then serves the cached certificate
+/// without ordering, and orders itself only when no public leg is live.
 fn target_cert(
     host: &Host,
-    host_addresses: &[HostAddress],
     name: &InternedString,
     public: bool,
+    public_live: bool,
+    net_ifaces: &OrdMap<GatewayId, NetworkInterfaceInfo>,
 ) -> TargetCert {
     let provider = host.cert_provider(name);
     match provider.kind() {
@@ -355,29 +355,46 @@ fn target_cert(
             TargetCert::Imported(InternedString::intern(provider))
         }
         CertProviderKind::Acme(provider) => {
-            let Some(address) = host_addresses.iter().find(|a| a.address == *name) else {
-                return TargetCert::Local;
+            let gateway = if public {
+                host.public_domains.get(name).map(|c| c.gateway.clone())
+            } else if public_live {
+                None
+            } else {
+                private_acme_gateway(host.private_domains.get(name), net_ifaces)
             };
-            let gateway = match (&address.public, &address.private) {
-                (Some(config), _) if public => config.gateway.clone(),
-                (None, Some(gateways)) if !public => match gateways.first() {
-                    Some(gateway) => gateway.clone(),
-                    None => return TargetCert::Local,
-                },
-                _ => return TargetCert::Local,
-            };
-            TargetCert::Acme(AcmeIssuance { provider, gateway })
+            match gateway {
+                Some(gateway) => TargetCert::Acme(AcmeIssuance { provider, gateway }),
+                None => TargetCert::Local,
+            }
         }
     }
 }
 
-/// Only an opted-in host registers domain wildcards.
-fn served_names(addr_info: &HostnameInfo, wildcard: bool) -> Vec<InternedString> {
-    if !crate::net::wildcard::is_literal(&addr_info.hostname) {
-        return Vec::new();
-    }
+/// The gateway a private domain's ACME order and challenge use: one with a
+/// WAN IP where the domain has one.
+fn private_acme_gateway(
+    gateways: Option<&BTreeSet<GatewayId>>,
+    net_ifaces: &OrdMap<GatewayId, NetworkInterfaceInfo>,
+) -> Option<GatewayId> {
+    let gateways = gateways?;
+    gateways
+        .iter()
+        .find(|g| {
+            net_ifaces
+                .get(*g)
+                .and_then(|i| i.ip_info.as_ref())
+                .is_some_and(|i| i.wan_ip.is_some())
+        })
+        .or_else(|| gateways.first())
+        .cloned()
+}
+
+fn served_names(
+    addr_info: &HostnameInfo,
+    wildcards: &BTreeSet<InternedString>,
+) -> Vec<InternedString> {
     let mut names = vec![addr_info.hostname.clone()];
-    if wildcard && addr_info.takes_subdomains() {
+    if addr_info.takes_subdomains() && wildcards.contains(&addr_info.hostname) {
         names.push(crate::net::wildcard::wildcard_of(&addr_info.hostname));
     }
     names
@@ -388,7 +405,7 @@ fn served_names(addr_info: &HostnameInfo, wildcard: bool) -> Vec<InternedString>
 fn add_private_dns(
     private_dns: &mut BTreeMap<InternedString, BTreeSet<GatewayId>>,
     enabled_addresses: &BTreeSet<&HostnameInfo>,
-    wildcard: bool,
+    wildcards: &BTreeSet<InternedString>,
     net_ifaces: &OrdMap<GatewayId, NetworkInterfaceInfo>,
 ) {
     for addr_info in enabled_addresses {
@@ -407,7 +424,7 @@ fn add_private_dns(
         if live.is_empty() {
             continue;
         }
-        for name in served_names(addr_info, wildcard) {
+        for name in served_names(addr_info, wildcards) {
             private_dns
                 .entry(name)
                 .or_default()
@@ -422,7 +439,7 @@ fn add_named_vhosts(
     vhosts: &mut BTreeMap<VHostKey, ProxyTarget>,
     enabled_addresses: &BTreeSet<&HostnameInfo>,
     assigned_ssl_port: u16,
-    wildcard: bool,
+    wildcards: &BTreeSet<InternedString>,
     net_ifaces: &OrdMap<GatewayId, NetworkInterfaceInfo>,
     new_target: impl Fn(&HostnameInfo, bool) -> ProxyTarget,
 ) {
@@ -434,7 +451,7 @@ fn add_named_vhosts(
         let Some((port, public)) = named_vhost_leg(addr_info, assigned_ssl_port) else {
             continue;
         };
-        for name in served_names(addr_info, wildcard) {
+        for name in served_names(addr_info, wildcards) {
             add_named_vhost(
                 vhosts,
                 (Some(name), port, public),
@@ -664,7 +681,7 @@ impl NetServiceData {
         let binds = self.binds.entry(id.clone()).or_default();
 
         let net_ifaces = ctrl.net_iface.watcher.ip_info();
-        let host_addresses: Vec<_> = host.addresses().collect();
+        let wildcards = host.live_wildcards();
 
         // ── Build controller entries from enabled addresses ──
         for (port, bind) in host.bindings.iter() {
@@ -684,7 +701,7 @@ impl NetServiceData {
             add_private_dns(
                 &mut private_dns,
                 &enabled_addresses,
-                host.wildcard,
+                &wildcards,
                 &net_ifaces,
             );
 
@@ -750,11 +767,16 @@ impl NetServiceData {
                 // port map. Every name accepts the bridge, where other services
                 // and a plugin's provider reach it.
                 let passthrough = bind.options.add_ssl.is_none();
+                let public_live: BTreeSet<&InternedString> = enabled_addresses
+                    .iter()
+                    .filter(|a| a.public && a.ssl && a.takes_subdomains())
+                    .map(|a| &a.hostname)
+                    .collect();
                 add_named_vhosts(
                     &mut vhosts,
                     &enabled_addresses,
                     assigned_ssl_port,
-                    host.wildcard,
+                    &wildcards,
                     &net_ifaces,
                     |addr_info, public| ProxyTarget {
                         public_v4: BTreeSet::new(),
@@ -764,7 +786,13 @@ impl NetServiceData {
                         cert: if passthrough {
                             TargetCert::Local
                         } else {
-                            target_cert(&host, &host_addresses, &addr_info.hostname, public)
+                            target_cert(
+                                &host,
+                                &addr_info.hostname,
+                                public,
+                                public_live.contains(&addr_info.hostname),
+                                &net_ifaces,
+                            )
                         },
                         ..target.clone()
                     },
@@ -896,7 +924,7 @@ impl NetServiceData {
             add_private_dns(
                 &mut private_dns,
                 &enabled_addresses,
-                host.wildcard,
+                &wildcards,
                 &net_ifaces,
             );
 
@@ -1989,7 +2017,7 @@ mod tests {
                 &mut vhosts,
                 &enabled,
                 49443,
-                false,
+                &BTreeSet::new(),
                 &OrdMap::new(),
                 |_, _| ProxyTarget {
                     public_v4: BTreeSet::new(),
@@ -2057,9 +2085,14 @@ mod tests {
         let bridge = lan_ip("10.0.3.1", true, 8443, "lxcbr0");
         let enabled = BTreeSet::from([&name, &bridge]);
         let mut vhosts = BTreeMap::new();
-        add_named_vhosts(&mut vhosts, &enabled, 8443, false, &ifaces, |_, _| {
-            proxy_target(&[])
-        });
+        add_named_vhosts(
+            &mut vhosts,
+            &enabled,
+            8443,
+            &BTreeSet::new(),
+            &ifaces,
+            |_, _| proxy_target(&[]),
+        );
         let target = &vhosts[&(Some(name.hostname.clone()), 8443, false)];
         assert_eq!(
             target.private,
@@ -2094,7 +2127,11 @@ mod tests {
                 &mut vhosts,
                 &enabled,
                 8443,
-                wildcard,
+                &if wildcard {
+                    BTreeSet::from([InternedString::intern("example.com")])
+                } else {
+                    BTreeSet::new()
+                },
                 &OrdMap::new(),
                 |_, _| proxy_target(&[]),
             );
@@ -2142,9 +2179,14 @@ mod tests {
         let loopback = lan_ip("127.0.0.1", true, 8443, "lo");
         let enabled = BTreeSet::from([&name, &bridge, &loopback]);
         let mut vhosts = BTreeMap::new();
-        add_named_vhosts(&mut vhosts, &enabled, 8443, false, &ifaces, |_, _| {
-            proxy_target(&[])
-        });
+        add_named_vhosts(
+            &mut vhosts,
+            &enabled,
+            8443,
+            &BTreeSet::new(),
+            &ifaces,
+            |_, _| proxy_target(&[]),
+        );
         let target = &vhosts[&(Some(name.hostname.clone()), 8443, false)];
         assert_eq!(
             target.private,

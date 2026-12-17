@@ -1123,4 +1123,5 @@ export default {
   1332: 'Wyłączone, dopóki inny adres zajmuje nazwę pod tą domeną wieloznaczną. Usuń tę domenę lub drugą nazwę.',
   1333: 'Dostęp urzędu certyfikacji',
   1334: 'weryfikuje tę domenę przez internet. Jej publiczny rekord DNS musi wskazywać na adres IP WAN jednej z Twoich bram, a ta brama musi przekierowywać port 443 do tego serwera.',
+  1335: 'Zachowaj obecnego dostawcę (główny urząd certyfikacji dla nowej domeny)',
 } satisfies i18n

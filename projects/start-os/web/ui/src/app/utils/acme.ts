@@ -42,7 +42,8 @@ export function privateAcmePass(checks: T.PrivateAcmeChecks | null): boolean {
   return (
     !!(ipv4 || ipv6) &&
     (!ipv4 || probes.some(p => p.port?.openExternally && p.port.ip === ipv4)) &&
-    (!ipv6 || probes.some(p => p.portV6?.openExternally && p.portV6.ip === ipv6))
+    (!ipv6 ||
+      probes.some(p => p.portV6?.openExternally && p.portV6.ip === ipv6))
   )
 }
 

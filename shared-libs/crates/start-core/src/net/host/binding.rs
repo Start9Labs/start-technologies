@@ -86,7 +86,7 @@ pub struct DerivedAddressInfo {
     /// Address removal retains consent; explicit disabling or gateway removal revokes it.
     #[serde(default)]
     pub insecure_enabled: BTreeSet<(InternedString, u16, GatewayId)>,
-    /// COMPUTED: the host's domains held off by a wildcard conflict.
+    /// COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
     #[serde(default)]
     pub held_off: BTreeSet<InternedString>,
     /// COMPUTED: NetServiceData::update — all possible addresses for this binding
@@ -360,8 +360,14 @@ impl DerivedAddressInfo {
     /// Effective addresses after operator selections and conflict holds.
     pub fn enabled(&self) -> BTreeSet<&HostnameInfo> {
         self.selected_addresses()
-            .filter(|h| !h.takes_subdomains() || !self.held_off.contains(&h.hostname))
+            .filter(|h| !self.is_held_off(h))
             .collect()
+    }
+
+    /// A hold applies to SNI-routed rows alone. A plain-port domain is a name
+    /// on its gateway's IP forward, which no other host's name can contend for.
+    pub(crate) fn is_held_off(&self, address: &HostnameInfo) -> bool {
+        address.ssl && address.takes_subdomains() && self.held_off.contains(&address.hostname)
     }
 
     /// Conflict holds must not change the operator's saved switches.

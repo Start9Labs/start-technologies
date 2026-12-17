@@ -644,7 +644,29 @@ fn desired_port_maps(
     let mut desired = DesiredPortMaps::new();
     // GUAs serving 443, as opposed to carrying a challenge pinhole.
     let mut https_guas = BTreeSet::new();
-    for ((maybe_host, external, _), target) in targets {
+    for (key, target) in targets {
+        let (maybe_host, external, _) = key;
+        if let Some(gw_id) = private_challenge_gateway(key, target) {
+            let Some(info) = ip_info.get(&gw_id) else {
+                continue;
+            };
+            let gateways = candidate_gateways(info);
+            for subnet in info.ip_info.iter().flat_map(|i| i.subnets.iter()) {
+                let IpAddr::V4(local_ip) = subnet.addr() else {
+                    continue;
+                };
+                if gateways.is_empty() {
+                    continue;
+                }
+                desired
+                    .entry((IpAddr::V4(local_ip), ACME_CHALLENGE_PORT))
+                    .or_insert_with(|| (gateways.clone(), BTreeMap::new()))
+                    .1
+                    .entry(maybe_host.clone())
+                    .or_insert(ACME_CHALLENGE_PORT);
+            }
+            continue;
+        }
         // IPv4: forward the port to the box's LAN IPv4 — a PCP HOSTNAME mapping
         // (SNI demux) for a domain, a plain pinhole for a bare `*` vhost.
         for gw_id in &target.public_v4 {
@@ -759,10 +781,25 @@ impl VHostBindRequirements {
     }
 }
 
-/// Port-443 binds for the challenges of domains served on another port.
+/// The gateway a private leg's challenge arrives through. A public leg's
+/// challenge arrives where the name is public.
+fn private_challenge_gateway(key: &VHostKey, target: &ProxyTarget) -> Option<GatewayId> {
+    let (maybe_host, _, public) = key;
+    (maybe_host.is_some() && !public)
+        .then(|| target.cert.acme().map(|acme| acme.gateway.clone()))
+        .flatten()
+}
+
+/// Port-443 binds for the challenges of domains served on another port, and
+/// of private domains, which no public leg serves.
 fn challenge_bind_reqs(targets: &BTreeMap<VHostKey, ProxyTarget>) -> VHostBindRequirements {
     let mut reqs = VHostBindRequirements::default();
-    for ((maybe_host, external, _), target) in targets {
+    for (key, target) in targets {
+        if let Some(gateway) = private_challenge_gateway(key, target) {
+            reqs.public_gateways.insert(gateway);
+            continue;
+        }
+        let (maybe_host, external, _) = key;
         if maybe_host.is_none() || target.cert.acme().is_none() || *external == ACME_CHALLENGE_PORT
         {
             continue;
@@ -2041,7 +2078,13 @@ fn serving_entries<'m, A: Accept + 'static>(
             .and_then(crate::net::wildcard::covering_wildcard)?;
         live(&Some(wildcard))
     })?;
-    Some((served, entries.iter().filter(|(_, e)| e.alive())))
+    Some((
+        served,
+        entries
+            .iter()
+            .filter(|(_, e)| e.alive())
+            .map(|(t, e)| (t, e)),
+    ))
 }
 
 /// A challenge names the host it validates. One that names nothing is an
@@ -2880,6 +2923,50 @@ mod port_map_tests {
         );
     }
 
+    fn private_acme_target() -> ProxyTarget {
+        ProxyTarget {
+            public_v4: BTreeSet::new(),
+            public_v6: BTreeSet::new(),
+            private: ["10.13.13.5".parse().unwrap()].into_iter().collect(),
+            ..target(true, false)
+        }
+    }
+
+    #[test]
+    fn a_private_acme_domain_takes_its_challenge_through_its_own_gateway() {
+        let targets = BTreeMap::from([(
+            (Some(InternedString::intern("lan.example.com")), 8443, false),
+            private_acme_target(),
+        )]);
+
+        assert_eq!(
+            challenge_bind_reqs(&targets).public_gateways,
+            [GatewayId::from(InternedString::intern(GATEWAY))]
+                .into_iter()
+                .collect(),
+        );
+        let desired = desired_port_maps(&targets, &ip_info());
+        assert_eq!(
+            routes(&desired, "10.13.13.5", 443),
+            [("lan.example.com".to_string(), 443)]
+        );
+        assert!(routes(&desired, "10.13.13.5", 8443).is_empty());
+    }
+
+    #[test]
+    fn a_private_acme_domain_still_refuses_ordinary_wan_clients() {
+        let target = private_acme_target();
+        let gateway = GatewayId::from(InternedString::intern(GATEWAY));
+        let subnets: OrdSet<IpNet> = ["10.13.13.5/24".parse::<IpNet>().unwrap()]
+            .into_iter()
+            .collect();
+        let dst: IpAddr = "10.13.13.5".parse().unwrap();
+        let wan: IpAddr = "203.0.113.9".parse().unwrap();
+        let lan: IpAddr = "10.13.13.7".parse().unwrap();
+        assert!(!target.accepts(&gateway, &subnets, wan, dst));
+        assert!(target.accepts(&gateway, &subnets, lan, dst));
+    }
+
     #[test]
     fn only_an_acme_domain_off_443_binds_the_challenge_port() {
         assert!(
@@ -2927,10 +3014,8 @@ mod accept_filter_tests {
             DynVHostTarget::new(target(&[], &[], &[])),
             TargetEntry::new(Arc::downgrade(&owner), 1),
         );
-        let mapping: Mapping<tokio::net::TcpListener> = BTreeMap::from([(
-            Some(InternedString::intern("*.example.com")),
-            targets,
-        )]);
+        let mapping: Mapping<tokio::net::TcpListener> =
+            BTreeMap::from([(Some(InternedString::intern("*.example.com")), targets)]);
         for name in ["www.example.com", "files.example.com"] {
             let requested = Some(InternedString::intern(name));
             let (served, _) = serving_entries(&mapping, &requested).unwrap();

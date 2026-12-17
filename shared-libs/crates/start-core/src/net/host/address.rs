@@ -123,7 +123,12 @@ fn handle_duplicates(db: &mut DatabaseModel, added: &InternedString) -> Result<(
                 return Err(overlap.error(added));
             }
         }
-        claims.extend(claim.domains.into_iter().map(|domain| (domain, claim.wildcard)));
+        claims.extend(
+            claim
+                .domains
+                .into_iter()
+                .map(|domain| (domain, claim.wildcard)),
+        );
     }
     for (host, claim) in inactive {
         let mut kept = Vec::new();
@@ -269,9 +274,10 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
 pub struct AddPublicDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
-    #[arg(long, default_value = "local", help = "help.arg.cert-provider")]
+    /// Unset keeps the provider the name already has; a new name uses the root CA.
+    #[arg(long, help = "help.arg.cert-provider")]
     #[serde(default)]
-    pub cert_provider: CertProvider,
+    pub cert_provider: Option<CertProvider>,
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
     #[arg(help = "help.arg.internal-port")]
@@ -525,13 +531,15 @@ fn configure_public_domain<Kind: HostApiKind>(
         internal_port,
     } = params;
     require_literal_domain(fqdn)?;
-    check_provider_exists(db, cert_provider)?;
 
     let is_new = !Kind::host_for(inheritance, db)?
         .as_public_domains()
         .keys()?
         .contains(fqdn);
 
+    if let Some(provider) = cert_provider {
+        check_provider_exists(db, provider)?;
+    }
     let host = Kind::host_for(inheritance, db)?;
     host.as_public_domains_mut().insert(
         fqdn,
@@ -539,7 +547,9 @@ fn configure_public_domain<Kind: HostApiKind>(
             gateway: gateway.clone(),
         },
     )?;
-    host.set_cert_provider(fqdn, cert_provider)?;
+    if let Some(provider) = cert_provider {
+        host.set_cert_provider(fqdn, provider)?;
+    }
     handle_duplicates(db, fqdn)?;
     let hostname = ServerHostname::load(db.as_public().as_server_info())?;
     let gateways = db
@@ -574,18 +584,17 @@ pub async fn add_public_domain<Kind: HostApiKind>(
 ) -> Result<AddPublicDomainRes, Error> {
     // Browser hostnames are lowercased; domain matching is byte-for-byte.
     params.fqdn = InternedString::intern(params.fqdn.to_ascii_lowercase());
-    let ext_port = ctx
+    let (ext_port, provider) = ctx
         .db
-        .mutate(|db| configure_public_domain::<Kind>(db, &params, &inheritance))
+        .mutate(|db| {
+            let ext_port = configure_public_domain::<Kind>(db, &params, &inheritance)?;
+            let provider = Kind::host_for(&inheritance, db)?.cert_provider_of(&params.fqdn)?;
+            Ok((ext_port, provider))
+        })
         .await
         .result?;
-    let AddPublicDomainParams {
-        fqdn,
-        cert_provider,
-        gateway,
-        ..
-    } = params;
-    let authority = cert_provider.as_acme();
+    let AddPublicDomainParams { fqdn, gateway, .. } = params;
+    let authority = provider.as_acme();
 
     let ctx2 = ctx.clone();
     let fqdn2 = fqdn.clone();
@@ -683,9 +692,10 @@ pub struct AddPrivateDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
     pub gateway: GatewayId,
-    #[arg(long, default_value = "local", help = "help.arg.cert-provider")]
+    /// Unset keeps the provider the name already has; a new name uses the root CA.
+    #[arg(long, help = "help.arg.cert-provider")]
     #[serde(default)]
-    pub cert_provider: CertProvider,
+    pub cert_provider: Option<CertProvider>,
 }
 
 rpc_toolkit::reflect_ts!(AddPrivateDomainParams);
@@ -702,12 +712,15 @@ pub async fn add_private_domain<Kind: HostApiKind>(
 ) -> Result<AddPrivateDomainRes, Error> {
     let fqdn = InternedString::intern(fqdn.trim_end_matches('.').to_ascii_lowercase());
     require_literal_domain(&fqdn)?;
-    ctx.db
+    let provider = ctx
+        .db
         .mutate(|db| {
             let hostname = ServerHostname::load(db.as_public().as_server_info())?;
             hostname.reject_private_domain(&fqdn)?;
-            check_provider_exists(db, &cert_provider)?;
-            Kind::host_for(&inheritance, db)?.set_cert_provider(&fqdn, &cert_provider)?;
+            if let Some(provider) = &cert_provider {
+                check_provider_exists(db, provider)?;
+                Kind::host_for(&inheritance, db)?.set_cert_provider(&fqdn, provider)?;
+            }
             let is_new = !Kind::host_for(&inheritance, db)?
                 .as_private_domains()
                 .de()?
@@ -746,7 +759,8 @@ pub async fn add_private_domain<Kind: HostApiKind>(
                 })?;
                 Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)?;
             }
-            reconcile_domain_conflicts(db)
+            reconcile_domain_conflicts(db)?;
+            Kind::host_for(&inheritance, db)?.cert_provider_of(&fqdn)
         })
         .await
         .result?;
@@ -760,7 +774,7 @@ pub async fn add_private_domain<Kind: HostApiKind>(
             }
         ),
         async {
-            let Some(acme) = cert_provider.as_acme() else {
+            let Some(acme) = provider.as_acme() else {
                 return Ok(None);
             };
             check_private_domain(
@@ -776,6 +790,7 @@ pub async fn add_private_domain<Kind: HostApiKind>(
     );
     Ok(AddPrivateDomainRes {
         dns: dns?,
+        cert_provider: provider,
         acme: acme?,
     })
 }
@@ -785,6 +800,8 @@ pub async fn add_private_domain<Kind: HostApiKind>(
 pub struct AddPrivateDomainRes {
     /// Whether the gateway's DNS resolves the domain to this server.
     pub dns: bool,
+    /// The provider the domain uses after the add.
+    pub cert_provider: CertProvider,
     /// What an ACME authority needs. Null for a provider that is not ACME.
     pub acme: Option<PrivateAcmeChecks>,
 }
@@ -933,7 +950,7 @@ mod test {
             db,
             &AddPublicDomainParams {
                 fqdn: InternedString::intern(FQDN),
-                cert_provider: CertProvider::local(),
+                cert_provider: None,
                 gateway: gw("wg1"),
                 internal_port,
             },
@@ -1173,13 +1190,11 @@ mod test {
         let mut db = database(wildcard_host());
         let params = AddPublicDomainParams {
             fqdn: wildcard::wildcard_of(FQDN),
-            cert_provider: CertProvider::local(),
+            cert_provider: None,
             gateway: gw("wg1"),
             internal_port: 8080,
         };
-        assert!(
-            configure_public_domain::<ForPackage>(&mut db, &params, &inheritance()).is_err()
-        );
+        assert!(configure_public_domain::<ForPackage>(&mut db, &params, &inheritance()).is_err());
         assert!(
             package_host(&mut db)
                 .as_public_domains()
@@ -1337,7 +1352,7 @@ mod test {
                 .addresses
                 .effective
                 .iter()
-                .any(|h| h.hostname == fqdn)
+                .any(|h| h.ssl && h.hostname == fqdn)
         };
         assert!(serves(&mut db));
 
@@ -1363,7 +1378,7 @@ mod test {
     }
 
     #[test]
-    fn a_wildcard_hold_does_not_turn_off_the_plain_wan_group() {
+    fn a_wildcard_hold_leaves_a_plain_port_domain_with_its_ip_group() {
         let mut host = Host::default();
         host.wildcard = true;
         host.bindings.insert(8080, single(8080, None));
@@ -1381,7 +1396,7 @@ mod test {
         let child = format!("app.{FQDN}");
         server_host_with(&mut db, true, &child);
         reconcile_domain_conflicts(&mut db).unwrap();
-        assert!(!is_served(&mut db));
+        assert!(is_served(&mut db));
 
         server_host_with(&mut db, false, &child);
         reconcile_domain_conflicts(&mut db).unwrap();

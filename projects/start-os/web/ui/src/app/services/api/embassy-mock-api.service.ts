@@ -1876,7 +1876,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         {
           op: PatchOp.ADD,
           path: `/serverInfo/network/host/certProviders/${params.fqdn}`,
-          value: params.certProvider,
+          value: params.certProvider ?? 'local',
         },
         {
           op: PatchOp.ADD,
@@ -1930,7 +1930,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         {
           op: PatchOp.ADD,
           path: `/serverInfo/network/host/certProviders/${params.fqdn}`,
-          value: params.certProvider,
+          value: params.certProvider ?? 'local',
         },
         {
           op: PatchOp.ADD,
@@ -1946,7 +1946,11 @@ export class MockApiService extends ApiService implements StartupApiService {
       ]
       this.mockRevision(patch)
 
-      return { dns: false, acme: this.mockPrivateAcmeChecks(params) }
+      return {
+        dns: false,
+        certProvider: params.certProvider ?? 'local',
+        acme: this.mockPrivateAcmeChecks(params),
+      }
     },
     'server.host.address.domain.private.remove': async params => {
       await pauseFor(2000)
@@ -2007,7 +2011,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         {
           op: PatchOp.ADD,
           path: `${this.mockHostPath(params.package, params.host)}/certProviders/${params.fqdn}`,
-          value: params.certProvider,
+          value: params.certProvider ?? 'local',
         },
         {
           op: PatchOp.ADD,
@@ -2061,7 +2065,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         {
           op: PatchOp.ADD,
           path: `${this.mockHostPath(params.package, params.host)}/certProviders/${params.fqdn}`,
-          value: params.certProvider,
+          value: params.certProvider ?? 'local',
         },
         {
           op: PatchOp.ADD,
@@ -2077,7 +2081,11 @@ export class MockApiService extends ApiService implements StartupApiService {
       ]
       this.mockRevision(patch)
 
-      return { dns: false, acme: this.mockPrivateAcmeChecks(params) }
+      return {
+        dns: false,
+        certProvider: params.certProvider ?? 'local',
+        acme: this.mockPrivateAcmeChecks(params),
+      }
     },
     'package.host.address.domain.private.remove': async params => {
       await pauseFor(2000)
@@ -2401,7 +2409,7 @@ export class MockApiService extends ApiService implements StartupApiService {
   private mockPrivateAcmeChecks({
     certProvider,
   }: {
-    certProvider?: T.CertProvider
+    certProvider?: T.CertProvider | null
   }): T.PrivateAcmeChecks | null {
     if (!certProvider?.includes('://') && certProvider !== 'acme') return null
     return {

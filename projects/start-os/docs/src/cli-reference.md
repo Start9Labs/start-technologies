@@ -286,7 +286,7 @@ List all addresses assigned to the server host.
 
 Add a private domain to the server host.
 
-- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--cert-provider <PROVIDER>` — Certificate provider: `local`, an ACME provider, or an imported certificate provider. Unset keeps the provider the domain already has; a new domain uses `local`
 - `--format` — Output format
 
 ### `start-cli server host address domain private remove <FQDN>`
@@ -297,7 +297,7 @@ Remove a private domain from the server host.
 
 Add a public domain to the server host.
 
-- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--cert-provider <PROVIDER>` — Certificate provider: `local`, an ACME provider, or an imported certificate provider. Unset keeps the provider the domain already has; a new domain uses `local`
 
 ### `start-cli server host address domain public remove <FQDN>`
 
@@ -449,7 +449,7 @@ List all addresses for a service host.
 
 Add a private domain to a service host.
 
-- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--cert-provider <PROVIDER>` — Certificate provider: `local`, an ACME provider, or an imported certificate provider. Unset keeps the provider the domain already has; a new domain uses `local`
 - `--format` — Output format
 
 ### `start-cli package host address domain private remove <FQDN>`
@@ -460,7 +460,7 @@ Remove a private domain from a service host.
 
 Add a public domain to a service host.
 
-- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--cert-provider <PROVIDER>` — Certificate provider: `local`, an ACME provider, or an imported certificate provider. Unset keeps the provider the domain already has; a new domain uses `local`
 
 ### `start-cli package host address domain public remove <FQDN>`
 

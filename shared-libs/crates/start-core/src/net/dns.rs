@@ -13,7 +13,8 @@ use hickory_server::net::runtime::{Time, TokioRuntimeProvider};
 use hickory_server::proto::op::{Header, HeaderCounts, Metadata, ResponseCode};
 use hickory_server::proto::rr::{Name, Record, RecordType};
 use hickory_server::resolver::config::{
-    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts,
+    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig,
+    ResolverOpts,
 };
 use hickory_server::server::{Request, RequestHandler, ResponseHandler, ResponseInfo, Server};
 use hickory_server::store::forwarder::{ForwardConfig, ForwardZoneHandler};
@@ -176,7 +177,8 @@ pub fn query_dns<C: Context>(
         .with_kind(ErrorKind::Network)?
         .into_iter()
         .flatten();
-    addrs.map(|a| a.map(|a| a.sockaddr.ip()).map_err(Error::from))
+    addrs
+        .map(|a| a.map(|a| a.sockaddr.ip()).map_err(Error::from))
         .collect()
 }
 
@@ -200,7 +202,10 @@ impl FromIterator<IpAddr> for QueryDnsRes {
 /// A public DNS probe must not see StartOS's private domain registrations.
 pub(super) async fn query_public_dns(fqdn: &str) -> Result<QueryDnsRes, Error> {
     let config = ResolverConfig::from_name_servers(
-        PUBLIC_DNS_FALLBACK.into_iter().map(forward_name_server).collect(),
+        PUBLIC_DNS_FALLBACK
+            .into_iter()
+            .map(forward_name_server)
+            .collect(),
     );
     let mut opts = forward_options();
     opts.ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
@@ -212,7 +217,10 @@ pub(super) async fn query_public_dns(fqdn: &str) -> Result<QueryDnsRes, Error> {
     .with_options(opts)
     .build()
     .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Network))?;
-    match resolver.lookup_ip(format!("{}.", fqdn.trim_end_matches('.'))).await {
+    match resolver
+        .lookup_ip(format!("{}.", fqdn.trim_end_matches('.')))
+        .await
+    {
         Ok(lookup) => Ok(lookup.iter().collect()),
         Err(e) if e.is_no_records_found() => Ok(QueryDnsRes::default()),
         Err(e) => Err(Error::new(eyre!("{e}"), ErrorKind::Network)),

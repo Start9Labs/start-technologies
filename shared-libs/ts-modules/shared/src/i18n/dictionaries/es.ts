@@ -1123,4 +1123,5 @@ export default {
   1332: 'Desactivado mientras otra dirección ocupe un nombre bajo este dominio comodín. Elimine este dominio o el otro nombre.',
   1333: 'Acceso de la autoridad de certificación',
   1334: 'valida este dominio a través de internet. Su registro DNS público debe apuntar a la IP WAN de una de sus puertas de enlace, y esa puerta de enlace debe reenviar el puerto 443 a este servidor.',
+  1335: 'Mantener el proveedor actual (CA raíz para un dominio nuevo)',
 } satisfies i18n

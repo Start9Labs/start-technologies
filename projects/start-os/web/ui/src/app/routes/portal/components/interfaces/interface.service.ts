@@ -303,7 +303,8 @@ export class InterfaceService {
             h.metadata.kind === 'public-domain',
           certificate: getCertificate(h, host, options.addSsl, options.secure),
           acme: getAcmeProvider(h, host, options.addSsl),
-          conflicts: (isDomain(h) && host.domainConflicts[h.hostname]) || [],
+          conflicts:
+            (h.ssl && isDomain(h) && host.domainConflicts[h.hostname]) || [],
           count,
         })
       }

@@ -99,6 +99,22 @@ impl Host {
         Self::default()
     }
 
+    /// The domains whose wildcard this host serves: none unless it is a
+    /// wildcard host, and none a conflict holds off.
+    pub fn live_wildcards(&self) -> BTreeSet<InternedString> {
+        if !self.wildcard {
+            return BTreeSet::new();
+        }
+        self.public_domains
+            .keys()
+            .chain(self.private_domains.keys())
+            .filter(|d| {
+                crate::net::wildcard::is_literal(d) && !self.domain_conflicts.contains_key(*d)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn cert_provider(&self, domain: &str) -> CertProvider {
         self.cert_providers.get(domain).cloned().unwrap_or_default()
     }
@@ -838,6 +854,15 @@ pub fn all_hosts(db: &mut DatabaseModel) -> impl Iterator<Item = Result<&mut Mod
 }
 
 impl Model<Host> {
+    pub fn cert_provider_of(&self, domain: &InternedString) -> Result<CertProvider, Error> {
+        Ok(self
+            .as_cert_providers()
+            .as_idx(domain)
+            .map(|p| p.de())
+            .transpose()?
+            .unwrap_or_default())
+    }
+
     pub fn set_cert_provider(
         &mut self,
         domain: &InternedString,

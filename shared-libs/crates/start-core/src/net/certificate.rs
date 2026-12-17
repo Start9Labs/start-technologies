@@ -584,7 +584,9 @@ pub async fn remove(
     let provider = InternedString::intern(provider.as_ref());
     ctx.db
         .mutate(|db| {
-            update_imports(db, |store| remove_from(store, &provider, fingerprint.as_ref()))
+            update_imports(db, |store| {
+                remove_from(store, &provider, fingerprint.as_ref())
+            })
         })
         .await
         .result
@@ -751,9 +753,13 @@ mod tests {
         update_imports(&mut db, |store| prune_imported_expired(store, expiry)).unwrap();
         assert!(catalog(&db).is_empty());
         assert!(
-            best_imported(db.as_private().as_key_store().as_imported(), &name, "example.com")
-                .unwrap()
-                .is_none()
+            best_imported(
+                db.as_private().as_key_store().as_imported(),
+                &name,
+                "example.com"
+            )
+            .unwrap()
+            .is_none()
         );
     }
 

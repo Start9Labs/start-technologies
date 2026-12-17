@@ -1123,4 +1123,5 @@ export default {
   1332: 'Deaktiviert, solange eine andere Adresse einen Namen unter dieser Wildcard-Domain belegt. Entfernen Sie diese Domain oder den anderen Namen.',
   1333: 'Zugang für die Zertifizierungsstelle',
   1334: 'validiert diese Domain über das Internet. Ihr öffentlicher DNS-Eintrag muss auf die WAN-IP eines Ihrer Gateways zeigen, und dieses Gateway muss Port 443 an diesen Server weiterleiten.',
+  1335: 'Aktuellen Anbieter beibehalten (Root-CA für eine neue Domain)',
 } satisfies i18n

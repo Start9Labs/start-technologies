@@ -4534,7 +4534,11 @@
           "properties": {
             "fqdn": { "type": "string" },
             "gateway": { "$ref": "#/$defs/GatewayId" },
-            "certProvider": { "$ref": "#/$defs/CertProvider" }
+            "certProvider": {
+              "default": null,
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            }
           },
           "required": ["fqdn", "gateway"],
           "additionalProperties": true
@@ -4557,6 +4561,10 @@
               "type": "boolean",
               "description": "Whether the gateway's DNS resolves the domain to this server."
             },
+            "certProvider": {
+              "description": "The provider the domain uses after the add.",
+              "$ref": "#/$defs/CertProvider"
+            },
             "acme": {
               "default": null,
               "description": "What an ACME authority needs. Null for a provider that is not ACME.",
@@ -4566,8 +4574,12 @@
               ]
             }
           },
-          "required": ["dns", "acme"],
+          "required": ["dns", "certProvider", "acme"],
           "additionalProperties": true
+        },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
         },
         "PrivateAcmeChecks": {
           "type": "object",
@@ -4661,13 +4673,17 @@
           "type": "boolean",
           "description": "Whether the gateway's DNS resolves the domain to this server."
         },
+        "certProvider": {
+          "description": "The provider the domain uses after the add.",
+          "$ref": "#/$defs/CertProvider"
+        },
         "acme": {
           "default": null,
           "description": "What an ACME authority needs. Null for a provider that is not ACME.",
           "anyOf": [{ "$ref": "#/$defs/PrivateAcmeChecks" }, { "type": "null" }]
         }
       },
-      "required": ["dns", "acme"],
+      "required": ["dns", "certProvider", "acme"],
       "additionalProperties": true
     }
   },
@@ -4733,7 +4749,11 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "certProvider": { "$ref": "#/$defs/CertProvider" },
+            "certProvider": {
+              "default": null,
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            },
             "gateway": { "$ref": "#/$defs/GatewayId" },
             "internalPort": {
               "type": "integer",
@@ -5283,7 +5303,7 @@
             },
             "heldOff": {
               "default": [],
-              "description": "COMPUTED: the host's domains held off by a wildcard conflict.",
+              "description": "COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.",
               "type": "array",
               "items": { "type": "string" }
             },
@@ -6944,7 +6964,11 @@
           "properties": {
             "fqdn": { "type": "string" },
             "gateway": { "$ref": "#/$defs/GatewayId" },
-            "certProvider": { "$ref": "#/$defs/CertProvider" }
+            "certProvider": {
+              "default": null,
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            }
           },
           "required": ["fqdn", "gateway"],
           "additionalProperties": true
@@ -6967,6 +6991,10 @@
               "type": "boolean",
               "description": "Whether the gateway's DNS resolves the domain to this server."
             },
+            "certProvider": {
+              "description": "The provider the domain uses after the add.",
+              "$ref": "#/$defs/CertProvider"
+            },
             "acme": {
               "default": null,
               "description": "What an ACME authority needs. Null for a provider that is not ACME.",
@@ -6976,8 +7004,12 @@
               ]
             }
           },
-          "required": ["dns", "acme"],
+          "required": ["dns", "certProvider", "acme"],
           "additionalProperties": true
+        },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
         },
         "PrivateAcmeChecks": {
           "type": "object",
@@ -7071,13 +7103,17 @@
           "type": "boolean",
           "description": "Whether the gateway's DNS resolves the domain to this server."
         },
+        "certProvider": {
+          "description": "The provider the domain uses after the add.",
+          "$ref": "#/$defs/CertProvider"
+        },
         "acme": {
           "default": null,
           "description": "What an ACME authority needs. Null for a provider that is not ACME.",
           "anyOf": [{ "$ref": "#/$defs/PrivateAcmeChecks" }, { "type": "null" }]
         }
       },
-      "required": ["dns", "acme"],
+      "required": ["dns", "certProvider", "acme"],
       "additionalProperties": true
     }
   },
@@ -7108,7 +7144,11 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "certProvider": { "$ref": "#/$defs/CertProvider" },
+            "certProvider": {
+              "default": null,
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            },
             "gateway": { "$ref": "#/$defs/GatewayId" },
             "internalPort": {
               "type": "integer",
@@ -7128,7 +7168,11 @@
       "type": "object",
       "properties": {
         "fqdn": { "type": "string" },
-        "certProvider": { "$ref": "#/$defs/CertProvider" },
+        "certProvider": {
+          "default": null,
+          "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+          "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+        },
         "gateway": { "$ref": "#/$defs/GatewayId" },
         "internalPort": {
           "type": "integer",
@@ -7606,7 +7650,7 @@
             },
             "heldOff": {
               "default": [],
-              "description": "COMPUTED: the host's domains held off by a wildcard conflict.",
+              "description": "COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.",
               "type": "array",
               "items": { "type": "string" }
             },

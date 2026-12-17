@@ -255,12 +255,12 @@ mod tests {
             domain_conflicts: BTreeMap::from([(base, BTreeSet::from([child.clone()]))]),
             ..Host::default()
         };
-        let allowed = |host| {
+        fn allowed(host: &Host) -> BTreeSet<InternedString> {
             host_cert_names(&Model::<Host>::new(host).unwrap())
                 .unwrap()
                 .into_iter()
                 .collect()
-        };
+        }
         assert!(!names_allow(&allowed(&host), &child));
         assert!(!names_allow(&allowed(&host), "*.example.com"));
         host.domain_conflicts.clear();

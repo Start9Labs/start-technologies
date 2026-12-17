@@ -70,7 +70,17 @@ mod tests {
         for ok in ["app", "x-1", "0", &"a".repeat(63)] {
             assert!(is_valid_subdomain(ok), "{ok}");
         }
-        for bad in ["", "App", "a.b", "-a", "a-", "*", "a_b", "a/b", &"a".repeat(64)] {
+        for bad in [
+            "",
+            "App",
+            "a.b",
+            "-a",
+            "a-",
+            "*",
+            "a_b",
+            "a/b",
+            &"a".repeat(64),
+        ] {
             assert!(!is_valid_subdomain(bad), "{bad}");
         }
     }

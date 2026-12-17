@@ -168,6 +168,9 @@ where
             Backoff,
         }
         let action = self.in_progress.send_modify(|map| {
+            if !map.contains_key(san_info) && !admit_order(map, cached.is_some(), Instant::now()) {
+                return Action::Backoff;
+            }
             let entry = map.entry(san_info.clone()).or_default();
 
             // Resolved failures live in `backoff_until`, not `in_flight`.
@@ -303,6 +306,30 @@ where
         }
         .or_else(renewing)
     }
+}
+
+/// Concurrent orders a name without a certificate may join.
+const MAX_NEW_ORDERS: usize = 8;
+
+/// Names whose order state is kept.
+const MAX_ORDER_ENTRIES: usize = 1024;
+
+/// Whether a name with no order state may start one. A renewal is always
+/// admitted; a new name waits while orders saturate. Retires settled state
+/// when the table is full.
+fn admit_order(
+    map: &mut BTreeMap<BTreeSet<InternedString>, OrderEntry>,
+    renewal: bool,
+    now: Instant,
+) -> bool {
+    let pending = |e: &OrderEntry| e.in_flight.as_ref().is_some_and(|f| f.peek().is_none());
+    if !renewal && map.values().filter(|e| pending(e)).count() >= MAX_NEW_ORDERS {
+        return false;
+    }
+    if map.len() >= MAX_ORDER_ENTRIES {
+        map.retain(|_, e| pending(e) || e.backoff_until.is_some_and(|until| until > now));
+    }
+    renewal || map.len() < MAX_ORDER_ENTRIES
 }
 
 fn unexpired(cert: &AcmeCert) -> bool {
@@ -661,9 +688,9 @@ pub async fn check_private_domain(
         .filter(|(_, info)| {
             info.ip_info.as_ref().is_some_and(|i| {
                 i.wan_ip.is_some()
-                    || i.subnets.iter().any(|net| {
-                        matches!(net.addr(), IpAddr::V6(ip) if !ipv6_is_local(ip))
-                    })
+                    || i.subnets
+                        .iter()
+                        .any(|net| matches!(net.addr(), IpAddr::V6(ip) if !ipv6_is_local(ip)))
             })
         })
         .map(|(id, _)| id.clone())
@@ -832,6 +859,50 @@ pub async fn remove(
         .await
         .result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn pending() -> OrderEntry {
+        OrderEntry {
+            in_flight: Some(futures::future::pending().boxed().shared()),
+            ..OrderEntry::default()
+        }
+    }
+
+    fn name(i: usize) -> BTreeSet<InternedString> {
+        BTreeSet::from([InternedString::from_display(&format_args!(
+            "n{i}.example.com"
+        ))])
+    }
+
+    #[test]
+    fn saturated_orders_refuse_new_names_but_admit_renewals() {
+        let now = Instant::now();
+        let mut map: BTreeMap<_, _> = (0..MAX_NEW_ORDERS).map(|i| (name(i), pending())).collect();
+        assert!(!admit_order(&mut map, false, now));
+        assert!(admit_order(&mut map, true, now));
+        map.pop_first();
+        assert!(admit_order(&mut map, false, now));
+    }
+
+    #[test]
+    fn a_full_table_retires_settled_state() {
+        let now = Instant::now();
+        let mut map: BTreeMap<_, _> = (0..MAX_ORDER_ENTRIES)
+            .map(|i| {
+                let entry = OrderEntry {
+                    backoff_until: (i % 2 == 0).then(|| now + Duration::from_secs(60)),
+                    ..OrderEntry::default()
+                };
+                (name(i), entry)
+            })
+            .collect();
+        assert!(admit_order(&mut map, false, now));
+        assert_eq!(map.len(), MAX_ORDER_ENTRIES / 2);
+    }
 }
 
 #[cfg(test)]

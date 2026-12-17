@@ -1124,4 +1124,5 @@ export const ENGLISH: Record<string, number> = {
   'Off while another address holds a name under this wildcard domain. Remove this domain or the other name.': 1332,
   'Certificate Authority Access': 1333,
   'validates this domain over the internet. Its public DNS record must point to the WAN IP of one of your gateways, and that gateway must forward port 443 to this server.': 1334,
+  'Keep the current provider (Root CA for a new domain)': 1335,
 }

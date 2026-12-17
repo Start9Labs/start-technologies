@@ -2741,7 +2741,7 @@ export const DerivedAddressInfo: z.ZodObject<{
     z.ZodArray<z.ZodTuple<[z.ZodString, z.ZodInt, typeof GatewayId], null>>
   >
   /**
-   * COMPUTED: the host's domains held off by a wildcard conflict.
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
    */
   heldOff: z.ZodDefault<z.ZodArray<z.ZodString>>
   /**
@@ -2814,14 +2814,14 @@ export const DerivedAddressInfo: z.ZodObject<{
         'Persisted consent; ordinary address changes must not grant insecure access.\nAddress removal retains consent; explicit disabling or gateway removal revokes it.',
     }),
   /**
-   * COMPUTED: the host's domains held off by a wildcard conflict.
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
    */
   heldOff: z
     .array(z.string())
     .default(() => [])
     .meta({
       description:
-        "COMPUTED: the host's domains held off by a wildcard conflict.",
+        "COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.",
     }),
   /**
    * COMPUTED: NetServiceData::update — all possible addresses for this binding

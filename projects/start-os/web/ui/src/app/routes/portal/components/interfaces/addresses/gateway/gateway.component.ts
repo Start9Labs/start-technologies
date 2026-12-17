@@ -28,6 +28,8 @@ import { DomainHealthService } from './domain-health.service'
 import { DOMAIN_TYPE_PICKER, DomainType } from './domain-type-picker.component'
 import { GatewayItemComponent } from './item.component'
 
+const KEEP_PROVIDER = ''
+
 @Component({
   selector: 'section[gatewayGroup]',
   template: `
@@ -161,7 +163,13 @@ export class GatewayComponent {
         patterns: [utils.Patterns.domain],
       }).map(f => f.toLowerCase()),
       ...(iface?.anyAddSsl
-        ? { certProvider: this.certProviderSpec(network, 'local') }
+        ? {
+            certProvider: this.certProviderSpec(network, KEEP_PROVIDER, {
+              [KEEP_PROVIDER]: this.i18n.transform(
+                'Keep the current provider (Root CA for a new domain)',
+              )!,
+            }),
+          }
         : {}),
     })
 
@@ -229,8 +237,10 @@ export class GatewayComponent {
 
   private async savePrivateDomain(
     fqdn: string,
-    certProvider: T.CertProvider = 'local',
+    selected: string = KEEP_PROVIDER,
   ): Promise<boolean> {
+    // An omitted provider keeps the one the name already has.
+    const certProvider = selected === KEEP_PROVIDER ? undefined : selected
     const iface = this.value()
     const gatewayId = this.gatewayGroup().gatewayId
 
@@ -252,7 +262,7 @@ export class GatewayComponent {
       await this.domainHealth.checkPrivateDomain(
         gatewayId,
         fqdn,
-        isAcmeProvider(certProvider) ? certProvider : null,
+        isAcmeProvider(res.certProvider) ? res.certProvider : null,
         res,
       )
     }, 'Saving')
@@ -270,13 +280,17 @@ export class GatewayComponent {
     }
   }
 
-  private certProviderSpec(network: T.NetworkInfo, defaultProvider: string) {
+  private certProviderSpec(
+    network: T.NetworkInfo,
+    defaultProvider: string,
+    extra: Record<string, string> = {},
+  ) {
     return ISB.Value.select({
       name: this.i18n.transform('Certificate provider'),
       description: this.i18n.transform(
         'Select who issues the SSL/TLS certificates for this domain: the root CA of this server, a Certificate Authority, or certificates you imported',
       ),
-      values: certProviderOptions(network),
+      values: { ...extra, ...certProviderOptions(network) },
       default: defaultProvider,
     })
   }
