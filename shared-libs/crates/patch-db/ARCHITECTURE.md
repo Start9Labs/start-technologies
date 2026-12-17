@@ -89,6 +89,8 @@ Store::apply(DiffPatch)
        └─ Serialize once per pointer for shared bounded JSON broadcast rings
 ```
 
+Compaction commits at the backup rename. Live updates and replays include that revision even if refreshing the primary file fails.
+
 #### Read path
 
 ```
@@ -244,6 +246,6 @@ is a sequence of CBOR values:
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
-- JSON dumps are cached per pointer until any database revision. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
+- JSON subscribers receive a structurally shared snapshot. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
 - `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
 - `FdLock` provides OS-level file locking for cross-process safety

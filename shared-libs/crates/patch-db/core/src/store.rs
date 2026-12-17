@@ -34,6 +34,9 @@ lazy_static! {
         std::sync::Mutex::new(HashMap::new());
 }
 
+#[cfg(test)]
+mod tests;
+
 struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
@@ -340,16 +343,18 @@ impl Store {
         tracing::trace!("Attempting to apply patch: {:?}", patch);
 
         let mut updated = TentativeUpdated::new(self, &patch, id)?;
+        let mut compaction_result = Ok(());
 
         if let Some(storage) = &mut updated.store.storage {
             let patch_bin = serde_cbor::to_vec(&*patch)?;
             if updated.store.revision % 4096 == 0 {
                 let mut committed = false;
-                let res = updated.store.compress(&mut committed).await;
+                let result = updated.store.compress(&mut committed).await;
                 if committed {
-                    updated.undo.take();
+                    compaction_result = result;
+                } else {
+                    result?;
                 }
-                res?;
             } else {
                 if storage.file.stream_position().await? != storage.file_cursor {
                     storage.file.set_len(storage.file_cursor).await?;
@@ -371,7 +376,7 @@ impl Store {
         let res = Arc::new(Revision { id, patch });
         self.broadcast.send(&res, &self.persistent);
 
-        Ok(Some(res))
+        compaction_result.map(|()| Some(res))
     }
 }
 
