@@ -51,6 +51,7 @@ export const mockTunnelData: TunnelData = {
           },
         },
         dns: { type: 'default' },
+        dnsPreserveSource: false,
         wanIp: '203.0.113.42',
         ipv6: '2001:db8:59::/64',
         dnsRecords: [
@@ -107,6 +108,7 @@ export const mockTunnelData: TunnelData = {
           },
         },
         dns: { type: 'custom', servers: ['9.9.9.9', '149.112.112.112'] },
+        dnsPreserveSource: false,
         wanIp: null,
         ipv6: null,
         dnsRecords: [],
