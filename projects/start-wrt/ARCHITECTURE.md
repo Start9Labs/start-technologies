@@ -17,12 +17,12 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 /
 ├── backend/             # Rust crates (members of the root Cargo workspace)
 │   ├── ctrl/            # RPC server + CLI binary ("startwrt")
-│   ├── files/           # Static files the image stages whole and the apk installs in part (init scripts, keep.d)
+│   ├── files/           # Init scripts, the serial console and keep.d lists the packages install
 │   ├── uciedit/         # UCI config parser/writer library
 │   ├── uciedit_macros/  # #[derive(TypedSection)] proc macro
-│   ├── firstboot_config/# Factory-default UCI configs (staged into the image)
-│   ├── hotplug/         # Interface hotplug scripts (shipped into the image)
-│   ├── nftables/        # fw4 include files (shipped into the image)
+│   ├── firstboot_config/# The image's factory UCI configs (startwrt-image)
+│   ├── hotplug/         # Interface hotplug scripts
+│   ├── nftables/        # fw4 include files, laid out as under /usr/share/nftables.d
 │   ├── config_experiments/ # Reference UCI configs for testing
 │   └── notes/           # Research notes
 │
@@ -38,7 +38,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 ├── openwrt/             # OpenWrt build workspace (gitignored, no git repo; rebuilt by build/openwrt-setup.sh)
 ├── openwrt-patches/     # Start9 patches to upstream OpenWrt files (patch -p1 at setup)
 ├── openwrt-overlay/     # Start9 additions to the OpenWrt tree (spacemit target, boot pkgs; rsynced at setup)
-├── package/startwrt/    # OpenWrt package Makefile for the apk on stock OpenWrt
+├── package/startwrt/    # OpenWrt packages startwrt (stock OpenWrt and the image) and startwrt-image
 ├── sdk/                 # OpenWrt SDK workspace for the apk build (gitignored; rebuilt by build/build-apk.sh)
 ├── build/               # Build scripts, OpenWrt diffconfig, OpenWrt + SDK version pins
 ├── bench/               # Live-bench driver and QEMU rig for physical and virtual routers
@@ -52,7 +52,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 
 - **`web/`** — Angular SPA using Taiga UI. Signal-based state, zoneless change detection, standalone components. Communicates with the backend over encrypted JSON-RPC 2.0 at `/rpc/v2`, plus the streaming and continuation routes listed under Data Flow. Embeds contextual help on every page. See [web/ARCHITECTURE.md](web/ARCHITECTURE.md).
 
-- **`openwrt/`** — Disposable build workspace (plain directory, no git repo) rebuilt by `build/openwrt-setup.sh` from the sha256-pinned upstream OpenWrt release tarball (`build/openwrt-version`) plus the Start9 delta: `openwrt-patches/` modifies a handful of upstream files (build infrastructure and a few runtime scripts), `openwrt-overlay/` adds the SpacemiT K1 target (`target/linux/spacemit/`) and boot packages (`opensbi-spacemit`, `uboot-spacemit`). The build system compiles the Rust backend + Angular frontend, stages them into `openwrt/files/`, and produces a flashable image.
+- **`openwrt/`** — Disposable build workspace (plain directory, no git repo) rebuilt by `build/openwrt-setup.sh` from the sha256-pinned upstream OpenWrt release tarball (`build/openwrt-version`) plus the Start9 delta: `openwrt-patches/` modifies a handful of upstream files (build infrastructure and a few runtime scripts), `openwrt-overlay/` adds the SpacemiT K1 target (`target/linux/spacemit/`) and boot packages (`opensbi-spacemit`, `uboot-spacemit`). The build system compiles the Rust backend + Angular frontend into the binary, builds the `startwrt` and `startwrt-image` packages from `package/startwrt/` in the tree, and produces a flashable image.
 
 ## Data Flow
 
@@ -135,9 +135,9 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 ```
 1. npm run build:wrt               →  web/dist/startwrt/browser/ (Angular production build, embedded next)
 2. build/build-rust.sh             →  target/riscv64gc-unknown-linux-musl/release/startwrt
-3. build/stage-files.sh            →  openwrt/files/ (binary + configs + init scripts)
-4. make -C openwrt                 →  openwrt/bin/targets/spacemit/ (sdcard .img + sysupgrade .img.gz)
-5. gzip/cp to results/             →  release-named startwrt-<ver>-<hash>_spacemit-k1-{sdcard,sysupgrade}.img.gz
+3. make -C openwrt                 →  startwrt + startwrt-image packages, then
+                                      openwrt/bin/targets/spacemit/ (sdcard .img + sysupgrade .img.gz)
+4. gzip/cp to results/             →  release-named startwrt-<ver>-<hash>_spacemit-k1-{sdcard,sysupgrade}.img.gz
 ```
 
 ### Key Make Targets
@@ -145,7 +145,7 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 | Target                                          | Description                                                                        |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `make start-wrt`                                | web → Rust binary (embeds the UI)                                                  |
-| `make start-wrt-image`                          | Full build: stage → OpenWrt image → `results/`                                     |
+| `make start-wrt-image`                          | Full build: packages → OpenWrt image → `results/`                                  |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
 | `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
 | `make start-wrt-apk`                            | aarch64 binary → one apk per aarch64 package architecture (`build/build-apk.sh`)   |
@@ -161,7 +161,7 @@ make start-wrt-update                        # Default: root@192.168.0.1
 make start-wrt-update STARTWRT_REMOTE=root@10.0.0.1   # Custom target
 ```
 
-The binary is self-contained — the web UI is embedded via `include_dir`. Factory-default UCI configs from `firstboot_config/` are staged into the OpenWrt image at build time by `build/stage-files.sh`.
+The binary is self-contained — the web UI is embedded via `include_dir`. The image's factory UCI configs from `firstboot_config/` ship in `startwrt-image`, which lays them into `/etc/config` at first boot.
 
 ## Key Design Decisions
 

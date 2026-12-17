@@ -40,6 +40,14 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
+        Some("factory-defaults") => {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::factory_defaults::apply(std::path::Path::new("/"))) {
+                eprintln!("factory-defaults failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("adopt") => {
             let flags = match adopt_flags(args.iter().skip(1).filter_map(|a| a.to_str())) {
                 Ok(flags) => flags,

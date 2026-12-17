@@ -52,7 +52,7 @@ const RELOAD_PENDING_PATH: &str = "/var/run/startwrt-adopt.reload";
 /// The services the package's commit hook disabled, in `startwrt.install`.
 const HELD_OPTION: &str = "held";
 
-/// The apk's name for our smartdns init; the stock name is smartdns's own.
+/// StartWRT's SmartDNS service; the stock name is smartdns's own.
 pub const OWNED_SMARTDNS_INIT: &str = "/etc/init.d/startwrt-smartdns";
 
 const LAN_IP6ASSIGN: &str = "60";

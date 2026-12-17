@@ -1,4 +1,6 @@
 #!/bin/sh
+# Acts on a stamped router alone.
+[ "$(uci -q get startwrt.install.mode)" = apk ] || exit 0
 installed=/tmp/startwrt.installed
 # Each held service's state before the transaction: absent, stopped or running.
 # The package's removal discards it.

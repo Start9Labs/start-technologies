@@ -1320,7 +1320,7 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     let _ = crate::run_quiet_async(
-        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+        tokio::process::Command::new(crate::adopt::OWNED_SMARTDNS_INIT).arg("restart"),
     )
     .await;
     let _ =
@@ -1371,7 +1371,7 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     let _ = crate::run_quiet_async(
-        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+        tokio::process::Command::new(crate::adopt::OWNED_SMARTDNS_INIT).arg("restart"),
     )
     .await;
     let _ =

@@ -19,7 +19,5 @@
 # earlier releases kept under bare addresses, which a downgrade reads.
 /etc/startwrt/ipv6_addresses.json
 /etc/startwrt/ipv6_neighbors.json
-# The persistent system log (system.log_file) and its rotated half.
-/var/log/
 # A package install's copy of the router's pre-StartWRT configuration.
 /etc/startwrt/stock-config/

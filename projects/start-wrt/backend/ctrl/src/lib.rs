@@ -22,6 +22,7 @@ pub mod eeprom;
 pub mod embedded_web;
 pub mod ethernet;
 pub mod exec;
+pub mod factory_defaults;
 pub mod fdl_button;
 pub mod files;
 pub mod flash;

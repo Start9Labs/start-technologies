@@ -400,7 +400,17 @@ mod tests {
             }
             let hook = Hook { root };
             hook.chmod("bin/uci");
+            hook.stamp(crate::adopt::MODE_APK);
             hook
+        }
+
+        /// What the package's preinst writes; a firmware image has none.
+        fn stamp(&self, mode: &str) {
+            std::fs::write(
+                self.root.path().join("uci"),
+                format!("startwrt.install.mode={mode}\n"),
+            )
+            .unwrap();
         }
 
         fn chmod(&self, name: &str) {
@@ -508,6 +518,17 @@ mod tests {
         // An upgrade of nlbwmon's package starts it.
         hook.transaction(|h| h.init("nlbwmon", "start"));
         assert!(hook.idle("nlbwmon"));
+    }
+
+    #[test]
+    fn the_commit_hook_leaves_a_firmware_image_alone() {
+        let hook = Hook::new();
+        hook.stamp("");
+        hook.fresh_install();
+        assert!(Hook::SERVICES
+            .iter()
+            .all(|s| hook.is(s, "enabled") && hook.is(s, "running")));
+        assert_eq!(hook.held(), "");
     }
 
     #[test]

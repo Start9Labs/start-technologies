@@ -31,18 +31,6 @@ pub fn is_generated(conf: &str) -> bool {
     conf.starts_with(GENERATED_MARK)
 }
 
-/// Our SmartDNS init script, under the apk's name when that is installed.
-pub fn smartdns_init_script() -> &'static str {
-    static PATH: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        if std::path::Path::new(crate::adopt::OWNED_SMARTDNS_INIT).exists() {
-            crate::adopt::OWNED_SMARTDNS_INIT
-        } else {
-            "/etc/init.d/smartdns"
-        }
-    })
-}
-
 /// Compute the SmartDNS port for a profile's VLAN tag.
 pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
@@ -301,7 +289,7 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
         // defaults to 0.0.0.0:53 which steals port 53 from dnsmasq.
         let _ = tokio::fs::remove_file(SMARTDNS_CONF_PATH).await;
         let _ = crate::run_quiet_async(
-            tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("stop"),
+            tokio::process::Command::new(crate::adopt::OWNED_SMARTDNS_INIT).arg("stop"),
         )
         .await;
         return Ok(());
@@ -311,7 +299,7 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
     tokio::fs::create_dir_all("/etc/smartdns").await?;
     tokio::fs::write(SMARTDNS_CONF_PATH, &conf).await?;
     let _ = crate::run_quiet_async(
-        tokio::process::Command::new(crate::dns::smartdns_init_script()).arg("restart"),
+        tokio::process::Command::new(crate::adopt::OWNED_SMARTDNS_INIT).arg("restart"),
     )
     .await;
     Ok(())
@@ -405,7 +393,7 @@ mod tests {
     #[test]
     fn the_scripts_match_the_generated_mark() {
         for script in [
-            include_str!("../../files/etc/init.d/smartdns"),
+            include_str!("../../files/etc/init.d/startwrt-smartdns"),
             include_str!("../../../package/startwrt/Makefile"),
         ] {
             assert!(script.contains(&format!("'^{GENERATED_MARK}'")));

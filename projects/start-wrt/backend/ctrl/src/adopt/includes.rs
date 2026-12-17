@@ -252,16 +252,9 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nftables");
         let mut shipped = Vec::new();
         files(&source, Path::new(""), &mut shipped).unwrap();
-        let mut staged: Vec<PathBuf> = shipped
-            .into_iter()
-            .map(|path| match path.components().count() {
-                1 => Path::new("table-pre").join(path),
-                _ => path,
-            })
-            .collect();
-        staged.sort();
+        shipped.sort();
         let mut described: Vec<PathBuf> = EFFECTS.iter().map(|(p, _)| PathBuf::from(p)).collect();
         described.sort();
-        assert_eq!(staged, described);
+        assert_eq!(shipped, described);
     }
 }

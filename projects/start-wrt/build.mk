@@ -25,6 +25,10 @@ STARTWRT_RUST_SRC := $(call ls-files, $(STARTWRT_DIR)/backend)
 # shared-crate edit leaves `make start-wrt`/`start-wrt-update` with a stale binary.
 STARTWRT_SHARED_RUST_SRC := $(CORE_SRC)
 STARTWRT_WEB_SRC := $(call ls-files, $(STARTWRT_DIR)/web)
+# What the startwrt and startwrt-image packages install, besides the binary.
+STARTWRT_PACKAGE_SRC := $(call ls-files, $(STARTWRT_DIR)/package) $(call ls-files, $(STARTWRT_DIR)/backend/files) \
+	$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
+	$(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config)
 
 STARTWRT_OPENWRT := $(STARTWRT_DIR)/openwrt
 STARTWRT_IMAGE_DIR := $(STARTWRT_OPENWRT)/bin/targets/spacemit
@@ -101,8 +105,7 @@ STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
 
 .PHONY: start-wrt-apk
 start-wrt-apk: $(STARTWRT_APKS)
-$(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(call ls-files, $(STARTWRT_DIR)/package) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
+$(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(STARTWRT_PACKAGE_SRC) \
 		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
 	STARTWRT_PREBUILT=$(STARTWRT_AARCH64_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
 		STARTWRT_PKGARCHES="$(STARTWRT_APK_ARCHES)" OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
@@ -150,22 +153,17 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 		$(call ls-files, $(STARTWRT_DIR)/openwrt-patches) $(call ls-files, $(STARTWRT_DIR)/openwrt-overlay)
 	./$(STARTWRT_DIR)/build/openwrt-setup.sh
 
-# Stage the binary + UCI configs + init scripts into openwrt/files/.
-.PHONY: start-wrt-stage
-start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
-$(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/files) $(call ls-files, $(STARTWRT_DIR)/backend/hotplug) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/nftables) $(STARTWRT_DIR)/build/stage-files.sh
-	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
-	touch $(STARTWRT_OPENWRT)/files/.staged
-
-# Full flashable image. Delegates the OpenWrt build to make -C openwrt; this is
-# the multi-hour step. Resource fencing (memory-aware -j, cgroup) from the old
-# standalone Makefile can be ported here if host stability requires it.
+# Full flashable image, the multi-hour step. The tree builds startwrt-image, and
+# with it startwrt, from package/startwrt and the riscv64 binary.
 .PHONY: start-wrt-image
 start-wrt-image: $(STARTWRT_IMAGES)
-$(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_OPENWRT)/files/.staged
-	$(MAKE) -C $(STARTWRT_OPENWRT) V=s -j$(shell nproc)
+$(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_BIN) $(STARTWRT_PACKAGE_SRC)
+	rsync -a --delete $(STARTWRT_DIR)/package/startwrt/ $(STARTWRT_OPENWRT)/package/startwrt/
+	$(MAKE) -C $(STARTWRT_OPENWRT) defconfig
+	$(MAKE) -C $(STARTWRT_OPENWRT) package/startwrt/clean
+	$(MAKE) -C $(STARTWRT_OPENWRT) V=s -j$(shell nproc) \
+		STARTWRT_SRC=$(CURDIR)/$(STARTWRT_DIR) STARTWRT_PREBUILT=$(CURDIR)/$(STARTWRT_BIN) \
+		STARTWRT_VERSION=$(STARTWRT_VERSION)
 	mkdir -p results
 	gzip -9nc $(STARTWRT_IMAGE_DIR)/$(STARTWRT_SDCARD_SRC) > results/$(STARTWRT_SDCARD_NAME)
 	cp $(STARTWRT_IMAGE_DIR)/$(STARTWRT_SYSUPGRADE_SRC) results/$(STARTWRT_SYSUPGRADE_NAME)
@@ -194,7 +192,6 @@ start-wrt-clean:
 	rm -f $(STARTWRT_APKS)
 	rm -rf $(STARTWRT_DIR)/sdk
 	rm -rf $(STARTWRT_DIR)/web/dist
-	rm -rf $(STARTWRT_OPENWRT)/files
 	rm -rf $(STARTWRT_OPENWRT)/build_dir $(STARTWRT_OPENWRT)/staging_dir $(STARTWRT_OPENWRT)/tmp $(STARTWRT_OPENWRT)/bin
 	rm -f $(STARTWRT_OPENWRT)/.config
 

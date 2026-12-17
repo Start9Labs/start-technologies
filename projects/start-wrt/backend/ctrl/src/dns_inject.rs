@@ -1977,7 +1977,8 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, host)
     }
 
-    const DIVERT_RULES: &str = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+    const DIVERT_RULES: &str =
+        include_str!("../../nftables/table-pre/13-startwrt-dns-update-divert.nft");
 
     #[test]
     fn divert_rules_leave_wan_arrivals_to_published_ports() {

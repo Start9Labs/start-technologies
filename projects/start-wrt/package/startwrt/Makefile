@@ -1,11 +1,13 @@
-# Built by build/build-apk.sh, which passes:
+# Built by build/build-apk.sh in the OpenWrt SDK and by the K1 image build,
+# which pass:
 #   STARTWRT_SRC      — absolute path to projects/start-wrt in the monorepo
 #   STARTWRT_PREBUILT — absolute path to the cross-compiled startwrt binary
 #   STARTWRT_VERSION  — version from backend/ctrl/Cargo.toml
-#   STARTWRT_PKGARCH  — OpenWrt package architecture the package is labelled with
+#   STARTWRT_PKGARCH  — OpenWrt package architecture the package is labelled
+#                       with; the image build leaves it unset
 #
-# DEPENDS names what the binary runs that a stock OpenWrt image lacks; each is
-# also in build/openwrt.diffconfig, and a feature that needs a new one changes both.
+# DEPENDS names what the binary runs that a stock OpenWrt image lacks. The K1
+# image selects startwrt-image and takes StartWRT's dependencies from here.
 
 include $(TOPDIR)/rules.mk
 
@@ -38,9 +40,28 @@ define Package/startwrt/description
  setup screen lists every change StartWRT would make before you confirm.
 endef
 
+define Package/startwrt-image
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=StartWRT firmware image for the SpaceMiT K1
+  URL:=https://start9.com
+  DEPENDS:=@TARGET_spacemit +startwrt +sfdisk +partx-utils
+endef
+
+define Package/startwrt-image/description
+ What a Start9 firmware image adds to StartWRT: the factory configuration a
+ fresh or reset router starts from, StartWRT's firewall includes, the serial
+ setup console, the reset button and eMMC flashing.
+endef
+
 # The binary is cross-built by build/build-rust.sh.
 define Build/Compile
 endef
+
+STARTWRT_SERVICES := startwrt startwrt-smartdns startwrt-dnsinject startwrt-migrate
+STARTWRT_NFT_STAGED := usr/share/startwrt/nftables.d
+# Paths under nftables.d; empty while OpenWrt scans package metadata.
+STARTWRT_NFT_INCLUDES = $(if $(STARTWRT_SRC),$(shell cd $(STARTWRT_SRC)/backend/nftables && find . -name '*.nft' | sed 's|^\./||' | sort))
 
 define Package/startwrt/install
 	$(INSTALL_DIR) $(1)/usr/bin
@@ -48,25 +69,33 @@ define Package/startwrt/install
 	$(LN) startwrt $(1)/usr/bin/startwrt-ctrld
 	$(LN) startwrt $(1)/usr/bin/startwrt-cli
 	$(INSTALL_DIR) $(1)/etc/init.d
-	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/startwrt $(1)/etc/init.d/startwrt
-	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/smartdns $(1)/etc/init.d/startwrt-smartdns
-	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/startwrt-dnsinject $(1)/etc/init.d/
-	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/startwrt-migrate $(1)/etc/init.d/
+	$(INSTALL_BIN) $(addprefix $(STARTWRT_SRC)/backend/files/etc/init.d/,$(STARTWRT_SERVICES)) $(1)/etc/init.d/
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/hotplug/99-startwrt-* $(1)/etc/hotplug.d/iface/
-	# Staged outside fw4's view; adopt links them into /usr/share/nftables.d.
-	$(INSTALL_DIR) $(1)/usr/share/startwrt/nftables.d/table-pre
-	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/nftables/*.nft $(1)/usr/share/startwrt/nftables.d/table-pre/
-	$(CP) $(STARTWRT_SRC)/backend/nftables/ruleset-pre $(STARTWRT_SRC)/backend/nftables/chain-pre \
-		$(1)/usr/share/startwrt/nftables.d/
+	# Staged outside fw4's view; adopt or startwrt-image links them into /usr/share/nftables.d.
+	$(INSTALL_DIR) $(1)/$(STARTWRT_NFT_STAGED)
+	$(CP) $(STARTWRT_SRC)/backend/nftables/* $(1)/$(STARTWRT_NFT_STAGED)/
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
-	# One path per line, without /var/log, which stock OpenWrt keeps on tmpfs.
-	grep '^/' $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt | grep -v '^/var/log/' \
-		> $(1)/lib/upgrade/keep.d/startwrt
+	# One path per line.
+	grep '^/' $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt > $(1)/lib/upgrade/keep.d/startwrt
 	chmod 0644 $(1)/lib/upgrade/keep.d/startwrt
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
+endef
+
+define Package/startwrt-image/install
+	$(INSTALL_DIR) $(1)/usr/share/startwrt/factory
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/firstboot_config/* $(1)/usr/share/startwrt/factory/
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/factory-defaults $(1)/etc/uci-defaults/05_startwrt-factory-defaults
+	$(foreach include,$(STARTWRT_NFT_INCLUDES),$(INSTALL_DIR) $(1)/usr/share/nftables.d/$(dir $(include)) && $(LN) /$(STARTWRT_NFT_STAGED)/$(include) $(1)/usr/share/nftables.d/$(include);)
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/startwrt-fdl-reset $(1)/etc/init.d/
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/usr/sbin/startwrt-serial $(1)/usr/sbin/
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt-image $(1)/lib/upgrade/keep.d/
 endef
 
 # Shared by the install and removal scripts.
@@ -316,3 +345,4 @@ exit 0
 endef
 
 $(eval $(call BuildPackage,startwrt))
+$(eval $(call BuildPackage,startwrt-image))
