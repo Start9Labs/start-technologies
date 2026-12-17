@@ -12,11 +12,15 @@ use tracing::instrument;
 
 use super::filesystem::syscall::DetachedMount;
 use super::filesystem::{FileSystem, MountType, ReadOnly, ReadWrite};
-use super::util::{is_mountpoint, unmount};
+use super::util::{is_mountpoint, unmount, unmount_tree};
 use crate::prelude::{eyre, t};
 use crate::util::sync::SyncMutex;
 use crate::util::{Invoke, Never};
 use crate::{Error, ErrorKind, ResultExt};
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "source_reservation_tests.rs"]
+mod source_reservation_tests;
 
 pub const TMP_MOUNTPOINT: &'static str = "/media/startos/tmp";
 
@@ -95,6 +99,8 @@ impl DeviceIdentity {
 pub struct MountGuard {
     mountpoint: PathBuf,
     mounted: AtomicBool,
+    strict_unmount: bool,
+    mount_tree: bool,
     device: Option<DeviceIdentity>,
     slot: Option<MountSlot>,
     lease: Option<MountLease>,
@@ -108,7 +114,7 @@ impl MountGuard {
         let mountpoint = mountpoint.as_ref().to_owned();
         let device = capture_device(filesystem).await?;
         filesystem.mount(&mountpoint, mount_type).await?;
-        let guard = Self::mounted(mountpoint, device);
+        let guard = Self::mounted(mountpoint, device, filesystem.is_mount_tree());
         guard.check_device().await?;
         filesystem.check_mount(guard.path()).await?;
         Ok(guard)
@@ -120,23 +126,37 @@ impl MountGuard {
         tokio::fs::create_dir_all(mountpoint).await?;
         let mountpoint = mountpoint.to_owned();
         pending.0.attach(&mountpoint)?;
-        let mut guard = Self::mounted(mountpoint, None);
+        let mut guard = Self::mounted(mountpoint, None, false);
         guard.lease = Some(pending.1);
         Ok(guard)
     }
-    fn mounted(mountpoint: PathBuf, device: Option<DeviceIdentity>) -> Self {
+    fn mounted(mountpoint: PathBuf, device: Option<DeviceIdentity>, mount_tree: bool) -> Self {
         Self {
             mountpoint,
             mounted: AtomicBool::new(true),
+            strict_unmount: false,
+            mount_tree,
             device,
             slot: None,
             lease: None,
         }
     }
+    /// Rejects busy references during explicit and drop teardown.
+    pub(crate) fn with_strict_unmount(mut self) -> Self {
+        self.strict_unmount = true;
+        self
+    }
+    /// Transfers unmount responsibility to the caller, retaining the kernel mount.
+    pub fn persist(mut self) -> PathBuf {
+        self.mounted.store(false, Ordering::Release);
+        std::mem::take(&mut self.mountpoint)
+    }
     fn as_unmounted(&self) -> Self {
         Self {
             mountpoint: self.mountpoint.clone(),
             mounted: AtomicBool::new(false),
+            strict_unmount: self.strict_unmount,
+            mount_tree: self.mount_tree,
             device: self.device.clone(),
             slot: self.slot.clone(),
             lease: None,
@@ -170,7 +190,7 @@ impl MountGuard {
 
     async fn retire(&self) -> Result<(), Error> {
         if self.is_mounted() {
-            unmount(&self.mountpoint, true).await?;
+            unmount_slot(&None, &self.mountpoint, true, false, self.mount_tree).await?;
             self.mounted.store(false, Ordering::Release);
             if let Some(device) = &self.device {
                 RETIRED_DEVICES.mutate(|retired| retired.insert(device.path.clone()));
@@ -184,8 +204,9 @@ impl MountGuard {
             unmount_slot(
                 &self.slot,
                 &self.mountpoint,
-                !cfg!(feature = "unstable"),
+                !self.strict_unmount && !cfg!(feature = "unstable"),
                 delete_mountpoint,
+                self.mount_tree,
             )
             .await?;
             self.mounted.store(false, Ordering::Release);
@@ -206,6 +227,7 @@ async fn unmount_slot(
     mountpoint: &Path,
     lazy: bool,
     delete_mountpoint: bool,
+    mount_tree: bool,
 ) -> Result<(), Error> {
     let occupancy = match slot {
         Some(slot) => {
@@ -217,7 +239,11 @@ async fn unmount_slot(
         }
         None => None,
     };
-    unmount(mountpoint, lazy).await?;
+    if mount_tree {
+        unmount_tree(mountpoint, lazy).await?;
+    } else {
+        unmount(mountpoint, lazy).await?;
+    }
     if delete_mountpoint {
         match tokio::fs::remove_dir(mountpoint).await {
             Err(e)
@@ -245,9 +271,14 @@ impl Drop for MountGuard {
         if self.is_mounted() {
             let mountpoint = std::mem::take(&mut self.mountpoint);
             let slot = self.slot.take();
+            let lazy = !self.strict_unmount;
+            let mount_tree = self.mount_tree;
             let lease = self.lease.take();
             tokio::spawn(async move {
-                finish_retirement(unmount_slot(&slot, &mountpoint, true, false).await, lease);
+                finish_retirement(
+                    unmount_slot(&slot, &mountpoint, lazy, false, mount_tree).await,
+                    lease,
+                );
             });
         }
     }
@@ -322,11 +353,13 @@ impl TmpMountGuard {
         }
         // Mounts can survive a hard-killed owner.
         if is_mountpoint(&mountpoint).await? {
-            unmount(&mountpoint, true).await?;
+            unmount_slot(&None, &mountpoint, true, false, filesystem.is_mount_tree()).await?;
         }
         let mount_guard = MountGuard {
             mountpoint: mountpoint.clone(),
             mounted: AtomicBool::new(true),
+            strict_unmount: false,
+            mount_tree: filesystem.is_mount_tree(),
             device,
             slot: Some(slot_handle.clone()),
             lease: None,
@@ -340,14 +373,22 @@ impl TmpMountGuard {
         Ok(TmpMountGuard { guard })
     }
 
+    /// Excludes cached mounts through source removal, including residual kernel subtrees.
+    /// Independent aliases and handles require their own reader lifetime.
     pub(crate) async fn reserve_unmounted(
         filesystem: &impl FileSystem,
         mount_type: MountType,
     ) -> Result<UnusedMountSource, Error> {
-        let slot = mount_slot(tmp_mountpoint(filesystem, mount_type).await?, mount_type)
+        let mountpoint = tmp_mountpoint(filesystem, mount_type).await?;
+        let slot = mount_slot(mountpoint.clone(), mount_type)
             .lock_owned()
             .await;
-        if slot.1.upgrade().is_some() {
+        if slot.1.upgrade().is_some()
+            || (tokio::fs::try_exists(&mountpoint).await?
+                && !super::util::mountpoints_under(&mountpoint)
+                    .await?
+                    .is_empty())
+        {
             return Err(Error::new(
                 eyre!(t!("disk.mount.guard.in-use")),
                 ErrorKind::InvalidRequest,
@@ -489,6 +530,36 @@ impl<G: GenericMountGuard> GenericMountGuard for SubPath<G> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn persist_transfers_teardown_without_scheduling_work() {
+        let path = PathBuf::from("/owned-mount");
+        let mut guard = MountGuard::mounted(path.clone(), None, true).with_strict_unmount();
+        let owned = guard.take();
+        assert!(guard.strict_unmount);
+        assert!(owned.strict_unmount);
+        assert!(owned.mount_tree);
+        assert!(!guard.is_mounted());
+        assert_eq!(owned.persist(), path);
+    }
+
+    #[test]
+    fn take_retains_backing_lease_and_mount_policy() {
+        let lease = Arc::new(());
+        let mut guard =
+            MountGuard::mounted(PathBuf::from("/owned-mount"), None, true).with_strict_unmount();
+        guard.lease = Some(lease.clone());
+        let owned = guard.take();
+        assert!(!guard.is_mounted());
+        assert!(guard.lease.is_none());
+        assert!(owned.is_mounted());
+        assert!(owned.strict_unmount);
+        assert!(owned.mount_tree);
+        assert_eq!(Arc::strong_count(&lease), 2);
+        owned.mounted.store(false, Ordering::Release);
+        drop(owned);
+        assert_eq!(Arc::strong_count(&lease), 1);
+    }
+
     struct UnmountedFilesystem {
         id: String,
         attempted: AtomicBool,
@@ -541,6 +612,8 @@ mod tests {
         let guard = Arc::new(MountGuard {
             mountpoint,
             mounted: AtomicBool::new(true),
+            strict_unmount: false,
+            mount_tree: false,
             device: None,
             slot: Some(slot.clone()),
             lease: None,
@@ -600,6 +673,8 @@ mod tests {
             let guard = Arc::new(MountGuard {
                 mountpoint,
                 mounted: AtomicBool::new(true),
+                strict_unmount: false,
+                mount_tree: false,
                 device: None,
                 slot: Some(slot.clone()),
                 lease: None,
@@ -724,6 +799,8 @@ mod tests {
         let old = Arc::new(MountGuard {
             mountpoint,
             mounted: AtomicBool::new(true),
+            strict_unmount: false,
+            mount_tree: false,
             device: Some(DeviceIdentity::capture(node.clone()).await.unwrap()),
             slot: Some(slot.clone()),
             lease: None,
@@ -748,6 +825,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mountpoint = directory.path().join("missing");
 
-        unmount_slot(&None, &mountpoint, true, true).await.unwrap();
+        unmount_slot(&None, &mountpoint, true, true, false)
+            .await
+            .unwrap();
     }
 }

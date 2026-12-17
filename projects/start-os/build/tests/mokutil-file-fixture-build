@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+source=${1:?provide the fixture C source}
+output=${2:?provide the shared-library destination}
+read -ra cppflags <<< "$(dpkg-buildflags --get CPPFLAGS)"
+read -ra cflags <<< "$(dpkg-buildflags --get CFLAGS)"
+read -ra ldflags <<< "$(dpkg-buildflags --get LDFLAGS)"
+"${CC:-cc}" -shared -fPIC "${cppflags[@]}" "${cflags[@]}" "$source" "${ldflags[@]}" -ldl -o "$output"

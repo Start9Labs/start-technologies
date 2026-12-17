@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+resources=${1:?provide the source patch directory}
+version=${2:?provide the source version}
+revision=${3:?provide the package revision}
+archive=${4:?provide the installed source archive path}
+mkdir -p debian/patches
+cp "$resources/shared-auth.patch" debian/patches/startos-shared-auth.patch
+printf '\nstartos-shared-auth.patch\n' >> debian/patches/series
+dpkg-source --before-build .
+release_date=$(dpkg-parsechangelog -l debian/changelog -SDate)
+{
+    printf 'mokutil (%s%s) unstable; urgency=medium\n\n' "$version" "$revision"
+    printf '  * Preserve shared requests during authentication refresh and targeted cancellation.\n\n'
+    printf ' -- Start9 Labs <support@start9.com>  %s\n\n' "$release_date"
+    cat debian/changelog
+} > ../changelog
+mv ../changelog debian/changelog
+mkdir -p debian/startos-build/mokutil
+cp "$resources"/{build,install,revision,COPYING,shared-auth.patch} debian/startos-build/mokutil/
+cp "$resources/../with-debian-source" debian/startos-build/
+tar -czf ../startos-source.tar.gz -C . .
+dpkg-buildpackage --build=binary --no-sign --jobs=auto
+dpkg -i ../mokutil_*.deb
+install -m 644 ../startos-source.tar.gz "$archive"

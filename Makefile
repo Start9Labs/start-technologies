@@ -24,7 +24,9 @@ help:
 	@echo "  start-os start-os-deb start-os-squashfs start-os-ui start-os-uis start-os-install   (StartOS)"
 	@echo "  start-cli start-cli-deb start-registry start-tunnel start-wrt start-wrt-image        (other products)"
 	@echo "  test start-core-test start-sdk-test container-runtime-test start-os-scripts-test start-wrt-test release-notes-test (tests)"
+	@echo "  start-os-fde-software-test start-os-fde-capture-test                                (FDE fixtures; capture requires a managed guest)"
 	@echo "  format format-check start-core-ts-bindings rust-builder rust-builder-check clean     (tooling)"
+	@echo "  start-core-test-binary                                                            (native fixture harness)"
 	@echo "See AGENTS.md for the full list."
 
 touch:
@@ -69,4 +71,4 @@ package-ci-test:
 bash-completion-test: build/bash-completion build/tests/bash-completion-test.sh
 	bash build/tests/bash-completion-test.sh
 
-test: | start-core-test start-sdk-test backup-fs-test container-runtime-test start-os-scripts-test bash-completion-test start-wrt-test release-notes-test rpc-toolkit-test
+test: | start-core-test start-os-fde-software-test start-sdk-test backup-fs-test container-runtime-test start-os-scripts-test bash-completion-test start-wrt-test release-notes-test rpc-toolkit-test
