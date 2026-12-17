@@ -89,7 +89,7 @@ Store::apply(DiffPatch)
        └─ Serialize once per pointer for shared bounded JSON broadcast rings
 ```
 
-Compaction commits at the backup rename. Live updates and replays include that revision even if refreshing the primary file fails.
+Compaction commits at the backup rename. Live updates and replays include that revision even if refreshing the primary file fails, and the next write compacts again until the primary matches the backup.
 
 #### Read path
 

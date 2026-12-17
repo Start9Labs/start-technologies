@@ -41,6 +41,9 @@ struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
     file_cursor: u64,
+    /// Whether the backup holds committed state the primary file lacks.
+    /// Open restores the backup over the primary, discarding appended revisions.
+    backup_pending: bool,
     _lock: OwnedMutexGuard<()>,
 }
 
@@ -121,6 +124,7 @@ impl Store {
                     path,
                     file: f.map(File::from_std),
                     file_cursor,
+                    backup_pending: false,
                     _lock,
                 }),
                 persistent,
@@ -269,6 +273,7 @@ impl Store {
         backup_file.sync_all().await?;
         tokio::fs::rename(&bak_tmp, &bak).await?;
         *committed = true;
+        storage.backup_pending = true;
 
         storage.file.set_len(0).await?;
         storage.file.seek(SeekFrom::Start(0)).await?;
@@ -277,6 +282,7 @@ impl Store {
         storage.file.flush().await?;
         storage.file.sync_all().await?;
         storage.file_cursor = storage.file.stream_position().await?;
+        storage.backup_pending = false;
 
         // A leftover backup is recovered on open.
         let _ = tokio::fs::remove_file(&bak).await;
@@ -347,7 +353,7 @@ impl Store {
 
         if let Some(storage) = &mut updated.store.storage {
             let patch_bin = serde_cbor::to_vec(&*patch)?;
-            if updated.store.revision % 4096 == 0 {
+            if updated.store.revision % 4096 == 0 || storage.backup_pending {
                 let mut committed = false;
                 let result = updated.store.compress(&mut committed).await;
                 if committed {
