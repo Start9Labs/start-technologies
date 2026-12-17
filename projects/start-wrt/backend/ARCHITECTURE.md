@@ -1,6 +1,6 @@
 # Backend Architecture
 
-Rust crates powering the StartWRT router daemon and CLI. Three crates: `ctrl` (RPC server + CLI), `uciedit` (UCI parser library), `uciedit_macros` (proc macros for typed UCI sections).
+Rust crates powering the StartWRT router daemon and CLI. Four crates: `ctrl` (RPC server + CLI), `uciedit` (UCI parser library), `uciedit_macros` (proc macros for typed UCI sections), `dnsfwd` (the per-profile DNS forwarder).
 
 ## Transport
 
@@ -315,6 +315,27 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 | **ddns**     | `DdnsService`                                                                                                                              |
 
 `NetworkVlanPort` (a plain struct) and `NetworkVlanPortTagging` (an enum) are not `TypedSection`s — they are used as fields within `NetworkBridgeVlan`.
+
+## DNS forwarder (dnsfwd)
+
+`startwrt-dnsfwd <config.json>` answers DNS on one loopback address and fixed port over UDP and TCP. It forwards queries to the configured servers over plain DNS, DNS over TLS or DNS over HTTPS. It has no `start-core` dependency and builds in its own Cargo invocation to isolate the forwarder's dependency features from `startwrt`.
+
+| Module        | Holds                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `config.rs`   | The JSON config and its validation: listen address, optional interface, query method, servers or a resolv file    |
+| `listen.rs`   | The UDP and TCP listeners                                                                                         |
+| `lib.rs`      | `Forwarder::answer`: decodes a query, picks the answer, writes SERVFAIL, FORMERR and truncated replies itself     |
+| `cache.rs`    | Answers held for their TTL, keyed by question and the DO and CD bits                                              |
+| `servers.rs`  | The upstreams: fixed, or the plain servers of a resolv file, rebuilt when the file changes                        |
+| `methods.rs`  | `fastest` (every server at once), `in_order`, and `random` (a shuffled `in_order`), each with per-server timeouts |
+| `upstream.rs` | Hickory exchanges: UDP with TCP fallback for plain DNS, and one reusable connection per stream transport          |
+| `bind.rs`     | `BoundProvider`, the hickory `RuntimeProvider` that binds every upstream socket to the configured interface       |
+
+Queries retain their flags and EDNS options. Plain DNS caps the advertised upstream UDP payload to its receive buffer. Replies carry the client's ID. NOERROR and NXDOMAIN are final; any other answer, an error or a timeout moves on to the next server. When no server gives a final answer, the client gets the last answer received, else SERVFAIL. A configured interface is mandatory for every upstream socket; a failed bind prevents the query from going out on that socket.
+
+The forwarder caches up to 1000 answers for at most a day. A positive answer is kept for its lowest answer TTL, and a negative answer for its SOA's negative TTL (RFC 2308); answers without one, failures and truncated answers are not kept. A cached answer goes out with its TTLs reduced by the time held. Each instance has its own cache, which starts empty.
+
+With `resolv_file`, the servers are the `nameserver` lines of that file over plain DNS. The forwarder re-reads the file when its modification time or size changes and empties its cache when the servers change; until the file names a server, queries get SERVFAIL.
 
 ## Error Types
 
