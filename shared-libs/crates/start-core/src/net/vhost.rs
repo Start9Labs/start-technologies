@@ -2023,26 +2023,25 @@ fn host_key(server_name: Option<&str>) -> Option<InternedString> {
         .map(InternedString::from)
 }
 
-/// The live entries serving a key: its own, else those of the wildcard that
-/// covers it.
+/// A live exact route takes precedence over a covering wildcard.
 fn serving_entries<'m, A: Accept + 'static>(
     m: &'m Mapping<A>,
     key: &Option<InternedString>,
-) -> impl Iterator<Item = (&'m DynVHostTarget<A>, &'m TargetEntry)> + Clone {
-    let alive = |entries: &'m InOMap<DynVHostTarget<A>, TargetEntry>| {
-        entries.iter().any(|(_, e)| e.alive()).then_some(entries)
+) -> Option<(
+    &'m Option<InternedString>,
+    impl Iterator<Item = (&'m DynVHostTarget<A>, &'m TargetEntry)> + Clone,
+)> {
+    let live = |name: &Option<InternedString>| {
+        m.get_key_value(name)
+            .filter(|(_, entries)| entries.iter().any(|(_, e)| e.alive()))
     };
-    m.get(key)
-        .and_then(alive)
-        .or_else(|| {
-            key.as_deref()
-                .and_then(crate::net::wildcard::covering_wildcard)
-                .and_then(|wildcard| m.get(&Some(wildcard)))
-                .and_then(alive)
-        })
-        .into_iter()
-        .flatten()
-        .filter(|(_, e)| e.alive())
+    let (served, entries) = live(key).or_else(|| {
+        let wildcard = key
+            .as_deref()
+            .and_then(crate::net::wildcard::covering_wildcard)?;
+        live(&Some(wildcard))
+    })?;
+    Some((served, entries.iter().filter(|(_, e)| e.alive())))
 }
 
 /// A challenge names the host it validates. One that names nothing is an
@@ -2074,8 +2073,9 @@ impl<A: Accept + 'static> GetAcmeIssuance for GetVHostAcmeIssuance<A> {
                     if x.parse::<IpAddr>().is_ok() {
                         return Some(acc);
                     }
-                    let acme =
-                        serving_entries(m, &Some(x.clone())).find_map(|(t, _)| t.0.acme())?;
+                    let key = Some(x.clone());
+                    let (_, mut entries) = serving_entries(m, &key)?;
+                    let acme = entries.find_map(|(t, _)| t.0.acme())?;
                     match acc {
                         Some(acc) if acc != acme => None,
                         _ => Some(Some(acme)),
@@ -2113,21 +2113,16 @@ fn passthrough_stub_config(crypto_provider: &Arc<CryptoProvider>) -> Result<Serv
 /// the latter of which goes through a write-locked patch-db transaction
 /// and can lazily generate a keypair plus sign two leaf certs) is skipped
 /// entirely — a passthrough connection only needs to TCP-connect to the
-/// backend so the client's TLS handshake can complete against it, and any
-/// `ServerConfig` we built locally would be discarded.
-///
-/// The handler holds the cert-resolution chain as `inner` and only invokes
-/// it when the matched target terminates TLS, or when the connection is the
-/// ACME `acme-tls/1` ALPN challenge (which has to be answered locally).
-pub struct VHostTlsHandler<Acme, RootCa, A: Accept + 'static> {
+/// backend so the client's TLS handshake can complete against it.
+pub struct VHostTlsHandler<Acme, M: HasModel, A: Accept + 'static> {
     acme: Acme,
-    root_ca: RootCa,
+    root_ca: RootCaTlsHandler<M>,
     imported: Arc<dyn ServeImported>,
     crypto_provider: Arc<CryptoProvider>,
     mapping: Watch<Mapping<A>>,
     preprocessed: Option<Preprocessed<A>>,
 }
-impl<Acme: Clone, RootCa: Clone, A: Accept + 'static> Clone for VHostTlsHandler<Acme, RootCa, A> {
+impl<Acme: Clone, M: HasModel, A: Accept + 'static> Clone for VHostTlsHandler<Acme, M, A> {
     fn clone(&self) -> Self {
         Self {
             acme: self.acme.clone(),
@@ -2142,13 +2137,17 @@ impl<Acme: Clone, RootCa: Clone, A: Accept + 'static> Clone for VHostTlsHandler<
     }
 }
 
-impl<'a, A, Acme, RootCa> TlsHandler<'a, A> for VHostTlsHandler<Acme, RootCa, A>
+impl<'a, A, Acme, M> TlsHandler<'a, A> for VHostTlsHandler<Acme, M, A>
 where
     A: Accept + 'a,
-    <A as Accept>::Metadata:
-        Visit<ExtractVisitor<GatewayInfo>> + Visit<ExtractVisitor<TcpMetadata>> + Send + Sync,
+    <A as Accept>::Metadata: Visit<ExtractVisitor<GatewayInfo>>
+        + Visit<ExtractVisitor<TcpMetadata>>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
     Acme: TlsHandler<'a, A> + Send,
-    RootCa: TlsHandler<'a, A> + Send,
+    M: HasModel<Model = Model<M>> + DbAccessMut<CertStore> + Send + Sync + 'static,
 {
     async fn get_config(
         &'a mut self,
@@ -2158,18 +2157,19 @@ where
         let sni = host_key(hello.server_name());
 
         let routed = self.mapping.peek(|m| {
-            let alive = serving_entries(m, &sni);
-            alive
+            let (served, mut entries) = serving_entries(m, &sni)?;
+            let wildcard = if served == &sni { None } else { served.clone() };
+            entries
                 .clone()
                 .find(|(t, _)| t.0.filter_private(metadata))
-                .or_else(|| alive.clone().find(|(t, _)| t.0.filter(metadata)))
-                .map(|(t, e)| (t.clone(), e.ctx.clone()))
+                .or_else(|| entries.find(|(t, _)| t.0.filter(metadata)))
+                .map(|(t, e)| (t.clone(), e.ctx.clone(), wildcard))
         });
 
         let acme_challenge =
             is_acme_challenge(hello.server_name(), hello.alpn().into_iter().flatten());
 
-        let Some((target, ctx)) = routed else {
+        let Some((target, ctx, wildcard)) = routed else {
             // Validation is at :443 whatever port the name is served on, so a
             // challenge lands here. Answered only from our orders in flight.
             if acme_challenge {
@@ -2203,13 +2203,13 @@ where
             // for the name with a chain shared by every address on this server.
             self.acme.get_config(hello, metadata).await?
         } else if target.0.imported().is_some() {
-            self.root_ca.get_config(hello, metadata).await?
+            self.root_ca.get_config(hello, metadata, wildcard).await?
         } else {
             // The authority's certificate where one exists, so a name served
             // both ways presents the same one either way; the root CA else.
             match self.acme.get_config(hello, metadata).await {
                 Some(action) => action,
-                None => self.root_ca.get_config(hello, metadata).await?,
+                None => self.root_ca.get_config(hello, metadata, wildcard).await?,
             }
         };
         let cfg = match action {
@@ -2223,10 +2223,7 @@ where
 }
 
 struct VHostListener<M, A>(
-    TlsListener<
-        A,
-        VHostTlsHandler<Arc<AcmeTlsHandler<M, GetVHostAcmeIssuance<A>>>, RootCaTlsHandler<M>, A>,
-    >,
+    TlsListener<A, VHostTlsHandler<Arc<AcmeTlsHandler<M, GetVHostAcmeIssuance<A>>>, M, A>>,
 )
 where
     for<'a> M: HasModel<Model = Model<M>>
@@ -2920,6 +2917,25 @@ mod accept_filter_tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn wildcard_subdomains_share_the_route_certificate_name() {
+        let owner = Arc::new(());
+        let mut targets = InOMap::new();
+        targets.insert(
+            DynVHostTarget::new(target(&[], &[], &[])),
+            TargetEntry::new(Arc::downgrade(&owner), 1),
+        );
+        let mapping: Mapping<tokio::net::TcpListener> = BTreeMap::from([(
+            Some(InternedString::intern("*.example.com")),
+            targets,
+        )]);
+        for name in ["www.example.com", "files.example.com"] {
+            let requested = Some(InternedString::intern(name));
+            let (served, _) = serving_entries(&mapping, &requested).unwrap();
+            assert_eq!(served.as_deref(), Some("*.example.com"));
+        }
     }
 
     /// Source preservation needs the backend's reply to transit this host. It

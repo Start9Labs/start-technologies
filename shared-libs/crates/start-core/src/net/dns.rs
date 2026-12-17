@@ -9,11 +9,11 @@ use clap::Parser;
 use color_eyre::eyre::eyre;
 use futures::FutureExt;
 use hickory_server::net::NetError;
-use hickory_server::net::runtime::Time;
+use hickory_server::net::runtime::{Time, TokioRuntimeProvider};
 use hickory_server::proto::op::{Header, HeaderCounts, Metadata, ResponseCode};
 use hickory_server::proto::rr::{Name, Record, RecordType};
 use hickory_server::resolver::config::{
-    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolverConfig, ResolverOpts,
+    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts,
 };
 use hickory_server::server::{Request, RequestHandler, ResponseHandler, ResponseInfo, Server};
 use hickory_server::store::forwarder::{ForwardConfig, ForwardZoneHandler};
@@ -42,8 +42,8 @@ use crate::{GatewayId, HOST_IP, OptionExt, PackageId};
 pub(crate) mod upstream;
 
 use upstream::{
-    GatewayRuntime, auto_gateway, is_host_address, is_host_source, source_zone_matches_interface,
-    underlay_gateway, valid_upstream,
+    GatewayRuntime, PUBLIC_DNS_FALLBACK, auto_gateway, is_host_address, is_host_source,
+    source_zone_matches_interface, underlay_gateway, valid_upstream,
 };
 
 pub fn dns_api<C: Context>() -> ParentHandler<C> {
@@ -141,7 +141,7 @@ rpc_toolkit::ts_export!(QueryDnsParams, namespaces = [""]);
 /// What a public domain currently resolves to, per address family. A public
 /// domain is DualStack: the operator points an `A` record at the gateway's WAN
 /// IPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.
-#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryDnsRes {
     pub ipv4: Option<Ipv4Addr>,
@@ -176,21 +176,47 @@ pub fn query_dns<C: Context>(
         .with_kind(ErrorKind::Network)?
         .into_iter()
         .flatten();
-    let mut res = QueryDnsRes {
-        ipv4: None,
-        ipv6: None,
-    };
-    for a in addrs {
-        match a.map_err(Error::from)?.sockaddr.ip() {
-            IpAddr::V4(v4) => {
-                res.ipv4.get_or_insert(v4);
-            }
-            IpAddr::V6(v6) => {
-                res.ipv6.get_or_insert(v6);
+    addrs.map(|a| a.map(|a| a.sockaddr.ip()).map_err(Error::from))
+        .collect()
+}
+
+impl FromIterator<IpAddr> for QueryDnsRes {
+    fn from_iter<T: IntoIterator<Item = IpAddr>>(addresses: T) -> Self {
+        let mut result = Self::default();
+        for address in addresses {
+            match address {
+                IpAddr::V4(v4) => {
+                    result.ipv4.get_or_insert(v4);
+                }
+                IpAddr::V6(v6) => {
+                    result.ipv6.get_or_insert(v6);
+                }
             }
         }
+        result
     }
-    Ok(res)
+}
+
+/// A public DNS probe must not see StartOS's private domain registrations.
+pub(super) async fn query_public_dns(fqdn: &str) -> Result<QueryDnsRes, Error> {
+    let config = ResolverConfig::from_name_servers(
+        PUBLIC_DNS_FALLBACK.into_iter().map(forward_name_server).collect(),
+    );
+    let mut opts = forward_options();
+    opts.ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
+    opts.use_hosts_file = ResolveHosts::Never;
+    let resolver = hickory_server::resolver::Resolver::builder_with_config(
+        config,
+        TokioRuntimeProvider::default(),
+    )
+    .with_options(opts)
+    .build()
+    .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Network))?;
+    match resolver.lookup_ip(format!("{}.", fqdn.trim_end_matches('.'))).await {
+        Ok(lookup) => Ok(lookup.iter().collect()),
+        Err(e) if e.is_no_records_found() => Ok(QueryDnsRes::default()),
+        Err(e) => Err(Error::new(eyre!("{e}"), ErrorKind::Network)),
+    }
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]

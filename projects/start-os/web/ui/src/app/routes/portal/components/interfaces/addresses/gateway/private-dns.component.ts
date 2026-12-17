@@ -1,15 +1,12 @@
 import { Component, computed, inject, signal } from '@angular/core'
-import { ErrorService, i18nPipe } from '@start9labs/shared'
+import { i18nPipe, TaskService } from '@start9labs/shared'
 import { T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiDialogContext, TuiIcon, TuiLoader } from '@taiga-ui/core'
 import { TuiButtonLoading } from '@taiga-ui/kit'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
-import { PatchDB } from 'patch-db-client'
-import { firstValueFrom } from 'rxjs'
 import { TableComponent } from 'src/app/routes/portal/components/table.component'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
-import { DataModel } from 'src/app/services/patch-db/data-model'
-import { toAuthorityName } from 'src/app/utils/acme'
+import { privateAcmePass, toAuthorityName } from 'src/app/utils/acme'
 import { DnsGateway } from './domain-validation.component'
 
 export type PrivateDnsValidationData = {
@@ -21,23 +18,6 @@ export type PrivateDnsValidationData = {
     configured: boolean
     acme: T.PrivateAcmeChecks | null
   }
-}
-
-/**
- * Whether an authority can validate a private domain: its certificate has
- * life left, or public DNS names the WAN IP of a gateway that forwards the
- * challenge port.
- */
-export function privateAcmePass(
-  checks: T.PrivateAcmeChecks | null,
-  gateways: Record<string, T.NetworkInterfaceInfo>,
-): boolean {
-  if (!checks) return false
-  if (!checks.challenge) return true
-  return Object.entries(checks.challenge).some(([id, res]) => {
-    const wanIp = gateways[id]?.ipInfo?.wanIp
-    return !!wanIp && checks.dns.ipv4 === wanIp && !!res.port?.openExternally
-  })
 }
 
 @Component({
@@ -273,9 +253,8 @@ export function privateAcmePass(
   ],
 })
 export class PrivateDnsValidationComponent {
-  private readonly errorService = inject(ErrorService)
   private readonly api = inject(ApiService)
-  private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
+  private readonly tasks = inject(TaskService)
 
   readonly context =
     injectContext<TuiDialogContext<void, PrivateDnsValidationData>>()
@@ -291,10 +270,14 @@ export class PrivateDnsValidationComponent {
   }
 
   readonly loading = signal(false)
-  readonly pass = signal<boolean | undefined>(undefined)
+  readonly pass = signal(this.context.data.initialResults?.configured)
 
   readonly acmeLoading = signal(false)
-  readonly acmePass = signal<boolean | undefined>(undefined)
+  readonly acmePass = signal(
+    this.context.data.initialResults && this.context.data.acme
+      ? privateAcmePass(this.context.data.initialResults.acme)
+      : undefined,
+  )
   readonly allPass = computed(
     () =>
       this.pass() === true &&
@@ -305,52 +288,34 @@ export class PrivateDnsValidationComponent {
 
   readonly authorityName = toAuthorityName
 
-  constructor() {
-    const initial = this.context.data.initialResults
-    if (initial) {
-      this.pass.set(initial.configured)
-      if (this.context.data.acme) {
-        this.setAcmePass(initial.acme)
-      }
-    }
-  }
-
   async testAcme(acme: T.AcmeProvider) {
     this.acmeLoading.set(true)
 
     try {
-      this.setAcmePass(
-        await this.api.rpc.net.acme.checkPrivateDomain({
+      await this.tasks.runInline(async () => {
+        const checks = await this.api.rpc.net.acme.checkPrivateDomain({
           fqdn: this.context.data.fqdn,
           acme,
-        }),
-      )
-    } catch (e) {
-      this.errorService.handleError(e)
+        })
+        this.acmePass.set(privateAcmePass(checks))
+      })
     } finally {
       this.acmeLoading.set(false)
     }
-  }
-
-  private async setAcmePass(checks: T.PrivateAcmeChecks | null) {
-    const network = await firstValueFrom(
-      this.patch.watch$('serverInfo', 'network'),
-    )
-    this.acmePass.set(privateAcmePass(checks, network.gateways))
   }
 
   async testDns() {
     this.loading.set(true)
 
     try {
-      const result = await this.api.rpc.net.gateway.checkDns({
-        gateway: this.context.data.gateway.id,
-        fqdn: this.context.data.fqdn,
+      await this.tasks.runInline(async () => {
+        this.pass.set(
+          await this.api.rpc.net.gateway.checkDns({
+            gateway: this.context.data.gateway.id,
+            fqdn: this.context.data.fqdn,
+          }),
+        )
       })
-
-      this.pass.set(result)
-    } catch (e: any) {
-      this.errorService.handleError(e)
     } finally {
       this.loading.set(false)
     }

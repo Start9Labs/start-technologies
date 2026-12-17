@@ -761,51 +761,36 @@ pub fn host_for_existing<'a>(
         .as_idx_mut(host_id))
 }
 
-/// Recomputes every host's [`Host::domain_conflicts`] and re-derives the
-/// addresses of each host whose conflicts changed. Every mutation of a host's
-/// `wildcard`, its domains, or whether its bindings are enabled, and every
-/// host removal, must run this before committing.
-pub fn reconcile_domain_conflicts(db: &mut DatabaseModel) -> Result<(), Error> {
-    struct Claims {
-        wildcard: bool,
-        in_use: bool,
-        domains: BTreeSet<InternedString>,
-    }
-    let mut claims = Vec::new();
-    for host in all_hosts(db) {
-        let host = host?;
-        let mut domains: BTreeSet<_> = host.as_public_domains().keys()?.into_iter().collect();
-        domains.extend(host.as_private_domains().keys()?);
-        claims.push(Claims {
+struct DomainClaims {
+    wildcard: bool,
+    in_use: bool,
+    domains: BTreeSet<InternedString>,
+}
+
+impl DomainClaims {
+    fn read(host: &Model<Host>) -> Result<Self, Error> {
+        Ok(Self {
             wildcard: host.as_wildcard().de()?,
             in_use: host.as_bindings().de()?.values().any(|b| b.enabled)
                 || host.as_binding_ranges().de()?.values().any(|r| r.enabled),
-            domains,
-        });
+            domains: host.domain_names()?,
+        })
     }
-    let conflicts_of = |i: usize| {
-        let mut conflicts = BTreeMap::<InternedString, BTreeSet<InternedString>>::new();
-        if !claims[i].wildcard {
-            return conflicts;
-        }
-        for domain in &claims[i].domains {
-            for (j, other) in claims.iter().enumerate() {
-                if j == i || !other.in_use {
-                    continue;
-                }
-                for name in &other.domains {
-                    if wildcard::covers(domain, name) {
-                        conflicts
-                            .entry(domain.clone())
-                            .or_default()
-                            .insert(name.clone());
-                    }
-                }
+}
+
+/// Domain and binding mutations must refresh conflict holds in the same revision.
+pub fn reconcile_domain_conflicts(db: &mut DatabaseModel) -> Result<(), Error> {
+    let claims = all_hosts(db)
+        .map(|host| DomainClaims::read(host?))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let mut children = BTreeMap::<&str, Vec<(usize, &InternedString)>>::new();
+    for (owner, claim) in claims.iter().enumerate().filter(|(_, claim)| claim.in_use) {
+        for name in &claim.domains {
+            if let Some(parent) = wildcard::parent_domain(name) {
+                children.entry(parent).or_default().push((owner, name));
             }
         }
-        conflicts
-    };
-    let desired: Vec<_> = (0..claims.len()).map(conflicts_of).collect();
+    }
     let hostname = ServerHostname::load(db.as_public().as_server_info())?;
     let gateways = db
         .as_public()
@@ -814,7 +799,20 @@ pub fn reconcile_domain_conflicts(db: &mut DatabaseModel) -> Result<(), Error> {
         .as_gateways()
         .de()?;
     let ports = db.as_private().as_available_ports().de()?;
-    for (host, desired) in all_hosts(db).zip(desired) {
+    for (owner, (host, claim)) in all_hosts(db).zip(claims.iter()).enumerate() {
+        let desired: BTreeMap<_, _> = claim
+            .domains
+            .iter()
+            .filter(|_| claim.wildcard)
+            .filter_map(|domain| {
+                let conflicts: BTreeSet<_> = children
+                    .get(&**domain)?
+                    .iter()
+                    .filter_map(|&(other, name)| (other != owner).then(|| name.clone()))
+                    .collect();
+                (!conflicts.is_empty()).then(|| (domain.clone(), conflicts))
+            })
+            .collect();
         let host = host?;
         if host.as_domain_conflicts().de()? != desired {
             host.as_domain_conflicts_mut().ser(&desired)?;
@@ -853,8 +851,17 @@ impl Model<Host> {
         Ok(())
     }
 
-    /// The domain of this host that serves a name: the name itself, or on a
-    /// wildcard host the domain one label above it.
+    pub(crate) fn domain_names(&self) -> Result<BTreeSet<InternedString>, Error> {
+        Ok(self
+            .as_public_domains()
+            .keys()?
+            .into_iter()
+            .chain(self.as_private_domains().keys()?)
+            .filter(|domain| wildcard::is_literal(domain))
+            .collect())
+    }
+
+    /// The domain of this host that serves a name, before address selection.
     pub fn domain_serving(&self, name: &str) -> Result<Option<InternedString>, Error> {
         let has = |domain: &InternedString| -> Result<bool, Error> {
             Ok(self.as_private_domains().contains_key(domain)?
@@ -867,7 +874,7 @@ impl Model<Host> {
         if !self.as_wildcard().de()? {
             return Ok(None);
         }
-        let Some((_, parent)) = name.split_once('.') else {
+        let Some(parent) = wildcard::parent_domain(&name) else {
             return Ok(None);
         };
         let parent = InternedString::from(parent);

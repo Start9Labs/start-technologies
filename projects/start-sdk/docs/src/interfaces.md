@@ -315,7 +315,7 @@ With the domain `example.com` added to this host, `example.com`, `files.example.
 - **No other host may hold a name under a wildcard host's domain.** StartOS refuses to add `files.example.com` to another host while this one holds `example.com`.
 - **A subdomain exists only at domains.** IP addresses, the `.local` name and the container bridge name reach the host without the subdomain, so an interface with a `subdomain` omits them. Its URLs exist only once the user adds a public or private domain to the host.
 
-`subdomain` is a dot-separated run of lowercase letters, digits and hyphens. Exporting an interface with a `subdomain` on a host without `wildcard: true` fails.
+`subdomain` is one DNS label: up to 63 lowercase letters, digits and hyphens, with no hyphen at either end. Exporting an interface with a `subdomain` on a host without `wildcard: true` fails.
 
 ## Nominating an Address to Open
 

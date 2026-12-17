@@ -2892,11 +2892,11 @@ backup.volume.volumes:
 
 # service/effects/net/interface.rs
 net.interface.subdomain-invalid:
-  en_US: "\"%{subdomain}\" is not a valid subdomain: use lowercase letters, digits and hyphens, in dot-separated labels"
-  de_DE: "„%{subdomain}“ ist keine gültige Subdomain: Verwenden Sie Kleinbuchstaben, Ziffern und Bindestriche in durch Punkte getrennten Labels"
-  es_ES: "«%{subdomain}» no es un subdominio válido: use letras minúsculas, dígitos y guiones, en etiquetas separadas por puntos"
-  fr_FR: "« %{subdomain} » n'est pas un sous-domaine valide : utilisez des lettres minuscules, des chiffres et des tirets, en libellés séparés par des points"
-  pl_PL: "„%{subdomain}” nie jest prawidłową subdomeną: użyj małych liter, cyfr i łączników w etykietach oddzielonych kropkami"
+  en_US: "\"%{subdomain}\" is not a valid subdomain: use one DNS label of lowercase letters, digits and hyphens"
+  de_DE: "„%{subdomain}“ ist keine gültige Subdomain: Verwenden Sie ein einzelnes DNS-Label aus Kleinbuchstaben, Ziffern und Bindestrichen"
+  es_ES: "«%{subdomain}» no es un subdominio válido: use una sola etiqueta DNS con letras minúsculas, dígitos y guiones"
+  fr_FR: "« %{subdomain} » n'est pas un sous-domaine valide : utilisez un seul libellé DNS composé de lettres minuscules, de chiffres et de tirets"
+  pl_PL: "„%{subdomain}” nie jest prawidłową subdomeną: użyj jednej etykiety DNS z małych liter, cyfr i łączników"
 
 net.interface.subdomain-requires-wildcard:
   en_US: "an interface subdomain requires a wildcard host"
@@ -2992,6 +2992,13 @@ net.certificate.unknown-provider:
   pl_PL: "dostawca certyfikatów „%{provider}” nie istnieje; najpierw dodaj dostawcę ACME lub zaimportuj certyfikat"
 
 # net/host/address.rs
+net.host.domain-is-wildcard:
+  en_US: 'Enter the base domain without the wildcard in "%{domain}"'
+  de_DE: 'Geben Sie die Basisdomain ohne den Platzhalter in „%{domain}“ ein'
+  es_ES: 'Introduzca el dominio base sin el comodín de «%{domain}»'
+  fr_FR: 'Saisissez le domaine de base sans le caractère générique dans « %{domain} »'
+  pl_PL: 'Wpisz domenę bazową bez symbolu wieloznacznego w „%{domain}”'
+
 net.host.domain-under-wildcard:
   en_US: "%{domain} is under %{wildcard}, which a wildcard host holds"
   de_DE: "%{domain} liegt unter %{wildcard}, das ein Wildcard-Host belegt"

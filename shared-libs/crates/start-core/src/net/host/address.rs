@@ -21,7 +21,7 @@ use crate::net::gateway::{
     check_port_v6,
 };
 use crate::net::host::binding::{DerivedAddressInfo, set_nonssl_lan_group, set_nonssl_wan_group};
-use crate::net::host::{Host, HostApiKind, all_hosts, reconcile_domain_conflicts};
+use crate::net::host::{DomainClaims, Host, HostApiKind, all_hosts, reconcile_domain_conflicts};
 use crate::net::service_interface::HostnameMetadata;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
 use crate::net::wildcard;
@@ -48,97 +48,95 @@ pub struct PublicDomainConfig {
 rpc_toolkit::reflect_ts!(PublicDomainConfig);
 rpc_toolkit::ts_export!(PublicDomainConfig, namespaces = [""]);
 
-/// Rejects a domain another host holds, and the just-added domain where it
-/// overlaps a wildcard host's. A host with nothing enabled gives up a
-/// conflicting domain instead.
+enum DomainOverlap<'a> {
+    Exact(&'a InternedString),
+    Wildcard {
+        base: &'a InternedString,
+        child: &'a InternedString,
+    },
+}
+
+impl DomainOverlap<'_> {
+    fn error(self, added: &InternedString) -> Error {
+        let message = match self {
+            Self::Exact(domain) => format!("domain {domain} is already in use"),
+            Self::Wildcard { base, child } if base == added => t!(
+                "net.host.wildcard-covers-domain",
+                wildcard = base,
+                domain = child
+            )
+            .to_string(),
+            Self::Wildcard { base, child } => t!(
+                "net.host.domain-under-wildcard",
+                wildcard = base,
+                domain = child
+            )
+            .to_string(),
+        };
+        Error::new(eyre!("{message}"), ErrorKind::InvalidRequest)
+    }
+}
+
+/// A wildcard overlap can reclaim a name only when it involves the added domain.
+fn added_domain_overlap<'a>(
+    claims: &'a [(InternedString, bool)],
+    domain: &'a InternedString,
+    is_wildcard: bool,
+    added: &InternedString,
+) -> Option<DomainOverlap<'a>> {
+    claims.iter().find_map(|(held, held_wildcard)| {
+        if held == domain {
+            return Some(DomainOverlap::Exact(domain));
+        }
+        if held != added && domain != added {
+            return None;
+        }
+        if *held_wildcard && wildcard::covers(held, domain) {
+            Some(DomainOverlap::Wildcard {
+                base: held,
+                child: domain,
+            })
+        } else if is_wildcard && wildcard::covers(domain, held) {
+            Some(DomainOverlap::Wildcard {
+                base: domain,
+                child: held,
+            })
+        } else {
+            None
+        }
+    })
+}
+
+/// Rejects another active host's claim. Inactive hosts give up conflicting names.
 fn handle_duplicates(db: &mut DatabaseModel, added: &InternedString) -> Result<(), Error> {
     let mut claims = Vec::<(InternedString, bool)>::new();
-    let conflict =
-        |claims: &[(InternedString, bool)], domain: &InternedString, is_wildcard: bool| {
-            claims.iter().find_map(|(held, held_wildcard)| {
-                if held == domain {
-                    Some(Error::new(
-                        eyre!("domain {domain} is already in use"),
-                        ErrorKind::InvalidRequest,
-                    ))
-                } else if held != added && domain != added {
-                    None
-                } else {
-                    let (wild, covered) = if *held_wildcard && wildcard::covers(held, domain) {
-                        (held, domain)
-                    } else if is_wildcard && wildcard::covers(domain, held) {
-                        (domain, held)
-                    } else {
-                        return None;
-                    };
-                    let message = if wild == added {
-                        t!(
-                            "net.host.wildcard-covers-domain",
-                            wildcard = wild,
-                            domain = covered
-                        )
-                    } else {
-                        t!(
-                            "net.host.domain-under-wildcard",
-                            domain = covered,
-                            wildcard = wild
-                        )
-                    };
-                    Some(Error::new(eyre!("{message}"), ErrorKind::InvalidRequest))
-                }
-            })
-        };
-    let overlaps =
-        |claims: &[(InternedString, bool)], domain: &InternedString, is_wildcard: bool| {
-            claims.iter().any(|(held, held_wildcard)| {
-                held == domain
-                    || (*held_wildcard && wildcard::covers(held, domain))
-                    || (is_wildcard && wildcard::covers(domain, held))
-            })
-        };
-    let host_domains = |host: &Model<Host>| -> Result<Vec<InternedString>, Error> {
-        let public = host.as_public_domains().keys()?;
-        let private = host
-            .as_private_domains()
-            .keys()?
-            .into_iter()
-            .filter(|d| !public.contains(d))
-            .collect::<Vec<_>>();
-        Ok(public.into_iter().chain(private).collect())
-    };
-    let mut not_in_use = Vec::new();
+    let mut inactive = Vec::new();
     for host in all_hosts(db) {
         let host = host?;
-        let in_use = host.as_bindings().de()?.values().any(|v| v.enabled)
-            || host.as_binding_ranges().de()?.values().any(|v| v.enabled);
-        if !in_use {
-            not_in_use.push(host);
+        let claim = DomainClaims::read(host)?;
+        if !claim.in_use {
+            inactive.push((host, claim));
             continue;
         }
-        let is_wildcard = host.as_wildcard().de()?;
-        let mut mine = Vec::new();
-        for domain in host_domains(host)? {
-            if let Some(e) = conflict(&claims, &domain, is_wildcard) {
-                return Err(e);
+        for domain in &claim.domains {
+            if let Some(overlap) = added_domain_overlap(&claims, domain, claim.wildcard, added) {
+                return Err(overlap.error(added));
             }
-            mine.push((domain, is_wildcard));
         }
-        claims.extend(mine);
+        claims.extend(claim.domains.into_iter().map(|domain| (domain, claim.wildcard)));
     }
-    for host in not_in_use {
-        let is_wildcard = host.as_wildcard().de()?;
-        host.as_public_domains_mut()
-            .mutate(|d| Ok(d.retain(|d, _| !overlaps(&claims, d, is_wildcard))))?;
-        host.as_private_domains_mut()
-            .mutate(|d| Ok(d.retain(|d, _| !overlaps(&claims, d, is_wildcard))))?;
-        let mut mine = Vec::new();
-        for domain in host_domains(host)? {
-            if let Some(e) = conflict(&claims, &domain, is_wildcard) {
-                return Err(e);
+    for (host, claim) in inactive {
+        let mut kept = Vec::new();
+        for domain in claim.domains {
+            if added_domain_overlap(&claims, &domain, claim.wildcard, added).is_some() {
+                host.as_public_domains_mut().remove(&domain)?;
+                host.as_private_domains_mut().remove(&domain)?;
+                host.as_cert_providers_mut().remove(&domain)?;
+            } else {
+                kept.push((domain, claim.wildcard));
             }
-            mine.push((domain, is_wildcard));
         }
-        claims.extend(mine);
+        claims.extend(kept);
     }
     Ok(())
 }
@@ -504,6 +502,17 @@ impl Model<Host> {
     }
 }
 
+fn require_literal_domain(fqdn: &str) -> Result<(), Error> {
+    if wildcard::is_literal(fqdn) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            eyre!("{}", t!("net.host.domain-is-wildcard", domain = fqdn)),
+            ErrorKind::InvalidRequest,
+        ))
+    }
+}
+
 fn configure_public_domain<Kind: HostApiKind>(
     db: &mut DatabaseModel,
     params: &AddPublicDomainParams,
@@ -515,6 +524,7 @@ fn configure_public_domain<Kind: HostApiKind>(
         gateway,
         internal_port,
     } = params;
+    require_literal_domain(fqdn)?;
     check_provider_exists(db, cert_provider)?;
 
     let is_new = !Kind::host_for(inheritance, db)?
@@ -691,6 +701,7 @@ pub async fn add_private_domain<Kind: HostApiKind>(
     inheritance: Kind::Inheritance,
 ) -> Result<AddPrivateDomainRes, Error> {
     let fqdn = InternedString::intern(fqdn.trim_end_matches('.').to_ascii_lowercase());
+    require_literal_domain(&fqdn)?;
     ctx.db
         .mutate(|db| {
             let hostname = ServerHostname::load(db.as_public().as_server_info())?;
@@ -1158,6 +1169,27 @@ mod test {
     }
 
     #[test]
+    fn an_operator_adds_the_literal_domain_to_a_wildcard_host() {
+        let mut db = database(wildcard_host());
+        let params = AddPublicDomainParams {
+            fqdn: wildcard::wildcard_of(FQDN),
+            cert_provider: CertProvider::local(),
+            gateway: gw("wg1"),
+            internal_port: 8080,
+        };
+        assert!(
+            configure_public_domain::<ForPackage>(&mut db, &params, &inheritance()).is_err()
+        );
+        assert!(
+            package_host(&mut db)
+                .as_public_domains()
+                .keys()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn domain_target_requires_a_binding_or_range_start_port() {
         let mut host = Host::default();
         host.binding_ranges.insert(21115, range(42000));
@@ -1328,6 +1360,56 @@ mod test {
                 .is_empty()
         );
         assert!(serves(&mut db));
+    }
+
+    #[test]
+    fn a_wildcard_hold_does_not_turn_off_the_plain_wan_group() {
+        let mut host = Host::default();
+        host.wildcard = true;
+        host.bindings.insert(8080, single(8080, None));
+        let mut db = database(host);
+        add_domain(&mut db, 8080).unwrap();
+        let row = domain(false, 8080, "wg1");
+        let is_served = |db: &mut DatabaseModel| {
+            package_host(db).de().unwrap().bindings[&8080]
+                .addresses
+                .effective
+                .contains(&row)
+        };
+        assert!(is_served(&mut db));
+
+        let child = format!("app.{FQDN}");
+        server_host_with(&mut db, true, &child);
+        reconcile_domain_conflicts(&mut db).unwrap();
+        assert!(!is_served(&mut db));
+
+        server_host_with(&mut db, false, &child);
+        reconcile_domain_conflicts(&mut db).unwrap();
+        assert!(is_served(&mut db));
+    }
+
+    #[test]
+    fn adding_an_unrelated_domain_keeps_a_stopped_hosts_conflicting_name() {
+        let mut host = wildcard_host();
+        host.public_domains.insert(
+            InternedString::intern("my-domain.example"),
+            PublicDomainConfig { gateway: gw("wg1") },
+        );
+        let mut db = database(host);
+        let child = InternedString::intern("app.my-domain.example");
+        server_host_with(&mut db, false, &child);
+
+        add_domain(&mut db, 8080).unwrap();
+
+        assert!(
+            db.as_public()
+                .as_server_info()
+                .as_network()
+                .as_host()
+                .as_public_domains()
+                .contains_key(&child)
+                .unwrap()
+        );
     }
 
     #[test]

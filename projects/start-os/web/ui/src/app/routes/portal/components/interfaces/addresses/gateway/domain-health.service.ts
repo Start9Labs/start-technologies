@@ -9,6 +9,7 @@ import {
   PackageDataEntry,
 } from 'src/app/services/patch-db/data-model'
 import { renderPkgStatus } from 'src/app/services/pkg-status-rendering.service'
+import { privateAcmePass } from 'src/app/utils/acme'
 import {
   dnsAllPass,
   externalAllPass,
@@ -26,7 +27,6 @@ import { PORT_FORWARD_VALIDATION } from './port-forward.component'
 import {
   PRIVATE_DNS_VALIDATION,
   PrivateDnsValidationData,
-  privateAcmePass,
 } from './private-dns.component'
 
 // The service context an address check runs in. `packageId`/`addSsl` make the
@@ -291,10 +291,7 @@ export class DomainHealthService {
             : null,
       ])
 
-      const network = await firstValueFrom(
-        this.patch.watch$('serverInfo', 'network'),
-      )
-      const acmeOk = !acme || privateAcmePass(acmeChecks, network.gateways)
+      const acmeOk = !acme || privateAcmePass(acmeChecks)
 
       if (!configured || !acmeOk) {
         setTimeout(

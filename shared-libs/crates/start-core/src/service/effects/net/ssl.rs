@@ -14,17 +14,16 @@ use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::util::serde::Pem;
 
-/// The names a host may hold a certificate for: its domains, a wildcard
-/// host's domain wildcards, and its addresses.
+/// A held-off wildcard confers no certificate entitlement for its subdomains.
 fn host_cert_names(host: &Model<Host>) -> Result<Vec<InternedString>, Error> {
-    let domains = host
-        .as_public_domains()
-        .keys()?
-        .into_iter()
-        .chain(host.as_private_domains().keys()?)
-        .collect::<Vec<_>>();
+    let domains = host.domain_names()?;
     let wildcards = if host.as_wildcard().de()? {
-        domains.iter().map(|d| wildcard_of(d)).collect()
+        let held_off = host.as_domain_conflicts().de()?;
+        domains
+            .iter()
+            .filter(|d| !held_off.contains_key(*d))
+            .map(|d| wildcard_of(d))
+            .collect()
     } else {
         Vec::new()
     };
@@ -35,7 +34,8 @@ fn host_cert_names(host: &Model<Host>) -> Result<Vec<InternedString>, Error> {
             host.as_bindings()
                 .de()?
                 .values()
-                .flat_map(|b| b.addresses.available.iter().cloned())
+                .flat_map(|b| b.addresses.available.iter())
+                .filter(|h| !h.takes_subdomains())
                 .map(|h| h.to_san_hostname()),
         )
         .collect())
@@ -237,4 +237,33 @@ pub async fn get_ssl_key(
     };
 
     Ok(Pem(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn a_held_off_wildcard_grants_no_subdomain_certificate_names() {
+        let base = InternedString::intern("example.com");
+        let child = InternedString::intern("app.example.com");
+        let mut host = Host {
+            wildcard: true,
+            private_domains: BTreeMap::from([(base.clone(), BTreeSet::new())]),
+            domain_conflicts: BTreeMap::from([(base, BTreeSet::from([child.clone()]))]),
+            ..Host::default()
+        };
+        let allowed = |host| {
+            host_cert_names(&Model::<Host>::new(host).unwrap())
+                .unwrap()
+                .into_iter()
+                .collect()
+        };
+        assert!(!names_allow(&allowed(&host), &child));
+        assert!(!names_allow(&allowed(&host), "*.example.com"));
+        host.domain_conflicts.clear();
+        assert!(names_allow(&allowed(&host), &child));
+    }
 }

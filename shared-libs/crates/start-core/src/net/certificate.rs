@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use clap::Parser;
@@ -27,7 +28,7 @@ use crate::db::DbAccess;
 use crate::db::model::{Database, DatabaseModel};
 use crate::mcp::{EFFECT, Effect};
 use crate::net::acme::{AcmeCert, AcmeProvider, certified_key};
-use crate::net::ssl::{cert_is_unexpired, x509_sha256_fingerprint};
+use crate::net::ssl::{asn1_time_to_system_time, cert_is_unexpired, x509_sha256_fingerprint};
 use crate::net::tls::{SingleCertResolver, TlsHandlerAction};
 use crate::net::wildcard::covering_wildcard;
 use crate::prelude::*;
@@ -224,7 +225,15 @@ pub fn best_imported(
         .as_entries()?
         .into_iter()
         .map(|(_, c)| c.de())
-        .filter_ok(|c| c.info.not_after > now && c.info.covers(name))
+        .filter_ok(|c| {
+            c.info.not_after > now
+                && c.info.covers(name)
+                && c.cert
+                    .fullchain
+                    .first()
+                    .and_then(|leaf| cert_is_unexpired(&leaf.0).log_err())
+                    .unwrap_or(false)
+        })
         .fold_ok(None::<StoredImportedCert>, |best, c| match best {
             Some(best) if best.info.not_after >= c.info.not_after => Some(best),
             _ => Some(c),
@@ -232,69 +241,89 @@ pub fn best_imported(
     Ok(best.map(|c| c.cert))
 }
 
-/// Prunes expired certificates now and every six hours.
+/// Certificate pruning requires a synchronized clock.
+async fn expiry_clock() -> Option<DateTime<Utc>> {
+    crate::init::check_time_is_synchronized()
+        .await
+        .log_err()
+        .unwrap_or(false)
+        .then(Utc::now)
+}
+
+/// Prunes expired certificates after time synchronization and every six hours.
 pub fn spawn_expiry_pruning(db: TypedPatchDb<Database>) -> NonDetachingJoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            db.mutate(|db| prune_expired(db)).await.result.log_err();
-            tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+            let Some(now) = expiry_clock().await else {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            };
+            db.mutate(|db| {
+                prune_acme_expired(db, now)?;
+                update_imports(db, |store| prune_imported_expired(store, now))
+            })
+            .await
+            .result
+            .log_err();
+            tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
         }
     })
     .into()
 }
 
-/// Removes expired imported and ACME certificates.
-pub fn prune_expired(db: &mut DatabaseModel) -> Result<(), Error> {
+fn prune_acme_expired(db: &mut DatabaseModel, now: DateTime<Utc>) -> Result<(), Error> {
     db.as_private_mut()
         .as_key_store_mut()
         .as_acme_mut()
         .as_certs_mut()
         .mutate(|providers| {
-            for certs in providers.values_mut() {
+            providers.retain(|_, certs| {
                 certs.retain(|_, cert| {
                     cert.fullchain
                         .first()
-                        .and_then(|leaf| cert_is_unexpired(&leaf.0).log_err())
-                        .unwrap_or(false)
+                        .and_then(|leaf| not_after(&leaf.0).log_err())
+                        .is_none_or(|expiry| expiry > now)
                 });
-            }
-            providers.retain(|_, certs| !certs.is_empty());
+                !certs.is_empty()
+            });
             Ok(())
+        })
+}
+
+fn prune_imported_expired(store: &mut ImportedCertStore, now: DateTime<Utc>) {
+    store.retain(|_, certs| {
+        certs.retain(|_, c| c.info.not_after > now);
+        !certs.is_empty()
+    });
+}
+
+/// The public catalog is a projection of the private store in the same revision.
+fn update_imports(
+    db: &mut DatabaseModel,
+    update: impl FnOnce(&mut ImportedCertStore),
+) -> Result<(), Error> {
+    let catalog: ImportedCertificates = db
+        .as_private_mut()
+        .as_key_store_mut()
+        .as_imported_mut()
+        .mutate(|store| {
+            update(store);
+            Ok(store
+                .iter()
+                .map(|(provider, certs)| {
+                    let metadata = certs
+                        .iter()
+                        .map(|(fp, stored)| (fp.clone(), stored.info.clone()))
+                        .collect();
+                    (provider.clone(), metadata)
+                })
+                .collect())
         })?;
-    let now = Utc::now();
-    let mut expired = Vec::new();
     db.as_public_mut()
         .as_server_info_mut()
         .as_network_mut()
         .as_imported_certificates_mut()
-        .mutate(|providers| {
-            for (provider, certs) in providers.iter_mut() {
-                certs.retain(|fingerprint, c| {
-                    let keep = c.not_after > now;
-                    if !keep {
-                        expired.push((provider.clone(), fingerprint.clone()));
-                    }
-                    keep
-                });
-            }
-            providers.retain(|_, certs| !certs.is_empty());
-            Ok(())
-        })?;
-    db.as_private_mut()
-        .as_key_store_mut()
-        .as_imported_mut()
-        .mutate(|providers| {
-            for (provider, fingerprint) in &expired {
-                if let Some(certs) = providers.get_mut(provider) {
-                    certs.remove(fingerprint);
-                }
-            }
-            for certs in providers.values_mut() {
-                certs.retain(|_, c| c.info.not_after > now);
-            }
-            providers.retain(|_, certs| !certs.is_empty());
-            Ok(())
-        })
+        .ser(&catalog)
 }
 
 fn leaf_names(leaf: &X509Ref) -> BTreeSet<InternedString> {
@@ -309,19 +338,15 @@ fn leaf_names(leaf: &X509Ref) -> BTreeSet<InternedString> {
 }
 
 fn not_after(leaf: &X509Ref) -> Result<DateTime<Utc>, Error> {
-    let epoch = openssl::asn1::Asn1Time::from_unix(0)?;
-    let diff = epoch.diff(leaf.not_after())?;
-    DateTime::from_timestamp(diff.days as i64 * 86400 + diff.secs as i64, 0).ok_or_else(|| {
-        Error::new(
-            eyre!("{}", t!("net.certificate.invalid")),
-            ErrorKind::InvalidRequest,
-        )
-    })
+    Ok(asn1_time_to_system_time(leaf.not_after())?.into())
 }
 
-/// The certificate chain and key, checked: the key signs for the leaf, the
-/// leaf is in its validity window, and it names at least one DNS name.
-fn parse_import(fullchain: &str, key: &str) -> Result<(AcmeCert, ImportedCertificate), Error> {
+/// Imports require a DNS leaf and a matching key usable by the TLS listener.
+fn parse_import(
+    fullchain: &str,
+    key: &str,
+    crypto_provider: &CryptoProvider,
+) -> Result<(AcmeCert, ImportedCertificate), Error> {
     let invalid = || {
         Error::new(
             eyre!("{}", t!("net.certificate.invalid")),
@@ -358,6 +383,7 @@ fn parse_import(fullchain: &str, key: &str) -> Result<(AcmeCert, ImportedCertifi
         key: crate::util::serde::Der64(key),
         fullchain: chain.into_iter().map(Pem).collect(),
     };
+    certified_key(&cert, crypto_provider).map_err(|_| invalid())?;
     Ok((cert, info))
 }
 
@@ -453,30 +479,23 @@ pub async fn import(
         ));
     };
     let name = InternedString::intern(name);
-    let (cert, info) = parse_import(&fullchain, &key)?;
+    let (cert, info) = parse_import(&fullchain, &key, &ctx.net_controller.crypto_provider)?;
     let fingerprint = InternedString::intern(x509_sha256_fingerprint(&cert.fullchain[0].0)?);
+    let now = expiry_clock().await;
     ctx.db
         .mutate(|db| {
-            db.as_public_mut()
-                .as_server_info_mut()
-                .as_network_mut()
-                .as_imported_certificates_mut()
-                .mutate(|p| {
-                    p.entry(name.clone())
-                        .or_default()
-                        .insert(fingerprint.clone(), info.clone());
-                    Ok(())
-                })?;
-            db.as_private_mut()
-                .as_key_store_mut()
-                .as_imported_mut()
-                .mutate(|p| {
-                    p.entry(name.clone())
-                        .or_default()
-                        .insert(fingerprint.clone(), StoredImportedCert { info, cert });
-                    Ok(())
-                })?;
-            prune_expired(db)
+            if let Some(now) = now {
+                prune_acme_expired(db, now)?;
+            }
+            update_imports(db, |store| {
+                store
+                    .entry(name)
+                    .or_default()
+                    .insert(fingerprint.clone(), StoredImportedCert { info, cert });
+                if let Some(now) = now {
+                    prune_imported_expired(store, now);
+                }
+            })
         })
         .await
         .result?;
@@ -565,28 +584,14 @@ pub async fn remove(
     let provider = InternedString::intern(provider.as_ref());
     ctx.db
         .mutate(|db| {
-            db.as_public_mut()
-                .as_server_info_mut()
-                .as_network_mut()
-                .as_imported_certificates_mut()
-                .mutate(|p| {
-                    remove_from(p, &provider, fingerprint.as_ref());
-                    Ok(())
-                })?;
-            db.as_private_mut()
-                .as_key_store_mut()
-                .as_imported_mut()
-                .mutate(|p| {
-                    remove_from(p, &provider, fingerprint.as_ref());
-                    Ok(())
-                })
+            update_imports(db, |store| remove_from(store, &provider, fingerprint.as_ref()))
         })
         .await
         .result
 }
 
-fn remove_from<T>(
-    providers: &mut BTreeMap<InternedString, BTreeMap<InternedString, T>>,
+fn remove_from(
+    providers: &mut ImportedCertStore,
     provider: &InternedString,
     fingerprint: Option<&InternedString>,
 ) {
@@ -647,6 +652,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::tls::test::provider;
 
     #[test]
     fn providers_parse_by_kind() {
@@ -691,7 +697,7 @@ mod tests {
     #[test]
     fn an_import_names_what_its_leaf_covers() {
         let (chain, key, _) = pem_pair(&["*.example.com", "example.com"]);
-        let (_, info) = parse_import(&chain, &key).unwrap();
+        let (_, info) = parse_import(&chain, &key, &provider()).unwrap();
         assert_eq!(
             info.names,
             BTreeSet::from([
@@ -706,8 +712,49 @@ mod tests {
     fn an_import_whose_key_is_not_the_leafs_is_refused() {
         let (chain, _, _) = pem_pair(&["example.com"]);
         let (_, other, _) = pem_pair(&["example.com"]);
-        assert!(parse_import(&chain, &other).is_err());
-        assert!(parse_import("not pem", &other).is_err());
+        assert!(parse_import(&chain, &other, &provider()).is_err());
+        assert!(parse_import("not pem", &other, &provider()).is_err());
+    }
+
+    #[test]
+    fn pruning_the_only_import_drops_the_provider_from_the_catalog() {
+        let mut db = DatabaseModel::from(imbl_value::json!({
+            "public": {"serverInfo": {"network": {"importedCertificates": {}}}},
+            "private": {"keyStore": {"imported": {}}}
+        }));
+        let (chain, key, _) = pem_pair(&["example.com"]);
+        let (cert, info) = parse_import(&chain, &key, &provider()).unwrap();
+        let expiry = info.not_after;
+        let name = InternedString::intern("provider");
+        let fingerprint =
+            InternedString::intern(x509_sha256_fingerprint(&cert.fullchain[0].0).unwrap());
+        update_imports(&mut db, |store| {
+            store.entry(name.clone()).or_default().insert(
+                fingerprint.clone(),
+                StoredImportedCert {
+                    info: info.clone(),
+                    cert,
+                },
+            );
+        })
+        .unwrap();
+        let catalog = |db: &DatabaseModel| {
+            db.as_public()
+                .as_server_info()
+                .as_network()
+                .as_imported_certificates()
+                .de()
+                .unwrap()
+        };
+        assert_eq!(catalog(&db)[&name][&fingerprint], info);
+
+        update_imports(&mut db, |store| prune_imported_expired(store, expiry)).unwrap();
+        assert!(catalog(&db).is_empty());
+        assert!(
+            best_imported(db.as_private().as_key_store().as_imported(), &name, "example.com")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

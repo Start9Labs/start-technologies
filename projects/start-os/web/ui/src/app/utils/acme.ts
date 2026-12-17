@@ -32,6 +32,20 @@ export function certProviderOptions(
   ])
 }
 
+/** The public DNS answers must match the probes that reached port 443. */
+export function privateAcmePass(checks: T.PrivateAcmeChecks | null): boolean {
+  if (!checks) return false
+  if (!checks.challenge) return true
+
+  const { ipv4, ipv6 } = checks.dns
+  const probes = Object.values(checks.challenge)
+  return (
+    !!(ipv4 || ipv6) &&
+    (!ipv4 || probes.some(p => p.port?.openExternally && p.port.ip === ipv4)) &&
+    (!ipv6 || probes.some(p => p.portV6?.openExternally && p.portV6.ip === ipv6))
+  )
+}
+
 export function toAuthorityUrl(name: string): string {
   return knownAuthorities.find(ca => ca.name === name)?.url || name
 }

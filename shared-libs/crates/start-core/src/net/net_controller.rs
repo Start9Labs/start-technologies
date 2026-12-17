@@ -53,7 +53,7 @@ mod http_proxy_tests;
 pub struct NetController {
     pub(crate) db: TypedPatchDb<Database>,
     pub(super) vhost: VHostController,
-    crypto_provider: Arc<CryptoProvider>,
+    pub(super) crypto_provider: Arc<CryptoProvider>,
     pub(super) tls_client_config: Arc<TlsClientConfig>,
     tls_client_config_no_verify: Arc<TlsClientConfig>,
     /// Cache of upstream client configs keyed by PEM, so a given
@@ -371,8 +371,11 @@ fn target_cert(
     }
 }
 
-/// The names a row serves: its own, and on a wildcard host a domain's wildcard.
+/// Only an opted-in host registers domain wildcards.
 fn served_names(addr_info: &HostnameInfo, wildcard: bool) -> Vec<InternedString> {
+    if !crate::net::wildcard::is_literal(&addr_info.hostname) {
+        return Vec::new();
+    }
     let mut names = vec![addr_info.hostname.clone()];
     if wildcard && addr_info.takes_subdomains() {
         names.push(crate::net::wildcard::wildcard_of(&addr_info.hostname));

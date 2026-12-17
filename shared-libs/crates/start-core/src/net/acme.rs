@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -30,12 +31,13 @@ use crate::db::model::{Database, DatabaseModel};
 use crate::db::{DbAccess, DbAccessByKey, DbAccessMut};
 use crate::error::ErrorData;
 use crate::mcp::{EFFECT, Effect};
-use crate::net::dns::QueryDnsRes;
+use crate::net::dns::{QueryDnsRes, query_public_dns};
 use crate::net::gateway::{
     CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_v6,
 };
 use crate::net::ssl::{cert_is_unexpired, should_use_cert};
 use crate::net::tls::{SingleCertResolver, TlsHandler, TlsHandlerAction};
+use crate::net::utils::ipv6_is_local;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
 use crate::net::web_server::Accept;
 use crate::prelude::*;
@@ -569,19 +571,22 @@ pub async fn check_challenge(
         return Ok(None);
     }
 
+    Ok(Some(probe_challenge(ctx, gateway).await))
+}
+
+async fn probe_challenge(ctx: RpcContext, gateway: GatewayId) -> CheckChallengeRes {
     let params = CheckPortParams {
         port: ACME_CHALLENGE_PORT,
         gateway,
     };
-    let (port_res, port_v6_res) = tokio::join!(
+    let (port, port_v6) = tokio::join!(
         check_port(ctx.clone(), params.clone()),
-        check_port_v6(ctx.clone(), params),
+        check_port_v6(ctx, params),
     );
-
-    Ok(Some(CheckChallengeRes {
-        port: port_res.log_err(),
-        port_v6: port_v6_res.log_err().flatten(),
-    }))
+    CheckChallengeRes {
+        port: port.log_err(),
+        port_v6: port_v6.log_err().flatten(),
+    }
 }
 
 /// True from the start of the renewal window, not from expiry.
@@ -641,16 +646,9 @@ pub async fn check_private_domain(
     ctx: RpcContext,
     CheckPrivateDomainParams { fqdn, acme }: CheckPrivateDomainParams,
 ) -> Result<PrivateAcmeChecks, Error> {
-    let ctx2 = ctx.clone();
-    let fqdn2 = fqdn.clone();
-    let dns = tokio::task::spawn_blocking(move || {
-        crate::net::dns::query_dns(ctx2, crate::net::dns::QueryDnsParams { fqdn: fqdn2 })
-    })
-    .await
-    .with_kind(ErrorKind::Unknown)??;
     if !challenge_pending(&ctx.db.peek().await, &fqdn, &acme)? {
         return Ok(PrivateAcmeChecks {
-            dns,
+            dns: QueryDnsRes::default(),
             challenge: None,
         });
     }
@@ -660,35 +658,27 @@ pub async fn check_private_domain(
         .watcher
         .ip_info()
         .iter()
-        .filter(|(_, info)| info.ip_info.as_ref().is_some_and(|i| i.wan_ip.is_some()))
+        .filter(|(_, info)| {
+            info.ip_info.as_ref().is_some_and(|i| {
+                i.wan_ip.is_some()
+                    || i.subnets.iter().any(|net| {
+                        matches!(net.addr(), IpAddr::V6(ip) if !ipv6_is_local(ip))
+                    })
+            })
+        })
         .map(|(id, _)| id.clone())
         .collect();
-    let challenge = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
+    let probes = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
         let ctx = ctx.clone();
         async move {
-            let params = CheckPortParams {
-                port: ACME_CHALLENGE_PORT,
-                gateway: gateway.clone(),
-            };
-            let (port, port_v6) = tokio::join!(
-                check_port(ctx.clone(), params.clone()),
-                check_port_v6(ctx, params),
-            );
-            (
-                gateway,
-                CheckChallengeRes {
-                    port: port.log_err(),
-                    port_v6: port_v6.log_err().flatten(),
-                },
-            )
+            let result = probe_challenge(ctx, gateway.clone()).await;
+            (gateway, result)
         }
-    }))
-    .await
-    .into_iter()
-    .collect();
+    }));
+    let (dns, challenge) = tokio::join!(query_public_dns(&fqdn), probes);
     Ok(PrivateAcmeChecks {
-        dns,
-        challenge: Some(challenge),
+        dns: dns.log_err().unwrap_or_default(),
+        challenge: Some(challenge.into_iter().collect()),
     })
 }
 
