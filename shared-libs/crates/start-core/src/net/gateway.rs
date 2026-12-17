@@ -1039,10 +1039,13 @@ pub(super) async fn check_port_on_gua(
 }
 
 fn gateway_gua(ip_info: &IpInfo, requested: Option<Ipv6Addr>) -> Option<Ipv6Addr> {
-    ip_info.subnets.iter().find_map(|subnet| match subnet.addr() {
-        IpAddr::V6(ip) if !ipv6_is_local(ip) && requested.is_none_or(|r| r == ip) => Some(ip),
-        _ => None,
-    })
+    ip_info
+        .subnets
+        .iter()
+        .find_map(|subnet| match subnet.addr() {
+            IpAddr::V6(ip) if !ipv6_is_local(ip) && requested.is_none_or(|r| r == ip) => Some(ip),
+            _ => None,
+        })
 }
 
 /// An open PCP pinhole counts as externally reachable without an echoip probe.
@@ -4495,7 +4498,7 @@ mod echoip_http_tests {
         let info = IpInfo {
             subnets: ["2001:db8::1/64", "2001:db8::2/64", "fd00::1/64"]
                 .into_iter()
-                .map(|subnet| subnet.parse().unwrap())
+                .map(|subnet| subnet.parse::<IpNet>().unwrap())
                 .collect(),
             ..Default::default()
         };
