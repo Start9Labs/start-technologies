@@ -13,7 +13,6 @@ use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use imbl_value::imbl::Vector;
 use imbl_value::Value;
 use serde::Serialize;
-use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_stream::StreamMap;
 use yajrc::{Id, RpcError};
@@ -265,7 +264,6 @@ struct CompletedCall {
     response: RpcResponse,
     respond: bool,
     source: Option<ResponseEvents>,
-    start_receipt: Option<oneshot::Sender<()>>,
 }
 
 struct ResponseGroup {
@@ -277,10 +275,7 @@ struct ResponseGroup {
 
 enum CallState {
     Pending(usize),
-    Ready {
-        source: Option<ResponseEvents>,
-        start_receipt: Option<oneshot::Sender<()>>,
-    },
+    Ready(Option<ResponseEvents>),
 }
 
 struct TrackedCall {
@@ -493,7 +488,6 @@ impl<C: Context> Connection<C> {
                         response,
                         respond: true,
                         source: None,
-                        start_receipt: None,
                     })
                     .await?
                 }
@@ -531,16 +525,14 @@ impl<C: Context> Connection<C> {
                     response: RpcResponse::new(id, Err(error)),
                     respond: true,
                     source: None,
-                    start_receipt: None,
                 })
                 .await;
         }
-        let (registration, receiver, start_receipt) = if opted_in {
-            let (registration, receiver, start_receipt) =
-                RpcStream::new(self.options.stream_buffer_capacity);
-            (Some(registration), Some(receiver), Some(start_receipt))
+        let (registration, receiver) = if opted_in {
+            let (registration, receiver) = RpcStream::new(self.options.stream_buffer_capacity);
+            (Some(registration), Some(receiver))
         } else {
-            (None, None, None)
+            (None, None)
         };
         let server = self.server.clone();
         let context = self.context.clone();
@@ -550,10 +542,10 @@ impl<C: Context> Connection<C> {
             let response = server
                 .process_rpc_request_with_stream(&context, &mut middleware, request, registration)
                 .await;
-            let (source, start_receipt) = if response.result.is_ok() {
-                (receiver, start_receipt)
+            let source = if response.result.is_ok() {
+                receiver
             } else {
-                (None, None)
+                None
             };
             let respond = call_id.is_some();
             CompletedCall {
@@ -562,7 +554,6 @@ impl<C: Context> Connection<C> {
                 response,
                 respond,
                 source,
-                start_receipt,
             }
         };
         if let Some(id) = id {
@@ -588,13 +579,9 @@ impl<C: Context> Connection<C> {
             response,
             respond,
             source,
-            start_receipt,
         } = completed;
         if let Some(id) = id {
-            self.active.get_mut(&id).unwrap().state = CallState::Ready {
-                source,
-                start_receipt,
-            };
+            self.active.get_mut(&id).unwrap().state = CallState::Ready(source);
         }
         if respond {
             self.groups
@@ -612,17 +599,8 @@ impl<C: Context> Connection<C> {
         self.send_replies(group.responses, group.batch).await?;
         for id in group.ids {
             let call = self.active.remove(&id).unwrap();
-            if let CallState::Ready {
-                source,
-                start_receipt,
-            } = call.state
-            {
-                if let Some(start_receipt) = start_receipt {
-                    let _ = start_receipt.send(());
-                }
-                if let Some(source) = source {
-                    self.streams.insert(id, source);
-                }
+            if let CallState::Ready(Some(source)) = call.state {
+                self.streams.insert(id, source);
             }
         }
         Ok(())
@@ -641,7 +619,7 @@ impl<C: Context> Connection<C> {
                 self.calls.remove(&(call.group, *member));
                 Some((call.group, call.opted_in))
             }
-            CallState::Ready { source, .. } => {
+            CallState::Ready(source) => {
                 source.take();
                 None
             }
@@ -653,7 +631,6 @@ impl<C: Context> Connection<C> {
                 response: RpcResponse::new(Some(id), Err(RPCSTREAM_CANCELLED_ERROR)),
                 respond: opted_in,
                 source: None,
-                start_receipt: None,
             })
             .await?;
         }

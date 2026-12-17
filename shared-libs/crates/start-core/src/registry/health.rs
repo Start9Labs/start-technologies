@@ -1,15 +1,12 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use axum::Json;
-use axum::http::{StatusCode, header};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
-
-const DEGRADED_AFTER_REFUSAL: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub(super) struct SubscriptionStats {
@@ -43,34 +40,12 @@ impl SubscriptionStats {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum HealthStatus {
-    Ok,
-    /// At least one dump admission failed in the last five minutes.
-    Degraded,
-}
-
-impl HealthStatus {
-    fn code(&self) -> StatusCode {
-        match self {
-            Self::Ok => StatusCode::OK,
-            Self::Degraded => StatusCode::SERVICE_UNAVAILABLE,
-        }
-    }
-}
-
-#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Health {
-    status: HealthStatus,
     streams: usize,
     mirrors: usize,
-    dumps_in_flight: usize,
-    max_concurrent_dumps: usize,
     dumps: u64,
     replays: u64,
-    refused: u64,
-    seconds_since_refusal: Option<u64>,
     history: Option<HistoryHealth>,
     rss_bytes: Option<u64>,
     peak_rss_bytes: Option<u64>,
@@ -109,21 +84,11 @@ impl Health {
             .await
             .unwrap_or_default();
         let mirrors = ctx.index_mirrors.live().await;
-        let (refused, since_refusal) = ctx.dump_admission.refusals();
         Self {
-            status: if since_refusal.is_some_and(|since| since < DEGRADED_AFTER_REFUSAL) {
-                HealthStatus::Degraded
-            } else {
-                HealthStatus::Ok
-            },
             streams: stats.streams.load(Ordering::Relaxed),
             mirrors,
-            dumps_in_flight: ctx.dump_admission.in_flight(),
-            max_concurrent_dumps: ctx.dump_admission.limit(),
             dumps: stats.dumps.load(Ordering::Relaxed),
             replays: stats.replays.load(Ordering::Relaxed),
-            refused,
-            seconds_since_refusal: since_refusal.map(|since| since.as_secs()),
             history,
             rss_bytes: proc_status_bytes(&proc_status, "VmRSS:"),
             peak_rss_bytes: proc_status_bytes(&proc_status, "VmHWM:"),
@@ -132,11 +97,9 @@ impl Health {
 }
 
 pub(super) async fn health(ctx: &RegistryContext) -> Response {
-    let health = Health::of(ctx).await;
     (
-        health.status.code(),
         [(header::CACHE_CONTROL, "no-store")],
-        Json(health),
+        Json(Health::of(ctx).await),
     )
         .into_response()
 }

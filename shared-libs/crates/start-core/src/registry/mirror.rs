@@ -672,9 +672,7 @@ mod tests {
             "/index".parse().unwrap(),
             categories.clone().join_end_idx(2),
         ] {
-            let (start, _, _) = subscription_start(&first, ptr.clone(), None, None)
-                .await
-                .unwrap();
+            let (start, _) = subscription_start(&first, ptr.clone(), None).await;
             let cursor = DbCursor {
                 epoch: start.epoch,
                 id: start.id,
@@ -699,9 +697,7 @@ mod tests {
             .await
             .unwrap();
         for (ptr, cursor, mut value) in saved {
-            let (start, _, _) = subscription_start(&rebuilt, ptr.clone(), Some(&cursor), None)
-                .await
-                .unwrap();
+            let (start, _) = subscription_start(&rebuilt, ptr.clone(), Some(&cursor)).await;
             assert_eq!(start.epoch, cursor.epoch);
             assert_eq!(start.id, tip);
             assert!(start.value.is_none());

@@ -82,16 +82,9 @@ return, including array positions. A restart retains the lineage when the record
 the database on open. With unavailable history the registry still serves the index and dumps
 when it cannot replay. Clients that read only `{ id, value }` are unaffected.
 
-Full dumps outside `/index/os` are admitted by a semaphore of `--max-concurrent-dumps` permits
-(default 16). A dump waits up to 10 seconds for a permit, then fails with `RateLimited`; a streamed
-dump holds its permit until its initiating response is written to the transport or discarded.
-Legacy continuation requests hold a permit through handler completion, not response transmission.
-Replays need no permit.
-
 `GET /health` (`registry/health.rs`) reports open streamed subscriptions, including redeemed
-legacy continuations, live mirrors, dumps in flight against the limit, dump, replay and refusal
-counts since start, the history's lineage and reach, and the process's resident and peak memory.
-It answers 503 with `status: "degraded"` for five minutes after any refused dump, and 200 otherwise.
+legacy continuations, live mirrors, dump and replay counts since start, the history's lineage and
+reach, and the process's resident and peak memory. It answers 200 while the registry serves HTTP.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale
