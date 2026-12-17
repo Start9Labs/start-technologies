@@ -26,7 +26,7 @@ impl SharedVolumeAccess {
         });
     }
 
-    pub(crate) fn live_stages(&self) -> BTreeMap<PackageId, Vec<Arc<Mutex<SharedVolumeMounts>>>> {
+    fn live_stages(&self) -> BTreeMap<PackageId, Vec<Arc<Mutex<SharedVolumeMounts>>>> {
         self.stages.mutate(|stages| {
             let mut live = BTreeMap::new();
             stages.retain(|package, stages| {
