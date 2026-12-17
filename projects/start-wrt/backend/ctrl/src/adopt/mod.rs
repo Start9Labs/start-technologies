@@ -353,21 +353,20 @@ pub async fn awaits_adoption(root: &Path) -> Result<bool, Error> {
     Ok(package_install_under(root) && !read_install(&root.join("etc/config")).await?.adopted)
 }
 
-/// The board name every Start9 firmware image is indexed under.
-pub const K1_BOARD: &str = "spacemit,k1-x";
 /// apk's record of the installed package's files.
 const PACKAGE_FILES: &str = "lib/apk/packages/startwrt.list";
-const IMAGE_BINARY: &str = "rom/usr/bin/startwrt";
-const BOARD_NAME: &str = "tmp/sysinfo/board_name";
+/// apk's record of `startwrt-image`, which only the K1 firmware build installs,
+/// in the read-only rootfs.
+const IMAGE_PACKAGE_FILES: &str = "rom/lib/apk/packages/startwrt-image.list";
 
-/// A Start9 firmware image on a K1: the only install a registry update,
-/// setup mode or an eMMC flash may touch. Unreadable evidence reads as false.
+/// A Start9 firmware image: the only install a registry update, setup mode
+/// or an eMMC flash may touch. Unreadable evidence reads as false.
 pub fn is_image_install() -> bool {
     image_install_under(Path::new("/"))
 }
 
 fn image_install_under(root: &Path) -> bool {
-    image_install_at(&root.join(IMAGE_BINARY), &root.join(BOARD_NAME))
+    root.join(IMAGE_PACKAGE_FILES).exists()
 }
 
 /// apk lists the package on a router that is no firmware image.
@@ -381,7 +380,10 @@ pub(crate) fn package_install_under(root: &Path) -> bool {
 
 #[cfg(test)]
 pub(crate) fn stage_image(root: &Path) {
-    stage(root, &[(IMAGE_BINARY, ""), (BOARD_NAME, K1_BOARD)]);
+    stage(
+        root,
+        &[(IMAGE_PACKAGE_FILES, "/usr/sbin/startwrt-serial\n")],
+    );
 }
 
 #[cfg(test)]
@@ -396,11 +398,6 @@ fn stage(root: &Path, files: &[(&str, &str)]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
-}
-
-fn image_install_at(binary: &Path, board_name: &Path) -> bool {
-    binary.exists()
-        && std::fs::read_to_string(board_name).is_ok_and(|board| board.trim() == K1_BOARD)
 }
 
 /// Sets `mode` when unset and `adopted` when adopting; the section's other options stay.
@@ -2145,21 +2142,19 @@ mod tests {
     }
 
     #[test]
-    fn image_install_needs_the_baked_binary_and_the_k1_board() {
+    fn image_install_needs_startwrt_image_in_the_read_only_rootfs() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("startwrt");
-        let board = tmp.path().join("board_name");
-        std::fs::write(&board, format!("{K1_BOARD}\n")).unwrap();
+        let root = tmp.path();
+        stage_package(root);
+        assert!(!image_install_under(root), "package install");
+        stage(root, &[(&IMAGE_PACKAGE_FILES["rom/".len()..], "")]);
         assert!(
-            !image_install_at(&binary, &board),
-            "package install on a K1"
+            !image_install_under(root),
+            "image package outside the rootfs"
         );
-        std::fs::write(&binary, "").unwrap();
-        assert!(image_install_at(&binary, &board));
-        std::fs::write(&board, "glinet,gl-mt6000\n").unwrap();
-        assert!(!image_install_at(&binary, &board), "not a K1");
-        std::fs::remove_file(&board).unwrap();
-        assert!(!image_install_at(&binary, &board), "no board name");
+        stage_image(root);
+        assert!(image_install_under(root));
+        assert!(!package_install_under(root));
     }
 
     fn append_stock(uci_root: &Path, name: &str, extra: &str) {
