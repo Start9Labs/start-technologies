@@ -105,6 +105,9 @@ impl Public {
                         binding_ranges: Default::default(),
                         public_domains: BTreeMap::new(),
                         private_domains: BTreeMap::new(),
+                        cert_providers: BTreeMap::new(),
+                        wildcard: false,
+                        domain_conflicts: BTreeMap::new(),
                         port_forwards: BTreeSet::new(),
                     },
                     wifi: WifiInfo {
@@ -129,6 +132,7 @@ impl Public {
                         );
                         acme
                     },
+                    imported_certificates: BTreeMap::new(),
                     default_outbound: None,
                     outbound_dns: None,
                     passthroughs: Vec::new(),
@@ -265,6 +269,8 @@ pub struct NetworkInfo {
     pub gateways: OrdMap<GatewayId, NetworkInterfaceInfo>,
     #[serde(default)]
     pub acme: BTreeMap<AcmeProvider, AcmeSettings>,
+    #[serde(default)]
+    pub imported_certificates: crate::net::certificate::ImportedCertificates,
     #[serde(default)]
     pub default_outbound: Option<GatewayId>,
     #[serde(default)]

@@ -770,6 +770,7 @@ export const Api = {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
         acme: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
+        certificate: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
         dns: {
           _PARAMS: /* @__PURE__ */ empty,
           _CHILDREN: {

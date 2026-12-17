@@ -103,7 +103,6 @@ export type RpcSchemaTree<Schema> = {
         ? { [Name in keyof Schema[Key]]: RpcSchemaTree<Schema[Key][Name]> }
         : never
 }
-export type AcmeProvider = z.output<typeof schemas.AcmeProvider>
 export type AcmeProviderInput = z.input<typeof schemas.AcmeProvider>
 export type ActionId = z.output<typeof schemas.ActionId>
 export type ActionIdInput = z.input<typeof schemas.ActionId>
@@ -136,6 +135,20 @@ export type BackupTargetIdInput = z.input<typeof schemas.BackupTargetId>
 export type BasicCredential = z.output<typeof schemas.BasicCredential>
 export type CapabilityVerdict = z.output<typeof schemas.CapabilityVerdict>
 export type Celsius = z.output<typeof schemas.Celsius>
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export type CertProvider = z.output<typeof schemas.CertProvider>
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export type CertProviderInput = z.input<typeof schemas.CertProvider>
 export type CheckPortRes = z.output<typeof schemas.CheckPortRes>
 
 /**
@@ -215,6 +228,11 @@ export type HistoryParamsInput = z.input<typeof schemas.HistoryParams>
 export type HostId = z.output<typeof schemas.HostId>
 export type HostIdInput = z.input<typeof schemas.HostId>
 export type ImageIdInput = z.input<typeof schemas.ImageId>
+
+/**
+ * What the operator sees of an imported certificate.
+ */
+export type ImportedCertificate = z.output<typeof schemas.ImportedCertificate>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
 export type KeyboardOptionsInput = z.input<typeof schemas.KeyboardOptions>
 export type ListKeysParamsInput = z.input<typeof schemas.ListKeysParams>
@@ -458,6 +476,9 @@ export type CheckChallengeParamsInput = z.input<
 export type CheckChallengeRes = z.output<typeof schemas.CheckChallengeRes>
 export type CheckDnsParamsInput = z.input<typeof schemas.CheckDnsParams>
 export type CheckPortParamsInput = z.input<typeof schemas.CheckPortParams>
+export type CheckPrivateDomainParamsInput = z.input<
+  typeof schemas.CheckPrivateDomainParams
+>
 export type CifsRemoveParamsInput = z.input<typeof schemas.CifsRemoveParams>
 export type CifsUpdateParamsInput = z.input<typeof schemas.CifsUpdateParams>
 export type ClearTaskParamsInput = z.input<typeof schemas.ClearTaskParams>
@@ -501,6 +522,9 @@ export type GovernorInfo = z.output<typeof schemas.GovernorInfo>
 export type GovernorParamsInput = z.input<typeof schemas.GovernorParams>
 export type HostnameMetadata = z.output<typeof schemas.HostnameMetadata>
 export type HostnameMetadataInput = z.input<typeof schemas.HostnameMetadata>
+export type ImportCertificateParamsInput = z.input<
+  typeof schemas.ImportCertificateParams
+>
 export type InfoParamsInput = z.input<typeof schemas.InfoParams>
 export type InitAcmeParamsInput = z.input<typeof schemas.InitAcmeParams>
 export type InstalledVersionParamsInput = z.input<
@@ -559,6 +583,9 @@ export type PushSubscriptionInput = z.input<typeof schemas.PushSubscription>
 export type RebuildParamsInput = z.input<typeof schemas.RebuildParams>
 export type RegistryIdentity = z.output<typeof schemas.RegistryIdentity>
 export type RemoveAcmeParamsInput = z.input<typeof schemas.RemoveAcmeParams>
+export type RemoveCertificateParamsInput = z.input<
+  typeof schemas.RemoveCertificateParams
+>
 export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
 export type RemoveTunnelParamsInput = z.input<typeof schemas.RemoveTunnelParams>
 export type RenameGatewayParamsInput = z.input<
@@ -679,6 +706,13 @@ export type NutConfigInput = z.input<typeof schemas.NutConfig>
  * Representation of JSON Patch (list of patch operations)
  */
 export type Patch = z.output<typeof schemas.Patch>
+
+/**
+ * An ACME authority validates a private domain over the internet: public DNS
+ * must name a gateway's WAN IP, and that gateway must forward the challenge
+ * port to this server.
+ */
+export type PrivateAcmeChecks = z.output<typeof schemas.PrivateAcmeChecks>
 export type Progress = z.output<typeof schemas.Progress>
 export type ProxyOptions = z.output<typeof schemas.ProxyOptions>
 export type ResetPasswordParamsInput = z.input<
@@ -705,6 +739,7 @@ export type UpdateSubscriptionParamsInput = z.input<
 export type UpdateSystemParamsInput = z.input<typeof schemas.UpdateSystemParams>
 export type WifiListInfo = z.output<typeof schemas.WifiListInfo>
 export type ActionResult = z.output<typeof schemas.ActionResult>
+export type AddPrivateDomainRes = z.output<typeof schemas.AddPrivateDomainRes>
 export type AddSslOptions = z.output<typeof schemas.AddSslOptions>
 
 /**

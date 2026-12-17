@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-net-certificate-import 1  "import "
+.SH NAME
+start\-cli\-net\-certificate\-import \- Import a certificate and its private key under a provider name
+.SH SYNOPSIS
+\fBstart\-cli net certificate import\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIPROVIDER\fR> <\fIFULLCHAIN\fR> <\fIKEY\fR>
+.SH DESCRIPTION
+Import a certificate and its private key under a provider name
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPROVIDER\fR>
+Name the certificates are imported under
+.TP
+<\fIFULLCHAIN\fR>
+Path to the PEM certificate chain, leaf first
+.TP
+<\fIKEY\fR>
+Path to the PEM private key of the certificate

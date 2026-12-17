@@ -28,11 +28,12 @@ const mockDescription = {
 export function mockAddresses(
   addresses: Omit<
     T.DerivedAddressInfo,
-    'insecure' | 'insecureEnabled' | 'effective'
+    'insecure' | 'insecureEnabled' | 'heldOff' | 'effective'
   >,
 ): T.DerivedAddressInfo {
   return {
     ...addresses,
+    heldOff: [],
     insecure: [],
     insecureEnabled: [],
     effective: utils.getEnabledAddresses(addresses),
@@ -2761,6 +2762,7 @@ PersistentKeepalive = 25`
                   scheme: 'http',
                   sslScheme: 'https',
                   suffix: '',
+                  subdomain: null,
                 },
               },
             },
@@ -2769,6 +2771,9 @@ PersistentKeepalive = 25`
         bindingRanges: {},
         publicDomains: {},
         privateDomains: {},
+        certProviders: {},
+        wildcard: false,
+        domainConflicts: {},
         portForwards: [],
       },
       bcdefgh: {
@@ -2809,6 +2814,7 @@ PersistentKeepalive = 25`
                   scheme: 'http',
                   sslScheme: 'https',
                   suffix: '',
+                  subdomain: null,
                 },
               },
             },
@@ -2817,6 +2823,9 @@ PersistentKeepalive = 25`
         bindingRanges: {},
         publicDomains: {},
         privateDomains: {},
+        certProviders: {},
+        wildcard: false,
+        domainConflicts: {},
         portForwards: [],
       },
       cdefghi: {
@@ -2857,6 +2866,7 @@ PersistentKeepalive = 25`
                   scheme: 'bitcoin',
                   sslScheme: null,
                   suffix: '',
+                  subdomain: null,
                 },
               },
             },
@@ -2865,6 +2875,9 @@ PersistentKeepalive = 25`
         bindingRanges: {},
         publicDomains: {},
         privateDomains: {},
+        certProviders: {},
+        wildcard: false,
+        domainConflicts: {},
         portForwards: [],
       },
     },

@@ -40,9 +40,9 @@ use crate::db::{DbAccess, DbAccessMut};
 use crate::init::check_time_is_synchronized;
 use crate::mcp::{EFFECT, Effect};
 use crate::net::gateway::GatewayInfo;
-use crate::net::tls::{TlsHandler, TlsHandlerAction};
+use crate::net::tls::TlsHandlerAction;
 use crate::net::utils::is_global_ip;
-use crate::net::web_server::{Accept, ExtractVisitor, TcpMetadata, extract};
+use crate::net::web_server::{ExtractVisitor, TcpMetadata, extract};
 use crate::prelude::*;
 use crate::util::serde::{Der64, HandlerExtSerde, Pem};
 
@@ -265,7 +265,7 @@ lazy_static::lazy_static! {
     static ref ASN1_UNIX_EPOCH: Asn1Time = Asn1Time::from_unix(0).unwrap();
 }
 
-fn asn1_time_to_system_time(time: &Asn1TimeRef) -> Result<SystemTime, Error> {
+pub(super) fn asn1_time_to_system_time(time: &Asn1TimeRef) -> Result<SystemTime, Error> {
     let diff = ASN1_UNIX_EPOCH.diff(time)?;
     let mut res = UNIX_EPOCH;
     if diff.days >= 0 {
@@ -510,31 +510,9 @@ pub fn make_int_cert(
     Ok(cert)
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MaybeWildcard {
-    WithWildcard(String),
-    WithoutWildcard(InternedString),
-}
-impl MaybeWildcard {
-    pub fn as_str(&self) -> &str {
-        match self {
-            MaybeWildcard::WithWildcard(s) => s.as_str(),
-            MaybeWildcard::WithoutWildcard(s) => &**s,
-        }
-    }
-}
-impl std::fmt::Display for MaybeWildcard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MaybeWildcard::WithWildcard(dns) => write!(f, "DNS:{dns},DNS:*.{dns}"),
-            MaybeWildcard::WithoutWildcard(dns) => write!(f, "DNS:{dns}"),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct SANInfo {
-    pub dns: BTreeSet<MaybeWildcard>,
+    pub dns: BTreeSet<InternedString>,
     pub ips: BTreeSet<IpAddr>,
 }
 impl SANInfo {
@@ -545,7 +523,7 @@ impl SANInfo {
             if let Ok(ip) = hostname.parse::<IpAddr>() {
                 ips.insert(ip);
             } else {
-                dns.insert(MaybeWildcard::WithoutWildcard(hostname.clone())); // TODO: wildcards?
+                dns.insert(hostname.clone());
             }
         }
         Self { dns, ips }
@@ -553,7 +531,7 @@ impl SANInfo {
     pub fn x509_extension(&self) -> SubjectAlternativeName {
         let mut san = SubjectAlternativeName::new();
         for h in &self.dns {
-            san.dns(&h.as_str());
+            san.dns(h);
         }
         for ip in &self.ips {
             san.ip(&ip.to_string());
@@ -569,7 +547,7 @@ impl std::fmt::Display for SANInfo {
                 write!(f, ",")?;
             }
             written = true;
-            write!(f, "{dns}")?;
+            write!(f, "DNS:{dns}")?;
         }
         for ip in &self.ips {
             if written {
@@ -608,7 +586,7 @@ pub fn make_leaf_cert(
             .1
             .dns
             .first()
-            .map(MaybeWildcard::as_str)
+            .map(|dns| &**dns)
             .unwrap_or("localhost"),
     )?;
     subject_name_builder.append_entry_by_text("O", &branding.organization)?;
@@ -674,7 +652,7 @@ pub fn make_self_signed(
             .1
             .dns
             .first()
-            .map(MaybeWildcard::as_str)
+            .map(|dns| &**dns)
             .unwrap_or("localhost"),
     )?;
     subject_name_builder.append_entry_by_text("O", &branding.organization)?;
@@ -833,30 +811,34 @@ impl<M: HasModel> Clone for RootCaTlsHandler<M> {
     }
 }
 
-impl<'a, A, M> TlsHandler<'a, A> for RootCaTlsHandler<M>
+impl<M> RootCaTlsHandler<M>
 where
-    A: Accept + 'a,
-    <A as Accept>::Metadata: Visit<ExtractVisitor<TcpMetadata>>
-        + Visit<ExtractVisitor<GatewayInfo>>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
     M: HasModel<Model = Model<M>> + DbAccessMut<CertStore> + Send + Sync,
 {
-    async fn get_config(
-        &mut self,
+    /// A wildcard route shares one local certificate across its subdomains.
+    pub(super) async fn get_config<Metadata>(
+        &self,
         hello: &ClientHello<'_>,
-        metadata: &<A as Accept>::Metadata,
-    ) -> Option<TlsHandlerAction> {
-        let gateway = extract::<GatewayInfo, _>(metadata).and_then(|i| i.info.ip_info);
-        let hostnames = [served_name(
-            hello.server_name(),
-            extract::<TcpMetadata, _>(metadata),
-            gateway.as_deref(),
-        )?]
-        .into_iter()
-        .collect();
+        metadata: &Metadata,
+        wildcard: Option<InternedString>,
+    ) -> Option<TlsHandlerAction>
+    where
+        Metadata: Visit<ExtractVisitor<TcpMetadata>>
+            + Visit<ExtractVisitor<GatewayInfo>>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        let name = wildcard.or_else(|| {
+            let gateway = extract::<GatewayInfo, _>(metadata).and_then(|i| i.info.ip_info);
+            served_name(
+                hello.server_name(),
+                extract::<TcpMetadata, _>(metadata),
+                gateway.as_deref(),
+            )
+        })?;
+        let hostnames = BTreeSet::from([name]);
         root_ca_config(
             &self.db,
             &self.crypto_provider,

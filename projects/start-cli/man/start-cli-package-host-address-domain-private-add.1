@@ -4,10 +4,16 @@
 .SH NAME
 start\-cli\-package\-host\-address\-domain\-private\-add \- Add a private domain to this host
 .SH SYNOPSIS
-\fBstart\-cli package host address domain private add\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR>
+\fBstart\-cli package host address domain private add\fR [\fB\-\-cert\-provider\fR] [\fB\-\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR>
 .SH DESCRIPTION
 Add a private domain to this host
 .SH OPTIONS
+.TP
+\fB\-\-cert\-provider\fR \fI<CERT_PROVIDER>\fR
+Certificate provider: local, an ACME provider, or an imported certificate provider
+.TP
+\fB\-\-format\fR
+
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -7,10 +7,44 @@ use itertools::Itertools;
 use openssl::pkey::{PKey, Private};
 
 use crate::HOST_IP;
+use crate::net::host::Host;
+use crate::net::wildcard::{covering_wildcard, wildcard_of};
 use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::util::serde::Pem;
+
+/// A held-off wildcard confers no certificate entitlement for its subdomains.
+fn host_cert_names(host: &Model<Host>) -> Result<Vec<InternedString>, Error> {
+    let domains = host.domain_names()?;
+    let wildcards = if host.as_wildcard().de()? {
+        let held_off = host.as_domain_conflicts().de()?;
+        domains
+            .iter()
+            .filter(|d| !held_off.contains_key(*d))
+            .map(|d| wildcard_of(d))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(domains
+        .into_iter()
+        .chain(wildcards)
+        .chain(
+            host.as_bindings()
+                .de()?
+                .values()
+                .flat_map(|b| b.addresses.available.iter())
+                .filter(|h| !h.takes_subdomains())
+                .map(|h| h.to_san_hostname()),
+        )
+        .collect())
+}
+
+/// Whether a name is held outright or under a held wildcard.
+fn names_allow(allowed: &BTreeSet<InternedString>, name: &str) -> bool {
+    allowed.contains(name) || covering_wildcard(name).is_some_and(|w| allowed.contains(&w))
+}
 
 #[derive(
     Debug, Clone, Copy, serde::Serialize, serde::Deserialize, visit_rs::VisitVariants, PartialEq, Eq,
@@ -59,20 +93,7 @@ pub async fn get_ssl_certificate(
                 .iter()
                 .map(|(_, m)| m.as_hosts().as_entries())
                 .flatten_ok()
-                .map_ok(|(_, m)| {
-                    Ok(m.as_public_domains()
-                        .keys()?
-                        .into_iter()
-                        .chain(m.as_private_domains().keys()?)
-                        .chain(
-                            m.as_bindings()
-                                .de()?
-                                .values()
-                                .flat_map(|b| b.addresses.available.iter().cloned())
-                                .map(|h| h.to_san_hostname()),
-                        )
-                        .collect::<Vec<InternedString>>())
-                })
+                .map_ok(|(_, m)| host_cert_names(m))
                 .map(|a| a.and_then(|a| a))
                 .flatten_ok()
                 .try_collect::<_, BTreeSet<_>, _>()?;
@@ -106,10 +127,8 @@ pub async fn get_ssl_certificate(
                     } else {
                         Err(errfn(&*hostname))
                     }?;
-                } else {
-                    if !allowed_hostnames.contains(hostname) {
-                        return Err(errfn(&*hostname));
-                    }
+                } else if !names_allow(&allowed_hostnames, hostname) {
+                    return Err(errfn(&*hostname));
                 }
             }
             let hostname = db.as_public().as_server_info().as_hostname().de()?;
@@ -186,20 +205,7 @@ pub async fn get_ssl_key(
                 .into_iter()
                 .map(|m| m.as_hosts().as_entries())
                 .flatten_ok()
-                .map_ok(|(_, m)| {
-                    Ok(m.as_public_domains()
-                        .keys()?
-                        .into_iter()
-                        .chain(m.as_private_domains().keys()?)
-                        .chain(
-                            m.as_bindings()
-                                .de()?
-                                .values()
-                                .flat_map(|b| b.addresses.available.iter().cloned())
-                                .map(|h| h.to_san_hostname()),
-                        )
-                        .collect::<Vec<InternedString>>())
-                })
+                .map_ok(|(_, m)| host_cert_names(m))
                 .map(|a| a.and_then(|a| a))
                 .flatten_ok()
                 .try_collect::<_, BTreeSet<_>, _>()?;
@@ -212,10 +218,8 @@ pub async fn get_ssl_key(
                     if internal != &**package_id {
                         return Err(errfn(&*hostname));
                     }
-                } else {
-                    if !allowed_hostnames.contains(hostname) {
-                        return Err(errfn(&*hostname));
-                    }
+                } else if !names_allow(&allowed_hostnames, hostname) {
+                    return Err(errfn(&*hostname));
                 }
             }
             let hostname = db.as_public().as_server_info().as_hostname().de()?;
@@ -233,4 +237,33 @@ pub async fn get_ssl_key(
     };
 
     Ok(Pem(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn a_held_off_wildcard_grants_no_subdomain_certificate_names() {
+        let base = InternedString::intern("example.com");
+        let child = InternedString::intern("app.example.com");
+        let mut host = Host {
+            wildcard: true,
+            private_domains: BTreeMap::from([(base.clone(), BTreeSet::new())]),
+            domain_conflicts: BTreeMap::from([(base, BTreeSet::from([child.clone()]))]),
+            ..Host::default()
+        };
+        fn allowed(host: &Host) -> BTreeSet<InternedString> {
+            host_cert_names(&Model::<Host>::new(host).unwrap())
+                .unwrap()
+                .into_iter()
+                .collect()
+        }
+        assert!(!names_allow(&allowed(&host), &child));
+        assert!(!names_allow(&allowed(&host), "*.example.com"));
+        host.domain_conflicts.clear();
+        assert!(names_allow(&allowed(&host), &child));
+    }
 }

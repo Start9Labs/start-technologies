@@ -2,7 +2,7 @@
 
 A private domain works like your server's [mDNS address](mdns.md), except it also works over [VPN](inbound-vpn.md) and it can be _anything_. It can be a real domain you control, a made up domain, or even a domain controlled by someone else.
 
-Private domains can be added to any gateway: wired (Ethernet), wireless (WiFi), or WireGuard ([StartTunnel](/start-tunnel/)). They can only be accessed when connected to the same network as your server — your LAN, or a VPN / tunnel — and they require trusting your server's Root CA.
+Private domains can be added to any gateway: wired (Ethernet), wireless (WiFi), or WireGuard ([StartTunnel](/start-tunnel/)). They can only be accessed when connected to the same network as your server — your LAN, or a VPN / tunnel — and by default they require trusting your server's Root CA.
 
 ## Adding a Private Domain
 
@@ -18,9 +18,11 @@ Private domains can be added to any gateway: wired (Ethernet), wireless (WiFi), 
    > [!TIP]
    > Any name works, but the choice has consequences. A subdomain of a domain you own (`nextcloud.example.com`) is the most forgiving: a lookup that escapes to public DNS before your setup is finished is forgotten within minutes, and the name can never collide with a real website. If you would rather not own a domain, prefer an ending under `.internal` (reserved worldwide for exactly this) or `home.arpa` over an invented ending like `.private` — an invented ending can become a real TLD later (`.dev` did, breaking private setups everywhere), and a public lookup of a nonexistent ending is cached as "no such domain" for up to a day on some devices (see [If a device still can't resolve the domain](#if-a-device-still-cant-resolve-the-domain)). A domain someone else controls resolves privately only on devices that use this network's DNS — anything else, such as a browser with DNS-over-HTTPS enabled or a device that leaves the network, reaches the real site instead. If the router is a StartWRT router, names ending in `.lan` cannot be used — StartWRT reserves that zone for device hostnames.
 
+1. Select a certificate provider. The default keeps the provider the domain already has, such as the one it uses as a public domain, and gives a new domain the **Local Root CA**, which needs every device to trust your server's Root CA. For a real domain you control, you can instead choose **Let's Encrypt** or a provider of certificates you [imported](cli-reference.md#start-cli-net-certificate-import-provider-fullchain-key), which devices trust without that step. Let's Encrypt validates the domain over the internet: its public DNS record must point to the WAN IP of one of your gateways, and that gateway must forward port `443` to this server.
+
 1. Click "Save".
 
-1. StartOS will automatically test your DNS configuration. If the test passes, the domain is ready to use. If it fails, a setup modal will appear with instructions to configure your DNS server and the ability to re-test.
+1. StartOS will automatically test your DNS configuration, and for Let's Encrypt, the public DNS record and port `443`. If the test passes, the domain is ready to use. If it fails, a setup modal will appear with instructions to configure your DNS server and the ability to re-test.
 
 ## DNS for Private Domains
 
@@ -28,7 +30,7 @@ A private domain resolves only when the gateway's DNS serves its record. StartOS
 
 ### Ethernet & WiFi gateways
 
-On a [StartWRT](/start-wrt/) router, enable **Allow DNS record publishing** for this server on its device page; StartOS then publishes the domain's record to the router automatically. Enable the toggle **before** adding the domain. StartWRT reserves names ending in `.lan` for device hostnames.
+On a [StartWRT](/start-wrt/) router, enable **Allow DNS record publishing** for this server on its device page; StartOS then publishes the domain's record to the router automatically. Enable the toggle **before** adding the domain. StartWRT reserves names ending in `.lan` for device hostnames. For a service that uses wildcard subdomains, point clients at the StartOS resolver for those names. StartWRT's record publishing serves the base domain, not its wildcard.
 
 On any other router, set StartOS as the router's primary DNS server. All routers support this feature. Refer to your router's user manual for detailed instructions.
 

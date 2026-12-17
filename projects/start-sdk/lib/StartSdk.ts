@@ -24,7 +24,11 @@ import {
   setupOnUninit,
   setupUninit,
 } from '@start9labs/start-core/inits'
-import { MultiHost, Scheme } from '@start9labs/start-core/interfaces/Host'
+import {
+  MultiHost,
+  MultiHostOptions,
+  Scheme,
+} from '@start9labs/start-core/interfaces/Host'
 import { RangeInterfaceBuilder } from '@start9labs/start-core/interfaces/RangeInterfaceBuilder'
 import { ServiceInterfaceBuilder } from '@start9labs/start-core/interfaces/ServiceInterfaceBuilder'
 import { setupExportedUrls } from '@start9labs/start-core/interfaces/setupExportedUrls'
@@ -401,8 +405,10 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          * Create a new MultiHost instance for binding ports and exporting interfaces.
          * @param effects - The effects context
          * @param id - A unique identifier for this multi-host group
+         * @param options - Host-wide options, such as `wildcard`
          */
-        of: (effects: Effects, id: string) => new MultiHost({ id, effects }),
+        of: (effects: Effects, id: string, options: MultiHostOptions = {}) =>
+          new MultiHost({ ...options, id, effects }),
       },
       /**
        * Return `null` if the given string is empty, otherwise return the string unchanged.
@@ -584,6 +590,11 @@ export class StartSdk<Manifest extends T.SDKManifest> {
            * @see {@link https://docs.start9.com/packaging/interfaces.html#nominating-an-address-to-open Nominating an Address to Open}
            */
           preferredLauncherAddress?: string | null
+          /** (optional) prefixes the provided subdomain to the host's domain names, such as `app` for `app.example.com`. Requires a wildcard host. IP and `.local` addresses cannot carry a subdomain, so the interface omits them.
+           *
+           * @see {@link https://docs.start9.com/packaging/interfaces.html#wildcard-hosts-and-subdomains Wildcard Hosts and Subdomains}
+           */
+          subdomain?: string | null
         },
       ) => new ServiceInterfaceBuilder({ ...options, effects }),
       /**

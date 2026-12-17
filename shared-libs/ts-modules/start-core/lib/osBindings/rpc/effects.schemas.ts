@@ -23,9 +23,6 @@ const literal_8 = /* @__PURE__ */ z.union([
   z.record(z.string(), z.string()),
 ])
 const literal_9 = /* @__PURE__ */ z.enum(['processor', 'display'])
-export const AcmeProvider: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
-  id: 'AcmeProvider',
-})
 export const ActionAccess: z.ZodEnum<{
   public: 'public'
   dependent: 'dependent'
@@ -94,6 +91,17 @@ export const BuildArg: z.ZodUnion<
 })
 export const CallbackId: typeof literal_7 = /* @__PURE__ */ literal_7.meta({
   id: 'CallbackId',
+})
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export const CertProvider: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
+  id: 'CertProvider',
+  description:
+    "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under.",
 })
 export const ClearCallbacksParams: typeof literal_6 =
   /* @__PURE__ */ literal_6.meta({
@@ -896,6 +904,11 @@ export const AddressInfo: z.ZodObject<{
   scheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
   sslScheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
   suffix: z.ZodString
+  /**
+   * Prefixed to the host's domain names. Requires a wildcard host; IP and
+   * mDNS addresses cannot carry it.
+   */
+  subdomain: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   username: z
     .string()
@@ -912,6 +925,18 @@ export const AddressInfo: z.ZodObject<{
     .nullable()
     .default(() => null),
   suffix: z.string(),
+  /**
+   * Prefixed to the host's domain names. Requires a wildcard host; IP and
+   * mDNS addresses cannot carry it.
+   */
+  subdomain: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Prefixed to the host's domain names. Requires a wildcard host; IP and\nmDNS addresses cannot carry it.",
+    }),
 }).meta({
   id: 'AddressInfo',
 })
@@ -1800,15 +1825,10 @@ export const ProxyAuth: z.ZodUnion<
     description:
       'Auth gate enforced by the OS reverse proxy on incoming requests.\n\n- `Bearer { tokens }`: any of `tokens` is accepted as `Authorization: Bearer <token>`.\n- `Basic  { credentials }`: any `(username, password)` pair in `credentials` is\n  accepted as `Authorization: Basic <base64(username:password)>`. The matched\n  `username` is forwarded upstream as `X-Forwarded-User`.\n\n`realm` is the authentication realm advertised in the\n`WWW-Authenticate` challenge sent on 401 responses (RFC 7235\n§2.2). Defaults to `"StartOS"` when unset. Packages that share\ncredentials across multiple bindings should pick a stable realm\nso that browsers reuse cached credentials across them.',
   })
-export const PublicDomainConfig: z.ZodObject<{
-  gateway: typeof GatewayId
-  acme: z.ZodDefault<z.ZodNullable<typeof AcmeProvider>>
-}> = /* @__PURE__ */ object({
-  gateway: GatewayId,
-  acme: AcmeProvider.nullable().default(() => null),
-}).meta({
-  id: 'PublicDomainConfig',
-})
+export const PublicDomainConfig: z.ZodObject<{ gateway: typeof GatewayId }> =
+  /* @__PURE__ */ object({ gateway: GatewayId }).meta({
+    id: 'PublicDomainConfig',
+  })
 
 /**
  * The single restricted service interface a port-range binding may export.
@@ -2721,6 +2741,10 @@ export const DerivedAddressInfo: z.ZodObject<{
     z.ZodArray<z.ZodTuple<[z.ZodString, z.ZodInt, typeof GatewayId], null>>
   >
   /**
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
+   */
+  heldOff: z.ZodDefault<z.ZodArray<z.ZodString>>
+  /**
    * COMPUTED: NetServiceData::update — all possible addresses for this binding
    */
   available: z.ZodArray<typeof HostnameInfo>
@@ -2788,6 +2812,16 @@ export const DerivedAddressInfo: z.ZodObject<{
     .meta({
       description:
         'Persisted consent; ordinary address changes must not grant insecure access.\nAddress removal retains consent; explicit disabling or gateway removal revokes it.',
+    }),
+  /**
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
+   */
+  heldOff: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description:
+        "COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.",
     }),
   /**
    * COMPUTED: NetServiceData::update — all possible addresses for this binding
@@ -3110,10 +3144,33 @@ export const BindInfo: z.ZodObject<{
   id: 'BindInfo',
 })
 export const BindParams: z.ZodIntersection<
-  z.ZodObject<{ id: typeof HostId; internalPort: z.ZodInt }>,
+  z.ZodObject<{
+    id: typeof HostId
+    internalPort: z.ZodInt
+    /**
+     * Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.
+     */
+    wildcard: z.ZodDefault<z.ZodBoolean>
+  }>,
   typeof BindOptions
 > = /* @__PURE__ */ z
-  .intersection(object({ id: HostId, internalPort: z.int() }), BindOptions)
+  .intersection(
+    object({
+      id: HostId,
+      internalPort: z.int(),
+      /**
+       * Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.
+       */
+      wildcard: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            "Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.",
+        }),
+    }),
+    BindOptions,
+  )
   .meta({
     id: 'BindParams',
   })
@@ -3130,6 +3187,22 @@ export const Host: z.ZodObject<{
   publicDomains: z.ZodRecord<z.ZodString, typeof PublicDomainConfig>
   privateDomains: z.ZodRecord<z.ZodString, z.ZodArray<typeof GatewayId>>
   /**
+   * The certificate provider of each domain that does not use the root CA.
+   */
+  certProviders: z.ZodDefault<z.ZodRecord<z.ZodString, typeof CertProvider>>
+  /**
+   * Set by the service. Every name one label below this host's domains
+   * routes to it, and no other host may hold such a name.
+   */
+  wildcard: z.ZodDefault<z.ZodBoolean>
+  /**
+   * COMPUTED: this wildcard host's domains held off while a host with an
+   * enabled binding holds a name under them, with those names.
+   */
+  domainConflicts: z.ZodDefault<
+    z.ZodRecord<z.ZodString, z.ZodArray<z.ZodString>>
+  >
+  /**
    * COMPUTED: port forwarding rules needed on gateways for public addresses to work.
    */
   portForwards: z.ZodDefault<z.ZodArray<typeof PortForward>>
@@ -3138,6 +3211,38 @@ export const Host: z.ZodObject<{
   bindingRanges: wire(BindingRanges.optional(), BindingRanges),
   publicDomains: z.record(z.string(), PublicDomainConfig),
   privateDomains: z.record(z.string(), z.array(GatewayId)),
+  /**
+   * The certificate provider of each domain that does not use the root CA.
+   */
+  certProviders: z
+    .record(z.string(), CertProvider)
+    .default(() => ({}))
+    .meta({
+      description:
+        'The certificate provider of each domain that does not use the root CA.',
+    }),
+  /**
+   * Set by the service. Every name one label below this host's domains
+   * routes to it, and no other host may hold such a name.
+   */
+  wildcard: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Set by the service. Every name one label below this host's domains\nroutes to it, and no other host may hold such a name.",
+    }),
+  /**
+   * COMPUTED: this wildcard host's domains held off while a host with an
+   * enabled binding holds a name under them, with those names.
+   */
+  domainConflicts: z
+    .record(z.string(), z.array(z.string()))
+    .default(() => ({}))
+    .meta({
+      description:
+        "COMPUTED: this wildcard host's domains held off while a host with an\nenabled binding holds a name under them, with those names.",
+    }),
   /**
    * COMPUTED: port forwarding rules needed on gateways for public addresses to work.
    */
