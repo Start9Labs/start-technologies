@@ -15,6 +15,7 @@ import { getCurrentManifest } from 'src/app/utils/get-package-data'
 import { GrantChoice, grantFor, GrantLabel, permission } from './grant'
 import { SourceFields, sourceEdit } from './source-fields'
 import { SOURCE_MANAGE_STYLES } from './manage.styles'
+import { ignoreNotFound } from './types'
 
 @Component({
   template: `
@@ -158,11 +159,16 @@ export class VolumeManage {
 
   protected async save() {
     const id = this.context.data.id
+    const cifsChanged = this.edit.cifsChanged()
     const grants = Object.keys(this.choices()).filter(pkg =>
       this.isChanged(pkg),
     )
     const saved = await this.tasks.run(async () => {
       await this.edit.save(id, this.api.rpc.volumes)
+      if (cifsChanged)
+        this.tasks.runInline(() =>
+          this.api.rpc.volumes.inspect({ id }).catch(ignoreNotFound),
+        )
       for (const packageId of grants) {
         await this.api.rpc.volumes.setGrant({
           id,

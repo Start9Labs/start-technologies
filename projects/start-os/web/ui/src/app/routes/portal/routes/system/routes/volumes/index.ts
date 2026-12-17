@@ -6,8 +6,6 @@ import {
   ConvertBytesPipe,
   DialogService,
   DocsLinkDirective,
-  ErrorService,
-  HttpError,
   i18nPipe,
   TaskService,
 } from '@start9labs/shared'
@@ -24,7 +22,13 @@ import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { TitleDirective } from 'src/app/services/title.service'
 import { AddSourceService } from './add'
 import { VolumeManage } from './manage'
-import { isStale, VOLUME_STATUSES, VOLUME_TYPES, volumePath } from './types'
+import {
+  ignoreNotFound,
+  isStale,
+  VOLUME_STATUSES,
+  VOLUME_TYPES,
+  volumePath,
+} from './types'
 import { VOLUME_SOURCES } from './source-picker'
 
 import { DELETE_LOCAL } from './delete-local'
@@ -208,7 +212,6 @@ import { DELETE_LOCAL } from './delete-local'
 export default class Volumes {
   private readonly api = inject(ApiService)
   private readonly tasks = inject(TaskService)
-  private readonly errors = inject(ErrorService)
   private readonly dialogs = inject(DialogService)
   private readonly formDialog = inject(FormDialogService)
   private readonly addSource = inject(AddSourceService)
@@ -230,18 +233,20 @@ export default class Volumes {
     await Promise.all(
       Object.entries(volumes)
         .filter(([, { checkedAt }]) => isStale(checkedAt))
-        .map(([id]) =>
-          this.api.rpc.volumes
-            .inspect({ id })
-            .catch(error => this.errors.handleError(error as HttpError)),
-        ),
+        .map(([id]) => this.inspect(id)),
+    )
+  }
+
+  private inspect(id: string) {
+    return this.tasks.runInline(() =>
+      this.api.rpc.volumes.inspect({ id }).catch(ignoreNotFound),
     )
   }
 
   protected add() {
-    this.addSource.open('Add shared volume', VOLUME_SOURCES, params =>
-      this.api.rpc.volumes.create(params),
-    )
+    this.addSource.open('Add shared volume', VOLUME_SOURCES, async params => {
+      this.inspect(await this.api.rpc.volumes.create(params))
+    })
   }
 
   protected manage(id: string, volume: T.SharedVolume) {
