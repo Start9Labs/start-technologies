@@ -194,13 +194,11 @@ export default class WifiPasswords {
         }
         const newConfig = { ...current, passwords }
 
-        let leaving
-        try {
-          leaving = await this.service.previewWifi(newConfig)
-        } catch {
-          return
-        }
-        if (!(await confirmLeavingProfile(this.dialogs, this.i18n, leaving)))
+        const leaving = await this.service.previewWifi(newConfig)
+        if (
+          !leaving ||
+          !(await confirmLeavingProfile(this.dialogs, this.i18n, leaving))
+        )
           return
 
         this.service.save(newConfig)
@@ -213,13 +211,12 @@ export default class WifiPasswords {
     const passwords = current.passwords.filter(p => p.password !== password)
     const newConfig = { ...current, passwords }
 
-    let leaving
-    try {
-      leaving = await this.service.previewWifi(newConfig)
-    } catch {
+    const leaving = await this.service.previewWifi(newConfig)
+    if (
+      !leaving ||
+      !(await confirmLeavingProfile(this.dialogs, this.i18n, leaving))
+    )
       return
-    }
-    if (!(await confirmLeavingProfile(this.dialogs, this.i18n, leaving))) return
 
     this.service.deletePassword(password)
   }
