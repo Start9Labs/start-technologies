@@ -138,7 +138,7 @@ fn is_present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool,
 }
 
 impl S9pkAccess {
-    fn of(entry: &Value) -> Result<Self, Error> {
+    fn of(entry: &OrdValue) -> Result<Self, Error> {
         from_value(entry[1].clone())
     }
 
@@ -632,15 +632,15 @@ impl PackageVersionInfo {
         table
     }
 }
-impl Model<PackageVersionInfo> {
-    pub(in crate::registry) fn project_legacy_migration_source(&mut self) {
-        if let Some(fields) = self.as_value_mut().as_object_mut()
-            && let Some(range) = fields.remove(CAN_MIGRATE_FROM_KEY)
-        {
-            fields.insert(LEGACY_CAN_MIGRATE_FROM_KEY.into(), range);
-        }
+pub(in crate::registry) fn project_legacy_migration_source(info: &mut Value) {
+    if let Some(fields) = info.as_object_mut()
+        && let Some(range) = fields.remove(CAN_MIGRATE_FROM_KEY)
+    {
+        fields.insert(LEGACY_CAN_MIGRATE_FROM_KEY.into(), range);
     }
+}
 
+impl Model<PackageVersionInfo> {
     /// A legacy `sourceVersion` replaces any `canMigrateFrom` beside it.
     fn adopt_legacy_migration_source(&mut self) {
         if let Some(fields) = self.as_value_mut().as_object_mut()
@@ -773,7 +773,7 @@ pub(crate) mod tests {
         ]);
         let mut empty = public.clone();
         empty["s9pks"] = imbl_value::json!([]);
-        let index: Model<PackageIndex> = imbl_value::json!({
+        let index: Model<PackageIndex> = imbl_value::ord_json!({
             "categories": {}, "packages": {
                 "public": {"authorized": {}, "categories": [], "versions": {"1.0.0:0": public}},
                 "mixed": {"authorized": {}, "categories": [], "versions": {
@@ -873,7 +873,7 @@ pub(crate) mod tests {
                     .map(|v| (InternedString::intern(*v), private.clone()))
                     .collect(),
             );
-            imbl_value::json!({
+            imbl_value::ord_json!({
                 "categories": {}, "packages": {
                     "secret": {"authorized": {scoped.as_ref(): ">=2.0.0"}, "categories": [],
                         "versions": versions},
