@@ -519,12 +519,13 @@ pub(crate) fn update_target(
     index: &Model<PackageIndex>,
     id: &PackageId,
     installed: &VersionString,
+    installed_data: &VersionString,
     device: &DeviceInfo,
 ) -> Result<Option<VersionString>, Error> {
     let params = GetPackageParams {
         id: Some(id.clone()),
         target_version: None,
-        source_version: Some(installed.clone()),
+        source_version: Some(installed_data.clone()),
         device_info: Some(device.clone()),
         other_versions: None,
         all_revisions: false,
@@ -1161,8 +1162,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(updating.update_target, Some(target));
+        let installed = version("1.0.0:0");
         assert_eq!(
-            update_target(&index, &id, &version("1.0.0:0"), &current).unwrap(),
+            update_target(&index, &id, &installed, &installed, &current).unwrap(),
             Some(version("2.0.0:0"))
         );
 
@@ -1219,8 +1221,9 @@ mod tests {
             vec!["01.0.0:0"]
         );
         assert_eq!(selected.versions[&version].s9pks, vec![2, 1]);
+        let installed = "0.0.0:0".parse().unwrap();
         assert_eq!(
-            update_target(&index, &id, &"0.0.0:0".parse().unwrap(), &device)
+            update_target(&index, &id, &installed, &installed, &device)
                 .unwrap()
                 .unwrap()
                 .as_str(),

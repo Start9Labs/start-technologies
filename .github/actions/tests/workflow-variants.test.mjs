@@ -143,3 +143,38 @@ test('Forgejo releases use the in-place Forgejo publisher and caller credentials
     'https://github.com/Start9Labs/start-technologies/.forgejo/workflows/release.yml@master',
   )
 })
+
+test('build workflows pass the branch to build-s9pk while release workflows leave it unset', () => {
+  const expectedBranch =
+    "${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}"
+  const action = yaml.load(
+    readFileSync(join(root, '.github/actions/build-s9pk/action.yml'), 'utf8'),
+  )
+  assert.equal(action.inputs.branch.default, '')
+  assert.equal(
+    action.runs.steps[0].env.STARTOS_BUILD_BRANCH,
+    '${{ inputs.branch }}',
+  )
+
+  for (const workflow of [
+    yaml.load(readFileSync(join(root, '.github/workflows/build.yml'), 'utf8')),
+    document('.forgejo/workflows/build.yml'),
+  ]) {
+    const buildStep = workflow.jobs.BuildMatrix.steps.find(step =>
+      step.uses?.includes('build-s9pk@master'),
+    )
+    assert.equal(buildStep.with.branch, expectedBranch)
+  }
+
+  for (const workflow of [
+    yaml.load(
+      readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'),
+    ),
+    document('.forgejo/workflows/release.yml'),
+  ]) {
+    const buildStep = workflow.jobs.BuildMatrix.steps.find(step =>
+      step.uses?.includes('build-s9pk@master'),
+    )
+    assert.equal(buildStep.with.branch, undefined)
+  }
+})

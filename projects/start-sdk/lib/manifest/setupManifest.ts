@@ -90,7 +90,7 @@ export function buildManifest<
   manifest: SDKManifest & Manifest
   dependencies: Dependencies<DependencyIds>
   i18n: { readonly defaultLang: string }
-}): Manifest & T.Manifest {
+}): Manifest & T.Manifest & { buildPreviewVersion: string | null } {
   const images = Object.entries(manifest.images).reduce(
     (images, [k, v]) => {
       v.arch = v.arch ?? ['aarch64', 'x86_64', 'riscv64']
@@ -109,6 +109,7 @@ export function buildManifest<
     osVersion: manifestOsVersion(manifest),
     sdkVersion: sdkPackage.version,
     version: versions.current.options.version,
+    buildPreviewVersion: versions.previewPackageVersion(),
     releaseNotes: versions.current.options.releaseNotes,
     satisfies: versions.current.options.satisfies || [],
     canMigrateTo: versions.canMigrateTo().toString(),
