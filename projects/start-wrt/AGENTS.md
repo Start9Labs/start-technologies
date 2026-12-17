@@ -302,16 +302,16 @@ tests and cross-compilation. The router binary retains its explicit scalar K1 fl
 compiler wrappers and final ISA check. Product builds consume the committed bindings
 and retain their selected `PROFILE`.
 
-| Target                                              | Description                                                                            |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `make start-wrt`                                    | web → riscv64 binary (cross-compiled via dockerized cargo-zigbuild)                    |
-| `make start-wrt-openwrt-setup`                      | fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download     |
-| `make start-wrt-image`                              | full flashable OpenWrt image → `results/` (**hours**)                                  |
-| `make start-wrt-update STARTWRT_REMOTE=root@IP`     | deploy binary over SSH (default `root@192.168.0.1`)                                    |
-| `make start-wrt-aarch64`                            | web → aarch64 binary for the apk (same dockerized cross-build)                         |
-| `make start-wrt-apk`                                | aarch64 binary → one apk per aarch64 package architecture, via the pinned upstream SDK |
+| Target                                              | Description                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `make start-wrt`                                    | web → riscv64 binary (cross-compiled via dockerized cargo-zigbuild)                                       |
+| `make start-wrt-openwrt-setup`                      | fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download                        |
+| `make start-wrt-image`                              | full flashable OpenWrt image → `results/` (**hours**)                                                     |
+| `make start-wrt-update STARTWRT_REMOTE=root@IP`     | deploy binary over SSH (default `root@192.168.0.1`)                                                       |
+| `make start-wrt-aarch64`                            | web → aarch64 binary for the apk (same dockerized cross-build)                                            |
+| `make start-wrt-apk`                                | aarch64 binary → one apk per aarch64 package architecture, via the pinned upstream SDK                    |
 | `make start-wrt-update-apk STARTWRT_REMOTE=root@IP` | build and install the router's apk over SSH, on stock OpenWrt or K1 firmware (`STARTWRT_REMOTE` required) |
-| `make start-wrt-clean`                              | remove start-wrt build artifacts                                                       |
+| `make start-wrt-clean`                              | remove start-wrt build artifacts                                                                          |
 
 Image CI checks both package manifests, the baked factory files and the serial console before boot.
 `make start-wrt-ca-test` checks the built image's certificate stores: they must exclude
