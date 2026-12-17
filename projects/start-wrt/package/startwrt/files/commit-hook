@@ -1,6 +1,7 @@
 #!/bin/sh
-# Acts on a stamped router alone.
-[ "$(uci -q get startwrt.install.mode)" = apk ] || exit 0
+# Holding services acts on a stamped router alone.
+stamped=
+[ "$(uci -q get startwrt.install.mode)" = apk ] && stamped=1
 installed=/tmp/startwrt.installed
 # Each held service's state before the transaction: absent, stopped or running.
 # The package's removal discards it.
@@ -15,6 +16,7 @@ held() {
 if [ "$1" = pre-commit ]; then
 	# A marker that outlived its own transaction describes no install in this one.
 	rm -f $installed $before
+	[ -n "$stamped" ] || exit 0
 	[ -n "$adopted" ] && exit 0
 	hold() {
 		state=absent
@@ -36,6 +38,7 @@ if [ -e $upgrading ]; then
 	rm -f $upgrading
 	/etc/init.d/startwrt enabled && /etc/init.d/startwrt start
 fi
+[ -n "$stamped" ] || exit 0
 fresh= first=
 if [ -e $installed ]; then
 	fresh=1

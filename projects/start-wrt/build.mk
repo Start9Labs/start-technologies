@@ -111,22 +111,29 @@ $(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(STARTWRT_PACKAGE_SRC) \
 		STARTWRT_PKGARCHES="$(STARTWRT_APK_ARCHES)" OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
 		./$(STARTWRT_DIR)/build/build-apk.sh
 
-STARTWRT_REMOTE_APK_ARCH = $$(ssh $(STARTWRT_REMOTE) cat /etc/apk/arch)
+# The K1 firmware's architecture; its package is for deploys alone, never published.
+STARTWRT_K1_APK_ARCH := riscv64_generic
+STARTWRT_K1_APK := $(STARTWRT_APK_PREFIX)$(STARTWRT_K1_APK_ARCH).apk
 
-.PHONY: start-wrt-apk-remote
-start-wrt-apk-remote:
-	@[ "$(origin STARTWRT_REMOTE)" != file ] || { \
-		echo "ERROR: start-wrt-apk-update needs STARTWRT_REMOTE=root@<stock OpenWrt router>" >&2; exit 1; }
-	@arch=$(STARTWRT_REMOTE_APK_ARCH) || { \
-		echo "ERROR: $(STARTWRT_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
-	case " $(STARTWRT_APK_ARCHES) " in *" $$arch "*) ;; *) \
-		echo "ERROR: no StartWRT package is built for $(STARTWRT_REMOTE) ($$arch)" >&2; exit 1 ;; esac
+$(STARTWRT_K1_APK): $(STARTWRT_BIN) $(STARTWRT_PACKAGE_SRC) \
+		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
+	STARTWRT_PREBUILT=$(STARTWRT_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
+		STARTWRT_PKGARCHES=$(STARTWRT_K1_APK_ARCH) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
+		./$(STARTWRT_DIR)/build/build-apk.sh
 
+# Installs the router's package, rebuilt or not, on stock OpenWrt or K1 firmware.
 # A sideloaded build is unsigned, and stock dropbear speaks scp's legacy protocol alone.
-.PHONY: start-wrt-apk-update
-start-wrt-apk-update: start-wrt-apk-remote $(STARTWRT_APKS)
-	scp -O $(STARTWRT_APK_PREFIX)$(STARTWRT_REMOTE_APK_ARCH).apk $(STARTWRT_REMOTE):/tmp/startwrt.apk
-	ssh $(STARTWRT_REMOTE) 'apk add --allow-untrusted /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
+.PHONY: start-wrt-update-apk
+start-wrt-update-apk:
+	@[ "$(origin STARTWRT_REMOTE)" != file ] || { \
+		echo "ERROR: start-wrt-update-apk needs STARTWRT_REMOTE=root@<router>" >&2; exit 1; }
+	@arch=$$(ssh $(STARTWRT_REMOTE) cat /etc/apk/arch) || { \
+		echo "ERROR: $(STARTWRT_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
+	case " $(STARTWRT_APK_ARCHES) $(STARTWRT_K1_APK_ARCH) " in *" $$arch "*) ;; *) \
+		echo "ERROR: no StartWRT package is built for $(STARTWRT_REMOTE) ($$arch)" >&2; exit 1 ;; esac; \
+	$(MAKE) --no-print-directory $(STARTWRT_APK_PREFIX)$$arch.apk && \
+	scp -O $(STARTWRT_APK_PREFIX)$$arch.apk $(STARTWRT_REMOTE):/tmp/startwrt.apk && \
+	ssh $(STARTWRT_REMOTE) 'apk add --allow-untrusted --force-reinstall /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
 
 $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC) $(IMMUTABLE_ASSETS_GENERATOR) .angular/.updated $(STARTWRT_WEB_CONFIG)
 	npm --prefix . run build:wrt
@@ -189,7 +196,7 @@ start-wrt-update: $(STARTWRT_BIN)
 .PHONY: start-wrt-clean
 start-wrt-clean:
 	rm -f results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
-	rm -f $(STARTWRT_APKS)
+	rm -f $(STARTWRT_APKS) $(STARTWRT_K1_APK)
 	rm -rf $(STARTWRT_DIR)/sdk
 	rm -rf $(STARTWRT_DIR)/web/dist
 	rm -rf $(STARTWRT_OPENWRT)/build_dir $(STARTWRT_OPENWRT)/staging_dir $(STARTWRT_OPENWRT)/tmp $(STARTWRT_OPENWRT)/bin

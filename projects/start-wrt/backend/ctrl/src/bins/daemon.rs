@@ -198,6 +198,7 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::system::apply_remote_access(ctx.clone()).await {
         tracing::error!("Remote access rule apply failed: {e}");
     }
+    crate::dns::own_smartdns_service().await;
     if let Err(e) = crate::dns::heal_smartdns_conf("/etc/config").await {
         tracing::error!("SmartDNS config repair failed: {e}");
     }
@@ -409,10 +410,8 @@ async fn inner_main() -> Result<(), Error> {
             });
         } else {
             // A package's install scripts start the daemon ahead of the boot-time runner.
-            if crate::adopt::is_package_install() {
-                if let Err(e) = crate::migrate::run(std::path::Path::new("/")).await {
-                    tracing::error!("migrate failed: {e}");
-                }
+            if let Err(e) = crate::migrate::run(std::path::Path::new("/")).await {
+                tracing::error!("migrate failed: {e}");
             }
             reconcile_at_boot(&ctx).await;
         }

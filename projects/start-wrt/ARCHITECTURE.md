@@ -149,7 +149,7 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
 | `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
 | `make start-wrt-apk`                            | aarch64 binary → one apk per aarch64 package architecture (`build/build-apk.sh`)   |
-| `make start-wrt-apk-update STARTWRT_REMOTE=…`   | Sideload the router's apk onto stock OpenWrt (`apk add --allow-untrusted`)         |
+| `make start-wrt-update-apk STARTWRT_REMOTE=…`   | Build and install the router's apk on stock OpenWrt or K1 firmware                 |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 
 ### Deployment

@@ -2,7 +2,7 @@
 set -eo pipefail
 
 # Usage: build-apk.sh --pin     writes the SDK pin to build/openwrt-sdk-version
-#        STARTWRT_PREBUILT=<aarch64 binary> STARTWRT_VERSION=<version> \
+#        STARTWRT_PREBUILT=<binary for those architectures> STARTWRT_VERSION=<version> \
 #          STARTWRT_PKGARCHES="<OpenWrt package architectures>" OUT_PREFIX=<path prefix> build-apk.sh
 #        Writes <OUT_PREFIX><architecture>.apk for each architecture.
 #        A relative STARTWRT_PREBUILT is taken from the repo root.
@@ -49,7 +49,7 @@ case "$STARTWRT_PREBUILT" in
 esac
 if [ -z "$STARTWRT_PREBUILT" ] || [ ! -f "$STARTWRT_PREBUILT" ]; then
 	echo "ERROR: STARTWRT_PREBUILT must point at the cross-built startwrt binary" >&2
-	echo "       (make start-wrt-aarch64 builds it)" >&2
+	echo "       (make start-wrt-aarch64 or make start-wrt builds it)" >&2
 	exit 1
 fi
 if [ -z "$STARTWRT_VERSION" ]; then
@@ -131,4 +131,4 @@ for arch in $STARTWRT_PKGARCHES; do
 	cp "${apks[0]}" "$OUT_PREFIX$arch.apk"
 	echo "==> $OUT_PREFIX$arch.apk"
 done
-echo "    Sideload: make start-wrt-apk-update STARTWRT_REMOTE=root@<router>"
+echo "    Sideload: make start-wrt-update-apk STARTWRT_REMOTE=root@<router>"

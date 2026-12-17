@@ -190,9 +190,8 @@ last.
   only to firmware with the serial setup console baked into its read-only
   rootfs (`/rom/usr/sbin/startwrt-serial`). Both the staged and package-built
   images provide it; a stock sideload does not.
-- **SmartDNS service name.** Package-built images and stock sideloads use
-  `/etc/init.d/startwrt-smartdns`. A binary-only deploy on staged firmware
-  uses that image's `/etc/init.d/smartdns`.
+- **SmartDNS service name.** Firmware images and stock sideloads use
+  `/etc/init.d/startwrt-smartdns`.
 
 ### Feed + publishing — deferred
 

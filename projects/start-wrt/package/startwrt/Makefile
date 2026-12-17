@@ -104,6 +104,8 @@ endef
 
 # Shared by the install and removal scripts.
 define STARTWRT_PACKAGES_SH
+# Every Start9 firmware image bakes it into the read-only rootfs.
+firmware=/rom/usr/sbin/startwrt-serial
 keep_list=/lib/upgrade/keep.d/startwrt
 # The postrm runs after the config is removed.
 removing=/tmp/startwrt.removing
@@ -116,12 +118,14 @@ endef
 define Package/startwrt/preinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+$(STARTWRT_PACKAGES_SH)
 # The daemon the upgrade starts migrates before it reconciles; the commit hook starts it after a failed one.
 if [ -n "$$PKG_UPGRADE" ]; then
 	touch /tmp/startwrt.upgrading
 	/etc/init.d/startwrt stop 2>/dev/null
 fi
 # The removal scripts act on a stamped router alone.
+[ -e $$firmware ] && exit 0
 [ -f /etc/config/startwrt ] || touch /etc/config/startwrt
 uci -q get startwrt.install >/dev/null || uci -q set startwrt.install=install
 [ -n "$$(uci -q get startwrt.install.mode)" ] || uci -q set startwrt.install.mode=apk
@@ -138,6 +142,13 @@ define Package/startwrt/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 $(STARTWRT_PACKAGES_SH)
+# StartWRT already manages a firmware image.
+if [ -e $$firmware ]; then
+	/etc/init.d/startwrt restart
+	# Loads the include bytes this transaction replaced behind unchanged links.
+	/etc/init.d/firewall reload 2>/dev/null
+	exit 0
+fi
 # A stock sysupgrade removes the package's keep list with the package.
 added=/etc/startwrt/stock-config/.sysupgrade
 mkdir -p $${added%/*}

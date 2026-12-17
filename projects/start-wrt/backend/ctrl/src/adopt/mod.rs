@@ -364,7 +364,7 @@ pub fn is_image_install() -> bool {
     image_install_under(Path::new("/"))
 }
 
-pub(crate) fn image_install_under(root: &Path) -> bool {
+fn image_install_under(root: &Path) -> bool {
     root.join(IMAGE_SERIAL_CONSOLE).is_file()
 }
 
@@ -896,19 +896,8 @@ async fn take_over(
     }
     pending_includes.apply()?;
 
-    // Best-effort: the stock service may be absent.
-    if Path::new(OWNED_SMARTDNS_INIT).exists() {
-        for arg in ["stop", "disable"] {
-            let _ = crate::run_quiet_async(
-                tokio::process::Command::new("/etc/init.d/smartdns").arg(arg),
-            )
-            .await;
-        }
-        let _ =
-            crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("enable"))
-                .await;
-        // smartdns stays down until the daemon generates its conf.
-    }
+    // smartdns stays down until the daemon generates its conf.
+    crate::dns::own_smartdns_service().await;
     let migrated = match report.first_adopt {
         true => crate::migrate::on_adopt(Path::new("/")).await,
         false => Ok(0),
@@ -2135,6 +2124,12 @@ mod tests {
         .unwrap();
         assert!(read_install(&uci_root).await.unwrap().adopted);
         assert!(state.join(STOCK_CONFIG_DIR).join(STOCK_ADOPTED).exists());
+    }
+
+    #[test]
+    fn the_package_scripts_recognize_firmware_by_the_same_file() {
+        let makefile = include_str!("../../../../package/startwrt/Makefile");
+        assert!(makefile.contains(&format!("firmware=/{IMAGE_SERIAL_CONSOLE}\n")));
     }
 
     #[test]

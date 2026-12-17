@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uciedit::openwrt::NetworkInterface;
 use uciedit::{parse_all, Arena, Configs};
 
-use crate::adopt::{image_install_under, OWNED_SMARTDNS_INIT};
+use crate::adopt::OWNED_SMARTDNS_INIT;
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
 use crate::CtrlContext;
@@ -32,16 +32,19 @@ pub fn is_generated(conf: &str) -> bool {
     conf.starts_with(GENERATED_MARK)
 }
 
-// Binary-only deploys retain the image's SmartDNS init script.
-fn smartdns_init_script_under(root: &Path) -> &'static str {
-    let image_init = root
-        .join("rom")
-        .join(OWNED_SMARTDNS_INIT.trim_start_matches('/'));
-    if image_install_under(root) && !image_init.is_file() {
-        "/etc/init.d/smartdns"
-    } else {
-        OWNED_SMARTDNS_INIT
+const STOCK_SMARTDNS_INIT: &str = "/etc/init.d/smartdns";
+
+/// Leaves StartWRT's SmartDNS service the only one enabled. Best effort.
+pub async fn own_smartdns_service() {
+    if !Path::new(OWNED_SMARTDNS_INIT).exists() {
+        return;
     }
+    for arg in ["stop", "disable"] {
+        let _ = crate::run_quiet_async(tokio::process::Command::new(STOCK_SMARTDNS_INIT).arg(arg))
+            .await;
+    }
+    let _ = crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("enable"))
+        .await;
 }
 
 /// Compute the SmartDNS port for a profile's VLAN tag.
@@ -297,8 +300,9 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
     if groups.is_empty() {
         // Without a bind directive, SmartDNS takes dnsmasq's port 53.
         let _ = tokio::fs::remove_file(SMARTDNS_CONF_PATH).await;
-        let init = smartdns_init_script_under(Path::new("/"));
-        let _ = crate::run_quiet_async(tokio::process::Command::new(init).arg("stop")).await;
+        let _ =
+            crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("stop"))
+                .await;
         return Ok(());
     }
 
@@ -310,8 +314,9 @@ pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Err
 }
 
 pub(crate) async fn restart_smartdns() {
-    let init = smartdns_init_script_under(Path::new("/"));
-    let _ = crate::run_quiet_async(tokio::process::Command::new(init).arg("restart")).await;
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("restart"))
+            .await;
 }
 
 /// Rewrites the SmartDNS config from UCI, restarting SmartDNS only when it differs.
@@ -329,24 +334,6 @@ pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_staged_firmware_uses_its_legacy_smartdns_init() {
-        let package = tempfile::tempdir().unwrap();
-        let packaged_init = "/etc/init.d/startwrt-smartdns";
-        crate::adopt::stage_package(package.path());
-        assert_eq!(smartdns_init_script_under(package.path()), packaged_init);
-
-        let image = tempfile::tempdir().unwrap();
-        let root = image.path();
-        crate::adopt::stage_image(root);
-        assert_eq!(smartdns_init_script_under(root), "/etc/init.d/smartdns");
-
-        let owned = root.join("rom/etc/init.d/startwrt-smartdns");
-        std::fs::create_dir_all(owned.parent().unwrap()).unwrap();
-        std::fs::write(owned, "#!/bin/sh\n").unwrap();
-        assert_eq!(smartdns_init_script_under(root), packaged_init);
-    }
 
     #[test]
     fn test_smartdns_port_for_vlan() {
