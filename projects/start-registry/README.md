@@ -66,11 +66,11 @@ Supplemental keys enter the asset's signature map, not the registry signer direc
 Administrators can update an existing release without re-publishing its images:
 
 ```bash
-start-registry os version edit 0.4.0.5 --security false
+start-registry os version edit 0.4.0.5 --source-version '>=0.4.0'
 start-cli registry os version edit 0.4.0.5 --release-notes '{"en_US":"Updated notes","pl_PL":"Zaktualizowane informacje"}'
 ```
 
-Optional flags are `--release-notes`, `--source-version`, `--git-hash`, and `--security true|false`. Omitted fields remain unchanged, including image assets and authorized signers. Release notes accept plain text or a locale map and replace the complete existing value. The version must already exist. Use `--expected-git-hash <commit>` to reject the edit if the indexed image commit has changed. Mirrors reject this command; edit the upstream registry instead.
+Optional flags are `--release-notes`, `--source-version` and `--git-hash`. Omitted fields remain unchanged, including image assets and authorized signers. Release notes accept plain text or a locale map and replace the complete existing value. The version must already exist. Use `--expected-git-hash <commit>` to reject the edit if the indexed image commit has changed. Mirrors reject this command; edit the upstream registry instead.
 
 ## Binary layout
 
@@ -109,7 +109,7 @@ Configuration is read from CLI flags and a config file (`-c <path>`; default sea
 | `-c, --config <path>`   | config file                                             |
 | `--mirror-of <url>`     | mirror another registry's index (read-only index)       |
 
-Clients synchronize registry metadata through `db.subscribe`: `rpcstream` opt-in uses the shared `/rpc/v2` socket, while ordinary requests retain the deprecated GUID WebSocket continuation, redeemed encrypted at `/rpc/v2/<guid>` or in plaintext at `/ws/rpc/<guid>`. StartOS authenticates and encrypts this shared connection through signed ephemeral DH. Streaming requires encrypted admission and `rpcstream`, with the client's selected URL host configured on the registry. A legacy HTTP 200 response without upgrading, or HTTP 404/405/501, selects signed HTTP polling every 15 minutes; each cycle retries upgrade support. Polls retrieve full package versions/revisions, registry info and the selected OS index through the same cache/trust owners. Authorization, transport and failed encrypted admission errors never downgrade. A subscription's optional `osVersion` selects a lazily shared backward-compatible index view, and its optional `language` a lazily shared view with every translated field resolved to that locale; omitting them retains the canonical format. StartOS maintains package, signer, and OS-update caches independently of open browser sessions. OS releases marked `security` generate notifications on compatible StartOS servers using that registry for updates.
+Clients synchronize registry metadata through `db.subscribe`: `rpcstream` opt-in uses the shared `/rpc/v2` socket, while ordinary requests retain the deprecated GUID WebSocket continuation, redeemed encrypted at `/rpc/v2/<guid>` or in plaintext at `/ws/rpc/<guid>`. StartOS authenticates and encrypts this shared connection through signed ephemeral DH. Streaming requires encrypted admission and `rpcstream`, with the client's selected URL host configured on the registry. A legacy HTTP 200 response without upgrading, or HTTP 404/405/501, selects signed HTTP polling every 15 minutes; each cycle retries upgrade support. Polls retrieve full package versions/revisions, registry info and the selected OS index through the same cache/trust owners. Authorization, transport and failed encrypted admission errors never downgrade. A subscription's optional `osVersion` selects a lazily shared backward-compatible index view, and its optional `language` a lazily shared view with registry and release metadata resolved to that locale. Signed vulnerability specifications retain their complete locale maps. Omitting these parameters retains the canonical format. StartOS maintains package, signer, and OS-update caches independently of open browser sessions. Trusted signed vulnerability specifications generate notifications when they affect an installed package or the running StartOS version.
 
 ## Mirroring another registry
 
