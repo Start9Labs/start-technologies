@@ -731,25 +731,24 @@ fn set_config(
 
     // Add WAN interfaces if still needed
     if let Some(wan_port) = &ethernet.wan_port {
+        let wan_dns = crate::wan::WanDns::read(cfgs);
         if pending_ipv4 {
-            cfgs["network"].append(
-                &NetworkInterface {
-                    device: wan_port.clone(),
-                    proto: InterfaceProto::DHCP,
-                    ..Default::default()
-                },
-                Some(DEFAULT_WAN_INTERFACE),
-            )?;
+            let mut wan = NetworkInterface {
+                device: wan_port.clone(),
+                proto: InterfaceProto::DHCP,
+                ..Default::default()
+            };
+            wan_dns.apply(&mut wan);
+            cfgs["network"].append(&wan, Some(DEFAULT_WAN_INTERFACE))?;
         }
         if pending_ipv6 {
-            cfgs["network"].append(
-                &NetworkInterface {
-                    device: WAN6_DEVICE.to_string(),
-                    proto: InterfaceProto::DHCPV6,
-                    ..Default::default()
-                },
-                Some(DEFAULT_WAN6_INTERFACE),
-            )?;
+            let mut wan6 = NetworkInterface {
+                device: WAN6_DEVICE.to_string(),
+                proto: InterfaceProto::DHCPV6,
+                ..Default::default()
+            };
+            wan_dns.apply(&mut wan6);
+            cfgs["network"].append(&wan6, Some(DEFAULT_WAN6_INTERFACE))?;
         }
     }
 
@@ -1999,6 +1998,53 @@ config interface 'guest'
         }
         assert!(found_wan, "WAN interface should be created");
         assert!(found_wan6, "WAN6 interface should be created");
+    }
+
+    #[tokio::test]
+    async fn set_config_gives_new_wan_interfaces_the_system_dns_mode() {
+        for (system_dns, peerdns) in [
+            (
+                "\nconfig system_dns 'system_dns'\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n",
+                Some("0"),
+            ),
+            ("", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            setup_basic(dir.path());
+            let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+            std::fs::write(dir.path().join("startwrt"), startwrt + system_dns).unwrap();
+            let ctx = TestContext(dir.path().to_path_buf());
+
+            let arena = Arena::new();
+            let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "firewall"])
+                .await
+                .unwrap();
+            let ethernet = Ethernet {
+                wan_ipv6: true,
+                wan_port: Some("eth1".into()),
+                ports: BTreeMap::from(["eth0", "eth1"].map(|port| {
+                    (
+                        port.into(),
+                        Port {
+                            profile: None,
+                            trunk: false,
+                        },
+                    )
+                })),
+            };
+            set_from_config(&ctx, &mut cfgs, &ethernet).unwrap();
+
+            for name in [DEFAULT_WAN_INTERFACE, DEFAULT_WAN6_INTERFACE] {
+                let iface = cfgs["network"]
+                    .sections
+                    .iter()
+                    .find(|s| s.name().as_deref() == Some(name))
+                    .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+                    .unwrap();
+                assert_eq!(iface.peerdns.as_deref(), peerdns, "{name} {system_dns}");
+                assert!(iface.dns.is_empty(), "{name} {system_dns}");
+            }
+        }
     }
 
     #[tokio::test]

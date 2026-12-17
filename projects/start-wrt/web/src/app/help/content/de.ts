@@ -378,14 +378,7 @@ Die für die Außenwelt sichtbare Portnummer. Verwenden Sie „Wie am Gerät“,
 
 ### IPv6-Präfix
 
-Bei SLAAC und DHCPv6 gibt das Präfix die angeforderte Präfixlänge für die Präfixdelegierung an (z. B. /48, /56, /64). Lassen Sie das Feld leer, damit Ihr ISP automatisch entscheidet.
-
-### DNS
-
-DNS (Domain Name System) übersetzt Domänennamen in IP-Adressen.
-
--   **Vom ISP beziehen:** Verwenden Sie die von Ihrem ISP automatisch bereitgestellten DNS-Server.
--   **Benutzerdefiniert:** Geben Sie Ihre eigenen DNS-Server an. Es werden sowohl IPv4- als auch IPv6-Adressen unterstützt.`,
+Bei SLAAC und DHCPv6 gibt das Präfix die angeforderte Präfixlänge für die Präfixdelegierung an (z. B. /48, /56, /64). Lassen Sie das Feld leer, damit Ihr ISP automatisch entscheidet.`,
   '/wan/mac-address': `## WAN – MAC-Adresse
 
 ### MAC-Adresse

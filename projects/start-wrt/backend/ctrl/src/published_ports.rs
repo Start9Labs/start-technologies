@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use imbl_value::Value;
-use ipnet::IpNet;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
@@ -421,17 +420,6 @@ pub(crate) fn validate_mac(s: &str) -> bool {
             .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-fn validate_source(s: &str) -> bool {
-    if let Some((ip_str, prefix_str)) = s.split_once('/') {
-        let Ok(prefix) = prefix_str.parse::<u8>() else {
-            return false;
-        };
-        prefix <= 32 && ip_str.parse::<std::net::Ipv4Addr>().is_ok()
-    } else {
-        s.parse::<std::net::Ipv4Addr>().is_ok()
-    }
-}
-
 fn validate_id(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
@@ -470,7 +458,9 @@ fn validate_inputs(ports: &[PublishedPortInput]) -> Result<(), Error> {
                 ));
             }
         }
-        if port.source != "any" && !validate_source(&port.source) {
+        if port.source != "any"
+            && !crate::utils::parse_rule_network(&port.source).is_some_and(|n| n.addr().is_ipv4())
+        {
             return Err(Error::new(
                 eyre!("invalid source: {}", port.source),
                 ErrorKind::InvalidValue,
@@ -2104,10 +2094,7 @@ fn rule_covers(rule: &FirewallRule, public: &[IpAddr]) -> bool {
     match rule.dest_ip.as_deref().map(str::trim) {
         None | Some("") => rule.family.is_none() || public.iter().any(family_ok),
         Some(dest) => {
-            let Ok(net) = dest
-                .parse::<IpNet>()
-                .or_else(|_| dest.parse::<IpAddr>().map(IpNet::from))
-            else {
+            let Some(net) = crate::utils::parse_rule_network(dest) else {
                 return false;
             };
             public.iter().any(|a| family_ok(a) && net.contains(a))
@@ -4327,6 +4314,16 @@ config rule
             },
             &wan
         ));
+        for (dest_ip, public) in [
+            ("203.0.113.0/024", "203.0.113.7"),
+            ("2001:db8:1::/+48", "2001:db8:1::10"),
+        ] {
+            let rule = FirewallRule {
+                dest_ip: Some(dest_ip.into()),
+                ..base.clone()
+            };
+            assert!(rule_covers(&rule, &[public.parse().unwrap()]), "{dest_ip}");
+        }
     }
 
     #[test]

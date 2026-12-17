@@ -13,8 +13,6 @@ export const DNS_LABELS: Record<DnsMode, string> = {
 
 export const DNS_VALIDATION_ERRORS = {
   required: 'Required',
-  ipv4: 'Enter a valid IPv4 address',
-  ipv6: 'Enter a valid IPv6 address',
   ip: 'Enter a valid IP address',
 }
 
