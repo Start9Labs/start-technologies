@@ -12,6 +12,14 @@ bananapi,bpi-f3)
     ucidef_set_interface_lan 'eth0 wlan0'
     [ -d /sys/class/net/eth1 ] && ucidef_set_interface_wan eth1
     ;;
+spacemit,k1-x)
+    case "$(cat /tmp/sysinfo/model)" in
+    *dc_router*)
+        # List order numbers the LAN ports.
+        ucidef_set_interfaces_lan_wan 'eth0 eth2 eth3 eth4' eth1
+        ;;
+    esac
+    ;;
 esac
 
 board_config_flush

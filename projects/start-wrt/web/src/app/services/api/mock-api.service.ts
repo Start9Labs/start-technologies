@@ -2225,6 +2225,7 @@ export class MockApiService extends ApiService {
       usb_eth0: { present: true, active: true },
       usb_eth1: { present: false, active: false },
     },
+    board_ports: { wan: ['eth0'], lan: ['eth1', 'eth2', 'eth3'] },
   }
 
   async ethernetGet(): Promise<EthernetConfig> {
@@ -2274,6 +2275,7 @@ export class MockApiService extends ApiService {
         ]),
       ),
       usb_ports: this.mockEthernet.usb_ports,
+      board_ports: this.mockEthernet.board_ports,
     }
     const changedPorts = Object.keys(params.ports).join(', ')
     this.logActivity(

@@ -229,6 +229,21 @@ export const BlackoutWindow: z.ZodObject<{
 }).meta({
   id: 'BlackoutWindow',
 })
+
+/**
+ * The board's own wired ports by factory role, in the order its board file lists them.
+ */
+export const BoardPorts: z.ZodObject<{
+  wan: z.ZodArray<z.ZodString>
+  lan: z.ZodArray<z.ZodString>
+}> = /* @__PURE__ */ object({
+  wan: z.array(z.string()),
+  lan: z.array(z.string()),
+}).meta({
+  id: 'BoardPorts',
+  description:
+    "The board's own wired ports by factory role, in the order its board file lists them.",
+})
 export const CheckInitializedRes: z.ZodObject<{ initialized: z.ZodBoolean }> =
   /* @__PURE__ */ object({ initialized: z.boolean() }).meta({
     id: 'CheckInitializedRes',
@@ -2106,6 +2121,7 @@ export const EthernetInfo: z.ZodIntersection<
      * The USB ports among `ports`.
      */
     usb_ports: z.ZodRecord<z.ZodString, typeof UsbPortStatus>
+    board_ports: typeof BoardPorts
   }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
@@ -2130,6 +2146,7 @@ export const EthernetInfo: z.ZodIntersection<
       usb_ports: z.record(z.string(), UsbPortStatus).meta({
         description: 'The USB ports among `ports`.',
       }),
+      board_ports: BoardPorts,
     }),
     object({
       wan_ipv6: z.boolean(),

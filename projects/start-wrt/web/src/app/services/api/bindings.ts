@@ -122,6 +122,11 @@ export type BackupRestoreParamsInput = z.input<
 export type BlackoutSetResult = z.output<typeof schemas.BlackoutSetResult>
 export type BlackoutWindow = z.output<typeof schemas.BlackoutWindow>
 export type BlackoutWindowInput = z.input<typeof schemas.BlackoutWindow>
+
+/**
+ * The board's own wired ports by factory role, in the order its board file lists them.
+ */
+export type BoardPorts = z.output<typeof schemas.BoardPorts>
 export type CheckInitializedRes = z.output<typeof schemas.CheckInitializedRes>
 export type ConfigProblem = z.output<typeof schemas.ConfigProblem>
 

@@ -10,8 +10,11 @@ import {
   UsbPortStatus,
 } from 'src/app/services/api/api.service'
 
+import { portLabel, portRank } from './labels'
+
 export interface EthernetPortView {
   name: string
+  label: string
   usb: UsbPortStatus | null
   profile: ProfileId | null
   profileName: string
@@ -94,11 +97,14 @@ export class EthernetService extends FormService<EthernetPortView[]> {
   }
 
   private toPortViews(ethernet: EthernetConfig): EthernetPortView[] {
+    const board = ethernet.board_ports
+
     return Object.entries(ethernet.ports)
       .map(([name, port]) => {
         const usb = ethernet.usb_ports[name] ?? null
         return {
           name,
+          label: portLabel(name, board),
           usb,
           profile: port.profile,
           profileName: port.trunk
@@ -108,8 +114,10 @@ export class EthernetService extends FormService<EthernetPortView[]> {
           wan: name === ethernet.wan_port,
         }
       })
-      .sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { numeric: true }),
+      .sort(
+        (a, b) =>
+          portRank(a.name, board) - portRank(b.name, board) ||
+          a.label.localeCompare(b.label, undefined, { numeric: true }),
       )
   }
 }
