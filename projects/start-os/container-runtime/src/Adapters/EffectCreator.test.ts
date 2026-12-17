@@ -459,6 +459,27 @@ describe('generated effects RPC boundary', () => {
     expect(ended).toHaveBeenCalled()
   })
 
+  test('clearHealth serializes ids with event scope', async () => {
+    const scoped = makeEffects({ eventId: 'event' })
+    const unscoped = makeEffects({ eventId: null })
+    await expect(scoped.clearHealth({ ids: ['worker-b'] })).resolves.toBeNull()
+    await expect(
+      unscoped.clearHealth({ ids: ['worker-c'] }),
+    ).resolves.toBeNull()
+    expect(requests).toEqual([
+      {
+        id: expect.any(Number),
+        method: 'clear-health',
+        params: { ids: ['worker-b'], eventId: 'event' },
+      },
+      {
+        id: expect.any(Number),
+        method: 'clear-health',
+        params: { ids: ['worker-c'] },
+      },
+    ])
+  })
+
   test('returns nullable IP and variable-length certificate results unchanged', async () => {
     const effects = makeEffects({ eventId: null })
     await expect(effects.getContainerIp({})).resolves.toBeNull()
