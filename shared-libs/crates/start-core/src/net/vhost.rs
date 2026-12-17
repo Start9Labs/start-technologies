@@ -2218,9 +2218,7 @@ where
     }
 }
 
-struct VHostListener<M, A>(
-    TlsListener<A, VHostTlsHandler<M, A>>,
-)
+struct VHostListener<M, A>(TlsListener<A, VHostTlsHandler<M, A>>)
 where
     for<'a> M: HasModel<Model = Model<M>>
         + DbAccessMut<CertStore>
@@ -3591,6 +3589,99 @@ mod upstream_alpn_tests {
         })
         .await
         .unwrap();
+    }
+
+    /// The challenge port of a name served elsewhere answers only its order.
+    #[tokio::test]
+    async fn a_challenge_listener_answers_tls_alpn_for_a_name_it_does_not_serve() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let gateway_id: GatewayId = "lo".parse().unwrap();
+            let info = NetworkInterfaceInfo {
+                ip_info: Some(Arc::new(crate::db::model::public::IpInfo {
+                    subnets: ["127.0.0.1/8".parse::<IpNet>().unwrap()]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            let bind_reqs = Watch::new(VHostBindRequirements::default());
+            let bind_listener = VHostBindListener {
+                ip_info: Watch::new([(gateway_id.clone(), info.clone())].into_iter().collect()),
+                port: addr.port(),
+                bind_reqs: bind_reqs.clone_unseen(),
+                listeners: BTreeMap::from([(
+                    addr,
+                    (
+                        listener,
+                        GatewayInfo {
+                            id: gateway_id,
+                            info,
+                        },
+                    ),
+                )]),
+                retry: None,
+            };
+            let temp = tempfile::tempdir().unwrap();
+            let db = TypedPatchDb::<Database>::load_unchecked(
+                patch_db::PatchDb::open(temp.path().join("db"))
+                    .await
+                    .unwrap(),
+            );
+            let (key, cert) = self_signed_for_loopback();
+            let challenge = crate::net::acme::certified_key(
+                &crate::net::acme::AcmeCert {
+                    key: crate::util::serde::Der64(key),
+                    fullchain: vec![crate::util::serde::Pem(cert.clone())],
+                },
+                &provider(),
+            )
+            .unwrap();
+            let name = InternedString::intern("lan.example.com");
+            let acme_cache: crate::net::acme::AcmeTlsAlpnCache = Arc::new(SyncMutex::new(
+                BTreeMap::from([(name.clone(), (Arc::new(()), Arc::new(challenge)))]),
+            ));
+            let acme = Arc::new(AcmeTlsHandler {
+                db: db.clone(),
+                acme_cache,
+                crypto_provider: provider(),
+                in_progress: Watch::new(BTreeMap::new()),
+                report_failure: None,
+                interfaces: Watch::new(OrdMap::new()),
+            });
+            let server = VHostServer::new(
+                bind_listener,
+                bind_reqs,
+                db,
+                provider(),
+                CertBranding::start_os("loopback"),
+                acme,
+            );
+            server.set_challenge_bind_reqs(VHostBindRequirements {
+                private_ips: BTreeSet::from([addr.ip()]),
+                ..Default::default()
+            });
+            let connect = |alpn: Vec<Vec<u8>>| async move {
+                let mut config = client_config_no_verify(provider()).unwrap();
+                config.alpn_protocols = alpn;
+                let tcp = TcpStream::connect(addr).await.unwrap();
+                TlsConnector::from(Arc::new(config))
+                    .connect(ServerName::try_from("lan.example.com").unwrap(), tcp)
+                    .await
+            };
+            let answered = connect(vec![ACME_TLS_ALPN_NAME.to_vec()]).await.unwrap();
+            let (_, session) = answered.get_ref();
+            assert_eq!(session.alpn_protocol(), Some(ACME_TLS_ALPN_NAME));
+            assert_eq!(
+                session.peer_certificates().unwrap()[0].as_ref(),
+                cert.to_der().unwrap(),
+            );
+            assert!(connect(Vec::new()).await.is_err());
+        })
+        .await
+        .expect("the challenge handshake settles within 10s");
     }
 
     #[tokio::test]

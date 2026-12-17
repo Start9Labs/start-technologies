@@ -2587,28 +2587,62 @@ export const AddPrivateDomainParams: z.ZodObject<{
 }).meta({
   id: 'AddPrivateDomainParams',
 })
-export const AddPublicDomainParams: z.ZodObject<{
-  fqdn: z.ZodString
-  /**
-   * Unset keeps the provider the name already has; a new name uses the root CA.
-   */
-  certProvider: z.ZodDefault<z.ZodNullable<typeof CertProvider>>
-  gateway: typeof GatewayId
-  internalPort: z.ZodInt
-}> = /* @__PURE__ */ object({
-  fqdn: z.string(),
-  /**
-   * Unset keeps the provider the name already has; a new name uses the root CA.
-   */
-  certProvider: CertProvider.nullable()
-    .default(() => null)
-    .meta({
+export const AddPublicDomainParams: z.ZodCodec<
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    acme: z.ZodOptional<z.ZodNullable<typeof CertProvider>>
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: z.ZodOptional<z.ZodNullable<typeof CertProvider>>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>,
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: z.ZodNullable<typeof CertProvider>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    fqdn: z.string(),
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    acme: CertProvider.nullable().optional().meta({
       description:
         'Unset keeps the provider the name already has; a new name uses the root CA.',
     }),
-  gateway: GatewayId,
-  internalPort: z.int(),
-}).meta({
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: CertProvider.nullable().optional().meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+  object({
+    fqdn: z.string(),
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: CertProvider.nullable().meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+).meta({
   id: 'AddPublicDomainParams',
 })
 export const AddReaderParams: z.ZodObject<{
@@ -6025,8 +6059,8 @@ export const PartitionInfo: z.ZodObject<{
 export const PrivateAcmeChecks: z.ZodObject<{
   dns: typeof QueryDnsRes
   /**
-   * Challenge reachability through each gateway with a WAN IP. Null when
-   * the authority's certificate has life left.
+   * Reachability through the gateways assigned to validate this name.
+   * Null while the certificate is outside its renewal window.
    */
   challenge: z.ZodDefault<
     z.ZodNullable<z.ZodRecord<z.ZodString, typeof CheckChallengeRes>>
@@ -6034,8 +6068,8 @@ export const PrivateAcmeChecks: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   dns: QueryDnsRes,
   /**
-   * Challenge reachability through each gateway with a WAN IP. Null when
-   * the authority's certificate has life left.
+   * Reachability through the gateways assigned to validate this name.
+   * Null while the certificate is outside its renewal window.
    */
   challenge: z
     .record(z.string(), CheckChallengeRes)
@@ -6043,7 +6077,7 @@ export const PrivateAcmeChecks: z.ZodObject<{
     .default(() => null)
     .meta({
       description:
-        "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+        'Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.',
     }),
 }).meta({
   id: 'PrivateAcmeChecks',

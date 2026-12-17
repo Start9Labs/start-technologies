@@ -2193,10 +2193,7 @@ mod tests {
         ]);
 
         assign_domain_certificates(&mut targets, &host, &ifaces);
-        assert_eq!(
-            targets[&lan].cert,
-            TargetCert::CachedAcme(provider.clone())
-        );
+        assert_eq!(targets[&lan].cert, TargetCert::CachedAcme(provider.clone()));
 
         targets.remove(&wan);
         assign_domain_certificates(&mut targets, &host, &ifaces);

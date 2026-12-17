@@ -2257,7 +2257,7 @@
             "dns": { "$ref": "#/$defs/QueryDnsRes" },
             "challenge": {
               "default": null,
-              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "description": "Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.",
               "anyOf": [
                 {
                   "type": "object",
@@ -2342,7 +2342,7 @@
         "dns": { "$ref": "#/$defs/QueryDnsRes" },
         "challenge": {
           "default": null,
-          "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+          "description": "Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.",
           "anyOf": [
             {
               "type": "object",
@@ -4587,7 +4587,7 @@
             "dns": { "$ref": "#/$defs/QueryDnsRes" },
             "challenge": {
               "default": null,
-              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "description": "Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.",
               "anyOf": [
                 {
                   "type": "object",
@@ -4749,8 +4749,11 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
+            "acme": {
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            },
             "certProvider": {
-              "default": null,
               "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
               "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
             },
@@ -7017,7 +7020,7 @@
             "dns": { "$ref": "#/$defs/QueryDnsRes" },
             "challenge": {
               "default": null,
-              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "description": "Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.",
               "anyOf": [
                 {
                   "type": "object",
@@ -7144,8 +7147,11 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
+            "acme": {
+              "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+              "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+            },
             "certProvider": {
-              "default": null,
               "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
               "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
             },
@@ -7168,8 +7174,11 @@
       "type": "object",
       "properties": {
         "fqdn": { "type": "string" },
+        "acme": {
+          "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
+          "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
+        },
         "certProvider": {
-          "default": null,
           "description": "Unset keeps the provider the name already has; a new name uses the root CA.",
           "anyOf": [{ "$ref": "#/$defs/CertProvider" }, { "type": "null" }]
         },

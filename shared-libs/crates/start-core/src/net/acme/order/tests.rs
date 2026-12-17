@@ -460,7 +460,10 @@ async fn cached_certificates_keep_working_after_provider_configuration_is_remove
                 .is_some(),
             days > 0
         );
-        assert_eq!(handler.get_cert(&sans(), &issuance).await.is_some(), days > 0);
+        assert_eq!(
+            handler.get_cert(&sans(), &issuance).await.is_some(),
+            days > 0
+        );
         if days == 90 {
             assert!(handler.in_progress.peek(|entries| entries.is_empty()));
         }

@@ -39,9 +39,9 @@ use crate::net::tls::SingleCertResolver;
 use crate::net::utils::ipv6_is_local;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
 use crate::prelude::*;
-use crate::util::{FromStrParser, GeneralGuard};
 use crate::util::serde::{Der64, HandlerExtSerde, Pem};
 use crate::util::sync::{SyncMutex, Watch};
+use crate::util::{FromStrParser, GeneralGuard};
 
 mod order;
 
@@ -49,8 +49,7 @@ pub const ACME_TLS_ALPN_NAME: &[u8] = b"acme-tls/1";
 
 /// Challenge certificates published by in-flight orders.
 /// Each order retires its own entries when it settles or loses its last waiter.
-pub type AcmeTlsAlpnCache =
-    Arc<SyncMutex<BTreeMap<InternedString, (Arc<()>, Arc<CertifiedKey>)>>>;
+pub type AcmeTlsAlpnCache = Arc<SyncMutex<BTreeMap<InternedString, (Arc<()>, Arc<CertifiedKey>)>>>;
 
 type OrderFuture = Shared<BoxFuture<'static, Option<CertifiedKey>>>;
 
@@ -397,7 +396,9 @@ fn admit_order(
         return OrderAdmission::Wait;
     }
     if map.len() >= MAX_ORDER_ENTRIES {
-        map.retain(|_, e| e.pending().is_some() || e.backoff_until.is_some_and(|until| until > now));
+        map.retain(|_, e| {
+            e.pending().is_some() || e.backoff_until.is_some_and(|until| until > now)
+        });
     }
     if renewal || map.contains_key(names) || map.len() < MAX_ORDER_ENTRIES {
         OrderAdmission::Start
@@ -871,7 +872,7 @@ mod admission_tests {
     #[test]
     fn saturated_orders_hold_uncertified_retries_but_admit_renewals() {
         let now = Instant::now();
-        let provider = "letsencrypt".parse().unwrap();
+        let provider: AcmeProvider = "letsencrypt".parse().unwrap();
         let retry = name(MAX_NEW_ORDERS);
         let new = name(MAX_NEW_ORDERS + 1);
         let pending: Vec<OrderFuture> = (0..MAX_NEW_ORDERS)

@@ -2410,10 +2410,15 @@ export class MockApiService extends ApiService implements StartupApiService {
 
   private mockDomainProvider(
     hostPath: string,
-    { fqdn, certProvider }: { fqdn: string; certProvider?: T.CertProvider | null },
+    {
+      fqdn,
+      certProvider,
+    }: { fqdn: string; certProvider?: T.CertProvider | null },
   ): T.CertProvider {
     return (
-      certProvider ?? this.mockData(`${hostPath}/certProviders/${fqdn}`) ?? 'local'
+      certProvider ??
+      this.mockData(`${hostPath}/certProviders/${fqdn}`) ??
+      'local'
     )
   }
 
