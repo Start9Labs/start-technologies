@@ -85,10 +85,6 @@ define Package/startwrt/install
 endef
 
 define Package/startwrt-image/install
-	# OpenWrt applies rootfs-overlay after apk unpacks the config owners.
-	$(INSTALL_DIR) $(1)/rootfs-overlay/etc/config
-	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/firstboot_config/* $(1)/rootfs-overlay/etc/config/
-	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/etc/inittab $(1)/rootfs-overlay/etc/
 	$(foreach include,$(STARTWRT_NFT_INCLUDES),$(INSTALL_DIR) $(1)/usr/share/nftables.d/$(dir $(include)) && $(LN) /$(STARTWRT_NFT_STAGED)/$(include) $(1)/usr/share/nftables.d/$(include);)
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/etc/init.d/startwrt-fdl-reset $(1)/etc/init.d/
@@ -96,6 +92,14 @@ define Package/startwrt-image/install
 	$(INSTALL_BIN) $(STARTWRT_SRC)/backend/files/usr/sbin/startwrt-serial $(1)/usr/sbin/
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt-image $(1)/lib/upgrade/keep.d/
+endef
+
+# Copied over the rootfs at image assembly, after apk unpacks the packages
+# that own these paths.
+define Package/startwrt-image/install-overlay
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/firstboot_config/* $(1)/etc/config/
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/etc/inittab $(1)/etc/
 endef
 
 # Shared by the install and removal scripts.
