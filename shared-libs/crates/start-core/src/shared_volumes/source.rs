@@ -103,6 +103,7 @@ impl SourceDefinition {
     pub(crate) fn cifs(&self) -> Option<Cifs> {
         let SharedVolumeSource::Cifs {
             hostname,
+            port,
             path,
             username,
         } = &self.source
@@ -111,6 +112,7 @@ impl SourceDefinition {
         };
         Some(Cifs {
             hostname: hostname.clone(),
+            port: *port,
             path: path.clone(),
             username: username.clone(),
             password: self.credentials.as_ref().unwrap().password.clone(),
@@ -360,6 +362,7 @@ pub(crate) fn prepare_cifs_source(
 pub(crate) fn cifs_definition(cifs: Cifs) -> (SharedVolumeSource, SharedVolumeCredentials) {
     let Cifs {
         hostname,
+        port,
         path,
         username,
         password,
@@ -367,6 +370,7 @@ pub(crate) fn cifs_definition(cifs: Cifs) -> (SharedVolumeSource, SharedVolumeCr
     (
         SharedVolumeSource::Cifs {
             hostname,
+            port,
             path: Path::new("/").join(path),
             username,
         },

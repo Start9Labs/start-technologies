@@ -611,6 +611,17 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -622,6 +633,17 @@
       "type": "object",
       "properties": {
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": { "default": null, "type": ["string", "null"] }
@@ -695,6 +717,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -794,11 +826,22 @@
           "properties": {
             "id": { "$ref": "#/$defs/BackupTargetId" },
             "hostname": { "type": "string" },
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ],
+              "description": "Required; null selects the default SMB connection."
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
           },
-          "required": ["id", "hostname", "path", "username"],
+          "required": ["id", "hostname", "port", "path", "username"],
           "additionalProperties": true
         },
         "BackupTargetId": {
@@ -810,11 +853,22 @@
       "properties": {
         "id": { "$ref": "#/$defs/BackupTargetId" },
         "hostname": { "type": "string" },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ],
+          "description": "Required; null selects the default SMB connection."
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": { "default": null, "type": ["string", "null"] }
       },
-      "required": ["id", "hostname", "path", "username"],
+      "required": ["id", "hostname", "port", "path", "username"],
       "additionalProperties": true
     },
     "outputSchema": {
@@ -883,6 +937,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -1041,6 +1105,16 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -1388,6 +1462,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -1580,6 +1664,14 @@
           "properties": {
             "id": { "$ref": "#/$defs/BackupTargetId" },
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "description": "Omitted keeps the stored port.",
+              "anyOf": [
+                { "$ref": "#/$defs/CifsPortUpdate" },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": {
@@ -1594,12 +1686,36 @@
         "BackupTargetId": {
           "type": "string",
           "description": "A registered-target identity; migrated CIFS targets retain their existing IDs."
+        },
+        "CifsPortUpdate": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ],
+              "description": "Required; null selects the default SMB connection."
+            }
+          },
+          "required": ["port"],
+          "additionalProperties": true,
+          "description": "An absent update keeps the stored port."
         }
       },
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/BackupTargetId" },
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "description": "Omitted keeps the stored port.",
+          "anyOf": [{ "$ref": "#/$defs/CifsPortUpdate" }, { "type": "null" }]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": {
@@ -9777,6 +9893,16 @@
           "type": "object",
           "properties": {
             "hostname": { "type": "string" },
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": { "default": null, "type": ["string", "null"] }
@@ -9962,6 +10088,16 @@
               "properties": {
                 "kind": { "type": "string", "const": "cifs" },
                 "hostname": { "type": "string" },
+                "port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    { "type": "null" }
+                  ]
+                },
                 "path": { "type": "string" },
                 "username": { "default": "", "type": "string" }
               },
@@ -10123,6 +10259,14 @@
           "properties": {
             "id": { "$ref": "#/$defs/SharedVolumeId" },
             "hostname": { "type": "string" },
+            "port": {
+              "default": null,
+              "description": "Omitted keeps the stored port.",
+              "anyOf": [
+                { "$ref": "#/$defs/CifsPortUpdate" },
+                { "type": "null" }
+              ]
+            },
             "path": { "type": "string" },
             "username": { "type": "string" },
             "password": {
@@ -10137,12 +10281,36 @@
         "SharedVolumeId": {
           "type": "string",
           "description": "A 32-character uppercase base32 volume identity."
+        },
+        "CifsPortUpdate": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                { "type": "null" }
+              ],
+              "description": "Required; null selects the default SMB connection."
+            }
+          },
+          "required": ["port"],
+          "additionalProperties": true,
+          "description": "An absent update keeps the stored port."
         }
       },
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/SharedVolumeId" },
         "hostname": { "type": "string" },
+        "port": {
+          "default": null,
+          "description": "Omitted keeps the stored port.",
+          "anyOf": [{ "$ref": "#/$defs/CifsPortUpdate" }, { "type": "null" }]
+        },
         "path": { "type": "string" },
         "username": { "type": "string" },
         "password": {

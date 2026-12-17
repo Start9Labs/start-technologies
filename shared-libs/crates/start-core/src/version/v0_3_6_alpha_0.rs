@@ -682,6 +682,7 @@ async fn previous_cifs(pg: &sqlx::Pool<sqlx::Postgres>) -> Result<CifsTargets, E
                     hostname: row
                         .try_get("hostname")
                         .with_ctx(|_| (ErrorKind::Database, "hostname"))?,
+                    port: None,
                     path: row
                         .try_get::<String, _>("path")
                         .with_ctx(|_| (ErrorKind::Database, "path"))?

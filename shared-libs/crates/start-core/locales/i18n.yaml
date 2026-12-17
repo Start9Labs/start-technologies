@@ -7016,6 +7016,13 @@ help.arg.chroot-path:
   fr_FR: "Chemin pour l'environnement chroot"
   pl_PL: "Ścieżka środowiska chroot"
 
+help.arg.cifs-default-port:
+  en_US: "Use the default SMB port (445, falling back to 139)"
+  de_DE: "Standard-SMB-Port verwenden (445, Ausweichport 139)"
+  es_ES: "Usar el puerto SMB predeterminado (445, con 139 como alternativa)"
+  fr_FR: "Utiliser le port SMB par défaut (445, 139 en repli)"
+  pl_PL: "Użyj domyślnego portu SMB (445, zapasowo 139)"
+
 help.arg.cifs-hostname:
   en_US: "CIFS server hostname"
   de_DE: "CIFS-Server-Hostname"
@@ -7036,6 +7043,20 @@ help.arg.cifs-path:
   es_ES: "Ruta en el recurso compartido CIFS"
   fr_FR: "Chemin sur le partage CIFS"
   pl_PL: "Ścieżka na udziale CIFS"
+
+help.arg.cifs-port:
+  en_US: "CIFS server port (default 445, falling back to 139)"
+  de_DE: "CIFS-Server-Port (Standard 445, Ausweichport 139)"
+  es_ES: "Puerto del servidor CIFS (predeterminado 445, con 139 como alternativa)"
+  fr_FR: "Port du serveur CIFS (445 par défaut, 139 en repli)"
+  pl_PL: "Port serwera CIFS (domyślnie 445, zapasowo 139)"
+
+help.arg.cifs-update-port:
+  en_US: "New CIFS server port; omit to keep the current one"
+  de_DE: "Neuer CIFS-Server-Port; weglassen, um den aktuellen beizubehalten"
+  es_ES: "Nuevo puerto del servidor CIFS; omítelo para conservar el actual"
+  fr_FR: "Nouveau port du serveur CIFS ; omettez-le pour conserver l'actuel"
+  pl_PL: "Nowy port serwera CIFS; pomiń, aby zachować obecny"
 
 help.arg.cifs-username:
   en_US: "CIFS authentication username"
@@ -9913,11 +9934,11 @@ about.update-db-record:
   pl_PL: "Zaktualizuj rekord bazy danych"
 
 about.update-existing-backup-target:
-  en_US: "Update an existing backup target"
-  de_DE: "Ein vorhandenes Backup-Ziel aktualisieren"
-  es_ES: "Actualizar un objetivo de copia de seguridad existente"
-  fr_FR: "Mettre à jour une cible de sauvegarde existante"
-  pl_PL: "Zaktualizuj istniejący cel kopii zapasowej"
+  en_US: "Replace a CIFS backup target's connection details. Pass --port or --default-port."
+  de_DE: "Die Verbindungsdaten eines CIFS-Backup-Ziels ersetzen. --port oder --default-port angeben."
+  es_ES: "Reemplazar los datos de conexión de un destino de copia de seguridad CIFS. Indica --port o --default-port."
+  fr_FR: "Remplacer les paramètres de connexion d’une cible de sauvegarde CIFS. Indiquez --port ou --default-port."
+  pl_PL: "Zastąp dane połączenia celu kopii zapasowej CIFS. Podaj --port lub --default-port."
 
 about.update-firmware:
   en_US: "Update firmware"

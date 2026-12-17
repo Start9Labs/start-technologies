@@ -977,7 +977,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       this.queueSourceCheck('sharedVolumes', id)
       return id
     },
-    'volumes.update-cifs': async ({ id, hostname, path, username }) => {
+    'volumes.update-cifs': async ({ id, ...cifs }) => {
       await pauseFor(1000)
       const volume: T.SharedVolume | undefined = this.mockData(
         `/sharedVolumes/${id}`,
@@ -990,7 +990,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           path: `/sharedVolumes/${id}`,
           value: {
             ...volume,
-            source: this.mockSource({ kind: 'cifs', hostname, path, username }),
+            source: this.mockUpdatedCifsSource(cifs, volume.source.port),
             ...UNKNOWN_SOURCE,
           },
         },
@@ -1145,7 +1145,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       ])
       return null
     },
-    'backup.target.update-cifs': async ({ id, hostname, path, username }) => {
+    'backup.target.update-cifs': async ({ id, ...cifs }) => {
       await pauseFor(1000)
       const target = this.cifsTarget(id)
       await this.mockRevision<unknown>([
@@ -1154,7 +1154,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           path: `/backupTargets/${id}`,
           value: {
             ...target,
-            source: this.mockSource({ kind: 'cifs', hostname, path, username }),
+            source: this.mockUpdatedCifsSource(cifs, target.source.port),
             ...UNKNOWN_SOURCE,
             startOs: {},
             legacyBackup: false,
@@ -1184,7 +1184,10 @@ export class MockApiService extends ApiService implements StartupApiService {
       return { [id]: this.backupTarget(id)! }
     },
     'backup.target.cifs.update': async params => {
-      await this.rpc.backup.target.updateCifs(params)
+      await this.rpc.backup.target.updateCifs({
+        ...params,
+        port: { port: params.port ?? null },
+      })
       return { [params.id]: this.backupTarget(params.id)! }
     },
     'backup.target.cifs.remove': async params => {
@@ -3089,7 +3092,7 @@ export class MockApiService extends ApiService implements StartupApiService {
   private cifsTarget(id: string) {
     const target = this.backupTarget(id)
     if (target?.source.kind !== 'cifs') throw new Error('CIFS target not found')
-    return target
+    return { ...target, source: target.source }
   }
 
   private mockVolumeNameTaken(name: string, except?: string) {
@@ -3126,6 +3129,17 @@ export class MockApiService extends ApiService implements StartupApiService {
     return candidate
   }
 
+  private mockUpdatedCifsSource(
+    { port, ...cifs }: Omit<Params<'volumes.update-cifs'>, 'id'>,
+    storedPort: number | null | undefined,
+  ) {
+    return this.mockSource({
+      kind: 'cifs',
+      ...cifs,
+      port: port ? port.port : storedPort,
+    })
+  }
+
   private mockSource(
     source: Params<'volumes.create'>['source'],
   ): T.SharedVolumeSource {
@@ -3134,6 +3148,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         return {
           kind: 'cifs',
           hostname: source.hostname,
+          ...(source.port == null ? {} : { port: source.port }),
           path: `/${source.path.replace(/^\/+/, '')}`,
           username: source.username ?? '',
         }
