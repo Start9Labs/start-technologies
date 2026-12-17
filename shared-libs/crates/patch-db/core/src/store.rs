@@ -40,11 +40,34 @@ mod tests;
 struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
-    file_cursor: u64,
-    /// Whether the backup holds committed state the primary file lacks.
-    /// Open restores the backup over the primary, discarding appended revisions.
-    backup_pending: bool,
+    /// The primary's append offset, unavailable while recovery would prefer the backup.
+    append_cursor: Option<u64>,
     _lock: OwnedMutexGuard<()>,
+}
+
+impl FileStorage {
+    async fn refresh_primary(
+        &mut self,
+        revision: &[u8],
+        root: &[u8],
+        retire_backup: impl Future<Output = std::io::Result<()>>,
+    ) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+
+        self.file.set_len(0).await?;
+        self.file.seek(SeekFrom::Start(0)).await?;
+        self.file.write_all(revision).await?;
+        self.file.write_all(root).await?;
+        self.file.flush().await?;
+        self.file.sync_all().await?;
+        let cursor = self.file.stream_position().await?;
+        let retired = match retire_backup.await {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        self.append_cursor = retired.then_some(cursor);
+        Ok(())
+    }
 }
 
 pub struct Store {
@@ -117,14 +140,13 @@ impl Store {
                 }
                 revision += 1;
             }
-            let file_cursor = f.stream_position()?;
+            let append_cursor = Some(f.stream_position()?);
 
             Ok::<_, Error>(Store {
                 storage: Some(FileStorage {
                     path,
                     file: f.map(File::from_std),
-                    file_cursor,
-                    backup_pending: false,
+                    append_cursor,
                     _lock,
                 }),
                 persistent,
@@ -273,21 +295,10 @@ impl Store {
         backup_file.sync_all().await?;
         tokio::fs::rename(&bak_tmp, &bak).await?;
         *committed = true;
-        storage.backup_pending = true;
-
-        storage.file.set_len(0).await?;
-        storage.file.seek(SeekFrom::Start(0)).await?;
-        storage.file.write_all(&revision_cbor).await?;
-        storage.file.write_all(&data_cbor).await?;
-        storage.file.flush().await?;
-        storage.file.sync_all().await?;
-        storage.file_cursor = storage.file.stream_position().await?;
-        storage.backup_pending = false;
-
-        // A leftover backup is recovered on open.
-        let _ = tokio::fs::remove_file(&bak).await;
-
-        Ok(())
+        storage.append_cursor = None;
+        storage
+            .refresh_primary(&revision_cbor, &data_cbor, tokio::fs::remove_file(&bak))
+            .await
     }
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
         self.apply_at(patch, None).await
@@ -352,27 +363,27 @@ impl Store {
         let mut compaction_result = Ok(());
 
         if let Some(storage) = &mut updated.store.storage {
-            let patch_bin = serde_cbor::to_vec(&*patch)?;
-            if updated.store.revision % 4096 == 0 || storage.backup_pending {
-                let mut committed = false;
-                let result = updated.store.compress(&mut committed).await;
-                if committed {
-                    compaction_result = result;
-                } else {
-                    result?;
+            match storage.append_cursor {
+                Some(cursor) if updated.store.revision % 4096 != 0 => {
+                    let patch_bin = serde_cbor::to_vec(&*patch)?;
+                    if storage.file.stream_position().await? != cursor {
+                        storage.file.set_len(cursor).await?;
+                        storage.file.seek(SeekFrom::Start(cursor)).await?;
+                    }
+                    storage.file.write_all(&patch_bin).await?;
+                    storage.file.flush().await?;
+                    storage.file.sync_all().await?;
+                    storage.append_cursor = Some(cursor + patch_bin.len() as u64);
                 }
-            } else {
-                if storage.file.stream_position().await? != storage.file_cursor {
-                    storage.file.set_len(storage.file_cursor).await?;
-                    storage
-                        .file
-                        .seek(SeekFrom::Start(storage.file_cursor))
-                        .await?;
+                _ => {
+                    let mut committed = false;
+                    let result = updated.store.compress(&mut committed).await;
+                    if committed {
+                        compaction_result = result;
+                    } else {
+                        result?;
+                    }
                 }
-                storage.file.write_all(&patch_bin).await?;
-                storage.file.flush().await?;
-                storage.file.sync_all().await?;
-                storage.file_cursor += patch_bin.len() as u64;
             }
         }
         drop(updated.undo.take());
