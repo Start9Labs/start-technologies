@@ -41,14 +41,42 @@ async fn committed_compaction_survives_a_failed_primary_refresh() {
             .unwrap()
     });
     store.put(&ROOT, &2u64).await.unwrap();
+    assert_reopens_at_tip(store, &path).await;
+}
+
+#[tokio::test]
+async fn next_write_replaces_a_backup_that_could_not_be_removed() {
+    let path = unique_db_path("compaction-retirement-error");
+    cleanup_db(&path).await;
+    let mut store = Store::open(&path).await.unwrap();
+    let backup = Path::new(&path).with_extension("bak");
+    tokio::fs::copy(&path, &backup).await.unwrap();
+    let dump = store.dump(&ROOT);
+    let storage = store.storage.as_mut().unwrap();
+    storage.append_cursor = None;
+    storage
+        .refresh_primary(
+            &serde_cbor::to_vec(&dump.id).unwrap(),
+            &serde_cbor::to_vec(&dump.value).unwrap(),
+            std::future::ready(Err(std::io::ErrorKind::PermissionDenied.into())),
+        )
+        .await
+        .unwrap();
+    assert!(backup.exists());
+
+    store.put(&ROOT, &1u64).await.unwrap();
+    assert_reopens_at_tip(store, &path).await;
+}
+
+async fn assert_reopens_at_tip(store: Store, path: &str) {
     let expected = store.dump(&ROOT);
     drop(store);
-    let reopened = Store::open(&path).await.unwrap();
+    let reopened = Store::open(path).await.unwrap();
     let restored = reopened.dump(&ROOT);
     assert_eq!((restored.id, restored.value), (expected.id, expected.value));
 
     drop(reopened);
-    cleanup_db(&path).await;
+    cleanup_db(path).await;
 }
 
 /// Replaces the primary file handle, releasing the old handle's lock first.
@@ -56,8 +84,7 @@ fn reopen_primary(store: &mut Store, open: impl FnOnce() -> std::fs::File) {
     let FileStorage {
         path,
         file,
-        file_cursor,
-        backup_pending,
+        append_cursor,
         _lock,
     } = store.storage.take().unwrap();
     drop(file);
@@ -67,8 +94,7 @@ fn reopen_primary(store: &mut Store, open: impl FnOnce() -> std::fs::File) {
     store.storage = Some(FileStorage {
         path,
         file,
-        file_cursor,
-        backup_pending,
+        append_cursor,
         _lock,
     });
 }
