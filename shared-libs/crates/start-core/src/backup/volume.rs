@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::Utc;
 use clap::Parser;
@@ -46,7 +46,14 @@ enum Owners {
 
 /// Preserves symlinks, hard links, permissions, times, ACLs and xattrs, and owners as requested.
 /// CIFS metadata fidelity is limited by what the mounted source exposes.
-async fn copy_folder(source: &Path, destination: &Path, owners: Owners) -> Result<(), Error> {
+/// Reuse treats matching size and nanosecond mtime as identical contents.
+/// Reuse can retain hard links the source split.
+async fn copy_folder(
+    source: &Path,
+    destination: &Path,
+    owners: Owners,
+    link_dest: Option<&Path>,
+) -> Result<(), Error> {
     let mut contents = source.as_os_str().to_os_string();
     contents.push("/");
     Command::new("rsync")
@@ -55,21 +62,34 @@ async fn copy_folder(source: &Path, destination: &Path, owners: Owners) -> Resul
             Owners::Keep => &[][..],
             Owners::Root => &["--no-owner", "--no-group"][..],
         })
+        .args(link_dest.into_iter().flat_map(|base| {
+            let mut arg = std::ffi::OsString::from("--link-dest=");
+            arg.push(base);
+            ["--modify-window=-1".into(), arg]
+        }))
         .arg("--")
         .arg(contents)
         .arg(destination)
-        .timeout(Some(Duration::from_secs(24 * 60 * 60)))
         .invoke(ErrorKind::Backup)
         .await?;
     Ok(())
 }
 
-async fn stage_copy(data: &Path, source: &Path, owners: Owners) -> Result<String, Error> {
+async fn stage_copy(
+    data: &Path,
+    source: &Path,
+    owners: Owners,
+    previous: Option<&SharedVolumeBackupInfo>,
+) -> Result<String, Error> {
+    let base = match previous.and_then(|info| generation_path(data, info).ok()) {
+        Some(path) if reusable_base(&path).await? => Some(path),
+        _ => None,
+    };
     let generation = Guid::new().to_string();
     let staging = data.join(format!(".{generation}.staging"));
     tokio::fs::create_dir_all(&staging).await?;
     let result = async {
-        copy_folder(source, &staging, owners).await?;
+        copy_folder(source, &staging, owners, base.as_deref()).await?;
         sync_directory(&staging).await?;
         tokio::fs::rename(&staging, data.join(&generation)).await?;
         sync_directory(data).await?;
@@ -90,6 +110,30 @@ fn generation_path(data: &Path, info: &SharedVolumeBackupInfo) -> Result<PathBuf
         )
     })?;
     Ok(data.join(generation.to_string()))
+}
+
+/// A symlink in the base redirects rsync's search for unchanged files.
+async fn reusable_base(base: &Path) -> Result<bool, Error> {
+    match tokio::fs::symlink_metadata(base).await {
+        Ok(metadata) if metadata.is_dir() => (),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let mut pending = vec![base.to_owned()];
+    while let Some(path) = pending.pop() {
+        let mut entries = tokio::fs::read_dir(path).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let file_type = entry.file_type().await?;
+            if file_type.is_symlink() {
+                return Ok(false);
+            }
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(super) async fn measure_backup(
@@ -151,7 +195,13 @@ pub(super) async fn backup_volume(
         } else {
             Owners::Root
         };
-        stage_copy(&backup.shared_volume_data(id), source.path(), owners).await
+        stage_copy(
+            &backup.shared_volume_data(id),
+            source.path(),
+            owners,
+            backup.metadata.shared_volume_backups.get(id),
+        )
+        .await
     }
     .await;
     source.unmount().await?;
@@ -342,7 +392,7 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
     let mut incomplete = IncompleteRestore(Some(path.clone()));
     let result = async {
         source::set_volume_root_permissions(&path).await?;
-        copy_folder(source, &path, Owners::Keep).await?;
+        copy_folder(source, &path, Owners::Keep, None).await?;
         source::set_volume_root_permissions(&path).await?;
         sync_directory(&path).await?;
         // Publication can commit after its caller cancels.
@@ -393,7 +443,7 @@ pub(super) async fn restore_volume<G: GenericMountGuard>(
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use super::*;
 
@@ -551,7 +601,9 @@ mod tests {
             .unwrap();
         std::fs::hard_link(&file, source.join("hard-link")).unwrap();
         symlink("nested/.contents", source.join("symbolic-link")).unwrap();
-        let generation = stage_copy(&data, &source, Owners::Keep).await.unwrap();
+        let generation = stage_copy(&data, &source, Owners::Keep, None)
+            .await
+            .unwrap();
         let destination = generation_path(&data, &info(generation)).unwrap();
         let copied = destination.join("nested/.contents");
         assert_eq!(std::fs::read(&copied).unwrap(), b"complete folder contents");
@@ -574,25 +626,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn later_copies_link_unchanged_files_to_the_saved_generation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let data = fixture.path().join("archive/data");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("unchanged"), b"large media file").unwrap();
+        let changed = source.join("changed");
+        let set_modified = |nanos| {
+            std::fs::File::open(&changed)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::new(1234567890, nanos))
+                .unwrap()
+        };
+        std::fs::write(&changed, b"old contents").unwrap();
+        set_modified(100);
+        std::fs::write(source.join("deleted"), b"removed from source").unwrap();
+        let first = info(
+            stage_copy(&data, &source, Owners::Keep, None)
+                .await
+                .unwrap(),
+        );
+        let first_path = generation_path(&data, &first).unwrap();
+        std::fs::write(&changed, b"new contents").unwrap();
+        set_modified(200);
+        std::fs::remove_file(source.join("deleted")).unwrap();
+        let second = info(
+            stage_copy(&data, &source, Owners::Keep, Some(&first))
+                .await
+                .unwrap(),
+        );
+        let second_path = generation_path(&data, &second).unwrap();
+        let ino = |path: PathBuf| std::fs::metadata(path).unwrap().ino();
+        assert_eq!(
+            ino(second_path.join("unchanged")),
+            ino(first_path.join("unchanged"))
+        );
+        assert_ne!(
+            ino(second_path.join("changed")),
+            ino(first_path.join("changed"))
+        );
+        assert_eq!(
+            std::fs::read(second_path.join("changed")).unwrap(),
+            b"new contents"
+        );
+        assert_eq!(
+            std::fs::read(first_path.join("changed")).unwrap(),
+            b"old contents"
+        );
+        assert!(!second_path.join("deleted").exists());
+        prune_copies(&data, &second).await.unwrap();
+        assert!(!first_path.exists());
+        assert_eq!(
+            std::fs::read(second_path.join("unchanged")).unwrap(),
+            b"large media file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_symlink_in_the_saved_generation_cannot_supply_unchanged_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let outside = fixture.path().join("outside");
+        let data = fixture.path().join("archive/data");
+        let modified = SystemTime::UNIX_EPOCH + Duration::new(1234567890, 100);
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("file"), b"elsewhere").unwrap();
+        std::fs::File::open(outside.join("file"))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        symlink(&outside, source.join("folder")).unwrap();
+        let first = info(
+            stage_copy(&data, &source, Owners::Keep, None)
+                .await
+                .unwrap(),
+        );
+        std::fs::remove_file(source.join("folder")).unwrap();
+        std::fs::create_dir(source.join("folder")).unwrap();
+        std::fs::write(source.join("folder/file"), b"in source").unwrap();
+        std::fs::File::open(source.join("folder/file"))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let second = info(
+            stage_copy(&data, &source, Owners::Keep, Some(&first))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            std::fs::read(generation_path(&data, &second).unwrap().join("folder/file")).unwrap(),
+            b"in source"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_saved_generation_falls_back_to_a_full_copy() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let data = fixture.path().join("archive/data");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("sentinel"), b"contents").unwrap();
+        let missing = info(Guid::new().to_string());
+        let generation = stage_copy(&data, &source, Owners::Keep, Some(&missing))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(data.join(generation).join("sentinel")).unwrap(),
+            b"contents"
+        );
+    }
+
+    #[tokio::test]
     async fn failed_or_unpublished_copy_preserves_the_last_saved_generation() {
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("source");
         let data = fixture.path().join("archive/data");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("sentinel"), b"old successful backup").unwrap();
-        let original = info(stage_copy(&data, &source, Owners::Keep).await.unwrap());
+        let original = info(
+            stage_copy(&data, &source, Owners::Keep, None)
+                .await
+                .unwrap(),
+        );
         let original_file = generation_path(&data, &original).unwrap().join("sentinel");
         assert!(
-            stage_copy(&data, &fixture.path().join("missing-source"), Owners::Keep)
-                .await
-                .is_err()
+            stage_copy(
+                &data,
+                &fixture.path().join("missing-source"),
+                Owners::Keep,
+                Some(&original)
+            )
+            .await
+            .is_err()
         );
         assert_eq!(
             std::fs::read(&original_file).unwrap(),
             b"old successful backup"
         );
         std::fs::write(source.join("sentinel"), b"replacement not published").unwrap();
-        let unpublished = info(stage_copy(&data, &source, Owners::Keep).await.unwrap());
+        let unpublished = info(
+            stage_copy(&data, &source, Owners::Keep, Some(&original))
+                .await
+                .unwrap(),
+        );
         assert_eq!(
             std::fs::read(&original_file).unwrap(),
             b"old successful backup"
@@ -618,10 +796,14 @@ mod tests {
             return;
         };
         let data = root.path().join("data");
-        let generation = stage_copy(&data, &source, Owners::Keep).await.unwrap();
+        let generation = stage_copy(&data, &source, Owners::Keep, None)
+            .await
+            .unwrap();
         let metadata = std::fs::metadata(data.join(generation).join("sentinel")).unwrap();
         assert_eq!((metadata.uid(), metadata.gid()), (1000, 2000));
-        let generation = stage_copy(&data, &source, Owners::Root).await.unwrap();
+        let generation = stage_copy(&data, &source, Owners::Root, None)
+            .await
+            .unwrap();
         let metadata = std::fs::metadata(data.join(generation).join("sentinel")).unwrap();
         assert_eq!(
             (metadata.uid(), metadata.gid()),
@@ -638,7 +820,9 @@ mod tests {
         let fixture = crate::util::btrfs::tests::directory();
         let source = container_owned_source(fixture.path()).unwrap();
         let data = fixture.path().join("data");
-        let generation = stage_copy(&data, &source, Owners::Keep).await.unwrap();
+        let generation = stage_copy(&data, &source, Owners::Keep, None)
+            .await
+            .unwrap();
         let created = restore_local_copy(
             fixture.path(),
             &data.join(generation),
