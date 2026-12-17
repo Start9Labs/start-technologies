@@ -166,6 +166,7 @@ fn gc_retains_after_stop_work_until_the_container_is_confirmed_stopped() {
             crate::shared_volumes::mounts::SharedVolumeMounts::default(),
         ));
         access.register(&package, &table);
+        let registered = Arc::downgrade(&table);
         let retained = table.clone();
         manager.after_stop.mutate(|pending| {
             pending.insert(
@@ -180,7 +181,7 @@ fn gc_retains_after_stop_work_until_the_container_is_confirmed_stopped() {
             ran.peek(|ran| ran.clone()),
             BTreeSet::from([running.clone(), stopped.clone(), unlisted.clone()])
         );
-        assert_eq!(access.live_stages()[&package].len(), 1);
+        assert!(registered.upgrade().is_some());
         access
             .reconcile_grant(
                 &package,
@@ -189,14 +190,37 @@ fn gc_retains_after_stop_work_until_the_container_is_confirmed_stopped() {
             )
             .await
             .unwrap();
-        assert_eq!(access.live_stages()[&package].len(), 1);
+        assert!(registered.upgrade().is_some());
 
         std::fs::remove_file(directory.join("fail-stop")).unwrap();
         manager.gc().await.unwrap();
-        assert!(access.live_stages().is_empty());
+        assert!(registered.upgrade().is_none());
         assert!(!ran.peek(|ran| ran.contains(&*tracked)));
         assert_eq!(manager.after_stop.peek(|pending| pending.len()), 1);
     });
+}
+
+#[tokio::test]
+#[ignore = "requires a StartOS VM with the LXC rootfs"]
+async fn explicit_exit_waits_for_after_stop_and_returns_its_error() {
+    let manager = Arc::new(LxcManager::new());
+    let mut container = manager.create(None, LxcConfig::default()).await.unwrap();
+    let id = (*container.guid).clone();
+    let stopped_id = id.clone();
+    container.run_after_stop(
+        async move {
+            assert!(!lxc_ls(&["--running"]).await.unwrap().contains(&stopped_id));
+            Err(Error::new(
+                eyre!("injected cleanup error"),
+                ErrorKind::Filesystem,
+            ))
+        }
+        .boxed(),
+    );
+    assert!(!manager.after_stop.peek(|pending| pending.contains_key(&id)));
+    let error = container.exit().await.unwrap_err();
+    assert_eq!(error.source.to_string(), "injected cleanup error");
+    assert!(!manager.after_stop.peek(|pending| pending.contains_key(&id)));
 }
 
 fn assert_stop_precedes_destroy(events: &str, container: &str) {

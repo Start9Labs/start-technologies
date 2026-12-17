@@ -487,7 +487,11 @@ impl PersistentContainer {
         let subcontainers = self.subcontainers.clone();
         let shared_volumes = self.shared_volumes.clone();
         let mountpoints = self.mountpoints.clone();
-        let lxc_container = self.lxc_container.take();
+        let mut lxc_container = self.lxc_container.take();
+        if let Some(container) = &mut lxc_container {
+            let mounts = shared_volumes.clone();
+            container.run_after_stop(async move { mounts.lock().await.teardown().await }.boxed());
+        }
         let net_service = self.net_service.take();
         self.destroyed = true;
         Some(async move {
@@ -525,10 +529,9 @@ impl PersistentContainer {
             if let Some(js_mount) = js_mount {
                 errs.handle(js_mount.unmount(true).await);
             }
-            let teardown = async move { shared_volumes.lock().await.teardown().await }.boxed();
             errs.handle(match lxc_container {
-                Some(lxc_container) => lxc_container.exit_then(teardown).await,
-                None => teardown.await,
+                Some(lxc_container) => lxc_container.exit().await,
+                None => shared_volumes.lock().await.teardown().await,
             });
             errs.into_result()
         })

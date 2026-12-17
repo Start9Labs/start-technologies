@@ -122,11 +122,13 @@ impl ValueParserFactory for ContainerId {
     }
 }
 
+type AfterStop = BoxFuture<'static, Result<(), Error>>;
+
 #[derive(Default)]
 pub struct LxcManager {
     containers: Mutex<Vec<Weak<ContainerId>>>,
     /// Retained until garbage collection confirms its container stopped.
-    after_stop: SyncMutex<BTreeMap<ContainerId, BoxFuture<'static, Result<(), Error>>>>,
+    after_stop: SyncMutex<BTreeMap<ContainerId, AfterStop>>,
 }
 
 impl LxcManager {
@@ -260,6 +262,7 @@ pub struct LxcContainer {
     rpc_bind: TmpMountGuard,
     log_mount: Option<ConfinedMount>,
     config: LxcConfig,
+    after_stop: std::sync::Mutex<Option<AfterStop>>,
     exited: bool,
 }
 impl LxcContainer {
@@ -381,6 +384,7 @@ impl LxcContainer {
             guid: Arc::new(ContainerId::try_from(&*guid)?),
             rpc_bind,
             config,
+            after_stop: Default::default(),
             exited: false,
             log_mount,
         };
@@ -554,31 +558,9 @@ impl LxcContainer {
         Ok(String::from_utf8(output.stdout)?)
     }
 
-    /// Runs the work once the container stops.
-    /// After a failed exit, the manager retains it until garbage collection confirms the stop.
-    pub async fn exit_then(
-        self,
-        after_stop: BoxFuture<'static, Result<(), Error>>,
-    ) -> Result<(), Error> {
-        let id = (*self.guid).clone();
-        let manager = self.manager.upgrade();
-        let unowned = match &manager {
-            Some(manager) => {
-                manager
-                    .after_stop
-                    .mutate(|pending| pending.insert(id.clone(), after_stop));
-                None
-            }
-            None => Some(after_stop),
-        };
-        self.exit().await?;
-        match manager
-            .and_then(|manager| manager.after_stop.mutate(|pending| pending.remove(&id)))
-            .or(unowned)
-        {
-            Some(after_stop) => after_stop.await,
-            None => Ok(()),
-        }
+    /// Exit awaits this work. An incomplete exit hands it to GC.
+    pub(crate) fn run_after_stop(&mut self, work: AfterStop) {
+        *self.after_stop.get_mut().unwrap() = Some(work);
     }
 
     #[instrument(skip_all)]
@@ -600,6 +582,9 @@ impl LxcContainer {
             self.exited = true;
         }
 
+        if let Some(work) = self.after_stop.get_mut().unwrap().take() {
+            work.await?;
+        }
         Ok(())
     }
 
@@ -744,6 +729,11 @@ impl Drop for LxcContainer {
             let rootfs = self.rootfs.take();
             let guid = std::mem::take(&mut self.guid);
             if let Some(manager) = self.manager.upgrade() {
+                if let Some(work) = self.after_stop.get_mut().unwrap().take() {
+                    manager
+                        .after_stop
+                        .mutate(|pending| pending.insert((*guid).clone(), work));
+                }
                 tokio::spawn(async move {
                     if let Err(e) = async {
                         let root = confined_fs::Dir::open(rootfs.path())?;
