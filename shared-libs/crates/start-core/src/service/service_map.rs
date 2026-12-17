@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use color_eyre::eyre::eyre;
 use exver::VersionRange;
-use futures::future::{BoxFuture, Fuse};
+use futures::future::BoxFuture;
 use futures::{Future, FutureExt, StreamExt, TryFutureExt, stream};
 use imbl::OrdMap;
 use tokio::io::AsyncSeekExt;
@@ -32,6 +32,7 @@ use crate::service::rpc::{ExitParams, InitKind};
 use crate::service::{LoadDisposition, Service, ServiceRef, get_data_version};
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::status::StatusInfo;
+use crate::util::GeneralBoxedGuard;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
@@ -151,41 +152,39 @@ impl ServiceMap {
         id: &PackageId,
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
-        let mut shutdown_err = Ok(());
         let mut service = self.get_mut(id).await;
+        Self::load_into(ctx, id, &mut service, disposition).await
+    }
+
+    async fn load_into(
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: &mut Option<ServiceRef>,
+        disposition: LoadDisposition,
+    ) -> Result<(), Error> {
+        let mut shutdown_err = Ok(());
         if let Some(service) = service.take() {
             shutdown_err = service.shutdown(None).await;
         }
-        match Service::load(ctx, id, disposition).await {
-            Ok(s) => {
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&None)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
-                *service = s.into();
-            }
+        let (loaded, error) = match Service::load(ctx, id, disposition).await {
+            Ok(loaded) => (loaded, None),
             Err(e) => {
                 tracing::error!("Error loading service: {e}");
                 tracing::debug!("{e:?}");
-                let e = ErrorData::from(e);
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
+                (None, Some(ErrorData::from(e)))
             }
-        }
-        shutdown_err?;
-        Ok(())
+        };
+        ctx.db
+            .mutate(|db| {
+                if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                    pde.as_status_info_mut().as_error_mut().ser(&error)?;
+                }
+                Ok(())
+            })
+            .await
+            .result?;
+        *service = loaded;
+        shutdown_err
     }
 
     #[instrument(skip_all)]
@@ -211,12 +210,6 @@ impl ServiceMap {
         s9pk.validate_and_filter(ctx.s9pk_arch)?;
         validate_progress.complete();
         let commitment = s9pk.as_archive().commitment().await?;
-        let mut installed_path = s9pk_installed_path(&commitment);
-        while tokio::fs::metadata(&installed_path).await.is_ok() {
-            let prev = installed_path.file_stem().unwrap_or_default();
-            installed_path.set_file_name(prev.to_string_lossy().into_owned() + "x.s9pk");
-            // append an x if already exists to avoid reference counting when reinstalling same s9pk
-        }
         let manifest = s9pk.as_manifest().clone();
         let id = manifest.id.clone();
         if id.is_start_os() {
@@ -229,7 +222,13 @@ impl ServiceMap {
             ));
         }
         let developer_key = s9pk.as_archive().signer();
-        let mut service = self.get_mut(&id).await;
+        let service = self.get_mut(&id).await;
+        // A reinstall owns a distinct archive from the version it replaces.
+        let mut installed_path = s9pk_installed_path(&commitment);
+        while tokio::fs::metadata(&installed_path).await.is_ok() {
+            let prev = installed_path.file_stem().unwrap_or_default();
+            installed_path.set_file_name(prev.to_string_lossy().into_owned() + "x.s9pk");
+        }
         if recovery_source.is_some() && service.is_some() {
             return Err(Error::new(
                 eyre!("{}", t!("backup.restore.package-installed", id = &*id)),
@@ -264,16 +263,13 @@ impl ServiceMap {
             crate::volume::InstallBackup::of(&id).begin().await?;
         }
 
-        let installing_s9pk = InstallingS9pkGuard::new(&ctx, &id, s9pk.clone().into_dyn());
+        let mut operation = ServiceOperation::new(
+            service,
+            reload_on_failure(ctx.clone(), id.clone(), op_name),
+            Some(InstallRegistration::new(&ctx, &id, s9pk.clone().into_dyn())),
+        );
 
-        let (cancel_send, cancel_recv) = oneshot::channel();
-        ctx.cancellable_installs
-            .mutate(|c| c.insert(id.clone(), cancel_send));
-
-        let mut reload_guard =
-            ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), op_name, Some(cancel_recv));
-
-        reload_guard
+        operation
             .handle(async {
                 ctx.db
                     .mutate({
@@ -337,7 +333,7 @@ impl ServiceMap {
             .await?;
 
         Ok(async move {
-            let sync_progress_task = reload_guard
+            let sync_progress_task = operation
                 .handle(async {
                     let download_path = s9pk_download_path(&commitment);
 
@@ -391,79 +387,66 @@ impl ServiceMap {
                     Ok::<_, Error>(sync_progress_task)
                 })
                 .await?;
-            Ok(reload_guard
-                .handle_last(async move {
-                    finalization_progress.start();
-                    let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
-                    let mut data_version = get_data_version(&id).await?;
-                    let prev = if let Some(service) = service.take() {
-                        // Snapshot the quiesced tree: the rollback point should be the state
-                        // the user had when they pressed update.
-                        service.quiesce().await?;
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
-                        // A `.const()` re-run can move the data version while the container comes down.
-                        data_version = get_data_version(&id).await?;
-                        let uninit = if let Some(ref data_ver) = data_version {
-                            uninit_target(
-                                data_ver,
-                                service.seed.persistent_container.s9pk.as_manifest(),
-                                s9pk.as_manifest(),
-                            )?
+            Ok(operation
+                .handle_last(move |service| {
+                    async move {
+                        finalization_progress.start();
+                        let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
+                        if let Some(current) = service.as_ref() {
+                            current.quiesce().await?;
+                        }
+                        let backup = crate::volume::InstallBackup::of(&id);
+                        backup.snapshot().await?;
+                        // Quiescing can change the data version.
+                        let data_version = get_data_version(&id).await?;
+                        let cleanup = if let Some(current) = service.take() {
+                            let manifest = current.seed.persistent_container.s9pk.as_manifest();
+                            let uninit = if let Some(ref data_ver) = data_version {
+                                uninit_target(data_ver, manifest, s9pk.as_manifest())?
+                            } else {
+                                ExitParams::target_version(&manifest.version)
+                            };
+                            Some(current.uninstall(uninit, false).await?)
                         } else {
-                            ExitParams::target_version(
-                                &*service.seed.persistent_container.s9pk.as_manifest().version,
-                            )
+                            None
                         };
-                        let cleanup = service.uninstall(uninit, false).await?;
-                        Some(cleanup)
-                    } else {
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
-                        None
-                    };
-                    let new_service = Service::install(
-                        ctx,
-                        s9pk,
-                        &installed_path,
-                        &registry,
-                        if recovery_source.is_some() {
-                            InitKind::Restore
-                        } else if data_version.is_some() {
-                            InitKind::Update
-                        } else {
-                            InitKind::Install
-                        },
-                        recovery_source,
-                        Some(InstallProgressHandles {
-                            finalization_progress,
-                            progress,
-                        }),
-                    )
-                    .await?;
-                    *service = Some(new_service.into());
-                    drop(installing_s9pk);
+                        let new_service = Service::install(
+                            ctx,
+                            s9pk,
+                            &installed_path,
+                            &registry,
+                            if recovery_source.is_some() {
+                                InitKind::Restore
+                            } else if data_version.is_some() {
+                                InitKind::Update
+                            } else {
+                                InitKind::Install
+                            },
+                            recovery_source,
+                            Some(InstallProgressHandles {
+                                finalization_progress,
+                                progress,
+                            }),
+                        )
+                        .await?;
+                        *service = Some(new_service);
+                        if let Some(cleanup) = cleanup {
+                            cleanup.await?;
+                        }
+                        backup.remove().await.log_err();
 
-                    if let Some(cleanup) = prev {
-                        cleanup.await?;
+                        sync_progress_task.await.map_err(|_| {
+                            Error::new(eyre!("progress sync task panicked"), ErrorKind::Unknown)
+                        })??;
+                        Ok(())
                     }
-
-                    crate::volume::InstallBackup::of(&id)
-                        .remove()
-                        .await
-                        .log_err();
-
-                    drop(service);
-
-                    sync_progress_task.await.map_err(|_| {
-                        Error::new(eyre!("progress sync task panicked"), ErrorKind::Unknown)
-                    })??;
-                    Ok(())
+                    .boxed()
                 })
                 .boxed())
         }
         .boxed())
     }
 
-    /// This is ran during the cleanup, so when we are uninstalling the service
     #[instrument(skip_all)]
     pub async fn uninstall(
         &self,
@@ -472,7 +455,7 @@ impl ServiceMap {
         soft: bool,
         force: bool,
     ) -> Result<impl Future<Output = Result<(), Error>> + Send + 'static, Error> {
-        let mut guard = self.get_mut(&id).await;
+        let guard = self.get_mut(&id).await;
         ctx.db
             .mutate(|db| {
                 let entry = db
@@ -480,12 +463,16 @@ impl ServiceMap {
                     .as_package_data_mut()
                     .as_idx_mut(&id)
                     .or_not_found(&id)?;
+                let removing = |manifest| {
+                    Ok(PackageState::Removing(RemovingState {
+                        manifest,
+                        keep_data: soft,
+                    }))
+                };
                 entry.as_state_info_mut().map_mutate(|s| match s {
-                    PackageState::Installed(InstalledState { manifest }) => {
-                        Ok(PackageState::Removing(RemovingState {
-                            manifest,
-                            keep_data: soft,
-                        }))
+                    PackageState::Installed(InstalledState { manifest }) => removing(manifest),
+                    PackageState::Removing(RemovingState { manifest, .. }) if force => {
+                        removing(manifest)
                     }
                     _ => Err(Error::new(
                         eyre!("Package {id} is not installed."),
@@ -495,32 +482,31 @@ impl ServiceMap {
             })
             .await
             .result?;
-        Ok(async move {
-            ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), "Uninstall", None)
-                .handle_last(async move {
-                    if let Some(service) = guard.take() {
-                        let res = service.uninstall(ExitParams::uninstall(), force).await;
-                        drop(guard);
-                        res?.await
+        let operation = ServiceOperation::new(
+            guard,
+            reload_on_failure(ctx.clone(), id.clone(), "Uninstall"),
+            None,
+        );
+        Ok(operation
+            .handle_last(move |service| {
+                async move {
+                    if let Some(service) = service.take() {
+                        service
+                            .uninstall(ExitParams::uninstall(), force)
+                            .await?
+                            .await
+                    } else if force {
+                        super::uninstall::cleanup(&ctx, &id, false).await
                     } else {
-                        if force {
-                            super::uninstall::cleanup(&ctx, &id, false).await?;
-                            Ok(())
-                        } else {
-                            Err(Error::new(
-                                eyre!(
-                                    "service {id} failed to initialize - cannot remove gracefully"
-                                ),
-                                ErrorKind::Uninitialized,
-                            ))
-                        }
+                        Err(Error::new(
+                            eyre!("service {id} failed to initialize - cannot remove gracefully"),
+                            ErrorKind::Uninitialized,
+                        ))
                     }
-                })
-                .await?;
-
-            Ok(())
-        }
-        .or_else(|e: Error| e.wait().map(Err)))
+                }
+                .boxed()
+            })
+            .or_else(|e: Error| e.wait().map(Err)))
     }
 
     pub async fn shutdown_all(&self) -> Result<(), Error> {
@@ -545,85 +531,125 @@ impl ServiceMap {
     }
 }
 
-struct InstallingS9pkGuard {
-    ctx: RpcContext,
-    id: PackageId,
+struct InstallRegistration {
+    cancel: oneshot::Receiver<()>,
+    _cleanup: GeneralBoxedGuard,
 }
-impl InstallingS9pkGuard {
+impl InstallRegistration {
     fn new(ctx: &RpcContext, id: &PackageId, s9pk: S9pk<DynFileSource>) -> Self {
+        let (cancel_send, cancel) = oneshot::channel();
         ctx.installing_s9pks.mutate(|s| s.insert(id.clone(), s9pk));
+        ctx.cancellable_installs
+            .mutate(|c| c.insert(id.clone(), cancel_send));
+        let (ctx, id) = (ctx.clone(), id.clone());
         Self {
-            ctx: ctx.clone(),
-            id: id.clone(),
+            cancel,
+            _cleanup: GeneralBoxedGuard::new(move || {
+                ctx.cancellable_installs.mutate(|c| c.remove(&id));
+                ctx.installing_s9pks.mutate(|s| s.remove(&id));
+            }),
         }
     }
 }
-impl Drop for InstallingS9pkGuard {
-    fn drop(&mut self) {
-        self.ctx.installing_s9pks.mutate(|s| s.remove(&self.id));
-    }
+
+type ServiceSlot = OwnedRwLockWriteGuard<Option<ServiceRef>>;
+type Rollback = Box<dyn FnOnce(Option<Error>, ServiceSlot) -> BoxFuture<'static, ()> + Send>;
+
+struct PendingServiceOperation {
+    slot: ServiceSlot,
+    rollback: Rollback,
+    install: Option<InstallRegistration>,
 }
 
-pub struct ServiceRefReloadCancelGuard(
-    Option<ServiceRefReloadInfo>,
-    Option<Fuse<oneshot::Receiver<()>>>,
-);
-impl Drop for ServiceRefReloadCancelGuard {
+/// Retires install registrations and finishes rollback before releasing the service lock.
+struct ServiceOperation(Option<PendingServiceOperation>);
+impl Drop for ServiceOperation {
     fn drop(&mut self) {
-        if let Some(info) = self.0.take() {
-            tokio::spawn(async move { info.reload(None).await.log_err() });
+        drop(self.start_rollback(None));
+    }
+}
+impl ServiceOperation {
+    fn new(slot: ServiceSlot, rollback: Rollback, install: Option<InstallRegistration>) -> Self {
+        Self(Some(PendingServiceOperation {
+            slot,
+            rollback,
+            install,
+        }))
+    }
+
+    fn pending(&mut self) -> &mut PendingServiceOperation {
+        self.0.as_mut().expect("service operation already finished")
+    }
+
+    fn take_pending(&mut self) -> Option<(ServiceSlot, Rollback)> {
+        let PendingServiceOperation {
+            slot,
+            rollback,
+            install,
+        } = self.0.take()?;
+        drop(install);
+        Some((slot, rollback))
+    }
+
+    async fn cancellable<T>(
+        install: Option<&mut InstallRegistration>,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        if let Some(install) = install {
+            tokio::select! {
+                res = operation => res,
+                _ = &mut install.cancel => Err(Error::new(eyre!("Operation Cancelled"), ErrorKind::Cancelled)),
+            }
+        } else {
+            operation.await
         }
     }
-}
-impl ServiceRefReloadCancelGuard {
-    pub fn new(
-        ctx: RpcContext,
-        id: PackageId,
-        operation: &'static str,
-        cancel: Option<oneshot::Receiver<()>>,
-    ) -> Self {
-        Self(
-            Some(ServiceRefReloadInfo { ctx, id, operation }),
-            cancel.map(|c| c.fuse()),
-        )
+
+    fn start_rollback(&mut self, error: Option<Error>) -> Option<tokio::task::JoinHandle<()>> {
+        let (slot, rollback) = self.take_pending()?;
+        Some(tokio::spawn(rollback(error, slot)))
     }
 
-    pub async fn handle<T>(
+    fn fail(&mut self, error: Error) -> Error {
+        let rollback = self
+            .start_rollback(Some(error.clone_output()))
+            .expect("failed service operation owns its lock");
+        error.with_task(rollback)
+    }
+
+    async fn handle<T>(
         &mut self,
         operation: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        let res = async {
-            if let Some(cancel) = self.1.as_mut() {
-                tokio::select! {
-                    res = operation => res,
-                    _ = cancel => Err(Error::new(eyre!("Operation Cancelled"), ErrorKind::Cancelled)),
-                }
-            } else {
-                operation.await
-            }
-        }.await;
+        Self::cancellable(self.pending().install.as_mut(), operation)
+            .await
+            .map_err(|e| self.fail(e))
+    }
+
+    async fn handle_last<T>(
+        mut self,
+        operation: impl for<'a> FnOnce(&'a mut Option<ServiceRef>) -> BoxFuture<'a, Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let pending = self.pending();
+        let res = Self::cancellable(pending.install.as_mut(), operation(&mut pending.slot)).await;
         match res {
-            Ok(a) => Ok(a),
-            Err(e) => {
-                if let Some(info) = self.0.take() {
-                    let task_e = e.clone_output();
-                    Err(e.with_task(tokio::spawn(async move {
-                        info.reload(Some(task_e)).await.log_err();
-                    })))
-                } else {
-                    Err(e)
-                }
+            Ok(a) => {
+                drop(self.take_pending());
+                Ok(a)
             }
+            Err(e) => Err(self.fail(e)),
         }
     }
-    pub async fn handle_last<T>(
-        mut self,
-        operation: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, Error> {
-        let res = self.handle(operation).await;
-        self.0.take();
-        res
-    }
+}
+
+fn reload_on_failure(ctx: RpcContext, id: PackageId, operation: &'static str) -> Rollback {
+    let info = ServiceRefReloadInfo { ctx, id, operation };
+    Box::new(move |error, mut slot| {
+        async move {
+            info.reload(error, &mut *slot).await.log_err();
+        }
+        .boxed()
+    })
 }
 
 struct ServiceRefReloadInfo {
@@ -632,14 +658,16 @@ struct ServiceRefReloadInfo {
     operation: &'static str,
 }
 impl ServiceRefReloadInfo {
-    async fn reload(self, error: Option<Error>) -> Result<(), Error> {
+    async fn reload(
+        self,
+        error: Option<Error>,
+        service: &mut Option<ServiceRef>,
+    ) -> Result<(), Error> {
         if let Some(error) = error {
             // Rolling back can take minutes, so the notification goes out before it starts.
             self.notify_failure(&error).await.log_err();
         }
-        self.ctx
-            .services
-            .load(&self.ctx, &self.id, LoadDisposition::Undo)
+        ServiceMap::load_into(&self.ctx, &self.id, service, LoadDisposition::Undo)
             .boxed()
             .await
     }
@@ -669,5 +697,127 @@ impl ServiceRefReloadInfo {
             })
             .await
             .result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    type Log = Arc<Mutex<Vec<&'static str>>>;
+
+    fn recording_rollback(log: &Log) -> Rollback {
+        let log = log.clone();
+        Box::new(move |_, slot| {
+            async move {
+                tokio::task::yield_now().await;
+                log.lock().unwrap().push("rollback");
+                drop(slot);
+            }
+            .boxed()
+        })
+    }
+
+    fn next_writer(
+        lock: &Arc<RwLock<Option<ServiceRef>>>,
+        log: &Log,
+    ) -> tokio::task::JoinHandle<()> {
+        let (lock, log) = (lock.clone(), log.clone());
+        tokio::spawn(async move {
+            let _slot = lock.write_owned().await;
+            log.lock().unwrap().push("next operation");
+        })
+    }
+
+    fn recording_registration(
+        cancel: oneshot::Receiver<()>,
+        lock: &Arc<RwLock<Option<ServiceRef>>>,
+        log: &Log,
+    ) -> InstallRegistration {
+        let (lock, log) = (lock.clone(), log.clone());
+        InstallRegistration {
+            cancel,
+            _cleanup: GeneralBoxedGuard::new(move || {
+                assert!(lock.try_write().is_err());
+                log.lock().unwrap().push("deregistered");
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_operation_rolls_back_before_the_next_operation_starts() {
+        let lock = Arc::new(RwLock::new(None));
+        let log = Log::default();
+        let (cancel_send, cancel_recv) = oneshot::channel();
+        let mut operation = ServiceOperation::new(
+            lock.clone().write_owned().await,
+            recording_rollback(&log),
+            Some(recording_registration(cancel_recv, &lock, &log)),
+        );
+        let next = next_writer(&lock, &log);
+        tokio::task::yield_now().await;
+
+        cancel_send.send(()).unwrap();
+        let error = operation
+            .handle(futures::future::pending::<Result<(), Error>>())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        error.wait().await;
+        next.await.unwrap();
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["deregistered", "rollback", "next operation"]
+        );
+    }
+
+    #[tokio::test]
+    async fn abandoned_operation_rolls_back_before_the_next_operation_starts() {
+        for poll_operation in [false, true] {
+            let lock = Arc::new(RwLock::new(None));
+            let log = Log::default();
+            let operation = ServiceOperation::new(
+                lock.clone().write_owned().await,
+                recording_rollback(&log),
+                None,
+            );
+            let next = next_writer(&lock, &log);
+            tokio::task::yield_now().await;
+
+            let finish =
+                operation.handle_last(|_| futures::future::pending::<Result<(), Error>>().boxed());
+            if poll_operation {
+                assert!(finish.now_or_never().is_none());
+            } else {
+                drop(finish);
+            }
+            next.await.unwrap();
+
+            assert_eq!(*log.lock().unwrap(), ["rollback", "next operation"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn finished_operation_deregisters_before_releasing_the_lock() {
+        let lock = Arc::new(RwLock::new(None));
+        let log = Log::default();
+        let (_cancel_send, cancel_recv) = oneshot::channel();
+        let operation = ServiceOperation::new(
+            lock.clone().write_owned().await,
+            recording_rollback(&log),
+            Some(recording_registration(cancel_recv, &lock, &log)),
+        );
+        let next = next_writer(&lock, &log);
+
+        operation
+            .handle_last(|_| async { Ok(()) }.boxed())
+            .await
+            .unwrap();
+        next.await.unwrap();
+
+        assert_eq!(*log.lock().unwrap(), ["deregistered", "next operation"]);
     }
 }

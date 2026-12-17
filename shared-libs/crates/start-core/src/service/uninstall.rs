@@ -2,13 +2,32 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::context::RpcContext;
-use crate::db::model::DatabaseModel;
-use crate::db::model::package::{ManifestPreference, PackageState};
+use crate::db::model::package::{InstalledState, ManifestPreference, PackageState};
+use crate::db::model::{Database, DatabaseModel};
 use crate::net::host::all_hosts;
 use crate::net::service_interface::{HostnameInfo, HostnameMetadata};
 use crate::prelude::*;
 use crate::volume::PKG_VOLUME_DIR;
 use crate::{DATA_DIR, PackageId};
+
+/// Reinstates installed intent without touching the archive, data or grants.
+pub(super) async fn undo_removal(db: &TypedPatchDb<Database>, id: &PackageId) -> Result<(), Error> {
+    db.mutate(|db| {
+        let package = db
+            .as_public_mut()
+            .as_package_data_mut()
+            .as_idx_mut(id)
+            .or_not_found(id)?;
+        package.as_state_info_mut().map_mutate(|state| {
+            Ok(PackageState::Installed(InstalledState {
+                manifest: state.expect_removing()?.manifest.clone(),
+            }))
+        })?;
+        Ok(())
+    })
+    .await
+    .result
+}
 
 pub async fn cleanup(
     ctx: &RpcContext,
@@ -104,7 +123,6 @@ mod tests {
 
     use super::*;
     use crate::account::AccountInfo;
-    use crate::db::model::Database;
     use crate::db::model::package::{PackageDataEntry, RemovingState};
     use crate::s9pk::manifest::Manifest;
     use crate::shared_volumes::{
@@ -112,8 +130,7 @@ mod tests {
     };
     use crate::util::serde::Der64;
 
-    #[test]
-    fn cleanup_after_restart_uses_the_persisted_removal_choice() {
+    fn pending_removal(keep_data: bool) -> (Database, PackageId, SharedVolumeId) {
         let account = AccountInfo::new("test-password", SystemTime::now(), None).unwrap();
         let manifest: Manifest = serde_json::from_value(serde_json::json!({
             "id": "service",
@@ -135,37 +152,43 @@ mod tests {
         let package_id = manifest.id.clone();
         let volume_id = SharedVolumeId::new();
         let mut volume = SharedVolume::new("Photos".into(), SharedVolumeSource::Local);
-        let grant = SharedVolumeGrant { readonly: true };
-        volume.grants.insert(package_id.clone(), grant.clone());
+        volume
+            .grants
+            .insert(package_id.clone(), SharedVolumeGrant { readonly: true });
         let mut database = Database::init(&account, false, None, None).unwrap();
         database
             .public
             .shared_volumes
             .insert(volume_id.clone(), volume);
+        database.public.package_data.0.insert(
+            package_id.clone(),
+            PackageDataEntry {
+                state_info: PackageState::Removing(RemovingState {
+                    manifest,
+                    keep_data,
+                }),
+                s9pk: Path::new("/archive/service.s9pk").into(),
+                status_info: Default::default(),
+                registry: None,
+                developer_key: Der64::new(account.server_identity_key.verifying_key()),
+                last_backup: None,
+                current_dependencies: Default::default(),
+                actions: Default::default(),
+                tasks: Default::default(),
+                hosts: Default::default(),
+                store_exposed_dependents: Default::default(),
+                outbound_gateway: None,
+                outbound_dns: None,
+                plugin: Default::default(),
+            },
+        );
+        (database, package_id, volume_id)
+    }
 
+    #[test]
+    fn cleanup_after_restart_uses_the_persisted_removal_choice() {
         for keep_data in [true, false] {
-            database.public.package_data.0.insert(
-                package_id.clone(),
-                PackageDataEntry {
-                    state_info: PackageState::Removing(RemovingState {
-                        manifest: manifest.clone(),
-                        keep_data,
-                    }),
-                    s9pk: Default::default(),
-                    status_info: Default::default(),
-                    registry: None,
-                    developer_key: Der64::new(account.server_identity_key.verifying_key()),
-                    last_backup: None,
-                    current_dependencies: Default::default(),
-                    actions: Default::default(),
-                    tasks: Default::default(),
-                    hosts: Default::default(),
-                    store_exposed_dependents: Default::default(),
-                    outbound_gateway: None,
-                    outbound_dns: None,
-                    plugin: Default::default(),
-                },
-            );
+            let (database, package_id, volume_id) = pending_removal(keep_data);
             let mut db = DatabaseModel::from(to_value(&database).unwrap());
             let data_to_delete = remove_package_from_db(&mut db, &package_id, false).unwrap();
             assert_eq!(data_to_delete, (!keep_data).then(|| package_id.clone()));
@@ -174,8 +197,28 @@ mod tests {
             let volumes = public.as_shared_volumes().de().unwrap();
             assert_eq!(
                 volumes[&volume_id].grants.get(&package_id),
-                keep_data.then_some(&grant)
+                keep_data.then_some(&SharedVolumeGrant { readonly: true })
             );
         }
+    }
+
+    #[tokio::test]
+    async fn undo_removal_preserves_the_archive_reference_and_grants() {
+        let (database, package_id, volume_id) = pending_removal(false);
+        let archive = database.public.package_data.0[&package_id].s9pk.clone();
+        let db = TypedPatchDb::<Database>::load_unchecked(PatchDb::in_memory());
+        db.put(&patch_db::json_ptr::ROOT, &to_value(&database).unwrap())
+            .await
+            .unwrap();
+
+        undo_removal(&db, &package_id).await.unwrap();
+
+        let snapshot = db.peek().await;
+        let public = snapshot.as_public();
+        let package = public.as_package_data().as_idx(&package_id).unwrap();
+        assert!(package.as_state_info().expect_installed().is_ok());
+        assert_eq!(package.as_s9pk().de().unwrap(), archive);
+        let volumes = public.as_shared_volumes().de().unwrap();
+        assert!(volumes[&volume_id].grants.contains_key(&package_id));
     }
 }
