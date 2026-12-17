@@ -43,6 +43,7 @@ fn binding(ports: &mut AvailablePorts, port: u16, ssl: Option<u16>) -> BindInfo 
                 scheme: None,
                 ssl_scheme: None,
                 suffix: String::new(),
+                subdomain: None,
             },
             interface_type: ServiceInterfaceType::Api,
             preferred_launcher_address: None,
@@ -287,7 +288,6 @@ fn moving_a_shared_listener_refreshes_sibling_domains_without_enabling_them() {
         "public.example".into(),
         PublicDomainConfig {
             gateway: "eth0".parse().unwrap(),
-            acme: None,
         },
     );
     let mut db = database(host, Host::default(), ports);

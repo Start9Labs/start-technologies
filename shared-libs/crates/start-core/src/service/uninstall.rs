@@ -71,6 +71,7 @@ fn remove_package_from_db(
         Ok(())
     })?;
     db.as_private_mut().as_package_stores_mut().remove(id)?;
+    crate::net::host::reconcile_domain_conflicts(db)?;
     for host in all_hosts(db) {
         let host = host?;
         for (_, bind) in host.as_bindings_mut().as_entries_mut()? {

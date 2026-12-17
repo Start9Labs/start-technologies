@@ -10,16 +10,21 @@ use crate::context::{CliContext, RpcContext};
 use crate::db::model::DatabaseModel;
 use crate::hostname::ServerHostname;
 use crate::mcp::{EFFECT, Effect};
-use crate::net::acme::{AcmeProvider, CheckChallengeParams, CheckChallengeRes, check_challenge};
+use crate::net::acme::{
+    CheckChallengeParams, CheckChallengeRes, CheckPrivateDomainParams, PrivateAcmeChecks,
+    check_challenge, check_private_domain,
+};
+use crate::net::certificate::{CertProvider, check_provider_exists};
 use crate::net::dns::QueryDnsRes;
 use crate::net::gateway::{
     CheckDnsParams, CheckPortParams, CheckPortRes, CheckPortV6Res, check_dns, check_port,
     check_port_v6,
 };
 use crate::net::host::binding::{DerivedAddressInfo, set_nonssl_lan_group, set_nonssl_wan_group};
-use crate::net::host::{Host, HostApiKind, all_hosts};
+use crate::net::host::{Host, HostApiKind, all_hosts, reconcile_domain_conflicts};
 use crate::net::service_interface::HostnameMetadata;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
+use crate::net::wildcard;
 use crate::prelude::*;
 use crate::util::serde::{HandlerExtSerde, display_serializable};
 
@@ -30,6 +35,7 @@ pub struct HostAddress {
     pub address: InternedString,
     pub public: Option<PublicDomainConfig>,
     pub private: Option<BTreeSet<GatewayId>>,
+    pub cert_provider: CertProvider,
 }
 
 rpc_toolkit::reflect_ts!(HostAddress);
@@ -37,23 +43,68 @@ rpc_toolkit::reflect_ts!(HostAddress);
 #[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
 pub struct PublicDomainConfig {
     pub gateway: GatewayId,
-    pub acme: Option<AcmeProvider>,
 }
 
 rpc_toolkit::reflect_ts!(PublicDomainConfig);
 rpc_toolkit::ts_export!(PublicDomainConfig, namespaces = [""]);
 
-fn handle_duplicates(db: &mut DatabaseModel) -> Result<(), Error> {
-    let mut domains = BTreeSet::<InternedString>::new();
-    let check_domain = |domains: &mut BTreeSet<InternedString>, domain: InternedString| {
-        if domains.contains(&domain) {
-            return Err(Error::new(
-                eyre!("domain {domain} is already in use"),
-                ErrorKind::InvalidRequest,
-            ));
-        }
-        domains.insert(domain);
-        Ok(())
+/// Rejects a domain another host holds, and the just-added domain where it
+/// overlaps a wildcard host's. A host with nothing enabled gives up a
+/// conflicting domain instead.
+fn handle_duplicates(db: &mut DatabaseModel, added: &InternedString) -> Result<(), Error> {
+    let mut claims = Vec::<(InternedString, bool)>::new();
+    let conflict =
+        |claims: &[(InternedString, bool)], domain: &InternedString, is_wildcard: bool| {
+            claims.iter().find_map(|(held, held_wildcard)| {
+                if held == domain {
+                    Some(Error::new(
+                        eyre!("domain {domain} is already in use"),
+                        ErrorKind::InvalidRequest,
+                    ))
+                } else if held != added && domain != added {
+                    None
+                } else {
+                    let (wild, covered) = if *held_wildcard && wildcard::covers(held, domain) {
+                        (held, domain)
+                    } else if is_wildcard && wildcard::covers(domain, held) {
+                        (domain, held)
+                    } else {
+                        return None;
+                    };
+                    let message = if wild == added {
+                        t!(
+                            "net.host.wildcard-covers-domain",
+                            wildcard = wild,
+                            domain = covered
+                        )
+                    } else {
+                        t!(
+                            "net.host.domain-under-wildcard",
+                            domain = covered,
+                            wildcard = wild
+                        )
+                    };
+                    Some(Error::new(eyre!("{message}"), ErrorKind::InvalidRequest))
+                }
+            })
+        };
+    let overlaps =
+        |claims: &[(InternedString, bool)], domain: &InternedString, is_wildcard: bool| {
+            claims.iter().any(|(held, held_wildcard)| {
+                held == domain
+                    || (*held_wildcard && wildcard::covers(held, domain))
+                    || (is_wildcard && wildcard::covers(domain, held))
+            })
+        };
+    let host_domains = |host: &Model<Host>| -> Result<Vec<InternedString>, Error> {
+        let public = host.as_public_domains().keys()?;
+        let private = host
+            .as_private_domains()
+            .keys()?
+            .into_iter()
+            .filter(|d| !public.contains(d))
+            .collect::<Vec<_>>();
+        Ok(public.into_iter().chain(private).collect())
     };
     let mut not_in_use = Vec::new();
     for host in all_hosts(db) {
@@ -64,31 +115,30 @@ fn handle_duplicates(db: &mut DatabaseModel) -> Result<(), Error> {
             not_in_use.push(host);
             continue;
         }
-        let public = host.as_public_domains().keys()?;
-        for domain in &public {
-            check_domain(&mut domains, domain.clone())?;
-        }
-        for domain in host.as_private_domains().keys()? {
-            if !public.contains(&domain) {
-                check_domain(&mut domains, domain)?;
+        let is_wildcard = host.as_wildcard().de()?;
+        let mut mine = Vec::new();
+        for domain in host_domains(host)? {
+            if let Some(e) = conflict(&claims, &domain, is_wildcard) {
+                return Err(e);
             }
+            mine.push((domain, is_wildcard));
         }
+        claims.extend(mine);
     }
     for host in not_in_use {
+        let is_wildcard = host.as_wildcard().de()?;
         host.as_public_domains_mut()
-            .mutate(|d| Ok(d.retain(|d, _| !domains.contains(d))))?;
+            .mutate(|d| Ok(d.retain(|d, _| !overlaps(&claims, d, is_wildcard))))?;
         host.as_private_domains_mut()
-            .mutate(|d| Ok(d.retain(|d, _| !domains.contains(d))))?;
-
-        let public = host.as_public_domains().keys()?;
-        for domain in &public {
-            check_domain(&mut domains, domain.clone())?;
-        }
-        for domain in host.as_private_domains().keys()? {
-            if !public.contains(&domain) {
-                check_domain(&mut domains, domain)?;
+            .mutate(|d| Ok(d.retain(|d, _| !overlaps(&claims, d, is_wildcard))))?;
+        let mut mine = Vec::new();
+        for domain in host_domains(host)? {
+            if let Some(e) = conflict(&claims, &domain, is_wildcard) {
+                return Err(e);
             }
+            mine.push((domain, is_wildcard));
         }
+        claims.extend(mine);
     }
     Ok(())
 }
@@ -134,7 +184,7 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
                                 .with_metadata(EFFECT, Effect::Destructive.into())
                                 .with_metadata("sync_db", Value::Bool(true))
                                 .with_inherited(|_, a| a)
-                                .no_display()
+                                .with_display_serializable()
                                 .with_about("about.add-private-domain-to-host")
                                 .with_call_remote::<CliContext>(),
                         )
@@ -173,7 +223,7 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
                         "ADDRESS",
                         "VISIBILITY",
                         "PUBLIC GATEWAY",
-                        "ACME PROVIDER",
+                        "CERTIFICATE PROVIDER",
                         "PRIVATE GATEWAYS",
                     ]);
                     for addr in res.iter() {
@@ -187,11 +237,6 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
                             .public
                             .as_ref()
                             .map_or_else(|| "—".to_owned(), |p| p.gateway.to_string());
-                        let acme = addr
-                            .public
-                            .as_ref()
-                            .and_then(|p| p.acme.as_ref())
-                            .map_or_else(|| "—".to_owned(), |a| a.0.to_string());
                         let private_gateways =
                             addr.private.as_ref().filter(|g| !g.is_empty()).map_or_else(
                                 || "—".to_owned(),
@@ -206,7 +251,7 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
                             addr.address,
                             visibility,
                             public_gateway,
-                            acme,
+                            addr.cert_provider,
                             private_gateways,
                         ]);
                     }
@@ -226,8 +271,9 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
 pub struct AddPublicDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
-    #[arg(long, help = "help.arg.acme-provider")]
-    pub acme: Option<AcmeProvider>,
+    #[arg(long, default_value = "local", help = "help.arg.cert-provider")]
+    #[serde(default)]
+    pub cert_provider: CertProvider,
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
     #[arg(help = "help.arg.internal-port")]
@@ -465,43 +511,26 @@ fn configure_public_domain<Kind: HostApiKind>(
 ) -> Result<u16, Error> {
     let AddPublicDomainParams {
         fqdn,
-        acme,
+        cert_provider,
         gateway,
         internal_port,
     } = params;
-    if let Some(acme) = acme {
-        if !db
-            .as_public()
-            .as_server_info()
-            .as_network()
-            .as_acme()
-            .contains_key(acme)?
-        {
-            return Err(Error::new(
-                eyre!(
-                    "unknown acme provider {}, please run acme.init for this provider first",
-                    acme.0
-                ),
-                ErrorKind::InvalidRequest,
-            ));
-        }
-    }
+    check_provider_exists(db, cert_provider)?;
 
     let is_new = !Kind::host_for(inheritance, db)?
         .as_public_domains()
         .keys()?
         .contains(fqdn);
 
-    Kind::host_for(inheritance, db)?
-        .as_public_domains_mut()
-        .insert(
-            fqdn,
-            &PublicDomainConfig {
-                acme: acme.clone(),
-                gateway: gateway.clone(),
-            },
-        )?;
-    handle_duplicates(db)?;
+    let host = Kind::host_for(inheritance, db)?;
+    host.as_public_domains_mut().insert(
+        fqdn,
+        &PublicDomainConfig {
+            gateway: gateway.clone(),
+        },
+    )?;
+    host.set_cert_provider(fqdn, cert_provider)?;
+    handle_duplicates(db, fqdn)?;
     let hostname = ServerHostname::load(db.as_public().as_server_info())?;
     let gateways = db
         .as_public()
@@ -524,6 +553,7 @@ fn configure_public_domain<Kind: HostApiKind>(
     })?;
 
     host.update_addresses(&hostname, &gateways, &available_ports)?;
+    reconcile_domain_conflicts(db)?;
     Ok(ext_port)
 }
 
@@ -541,10 +571,11 @@ pub async fn add_public_domain<Kind: HostApiKind>(
         .result?;
     let AddPublicDomainParams {
         fqdn,
-        acme: authority,
+        cert_provider,
         gateway,
         ..
     } = params;
+    let authority = cert_provider.as_acme();
 
     let ctx2 = ctx.clone();
     let fqdn2 = fqdn.clone();
@@ -626,7 +657,8 @@ pub async fn remove_public_domain<Kind: HostApiKind>(
                 .as_gateways()
                 .de()?;
             let ports = db.as_private().as_available_ports().de()?;
-            Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)
+            Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)?;
+            reconcile_domain_conflicts(db)
         })
         .await
         .result?;
@@ -636,10 +668,14 @@ pub async fn remove_public_domain<Kind: HostApiKind>(
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
 #[group(skip)]
+#[serde(rename_all = "camelCase")]
 pub struct AddPrivateDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
     pub gateway: GatewayId,
+    #[arg(long, default_value = "local", help = "help.arg.cert-provider")]
+    #[serde(default)]
+    pub cert_provider: CertProvider,
 }
 
 rpc_toolkit::reflect_ts!(AddPrivateDomainParams);
@@ -647,14 +683,20 @@ rpc_toolkit::ts_export!(AddPrivateDomainParams, namespaces = [""]);
 
 pub async fn add_private_domain<Kind: HostApiKind>(
     ctx: RpcContext,
-    AddPrivateDomainParams { fqdn, gateway }: AddPrivateDomainParams,
+    AddPrivateDomainParams {
+        fqdn,
+        gateway,
+        cert_provider,
+    }: AddPrivateDomainParams,
     inheritance: Kind::Inheritance,
-) -> Result<bool, Error> {
+) -> Result<AddPrivateDomainRes, Error> {
     let fqdn = InternedString::intern(fqdn.trim_end_matches('.').to_ascii_lowercase());
     ctx.db
         .mutate(|db| {
             let hostname = ServerHostname::load(db.as_public().as_server_info())?;
             hostname.reject_private_domain(&fqdn)?;
+            check_provider_exists(db, &cert_provider)?;
+            Kind::host_for(&inheritance, db)?.set_cert_provider(&fqdn, &cert_provider)?;
             let is_new = !Kind::host_for(&inheritance, db)?
                 .as_private_domains()
                 .de()?
@@ -664,7 +706,7 @@ pub async fn add_private_domain<Kind: HostApiKind>(
                 .as_private_domains_mut()
                 .upsert(&fqdn, || Ok(BTreeSet::new()))?
                 .mutate(|d| Ok(d.insert(gateway.clone())))?;
-            handle_duplicates(db)?;
+            handle_duplicates(db, &fqdn)?;
             let gateways = db
                 .as_public()
                 .as_server_info()
@@ -693,13 +735,51 @@ pub async fn add_private_domain<Kind: HostApiKind>(
                 })?;
                 Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)?;
             }
-            Ok(())
+            reconcile_domain_conflicts(db)
         })
         .await
         .result?;
 
-    check_dns(ctx, CheckDnsParams { gateway, fqdn }).await
+    let (dns, acme) = tokio::join!(
+        check_dns(
+            ctx.clone(),
+            CheckDnsParams {
+                gateway,
+                fqdn: fqdn.clone()
+            }
+        ),
+        async {
+            let Some(acme) = cert_provider.as_acme() else {
+                return Ok(None);
+            };
+            check_private_domain(
+                ctx.clone(),
+                CheckPrivateDomainParams {
+                    fqdn: fqdn.clone(),
+                    acme,
+                },
+            )
+            .await
+            .map(Some)
+        }
+    );
+    Ok(AddPrivateDomainRes {
+        dns: dns?,
+        acme: acme?,
+    })
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct AddPrivateDomainRes {
+    /// Whether the gateway's DNS resolves the domain to this server.
+    pub dns: bool,
+    /// What an ACME authority needs. Null for a provider that is not ACME.
+    pub acme: Option<PrivateAcmeChecks>,
+}
+
+rpc_toolkit::reflect_ts!(AddPrivateDomainRes);
+rpc_toolkit::ts_export!(AddPrivateDomainRes, namespaces = [""]);
 
 pub async fn remove_private_domain<Kind: HostApiKind>(
     ctx: RpcContext,
@@ -722,7 +802,8 @@ pub async fn remove_private_domain<Kind: HostApiKind>(
                 .as_gateways()
                 .de()?;
             let ports = db.as_private().as_available_ports().de()?;
-            Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)
+            Kind::host_for(&inheritance, db)?.update_addresses(&hostname, &gateways, &ports)?;
+            reconcile_domain_conflicts(db)
         })
         .await
         .result?;
@@ -841,7 +922,7 @@ mod test {
             db,
             &AddPublicDomainParams {
                 fqdn: InternedString::intern(FQDN),
-                acme: None,
+                cert_provider: CertProvider::local(),
                 gateway: gw("wg1"),
                 internal_port,
             },
@@ -1138,10 +1219,7 @@ mod test {
         server_host.bindings.insert(80, single(80, None));
         server_host.public_domains.insert(
             InternedString::intern(FQDN),
-            PublicDomainConfig {
-                gateway: gw("wg1"),
-                acme: None,
-            },
+            PublicDomainConfig { gateway: gw("wg1") },
         );
         db.as_public_mut()
             .as_server_info_mut()
@@ -1151,11 +1229,112 @@ mod test {
             .unwrap();
 
         assert!(
-            handle_duplicates(&mut db)
+            handle_duplicates(&mut db, &InternedString::intern(FQDN))
                 .unwrap_err()
                 .to_string()
                 .contains("already in use")
         );
+    }
+
+    fn server_host_with(db: &mut DatabaseModel, enabled: bool, domain: &str) {
+        let mut server_host = Host::default();
+        let mut bind = single(80, None);
+        bind.enabled = enabled;
+        server_host.bindings.insert(80, bind);
+        server_host.public_domains.insert(
+            InternedString::intern(domain),
+            PublicDomainConfig { gateway: gw("wg1") },
+        );
+        db.as_public_mut()
+            .as_server_info_mut()
+            .as_network_mut()
+            .as_host_mut()
+            .ser(&server_host)
+            .unwrap();
+    }
+
+    fn wildcard_host() -> Host {
+        let mut host = Host::default();
+        host.wildcard = true;
+        host.bindings.insert(8080, single(8080, Some(8443)));
+        host
+    }
+
+    #[test]
+    fn a_name_under_a_wildcard_hosts_domain_cannot_be_added_elsewhere() {
+        let mut db = database(wildcard_host());
+        add_domain(&mut db, 8080).unwrap();
+        let sub = format!("a.{FQDN}");
+        server_host_with(&mut db, true, &sub);
+        let err = handle_duplicates(&mut db, &InternedString::intern(&sub)).unwrap_err();
+        assert!(err.to_string().contains(&sub), "{err}");
+    }
+
+    #[test]
+    fn a_wildcard_domain_covering_another_hosts_name_cannot_be_added() {
+        let mut db = database(wildcard_host());
+        server_host_with(&mut db, true, &format!("a.{FQDN}"));
+        let err = add_domain(&mut db, 8080).unwrap_err();
+        assert!(err.to_string().contains(FQDN), "{err}");
+    }
+
+    #[test]
+    fn a_host_with_nothing_enabled_gives_up_a_name_under_a_wildcard() {
+        let mut db = database(wildcard_host());
+        server_host_with(&mut db, false, &format!("a.{FQDN}"));
+        add_domain(&mut db, 8080).unwrap();
+        assert!(
+            db.as_public()
+                .as_server_info()
+                .as_network()
+                .as_host()
+                .as_public_domains()
+                .de()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_wildcard_domain_is_held_off_while_an_enabled_host_holds_a_name_under_it() {
+        let mut db = database(wildcard_host());
+        add_domain(&mut db, 8080).unwrap();
+        let fqdn = InternedString::intern(FQDN);
+        let serves = |db: &mut DatabaseModel| {
+            package_host(db).de().unwrap().bindings[&8080]
+                .addresses
+                .effective
+                .iter()
+                .any(|h| h.hostname == fqdn)
+        };
+        assert!(serves(&mut db));
+
+        let sub = InternedString::intern(format!("a.{FQDN}"));
+        server_host_with(&mut db, true, &sub);
+        reconcile_domain_conflicts(&mut db).unwrap();
+        assert_eq!(
+            package_host(&mut db).as_domain_conflicts().de().unwrap(),
+            std::collections::BTreeMap::from([(fqdn.clone(), BTreeSet::from([sub.clone()]))])
+        );
+        assert!(!serves(&mut db));
+
+        server_host_with(&mut db, false, &sub);
+        reconcile_domain_conflicts(&mut db).unwrap();
+        assert!(
+            package_host(&mut db)
+                .as_domain_conflicts()
+                .de()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(serves(&mut db));
+    }
+
+    #[test]
+    fn a_name_two_labels_down_is_outside_the_wildcard() {
+        let mut db = database(wildcard_host());
+        server_host_with(&mut db, true, &format!("a.b.{FQDN}"));
+        add_domain(&mut db, 8080).unwrap();
     }
 
     fn gw(name: &str) -> GatewayId {

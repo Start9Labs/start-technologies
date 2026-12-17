@@ -1118,4 +1118,9 @@ export default {
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
   1329: 'BIOS',
+  1330: 'Fournisseur de certificats',
+  1331: "Choisissez qui émet les certificats SSL/TLS de ce domaine : l'autorité racine de ce serveur, une autorité de certification ou les certificats que vous avez importés",
+  1332: "Désactivé tant qu'une autre adresse détient un nom sous ce domaine générique. Supprimez ce domaine ou l'autre nom.",
+  1333: "Accès de l'autorité de certification",
+  1334: "valide ce domaine via Internet. Son enregistrement DNS public doit pointer vers l'IP WAN de l'une de vos passerelles, et cette passerelle doit rediriger le port 443 vers ce serveur.",
 } satisfies i18n

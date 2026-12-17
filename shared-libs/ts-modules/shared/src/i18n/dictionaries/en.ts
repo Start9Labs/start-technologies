@@ -1119,4 +1119,9 @@ export const ENGLISH: Record<string, number> = {
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
   'BIOS': 1329,
+  'Certificate provider': 1330,
+  'Select who issues the SSL/TLS certificates for this domain: the root CA of this server, a Certificate Authority, or certificates you imported': 1331,
+  'Off while another address holds a name under this wildcard domain. Remove this domain or the other name.': 1332,
+  'Certificate Authority Access': 1333,
+  'validates this domain over the internet. Its public DNS record must point to the WAN IP of one of your gateways, and that gateway must forward port 443 to this server.': 1334,
 }

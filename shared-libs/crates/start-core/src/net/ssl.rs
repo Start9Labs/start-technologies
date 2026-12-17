@@ -510,31 +510,9 @@ pub fn make_int_cert(
     Ok(cert)
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MaybeWildcard {
-    WithWildcard(String),
-    WithoutWildcard(InternedString),
-}
-impl MaybeWildcard {
-    pub fn as_str(&self) -> &str {
-        match self {
-            MaybeWildcard::WithWildcard(s) => s.as_str(),
-            MaybeWildcard::WithoutWildcard(s) => &**s,
-        }
-    }
-}
-impl std::fmt::Display for MaybeWildcard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MaybeWildcard::WithWildcard(dns) => write!(f, "DNS:{dns},DNS:*.{dns}"),
-            MaybeWildcard::WithoutWildcard(dns) => write!(f, "DNS:{dns}"),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct SANInfo {
-    pub dns: BTreeSet<MaybeWildcard>,
+    pub dns: BTreeSet<InternedString>,
     pub ips: BTreeSet<IpAddr>,
 }
 impl SANInfo {
@@ -545,7 +523,7 @@ impl SANInfo {
             if let Ok(ip) = hostname.parse::<IpAddr>() {
                 ips.insert(ip);
             } else {
-                dns.insert(MaybeWildcard::WithoutWildcard(hostname.clone())); // TODO: wildcards?
+                dns.insert(hostname.clone());
             }
         }
         Self { dns, ips }
@@ -553,7 +531,7 @@ impl SANInfo {
     pub fn x509_extension(&self) -> SubjectAlternativeName {
         let mut san = SubjectAlternativeName::new();
         for h in &self.dns {
-            san.dns(&h.as_str());
+            san.dns(h);
         }
         for ip in &self.ips {
             san.ip(&ip.to_string());
@@ -569,7 +547,7 @@ impl std::fmt::Display for SANInfo {
                 write!(f, ",")?;
             }
             written = true;
-            write!(f, "{dns}")?;
+            write!(f, "DNS:{dns}")?;
         }
         for ip in &self.ips {
             if written {
@@ -608,7 +586,7 @@ pub fn make_leaf_cert(
             .1
             .dns
             .first()
-            .map(MaybeWildcard::as_str)
+            .map(|dns| &**dns)
             .unwrap_or("localhost"),
     )?;
     subject_name_builder.append_entry_by_text("O", &branding.organization)?;
@@ -674,7 +652,7 @@ pub fn make_self_signed(
             .1
             .dns
             .first()
-            .map(MaybeWildcard::as_str)
+            .map(|dns| &**dns)
             .unwrap_or("localhost"),
     )?;
     subject_name_builder.append_entry_by_text("O", &branding.organization)?;

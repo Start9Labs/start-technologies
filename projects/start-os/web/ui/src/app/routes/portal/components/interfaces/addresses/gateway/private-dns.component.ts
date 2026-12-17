@@ -1,17 +1,43 @@
-import { Component, inject, signal } from '@angular/core'
+import { Component, computed, inject, signal } from '@angular/core'
 import { ErrorService, i18nPipe } from '@start9labs/shared'
-import { utils } from '@start9labs/start-core'
+import { T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiDialogContext, TuiIcon, TuiLoader } from '@taiga-ui/core'
 import { TuiButtonLoading } from '@taiga-ui/kit'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
+import { PatchDB } from 'patch-db-client'
+import { firstValueFrom } from 'rxjs'
 import { TableComponent } from 'src/app/routes/portal/components/table.component'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
+import { DataModel } from 'src/app/services/patch-db/data-model'
+import { toAuthorityName } from 'src/app/utils/acme'
 import { DnsGateway } from './domain-validation.component'
 
 export type PrivateDnsValidationData = {
   gateway: DnsGateway
   fqdn: string
-  initialResults?: { configured: boolean }
+  // The domain's ACME authority, which validates it over the internet.
+  acme: T.AcmeProvider | null
+  initialResults?: {
+    configured: boolean
+    acme: T.PrivateAcmeChecks | null
+  }
+}
+
+/**
+ * Whether an authority can validate a private domain: its certificate has
+ * life left, or public DNS names the WAN IP of a gateway that forwards the
+ * challenge port.
+ */
+export function privateAcmePass(
+  checks: T.PrivateAcmeChecks | null,
+  gateways: Record<string, T.NetworkInterfaceInfo>,
+): boolean {
+  if (!checks) return false
+  if (!checks.challenge) return true
+  return Object.entries(checks.challenge).some(([id, res]) => {
+    const wanIp = gateways[id]?.ipInfo?.wanIp
+    return !!wanIp && checks.dns.ipv4 === wanIp && !!res.port?.openExternally
+  })
 }
 
 @Component({
@@ -102,19 +128,49 @@ export type PrivateDnsValidationData = {
       </div>
     </div>
 
+    @if (context.data.acme; as acme) {
+      <h2>{{ 'Certificate Authority Access' | i18n }}</h2>
+      <p>
+        {{ authorityName(acme) }}
+        {{
+          'validates this domain over the internet. Its public DNS record must point to the WAN IP of one of your gateways, and that gateway must forward port 443 to this server.'
+            | i18n
+        }}
+      </p>
+      <p class="acme-result">
+        @if (acmeLoading()) {
+          <tui-loader size="s" />
+        } @else if (acmePass() === true) {
+          <tui-icon class="g-positive" icon="@tui.check" />
+        } @else if (acmePass() === false) {
+          <tui-icon class="g-negative" icon="@tui.x" />
+        } @else {
+          <tui-icon class="g-secondary" icon="@tui.minus" />
+        }
+        <button
+          tuiButton
+          size="s"
+          [loading]="acmeLoading()"
+          (click)="testAcme(acme)"
+        >
+          {{ 'Test' | i18n }}
+        </button>
+      </p>
+    }
+
     @if (!isManualMode) {
       <footer class="g-buttons padding-top">
         <button
           tuiButton
           appearance="flat"
-          [disabled]="pass() === true"
+          [disabled]="allPass()"
           (click)="context.completeWith()"
         >
           {{ 'Later' | i18n }}
         </button>
         <button
           tuiButton
-          [disabled]="pass() !== true"
+          [disabled]="!allPass()"
           (click)="context.completeWith()"
         >
           {{ 'Done' | i18n }}
@@ -138,6 +194,12 @@ export type PrivateDnsValidationData = {
 
     .status {
       width: 3.2rem;
+    }
+
+    .acme-result {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
     }
 
     .padding-top {
@@ -213,6 +275,7 @@ export type PrivateDnsValidationData = {
 export class PrivateDnsValidationComponent {
   private readonly errorService = inject(ErrorService)
   private readonly api = inject(ApiService)
+  private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
 
   readonly context =
     injectContext<TuiDialogContext<void, PrivateDnsValidationData>>()
@@ -230,13 +293,50 @@ export class PrivateDnsValidationComponent {
   readonly loading = signal(false)
   readonly pass = signal<boolean | undefined>(undefined)
 
+  readonly acmeLoading = signal(false)
+  readonly acmePass = signal<boolean | undefined>(undefined)
+  readonly allPass = computed(
+    () =>
+      this.pass() === true &&
+      (!this.context.data.acme || this.acmePass() === true),
+  )
+
   readonly isManualMode = !this.context.data.initialResults
+
+  readonly authorityName = toAuthorityName
 
   constructor() {
     const initial = this.context.data.initialResults
     if (initial) {
       this.pass.set(initial.configured)
+      if (this.context.data.acme) {
+        this.setAcmePass(initial.acme)
+      }
     }
+  }
+
+  async testAcme(acme: T.AcmeProvider) {
+    this.acmeLoading.set(true)
+
+    try {
+      this.setAcmePass(
+        await this.api.rpc.net.acme.checkPrivateDomain({
+          fqdn: this.context.data.fqdn,
+          acme,
+        }),
+      )
+    } catch (e) {
+      this.errorService.handleError(e)
+    } finally {
+      this.acmeLoading.set(false)
+    }
+  }
+
+  private async setAcmePass(checks: T.PrivateAcmeChecks | null) {
+    const network = await firstValueFrom(
+      this.patch.watch$('serverInfo', 'network'),
+    )
+    this.acmePass.set(privateAcmePass(checks, network.gateways))
   }
 
   async testDns() {

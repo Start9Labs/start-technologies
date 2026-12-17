@@ -252,6 +252,7 @@ sdk.createInterface(effects, {
   path: '/some/path/', // URL path
   query: {}, // URL query params
   preferredLauncherAddress: null, // Address Open UI should prefer (see below)
+  subdomain: null, // Subdomain of a wildcard host's domains (see below)
 })
 ```
 
@@ -267,9 +268,54 @@ sdk.createInterface(effects, {
 | `path`                     | `string`                                                   | URL path appended to the base address (e.g., `'/admin/'`).                                                                                                                                                          |
 | `query`                    | `object`                                                   | URL query parameters as key-value pairs (e.g., `{ network: 'mainnet' }`). Not for credentials — show a connection string that carries one from an action instead.                                                   |
 | `preferredLauncherAddress` | `string` \| `null` \| _omitted_                            | The URL of the address StartOS's **Open UI** control should prefer for this interface. See [Nominating an Address to Open](#nominating-an-address-to-open).                                                         |
+| `subdomain`                | `string` \| `null` \| _omitted_                            | A subdomain prefixed to the host's domain names, such as `app` for `app.example.com`. Requires a wildcard host. See [Wildcard Hosts and Subdomains](#wildcard-hosts-and-subdomains).                                |
 
 > [!TIP]
 > The `id` you assign to an interface is what you use in `main.ts` to retrieve hostnames for it. Interfaces are reached through their **host**: `sdk.host.getOwn(effects, hostId)` returns the host, and the interface lives at `host.bindings[internalPort].interfaces[id]`. See [Main](./main.md#getting-hostnames) for details.
+
+## Wildcard Hosts and Subdomains
+
+Some services answer at more than one name: a per-app subdomain, a separate origin for user content, or one site per user. Pass `wildcard: true` when creating the host, and every name one label below each of its domains routes to it:
+
+```typescript
+const multi = sdk.MultiHost.of(effects, 'main', { wildcard: true })
+const origin = await multi.bindPort(8080, { protocol: 'http' })
+
+const ui = sdk.createInterface(effects, {
+  name: i18n('Web UI'),
+  id: 'ui',
+  description: i18n('The web interface'),
+  type: 'ui',
+  masked: false,
+  schemeOverride: null,
+  username: null,
+  path: '',
+  query: {},
+})
+
+const files = sdk.createInterface(effects, {
+  name: i18n('File Sharing'),
+  id: 'files',
+  description: i18n('Where shared files are served'),
+  type: 'ui',
+  masked: false,
+  schemeOverride: null,
+  username: null,
+  path: '',
+  query: {},
+  subdomain: 'files',
+})
+
+return [await origin.export([ui, files])]
+```
+
+With the domain `example.com` added to this host, `example.com`, `files.example.com` and any other `<name>.example.com` all reach port 8080. Your service tells them apart by the `Host` header, or by SNI if it serves its own TLS. A wildcard covers one label, matching what a `*.example.com` certificate covers: `a.b.example.com` does not route to the host.
+
+- **Certificates are issued per name.** On a domain using a Let's Encrypt provider, StartOS obtains a certificate for each name the first time someone connects to it. The user needs a wildcard DNS record (`*.example.com`) pointing where the domain points.
+- **No other host may hold a name under a wildcard host's domain.** StartOS refuses to add `files.example.com` to another host while this one holds `example.com`.
+- **A subdomain exists only at domains.** IP addresses, the `.local` name and the container bridge name reach the host without the subdomain, so an interface with a `subdomain` omits them. Its URLs exist only once the user adds a public or private domain to the host.
+
+`subdomain` is a dot-separated run of lowercase letters, digits and hyphens. Exporting an interface with a `subdomain` on a host without `wildcard: true` fails.
 
 ## Nominating an Address to Open
 

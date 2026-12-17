@@ -11,6 +11,7 @@ const addressInfo: AddressInfo = {
   scheme: 'http',
   sslScheme: 'https',
   suffix: '/app?from=startos',
+  subdomain: null,
 }
 
 function hostname(
@@ -43,6 +44,7 @@ function hostWith(
     disabled: options.disabled ?? [],
     guaWan: [],
     lanEnabled: [],
+    heldOff: [],
     available,
   }
   const bindInfo = {
@@ -63,6 +65,9 @@ function hostWith(
     bindingRanges: {},
     publicDomains: {},
     privateDomains: {},
+    certProviders: {},
+    wildcard: false,
+    domainConflicts: {},
     portForwards: [],
   } as Host
   return host

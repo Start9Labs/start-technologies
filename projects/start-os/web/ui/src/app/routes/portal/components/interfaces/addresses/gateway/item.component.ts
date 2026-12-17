@@ -22,7 +22,7 @@ import { DomainHealthService } from './domain-health.service'
           tuiSwitch
           size="s"
           [showIcons]="false"
-          [disabled]="toggling()"
+          [disabled]="toggling() || !!address.conflicts.length"
           [ngModel]="address.enabled"
           (ngModelChange)="onToggleEnabled()"
         />
@@ -117,6 +117,18 @@ import { DomainHealthService } from './domain-health.service'
                 {{ address.url }}
               }
             </span>
+          }
+          @if (address.conflicts.length) {
+            <tui-icon
+              class="g-warning"
+              icon="@tui.triangle-alert"
+              [tuiTooltip]="
+                ('Off while another address holds a name under this wildcard domain. Remove this domain or the other name.'
+                  | i18n) +
+                ' ' +
+                address.conflicts.join(', ')
+              "
+            />
           }
           @if (address.allIpsDisabled) {
             <tui-icon
@@ -291,13 +303,18 @@ export class GatewayItemComponent {
   readonly transportLabel = utils.transportLabel
   readonly urlParts = computed(() => {
     const { url, hostnameInfo } = this.address()
-    const { hostname } = hostnameInfo
-    const idx = url.indexOf(hostname)
-    if (idx === -1) return null
+    const found = url.indexOf(hostnameInfo.hostname)
+    if (found === -1) return null
+    // An interface subdomain prefixes the name.
+    const idx =
+      url[found - 1] === '.'
+        ? Math.max(url.lastIndexOf('/', found), url.lastIndexOf('@', found)) + 1
+        : found
+    const end = found + hostnameInfo.hostname.length
     return {
       prefix: url.slice(0, idx),
-      hostname,
-      suffix: url.slice(idx + hostname.length),
+      hostname: url.slice(idx, end),
+      suffix: url.slice(end),
     }
   })
 

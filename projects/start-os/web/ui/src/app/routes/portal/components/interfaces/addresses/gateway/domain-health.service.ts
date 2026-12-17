@@ -23,7 +23,11 @@ import {
   DomainValidationData,
 } from './domain-validation.component'
 import { PORT_FORWARD_VALIDATION } from './port-forward.component'
-import { PRIVATE_DNS_VALIDATION } from './private-dns.component'
+import {
+  PRIVATE_DNS_VALIDATION,
+  PrivateDnsValidationData,
+  privateAcmePass,
+} from './private-dns.component'
 
 // The service context an address check runs in. `packageId`/`addSsl` make the
 // Address Requirements modal status-aware (an empty `packageId` has no service
@@ -137,7 +141,11 @@ export class DomainHealthService {
             ctx,
           )
         } else if (kind === 'private-domain') {
-          await this.checkPrivateDomain(gatewayId, addr.hostnameInfo.hostname)
+          await this.checkPrivateDomain(
+            gatewayId,
+            addr.hostnameInfo.hostname,
+            addr.acme,
+          )
         } else if (
           kind === 'ipv4' &&
           addr.access === 'public' &&
@@ -262,21 +270,39 @@ export class DomainHealthService {
   async checkPrivateDomain(
     gatewayId: string,
     fqdn: string,
-    prefetchedConfigured?: boolean,
+    acme: T.AcmeProvider | null,
+    prefetched?: T.AddPrivateDomainRes,
   ): Promise<void> {
     try {
       const gateway = await this.getGatewayData(gatewayId)
       if (!gateway) return
 
-      const configured =
-        prefetchedConfigured ??
-        (await this.api.rpc.net.gateway
-          .checkDns({ gateway: gatewayId, fqdn })
-          .catch(() => false))
+      const [configured, acmeChecks] = await Promise.all([
+        prefetched?.dns ??
+          this.api.rpc.net.gateway
+            .checkDns({ gateway: gatewayId, fqdn })
+            .catch(() => false),
+        prefetched
+          ? prefetched.acme
+          : acme
+            ? this.api.rpc.net.acme
+                .checkPrivateDomain({ fqdn, acme })
+                .catch((): null => null)
+            : null,
+      ])
 
-      if (!configured) {
+      const network = await firstValueFrom(
+        this.patch.watch$('serverInfo', 'network'),
+      )
+      const acmeOk = !acme || privateAcmePass(acmeChecks, network.gateways)
+
+      if (!configured || !acmeOk) {
         setTimeout(
-          () => this.openPrivateDomainModal(gateway, fqdn, { configured }),
+          () =>
+            this.openPrivateDomainModal(gateway, fqdn, acme, {
+              configured,
+              acme: acmeChecks,
+            }),
           250,
         )
       }
@@ -375,12 +401,16 @@ export class DomainHealthService {
     }
   }
 
-  async showPrivateDomainSetup(gatewayId: string, fqdn: string): Promise<void> {
+  async showPrivateDomainSetup(
+    gatewayId: string,
+    fqdn: string,
+    acme: T.AcmeProvider | null,
+  ): Promise<void> {
     try {
       const gateway = await this.getGatewayData(gatewayId)
       if (!gateway) return
 
-      this.openPrivateDomainModal(gateway, fqdn)
+      this.openPrivateDomainModal(gateway, fqdn, acme)
     } catch (e: any) {
       this.errorService.handleError(e)
     }
@@ -425,13 +455,14 @@ export class DomainHealthService {
   private openPrivateDomainModal(
     gateway: DnsGateway,
     fqdn: string,
-    initialResults?: { configured: boolean },
+    acme: T.AcmeProvider | null,
+    initialResults?: PrivateDnsValidationData['initialResults'],
   ) {
     this.dialog
       .openComponent(PRIVATE_DNS_VALIDATION, {
         label: 'Address Requirements',
         size: 'm',
-        data: { gateway, fqdn, initialResults },
+        data: { gateway, fqdn, acme, initialResults },
       })
       .subscribe()
   }

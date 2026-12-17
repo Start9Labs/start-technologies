@@ -286,6 +286,9 @@ List all addresses assigned to the server host.
 
 Add a private domain to the server host.
 
+- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--format` — Output format
+
 ### `start-cli server host address domain private remove <FQDN>`
 
 Remove a private domain from the server host.
@@ -294,7 +297,7 @@ Remove a private domain from the server host.
 
 Add a public domain to the server host.
 
-- `--acme <PROVIDER>` — ACME provider for certificate
+- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
 
 ### `start-cli server host address domain public remove <FQDN>`
 
@@ -446,6 +449,9 @@ List all addresses for a service host.
 
 Add a private domain to a service host.
 
+- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
+- `--format` — Output format
+
 ### `start-cli package host address domain private remove <FQDN>`
 
 Remove a private domain from a service host.
@@ -454,7 +460,7 @@ Remove a private domain from a service host.
 
 Add a public domain to a service host.
 
-- `--acme <PROVIDER>` — ACME provider for certificate
+- `--cert-provider <PROVIDER>` — Certificate provider: `local` (default), an ACME provider, or an imported certificate provider
 
 ### `start-cli package host address domain public remove <FQDN>`
 
@@ -612,6 +618,22 @@ Generate an SSL certificate signed by the system Root CA. The command outputs th
 - `HOSTNAMES` — One or more hostnames or IP addresses to include in the certificate (required)
 - `--ed25519` — Use Ed25519 instead of the default NIST P-256
 
+### `start-cli net certificate import <PROVIDER> <FULLCHAIN> <KEY>`
+
+Import a certificate and its private key under a provider name, which a domain can then use as its certificate provider. `FULLCHAIN` and `KEY` are paths to PEM files, the chain leaf first. A provider holds any number of certificates; StartOS serves the longest-lived unexpired one covering each name, wildcard names included. Prints the certificate's SHA-256 fingerprint.
+
+### `start-cli net certificate list`
+
+List imported certificates by provider, with the names each covers and its expiry. Expired certificates are removed automatically.
+
+- `--format` — Output format
+
+### `start-cli net certificate remove <PROVIDER>`
+
+Remove imported certificates.
+
+- `--fingerprint <FINGERPRINT>` — Remove only this certificate; without it, every certificate of the provider is removed
+
 ### `start-cli net acme init`
 
 Initialize ACME (Let's Encrypt) certificate provisioning.
@@ -633,6 +655,13 @@ itself is served on, so this tests `443` — over IPv4, and over IPv6 where the
 gateway has a global address. Reports nothing when the domain needs no such
 test: it holds a certificate with life left in it. A domain with no ACME
 authority, or one already served on `443`, has no question to ask here.
+
+- `--acme <PROVIDER>` — ACME provider identifier or URL (required)
+- `--format` — Output format
+
+### `start-cli net acme check-private-domain <FQDN>`
+
+Test what a certificate authority needs to validate a private domain: its public DNS answer, and whether each gateway with a WAN IP forwards port `443` to this server. Reports no port results when the domain holds a certificate with life left in it.
 
 - `--acme <PROVIDER>` — ACME provider identifier or URL (required)
 - `--format` — Output format

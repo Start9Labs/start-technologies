@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::v0_3_5::V0_3_0_COMPAT;
 use super::{VersionT, v0_3_6_alpha_9};
-use crate::GatewayId;
-use crate::net::host::address::PublicDomainConfig;
 use crate::prelude::*;
 
 lazy_static::lazy_static! {
@@ -73,10 +71,7 @@ impl VersionT for Version {
                         HostAddress::Domain { address } => {
                             domains.insert(
                                 address.clone(),
-                                PublicDomainConfig {
-                                    gateway: GatewayId::from(InternedString::intern("lo")),
-                                    acme: None,
-                                },
+                                imbl_value::json!({ "gateway": "lo", "acme": null }),
                             );
                         }
                     }

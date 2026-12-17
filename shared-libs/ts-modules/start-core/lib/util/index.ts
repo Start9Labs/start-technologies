@@ -1,5 +1,6 @@
 export {
   addressHostToUrl,
+  addressServesInterface,
   isAddressEnabled,
   isAddressInsecure,
   getEnabledAddresses,

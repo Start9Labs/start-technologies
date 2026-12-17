@@ -580,7 +580,10 @@ impl Service {
                 report_failed_rollback(ctx, id, backup.restore().await).await?;
                 backup.remove().await.log_err();
                 ctx.db
-                    .mutate(|v| v.as_public_mut().as_package_data_mut().remove(id))
+                    .mutate(|v| {
+                        v.as_public_mut().as_package_data_mut().remove(id)?;
+                        crate::net::host::reconcile_domain_conflicts(v)
+                    })
                     .await
                     .result?;
                 Ok(None)

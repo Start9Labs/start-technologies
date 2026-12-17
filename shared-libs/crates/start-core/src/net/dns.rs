@@ -332,6 +332,20 @@ struct ServiceRegistration {
 }
 
 impl ResolveMap {
+    /// The gateways a live private domain serves a name over: its own entry,
+    /// else that of the wildcard covering it.
+    fn private_domain(&self, domain: &str) -> Option<&BTreeSet<GatewayId>> {
+        let live = |name: &str| {
+            self.private_domains
+                .get(name)
+                .filter(|(_, rc)| rc.strong_count() > 0)
+                .map(|(gateways, _)| gateways)
+        };
+        live(domain).or_else(|| {
+            crate::net::wildcard::covering_wildcard(domain).and_then(|wildcard| live(&wildcard))
+        })
+    }
+
     fn requester(&self, source: IpAddr) -> Result<Option<PackageId>, Error> {
         let source = source.to_canonical();
         let mut retired = false;
@@ -748,10 +762,8 @@ impl Resolver {
                 PrivateScope::None => {}
                 PrivateScope::Gateway(my_gateway) => {
                     let serves_here = r
-                        .private_domains
-                        .get(domain)
-                        .filter(|(_, rc)| rc.strong_count() > 0)
-                        .map_or(false, |(gateways, _)| gateways.contains(my_gateway));
+                        .private_domain(domain)
+                        .is_some_and(|gateways| gateways.contains(my_gateway));
                     if serves_here {
                         if let Some(res) = interfaces
                             .get(my_gateway)
@@ -767,10 +779,7 @@ impl Resolver {
                     }
                 }
                 PrivateScope::Local(addrs) => {
-                    if r.private_domains
-                        .get(domain)
-                        .map_or(false, |(_, rc)| rc.strong_count() > 0)
-                    {
+                    if r.private_domain(domain).is_some() {
                         return Resolution::Answer(addrs.clone());
                     }
                 }

@@ -2213,6 +2213,152 @@
     }
   },
   {
+    "name": "net.acme.check-private-domain",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+            }
+          },
+          "additionalProperties": true
+        },
+        { "type": "object", "properties": {}, "additionalProperties": true },
+        { "$ref": "#/$defs/CheckPrivateDomainParams" }
+      ],
+      "$defs": {
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        },
+        "CheckPrivateDomainParams": {
+          "type": "object",
+          "properties": {
+            "fqdn": { "type": "string" },
+            "acme": { "$ref": "#/$defs/AcmeProvider" }
+          },
+          "required": ["fqdn", "acme"],
+          "additionalProperties": true
+        },
+        "AcmeProvider": { "type": "string" }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "PrivateAcmeChecks": {
+          "type": "object",
+          "properties": {
+            "dns": { "$ref": "#/$defs/QueryDnsRes" },
+            "challenge": {
+              "default": null,
+              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/CheckChallengeRes"
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["dns", "challenge"],
+          "additionalProperties": true,
+          "description": "An ACME authority validates a private domain over the internet: public DNS\nmust name a gateway's WAN IP, and that gateway must forward the challenge\nport to this server."
+        },
+        "QueryDnsRes": {
+          "type": "object",
+          "properties": {
+            "ipv4": { "default": null, "type": ["string", "null"] },
+            "ipv6": { "default": null, "type": ["string", "null"] }
+          },
+          "required": ["ipv4", "ipv6"],
+          "additionalProperties": true,
+          "description": "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent."
+        },
+        "CheckChallengeRes": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/CheckPortRes" }, { "type": "null" }]
+            },
+            "portV6": {
+              "default": null,
+              "anyOf": [
+                { "$ref": "#/$defs/CheckPortV6Res" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["port", "portV6"],
+          "additionalProperties": true,
+          "description": "Reachability of the port a certificate authority validates on. A null leg\nwent unprobed."
+        },
+        "CheckPortRes": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "port": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" },
+            "hairpinning": { "type": "boolean" }
+          },
+          "required": [
+            "ip",
+            "port",
+            "openExternally",
+            "openInternally",
+            "hairpinning"
+          ],
+          "additionalProperties": true
+        },
+        "CheckPortV6Res": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" }
+          },
+          "required": ["ip", "openExternally", "openInternally"],
+          "additionalProperties": true,
+          "description": "v6 reachability of the box's GUA at a port. v6 is NAT-free (the GUA is the\nbox's own address), so there is no hairpinning. Queried separately from\n[`CheckPortRes`] so the IPv4 and IPv6 checks can run independently."
+        }
+      },
+      "type": "object",
+      "properties": {
+        "dns": { "$ref": "#/$defs/QueryDnsRes" },
+        "challenge": {
+          "default": null,
+          "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": { "type": "string" },
+              "additionalProperties": { "$ref": "#/$defs/CheckChallengeRes" }
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["dns", "challenge"],
+      "additionalProperties": true,
+      "description": "An ACME authority validates a private domain over the internet: public DNS\nmust name a gateway's WAN IP, and that gateway must forward the challenge\nport to this server."
+    }
+  },
+  {
     "name": "net.acme.init",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2252,6 +2398,129 @@
       },
       "type": "object",
       "properties": { "provider": { "$ref": "#/$defs/AcmeProvider" } },
+      "required": ["provider"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "net.certificate.import",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "ImportCertificateParams": {
+          "type": "object",
+          "properties": {
+            "provider": { "$ref": "#/$defs/CertProvider" },
+            "fullchain": {
+              "type": "string",
+              "description": "PEM certificate chain, leaf first."
+            },
+            "key": {
+              "type": "string",
+              "description": "PEM private key of the leaf."
+            }
+          },
+          "required": ["provider", "fullchain", "key"],
+          "additionalProperties": true
+        },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        }
+      },
+      "type": "object",
+      "properties": {
+        "provider": { "$ref": "#/$defs/CertProvider" },
+        "fullchain": {
+          "type": "string",
+          "description": "PEM certificate chain, leaf first."
+        },
+        "key": {
+          "type": "string",
+          "description": "PEM private key of the leaf."
+        }
+      },
+      "required": ["provider", "fullchain", "key"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "net.certificate.list",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "format": {
+          "default": null,
+          "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+        }
+      },
+      "$defs": {
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "propertyNames": { "type": "string" },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": { "type": "string" },
+        "additionalProperties": { "$ref": "#/$defs/ImportedCertificate" }
+      },
+      "$defs": {
+        "ImportedCertificate": {
+          "type": "object",
+          "properties": {
+            "names": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The DNS names it covers, wildcards included."
+            },
+            "notAfter": { "type": "string" }
+          },
+          "required": ["names", "notAfter"],
+          "additionalProperties": true,
+          "description": "What the operator sees of an imported certificate."
+        }
+      }
+    }
+  },
+  {
+    "name": "net.certificate.remove",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "RemoveCertificateParams": {
+          "type": "object",
+          "properties": {
+            "provider": { "$ref": "#/$defs/CertProvider" },
+            "fingerprint": {
+              "default": null,
+              "description": "The certificate to remove. Unset removes every certificate of the provider.",
+              "type": ["string", "null"]
+            }
+          },
+          "required": ["provider"],
+          "additionalProperties": true
+        },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        }
+      },
+      "type": "object",
+      "properties": {
+        "provider": { "$ref": "#/$defs/CertProvider" },
+        "fingerprint": {
+          "default": null,
+          "description": "The certificate to remove. Unset removes every certificate of the provider.",
+          "type": ["string", "null"]
+        }
+      },
       "required": ["provider"],
       "additionalProperties": true
     }
@@ -4228,6 +4497,17 @@
       "allOf": [
         { "$ref": "#/$defs/RequiresPackageId" },
         { "$ref": "#/$defs/RequiresHostId" },
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+            }
+          },
+          "additionalProperties": true
+        },
+        { "type": "object", "properties": {}, "additionalProperties": true },
         { "$ref": "#/$defs/AddPrivateDomainParams" }
       ],
       "$defs": {
@@ -4245,18 +4525,150 @@
           "additionalProperties": true
         },
         "HostId": { "type": "string" },
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        },
         "AddPrivateDomainParams": {
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "gateway": { "$ref": "#/$defs/GatewayId" }
+            "gateway": { "$ref": "#/$defs/GatewayId" },
+            "certProvider": { "$ref": "#/$defs/CertProvider" }
           },
           "required": ["fqdn", "gateway"],
           "additionalProperties": true
         },
-        "GatewayId": { "type": "string" }
+        "GatewayId": { "type": "string" },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        }
       },
       "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "AddPrivateDomainRes": {
+          "type": "object",
+          "properties": {
+            "dns": {
+              "type": "boolean",
+              "description": "Whether the gateway's DNS resolves the domain to this server."
+            },
+            "acme": {
+              "default": null,
+              "description": "What an ACME authority needs. Null for a provider that is not ACME.",
+              "anyOf": [
+                { "$ref": "#/$defs/PrivateAcmeChecks" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["dns", "acme"],
+          "additionalProperties": true
+        },
+        "PrivateAcmeChecks": {
+          "type": "object",
+          "properties": {
+            "dns": { "$ref": "#/$defs/QueryDnsRes" },
+            "challenge": {
+              "default": null,
+              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/CheckChallengeRes"
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["dns", "challenge"],
+          "additionalProperties": true,
+          "description": "An ACME authority validates a private domain over the internet: public DNS\nmust name a gateway's WAN IP, and that gateway must forward the challenge\nport to this server."
+        },
+        "QueryDnsRes": {
+          "type": "object",
+          "properties": {
+            "ipv4": { "default": null, "type": ["string", "null"] },
+            "ipv6": { "default": null, "type": ["string", "null"] }
+          },
+          "required": ["ipv4", "ipv6"],
+          "additionalProperties": true,
+          "description": "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent."
+        },
+        "CheckChallengeRes": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/CheckPortRes" }, { "type": "null" }]
+            },
+            "portV6": {
+              "default": null,
+              "anyOf": [
+                { "$ref": "#/$defs/CheckPortV6Res" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["port", "portV6"],
+          "additionalProperties": true,
+          "description": "Reachability of the port a certificate authority validates on. A null leg\nwent unprobed."
+        },
+        "CheckPortRes": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "port": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" },
+            "hairpinning": { "type": "boolean" }
+          },
+          "required": [
+            "ip",
+            "port",
+            "openExternally",
+            "openInternally",
+            "hairpinning"
+          ],
+          "additionalProperties": true
+        },
+        "CheckPortV6Res": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" }
+          },
+          "required": ["ip", "openExternally", "openInternally"],
+          "additionalProperties": true,
+          "description": "v6 reachability of the box's GUA at a port. v6 is NAT-free (the GUA is the\nbox's own address), so there is no hairpinning. Queried separately from\n[`CheckPortRes`] so the IPv4 and IPv6 checks can run independently."
+        }
+      },
+      "type": "object",
+      "properties": {
+        "dns": {
+          "type": "boolean",
+          "description": "Whether the gateway's DNS resolves the domain to this server."
+        },
+        "acme": {
+          "default": null,
+          "description": "What an ACME authority needs. Null for a provider that is not ACME.",
+          "anyOf": [{ "$ref": "#/$defs/PrivateAcmeChecks" }, { "type": "null" }]
+        }
+      },
+      "required": ["dns", "acme"],
+      "additionalProperties": true
     }
   },
   {
@@ -4321,10 +4733,7 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "acme": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
-            },
+            "certProvider": { "$ref": "#/$defs/CertProvider" },
             "gateway": { "$ref": "#/$defs/GatewayId" },
             "internalPort": {
               "type": "integer",
@@ -4335,7 +4744,10 @@
           "required": ["fqdn", "gateway", "internalPort"],
           "additionalProperties": true
         },
-        "AcmeProvider": { "type": "string" },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        },
         "GatewayId": { "type": "string" }
       },
       "type": "object"
@@ -4869,6 +5281,12 @@
                 "maxItems": 3
               }
             },
+            "heldOff": {
+              "default": [],
+              "description": "COMPUTED: the host's domains held off by a wildcard conflict.",
+              "type": "array",
+              "items": { "type": "string" }
+            },
             "available": {
               "type": "array",
               "items": { "$ref": "#/$defs/HostnameInfo" },
@@ -4888,6 +5306,7 @@
             "lanEnabled",
             "insecure",
             "insecureEnabled",
+            "heldOff",
             "available",
             "effective"
           ],
@@ -5035,7 +5454,12 @@
             },
             "scheme": { "default": null, "type": ["string", "null"] },
             "sslScheme": { "default": null, "type": ["string", "null"] },
-            "suffix": { "type": "string" }
+            "suffix": { "type": "string" },
+            "subdomain": {
+              "default": null,
+              "description": "Prefixed to the host's domain names. Requires a wildcard host; IP and\nmDNS addresses cannot carry it.",
+              "type": ["string", "null"]
+            }
           },
           "required": [
             "username",
@@ -5043,7 +5467,8 @@
             "internalPort",
             "scheme",
             "sslScheme",
-            "suffix"
+            "suffix",
+            "subdomain"
           ],
           "additionalProperties": true
         },
@@ -6495,24 +6920,164 @@
     "name": "server.host.address.domain.private.add",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+            }
+          },
+          "additionalProperties": true
+        },
+        { "type": "object", "properties": {}, "additionalProperties": true },
+        { "$ref": "#/$defs/AddPrivateDomainParams" }
+      ],
       "$defs": {
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        },
         "AddPrivateDomainParams": {
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "gateway": { "$ref": "#/$defs/GatewayId" }
+            "gateway": { "$ref": "#/$defs/GatewayId" },
+            "certProvider": { "$ref": "#/$defs/CertProvider" }
           },
           "required": ["fqdn", "gateway"],
           "additionalProperties": true
         },
-        "GatewayId": { "type": "string" }
+        "GatewayId": { "type": "string" },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "AddPrivateDomainRes": {
+          "type": "object",
+          "properties": {
+            "dns": {
+              "type": "boolean",
+              "description": "Whether the gateway's DNS resolves the domain to this server."
+            },
+            "acme": {
+              "default": null,
+              "description": "What an ACME authority needs. Null for a provider that is not ACME.",
+              "anyOf": [
+                { "$ref": "#/$defs/PrivateAcmeChecks" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["dns", "acme"],
+          "additionalProperties": true
+        },
+        "PrivateAcmeChecks": {
+          "type": "object",
+          "properties": {
+            "dns": { "$ref": "#/$defs/QueryDnsRes" },
+            "challenge": {
+              "default": null,
+              "description": "Challenge reachability through each gateway with a WAN IP. Null when\nthe authority's certificate has life left.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/CheckChallengeRes"
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["dns", "challenge"],
+          "additionalProperties": true,
+          "description": "An ACME authority validates a private domain over the internet: public DNS\nmust name a gateway's WAN IP, and that gateway must forward the challenge\nport to this server."
+        },
+        "QueryDnsRes": {
+          "type": "object",
+          "properties": {
+            "ipv4": { "default": null, "type": ["string", "null"] },
+            "ipv6": { "default": null, "type": ["string", "null"] }
+          },
+          "required": ["ipv4", "ipv6"],
+          "additionalProperties": true,
+          "description": "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent."
+        },
+        "CheckChallengeRes": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/CheckPortRes" }, { "type": "null" }]
+            },
+            "portV6": {
+              "default": null,
+              "anyOf": [
+                { "$ref": "#/$defs/CheckPortV6Res" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": ["port", "portV6"],
+          "additionalProperties": true,
+          "description": "Reachability of the port a certificate authority validates on. A null leg\nwent unprobed."
+        },
+        "CheckPortRes": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "port": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" },
+            "hairpinning": { "type": "boolean" }
+          },
+          "required": [
+            "ip",
+            "port",
+            "openExternally",
+            "openInternally",
+            "hairpinning"
+          ],
+          "additionalProperties": true
+        },
+        "CheckPortV6Res": {
+          "type": "object",
+          "properties": {
+            "ip": { "type": "string" },
+            "openExternally": { "type": "boolean" },
+            "openInternally": { "type": "boolean" }
+          },
+          "required": ["ip", "openExternally", "openInternally"],
+          "additionalProperties": true,
+          "description": "v6 reachability of the box's GUA at a port. v6 is NAT-free (the GUA is the\nbox's own address), so there is no hairpinning. Queried separately from\n[`CheckPortRes`] so the IPv4 and IPv6 checks can run independently."
+        }
       },
       "type": "object",
       "properties": {
-        "fqdn": { "type": "string" },
-        "gateway": { "$ref": "#/$defs/GatewayId" }
+        "dns": {
+          "type": "boolean",
+          "description": "Whether the gateway's DNS resolves the domain to this server."
+        },
+        "acme": {
+          "default": null,
+          "description": "What an ACME authority needs. Null for a provider that is not ACME.",
+          "anyOf": [{ "$ref": "#/$defs/PrivateAcmeChecks" }, { "type": "null" }]
+        }
       },
-      "required": ["fqdn", "gateway"],
+      "required": ["dns", "acme"],
       "additionalProperties": true
     }
   },
@@ -6543,10 +7108,7 @@
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
-            "acme": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
-            },
+            "certProvider": { "$ref": "#/$defs/CertProvider" },
             "gateway": { "$ref": "#/$defs/GatewayId" },
             "internalPort": {
               "type": "integer",
@@ -6557,16 +7119,16 @@
           "required": ["fqdn", "gateway", "internalPort"],
           "additionalProperties": true
         },
-        "AcmeProvider": { "type": "string" },
+        "CertProvider": {
+          "type": "string",
+          "description": "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under."
+        },
         "GatewayId": { "type": "string" }
       },
       "type": "object",
       "properties": {
         "fqdn": { "type": "string" },
-        "acme": {
-          "default": null,
-          "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
-        },
+        "certProvider": { "$ref": "#/$defs/CertProvider" },
         "gateway": { "$ref": "#/$defs/GatewayId" },
         "internalPort": {
           "type": "integer",
@@ -7042,6 +7604,12 @@
                 "maxItems": 3
               }
             },
+            "heldOff": {
+              "default": [],
+              "description": "COMPUTED: the host's domains held off by a wildcard conflict.",
+              "type": "array",
+              "items": { "type": "string" }
+            },
             "available": {
               "type": "array",
               "items": { "$ref": "#/$defs/HostnameInfo" },
@@ -7061,6 +7629,7 @@
             "lanEnabled",
             "insecure",
             "insecureEnabled",
+            "heldOff",
             "available",
             "effective"
           ],
@@ -7208,7 +7777,12 @@
             },
             "scheme": { "default": null, "type": ["string", "null"] },
             "sslScheme": { "default": null, "type": ["string", "null"] },
-            "suffix": { "type": "string" }
+            "suffix": { "type": "string" },
+            "subdomain": {
+              "default": null,
+              "description": "Prefixed to the host's domain names. Requires a wildcard host; IP and\nmDNS addresses cannot carry it.",
+              "type": ["string", "null"]
+            }
           },
           "required": [
             "username",
@@ -7216,7 +7790,8 @@
             "internalPort",
             "scheme",
             "sslScheme",
-            "suffix"
+            "suffix",
+            "subdomain"
           ],
           "additionalProperties": true
         },

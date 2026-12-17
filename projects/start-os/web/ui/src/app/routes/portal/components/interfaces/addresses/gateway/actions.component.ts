@@ -117,6 +117,7 @@ import { DomainHealthService } from './domain-health.service'
             [iconStart]="
               address().enabled ? '@tui.toggle-right' : '@tui.toggle-left'
             "
+            [disabled]="!!address().conflicts.length"
             (click)="toggleEnabled()"
           >
             {{ (address().enabled ? 'Disable' : 'Enable') | i18n }}
@@ -285,6 +286,7 @@ export class GatewayActionsComponent {
     this.domainHealth.showPrivateDomainSetup(
       this.gatewayId(),
       this.address().hostnameInfo.hostname,
+      this.address().acme,
     )
   }
 

@@ -16,6 +16,7 @@ use crate::db::model::DatabaseModel;
 use crate::db::model::public::{GatewayType, NetworkInterfaceInfo, NetworkInterfaceType};
 use crate::hostname::ServerHostname;
 use crate::mcp::{EFFECT, Effect};
+use crate::net::certificate::CertProvider;
 use crate::net::forward::{AvailablePorts, START9_BRIDGE_HOSTNAME, START9_BRIDGE_IFACE};
 use crate::net::host::address::{HostAddress, PublicDomainConfig, address_api};
 use crate::net::host::binding::{
@@ -24,6 +25,7 @@ use crate::net::host::binding::{
 };
 use crate::net::service_interface::{HostnameInfo, HostnameMetadata};
 use crate::net::vhost::ACME_CHALLENGE_PORT;
+use crate::net::wildcard;
 use crate::prelude::*;
 use crate::util::serde::const_true;
 use crate::{GatewayId, HostId, PackageId};
@@ -43,6 +45,17 @@ pub struct Host {
     pub binding_ranges: BindingRanges,
     pub public_domains: BTreeMap<InternedString, PublicDomainConfig>,
     pub private_domains: BTreeMap<InternedString, BTreeSet<GatewayId>>,
+    /// The certificate provider of each domain that does not use the root CA.
+    #[serde(default)]
+    pub cert_providers: BTreeMap<InternedString, CertProvider>,
+    /// Set by the service. Every name one label below this host's domains
+    /// routes to it, and no other host may hold such a name.
+    #[serde(default)]
+    pub wildcard: bool,
+    /// COMPUTED: this wildcard host's domains held off while a host with an
+    /// enabled binding holds a name under them, with those names.
+    #[serde(default)]
+    pub domain_conflicts: BTreeMap<InternedString, BTreeSet<InternedString>>,
     /// COMPUTED: port forwarding rules needed on gateways for public addresses to work.
     #[serde(default)]
     pub port_forwards: BTreeSet<PortForward>,
@@ -86,6 +99,10 @@ impl Host {
         Self::default()
     }
 
+    pub fn cert_provider(&self, domain: &str) -> CertProvider {
+        self.cert_providers.get(domain).cloned().unwrap_or_default()
+    }
+
     /// Hides disabled insecure candidates from legacy service SDK address readers.
     pub fn into_service_view(mut self) -> Self {
         for binding in self.bindings.values_mut() {
@@ -110,6 +127,7 @@ impl Host {
                 address: address.clone(),
                 public: Some(config.clone()),
                 private: self.private_domains.get(address).cloned(),
+                cert_provider: self.cert_provider(address),
             })
             .chain(
                 self.private_domains
@@ -119,6 +137,7 @@ impl Host {
                         address: domain.clone(),
                         public: None,
                         private: Some(gateways.clone()),
+                        cert_provider: self.cert_provider(domain),
                     }),
             )
     }
@@ -192,10 +211,24 @@ impl Model<Host> {
         available_ports: &AvailablePorts,
     ) -> Result<(), Error> {
         let this = self.destructure_mut();
+        let held_off: BTreeSet<InternedString> =
+            this.domain_conflicts.keys()?.into_iter().collect();
         this.private_domains.remove(&mdns.local_domain_name())?;
         let bridge_hostname = InternedString::from_static(START9_BRIDGE_HOSTNAME);
         this.private_domains.remove(&bridge_hostname)?;
         this.public_domains.remove(&bridge_hostname)?;
+        let domains: BTreeSet<InternedString> = this
+            .public_domains
+            .keys()?
+            .into_iter()
+            .chain(this.private_domains.keys()?)
+            .collect();
+        this.cert_providers.mutate(|providers| {
+            providers.retain(|domain, provider| {
+                domains.contains(domain) && *provider != CertProvider::local()
+            });
+            Ok(())
+        })?;
 
         // ips
         for (_, bind) in this.bindings.as_entries_mut()? {
@@ -425,6 +458,7 @@ impl Model<Host> {
                 split.insert(address);
             }
             addresses.set_available(split);
+            addresses.held_off = held_off.clone();
             addresses.insecure = addresses
                 .available
                 .iter()
@@ -530,6 +564,7 @@ impl Model<Host> {
 
             let mut addresses = range.as_addresses().de()?;
             addresses.available = available;
+            addresses.held_off = held_off.clone();
             addresses.refresh_effective();
             range.as_addresses_mut().ser(&addresses)?;
         }
@@ -538,7 +573,7 @@ impl Model<Host> {
         // binding/range serves internally only (`enabled_addresses`), and no
         // internal address is public, so it contributes nothing here.
         let bindings: Bindings = this.bindings.de()?;
-        let public_domains = this.public_domains.de()?;
+        let cert_providers = this.cert_providers.de()?;
         let mut port_forwards = BTreeSet::new();
         for bind in bindings.values().filter(|bind| bind.enabled) {
             for addr in bind.enabled_addresses() {
@@ -569,9 +604,9 @@ impl Model<Host> {
                     && bind.options.add_ssl.is_some()
                     && port != ACME_CHALLENGE_PORT
                     && matches!(addr.metadata, HostnameMetadata::PublicDomain { .. })
-                    && public_domains
+                    && cert_providers
                         .get(&addr.hostname)
-                        .map_or(false, |domain| domain.acme.is_some());
+                        .is_some_and(|provider| provider.as_acme().is_some());
                 for subnet in &ip_info.subnets {
                     let IpAddr::V4(addr) = subnet.addr() else {
                         continue;
@@ -726,6 +761,69 @@ pub fn host_for_existing<'a>(
         .as_idx_mut(host_id))
 }
 
+/// Recomputes every host's [`Host::domain_conflicts`] and re-derives the
+/// addresses of each host whose conflicts changed. Every mutation of a host's
+/// `wildcard`, its domains, or whether its bindings are enabled, and every
+/// host removal, must run this before committing.
+pub fn reconcile_domain_conflicts(db: &mut DatabaseModel) -> Result<(), Error> {
+    struct Claims {
+        wildcard: bool,
+        in_use: bool,
+        domains: BTreeSet<InternedString>,
+    }
+    let mut claims = Vec::new();
+    for host in all_hosts(db) {
+        let host = host?;
+        let mut domains: BTreeSet<_> = host.as_public_domains().keys()?.into_iter().collect();
+        domains.extend(host.as_private_domains().keys()?);
+        claims.push(Claims {
+            wildcard: host.as_wildcard().de()?,
+            in_use: host.as_bindings().de()?.values().any(|b| b.enabled)
+                || host.as_binding_ranges().de()?.values().any(|r| r.enabled),
+            domains,
+        });
+    }
+    let conflicts_of = |i: usize| {
+        let mut conflicts = BTreeMap::<InternedString, BTreeSet<InternedString>>::new();
+        if !claims[i].wildcard {
+            return conflicts;
+        }
+        for domain in &claims[i].domains {
+            for (j, other) in claims.iter().enumerate() {
+                if j == i || !other.in_use {
+                    continue;
+                }
+                for name in &other.domains {
+                    if wildcard::covers(domain, name) {
+                        conflicts
+                            .entry(domain.clone())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+            }
+        }
+        conflicts
+    };
+    let desired: Vec<_> = (0..claims.len()).map(conflicts_of).collect();
+    let hostname = ServerHostname::load(db.as_public().as_server_info())?;
+    let gateways = db
+        .as_public()
+        .as_server_info()
+        .as_network()
+        .as_gateways()
+        .de()?;
+    let ports = db.as_private().as_available_ports().de()?;
+    for (host, desired) in all_hosts(db).zip(desired) {
+        let host = host?;
+        if host.as_domain_conflicts().de()? != desired {
+            host.as_domain_conflicts_mut().ser(&desired)?;
+            host.update_addresses(&hostname, &gateways, &ports)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn all_hosts(db: &mut DatabaseModel) -> impl Iterator<Item = Result<&mut Model<Host>, Error>> {
     use patch_db::DestructureMut;
     let destructured = db.as_public_mut().destructure_mut();
@@ -742,6 +840,40 @@ pub fn all_hosts(db: &mut DatabaseModel) -> impl Iterator<Item = Result<&mut Mod
 }
 
 impl Model<Host> {
+    pub fn set_cert_provider(
+        &mut self,
+        domain: &InternedString,
+        provider: &CertProvider,
+    ) -> Result<(), Error> {
+        if *provider == CertProvider::local() {
+            self.as_cert_providers_mut().remove(domain)?;
+        } else {
+            self.as_cert_providers_mut().insert(domain, provider)?;
+        }
+        Ok(())
+    }
+
+    /// The domain of this host that serves a name: the name itself, or on a
+    /// wildcard host the domain one label above it.
+    pub fn domain_serving(&self, name: &str) -> Result<Option<InternedString>, Error> {
+        let has = |domain: &InternedString| -> Result<bool, Error> {
+            Ok(self.as_private_domains().contains_key(domain)?
+                || self.as_public_domains().contains_key(domain)?)
+        };
+        let name = InternedString::from(name);
+        if has(&name)? {
+            return Ok(Some(name));
+        }
+        if !self.as_wildcard().de()? {
+            return Ok(None);
+        }
+        let Some((_, parent)) = name.split_once('.') else {
+            return Ok(None);
+        };
+        let parent = InternedString::from(parent);
+        Ok(has(&parent)?.then_some(parent))
+    }
+
     pub fn add_binding(
         &mut self,
         available_ports: &mut AvailablePorts,
@@ -1329,7 +1461,6 @@ mod tests {
                 &InternedString::intern("smp.example.com"),
                 &PublicDomainConfig {
                     gateway: gw("eth0"),
-                    acme: None,
                 },
             )
             .unwrap();
@@ -1496,10 +1627,7 @@ mod tests {
         host.as_public_domains_mut()
             .insert(
                 &InternedString::intern("media.example.com"),
-                &PublicDomainConfig {
-                    gateway: gw("wg0"),
-                    acme: None,
-                },
+                &PublicDomainConfig { gateway: gw("wg0") },
             )
             .unwrap();
         host.update_addresses(&server, &gateways, &ports).unwrap();
@@ -1619,6 +1747,7 @@ mod tests {
                             scheme: Some(InternedString::intern("http")),
                             ssl_scheme: None,
                             suffix: String::new(),
+                            subdomain: None,
                         },
                         interface_type: ServiceInterfaceType::Ui,
                         preferred_launcher_address: None,
@@ -1636,7 +1765,6 @@ mod tests {
                 &InternedString::intern(DOMAIN),
                 &PublicDomainConfig {
                     gateway: gw("wg-in"),
-                    acme: None,
                 },
             )
             .unwrap();

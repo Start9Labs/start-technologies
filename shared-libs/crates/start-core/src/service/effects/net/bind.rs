@@ -12,6 +12,9 @@ pub const MAX_BIND_PORT_RANGE_SIZE: u16 = 500;
 pub struct BindParams {
     id: HostId,
     internal_port: u16,
+    /// Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.
+    #[serde(default)]
+    wildcard: bool,
     #[serde(flatten)]
     options: BindOptions,
 }
@@ -23,6 +26,7 @@ pub async fn bind(
     BindParams {
         id,
         internal_port,
+        wildcard,
         options,
     }: BindParams,
 ) -> Result<(), Error> {
@@ -31,7 +35,7 @@ pub async fn bind(
         .seed
         .persistent_container
         .net_service()?
-        .bind(id, internal_port, options)
+        .bind(id, internal_port, wildcard, options)
         .await
 }
 

@@ -30,6 +30,7 @@ use crate::db::model::{Database, DatabaseModel};
 use crate::db::{DbAccess, DbAccessByKey, DbAccessMut};
 use crate::error::ErrorData;
 use crate::mcp::{EFFECT, Effect};
+use crate::net::dns::QueryDnsRes;
 use crate::net::gateway::{
     CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_v6,
 };
@@ -309,7 +310,7 @@ fn unexpired(cert: &AcmeCert) -> bool {
         .unwrap_or(false)
 }
 
-fn certified_key(
+pub(crate) fn certified_key(
     cert: &AcmeCert,
     crypto_provider: &CryptoProvider,
 ) -> Result<CertifiedKey, ErrorData> {
@@ -511,6 +512,14 @@ pub fn acme_api<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
+            "check-private-domain",
+            from_fn_async(check_private_domain)
+                .with_metadata(EFFECT, Effect::Read.into())
+                .with_display_serializable()
+                .with_about("about.check-acme-private-domain")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
             "check-challenge",
             from_fn_async(check_challenge)
                 .with_metadata(EFFECT, Effect::Read.into())
@@ -598,6 +607,89 @@ fn challenge_pending(
         .first()
         .and_then(|c| should_use_cert(&c.0).log_err())
         .unwrap_or(false))
+}
+
+/// An ACME authority validates a private domain over the internet: public DNS
+/// must name a gateway's WAN IP, and that gateway must forward the challenge
+/// port to this server.
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAcmeChecks {
+    pub dns: QueryDnsRes,
+    /// Challenge reachability through each gateway with a WAN IP. Null when
+    /// the authority's certificate has life left.
+    pub challenge: Option<BTreeMap<GatewayId, CheckChallengeRes>>,
+}
+
+rpc_toolkit::reflect_ts!(PrivateAcmeChecks);
+rpc_toolkit::ts_export!(PrivateAcmeChecks, namespaces = [""]);
+
+#[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckPrivateDomainParams {
+    #[arg(help = "help.arg.fqdn")]
+    pub fqdn: InternedString,
+    #[arg(long, help = "help.arg.acme-provider")]
+    pub acme: AcmeProvider,
+}
+
+rpc_toolkit::reflect_ts!(CheckPrivateDomainParams);
+rpc_toolkit::ts_export!(CheckPrivateDomainParams, namespaces = [""]);
+
+pub async fn check_private_domain(
+    ctx: RpcContext,
+    CheckPrivateDomainParams { fqdn, acme }: CheckPrivateDomainParams,
+) -> Result<PrivateAcmeChecks, Error> {
+    let ctx2 = ctx.clone();
+    let fqdn2 = fqdn.clone();
+    let dns = tokio::task::spawn_blocking(move || {
+        crate::net::dns::query_dns(ctx2, crate::net::dns::QueryDnsParams { fqdn: fqdn2 })
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)??;
+    if !challenge_pending(&ctx.db.peek().await, &fqdn, &acme)? {
+        return Ok(PrivateAcmeChecks {
+            dns,
+            challenge: None,
+        });
+    }
+    let wan_gateways: Vec<GatewayId> = ctx
+        .net_controller
+        .net_iface
+        .watcher
+        .ip_info()
+        .iter()
+        .filter(|(_, info)| info.ip_info.as_ref().is_some_and(|i| i.wan_ip.is_some()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let challenge = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
+        let ctx = ctx.clone();
+        async move {
+            let params = CheckPortParams {
+                port: ACME_CHALLENGE_PORT,
+                gateway: gateway.clone(),
+            };
+            let (port, port_v6) = tokio::join!(
+                check_port(ctx.clone(), params.clone()),
+                check_port_v6(ctx, params),
+            );
+            (
+                gateway,
+                CheckChallengeRes {
+                    port: port.log_err(),
+                    port_v6: port_v6.log_err().flatten(),
+                },
+            )
+        }
+    }))
+    .await
+    .into_iter()
+    .collect();
+    Ok(PrivateAcmeChecks {
+        dns,
+        challenge: Some(challenge),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, VisitFields)]

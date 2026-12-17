@@ -1118,4 +1118,9 @@ export default {
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
   1329: 'BIOS',
+  1330: 'Dostawca certyfikatów',
+  1331: 'Wybierz, kto wystawia certyfikaty SSL/TLS dla tej domeny: główny urząd certyfikacji tego serwera, urząd certyfikacji lub zaimportowane przez Ciebie certyfikaty',
+  1332: 'Wyłączone, dopóki inny adres zajmuje nazwę pod tą domeną wieloznaczną. Usuń tę domenę lub drugą nazwę.',
+  1333: 'Dostęp urzędu certyfikacji',
+  1334: 'weryfikuje tę domenę przez internet. Jej publiczny rekord DNS musi wskazywać na adres IP WAN jednej z Twoich bram, a ta brama musi przekierowywać port 443 do tego serwera.',
 } satisfies i18n

@@ -69,10 +69,11 @@ pub async fn export_service_interface(
                 .or_not_found(&package_id)?
                 .as_hosts_mut();
             remove_interface_records(hosts, &id)?;
-            hosts
-                .as_idx_mut(&host_id)
-                .or_not_found(&host_id)?
-                .as_bindings_mut()
+            let host = hosts.as_idx_mut(&host_id).or_not_found(&host_id)?;
+            if let Some(subdomain) = &service_interface.address_info.subdomain {
+                check_subdomain(subdomain, host.as_wildcard().de()?)?;
+            }
+            host.as_bindings_mut()
                 .as_idx_mut(&internal_port)
                 .or_not_found(internal_port)?
                 .as_interfaces_mut()
@@ -82,6 +83,25 @@ pub async fn export_service_interface(
         .await
         .result?;
 
+    Ok(())
+}
+
+fn check_subdomain(subdomain: &str, wildcard: bool) -> Result<(), Error> {
+    if !crate::net::wildcard::is_valid_subdomain(subdomain) {
+        return Err(Error::new(
+            eyre!(
+                "{}",
+                t!("net.interface.subdomain-invalid", subdomain = subdomain)
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if !wildcard {
+        return Err(Error::new(
+            eyre!("{}", t!("net.interface.subdomain-requires-wildcard")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     Ok(())
 }
 

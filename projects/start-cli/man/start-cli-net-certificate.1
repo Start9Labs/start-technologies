@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-net-certificate 1  "certificate "
+.SH NAME
+start\-cli\-net\-certificate \- Manage imported certificates
+.SH SYNOPSIS
+\fBstart\-cli net certificate\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Manage imported certificates
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+start\-cli\-net\-certificate\-import(1)
+Import a certificate and its private key under a provider name
+.TP
+start\-cli\-net\-certificate\-list(1)
+List imported certificates
+.TP
+start\-cli\-net\-certificate\-remove(1)
+Remove imported certificates

@@ -1118,4 +1118,9 @@ export default {
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
   1329: 'BIOS',
+  1330: 'Zertifikatsanbieter',
+  1331: 'Wählen Sie aus, wer die SSL/TLS-Zertifikate für diese Domain ausstellt: die Root-CA dieses Servers, eine Zertifizierungsstelle oder von Ihnen importierte Zertifikate',
+  1332: 'Deaktiviert, solange eine andere Adresse einen Namen unter dieser Wildcard-Domain belegt. Entfernen Sie diese Domain oder den anderen Namen.',
+  1333: 'Zugang für die Zertifizierungsstelle',
+  1334: 'validiert diese Domain über das Internet. Ihr öffentlicher DNS-Eintrag muss auf die WAN-IP eines Ihrer Gateways zeigen, und dieses Gateway muss Port 443 an diesen Server weiterleiten.',
 } satisfies i18n

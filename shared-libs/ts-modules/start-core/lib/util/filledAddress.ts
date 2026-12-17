@@ -239,8 +239,26 @@ const negate =
   (a: A) =>
     !fn(a)
 const unique = <A>(values: A[]) => Array.from(new Set(values))
+/**
+ * Whether an interface is reachable at an address. An interface with a
+ * subdomain is reachable only at the host's public and private domains.
+ */
+export const addressServesInterface = (
+  { subdomain }: AddressInfo,
+  hostname: HostnameInfo,
+): boolean => !subdomain || takesSubdomains(hostname)
+
+function takesSubdomains(h: HostnameInfo): boolean {
+  return (
+    (h.metadata.kind === 'public-domain' ||
+      h.metadata.kind === 'private-domain') &&
+    !isBridge(h)
+  )
+}
+
+/** The interface's URL at an address it serves; see {@link addressServesInterface}. */
 export const addressHostToUrl = (
-  { scheme, sslScheme, username, suffix }: AddressInfo,
+  { scheme, sslScheme, username, suffix, subdomain }: AddressInfo,
   hostname: HostnameInfo,
 ): UrlString => {
   const effectiveScheme = hostname.ssl ? sslScheme : scheme
@@ -249,6 +267,8 @@ export const addressHostToUrl = (
     host = IPV6_LINK_LOCAL.contains(hostname.hostname)
       ? `[${hostname.hostname}%${hostname.metadata.scopeId}]`
       : `[${hostname.hostname}]`
+  } else if (subdomain && takesSubdomains(hostname)) {
+    host = `${subdomain}.${hostname.hostname}`
   } else {
     host = hostname.hostname
   }
@@ -455,7 +475,11 @@ export const filledAddress = (
 ): FilledAddressInfo => {
   const toUrl = addressHostToUrl.bind(null, addressInfo)
   const binding = host.bindings[addressInfo.internalPort]
-  const hostnames = binding ? getEnabledAddresses(binding.addresses) : []
+  const hostnames = binding
+    ? getEnabledAddresses(binding.addresses).filter(h =>
+        addressServesInterface(addressInfo, h),
+      )
+    : []
 
   function filledAddressFromHostnames<F extends Filter>(
     hostnames: HostnameInfo[],

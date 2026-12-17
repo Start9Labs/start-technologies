@@ -1118,4 +1118,9 @@ export default {
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
   1329: 'BIOS',
+  1330: 'Proveedor de certificados',
+  1331: 'Seleccione quién emite los certificados SSL/TLS para este dominio: la CA raíz de este servidor, una autoridad de certificación o los certificados que importó',
+  1332: 'Desactivado mientras otra dirección ocupe un nombre bajo este dominio comodín. Elimine este dominio o el otro nombre.',
+  1333: 'Acceso de la autoridad de certificación',
+  1334: 'valida este dominio a través de internet. Su registro DNS público debe apuntar a la IP WAN de una de sus puertas de enlace, y esa puerta de enlace debe reenviar el puerto 443 a este servidor.',
 } satisfies i18n

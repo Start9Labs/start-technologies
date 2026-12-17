@@ -86,6 +86,9 @@ pub struct DerivedAddressInfo {
     /// Address removal retains consent; explicit disabling or gateway removal revokes it.
     #[serde(default)]
     pub insecure_enabled: BTreeSet<(InternedString, u16, GatewayId)>,
+    /// COMPUTED: the host's domains held off by a wildcard conflict.
+    #[serde(default)]
+    pub held_off: BTreeSet<InternedString>,
     /// COMPUTED: NetServiceData::update — all possible addresses for this binding
     pub available: BTreeSet<HostnameInfo>,
     /// Effective address selections shared by network enforcement and clients.
@@ -360,7 +363,9 @@ impl DerivedAddressInfo {
         self.available
             .iter()
             .filter(|h| {
-                if h.is_internal() {
+                if h.takes_subdomains() && self.held_off.contains(&h.hostname) {
+                    false
+                } else if h.is_internal() {
                     // lo / lxcbr0 are always reachable and never operator-disablable.
                     true
                 } else if h.metadata.is_ip() {
