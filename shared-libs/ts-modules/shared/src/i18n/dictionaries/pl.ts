@@ -1118,4 +1118,7 @@ export default {
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
   1329: 'BIOS',
+  1330: 'Wymuś zatrzymanie',
+  1331: 'Wymuszanie zatrzymania',
+  1332: 'Wymuszenie zatrzymania może spowodować utratę danych lub pozostawić serwis w nieprawidłowym stanie. Czy na pewno chcesz wymusić zatrzymanie?',
 } satisfies i18n

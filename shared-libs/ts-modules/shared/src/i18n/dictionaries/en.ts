@@ -1119,4 +1119,7 @@ export const ENGLISH: Record<string, number> = {
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
   'BIOS': 1329,
+  'Force stop': 1330,
+  'Force stopping': 1331,
+  'Force stopping may cause data loss or leave the service in a bad state. Are you sure you want to force stop?': 1332,
 }
