@@ -1,10 +1,9 @@
-use std::fs;
 use std::future::ready;
-use std::io;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, io};
 
 use axum::extract::Request;
 use axum::middleware::Next;
