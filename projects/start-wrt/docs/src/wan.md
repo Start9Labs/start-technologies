@@ -56,7 +56,7 @@ With **Custom**, choose how the router asks the servers in the list:
 - **Protocol** — **Plain** DNS, **DoT** (DNS over TLS), **DoH** (DNS over HTTPS) or **DNSCrypt**. DoT, DoH and DNSCrypt encrypt each query. Changing the protocol of a provider's server switches it to that provider's server for the new protocol.
 - **Certificate name** — The name that a DoT or DoH server's certificate must carry. Left empty, the certificate must carry the server's address, which works for Cloudflare, Google, Quad9 and OpenDNS.
 - **Path** — The DoH request path, `/dns-query` when left empty.
-- **DNSCrypt server** — For DNSCrypt, a server from DNSCrypt's public list, which the router downloads and checks against the list's signature once a day, or a pasted `sdns://` stamp.
+- **DNSCrypt server** — For DNSCrypt, a server from DNSCrypt's signed public list, which ships with the firmware, or a pasted `sdns://` stamp.
 - **Relays** — For DNSCrypt, **Off** asks the server directly; **Automatic** sends each query through a relay from DNSCrypt's relay list, so the server never sees your address; **Chosen** uses only the relays you pick. Not every DNSCrypt server accepts relayed queries.
 - **Timeout (ms)** — How long to wait for the server before giving up on it.
 

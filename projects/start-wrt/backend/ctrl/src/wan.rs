@@ -930,12 +930,10 @@ pub async fn dns_get<C: CtrlContext>(ctx: C) -> Result<WanDnsResponse, Error> {
     })
 }
 
-/// DNSCrypt servers and relays from the verified public lists on the router.
+/// DNSCrypt servers and relays from the public lists shipped with the firmware.
 #[instrument(skip_all)]
 pub async fn dnscrypt_presets<C: CtrlContext>(_ctx: C) -> Result<DnscryptPresets, Error> {
-    Ok(dnscrypt_lists::load(std::path::Path::new(
-        dnscrypt_lists::DIR,
-    )))
+    Ok(dnscrypt_lists::presets().clone())
 }
 
 #[instrument(skip_all)]

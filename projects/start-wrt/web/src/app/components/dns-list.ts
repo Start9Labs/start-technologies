@@ -71,7 +71,7 @@ import {
   findPreset,
 } from 'src/app/utils/dns-presets'
 
-const NO_DNSCRYPT = { fetchedAt: null, resolvers: [], relays: [] }
+const NO_DNSCRYPT = { resolvers: [], relays: [] }
 
 @Injectable({ providedIn: 'root' })
 export class DnsPresets {
