@@ -2,7 +2,7 @@ name: Issue triage
 
 on:
   issues:
-    types: [opened, edited, labeled, unlabeled, typed, untyped]
+    types: [opened, edited]
 
 permissions:
   issues: write
@@ -27,7 +27,6 @@ jobs:
               'start-docs',
               'repo',
             ])
-            const GATE = 'needs-triage'
 
             const issue = context.payload.issue
             const api = { owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number }
@@ -43,23 +42,5 @@ jobs:
 
             if (picked && PROJECTS.has(picked) && !labels.has(picked)) {
               await github.rest.issues.addLabels({ ...api, labels: [picked] })
-              labels.add(picked)
               core.info(`Labelled ${picked}`)
-            }
-
-            const project = [...labels].find((l) => PROJECTS.has(l))
-            const type = issue.type?.name
-
-            if (!type || !project) {
-              if (!labels.has(GATE)) {
-                await github.rest.issues.addLabels({ ...api, labels: [GATE] })
-                const missing = [!type && 'an issue type', !project && 'a project label'].filter(Boolean).join(' and ')
-                core.info(`Missing ${missing}; gated ${GATE}`)
-              }
-              return
-            }
-
-            if (labels.has(GATE)) {
-              await github.rest.issues.removeLabel({ ...api, name: GATE })
-              core.info(`Lifted ${GATE}`)
             }
