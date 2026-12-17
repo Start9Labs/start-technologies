@@ -94,7 +94,7 @@ $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sam
 	./$(STARTWRT_DIR)/web/update-config.sh
 
 .PHONY: start-wrt-ui-mock
-start-wrt-ui-mock: .angular/.updated $(STARTWRT_WEB_CONFIG)
+start-wrt-ui-mock: .angular/.updated
 	$(call web-mock-serve,start-wrt)
 
 # Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and

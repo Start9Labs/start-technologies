@@ -15,7 +15,7 @@ export const AUTH_KEY_STORAGE_KEY = new InjectionToken<string>(
   { factory: () => '_startos/authKey' },
 )
 
-/** Whether a page load that finds no stored device key enrolls one. Mock backends set it to start logged in. */
+/** Whether initial load enrolls a missing device key. Logout suppresses enrollment until reload. */
 export const AUTH_KEY_ENROLL_ON_LOAD = new InjectionToken<boolean>(
   'AUTH_KEY_ENROLL_ON_LOAD',
   { factory: () => false },
