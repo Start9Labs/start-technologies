@@ -207,6 +207,26 @@ export const mockPatchData: DataModel = {
   },
   osUpdateCache: mockOsUpdateCache(defaultRegistries.start9),
   disks: structuredClone(Mock.Disks),
+  devices: {
+    'optical-hl-dt-st-bd-re-0001': {
+      kind: 'optical',
+      name: 'HL-DT-ST BD-RE',
+      connected: true,
+      grants: [],
+      connection: 'usb',
+      format: 'bluray',
+      identifiedByPort: false,
+    },
+    'optical-port-devices-pci0000-00-0000-00-14-0-usb1-1-2-0-0-0': {
+      kind: 'optical',
+      name: 'ASUS SDRW-08D2S-U',
+      connected: true,
+      grants: [],
+      connection: 'usb',
+      format: 'dvd',
+      identifiedByPort: true,
+    },
+  },
   sharedVolumes: {
     MOCKLOCALVOLUME234567ABCDEFGHIJK: {
       name: 'Shared files',

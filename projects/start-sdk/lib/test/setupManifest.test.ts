@@ -170,6 +170,42 @@ test('an explicit compatibility override cannot understate shared-volume support
   ).toBe('0.4.3')
 })
 
+test('device kinds default to none and preserve what the manifest declares', () => {
+  expect(
+    buildManifest({
+      versionGraph: versions,
+      manifest: manifest(),
+      dependencies: Dependencies.of(),
+      i18n,
+    }).devices,
+  ).toEqual([])
+  const built = buildManifest({
+    versionGraph: versions,
+    manifest: setupManifest({ ...manifest(), devices: ['optical'] }),
+    dependencies: Dependencies.of(),
+    i18n,
+  })
+  expect(built.devices).toEqual(['optical'])
+  expect(built.osVersion).toBe('0.4.3')
+})
+
+test('an explicit compatibility override cannot understate device support', () => {
+  for (const osVersion of ['0.4.2', '0.4.1.1']) {
+    expect(() =>
+      buildManifest({
+        versionGraph: versions,
+        manifest: setupManifest({
+          ...manifest(),
+          devices: ['optical'],
+          osVersion,
+        }),
+        dependencies: Dependencies.of(),
+        i18n,
+      }),
+    ).toThrow('Device grants require StartOS 0.4.3 or later')
+  }
+})
+
 test('the default locale is the given package i18n default language', () => {
   const own = setupI18n({}, {}, 'fr_FR')
   setupI18n({}, {}, 'de_DE')

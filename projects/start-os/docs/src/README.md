@@ -61,6 +61,7 @@ The [Overview](overview.md) introduces the main StartOS concepts.
 - [Kernel Arguments](kernel-arguments.md)
 - [SMTP](smtp.md)
 - [Shared Volumes](shared-volumes.md)
+- [Devices](devices.md)
 - [Backups](backups.md)
 - [WiFi](wifi.md)
 - [UPS Monitor](ups-monitor.md)

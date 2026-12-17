@@ -55,6 +55,8 @@ pub struct Public {
     #[serde(default)]
     pub disks: Vec<crate::disk::util::DiskInfo>,
     #[serde(default)]
+    pub devices: crate::devices::Devices,
+    #[serde(default)]
     pub shared_volumes:
         BTreeMap<crate::shared_volumes::SharedVolumeId, crate::shared_volumes::SharedVolume>,
     #[serde(default)]
@@ -170,6 +172,7 @@ impl Public {
             registry_cache: BTreeMap::new(),
             os_update_cache: None,
             disks: Vec::new(),
+            devices: BTreeMap::new(),
             shared_volumes: BTreeMap::new(),
             backup_targets: BTreeMap::new(),
             ui: serde_json::from_str(*DB_UI_SEED_CELL.get().unwrap_or(&"null"))

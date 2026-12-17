@@ -1597,6 +1597,7 @@ mod tests {
             "userspaceFilesystems": false,
             "virtualNetworking": false,
             "hardwareVirtualization": false,
+            "devices": [],
             "plugins": [],
             "satisfies": [],
             "images": {},

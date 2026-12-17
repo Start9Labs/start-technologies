@@ -520,6 +520,7 @@ export const Api = {
         subscription: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
       },
     },
+    devices: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     diagnostic: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: { disk: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} } },

@@ -803,6 +803,22 @@ Enable kiosk mode on the connected display.
 
 Disable kiosk mode.
 
+## Devices
+
+Manage which services can use hardware attached to the server. See [Devices](devices.md).
+
+### `start-cli devices list`
+
+List devices, with their IDs and the services that have access.
+
+- `--format` — Output format
+
+### `start-cli devices set-grant <ID> <PACKAGE_ID>`
+
+Give a service access to a device. The service must support that kind of device.
+
+- `--revoke` — Remove the service's access instead
+
 ## Disks
 
 Repair and format storage devices.

@@ -44,6 +44,7 @@ export function setupManifest<
 }
 
 const sharedVolumeOsVersion = '0.4.3'
+const deviceGrantOsVersion = '0.4.3'
 
 function manifestOsVersion(manifest: SDKManifest): string {
   const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
@@ -54,6 +55,17 @@ function manifestOsVersion(manifest: SDKManifest): string {
       'less'
   ) {
     throw new Error(`Shared volumes require StartOS ${required} or later`)
+  }
+  // An older StartOS ignores the field, so the user would never be offered a device.
+  if (
+    manifest.devices?.length &&
+    StartOsVersion.parse(requested).compare(
+      StartOsVersion.parse(deviceGrantOsVersion),
+    ) === 'less'
+  ) {
+    throw new Error(
+      `Device grants require StartOS ${deviceGrantOsVersion} or later`,
+    )
   }
   return requested
 }
@@ -140,6 +152,7 @@ export function buildManifest<
     userspaceFilesystems: manifest.userspaceFilesystems ?? false,
     virtualNetworking: manifest.virtualNetworking ?? false,
     hardwareVirtualization: manifest.hardwareVirtualization ?? false,
+    devices: manifest.devices ?? [],
     sharedVolumes: manifest.sharedVolumes ?? false,
     plugins: manifest.plugins ?? [],
   }

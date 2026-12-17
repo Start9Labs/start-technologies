@@ -160,6 +160,17 @@ export type CreateTokenParamsInput = z.input<typeof schemas.CreateTokenParams>
 export type CreatedToken = z.output<typeof schemas.CreatedToken>
 export type DataUrl = z.output<typeof schemas.DataUrl>
 export type DbCursorInput = z.input<typeof schemas.DbCursor>
+
+/**
+ * How a device is attached to the server.
+ */
+export type DeviceConnection = z.output<typeof schemas.DeviceConnection>
+export type DeviceKind = z.output<typeof schemas.DeviceKind>
+
+/**
+ * The newest kind of disc an optical drive reads.
+ */
+export type DiscFormat = z.output<typeof schemas.DiscFormat>
 export type DnsSource = z.output<typeof schemas.DnsSource>
 export type Dump = z.output<typeof schemas.Dump>
 export type EchoParamsInput = z.input<typeof schemas.EchoParams>
@@ -467,6 +478,7 @@ export type CreateSharedVolumeSourceInput = z.input<
   typeof schemas.CreateSharedVolumeSource
 >
 export type DeleteLegacyParamsInput = z.input<typeof schemas.DeleteLegacyParams>
+export type Device = z.output<typeof schemas.Device>
 
 /**
  * Per-gateway DNS intent and effective upstreams. `static_servers` is the persisted
@@ -581,6 +593,9 @@ export type RunActionParamsInput = z.input<typeof schemas.RunActionParams>
 export type ServiceStats = z.output<typeof schemas.ServiceStats>
 export type SetDefaultOutboundParamsInput = z.input<
   typeof schemas.SetDefaultOutboundParams
+>
+export type SetDeviceGrantParamsInput = z.input<
+  typeof schemas.SetDeviceGrantParams
 >
 export type SetGatewaySecureParamsInput = z.input<
   typeof schemas.SetGatewaySecureParams
