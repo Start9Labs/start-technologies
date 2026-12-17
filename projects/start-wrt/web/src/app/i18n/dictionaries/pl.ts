@@ -624,7 +624,6 @@ export default {
   683: 'Ścieżka',
   684: 'Limit czasu (ms)',
   685: 'Przeciągnij, aby zmienić kolejność',
-  686: 'Serwery',
   687: 'Włącz co najmniej jeden serwer',
   688: 'Musi zaczynać się od /',
   689: 'Musi wynosić co najmniej 100',
@@ -638,4 +637,8 @@ export default {
   697: 'Wybierz przekaźniki',
   698: 'Wprowadź prawidłowy stempel DNSCrypt',
   699: 'Wybierz co najmniej jeden przekaźnik',
+  700: 'DNSSEC',
+  701: 'Nie sprawdzaj',
+  702: 'Sprawdzaj, nie blokuj',
+  703: 'Wymuszaj',
 } satisfies i18n

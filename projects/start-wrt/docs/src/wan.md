@@ -62,6 +62,14 @@ With **Custom**, choose how the router asks the servers in the list:
 
 Drag a server by its handle to change its place in the list, and switch a server off to keep it in the list without using it. Switching to **Get from ISP** keeps the list for later.
 
+**DNSSEC** sets whether the router checks the signatures of signed domains in the answers from the list's servers:
+
+- **Don't check** (default) — Answers pass through unchecked. Devices that check DNSSEC themselves still get the signatures that they need.
+- **Check, don't block** — An answer that fails the check still reaches the device, without the authenticated (AD) flag, and the router logs the failure. Use this mode to see which domains Enforce would block.
+- **Enforce** — An answer that fails the check, or that the router can't check, becomes a DNS error, so a device never receives an address that may be forged. A domain whose signatures are broken can't be reached until its owner fixes them.
+
+Domains that aren't signed are never blocked. Checking starts once the router's clock has synchronized, and the first lookup of a signed domain takes a little longer while the router fetches the domain's keys. A server that drops DNSSEC records makes every lookup fail under Enforce, unsigned domains included, because the router can't then prove that a domain is unsigned. Each security profile and outbound VPN that has its own servers has its own DNSSEC setting.
+
 > [!TIP]
 > Using privacy-focused DNS providers can improve both privacy and performance compared to your ISP's default DNS servers. Individual [Security Profiles](security-profiles.md) can override these DNS settings with their own Custom DNS configuration.
 

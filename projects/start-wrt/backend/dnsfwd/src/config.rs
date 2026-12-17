@@ -16,6 +16,8 @@ pub struct Config {
     pub interface: Option<InterfaceName>,
     pub method: Method,
     #[serde(default)]
+    pub dnssec: Dnssec,
+    #[serde(default)]
     pub servers: Vec<Server>,
     /// Takes the servers from a resolv.conf file in place of `servers`.
     #[serde(default)]
@@ -81,6 +83,19 @@ impl InterfaceName {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
+}
+
+/// What the forwarder does with an answer whose DNSSEC signatures fail.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dnssec {
+    /// Answers pass through unchecked.
+    #[default]
+    Off,
+    /// A failed answer still reaches the client, without the AD bit.
+    Check,
+    /// A failed answer becomes SERVFAIL.
+    Enforce,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
