@@ -25,6 +25,7 @@ use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
 use crate::service::ServiceStats;
+use crate::util::cleanup::spawn_filesystem_cleanup;
 use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
@@ -696,7 +697,7 @@ impl Drop for LxcContainer {
             let rootfs = self.rootfs.take();
             let guid = std::mem::take(&mut self.guid);
             if let Some(manager) = self.manager.upgrade() {
-                tokio::spawn(async move {
+                let _ = spawn_filesystem_cleanup(async move {
                     if let Err(e) = async {
                         let root = confined_fs::Dir::open(rootfs.path())?;
                         let log = crate::util::io::blocking_fs(move || {

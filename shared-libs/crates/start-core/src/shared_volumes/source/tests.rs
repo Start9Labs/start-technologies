@@ -16,6 +16,62 @@ pub(super) fn acl(user: u32, owner_permissions: u16) -> Vec<u8> {
     acl
 }
 
+#[test]
+fn queued_root_permissions_do_not_follow_a_replacement_after_caller_loss() {
+    use crate::util::cleanup::{FILESYSTEM_CLEANUP_TEST_LOCK, wait_for_filesystem_cleanup};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+            wait_for_filesystem_cleanup().await;
+            let fixture = tempfile::tempdir().unwrap();
+            let path = fixture.path().join("volume");
+            let original = fixture.path().join("original");
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let (started, running) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                released.recv().unwrap();
+            });
+            running.await.unwrap();
+            let (queued, accepted) = tokio::sync::oneshot::channel();
+            let target = path.clone();
+            let caller = tokio::spawn(async move {
+                let work = set_volume_root_permissions(&target);
+                tokio::pin!(work);
+                assert!(futures::poll!(&mut work).is_pending());
+                queued.send(()).unwrap();
+                work.await.unwrap();
+            });
+            accepted.await.unwrap();
+            caller.abort();
+            assert!(caller.await.unwrap_err().is_cancelled());
+            std::fs::rename(&path, &original).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+            let drain = wait_for_filesystem_cleanup();
+            tokio::pin!(drain);
+            assert!(futures::poll!(&mut drain).is_pending());
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            drain.await;
+            assert_eq!(
+                std::fs::metadata(original).unwrap().permissions().mode() & 0o777,
+                0o777
+            );
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o750
+            );
+        });
+}
+
 #[tokio::test]
 async fn host_views_carry_no_idmap_and_only_cifs_forces_an_owner() {
     let id = SharedVolumeId::new();
