@@ -149,6 +149,9 @@ export type SDKManifest = {
   /** Enables user grants of shared volumes; opting in grants no access automatically. */
   readonly sharedVolumes?: T.Manifest['sharedVolumes']
 
+  /** Lets the service read host, per-service and UPS metrics through `getSystemMetrics`. */
+  readonly systemMetrics?: T.Manifest['systemMetrics']
+
   /**
    * @description Enable OS plugins
    */
