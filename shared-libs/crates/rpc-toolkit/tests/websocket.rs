@@ -40,6 +40,7 @@ struct TestContext {
     started: Arc<Notify>,
     release: Arc<Notify>,
     producer: Arc<Mutex<Option<RpcStream<Revision, Value>>>>,
+    producer_ready: Arc<Notify>,
     echo_calls: Arc<AtomicUsize>,
     completed: Arc<AtomicUsize>,
     deny: Arc<AtomicBool>,
@@ -149,6 +150,7 @@ async fn push(args: WatchArgs<Value>) -> Result<Dump, RpcError> {
         })
         .await?;
     *args.context.producer.lock().unwrap() = Some(producer);
+    args.context.producer_ready.notify_one();
     Ok(Dump {
         snapshot: args.params.value,
     })
@@ -839,6 +841,38 @@ async fn buffered_batch_results_and_closure_do_not_leave_an_unreachable_stream()
     .await;
     assert_eq!(receive(&mut socket).await["id"], 28);
     assert!(context.dropped.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn cancelling_a_buffered_stream_keeps_its_start_receipt_until_the_batch_reply() {
+    let (mut socket, context, _server) = connect(WebSocketOptions::default()).await;
+    send(
+        &mut socket,
+        wire!([
+            request(wire!(25), "push", 1),
+            {"jsonrpc":"2.0","id":26,"method":"blocked","params":{"value":1}}
+        ]),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), context.producer_ready.notified())
+        .await
+        .unwrap();
+    let mut producer = context.producer.lock().unwrap().take().unwrap();
+    send(&mut socket, wire!({"rpcstream":"1.0","close":25})).await;
+    tokio::time::timeout(Duration::from_secs(3), producer.closed())
+        .await
+        .unwrap();
+    assert!(futures::poll!(Box::pin(producer.started())).is_pending());
+    context.release.notify_one();
+    let response = receive(&mut socket).await;
+    assert!(response
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reply| { reply["id"] == 25 && reply["result"] == wire!({"snapshot":1}) }));
+    tokio::time::timeout(Duration::from_secs(3), producer.started())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

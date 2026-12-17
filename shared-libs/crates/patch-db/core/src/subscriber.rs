@@ -73,7 +73,6 @@ struct ScopedBroadcast {
     unbounded: Vec<mpsc::UnboundedSender<Revision>>,
     projected: BTreeMap<u64, mpsc::UnboundedSender<Update>>,
     json: BTreeMap<NonZeroUsize, broadcast::Sender<JsonRevision>>,
-    dump: Option<Bytes>,
 }
 impl ScopedBroadcast {
     fn prune_unbounded(&mut self) {
@@ -96,20 +95,13 @@ pub struct Broadcast {
     next_projected: u64,
     /// Each retained revision with the arrays it shifted.
     history: VecDeque<(Arc<Revision>, Arc<[JsonPointer]>)>,
+    /// Every revision broadcast after this one is retained.
+    floor: u64,
     epoch: InternedString,
 }
 impl Default for Broadcast {
     fn default() -> Self {
-        Self {
-            listeners: BTreeMap::new(),
-            projected: BTreeMap::new(),
-            next_projected: 0,
-            history: VecDeque::new(),
-            epoch: InternedString::from_display(&format_args!(
-                "{:016x}",
-                RandomState::new().build_hasher().finish()
-            )),
-        }
+        Self::starting_at(0)
     }
 }
 impl Broadcast {
@@ -133,6 +125,28 @@ impl Broadcast {
         Default::default()
     }
 
+    pub(crate) fn starting_at(floor: u64) -> Self {
+        Self::with_epoch(
+            InternedString::from_display(&format_args!(
+                "{:016x}",
+                RandomState::new().build_hasher().finish()
+            )),
+            floor,
+        )
+    }
+
+    /// A broadcast whose history starts after revision `floor`, under a caller-chosen epoch.
+    pub fn with_epoch(epoch: InternedString, floor: u64) -> Self {
+        Self {
+            listeners: BTreeMap::new(),
+            projected: BTreeMap::new(),
+            next_projected: 0,
+            history: VecDeque::new(),
+            floor,
+            epoch,
+        }
+    }
+
     /// Distinguishes this broadcast's revision history from any other's.
     pub fn epoch(&self) -> &InternedString {
         &self.epoch
@@ -147,13 +161,7 @@ impl Broadcast {
         since: u64,
         current: u64,
     ) -> Option<Vec<Revision>> {
-        if since > current
-            || since < current
-                && self
-                    .history
-                    .front()
-                    .map_or(true, |(rev, _)| rev.id > since + 1)
-        {
+        if since > current || since < self.floor {
             return None;
         }
         self.history
@@ -168,12 +176,13 @@ impl Broadcast {
     pub fn send(&mut self, value: &Arc<Revision>, after: &Value) {
         self.prune();
         while self.history.len() >= HISTORY_LEN {
-            self.history.pop_front();
+            if let Some((dropped, _)) = self.history.pop_front() {
+                self.floor = dropped.id;
+            }
         }
         let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
         self.history.push_back((value.clone(), shifted.clone()));
         self.listeners.retain(|(ptr, projection), listeners| {
-            listeners.dump = None;
             let Some(scoped) = projection.project_scoped(ptr, value, &shifted, Some(after)) else {
                 return true;
             };
@@ -272,28 +281,8 @@ impl Broadcast {
         true
     }
 
-    pub fn subscribe_json(
-        &mut self,
-        ptr: JsonPointer,
-        dump: Dump,
-        capacity: NonZeroUsize,
-    ) -> Result<(Bytes, JsonSubscriber), Error> {
-        let listeners = self
-            .listeners
-            .entry((ptr.clone(), Projection::default()))
-            .or_default();
-        let json = match &listeners.dump {
-            Some(json) => json.clone(),
-            None => {
-                let json = Bytes::from(serde_json::to_vec(&dump).map_err(Arc::new)?);
-                listeners.dump = Some(json.clone());
-                json
-            }
-        };
-        Ok((json, self.subscribe_json_revisions(ptr, capacity)))
-    }
-
-    /// A bounded JSON revision stream without a dump, for subscribers resuming from a replay.
+    /// A bounded JSON revision stream; revisions scoped to one pointer serialize once for all
+    /// of its subscribers.
     pub fn subscribe_json_revisions(
         &mut self,
         ptr: JsonPointer,

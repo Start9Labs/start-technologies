@@ -38,6 +38,7 @@ Defined in `shared-libs/crates/start-core/src/registry/mod.rs`:
 - `GET /` — HTTP 307 to `https://marketplace.start9.com/?registry=<encoded-origin>`, using the request authority.
   For `.onion`, `.local`, `localhost`, `*.localhost`, and private, loopback, link-local, or shared IP literals, the registry URL
   uses the scheme from `X-Forwarded-Proto` or the absolute request URI, defaulting to HTTP. Other hosts use HTTPS.
+- `GET /health` — uncached load and health status for HTTP monitors.
 - `POST /rpc/{*path}` — JSON-RPC through outer CORS and shared `Auth` (local + signature auth) and `DeviceInfoMiddleware`.
 - `GET /rpc/v2` — encrypted multiplexed JSON-RPC and opt-in `rpcstream` responses. Signed ephemeral-DH admission uses two consecutive CBOR objects per hello, without URL selectors. Valid unknown keys can call public methods; per-method authorization observes current enrollment and permissions on the same open connection. Upgrade headers cannot replace its verified peer identity.
 - `GET /rpc/v2/{*path}` — encrypted WebSocket RPC continuations, requiring a fresh signed hello for the exact `Guid` from any identity valid for the server's names.
@@ -68,11 +69,29 @@ may select `/index` or any descendant; omitting it or passing `null` selects `/i
 contract also applies to ordinary calls on the shared WebSocket.
 
 With `rpcstream`, the initial response is `{ epoch, id, value, revisions }`. `since: { epoch, id }`
-from an earlier response replays the revisions after `id` in `revisions`, with `value` null, when
-the view that reported it is still the one serving the request and its retained history reaches
-back that far; otherwise the response is a dump with `revisions` null. Each view is its own
-in-memory database with a random epoch, so a cursor from another view, or from one released with
-its last subscriber and rebuilt, always dumps. Clients that read only `{ id, value }` are unaffected.
+from an earlier response of the same view and subtree replays what the subscriber lacks in
+`revisions`, with `value` null; otherwise the response is a dump with `revisions` null. Revision
+ids are the registry database's own, so they increase but may skip numbers. A view's epoch is
+derived from the database lineage and the view, so a rebuilt view recognizes cursors from
+that lineage. When the view's own history does not reach the cursor, `IndexHistory`
+(`registry/history.rs`) rebuilds the database as of the cursor from the inverse patches it
+keeps in the private `<datadir>/index-history` cache. The mirror shares the resulting bridge
+between requests for the same cursor and target revision, then scopes it to each subscription.
+Replay requires the projected subtree at the cursor to advance to the same value a dump would
+return, including array positions. A restart retains the lineage when the recorded tip matches
+the database on open. With unavailable history the registry still serves the index and dumps
+when it cannot replay. Clients that read only `{ id, value }` are unaffected.
+
+Full dumps outside `/index/os` are admitted by a semaphore of `--max-concurrent-dumps` permits
+(default 16). A dump waits up to 10 seconds for a permit, then fails with `RateLimited`; a streamed
+dump holds its permit until its initiating response is written to the transport or discarded.
+Legacy continuation requests hold a permit through handler completion, not response transmission.
+Replays need no permit.
+
+`GET /health` (`registry/health.rs`) reports open streamed subscriptions, including redeemed
+legacy continuations, live mirrors, dumps in flight against the limit, dump, replay and refusal
+counts since start, the history's lineage and reach, and the process's resident and peak memory.
+It answers 503 with `status: "degraded"` for five minutes after any refused dump, and 200 otherwise.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale

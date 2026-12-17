@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use hkdf::Hkdf;
-use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+use openssl::symm::{Cipher, Crypter, Mode, decrypt_aead, encrypt_aead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -482,12 +482,46 @@ impl SessionCipher {
         Ok(ciphertext.len() + TAG_BYTES)
     }
 
-    /// Authentication failure requires the caller to terminate the channel.
-    pub fn read_message(&mut self, ciphertext: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-        if ciphertext.len() < TAG_BYTES || output.len() < ciphertext.len() - TAG_BYTES {
-            return Err(invalid());
+    /// Appends the ciphertext of the concatenated parts, then its tag, to the output.
+    pub fn seal_into(
+        &mut self,
+        parts: &[&[u8]],
+        output: &mut bytes::BytesMut,
+    ) -> Result<(), Error> {
+        let cipher = Cipher::aes_256_gcm();
+        let mut crypter = Crypter::new(
+            cipher,
+            Mode::Encrypt,
+            &*self.send.key,
+            Some(&self.send.nonce()?),
+        )
+        .map_err(|_| invalid())?;
+        crypter.aad_update(&self.send.aad).map_err(|_| invalid())?;
+        let start = output.len();
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
+        output.resize(start + length + cipher.block_size(), 0);
+        let mut written = 0;
+        for part in parts {
+            written += crypter
+                .update(part, &mut output[start + written..])
+                .map_err(|_| invalid())?;
         }
-        let (data, tag) = ciphertext.split_at(ciphertext.len() - TAG_BYTES);
+        written += crypter
+            .finalize(&mut output[start + written..])
+            .map_err(|_| invalid())?;
+        output.truncate(start + written);
+        let mut tag = [0; TAG_BYTES];
+        crypter.get_tag(&mut tag).map_err(|_| invalid())?;
+        output.extend_from_slice(&tag);
+        self.send.counter += 1;
+        Ok(())
+    }
+
+    /// Authentication failure requires the caller to terminate the channel.
+    pub(crate) fn open_record(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        let (data, tag) = ciphertext
+            .split_last_chunk::<TAG_BYTES>()
+            .ok_or_else(invalid)?;
         let plaintext = decrypt_aead(
             Cipher::aes_256_gcm(),
             &*self.receive.key,
@@ -497,8 +531,17 @@ impl SessionCipher {
             tag,
         )
         .map_err(|_| invalid())?;
-        output[..plaintext.len()].copy_from_slice(&plaintext);
         self.receive.counter += 1;
+        Ok(plaintext)
+    }
+
+    /// Authentication failure requires the caller to terminate the channel.
+    pub fn read_message(&mut self, ciphertext: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+        if output.len() < ciphertext.len().saturating_sub(TAG_BYTES) {
+            return Err(invalid());
+        }
+        let plaintext = self.open_record(ciphertext)?;
+        output[..plaintext.len()].copy_from_slice(&plaintext);
         Ok(plaintext.len())
     }
 }

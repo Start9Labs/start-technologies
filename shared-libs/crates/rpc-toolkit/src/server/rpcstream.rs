@@ -115,14 +115,16 @@ pub(crate) type ResponseEvents = BoxStream<'static, (Result<Value, RpcError>, bo
 pub struct RpcStream<Item = crate::Never, Final = ()> {
     events: mpsc::Sender<Value>,
     terminal: oneshot::Sender<Terminal>,
+    started: Option<oneshot::Receiver<()>>,
     types: PhantomData<fn(Item) -> Final>,
 }
 
 impl RpcStream {
     #[cfg(feature = "websocket")]
-    pub(crate) fn new(capacity: NonZeroUsize) -> (Self, ResponseEvents) {
+    pub(crate) fn new(capacity: NonZeroUsize) -> (Self, ResponseEvents, oneshot::Sender<()>) {
         let (events, mut receiver) = mpsc::channel(capacity.get());
         let (terminal, result) = oneshot::channel();
+        let (started, start) = oneshot::channel();
         let source = async_stream::stream! {
             while let Some(value) = receiver.recv().await {
                 yield (Ok(value), false, None);
@@ -135,9 +137,11 @@ impl RpcStream {
             Self {
                 events,
                 terminal,
+                started: Some(start),
                 types: PhantomData,
             },
             source,
+            started,
         )
     }
 
@@ -145,12 +149,22 @@ impl RpcStream {
         RpcStream {
             events: self.events,
             terminal: self.terminal,
+            started: self.started,
             types: PhantomData,
         }
     }
 }
 
 impl<Item, Final> RpcStream<Item, Final> {
+    /// Resolves once the initiating result has been written to the transport, or the
+    /// connection will not write that result. Await outside the initiating handler.
+    pub async fn started(&mut self) {
+        if let Some(started) = &mut self.started {
+            let _ = started.await;
+            self.started = None;
+        }
+    }
+
     /// Serializes an event immediately; awaiting waits for bounded queue capacity.
     ///
     /// A serialization error sends nothing and leaves the handle usable. Filling
@@ -286,7 +300,7 @@ mod tests {
     use super::*;
 
     fn pair<Item, Final>() -> (RpcStream<Item, Final>, ResponseEvents) {
-        let (producer, events) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        let (producer, events, _) = RpcStream::new(NonZeroUsize::new(1).unwrap());
         (producer.typed(), events)
     }
 
@@ -294,6 +308,21 @@ mod tests {
         assert_eq!(error.code, -32800);
         assert_eq!(error.message, "Response stream canceled");
         assert!(error.data.is_none());
+    }
+
+    #[tokio::test]
+    async fn started_waits_for_the_reply_even_after_a_cancelled_wait() {
+        let (mut producer, events, receipt) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        assert!(futures::poll!(Box::pin(producer.started())).is_pending());
+        drop(events);
+        assert!(futures::poll!(Box::pin(producer.started())).is_pending());
+        receipt.send(()).unwrap();
+        producer.started().await;
+        producer.started().await;
+
+        let (mut producer, _, receipt) = RpcStream::new(NonZeroUsize::new(1).unwrap());
+        drop(receipt);
+        producer.started().await;
     }
 
     #[tokio::test]

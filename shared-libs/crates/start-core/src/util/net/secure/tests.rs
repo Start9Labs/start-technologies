@@ -102,14 +102,27 @@ fn wire_bytes(messages: VecDeque<Message>) -> Bytes {
     bytes.freeze()
 }
 
+fn seal(sender: &mut SessionCodec, message: Message) -> Result<VecDeque<Message>, Error> {
+    let mut outgoing = match sender.seal(message)? {
+        Sealed::Control(control) => return Ok(VecDeque::from([control])),
+        Sealed::Records(outgoing) => outgoing,
+    };
+    let mut records = VecDeque::new();
+    while !outgoing.is_finished() {
+        records.push_back(sender.seal_record(&mut outgoing)?);
+    }
+    if outgoing.closing {
+        records.push_back(Message::Close(None));
+    }
+    Ok(records)
+}
+
 fn encrypted_plaintext(sender: &mut SessionCodec, plaintext: &[u8]) -> Bytes {
     let mut wire = vec![0; MAX_RECORD];
     let length = sender.state.write_message(plaintext, &mut wire).unwrap();
     let mut output = BytesMut::new();
-    sender
-        .record_writer
-        .encode(Bytes::copy_from_slice(&wire[..length]), &mut output)
-        .unwrap();
+    output.put_u16(length as u16);
+    output.extend_from_slice(&wire[..length]);
     output.freeze()
 }
 
@@ -121,8 +134,8 @@ async fn text_binary_fragmentation_and_message_boundaries_are_preserved() {
     );
     let binary = Message::Binary(Bytes::from_static(&[0, 255, 13, 10]));
     let mut wire = BytesMut::new();
-    wire.extend_from_slice(&wire_bytes(sender.seal(text.clone()).unwrap()));
-    wire.extend_from_slice(&wire_bytes(sender.seal(binary.clone()).unwrap()));
+    wire.extend_from_slice(&wire_bytes(seal(&mut sender, text.clone()).unwrap()));
+    wire.extend_from_slice(&wire_bytes(seal(&mut sender, binary.clone()).unwrap()));
     let mut decoded = Vec::new();
     for byte in wire {
         receiver.feed(&[byte]);
@@ -169,7 +182,7 @@ async fn close_results_are_encrypted_and_preserve_control_payload_boundaries() {
             code,
             reason: reason.clone().into(),
         }));
-        let mut records = sender.seal(close.clone()).unwrap();
+        let mut records = seal(&mut sender, close.clone()).unwrap();
         assert_eq!(records.pop_back(), Some(Message::Close(None)));
         let wire = wire_bytes(records);
         assert!(
@@ -182,7 +195,7 @@ async fn close_results_are_encrypted_and_preserve_control_payload_boundaries() {
         assert!(!receiver.has_partial_message());
     }
     let (mut sender, mut receiver) = codecs(1).await;
-    let mut records = sender.seal(Message::Close(None)).unwrap();
+    let mut records = seal(&mut sender, Message::Close(None)).unwrap();
     assert_eq!(records.pop_back(), Some(Message::Close(None)));
     receiver.feed(&wire_bytes(records));
     assert_eq!(receiver.next_message().unwrap(), Some(Message::Close(None)));
@@ -223,7 +236,9 @@ async fn malformed_authenticated_close_results_are_rejected() {
     ] {
         let (mut sender, _) = codecs(1024).await;
         assert_eq!(
-            sender.seal(Message::Close(Some(close))).unwrap_err().kind,
+            seal(&mut sender, Message::Close(Some(close)))
+                .unwrap_err()
+                .kind,
             ErrorKind::InvalidRequest
         );
     }
@@ -236,7 +251,7 @@ async fn close_allowance_does_not_expand_small_data_budgets() {
         Message::Binary(Bytes::from_static(b"ab")),
     ] {
         let (mut sender, mut receiver) = codecs(1).await;
-        receiver.feed(&wire_bytes(sender.seal(message).unwrap()));
+        receiver.feed(&wire_bytes(seal(&mut sender, message).unwrap()));
         assert_eq!(
             receiver.next_message().unwrap_err().kind,
             ErrorKind::InvalidRequest
@@ -252,7 +267,7 @@ async fn keepalive_controls_remain_ordinary_websocket_messages() {
         Message::Pong(Bytes::from_static(b"pong")),
     ] {
         assert_eq!(
-            sender.seal(message.clone()).unwrap(),
+            seal(&mut sender, message.clone()).unwrap(),
             VecDeque::from([message])
         );
     }
@@ -268,9 +283,7 @@ async fn large_outgoing_messages_are_independent_of_incoming_budget() {
         BytesMut::new(),
     );
     for length in [17 * 1024 * 1024, 5 * 1024 * 1024] {
-        let records = sender
-            .seal(Message::Text("x".repeat(length).into()))
-            .unwrap();
+        let records = seal(&mut sender, Message::Text("x".repeat(length).into())).unwrap();
         for message in records {
             let Message::Binary(bytes) = message else {
                 panic!("expected encrypted record")
@@ -288,13 +301,29 @@ async fn large_outgoing_messages_are_independent_of_incoming_budget() {
 }
 
 #[tokio::test]
+async fn final_record_fits_the_reserved_message_buffer() {
+    let payload = Bytes::from(vec![0; 3 * MAX_PLAINTEXT]);
+    let (mut sender, mut receiver) = codecs(payload.len()).await;
+    let mut records = seal(&mut sender, Message::Binary(payload.clone())).unwrap();
+    let Message::Binary(last) = records.pop_back().unwrap() else {
+        panic!("expected encrypted record");
+    };
+    receiver.feed(&wire_bytes(records));
+    assert!(receiver.next_message().unwrap().is_none());
+    receiver.feed(&last);
+    assert_eq!(
+        receiver.next_message().unwrap(),
+        Some(Message::Binary(payload))
+    );
+    assert!(receiver.messages.capacity() < MAX_PLAINTEXT);
+}
+
+#[tokio::test]
 async fn incoming_budget_counts_payload_without_type_or_record_overhead() {
     for length in [1023, 1024, 1025] {
         let (mut sender, mut receiver) = codecs(1024).await;
         receiver.feed(&wire_bytes(
-            sender
-                .seal(Message::Binary(vec![0; length].into()))
-                .unwrap(),
+            seal(&mut sender, Message::Binary(vec![0; length].into())).unwrap(),
         ));
         let result = receiver.next_message();
         if length <= 1024 {
@@ -333,7 +362,7 @@ async fn header_only_truncation_remains_observable_without_extra_progress_state(
 #[tokio::test]
 async fn replay_tampering_and_unknown_message_kinds_are_rejected() {
     let (mut sender, mut receiver) = codecs(1024).await;
-    let wire = wire_bytes(sender.seal(Message::Text("hello".into())).unwrap());
+    let wire = wire_bytes(seal(&mut sender, Message::Text("hello".into())).unwrap());
     receiver.feed(&wire);
     assert!(receiver.next_message().unwrap().is_some());
     receiver.feed(&wire);
@@ -342,7 +371,7 @@ async fn replay_tampering_and_unknown_message_kinds_are_rejected() {
         ErrorKind::InvalidSignature
     );
     let (mut sender, mut receiver) = codecs(1024).await;
-    let mut wire = wire_bytes(sender.seal(Message::Text("hello".into())).unwrap()).to_vec();
+    let mut wire = wire_bytes(seal(&mut sender, Message::Text("hello".into())).unwrap()).to_vec();
     *wire.last_mut().unwrap() ^= 1;
     receiver.feed(&wire);
     assert_eq!(
@@ -367,11 +396,7 @@ async fn wire_budget_covers_record_boundaries() {
         MAX_PLAINTEXT * 2,
     ] {
         let (mut sender, _) = codecs(1024).await;
-        let wire = wire_bytes(
-            sender
-                .seal(Message::Binary(vec![0; length].into()))
-                .unwrap(),
-        );
+        let wire = wire_bytes(seal(&mut sender, Message::Binary(vec![0; length].into())).unwrap());
         let budget = wire_message_size(NonZeroUsize::new(length).unwrap()).get();
         assert!(wire.len() <= budget);
         if length >= 1024 {
@@ -428,8 +453,8 @@ impl Sink<Message> for PacedSocket {
         this.next.as_mut().reset(next);
         Ok(())
     }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.poll_ready(cx)
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
     }
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.poll_ready(cx)
@@ -446,6 +471,7 @@ fn encrypted_over(
             Duration::from_secs(15),
         )),
         codec: SessionCodec::new(state, NonZeroUsize::new(1024).unwrap(), BytesMut::new()),
+        outgoing: None,
         pending: VecDeque::new(),
         closing: None,
         fused: false,
@@ -471,7 +497,8 @@ async fn a_message_written_record_by_record_outlasts_the_stall_timeout() {
         .await
         .unwrap();
     assert_eq!(accepted.load(Ordering::SeqCst), 5);
-    assert!(started.elapsed() >= interval * 4);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= interval * 4 && elapsed < interval * 5);
 }
 
 #[tokio::test(start_paused = true)]
@@ -490,6 +517,7 @@ async fn close_result_is_bounded_by_the_close_timeout() {
     let encrypted = EncryptedSocket {
         inner: Box::new(StalledSocket),
         codec: SessionCodec::new(state, NonZeroUsize::new(1024).unwrap(), BytesMut::new()),
+        outgoing: None,
         pending: VecDeque::new(),
         closing: None,
         fused: false,

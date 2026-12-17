@@ -8,13 +8,16 @@ use clap::Parser;
 use exver::Version;
 use itertools::Itertools;
 use patch_db::json_ptr::{JsonPointer, ROOT};
-use patch_db::{Dump, JsonCatchup, JsonSubscriber};
+use patch_db::{Catchup, Dump, JsonSubscriber};
 use rpc_toolkit::yajrc::RpcError;
 use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use tracing::instrument;
 
 use crate::context::CliContext;
+use crate::db::subscribe_start_from;
 pub use crate::db::{
     ApplyWithPathParams as ApplyParams, DbCursor, DumpParams, ProjectionParams, SubscribeRes,
     SubscribeStart, SubscribeStartResult as SubscribeIndexResult,
@@ -23,14 +26,17 @@ use crate::prelude::*;
 use crate::registry::RegistryDatabase;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::WireCompatibility;
+use crate::registry::health::SubscriptionStats;
 use crate::registry::mirror::{IndexMirror, IndexView, index_mirror, mirror_key};
 use crate::registry::package::index::RequesterParams;
 use crate::registry::upstream::WRITES_INDEX;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::util::serde::{HandlerExtSerde, apply_expr};
+use crate::util::sync::SyncMutex;
 
 lazy_static::lazy_static! {
     static ref INDEX: JsonPointer = "/index".parse().unwrap();
+    static ref OS_INDEX: JsonPointer = "/index/os".parse().unwrap();
 }
 
 pub fn db_api<C: Context>() -> ParentHandler<C> {
@@ -156,54 +162,126 @@ fn subscription_pointer(pointer: Option<JsonPointer>) -> Result<JsonPointer, Err
 
 const SUBSCRIPTION_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 
-async fn subscription(
-    db: &PatchDb,
-    pointer: Option<JsonPointer>,
-) -> Result<(Dump, JsonSubscriber), Error> {
-    let (dump, sub) = db
-        .dump_and_sub_json(subscription_pointer(pointer)?, SUBSCRIPTION_CAPACITY)
-        .await?;
-    Ok((
-        serde_json::from_slice(&dump).with_kind(ErrorKind::Deserialization)?,
-        sub,
-    ))
+async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscriber) {
+    db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await
 }
 
-/// Each view's mirror has its own epoch, so a cursor from another view, or from a
-/// released and rebuilt one, dumps.
-async fn subscription_start(
-    db: &PatchDb,
-    pointer: Option<JsonPointer>,
-    since: Option<&DbCursor>,
-) -> Result<(SubscribeStart, JsonSubscriber), Error> {
-    let (epoch, catchup, sub) = db
-        .catch_up_and_sub_json(
-            subscription_pointer(pointer)?,
-            since.map(|since| (&*since.epoch, since.id)),
-            SUBSCRIPTION_CAPACITY,
-        )
+async fn subscription_replay(
+    mirror: &IndexMirror,
+    pointer: &JsonPointer,
+    since: &DbCursor,
+) -> Option<(Catchup, JsonSubscriber)> {
+    if &since.epoch != mirror.epoch() {
+        return None;
+    }
+    if let Some((id, revisions, sub)) = mirror
+        .db
+        .replay_and_sub_json(pointer, (&since.epoch, since.id), SUBSCRIPTION_CAPACITY)
+        .await
+    {
+        return Some((Catchup::Replay { id, revisions }, sub));
+    }
+    let bridge = mirror.resume(since.id, pointer).await?;
+    let (id, mut revisions, sub) = mirror
+        .db
+        .replay_and_sub_json(pointer, (&since.epoch, bridge.id), SUBSCRIPTION_CAPACITY)
         .await?;
-    let start = match catchup {
-        JsonCatchup::Dump(json) => {
-            let Dump { id, value } =
-                serde_json::from_slice(&json).with_kind(ErrorKind::Deserialization)?;
-            SubscribeStart {
-                epoch,
-                id,
-                value: Some(value),
-                revisions: None,
-                subscription: None,
-            }
+    if !bridge.patch.is_empty() {
+        revisions.insert(0, bridge);
+    }
+    Some((Catchup::Replay { id, revisions }, sub))
+}
+
+const DUMP_ADMISSION_WAIT: Duration = Duration::from_secs(10);
+
+pub(super) struct DumpAdmission {
+    limit: NonZeroUsize,
+    permits: Arc<Semaphore>,
+    last_refusal: SyncMutex<Option<LastRefusal>>,
+}
+
+struct LastRefusal {
+    count: u64,
+    at: Instant,
+}
+
+impl DumpAdmission {
+    pub(super) fn new(limit: NonZeroUsize) -> Self {
+        Self {
+            limit,
+            permits: Arc::new(Semaphore::new(limit.get())),
+            last_refusal: Default::default(),
         }
-        JsonCatchup::Replay { id, revisions } => SubscribeStart {
-            epoch,
-            id,
-            value: None,
-            revisions: Some(revisions),
-            subscription: None,
-        },
+    }
+
+    pub(super) fn limit(&self) -> usize {
+        self.limit.get()
+    }
+
+    pub(super) fn in_flight(&self) -> usize {
+        self.limit() - self.permits.available_permits()
+    }
+
+    /// Refusal count and age from the same snapshot.
+    pub(super) fn refusals(&self) -> (u64, Option<Duration>) {
+        self.last_refusal.peek(|last| {
+            last.as_ref()
+                .map_or((0, None), |last| (last.count, Some(last.at.elapsed())))
+        })
+    }
+
+    async fn acquire(&self) -> Result<OwnedSemaphorePermit, Error> {
+        if let Ok(Ok(permit)) =
+            tokio::time::timeout(DUMP_ADMISSION_WAIT, self.permits.clone().acquire_owned()).await
+        {
+            return Ok(permit);
+        }
+        self.last_refusal.mutate(|last| {
+            *last = Some(LastRefusal {
+                count: last.as_ref().map_or(1, |last| last.count + 1),
+                at: Instant::now(),
+            });
+        });
+        Err(Error::new(
+            eyre!("{}", t!("registry.db.busy")),
+            ErrorKind::RateLimited,
+        ))
+    }
+}
+
+/// A permit to send a full dump of the subtree, once one frees within the admission wait.
+/// OS dumps are small enough to need none.
+async fn admit_dump(
+    admission: Option<&DumpAdmission>,
+    pointer: &JsonPointer,
+) -> Result<Option<OwnedSemaphorePermit>, Error> {
+    let Some(admission) = admission.filter(|_| !pointer.starts_with(&*OS_INDEX)) else {
+        return Ok(None);
     };
-    Ok((start, sub))
+    admission.acquire().await.map(Some)
+}
+
+/// The dump's admission permit is returned with it; replays need none.
+pub(super) async fn subscription_start(
+    mirror: &IndexMirror,
+    pointer: JsonPointer,
+    since: Option<&DbCursor>,
+    admission: Option<&DumpAdmission>,
+) -> Result<(SubscribeStart, JsonSubscriber, Option<OwnedSemaphorePermit>), Error> {
+    let (catchup, sub, permit) = if let Some(since) = since
+        && let Some((catchup, sub)) = subscription_replay(mirror, &pointer, since).await
+    {
+        (catchup, sub, None)
+    } else {
+        let permit = admit_dump(admission, &pointer).await?;
+        let (dump, sub) = subscription(&mirror.db, pointer).await;
+        (Catchup::Dump(dump), sub, permit)
+    };
+    Ok((
+        subscribe_start_from(mirror.epoch().clone(), catchup),
+        sub,
+        permit,
+    ))
 }
 
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
@@ -267,12 +345,26 @@ pub async fn subscribe(
     } = params;
     let pointer = subscription_pointer(pointer)?;
     let mirror = visible_mirror(&context, os_version, language, requester).await?;
+    let stats = &context.subscription_stats;
     if let Some(stream) = rpc_stream {
-        let (start, sub) = subscription_start(&mirror.db, Some(pointer), since.as_ref()).await?;
-        stream_subscription(stream, mirror, sub);
+        let (start, sub, permit) = subscription_start(
+            &mirror,
+            pointer,
+            since.as_ref(),
+            Some(&context.dump_admission),
+        )
+        .await?;
+        if start.value.is_some() {
+            stats.dumped();
+        } else {
+            stats.replayed();
+        }
+        stream_subscription(stats.clone(), stream, mirror, sub, permit);
         Ok(SubscribeIndexResult::Stream(start))
     } else {
-        let (dump, sub) = subscription(&mirror.db, Some(pointer)).await?;
+        let _permit = admit_dump(Some(&context.dump_admission), &pointer).await?;
+        stats.dumped();
+        let (dump, sub) = subscription(&mirror.db, pointer).await;
         let guid = legacy_subscription(&context, mirror, sub).await;
         Ok(SubscribeIndexResult::Continuation(SubscribeRes {
             dump,
@@ -282,11 +374,19 @@ pub async fn subscribe(
 }
 
 fn stream_subscription(
-    stream: rpc_toolkit::RpcStream<patch_db::Revision>,
+    stats: Arc<SubscriptionStats>,
+    mut stream: rpc_toolkit::RpcStream<patch_db::Revision>,
     mirror: Arc<IndexMirror>,
     mut sub: JsonSubscriber,
+    permit: Option<OwnedSemaphorePermit>,
 ) {
     tokio::spawn(async move {
+        let _open = stats.opened();
+        // Canceling revisions leaves a buffered initiating dump subject to admission.
+        if let Some(permit) = permit {
+            stream.started().await;
+            drop(permit);
+        }
         let result = async {
             loop {
                 let revision = tokio::select! {
@@ -316,12 +416,14 @@ async fn legacy_subscription(
     mut sub: JsonSubscriber,
 ) -> Guid {
     let guid = Guid::new();
+    let stats = ctx.subscription_stats.clone();
     ctx.rpc_continuations
         .add(
             guid.clone(),
             RpcContinuation::ws(
                 WebSocketPolicy::Public,
                 |mut ws| async move {
+                    let _open = stats.opened();
                     if let Err(e) = async {
                         loop {
                             tokio::select! {
@@ -366,68 +468,180 @@ async fn legacy_subscription(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::registry::mirror::IndexMirrors;
+
+    async fn named_mirror() -> (TypedPatchDb<RegistryDatabase>, Arc<IndexMirror>) {
+        let db = TypedPatchDb::load_unchecked(PatchDb::in_memory());
+        let mut database = RegistryDatabase::init();
+        database.index.name = Some("registry".to_owned());
+        db.put(&ROOT, &database).await.unwrap();
+        let mirror = index_mirror(
+            &IndexMirrors::default(),
+            &db,
+            None,
+            IndexView::default(),
+            Path::new(""),
+        )
+        .await
+        .unwrap();
+        (db, mirror)
+    }
 
     #[tokio::test]
     async fn subscription_preserves_dump_and_revision_wire_format() {
-        let db = PatchDb::in_memory();
-        db.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
+        let (db, mirror) = named_mirror().await;
+        let name = "/index/name".parse::<JsonPointer>().unwrap();
+        let (start, mut sub, _) = subscription_start(&mirror, name.clone(), None, None)
             .await
             .unwrap();
-        crate::sign::instance::load(&db).await.unwrap();
-        let (start, mut sub) = subscription_start(&db, None, None).await.unwrap();
         let wire = serde_json::to_value(SubscribeIndexResult::Stream(start)).unwrap();
-        assert_eq!(wire["value"], serde_json::json!({"name": "registry"}));
+        assert_eq!(wire["value"], "registry");
         assert!(wire["revisions"].is_null());
         assert!(wire["epoch"].is_string());
         let dump: Dump = serde_json::from_value(wire).unwrap();
-        db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
-            .await
-            .unwrap();
+        db.put(&name, &"renamed").await.unwrap();
         let revision: patch_db::Revision =
             serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
         assert_eq!(revision.id, dump.id + 1);
         let mut value = dump.value;
         patch_db::json_patch::patch(&mut value, &revision.patch).unwrap();
-        assert_eq!(value, imbl_value::json!({"name": "renamed"}));
+        assert_eq!(value, imbl_value::json!("renamed"));
     }
 
     #[tokio::test]
     async fn subscription_replays_only_within_its_epoch() {
-        let db = PatchDb::in_memory();
-        db.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
+        let (db, mirror) = named_mirror().await;
+        let name = "/index/name".parse::<JsonPointer>().unwrap();
+        let (start, mut first, _) = subscription_start(&mirror, name.clone(), None, None)
             .await
             .unwrap();
-        let (start, _) = subscription_start(&db, None, None).await.unwrap();
-        db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
-            .await
-            .unwrap();
+        db.put(&name, &"renamed").await.unwrap();
+        assert!(first.recv().await.unwrap().is_some());
         let cursor = DbCursor {
             epoch: start.epoch.clone(),
             id: start.id,
         };
-        let (resumed, mut sub) = subscription_start(&db, None, Some(&cursor)).await.unwrap();
+        let (resumed, mut sub, _) = subscription_start(&mirror, name.clone(), Some(&cursor), None)
+            .await
+            .unwrap();
         assert!(resumed.value.is_none());
         let revisions = resumed.revisions.unwrap();
         assert_eq!(revisions.len(), 1);
         assert_eq!(resumed.id, start.id + 1);
-        db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"again")
-            .await
-            .unwrap();
+        db.put(&name, &"again").await.unwrap();
         let next: patch_db::Revision =
             serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
         assert_eq!(next.id, resumed.id + 1);
 
-        let view = PatchDb::in_memory();
-        view.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
-            .await
-            .unwrap();
-        let (other, _) = subscription_start(&view, None, Some(&cursor))
+        let (_other_db, other) = named_mirror().await;
+        let (other, _, _) = subscription_start(&other, name, Some(&cursor), None)
             .await
             .unwrap();
         assert_ne!(other.epoch, start.epoch);
         assert!(other.revisions.is_none());
-        assert_eq!(other.value, Some(imbl_value::json!({"name": "registry"})));
+        assert_eq!(other.value, Some(imbl_value::json!("registry")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dumps_wait_for_a_permit_and_replays_and_os_dumps_need_none() {
+        let (_db, mirror) = named_mirror().await;
+        let name = "/index/name".parse::<JsonPointer>().unwrap();
+        let admission = Arc::new(DumpAdmission::new(NonZeroUsize::MIN));
+        let (start, _, held) = subscription_start(&mirror, name.clone(), None, Some(&admission))
+            .await
+            .unwrap();
+        assert!(held.is_some());
+
+        let refused = subscription_start(&mirror, name.clone(), None, Some(&admission)).await;
+        assert!(matches!(refused, Err(e) if e.kind == ErrorKind::RateLimited));
+        let cursor = DbCursor {
+            epoch: start.epoch.clone(),
+            id: start.id,
+        };
+        let (replay, _, none) =
+            subscription_start(&mirror, name.clone(), Some(&cursor), Some(&admission))
+                .await
+                .unwrap();
+        assert!(replay.revisions.is_some() && none.is_none());
+        let (_, _, none) = subscription_start(&mirror, OS_INDEX.clone(), None, Some(&admission))
+            .await
+            .unwrap();
+        assert!(none.is_none());
+
+        let waiting = tokio::spawn({
+            let (mirror, name, admission) = (mirror.clone(), name.clone(), admission.clone());
+            async move {
+                subscription_start(&mirror, name, None, Some(&admission))
+                    .await
+                    .map(|(_, _, permit)| permit.is_some())
+            }
+        });
+        tokio::time::sleep(DUMP_ADMISSION_WAIT / 2).await;
+        drop(held);
+        assert!(waiting.await.unwrap().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn health_reports_a_refusal_during_the_probe_for_five_minutes() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::{Request, StatusCode, header};
+        use tower_service::Service;
+
+        use crate::registry::context::test_context;
+        use crate::registry::registry_router;
+        use crate::sign::AnySigningKey;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = test_context(
+            temp.path().into(),
+            AnySigningKey::generate().verifying_key(),
+        )
+        .await;
+        let mut held = Vec::new();
+        for _ in 0..ctx.dump_admission.limit() {
+            held.push(ctx.dump_admission.acquire().await.unwrap());
+        }
+        let mut router = registry_router(ctx.clone());
+        let request = || {
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = router.call(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+        let mirrors = ctx.index_mirrors.lock().await;
+        let mut probe = std::pin::pin!(router.call(request()));
+        assert!(futures::poll!(&mut probe).is_pending());
+        let refused = ctx.dump_admission.acquire().await;
+        assert!(matches!(refused, Err(error) if error.kind == ErrorKind::RateLimited));
+        drop(mirrors);
+        let response = probe.await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let health: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(health["status"], "degraded");
+        assert_eq!(health["refused"], 1);
+        assert_eq!(health["secondsSinceRefusal"], 0);
+        assert_eq!(health["dumpsInFlight"], held.len());
+        assert_eq!(health["maxConcurrentDumps"], held.len());
+
+        drop(held);
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert_eq!(
+            router.call(request()).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            router.call(request()).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]
@@ -436,7 +650,7 @@ mod tests {
         db.put(&ROOT, &imbl_value::json!({"index": {"name": "registry"}}))
             .await
             .unwrap();
-        let (_, mut sub) = subscription(&db, None).await.unwrap();
+        let (_, mut sub) = subscription(&db, INDEX.clone()).await;
         for i in 0..32 {
             db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &i)
                 .await
@@ -449,7 +663,7 @@ mod tests {
                 .unwrap();
         }
         assert!(sub.recv().await.unwrap().is_none());
-        let (dump, _) = subscription(&db, None).await.unwrap();
+        let (dump, _) = subscription(&db, INDEX.clone()).await;
         assert_eq!(dump.value, imbl_value::json!({"name": 65}));
     }
 

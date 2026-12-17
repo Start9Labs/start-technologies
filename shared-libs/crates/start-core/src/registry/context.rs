@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +33,9 @@ use crate::middleware::auth::signature::{
 };
 use crate::prelude::*;
 use crate::registry::RegistryDatabase;
+use crate::registry::db::DumpAdmission;
+use crate::registry::health::SubscriptionStats;
+use crate::registry::history::IndexHistory;
 use crate::registry::locales::IndexLocaleTracker;
 use crate::registry::migrations::run_migrations;
 use crate::registry::mirror::IndexMirrors;
@@ -44,6 +48,7 @@ use crate::sign::AnyVerifyingKey;
 use crate::util::io::append_file;
 use crate::util::sync::SyncMutex;
 
+const DEFAULT_MAX_CONCURRENT_DUMPS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 const DEFAULT_REGISTRY_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 5959);
 
@@ -71,6 +76,8 @@ pub struct RegistryConfig {
     pub startwrt: bool,
     #[arg(long, help = "help.arg.registry-mirror-of")]
     pub mirror_of: Option<Url>,
+    #[arg(long, help = "help.arg.registry-max-concurrent-dumps")]
+    pub max_concurrent_dumps: Option<NonZeroUsize>,
 }
 impl ContextConfig for RegistryConfig {
     fn next(&mut self) -> Option<PathBuf> {
@@ -83,6 +90,7 @@ impl ContextConfig for RegistryConfig {
         self.datadir = self.datadir.take().or(other.datadir);
         self.startwrt |= other.startwrt;
         self.mirror_of = self.mirror_of.take().or(other.mirror_of);
+        self.max_concurrent_dumps = self.max_concurrent_dumps.or(other.max_concurrent_dumps);
     }
 }
 
@@ -92,6 +100,20 @@ impl RegistryConfig {
         self.load_path_rec(path)?;
         self.load_path_rec(Some(CONFIG_PATH))?;
         Ok(self)
+    }
+
+    fn dump_admission(&self) -> Result<DumpAdmission, Error> {
+        let permits = self
+            .max_concurrent_dumps
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_DUMPS);
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        if permits.get() > max {
+            return Err(Error::new(
+                eyre!("{}", t!("registry.context.dump-limit-too-large", max = max)),
+                ErrorKind::ConfigSpecViolation,
+            ));
+        }
+        Ok(DumpAdmission::new(permits))
     }
 
     fn initialize_database(
@@ -112,6 +134,9 @@ pub struct RegistryContextSeed {
     pub listen: SocketAddr,
     pub db: TypedPatchDb<RegistryDatabase>,
     pub index_mirrors: IndexMirrors,
+    /// Admission to full dumps outside `/index/os`.
+    pub(super) dump_admission: DumpAdmission,
+    pub(super) subscription_stats: Arc<SubscriptionStats>,
     pub index_locales: IndexLocaleTracker,
     pub datadir: PathBuf,
     pub startwrt: bool,
@@ -157,6 +182,7 @@ impl RegistryContext {
 impl RegistryContext {
     #[instrument(skip_all)]
     pub async fn init(config: &RegistryConfig) -> Result<Self, Error> {
+        let dump_admission = config.dump_admission()?;
         let (shutdown, _) = tokio::sync::broadcast::channel(1);
         let datadir = config
             .datadir
@@ -231,12 +257,21 @@ impl RegistryContext {
             })
             .transpose()?;
         let index_locales = IndexLocaleTracker::spawn(db.clone()).await?;
+        let index_mirrors = match IndexHistory::spawn(&db, &datadir).await {
+            Ok(history) => IndexMirrors::new(history),
+            Err(error) => {
+                tracing::warn!("Registry index history unavailable: {error}");
+                IndexMirrors::default()
+            }
+        };
         Ok(Self(
             Arc::new(RegistryContextSeed {
                 hostnames: config.registry_hostname.clone(),
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
-                index_mirrors: IndexMirrors::default(),
+                index_mirrors,
+                dump_admission,
+                subscription_stats: Default::default(),
                 index_locales,
                 datadir,
                 startwrt: config.startwrt,
@@ -578,6 +613,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dump_limit_rejects_capacities_above_tokios_maximum() {
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        let mut config = RegistryConfig {
+            max_concurrent_dumps: NonZeroUsize::new(max),
+            ..Default::default()
+        };
+        assert!(config.dump_admission().is_ok());
+        config.max_concurrent_dumps = NonZeroUsize::new(max + 1);
+        let error = config.dump_admission().err().unwrap();
+        assert_eq!(error.kind, ErrorKind::ConfigSpecViolation);
+    }
+
+    #[test]
     fn public_registry_methods_do_not_require_authentication() {
         use rpc_toolkit::HandlerFor;
 
@@ -710,6 +758,8 @@ pub(crate) async fn test_context_for_hosts(
             listen: "127.0.0.1:0".parse().unwrap(),
             db,
             index_mirrors: Default::default(),
+            dump_admission: DumpAdmission::new(DEFAULT_MAX_CONCURRENT_DUMPS),
+            subscription_stats: Default::default(),
             index_locales,
             datadir,
             startwrt: false,

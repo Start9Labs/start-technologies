@@ -50,22 +50,22 @@ patch-db/
 
 The main database engine. Key types:
 
-| Type                 | Role                                                                                                                                                                                                                                                                                      |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PatchDb`            | Thread-safe async handle (clone to share). All reads/writes go through this.                                                                                                                                                                                                              |
-| `TypedPatchDb<T>`    | Generic wrapper that enforces a schema type `T` via `HasModel`.                                                                                                                                                                                                                           |
-| `Store`              | Internal state container. Holds the current `Value`, revision counter, `Broadcast`, and optional CBOR file storage.                                                                                                                                                                       |
-| `Dump`               | Snapshot: `{ id: u64, value: Value }`                                                                                                                                                                                                                                                     |
-| `Revision`           | Incremental change: `{ id: u64, patch: DiffPatch }`                                                                                                                                                                                                                                       |
-| `DiffPatch`          | Newtype over `json_patch::Patch` with scoping, rebasing, and key-tracking methods.                                                                                                                                                                                                        |
-| `DbWatch`            | Combines a `Dump` + `Subscriber` into a `Stream` of values.                                                                                                                                                                                                                               |
-| `TypedDbWatch<T>`    | Type-safe wrapper around `DbWatch`.                                                                                                                                                                                                                                                       |
-| `Subscriber`         | `tokio::sync::mpsc::UnboundedReceiver<Revision>`.                                                                                                                                                                                                                                         |
-| `JsonSubscriber`     | Bounded JSON revision receiver. Closes permanently on overflow.                                                                                                                                                                                                                           |
-| `Broadcast`          | Per-pointer fan-out with shared JSON serialization and cached dumps. Reclaims dropped typed senders on send and typed subscription. Retains the last 1024 revisions under a random per-open epoch.                                                                                        |
-| `Catchup`            | What a resuming subscriber lacks: a `Dump`, or the scoped revisions since its cursor plus the current revision id.                                                                                                                                                                        |
-| `Projection`         | A union of selectors, each with an inclusion, exclusions and depth. An empty union is identity. Projected arrays keep their length with null placeholders, and an array a revision shifts is sent whole unless kept whole; dumps, revisions and extensions use the same projection owner. |
-| `MutateResult<T, E>` | Pairs a `Result<T, E>` with an optional `Revision`, allowing callers to check both the outcome and whether a patch was produced.                                                                                                                                                          |
+| Type                 | Role                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PatchDb`            | Thread-safe async handle (clone to share). All reads/writes go through this.                                                                                                                                                                                                                                |
+| `TypedPatchDb<T>`    | Generic wrapper that enforces a schema type `T` via `HasModel`.                                                                                                                                                                                                                                             |
+| `Store`              | Internal state container. Holds the current `Value`, revision counter, `Broadcast`, and optional CBOR file storage.                                                                                                                                                                                         |
+| `Dump`               | Snapshot: `{ id: u64, value: Value }`                                                                                                                                                                                                                                                                       |
+| `Revision`           | Incremental change: `{ id: u64, patch: DiffPatch }`                                                                                                                                                                                                                                                         |
+| `DiffPatch`          | Newtype over `json_patch::Patch` with scoping, rebasing, and key-tracking methods.                                                                                                                                                                                                                          |
+| `DbWatch`            | Combines a `Dump` + `Subscriber` into a `Stream` of values.                                                                                                                                                                                                                                                 |
+| `TypedDbWatch<T>`    | Type-safe wrapper around `DbWatch`.                                                                                                                                                                                                                                                                         |
+| `Subscriber`         | `tokio::sync::mpsc::UnboundedReceiver<Revision>`.                                                                                                                                                                                                                                                           |
+| `JsonSubscriber`     | Bounded JSON revision receiver. Closes permanently on overflow.                                                                                                                                                                                                                                             |
+| `Broadcast`          | Per-pointer fan-out with shared JSON revision serialization. Reclaims dropped typed senders on send and typed subscription. Retains the last 1024 revisions under a random per-open epoch, or one `in_memory_at` chose. Revision ids may skip numbers; replay reaches back to the last revision it dropped. |
+| `Catchup`            | What a resuming subscriber lacks: a `Dump`, or the scoped revisions since its cursor plus the current revision id.                                                                                                                                                                                          |
+| `Projection`         | A union of selectors, each with an inclusion, exclusions and depth. An empty union is identity. Projected arrays keep their length with null placeholders, and an array a revision shifts is sent whole unless kept whole; dumps, revisions and extensions use the same projection owner.                   |
+| `MutateResult<T, E>` | Pairs a `Result<T, E>` with an optional `Revision`, allowing callers to check both the outcome and whether a patch was produced.                                                                                                                                                                            |
 
 `Selector` owns one included subtree and its exclusions/depth. `ProjectedSubscriber` owns a mutable subscription id and an ordered `Update` receiver. `Update::Revision` carries normal projected changes; `Update::Extend` carries fields added by a selection change, or an empty acknowledgement when nothing is added. Mutable and fixed typed subscription admission reclaim closed senders without requiring a database revision; reprojection also retires empty listener entries.
 
@@ -88,6 +88,8 @@ Store::apply(DiffPatch)
        ├─ Deliver typed revisions to unbounded subscribers
        └─ Serialize once per pointer for shared bounded JSON broadcast rings
 ```
+
+Compaction commits at the backup rename. Live updates and replays include that revision even if refreshing the primary file fails. Writes keep compacting until the primary is refreshed and the recovery backup is removed.
 
 #### Read path
 
@@ -113,8 +115,9 @@ PatchDb::catch_up_and_sub_projected(ptr, projection, since) → (epoch, Catchup,
 PatchDb::dump_projected(ptr, projection) → Dump
 PatchDb::catch_up_and_sub_mutable(ptr, projection, since) → (epoch, Catchup, ProjectedSubscriber)
 PatchDb::reproject(id, projection) → bool
-PatchDb::catch_up_and_sub_json(ptr, since, capacity) → Result<(epoch, JsonCatchup, JsonSubscriber)>
-PatchDb::dump_and_sub_json(ptr, capacity) → Result<(Bytes, JsonSubscriber)>
+PatchDb::catch_up_and_sub_json(ptr, since, capacity) → (epoch, Catchup, JsonSubscriber)
+PatchDb::replay_and_sub_json(ptr, since, capacity) → Option<(tip, Vec<Revision>, JsonSubscriber)>
+PatchDb::dump_and_sub_json(ptr, capacity) → (Dump, JsonSubscriber)
 ```
 
 ### `macro` / `macro-internals`
@@ -221,7 +224,8 @@ Operations are applied immutably — objects are spread-copied, arrays are slice
 ## Storage format
 
 `PatchDb::in_memory()` creates an independent database with a null root and
-revision zero. It shares the read, mutation, and broadcast paths with file-backed
+revision zero; `PatchDb::in_memory_at` starts from a given value, revision and epoch, and
+`put_at` numbers its revisions explicitly, which a file-backed database refuses. It shares the read, mutation, and broadcast paths with file-backed
 databases, without file storage or file locks. Cloned handles share the store;
 its state is discarded when the last handle drops.
 
@@ -242,6 +246,6 @@ is a sequence of CBOR values:
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
-- JSON dumps are cached per pointer until any database revision. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
+- JSON subscribers receive a structurally shared snapshot. Scoped revisions serialize once per pointer and share immutable `Bytes` across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
 - `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
 - `FdLock` provides OS-level file locking for cross-process safety

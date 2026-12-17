@@ -163,12 +163,32 @@ struct SessionCodec {
     state: SessionCipher,
     incoming: NonZeroUsize,
     record_reader: LengthDelimitedCodec,
-    record_writer: LengthDelimitedCodec,
     records: BytesMut,
     message_reader: LengthDelimitedCodec,
-    message_writer: LengthDelimitedCodec,
     messages: BytesMut,
-    plaintext: Vec<u8>,
+}
+
+/// A message sealed one record at a time, as the transport accepts them.
+struct Outgoing {
+    header: [u8; MESSAGE_HEADER + MESSAGE_KIND],
+    data: Bytes,
+    sealed: usize,
+    closing: bool,
+}
+
+impl Outgoing {
+    fn len(&self) -> usize {
+        self.header.len() + self.data.len()
+    }
+
+    fn is_finished(&self) -> bool {
+        self.sealed == self.len()
+    }
+}
+
+enum Sealed {
+    Records(Outgoing),
+    Control(Message),
 }
 
 impl SessionCodec {
@@ -177,7 +197,6 @@ impl SessionCodec {
             state,
             incoming,
             record_reader: retaining_decoder(RECORD_HEADER, MAX_RECORD),
-            record_writer: framing(RECORD_HEADER, MAX_RECORD).new_codec(),
             records,
             message_reader: retaining_decoder(
                 MESSAGE_HEADER,
@@ -186,9 +205,7 @@ impl SessionCodec {
                     .max(MAX_CLOSE_PAYLOAD_BYTES)
                     .saturating_add(MESSAGE_KIND),
             ),
-            message_writer: framing(MESSAGE_HEADER, u32::MAX as usize).new_codec(),
             messages: BytesMut::new(),
-            plaintext: vec![0; MAX_RECORD],
         }
     }
 
@@ -229,18 +246,24 @@ impl SessionCodec {
                 .decode(&mut self.records)
                 .map_err(|_| invalid_message())?
             else {
+                if self.records.is_empty() {
+                    self.records = BytesMut::new();
+                }
+                if self.messages.is_empty() {
+                    self.messages = BytesMut::new();
+                }
                 return Ok(None);
             };
             record.advance(RECORD_HEADER);
-            let length = self
+            let plaintext = self
                 .state
-                .read_message(&record, &mut self.plaintext)
+                .open_record(&record)
                 .with_kind(ErrorKind::InvalidSignature)?;
-            self.messages.extend_from_slice(&self.plaintext[..length]);
+            self.messages.extend_from_slice(&plaintext);
         }
     }
 
-    fn seal(&mut self, message: Message) -> Result<VecDeque<Message>, Error> {
+    fn seal(&mut self, message: Message) -> Result<Sealed, Error> {
         let (kind, data): (MessageKind, Bytes) = match message {
             Message::Text(text) => (MessageKind::Text, text.into()),
             Message::Binary(data) => (MessageKind::Binary, data),
@@ -253,33 +276,42 @@ impl SessionCodec {
                 }
                 (MessageKind::Close, payload.freeze())
             }
-            control => return Ok(VecDeque::from([control])),
+            control => return Ok(Sealed::Control(control)),
         };
         let closing = matches!(kind, MessageKind::Close);
-        let mut body = BytesMut::with_capacity(MESSAGE_KIND + data.len());
-        body.extend_from_slice(&[kind.into()]);
-        body.extend_from_slice(&data);
-        let mut framed = BytesMut::new();
-        self.message_writer
-            .encode(body.freeze(), &mut framed)
-            .map_err(|_| invalid_message())?;
-        let mut output = VecDeque::new();
-        let mut encrypted = vec![0; MAX_RECORD];
-        for plaintext in framed.chunks(MAX_PLAINTEXT) {
-            let length = self
-                .state
-                .write_message(plaintext, &mut encrypted)
-                .with_kind(ErrorKind::InvalidSignature)?;
-            let mut record = BytesMut::new();
-            self.record_writer
-                .encode(Bytes::copy_from_slice(&encrypted[..length]), &mut record)
-                .map_err(|_| invalid_message())?;
-            output.push_back(Message::Binary(record.freeze()));
-        }
-        if closing {
-            output.push_back(Message::Close(None));
-        }
-        Ok(output)
+        let mut header = [0; MESSAGE_HEADER + MESSAGE_KIND];
+        header[..MESSAGE_HEADER].copy_from_slice(
+            &u32::try_from(MESSAGE_KIND + data.len())
+                .map_err(|_| invalid_message())?
+                .to_be_bytes(),
+        );
+        header[MESSAGE_HEADER] = kind.into();
+        Ok(Sealed::Records(Outgoing {
+            header,
+            closing,
+            data,
+            sealed: 0,
+        }))
+    }
+
+    /// Requires an unfinished message.
+    fn seal_record(&mut self, outgoing: &mut Outgoing) -> Result<Message, Error> {
+        let start = outgoing.sealed;
+        let end = (start + MAX_PLAINTEXT).min(outgoing.len());
+        let header = outgoing.header.len();
+        let mut record = BytesMut::with_capacity(RECORD_HEADER + end - start + TAG_SIZE);
+        record.put_u16((end - start + TAG_SIZE) as u16);
+        self.state
+            .seal_into(
+                &[
+                    &outgoing.header[start.min(header)..end.min(header)],
+                    &outgoing.data[start.max(header) - header..end.max(header) - header],
+                ],
+                &mut record,
+            )
+            .with_kind(ErrorKind::InvalidSignature)?;
+        outgoing.sealed = end;
+        Ok(Message::Binary(record.freeze()))
     }
 }
 
@@ -337,10 +369,12 @@ async fn send_handshake(socket: &mut BoxWebSocket, payload: &[u8]) -> Result<(),
 
 /// An authenticated channel retaining WebSocket text, binary and control semantics.
 /// Close results are encrypted; physical controls carry no application close reason.
+/// Flush does not wait for readiness to accept another message.
 /// Peer authentication does not enroll keys or grant RPC roles.
 pub struct EncryptedSocket {
     inner: BoxWebSocket,
     codec: SessionCodec,
+    outgoing: Option<Outgoing>,
     pending: VecDeque<Message>,
     closing: Option<Message>,
     fused: bool,
@@ -356,6 +390,7 @@ impl EncryptedSocket {
         Self {
             inner,
             codec: SessionCodec::new(state, incoming, records.buffered),
+            outgoing: None,
             pending: VecDeque::new(),
             closing: None,
             fused: false,
@@ -427,15 +462,30 @@ impl EncryptedSocket {
 
     fn fail(&mut self, error: Error) -> axum::Error {
         self.fused = true;
+        self.outgoing = None;
         self.pending.clear();
         axum::Error::new(error.source)
     }
 
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), axum::Error>> {
-        while !self.pending.is_empty() {
+        while self.outgoing.is_some() || !self.pending.is_empty() {
             ready!(self.inner.poll_ready_unpin(cx))?;
-            self.inner
-                .start_send_unpin(self.pending.pop_front().unwrap())?;
+            let message = if let Some(outgoing) = &mut self.outgoing {
+                let record = match self.codec.seal_record(outgoing) {
+                    Ok(record) => record,
+                    Err(error) => return Poll::Ready(Err(self.fail(error))),
+                };
+                if outgoing.is_finished() {
+                    if outgoing.closing {
+                        self.pending.push_front(Message::Close(None));
+                    }
+                    self.outgoing = None;
+                }
+                record
+            } else {
+                self.pending.pop_front().unwrap()
+            };
+            self.inner.start_send_unpin(message)?;
         }
         Poll::Ready(Ok(()))
     }
@@ -505,7 +555,10 @@ impl Sink<Message> for EncryptedSocket {
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
         let this = self.get_mut();
-        this.pending = this.codec.seal(message).map_err(|error| this.fail(error))?;
+        match this.codec.seal(message).map_err(|error| this.fail(error))? {
+            Sealed::Records(outgoing) => this.outgoing = Some(outgoing),
+            Sealed::Control(control) => this.pending.push_back(control),
+        }
         Ok(())
     }
 

@@ -8,7 +8,6 @@ use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use fd_lock_rs::FdLock;
 use futures::{Future, FutureExt};
 use imbl::Vector;
@@ -22,7 +21,7 @@ use tokio::fs::File;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
-use crate::patch::{diff, Catchup, DiffPatch, Dump, JsonCatchup, Revision};
+use crate::patch::{diff, Catchup, DiffPatch, Dump, Revision};
 use crate::subscriber::Broadcast;
 use crate::{
     DbWatch, Error, HasModel, JsonSubscriber, ProjectedSubscriber, Projection, Subscriber,
@@ -35,11 +34,40 @@ lazy_static! {
         std::sync::Mutex::new(HashMap::new());
 }
 
+#[cfg(test)]
+mod tests;
+
 struct FileStorage {
     path: PathBuf,
     file: FdLock<File>,
-    file_cursor: u64,
+    /// The primary's append offset, unavailable while recovery would prefer the backup.
+    append_cursor: Option<u64>,
     _lock: OwnedMutexGuard<()>,
+}
+
+impl FileStorage {
+    async fn refresh_primary(
+        &mut self,
+        revision: &[u8],
+        root: &[u8],
+        retire_backup: impl Future<Output = std::io::Result<()>>,
+    ) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+
+        self.file.set_len(0).await?;
+        self.file.seek(SeekFrom::Start(0)).await?;
+        self.file.write_all(revision).await?;
+        self.file.write_all(root).await?;
+        self.file.flush().await?;
+        self.file.sync_all().await?;
+        let cursor = self.file.stream_position().await?;
+        let retired = match retire_backup.await {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        self.append_cursor = retired.then_some(cursor);
+        Ok(())
+    }
 }
 
 pub struct Store {
@@ -112,18 +140,18 @@ impl Store {
                 }
                 revision += 1;
             }
-            let file_cursor = f.stream_position()?;
+            let append_cursor = Some(f.stream_position()?);
 
             Ok::<_, Error>(Store {
                 storage: Some(FileStorage {
                     path,
                     file: f.map(File::from_std),
-                    file_cursor,
+                    append_cursor,
                     _lock,
                 }),
                 persistent,
                 revision,
-                broadcast: Broadcast::new(),
+                broadcast: Broadcast::starting_at(revision),
             })
         })
         .await??;
@@ -180,8 +208,7 @@ impl Store {
     ) -> (InternedString, Catchup) {
         let epoch = self.broadcast.epoch().clone();
         let catchup = since
-            .filter(|(since_epoch, _)| *since_epoch == &*epoch)
-            .and_then(|(_, id)| self.broadcast.replay(ptr, projection, id, self.revision))
+            .and_then(|since| self.replay(ptr, projection, since))
             .map_or_else(
                 || Catchup::Dump(projection.project_dump(self.dump(ptr))),
                 |revisions| Catchup::Replay {
@@ -191,6 +218,29 @@ impl Store {
             );
         (epoch, catchup)
     }
+    fn replay(
+        &self,
+        ptr: &JsonPointer,
+        projection: &Projection,
+        (epoch, id): (&str, u64),
+    ) -> Option<Vec<Revision>> {
+        if epoch != &**self.broadcast.epoch() {
+            return None;
+        }
+        self.broadcast.replay(ptr, projection, id, self.revision)
+    }
+    fn replay_and_sub_json(
+        &mut self,
+        ptr: &JsonPointer,
+        since: (&str, u64),
+        capacity: NonZeroUsize,
+    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
+        let revisions = self.replay(ptr, &Projection::default(), since)?;
+        let sub = self
+            .broadcast
+            .subscribe_json_revisions(ptr.clone(), capacity);
+        Some((self.revision, revisions, sub))
+    }
     pub(crate) fn subscribe(&mut self, ptr: JsonPointer) -> Subscriber {
         self.broadcast.subscribe(ptr)
     }
@@ -199,12 +249,20 @@ impl Store {
         ptr: &JsonPointer<S, V>,
         value: &Value,
     ) -> Result<Option<Arc<Revision>>, Error> {
+        self.put_value_at(ptr, value, None).await
+    }
+    async fn put_value_at<S: AsRef<str>, V: SegList>(
+        &mut self,
+        ptr: &JsonPointer<S, V>,
+        value: &Value,
+        id: Option<u64>,
+    ) -> Result<Option<Arc<Revision>>, Error> {
         let mut patch = match ptr.get(&self.persistent) {
             Some(existing) => diff(existing, value),
             None => DiffPatch::add(value.clone()),
         };
         patch.prepend(ptr);
-        self.apply(patch).await
+        self.apply_at(patch, id).await
     }
     pub(crate) async fn put<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
         &mut self,
@@ -237,23 +295,33 @@ impl Store {
         backup_file.sync_all().await?;
         tokio::fs::rename(&bak_tmp, &bak).await?;
         *committed = true;
-
-        storage.file.set_len(0).await?;
-        storage.file.seek(SeekFrom::Start(0)).await?;
-        storage.file.write_all(&revision_cbor).await?;
-        storage.file.write_all(&data_cbor).await?;
-        storage.file.flush().await?;
-        storage.file.sync_all().await?;
-        storage.file_cursor = storage.file.stream_position().await?;
-
-        // A leftover backup is recovered on open.
-        let _ = tokio::fs::remove_file(&bak).await;
-
-        Ok(())
+        storage.append_cursor = None;
+        storage
+            .refresh_primary(&revision_cbor, &data_cbor, tokio::fs::remove_file(&bak))
+            .await
     }
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
+        self.apply_at(patch, None).await
+    }
+    /// Numbers the revision `id` when given, which must exceed the current revision.
+    async fn apply_at(
+        &mut self,
+        patch: DiffPatch,
+        id: Option<u64>,
+    ) -> Result<Option<Arc<Revision>>, Error> {
         use tokio::io::AsyncWriteExt;
 
+        if let Some(id) = id {
+            if self.storage.is_some() {
+                return Err(Error::PersistedRevision);
+            }
+            if id <= self.revision {
+                return Err(Error::RevisionOrder {
+                    id,
+                    current: self.revision,
+                });
+            }
+        }
         if (patch.0).0.is_empty() {
             return Ok(None);
         }
@@ -261,14 +329,21 @@ impl Store {
         struct TentativeUpdated<'a> {
             store: &'a mut Store,
             undo: Option<json_patch::Undo<'a>>,
+            previous: u64,
         }
         impl<'a> TentativeUpdated<'a> {
-            fn new(store: &'a mut Store, patch: &'a DiffPatch) -> Result<Self, PatchError> {
+            fn new(
+                store: &'a mut Store,
+                patch: &'a DiffPatch,
+                id: Option<u64>,
+            ) -> Result<Self, PatchError> {
                 let undo = json_patch::patch(&mut store.persistent, &*patch)?;
-                store.revision += 1;
+                let previous = store.revision;
+                store.revision = id.unwrap_or(previous + 1);
                 Ok(Self {
                     store,
                     undo: Some(undo),
+                    previous,
                 })
             }
         }
@@ -276,7 +351,7 @@ impl Store {
             fn drop(&mut self) {
                 if let Some(undo) = self.undo.take() {
                     undo.apply(&mut self.store.persistent);
-                    self.store.revision -= 1;
+                    self.store.revision = self.previous;
                 }
             }
         }
@@ -284,29 +359,31 @@ impl Store {
         #[cfg(feature = "tracing")]
         tracing::trace!("Attempting to apply patch: {:?}", patch);
 
-        let mut updated = TentativeUpdated::new(self, &patch)?;
+        let mut updated = TentativeUpdated::new(self, &patch, id)?;
+        let mut compaction_result = Ok(());
 
         if let Some(storage) = &mut updated.store.storage {
-            let patch_bin = serde_cbor::to_vec(&*patch)?;
-            if updated.store.revision % 4096 == 0 {
-                let mut committed = false;
-                let res = updated.store.compress(&mut committed).await;
-                if committed {
-                    updated.undo.take();
+            match storage.append_cursor {
+                Some(cursor) if updated.store.revision % 4096 != 0 => {
+                    let patch_bin = serde_cbor::to_vec(&*patch)?;
+                    if storage.file.stream_position().await? != cursor {
+                        storage.file.set_len(cursor).await?;
+                        storage.file.seek(SeekFrom::Start(cursor)).await?;
+                    }
+                    storage.file.write_all(&patch_bin).await?;
+                    storage.file.flush().await?;
+                    storage.file.sync_all().await?;
+                    storage.append_cursor = Some(cursor + patch_bin.len() as u64);
                 }
-                res?;
-            } else {
-                if storage.file.stream_position().await? != storage.file_cursor {
-                    storage.file.set_len(storage.file_cursor).await?;
-                    storage
-                        .file
-                        .seek(SeekFrom::Start(storage.file_cursor))
-                        .await?;
+                _ => {
+                    let mut committed = false;
+                    let result = updated.store.compress(&mut committed).await;
+                    if committed {
+                        compaction_result = result;
+                    } else {
+                        result?;
+                    }
                 }
-                storage.file.write_all(&patch_bin).await?;
-                storage.file.flush().await?;
-                storage.file.sync_all().await?;
-                storage.file_cursor += patch_bin.len() as u64;
             }
         }
         drop(updated.undo.take());
@@ -316,7 +393,7 @@ impl Store {
         let res = Arc::new(Revision { id, patch });
         self.broadcast.send(&res, &self.persistent);
 
-        Ok(Some(res))
+        compaction_result.map(|()| Some(res))
     }
 }
 
@@ -426,6 +503,21 @@ impl PatchDb {
         }
     }
 
+    /// An in-memory database holding `value` at `revision`, whose cursors carry `epoch`.
+    ///
+    /// Cursors from before `revision` dump. Pair with [`put_at`](Self::put_at) to number
+    /// revisions after another database's.
+    pub fn in_memory_at(value: Value, revision: u64, epoch: InternedString) -> Self {
+        Self {
+            store: Arc::new(RwLock::new(Store {
+                storage: None,
+                persistent: value,
+                revision,
+                broadcast: Broadcast::with_epoch(epoch, revision),
+            })),
+        }
+    }
+
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         Ok(PatchDb {
             store: Arc::new(RwLock::new(Store::open(path).await?)),
@@ -518,41 +610,44 @@ impl PatchDb {
         } = &mut *store;
         broadcast.reproject(id, projection, persistent, *revision)
     }
-    /// [`catch_up_and_sub`](Self::catch_up_and_sub) with the shared JSON dump of
-    /// [`dump_and_sub_json`](Self::dump_and_sub_json) when it cannot replay.
+    /// [`catch_up_and_sub`](Self::catch_up_and_sub) with the bounded JSON revision stream of
+    /// [`dump_and_sub_json`](Self::dump_and_sub_json).
     pub async fn catch_up_and_sub_json(
         &self,
         ptr: JsonPointer,
         since: Option<(&str, u64)>,
         capacity: NonZeroUsize,
-    ) -> Result<(InternedString, JsonCatchup, JsonSubscriber), Error> {
+    ) -> (InternedString, Catchup, JsonSubscriber) {
         let mut store = self.store.write().await;
         let epoch = store.broadcast.epoch().clone();
-        let replay = since
-            .filter(|(since_epoch, _)| *since_epoch == &*epoch)
-            .and_then(|(_, id)| {
-                store
-                    .broadcast
-                    .replay(&ptr, &Projection::default(), id, store.revision)
-            });
-        Ok(match replay {
-            Some(revisions) => {
-                let id = store.revision;
-                let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
-                (epoch, JsonCatchup::Replay { id, revisions }, sub)
-            }
+        let replay = since.and_then(|since| store.replay_and_sub_json(&ptr, since, capacity));
+        match replay {
+            Some((id, revisions, sub)) => (epoch, Catchup::Replay { id, revisions }, sub),
             None => {
                 let dump = store.dump(&ptr);
-                let (json, sub) = store.broadcast.subscribe_json(ptr, dump, capacity)?;
-                (epoch, JsonCatchup::Dump(json), sub)
+                let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
+                (epoch, Catchup::Dump(dump), sub)
             }
-        })
+        }
     }
-    /// Atomically captures a shared JSON dump and a bounded JSON revision stream.
+    /// Atomically returns the replay tip, scoped revisions and bounded stream for a cursor.
+    /// The cursor must match the store's epoch and the same subtree. A miss opens no subscription.
+    pub async fn replay_and_sub_json(
+        &self,
+        ptr: &JsonPointer,
+        since: (&str, u64),
+        capacity: NonZeroUsize,
+    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
+        self.store
+            .write()
+            .await
+            .replay_and_sub_json(ptr, since, capacity)
+    }
+    /// Atomically captures a dump and a bounded JSON revision stream.
     ///
-    /// Dumps and scoped revisions serialize once per pointer, shared across
-    /// subscribers. Capacity counts revisions and may be rounded up by Tokio.
-    /// Overflow closes the subscription; recovery requires a fresh call.
+    /// The dump shares structure with the store. Scoped revisions serialize once per
+    /// pointer, shared across subscribers. Capacity counts revisions and may be rounded up
+    /// by Tokio. Overflow closes the subscription; recovery requires a fresh call.
     ///
     /// # Panics
     ///
@@ -561,10 +656,13 @@ impl PatchDb {
         &self,
         ptr: JsonPointer,
         capacity: NonZeroUsize,
-    ) -> Result<(Bytes, JsonSubscriber), Error> {
+    ) -> (Dump, JsonSubscriber) {
         let mut store = self.store.write().await;
         let dump = store.dump(&ptr);
-        store.broadcast.subscribe_json(ptr, dump, capacity)
+        (
+            dump,
+            store.broadcast.subscribe_json_revisions(ptr, capacity),
+        )
     }
     pub async fn watch(&self, ptr: JsonPointer) -> DbWatch {
         let (dump, sub) = self.dump_and_sub(ptr).await;
@@ -599,6 +697,21 @@ impl PatchDb {
         let mut store = self.store.write().await;
         let rev = store.put(ptr, value).await?;
         Ok(rev)
+    }
+    /// [`put`](Self::put) numbering the revision `id`, which must exceed the current one.
+    /// In-memory databases only.
+    pub async fn put_at<T: Serialize + ?Sized, S: AsRef<str>, V: SegList>(
+        &self,
+        ptr: &JsonPointer<S, V>,
+        value: &T,
+        id: u64,
+    ) -> Result<Option<Arc<Revision>>, Error> {
+        let value = imbl_value::to_value(&value)?;
+        self.store
+            .write()
+            .await
+            .put_value_at(ptr, &value, Some(id))
+            .await
     }
     pub async fn apply(&self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
         let mut store = self.store.write().await;
