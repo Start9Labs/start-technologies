@@ -12,7 +12,7 @@ Rust crates powering the StartWRT router daemon and CLI — members of the root 
 
 Other directories:
 
-- `firstboot_config/` — The image's factory UCI configs: `startwrt-image` installs them in `/usr/share/startwrt/factory/`, and its first-boot hook copies them into `/etc/config/` (`ctrl/src/factory_defaults.rs`)
+- `firstboot_config/` — The image's factory UCI configs. `startwrt-image` supplies them to OpenWrt's `rootfs-overlay` to populate `/etc/config/` during image assembly
 - `files/` — Init scripts, the serial console dispatcher and the sysupgrade keep lists, which the `startwrt` and `startwrt-image` packages install (`../package/startwrt/Makefile`)
 - `hotplug/` — Interface hotplug scripts (proxy ARP, published ports, port control, remote access, SmartDNS), installed in `/etc/hotplug.d/iface/`
 - `nftables/` — fw4 includes, laid out as under `/usr/share/nftables.d/`: `table-pre/` inside `table inet fw4`, `ruleset-pre/` outside it, and `chain-pre/<chain>/` at the top of that fw4 chain. The package installs them in `/usr/share/startwrt/nftables.d/`; adoption or `startwrt-image` links them into place

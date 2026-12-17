@@ -380,7 +380,7 @@ pub async fn forget_unless_restored(root: &Path, archive_listing: &str) -> Resul
 /// Holds on an image, whose daemon creates the CA after this runner at boot;
 /// a CA created earlier makes every fresh image replay every migration. A
 /// package install's guest daemon creates it before adoption writes the record.
-pub(crate) async fn has_run_startwrt(root: &Path) -> bool {
+async fn has_run_startwrt(root: &Path) -> bool {
     tokio::fs::try_exists(under(root, &crate::ssl::ca_cert_path()))
         .await
         .unwrap_or(false)

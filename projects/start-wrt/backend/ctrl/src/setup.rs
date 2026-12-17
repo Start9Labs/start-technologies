@@ -849,7 +849,6 @@ pub async fn run_setup_flash(
             .await;
         restore_conffiles(EMMC_MERGED_MOUNT, files).await?;
     }
-    crate::factory_defaults::apply_before_first_boot(Path::new(EMMC_MERGED_MOUNT)).await?;
 
     let _ = tx
         .send(SetupEvent::Status {

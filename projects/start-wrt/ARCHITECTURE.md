@@ -161,7 +161,7 @@ make start-wrt-update                        # Default: root@192.168.0.1
 make start-wrt-update STARTWRT_REMOTE=root@10.0.0.1   # Custom target
 ```
 
-The binary is self-contained — the web UI is embedded via `include_dir`. The image's factory UCI configs from `firstboot_config/` ship in `startwrt-image`, which lays them into `/etc/config` at first boot.
+The binary is self-contained — the web UI is embedded via `include_dir`. The image's factory UCI configs from `firstboot_config/` ship in `startwrt-image` and OpenWrt applies them during image assembly.
 
 ## Key Design Decisions
 
