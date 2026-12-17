@@ -23,6 +23,7 @@ Most of it comes from SpaceMiT's OpenWrt BSP and from OpenWrt itself:
 | `package/kernel/mt76/patches/`                                                                                        | The mt76 contributors (ISC)                                |
 | `package/system/ca-certificates/patches/`                                                                             | The Debian ca-certificates contributors                    |
 | `package/network/services/hostapd/patches/`                                                                           | The hostapd contributors (BSD-3-Clause)                    |
+| `package/network/config/netifd/patches/`                                                                              | The netifd contributors (GPL-2.0)                          |
 
 Sixteen files carry an explicit `SPDX-License-Identifier: GPL-2.0-only` header,
 most of them naming a copyright holder. The `.patch` files are diffs against
