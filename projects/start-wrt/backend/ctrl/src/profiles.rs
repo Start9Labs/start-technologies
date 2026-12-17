@@ -7,10 +7,10 @@ use clap::Parser;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
-    DeviceType, Dhcp, FirewallForwarding, FirewallRedirect, FirewallRule, FirewallTarget,
-    FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface, NetworkRoute,
-    NetworkRoute6, NetworkRule, NetworkRule6, NetworkVlanPort, NetworkVlanPortTagging,
-    ProfileDnsmasq, WifiStation, WifiVlan,
+    DeviceType, Dhcp, FirewallForwarding, FirewallIpset, FirewallRedirect, FirewallRule,
+    FirewallTarget, FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice,
+    NetworkInterface, NetworkRoute, NetworkRoute6, NetworkRule, NetworkRule6, NetworkVlanPort,
+    NetworkVlanPortTagging, ProfileDnsmasq, WifiStation, WifiVlan,
 };
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
@@ -628,11 +628,47 @@ fn reconcile_dns_redirect(
                 dest_ip: Some(profile.gateway_ip.to_string()),
                 dest_port: Some("53".into()),
                 target: "DNAT".into(),
+                ipset: Some(format!("!{DNS_SERVER_SET}")),
                 ..Default::default()
             },
         ));
     }
-    reconcile_owned(&mut cfgs["firewall"], &name, &desired)
+    reconcile_owned(&mut cfgs["firewall"], &name, &desired)?;
+    sync_dns_server_set(cfgs)
+}
+
+/// The addresses entered as DNS servers, which the DNS-Override redirects skip.
+const DNS_SERVER_SET: &str = "startwrt_dns_servers";
+
+/// Defines the set exactly while a redirect names it. fw4 drops a redirect
+/// naming an absent set.
+fn sync_dns_server_set(cfgs: &mut Configs) -> Result<(), Error> {
+    let reference = format!("!{DNS_SERVER_SET}");
+    let referenced = cfgs["firewall"].sections.iter().any(|section| {
+        section
+            .get_typed::<FirewallRedirect>()
+            .ok()
+            .flatten()
+            .is_some_and(|redirect| redirect.ipset.as_deref() == Some(reference.as_str()))
+    });
+    let desired: Vec<_> = referenced
+        .then(|| {
+            (
+                DNS_SERVER_SET.to_string(),
+                FirewallIpset {
+                    name: DNS_SERVER_SET.into(),
+                    family: Some("ipv4".into()),
+                    matches: vec!["src_ip".into()],
+                    entry: dns::configured_ipv4_servers(cfgs)
+                        .iter()
+                        .map(Ipv4Addr::to_string)
+                        .collect(),
+                },
+            )
+        })
+        .into_iter()
+        .collect();
+    reconcile_owned(&mut cfgs["firewall"], DNS_SERVER_SET, &desired)
 }
 
 /// Every firewall section a profile generates is named with this prefix; a
@@ -1140,6 +1176,7 @@ fn delete_config(
             true
         });
     }
+    sync_dns_server_set(cfgs)?;
 
     // Remove DHCP server for this interface
     cfgs["dhcp"].sections.retain(|section| {
@@ -2249,9 +2286,6 @@ fn rewrite_firewall(
         )],
     )?;
 
-    // DNS hijacking: redirect all port 53 traffic to the profile's gateway,
-    // where per-profile dnsmasq handles .lan locally and forwards the rest
-    // via SmartDNS (for custom/system DNS) or directly (for VPN DNS).
     reconcile_dns_redirect(cfgs, profile, this_zone_name.clone())?;
 
     let mut forwardings = Vec::new();
@@ -6693,6 +6727,153 @@ config dhcp 'lan'
         );
     }
 
+    fn dns_server_set(cfgs: &Configs) -> Option<FirewallIpset> {
+        cfgs["firewall"]
+            .sections
+            .iter()
+            .filter(|s| s.name().as_deref() == Some(DNS_SERVER_SET))
+            .find_map(|s| s.get_typed::<FirewallIpset>().unwrap())
+    }
+
+    fn dns_override_redirects(cfgs: &Configs) -> Vec<FirewallRedirect> {
+        cfgs["firewall"]
+            .sections
+            .iter()
+            .filter_map(|s| s.get::<FirewallRedirect>().ok())
+            .filter(|r| r.name.contains("DNS-Override"))
+            .collect()
+    }
+
+    fn guest_with_dns(dns_override: &[&str]) -> Profile<ProfileIdOpt> {
+        Profile {
+            id: ProfileIdOpt {
+                fullname: Some("Guest".into()),
+                interface: Some("guest".into()),
+                vlan_tag: Some(101),
+            },
+            gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
+            outbound: "wan".into(),
+            lan_access: LanAccess::SameProfile,
+            wan_access: WanAccess::All,
+            dns_override: dns_override
+                .iter()
+                .map(|address| DnsServer {
+                    address: address.to_string(),
+                    ssl: false,
+                })
+                .collect(),
+            dns_source: String::new(),
+            access_to_new_profiles: false,
+            owns_lan: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_override_redirect_skips_the_profiles_dns_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &guest_with_dns(&["192.168.101.53", "9.9.9.9"]),
+        )
+        .unwrap();
+
+        let redirects = dns_override_redirects(&cfgs);
+        assert_eq!(redirects.len(), 1);
+        assert_eq!(redirects[0].ipset.as_deref(), Some("!startwrt_dns_servers"));
+        let set = dns_server_set(&cfgs).expect("the redirect's set is defined");
+        assert_eq!(set.name, DNS_SERVER_SET);
+        assert_eq!(set.family.as_deref(), Some("ipv4"));
+        assert_eq!(set.matches, vec!["src_ip"]);
+        assert_eq!(set.entry, vec!["9.9.9.9", "192.168.101.53"]);
+
+        set_config(ctx, &mut cfgs, &guest_with_dns(&[])).unwrap();
+        assert!(dns_override_redirects(&cfgs).is_empty());
+        assert!(
+            dns_server_set(&cfgs).is_none(),
+            "no set once nothing names it"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_server_set_lists_every_ipv4_dns_server() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_isp_mode_configs(dir.path());
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            startwrt.replace(
+                "\toption vlan_tag '101'\n",
+                "\toption vlan_tag '101'\n\tlist dns_override '{\"address\":\"192.168.101.53\",\"ssl\":false}'\n",
+            ) + "\nconfig system_dns system_dns\n\tlist servers '{\"address\":\"192.168.1.53\",\"ssl\":false}'\n\tlist servers '{\"address\":\"dns.example\",\"ssl\":true}'\n\tlist servers '{\"address\":\"2606:4700:4700::1111\",\"ssl\":false}'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            dir.path(),
+            &arena,
+            &["startwrt", "network", "dhcp", "firewall"],
+        )
+        .await
+        .unwrap();
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
+
+        let redirects = dns_override_redirects(&cfgs);
+        assert_eq!(redirects.len(), 2);
+        for redirect in &redirects {
+            assert_eq!(redirect.ipset.as_deref(), Some("!startwrt_dns_servers"));
+        }
+        assert_eq!(
+            dns_server_set(&cfgs).unwrap().entry,
+            vec!["192.168.1.53", "192.168.101.53"],
+            "an fw4 IPv4 set takes neither hostnames nor IPv6 addresses"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_profile_drops_its_dns_servers_from_the_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            startwrt
+                + "\nconfig system_dns system_dns\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":false}'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
+        set_config(ctx.clone(), &mut cfgs, &guest_with_dns(&["192.168.101.53"])).unwrap();
+        assert_eq!(
+            dns_server_set(&cfgs).unwrap().entry,
+            vec!["1.1.1.1", "192.168.101.53"]
+        );
+
+        delete_config(ctx, &mut cfgs, &guest_query()).unwrap();
+
+        assert_eq!(dns_override_redirects(&cfgs).len(), 1);
+        assert_eq!(dns_server_set(&cfgs).unwrap().entry, vec!["1.1.1.1"]);
+    }
+
     #[tokio::test]
     async fn test_delete_removes_vpn_server_resources() {
         let dir = tempfile::tempdir().unwrap();
@@ -7255,6 +7436,7 @@ config zone
                 .is_ok_and(|r| r.name.contains("DNS-Override"))),
             "no DNS-Override redirect in ISP mode"
         );
+        assert!(dns_server_set(&cfgs).is_none());
     }
 
     // === IPv6 routing tests ===
