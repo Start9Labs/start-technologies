@@ -275,14 +275,15 @@ export class InterfaceService {
 
     for (const h of available) {
       if (!utils.addressServesInterface(addressInfo, h)) continue
-      const enabled = utils.isAddressEnabled(addr, h)
-      if (utils.isAddressInsecure(addr, h) && !enabled) continue
+      const selected = utils.isAddressEnabled(addr, h)
+      if (utils.isAddressInsecure(addr, h) && !selected) continue
+      const conflicts = utils.interfaceAddressConflicts(host, addressInfo, h)
       const gatewayIds = getGatewayIds(h)
       for (const gid of gatewayIds) {
         const list = groupMap.get(gid)
         if (!list) continue
         list.push({
-          enabled,
+          enabled: selected && !conflicts.length,
           allIpsDisabled: false,
           gua: isGua(h) && (options.secure !== null || h.ssl),
           type: getAddressType(h),
@@ -303,8 +304,7 @@ export class InterfaceService {
             h.metadata.kind === 'public-domain',
           certificate: getCertificate(h, host, options.addSsl, options.secure),
           acme: getAcmeProvider(h, host, options.addSsl),
-          conflicts:
-            (h.ssl && isDomain(h) && host.domainConflicts[h.hostname]) || [],
+          conflicts,
           count,
         })
       }

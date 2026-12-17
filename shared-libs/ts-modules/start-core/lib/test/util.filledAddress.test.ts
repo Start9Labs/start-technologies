@@ -324,6 +324,31 @@ describe('interface subdomains', () => {
     ])
   })
 
+  test('a held wildcard removes its child URL without disabling the plain base address', () => {
+    const h = host('AAAA=')
+    h.wildcard = true
+    h.publicDomains['example.com'] = { gateway: 'eth0' }
+    h.domainConflicts['example.com'] = ['files.example.com']
+    const binding = h.bindings[5223]
+    binding.net = { assignedPort: 5223, assignedSslPort: null }
+    binding.addresses.available = [
+      {
+        ssl: false,
+        public: true,
+        hostname: 'example.com',
+        port: 5223,
+        metadata: { kind: 'public-domain', gateway: 'eth0' },
+      },
+    ]
+    binding.addresses.effective = [...binding.addresses.available]
+    binding.addresses.heldOff = ['example.com']
+    binding.interfaces['smp'].addressInfo.subdomain = 'app'
+    expect(addressOf(h).format()).toEqual([])
+
+    binding.interfaces['smp'].addressInfo.subdomain = null
+    expect(addressOf(h).format()).toEqual(['smp://AAAA=@example.com:5223'])
+  })
+
   test('without a subdomain every address serves the interface', () => {
     const h = host('AAAA=')
     expect(addressOf(h).format()).toEqual([

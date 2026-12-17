@@ -297,7 +297,7 @@ export class GatewayComponent {
 
   private async savePublicDomain(
     fqdn: string,
-    certProvider: T.CertProvider = 'local',
+    certProvider?: T.CertProvider,
   ): Promise<boolean> {
     const iface = this.value()
     const gatewayId = this.gatewayGroup().gatewayId

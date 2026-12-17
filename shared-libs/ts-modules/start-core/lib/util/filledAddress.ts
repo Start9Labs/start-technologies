@@ -239,10 +239,7 @@ const negate =
   (a: A) =>
     !fn(a)
 const unique = <A>(values: A[]) => Array.from(new Set(values))
-/**
- * Whether an interface is reachable at an address. An interface with a
- * subdomain is reachable only at the host's public and private domains.
- */
+/** Whether this address can represent the interface's hostname. */
 export const addressServesInterface = (
   { subdomain }: AddressInfo,
   hostname: HostnameInfo,
@@ -254,6 +251,17 @@ function takesSubdomains(h: HostnameInfo): boolean {
       h.metadata.kind === 'private-domain') &&
     !isBridge(h)
   )
+}
+
+/** Names that block this interface's TLS route or subdomain URL. */
+export function interfaceAddressConflicts(
+  host: Pick<Host, 'domainConflicts'>,
+  { subdomain }: AddressInfo,
+  hostname: HostnameInfo,
+): string[] {
+  return (hostname.ssl || subdomain) && takesSubdomains(hostname)
+    ? (host.domainConflicts?.[hostname.hostname] ?? [])
+    : []
 }
 
 /** The interface's URL at an address it serves; see {@link addressServesInterface}. */
@@ -476,8 +484,10 @@ export const filledAddress = (
   const toUrl = addressHostToUrl.bind(null, addressInfo)
   const binding = host.bindings[addressInfo.internalPort]
   const hostnames = binding
-    ? getEnabledAddresses(binding.addresses).filter(h =>
-        addressServesInterface(addressInfo, h),
+    ? getEnabledAddresses(binding.addresses).filter(
+        h =>
+          addressServesInterface(addressInfo, h) &&
+          !interfaceAddressConflicts(host, addressInfo, h).length,
       )
     : []
 

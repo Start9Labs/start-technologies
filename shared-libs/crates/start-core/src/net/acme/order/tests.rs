@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -412,26 +413,14 @@ impl crate::db::DbAccessByKey<crate::db::model::public::AcmeSettings> for TestDa
     }
 }
 
-#[derive(Clone)]
-struct ConfiguredProvider;
-impl super::super::GetAcmeIssuance for ConfiguredProvider {
-    async fn get_issuance<'a>(
-        &'a self,
-        _: &'a BTreeSet<InternedString>,
-    ) -> Option<super::super::AcmeIssuance> {
-        Some(super::super::AcmeIssuance {
-            provider: "https://acme.test/directory"
-                .parse::<super::super::AcmeProvider>()
-                .unwrap(),
-            gateway: InternedString::intern("eth0").into(),
-        })
-    }
-}
-
 #[tokio::test]
 async fn cached_certificates_keep_working_after_provider_configuration_is_removed() {
-    use super::super::{AcmeTlsHandler, OrderEntry};
+    use super::super::{AcmeIssuance, AcmeTlsHandler, OrderEntry};
     use crate::util::sync::{SyncMutex, Watch};
+    let issuance = AcmeIssuance {
+        provider: "https://acme.test/directory".parse().unwrap(),
+        gateway: InternedString::intern("eth0").into(),
+    };
     for days in [90, 5, -1] {
         let (_temp, db) = database().await;
         let key = KeyPair::generate().unwrap();
@@ -457,12 +446,21 @@ async fn cached_certificates_keep_working_after_provider_configuration_is_remove
             db,
             acme_cache: Arc::new(SyncMutex::new(Default::default())),
             crypto_provider: Arc::new(provider()),
-            get_issuance: ConfiguredProvider,
-            in_progress: Watch::new([(sans(), OrderEntry::default())].into_iter().collect()),
+            in_progress: Watch::new(BTreeMap::from([(
+                sans(),
+                OrderEntry::new(issuance.provider.clone()),
+            )])),
             report_failure: None,
             interfaces: Watch::new(OrdMap::new()),
         };
-        assert_eq!(handler.get_cert(&sans()).await.is_some(), days > 0);
+        assert_eq!(
+            handler
+                .cached_config("example.test", &issuance.provider)
+                .await
+                .is_some(),
+            days > 0
+        );
+        assert_eq!(handler.get_cert(&sans(), &issuance).await.is_some(), days > 0);
         if days == 90 {
             assert!(handler.in_progress.peek(|entries| entries.is_empty()));
         }

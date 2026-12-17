@@ -35,8 +35,8 @@ use crate::db::model::public::{AcmeSettings, NetworkInterfaceInfo};
 use crate::db::{DbAccess, DbAccessByKey, DbAccessMut};
 use crate::mcp::{EFFECT, Effect};
 use crate::net::acme::{
-    ACME_TLS_ALPN_NAME, AcmeCertStore, AcmeIssuance, AcmeProvider, AcmeTlsAlpnCache,
-    AcmeTlsHandler, GetAcmeIssuance, ReportOrderFailure,
+    ACME_TLS_ALPN_NAME, AcmeCertStore, AcmeIssuance, AcmeProvider, AcmeTlsHandler,
+    ReportOrderFailure,
 };
 use crate::net::certificate::{ImportedCertStore, ImportedTlsHandler, ServeImported};
 use crate::net::gateway::{
@@ -273,7 +273,7 @@ pub struct VHostController {
     db: TypedPatchDb<Database>,
     interfaces: Arc<NetworkInterfaceController>,
     crypto_provider: Arc<CryptoProvider>,
-    acme_cache: AcmeTlsAlpnCache,
+    acme: Arc<AcmeTlsHandler<Database>>,
     branding: CertBranding,
     max_proxy_conns_per_target: usize,
     servers: SyncMutex<BTreeMap<u16, VHostServer<VHostBindListener>>>,
@@ -298,11 +298,19 @@ impl VHostController {
         max_proxy_conns_per_target: usize,
         port_map: PortMapController,
     ) -> Self {
+        let acme = Arc::new(AcmeTlsHandler {
+            db: db.clone(),
+            acme_cache: Arc::new(SyncMutex::new(BTreeMap::new())),
+            crypto_provider: crypto_provider.clone(),
+            in_progress: Watch::new(BTreeMap::new()),
+            report_failure: Some(Self::report_acme_failure(db.clone())),
+            interfaces: interfaces.watcher.subscribe(),
+        });
         let controller = Self {
             db,
             interfaces,
             crypto_provider,
-            acme_cache: Arc::new(SyncMutex::new(BTreeMap::new())),
+            acme,
             branding,
             max_proxy_conns_per_target,
             servers: SyncMutex::new(BTreeMap::new()),
@@ -367,8 +375,7 @@ impl VHostController {
 
     /// Once per name until a certificate lands: the address refuses
     /// connections meanwhile, and nothing else would say why.
-    fn report_acme_failure(&self) -> ReportOrderFailure {
-        let db = self.db.clone();
+    fn report_acme_failure(db: TypedPatchDb<Database>) -> ReportOrderFailure {
         Arc::new(move |sans, error| {
             let db = db.clone();
             async move {
@@ -400,9 +407,7 @@ impl VHostController {
             self.db.clone(),
             self.crypto_provider.clone(),
             self.branding.clone(),
-            self.acme_cache.clone(),
-            self.report_acme_failure(),
-            self.interfaces.watcher.subscribe(),
+            self.acme.clone(),
         )
     }
 
@@ -526,8 +531,32 @@ impl VHostController {
         targets: &BTreeMap<VHostKey, ProxyTarget>,
     ) {
         let ip_info = self.interfaces.watcher.ip_info();
-        self.sync_port_maps(owner.clone(), desired_port_maps(targets, &ip_info));
-        self.sync_challenge_binds(owner, challenge_bind_reqs(targets));
+        let (maps, challenge_binds) = desired_vhost_ingress(targets, &ip_info);
+        self.sync_port_maps(owner.clone(), maps);
+        self.sync_challenge_binds(owner, challenge_binds);
+    }
+
+    /// Gateways assigned to validate the name with this provider.
+    pub(super) fn validation_gateways(
+        &self,
+        name: &InternedString,
+        provider: &AcmeProvider,
+    ) -> BTreeSet<GatewayId> {
+        let key = Some(name.clone());
+        self.servers.peek(|servers| {
+            let mut gateways = BTreeSet::new();
+            for server in servers.values() {
+                server.mapping.peek(|mapping| {
+                    if let Some((_, entries)) = serving_entries(mapping, &key) {
+                        gateways.extend(entries.filter_map(|(target, _)| {
+                            let issuance = target.0.certificate().acme()?;
+                            (&issuance.provider == provider).then(|| issuance.gateway.clone())
+                        }));
+                    }
+                });
+            }
+            gateways
+        })
     }
 
     /// The union must be taken under `servers`.
@@ -596,8 +625,7 @@ impl VHostController {
     }
 }
 
-/// `(hostname, external port, is the public leg)`. A name reachable both ways
-/// has one entry per side; only the public one carries an authority.
+/// `(hostname, external port, is the public leg)`.
 pub type VHostKey = (Option<InternedString>, u16, bool);
 
 /// Where TLS-ALPN-01 is validated, whatever port the name is served on.
@@ -637,36 +665,13 @@ type DesiredPortMaps = BTreeMap<
     ),
 >;
 
-fn desired_port_maps(
+fn desired_service_port_maps(
     targets: &BTreeMap<VHostKey, ProxyTarget>,
     ip_info: &OrdMap<GatewayId, NetworkInterfaceInfo>,
 ) -> DesiredPortMaps {
     let mut desired = DesiredPortMaps::new();
-    // GUAs serving 443, as opposed to carrying a challenge pinhole.
     let mut https_guas = BTreeSet::new();
-    for (key, target) in targets {
-        let (maybe_host, external, _) = key;
-        if let Some(gw_id) = private_challenge_gateway(key, target) {
-            let Some(info) = ip_info.get(&gw_id) else {
-                continue;
-            };
-            let gateways = candidate_gateways(info);
-            for subnet in info.ip_info.iter().flat_map(|i| i.subnets.iter()) {
-                let IpAddr::V4(local_ip) = subnet.addr() else {
-                    continue;
-                };
-                if gateways.is_empty() {
-                    continue;
-                }
-                desired
-                    .entry((IpAddr::V4(local_ip), ACME_CHALLENGE_PORT))
-                    .or_insert_with(|| (gateways.clone(), BTreeMap::new()))
-                    .1
-                    .entry(maybe_host.clone())
-                    .or_insert(ACME_CHALLENGE_PORT);
-            }
-            continue;
-        }
+    for ((maybe_host, external, _), target) in targets {
         // IPv4: forward the port to the box's LAN IPv4 — a PCP HOSTNAME mapping
         // (SNI demux) for a domain, a plain pinhole for a bare `*` vhost.
         for gw_id in &target.public_v4 {
@@ -689,18 +694,6 @@ fn desired_port_maps(
                     .or_insert_with(|| (gateways.clone(), BTreeMap::new()))
                     .1
                     .insert(maybe_host.clone(), *external);
-                // By name: the unnamed forward on 443 is the OS's own.
-                if let Some(hostname) = maybe_host
-                    && target.cert.acme().is_some()
-                    && *external != ACME_CHALLENGE_PORT
-                {
-                    desired
-                        .entry((IpAddr::V4(local_ip), ACME_CHALLENGE_PORT))
-                        .or_insert_with(|| (gateways.clone(), BTreeMap::new()))
-                        .1
-                        .entry(Some(hostname.clone()))
-                        .or_insert(ACME_CHALLENGE_PORT);
-                }
             }
         }
         // IPv6 has no NAT and no SNI demux: pinholes, keyed hostname-less.
@@ -723,22 +716,11 @@ fn desired_port_maps(
             }
             desired
                 .entry((IpAddr::V6(*gua), *external))
-                .or_insert_with(|| (v6_gateways.clone(), BTreeMap::new()))
+                .or_insert_with(|| (v6_gateways, BTreeMap::new()))
                 .1
                 .insert(None, *external);
             if *external == ACME_CHALLENGE_PORT {
                 https_guas.insert(*gua);
-            }
-            if maybe_host.is_some()
-                && target.cert.acme().is_some()
-                && *external != ACME_CHALLENGE_PORT
-            {
-                desired
-                    .entry((IpAddr::V6(*gua), ACME_CHALLENGE_PORT))
-                    .or_insert_with(|| (v6_gateways, BTreeMap::new()))
-                    .1
-                    .entry(None)
-                    .or_insert(ACME_CHALLENGE_PORT);
             }
         }
     }
@@ -781,37 +763,60 @@ impl VHostBindRequirements {
     }
 }
 
-/// The gateway a private leg's challenge arrives through. A public leg's
-/// challenge arrives where the name is public.
-fn private_challenge_gateway(key: &VHostKey, target: &ProxyTarget) -> Option<GatewayId> {
-    let (maybe_host, _, public) = key;
-    (maybe_host.is_some() && !public)
-        .then(|| target.cert.acme().map(|acme| acme.gateway.clone()))
-        .flatten()
+/// Challenge reachability is independent of whether the service itself accepts WAN traffic.
+fn desired_vhost_ingress(
+    targets: &BTreeMap<VHostKey, ProxyTarget>,
+    ip_info: &OrdMap<GatewayId, NetworkInterfaceInfo>,
+) -> (DesiredPortMaps, VHostBindRequirements) {
+    let mut maps = desired_service_port_maps(targets, ip_info);
+    let mut challenge_binds = VHostBindRequirements::default();
+    for ((name, port, public), target) in targets {
+        let (Some(name), Some(issuance)) = (name, target.cert.acme()) else {
+            continue;
+        };
+        if *public && *port == ACME_CHALLENGE_PORT {
+            continue;
+        }
+        challenge_binds
+            .public_gateways
+            .insert(issuance.gateway.clone());
+        if let Some(gateway) = ip_info.get(&issuance.gateway) {
+            add_challenge_port_maps(&mut maps, name, gateway);
+        }
+    }
+    (maps, challenge_binds)
 }
 
-/// Port-443 binds for the challenges of domains served on another port, and
-/// of private domains, which no public leg serves.
-fn challenge_bind_reqs(targets: &BTreeMap<VHostKey, ProxyTarget>) -> VHostBindRequirements {
-    let mut reqs = VHostBindRequirements::default();
-    for (key, target) in targets {
-        if let Some(gateway) = private_challenge_gateway(key, target) {
-            reqs.public_gateways.insert(gateway);
+fn add_challenge_port_maps(
+    maps: &mut DesiredPortMaps,
+    name: &InternedString,
+    gateway: &NetworkInterfaceInfo,
+) {
+    let gateways = candidate_gateways(gateway);
+    let v6_gateways: Vec<_> = gateways
+        .iter()
+        .copied()
+        .filter(|(ip, _)| ip.is_ipv6())
+        .collect();
+    for ip in gateway
+        .ip_info
+        .iter()
+        .flat_map(|i| i.subnets.iter().map(|s| s.addr()))
+    {
+        let (hostname, candidates) = match ip {
+            IpAddr::V4(_) => (Some(name.clone()), &gateways),
+            IpAddr::V6(v6) if !ipv6_is_local(v6) => (None, &v6_gateways),
+            _ => continue,
+        };
+        if candidates.is_empty() {
             continue;
         }
-        let (maybe_host, external, _) = key;
-        if maybe_host.is_none() || target.cert.acme().is_none() || *external == ACME_CHALLENGE_PORT
-        {
-            continue;
-        }
-        reqs.public_gateways
-            .extend(target.public_v4.iter().cloned());
-        reqs.public_gateways
-            .extend(target.public_v6_gateways.iter().cloned());
-        reqs.private_ips
-            .extend(target.public_v6.iter().map(|v6| IpAddr::V6(*v6)));
+        maps.entry((ip, ACME_CHALLENGE_PORT))
+            .or_insert_with(|| (candidates.clone(), BTreeMap::new()))
+            .1
+            .entry(hostname)
+            .or_insert(ACME_CHALLENGE_PORT);
     }
-    reqs
 }
 
 fn compute_bind_reqs<A: Accept + 'static>(mapping: &Mapping<A>) -> VHostBindRequirements {
@@ -1015,12 +1020,9 @@ pub trait VHostTarget<A: Accept>: std::fmt::Debug + Eq {
     fn routes_like(&self, other: &Self) -> bool {
         false
     }
-    fn acme(&self) -> Option<&AcmeIssuance> {
-        None
-    }
-    /// The imported certificate provider that serves this target.
-    fn imported(&self) -> Option<&InternedString> {
-        None
+    fn certificate(&self) -> &TargetCert {
+        static LOCAL: TargetCert = TargetCert::Local;
+        &LOCAL
     }
     /// Returns (public_gateways, private_ips) this target needs the listener to bind on.
     fn bind_requirements(&self) -> (BTreeSet<GatewayId>, BTreeSet<IpAddr>) {
@@ -1049,8 +1051,7 @@ pub trait DynVHostTargetT<A: Accept>: std::fmt::Debug + Any {
     fn filter_private(&self, metadata: &<A as Accept>::Metadata) -> bool;
     fn admits(&self, arrival: &Arrival) -> bool;
     fn routes_like(&self, other: &dyn DynVHostTargetT<A>) -> bool;
-    fn acme(&self) -> Option<&AcmeIssuance>;
-    fn imported(&self) -> Option<&InternedString>;
+    fn certificate(&self) -> &TargetCert;
     fn bind_requirements(&self) -> (BTreeSet<GatewayId>, BTreeSet<IpAddr>);
     fn is_passthrough(&self) -> bool;
     fn preprocess<'a>(
@@ -1085,11 +1086,8 @@ impl<A: Accept, T: VHostTarget<A> + 'static> DynVHostTargetT<A> for T {
             .downcast_ref()
             .is_some_and(|other| <T as VHostTarget<A>>::routes_like(self, other))
     }
-    fn acme(&self) -> Option<&AcmeIssuance> {
-        VHostTarget::acme(self)
-    }
-    fn imported(&self) -> Option<&InternedString> {
-        VHostTarget::imported(self)
+    fn certificate(&self) -> &TargetCert {
+        VHostTarget::certificate(self)
     }
     fn is_passthrough(&self) -> bool {
         VHostTarget::is_passthrough(self)
@@ -1183,11 +1181,12 @@ mod plain_http_tests;
 /// Where a terminating target's certificate comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum TargetCert {
-    /// The authority's certificate where one exists, the root CA's else.
     #[default]
     Local,
-    /// The authority's certificate or nothing.
+    /// Orders on a miss. Clients need the selected authority's certificate.
     Acme(AcmeIssuance),
+    /// Reuses an unexpired authority certificate or serves the root CA's.
+    CachedAcme(AcmeProvider),
     /// The provider's best covering certificate, the root CA's else.
     Imported(InternedString),
 }
@@ -1518,14 +1517,8 @@ where
     fn routes_like(&self, other: &Self) -> bool {
         self.same_route(other)
     }
-    fn acme(&self) -> Option<&AcmeIssuance> {
-        self.cert.acme()
-    }
-    fn imported(&self) -> Option<&InternedString> {
-        match &self.cert {
-            TargetCert::Imported(provider) => Some(provider),
-            _ => None,
-        }
+    fn certificate(&self) -> &TargetCert {
+        &self.cert
     }
     fn bind_requirements(&self) -> (BTreeSet<GatewayId>, BTreeSet<IpAddr>) {
         // Bind every IP of a public gateway (the box's LAN IPv4 is the DNAT
@@ -2096,40 +2089,6 @@ fn is_acme_challenge<'a>(
     server_name.is_some() && alpn.any(|a| a == ACME_TLS_ALPN_NAME)
 }
 
-pub struct GetVHostAcmeIssuance<A: Accept + 'static>(pub Watch<Mapping<A>>);
-impl<A: Accept + 'static> Clone for GetVHostAcmeIssuance<A> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-impl<A: Accept + 'static> GetAcmeIssuance for GetVHostAcmeIssuance<A> {
-    /// Every name the certificate covers must agree on the issuance.
-    async fn get_issuance<'a>(
-        &'a self,
-        san_info: &'a BTreeSet<InternedString>,
-    ) -> Option<AcmeIssuance> {
-        self.0.peek(|m| -> Option<AcmeIssuance> {
-            san_info
-                .iter()
-                .fold(Some::<Option<&AcmeIssuance>>(None), |acc, x| {
-                    let acc = acc?;
-                    if x.parse::<IpAddr>().is_ok() {
-                        return Some(acc);
-                    }
-                    let key = Some(x.clone());
-                    let (_, mut entries) = serving_entries(m, &key)?;
-                    let acme = entries.find_map(|(t, _)| t.0.acme())?;
-                    match acc {
-                        Some(acc) if acc != acme => None,
-                        _ => Some(Some(acme)),
-                    }
-                })
-                .flatten()
-                .cloned()
-        })
-    }
-}
-
 /// No-op cert resolver used to build a cheap [`ServerConfig`] for the
 /// passthrough path. The config is fed to [`ProxyTarget::preprocess`] so it
 /// can satisfy the [`VHostTarget`] trait signature, but the caller discards
@@ -2151,21 +2110,16 @@ fn passthrough_stub_config(crypto_provider: &Arc<CryptoProvider>) -> Result<Serv
         .with_cert_resolver(Arc::new(NoCertResolver)))
 }
 
-/// Routes incoming TLS connections by SNI. For passthrough targets the
-/// expensive cert-resolution chain (`AcmeTlsHandler` + `RootCaTlsHandler`,
-/// the latter of which goes through a write-locked patch-db transaction
-/// and can lazily generate a keypair plus sign two leaf certs) is skipped
-/// entirely — a passthrough connection only needs to TCP-connect to the
-/// backend so the client's TLS handshake can complete against it.
-pub struct VHostTlsHandler<Acme, M: HasModel, A: Accept + 'static> {
-    acme: Acme,
+/// Terminating connections use the selected route's certificate policy.
+pub struct VHostTlsHandler<M: HasModel, A: Accept + 'static> {
+    acme: Arc<AcmeTlsHandler<M>>,
     root_ca: RootCaTlsHandler<M>,
     imported: Arc<dyn ServeImported>,
     crypto_provider: Arc<CryptoProvider>,
     mapping: Watch<Mapping<A>>,
     preprocessed: Option<Preprocessed<A>>,
 }
-impl<Acme: Clone, M: HasModel, A: Accept + 'static> Clone for VHostTlsHandler<Acme, M, A> {
+impl<M: HasModel, A: Accept + 'static> Clone for VHostTlsHandler<M, A> {
     fn clone(&self) -> Self {
         Self {
             acme: self.acme.clone(),
@@ -2180,7 +2134,7 @@ impl<Acme: Clone, M: HasModel, A: Accept + 'static> Clone for VHostTlsHandler<Ac
     }
 }
 
-impl<'a, A, Acme, M> TlsHandler<'a, A> for VHostTlsHandler<Acme, M, A>
+impl<'a, A, M> TlsHandler<'a, A> for VHostTlsHandler<M, A>
 where
     A: Accept + 'a,
     <A as Accept>::Metadata: Visit<ExtractVisitor<GatewayInfo>>
@@ -2189,8 +2143,13 @@ where
         + Send
         + Sync
         + 'static,
-    Acme: TlsHandler<'a, A> + Send,
-    M: HasModel<Model = Model<M>> + DbAccessMut<CertStore> + Send + Sync + 'static,
+    for<'m> M: HasModel<Model = Model<M>>
+        + DbAccessMut<CertStore>
+        + DbAccessMut<AcmeCertStore>
+        + DbAccessByKey<AcmeSettings, Key<'m> = &'m AcmeProvider>
+        + Send
+        + Sync
+        + 'static,
 {
     async fn get_config(
         &'a mut self,
@@ -2212,17 +2171,19 @@ where
         let acme_challenge =
             is_acme_challenge(hello.server_name(), hello.alpn().into_iter().flatten());
 
-        let Some((target, ctx, wildcard)) = routed else {
-            // Validation is at :443 whatever port the name is served on, so a
-            // challenge lands here. Answered only from our orders in flight.
-            if acme_challenge {
-                return self.acme.get_config(hello, metadata).await;
+        if acme_challenge {
+            if let Some(cfg) = self.acme.challenge_config(hello.server_name()?) {
+                return Some(TlsHandlerAction::Tls(cfg));
             }
-            return None;
-        };
+            if routed
+                .as_ref()
+                .is_none_or(|(target, _, _)| !target.0.is_passthrough())
+            {
+                return None;
+            }
+        }
+        let (target, ctx, wildcard) = routed?;
 
-        // Passthroughs should not intermediate ACME challenges — the
-        // backend is the ACME client and holds the challenge cert.
         if target.0.is_passthrough() {
             let stub = passthrough_stub_config(&self.crypto_provider).log_err()?;
             let (_, store) = target.into_preprocessed(ctx, stub, hello, metadata).await?;
@@ -2230,30 +2191,22 @@ where
             return Some(TlsHandlerAction::Passthrough);
         }
 
-        // ACME challenge for a terminating target: answer it ourselves.
-        if acme_challenge {
-            return self.acme.get_config(hello, metadata).await;
-        }
-
-        let imported = match (target.0.imported(), hello.server_name()) {
-            (Some(provider), Some(name)) => self.imported.config_for(provider, name).await,
-            _ => None,
+        let name = hello.server_name();
+        let action = match target.0.certificate() {
+            TargetCert::Acme(issuance) => Some(TlsHandlerAction::Tls(
+                self.acme.order_config(name?, issuance).await?,
+            )),
+            TargetCert::CachedAcme(provider) => self
+                .acme
+                .cached_config(name?, provider)
+                .await
+                .map(TlsHandlerAction::Tls),
+            TargetCert::Imported(provider) => self.imported.config_for(provider, name?).await,
+            TargetCert::Local => None,
         };
-        let action = if let Some(action) = imported {
-            action
-        } else if target.0.acme().is_some() {
-            // The authority's certificate or nothing: the root CA would answer
-            // for the name with a chain shared by every address on this server.
-            self.acme.get_config(hello, metadata).await?
-        } else if target.0.imported().is_some() {
-            self.root_ca.get_config(hello, metadata, wildcard).await?
-        } else {
-            // The authority's certificate where one exists, so a name served
-            // both ways presents the same one either way; the root CA else.
-            match self.acme.get_config(hello, metadata).await {
-                Some(action) => action,
-                None => self.root_ca.get_config(hello, metadata, wildcard).await?,
-            }
+        let action = match action {
+            Some(action) => action,
+            None => self.root_ca.get_config(hello, metadata, wildcard).await?,
         };
         let cfg = match action {
             TlsHandlerAction::Tls(cfg) => cfg,
@@ -2266,7 +2219,7 @@ where
 }
 
 struct VHostListener<M, A>(
-    TlsListener<A, VHostTlsHandler<Arc<AcmeTlsHandler<M, GetVHostAcmeIssuance<A>>>, M, A>>,
+    TlsListener<A, VHostTlsHandler<M, A>>,
 )
 where
     for<'a> M: HasModel<Model = Model<M>>
@@ -2375,9 +2328,7 @@ impl<A: Accept> VHostServer<A> {
         db: TypedPatchDb<M>,
         crypto_provider: Arc<CryptoProvider>,
         branding: CertBranding,
-        acme_cache: AcmeTlsAlpnCache,
-        report_acme_failure: ReportOrderFailure,
-        interfaces: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
+        acme: Arc<AcmeTlsHandler<M>>,
     ) -> Self
     where
         for<'a> M: HasModel<Model = Model<M>>
@@ -2405,15 +2356,7 @@ impl<A: Accept> VHostServer<A> {
                 let mut listener = VHostListener(TlsListener::new(
                     listener,
                     VHostTlsHandler {
-                        acme: Arc::new(AcmeTlsHandler {
-                            db: db.clone(),
-                            acme_cache,
-                            crypto_provider: crypto_provider.clone(),
-                            get_issuance: GetVHostAcmeIssuance(mapping.clone()),
-                            in_progress: Watch::new(BTreeMap::new()),
-                            report_failure: Some(report_acme_failure),
-                            interfaces,
-                        }),
+                        acme,
                         imported: Arc::new(ImportedTlsHandler {
                             db: db.clone(),
                             crypto_provider: crypto_provider.clone(),
@@ -2750,6 +2693,13 @@ mod port_map_tests {
             .collect()
     }
 
+    fn desired_port_maps(
+        targets: &BTreeMap<VHostKey, ProxyTarget>,
+        info: &OrdMap<GatewayId, NetworkInterfaceInfo>,
+    ) -> DesiredPortMaps {
+        desired_vhost_ingress(targets, info).0
+    }
+
     fn routes(desired: &DesiredPortMaps, ip: &str, external: u16) -> Vec<(String, u16)> {
         let key: (IpAddr, u16) = (ip.parse().unwrap(), external);
         desired
@@ -2880,7 +2830,7 @@ mod port_map_tests {
     fn challenge_reqs(
         entries: impl IntoIterator<Item = (Option<&'static str>, u16, ProxyTarget)>,
     ) -> VHostBindRequirements {
-        challenge_bind_reqs(&targets(entries))
+        desired_vhost_ingress(&targets(entries), &ip_info()).1
     }
 
     #[test]
@@ -2893,10 +2843,8 @@ mod port_map_tests {
                 .into_iter()
                 .collect(),
         );
-        assert_eq!(
-            reqs.private_ips,
-            [GUA.parse::<IpAddr>().unwrap()].into_iter().collect(),
-        );
+        let challenge = SocketAddr::new(GUA.parse().unwrap(), 443);
+        assert!(desired_listeners(443, &ip_info(), &reqs).contains_key(&challenge));
     }
 
     fn owner(name: &str) -> HostMapOwner {
@@ -2939,18 +2887,21 @@ mod port_map_tests {
             private_acme_target(),
         )]);
 
+        let (desired, binds) = desired_vhost_ingress(&targets, &ip_info());
         assert_eq!(
-            challenge_bind_reqs(&targets).public_gateways,
+            binds.public_gateways,
             [GatewayId::from(InternedString::intern(GATEWAY))]
                 .into_iter()
                 .collect(),
         );
-        let desired = desired_port_maps(&targets, &ip_info());
         assert_eq!(
-            routes(&desired, "10.13.13.5", 443),
+            routes(&desired, BOX_IP, 443),
             [("lan.example.com".to_string(), 443)]
         );
-        assert!(routes(&desired, "10.13.13.5", 8443).is_empty());
+        assert_eq!(routes(&desired, GUA, 443), [("*".to_owned(), 443)]);
+        assert!(routes(&desired, BOX_IP, 8443).is_empty());
+        assert!(routes(&desired, GUA, 8443).is_empty());
+        assert!(routes(&desired, GUA, 80).is_empty());
     }
 
     #[test]
@@ -3700,15 +3651,21 @@ mod upstream_alpn_tests {
                     .await
                     .unwrap(),
             );
+            let acme = Arc::new(AcmeTlsHandler {
+                db: db.clone(),
+                acme_cache: Arc::new(SyncMutex::new(BTreeMap::new())),
+                crypto_provider: provider(),
+                in_progress: Watch::new(BTreeMap::new()),
+                report_failure: None,
+                interfaces: Watch::new(OrdMap::new()),
+            });
             let server = VHostServer::new(
                 listener,
                 bind_reqs,
                 db,
                 provider(),
                 CertBranding::start_os("loopback"),
-                Arc::new(SyncMutex::new(BTreeMap::new())),
-                Arc::new(|_, _| async {}.boxed()),
-                Watch::new(OrdMap::new()),
+                acme,
             );
             server.set_challenge_bind_reqs(VHostBindRequirements {
                 private_ips: BTreeSet::from([old_addr.ip(), new_addr.ip()]),

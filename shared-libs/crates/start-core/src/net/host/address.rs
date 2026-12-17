@@ -275,8 +275,8 @@ pub struct AddPublicDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
     /// Unset keeps the provider the name already has; a new name uses the root CA.
-    #[arg(long, help = "help.arg.cert-provider")]
-    #[serde(default)]
+    #[arg(long, alias = "acme", help = "help.arg.cert-provider")]
+    #[serde(default, alias = "acme")]
     pub cert_provider: Option<CertProvider>,
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
@@ -1183,6 +1183,18 @@ mod test {
             &host.binding_ranges[&21115].addresses,
             42000
         ));
+    }
+
+    #[test]
+    fn a_previous_client_can_still_select_a_public_acme_provider() {
+        let params = serde_json::from_value::<AddPublicDomainParams>(serde_json::json!({
+            "fqdn": FQDN,
+            "acme": "https://example.com/directory",
+            "gateway": "wg1",
+            "internalPort": 8080,
+        }))
+        .unwrap();
+        assert!(params.cert_provider.unwrap().as_acme().is_some());
     }
 
     #[test]
