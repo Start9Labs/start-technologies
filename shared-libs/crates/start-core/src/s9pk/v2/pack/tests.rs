@@ -388,7 +388,7 @@ esac
     assert_eq!(*CONTAINER_TOOL, "docker");
     let mut files = DirectoryContents::<TmpSource<PackSource>>::new();
     let loaded = ImageSource::DockerTag("multiarch:test".into())
-        .load(
+        .pack_into(
             workspace.clone(),
             &"main".parse().unwrap(),
             "aarch64",
