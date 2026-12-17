@@ -637,7 +637,7 @@ fn reconcile_dns_redirect(
     sync_dns_server_set(cfgs)
 }
 
-const DNS_SERVER_SET: &str = include_str!("../../nftables/dns-server-set.name").trim_ascii();
+const DNS_SERVER_SET: &str = "startwrt_dns_servers";
 
 /// An fw4 redirect requires its named set, even when empty.
 fn sync_dns_server_set(cfgs: &mut Configs) -> Result<(), Error> {
@@ -6776,6 +6776,16 @@ config dhcp 'lan'
             dns_server_set(&cfgs).is_none(),
             "no set once nothing names it"
         );
+    }
+
+    #[test]
+    fn every_firewall_load_clears_the_dns_server_set() {
+        let include = include_str!("../../nftables/ruleset-pre/12-startwrt-dns-server-set.nft");
+        let commands: Vec<_> = include
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        assert_eq!(commands, [format!("destroy set inet fw4 {DNS_SERVER_SET}")]);
     }
 
     #[tokio::test]

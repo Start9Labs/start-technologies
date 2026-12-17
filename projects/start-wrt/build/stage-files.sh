@@ -197,11 +197,6 @@ for f in "$PROJECT_DIR"/backend/nftables/ruleset-pre/*.nft; do
     cp "$f" "${FILES_DIR}/usr/share/nftables.d/ruleset-pre/$(basename "$f")"
 done
 
-# fw4's table flush leaves named sets intact.
-read -r dns_server_set < "$PROJECT_DIR/backend/nftables/dns-server-set.name"
-printf 'destroy set inet fw4 %s\n' "$dns_server_set" \
-    > "${FILES_DIR}/usr/share/nftables.d/ruleset-pre/12-startwrt-dns-server-set.nft"
-
 # fw4 auto-includes these at the top of the fw4 chain their directory names.
 for f in "$PROJECT_DIR"/backend/nftables/chain-pre/*/*.nft; do
     chain=$(basename "$(dirname "$f")")
