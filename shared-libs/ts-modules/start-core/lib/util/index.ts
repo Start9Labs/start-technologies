@@ -2,6 +2,8 @@ export {
   addressHostToUrl,
   addressServesInterface,
   interfaceAddressConflicts,
+  interfaceDomainName,
+  interfaceHostname,
   isAddressEnabled,
   isAddressInsecure,
   getEnabledAddresses,

@@ -302,19 +302,13 @@ export class GatewayItemComponent {
   readonly showCert = input(false)
   readonly transportLabel = utils.transportLabel
   readonly urlParts = computed(() => {
-    const { url, hostnameInfo } = this.address()
-    const found = url.indexOf(hostnameInfo.hostname)
-    if (found === -1) return null
-    // An interface subdomain prefixes the name.
-    const idx =
-      url[found - 1] === '.'
-        ? Math.max(url.lastIndexOf('/', found), url.lastIndexOf('@', found)) + 1
-        : found
-    const end = found + hostnameInfo.hostname.length
+    const { url, servedHostname: hostname } = this.address()
+    const start = url.indexOf(hostname)
+    if (start === -1) return null
     return {
-      prefix: url.slice(0, idx),
-      hostname: url.slice(idx, end),
-      suffix: url.slice(end),
+      prefix: url.slice(0, start),
+      hostname,
+      suffix: url.slice(start + hostname.length),
     }
   })
 

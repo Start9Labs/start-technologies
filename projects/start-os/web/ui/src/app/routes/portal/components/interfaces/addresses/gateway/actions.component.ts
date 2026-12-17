@@ -270,7 +270,7 @@ export class GatewayActionsComponent {
     const port = this.address().hostnameInfo.port
     if (port === null) return
     this.domainHealth.showPublicDomainSetup(
-      this.address().hostnameInfo.hostname,
+      this.address().servedHostname,
       this.gatewayId(),
       port,
       this.address().count,
@@ -285,7 +285,7 @@ export class GatewayActionsComponent {
   showPrivateDnsValidation() {
     this.domainHealth.showPrivateDomainSetup(
       this.gatewayId(),
-      this.address().hostnameInfo.hostname,
+      this.address().servedHostname,
       this.address().acme,
     )
   }

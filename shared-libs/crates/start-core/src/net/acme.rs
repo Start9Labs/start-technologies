@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,7 +32,7 @@ use crate::error::ErrorData;
 use crate::mcp::{EFFECT, Effect};
 use crate::net::dns::{QueryDnsRes, query_public_dns};
 use crate::net::gateway::{
-    CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_v6,
+    CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_on_gua,
 };
 use crate::net::ssl::{cert_is_unexpired, should_use_cert};
 use crate::net::tls::SingleCertResolver;
@@ -602,17 +602,21 @@ pub async fn check_challenge(
         return Ok(None);
     }
 
-    Ok(Some(probe_challenge(ctx, gateway).await))
+    Ok(Some(probe_challenge(ctx, gateway, None).await))
 }
 
-async fn probe_challenge(ctx: RpcContext, gateway: GatewayId) -> CheckChallengeRes {
+async fn probe_challenge(
+    ctx: RpcContext,
+    gateway: GatewayId,
+    ipv6: Option<Ipv6Addr>,
+) -> CheckChallengeRes {
     let params = CheckPortParams {
         port: ACME_CHALLENGE_PORT,
         gateway,
     };
     let (port, port_v6) = tokio::join!(
         check_port(ctx.clone(), params.clone()),
-        check_port_v6(ctx, params),
+        check_port_on_gua(ctx, params, ipv6),
     );
     CheckChallengeRes {
         port: port.log_err(),
@@ -692,17 +696,19 @@ pub async fn check_private_domain(
             challenge: None,
         });
     }
+    let dns = query_public_dns(&fqdn).await.log_err().unwrap_or_default();
     let wan_gateways = ctx.net_controller.vhost.validation_gateways(&fqdn, &acme);
-    let probes = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
+    let ipv6 = dns.ipv6;
+    let challenge = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
         let ctx = ctx.clone();
         async move {
-            let result = probe_challenge(ctx, gateway.clone()).await;
+            let result = probe_challenge(ctx, gateway.clone(), ipv6).await;
             (gateway, result)
         }
-    }));
-    let (dns, challenge) = tokio::join!(query_public_dns(&fqdn), probes);
+    }))
+    .await;
     Ok(PrivateAcmeChecks {
-        dns: dns.log_err().unwrap_or_default(),
+        dns,
         challenge: Some(challenge.into_iter().collect()),
     })
 }

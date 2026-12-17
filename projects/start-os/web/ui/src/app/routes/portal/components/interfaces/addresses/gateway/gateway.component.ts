@@ -259,11 +259,12 @@ export class GatewayComponent {
             certProvider,
           })
 
+      const hostname = utils.interfaceDomainName(iface?.addressInfo, fqdn)
       await this.domainHealth.checkPrivateDomain(
         gatewayId,
-        fqdn,
+        hostname,
         isAcmeProvider(res.certProvider) ? res.certProvider : null,
-        res,
+        hostname === fqdn ? res : undefined,
       )
     }, 'Saving')
   }
@@ -325,14 +326,19 @@ export class GatewayComponent {
           res = await this.api.rpc.server.host.address.domain.public.add(params)
         }
 
+        const hostname = utils.interfaceDomainName(iface?.addressInfo, fqdn)
         await this.domainHealth.checkPublicDomain(
-          fqdn,
+          hostname,
           gatewayId,
-          res,
+          hostname === fqdn ? res : res.port.port,
           this.count(),
           {
             packageId: this.packageId(),
             addSsl: iface?.addSsl ?? false,
+            acme:
+              iface?.addSsl && certProvider && isAcmeProvider(certProvider)
+                ? certProvider
+                : null,
             watch,
           },
         )

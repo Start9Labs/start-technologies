@@ -134,7 +134,7 @@ export class DomainHealthService {
         const ctx = { packageId, addSsl: iface.addSsl, acme: addr.acme, watch }
         if (kind === 'public-domain' && addr.hostnameInfo.port !== null) {
           await this.checkPublicDomain(
-            addr.hostnameInfo.hostname,
+            addr.servedHostname,
             gatewayId,
             addr.hostnameInfo.port,
             addr.count,
@@ -143,7 +143,7 @@ export class DomainHealthService {
         } else if (kind === 'private-domain') {
           await this.checkPrivateDomain(
             gatewayId,
-            addr.hostnameInfo.hostname,
+            addr.servedHostname,
             addr.acme,
           )
         } else if (

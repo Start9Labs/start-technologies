@@ -30,7 +30,7 @@ A private domain resolves only when the gateway's DNS serves its record. StartOS
 
 ### Ethernet & WiFi gateways
 
-On a [StartWRT](/start-wrt/) router, enable **Allow DNS record publishing** for this server on its device page; StartOS then publishes the domain's record to the router automatically. Enable the toggle **before** adding the domain. StartWRT reserves names ending in `.lan` for device hostnames.
+On a [StartWRT](/start-wrt/) router, enable **Allow DNS record publishing** for this server on its device page; StartOS then publishes the domain's record to the router automatically. Enable the toggle **before** adding the domain. StartWRT reserves names ending in `.lan` for device hostnames. For a service that uses wildcard subdomains, point clients at the StartOS resolver for those names. StartWRT's record publishing serves the base domain, not its wildcard.
 
 On any other router, set StartOS as the router's primary DNS server. All routers support this feature. Refer to your router's user manual for detailed instructions.
 

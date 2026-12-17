@@ -239,11 +239,12 @@ const negate =
   (a: A) =>
     !fn(a)
 const unique = <A>(values: A[]) => Array.from(new Set(values))
-/** Whether this address can represent the interface's hostname. */
+/** Whether the host serves the interface at this address. */
 export const addressServesInterface = (
+  host: Pick<Host, 'wildcard'>,
   { subdomain }: AddressInfo,
   hostname: HostnameInfo,
-): boolean => !subdomain || takesSubdomains(hostname)
+): boolean => !subdomain || (host.wildcard && takesSubdomains(hostname))
 
 function takesSubdomains(h: HostnameInfo): boolean {
   return (
@@ -264,21 +265,36 @@ export function interfaceAddressConflicts(
     : []
 }
 
+/** The hostname served at a configured domain, including the interface's subdomain. */
+export function interfaceDomainName(
+  address: Pick<AddressInfo, 'subdomain'> | undefined,
+  domain: string,
+): string {
+  return address?.subdomain ? `${address.subdomain}.${domain}` : domain
+}
+
+/** The interface's hostname at an address it serves. */
+export function interfaceHostname(
+  address: AddressInfo,
+  hostname: HostnameInfo,
+): string {
+  return takesSubdomains(hostname)
+    ? interfaceDomainName(address, hostname.hostname)
+    : hostname.hostname
+}
+
 /** The interface's URL at an address it serves; see {@link addressServesInterface}. */
 export const addressHostToUrl = (
-  { scheme, sslScheme, username, suffix, subdomain }: AddressInfo,
+  address: AddressInfo,
   hostname: HostnameInfo,
 ): UrlString => {
+  const { scheme, sslScheme, username, suffix } = address
   const effectiveScheme = hostname.ssl ? sslScheme : scheme
-  let host: string
+  let host = interfaceHostname(address, hostname)
   if (hostname.metadata.kind === 'ipv6') {
-    host = IPV6_LINK_LOCAL.contains(hostname.hostname)
-      ? `[${hostname.hostname}%${hostname.metadata.scopeId}]`
-      : `[${hostname.hostname}]`
-  } else if (subdomain && takesSubdomains(hostname)) {
-    host = `${subdomain}.${hostname.hostname}`
-  } else {
-    host = hostname.hostname
+    host = IPV6_LINK_LOCAL.contains(host)
+      ? `[${host}%${hostname.metadata.scopeId}]`
+      : `[${host}]`
   }
   let portStr = ''
   if (hostname.port !== null) {
@@ -486,7 +502,7 @@ export const filledAddress = (
   const hostnames = binding
     ? getEnabledAddresses(binding.addresses).filter(
         h =>
-          addressServesInterface(addressInfo, h) &&
+          addressServesInterface(host, addressInfo, h) &&
           !interfaceAddressConflicts(host, addressInfo, h).length,
       )
     : []

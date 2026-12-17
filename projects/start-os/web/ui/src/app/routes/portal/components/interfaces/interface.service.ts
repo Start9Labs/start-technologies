@@ -274,7 +274,7 @@ export class InterfaceService {
         : utils.filterNonLocal(addr.available)
 
     for (const h of available) {
-      if (!utils.addressServesInterface(addressInfo, h)) continue
+      if (!utils.addressServesInterface(host, addressInfo, h)) continue
       const selected = utils.isAddressEnabled(addr, h)
       if (utils.isAddressInsecure(addr, h) && !selected) continue
       const conflicts = utils.interfaceAddressConflicts(host, addressInfo, h)
@@ -296,12 +296,11 @@ export class InterfaceService {
             count > 1
               ? utils.addressHostToUrl(addressInfo, { ...h, port: null })
               : utils.addressHostToUrl(addressInfo, h),
+          servedHostname: utils.interfaceHostname(addressInfo, h),
           hostnameInfo: h,
           masked,
           ui,
-          deletable:
-            h.metadata.kind === 'private-domain' ||
-            h.metadata.kind === 'public-domain',
+          deletable: isDomain(h),
           certificate: getCertificate(h, host, options.addSsl, options.secure),
           acme: getAcmeProvider(h, host, options.addSsl),
           conflicts,
@@ -355,7 +354,7 @@ export class InterfaceService {
 
     for (const h of addr.available) {
       if (h.metadata.kind !== 'plugin') continue
-      if (!utils.addressServesInterface(serviceInterface.addressInfo, h))
+      if (!utils.addressServesInterface(host, serviceInterface.addressInfo, h))
         continue
 
       const url = utils.addressHostToUrl(serviceInterface.addressInfo, h)
@@ -436,6 +435,7 @@ export type GatewayAddress = {
   transport: T.Transport
   access: 'public' | 'private'
   url: string
+  servedHostname: string
   hostnameInfo: T.HostnameInfo
   masked: boolean
   ui: boolean

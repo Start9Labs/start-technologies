@@ -284,6 +284,7 @@ describe('server-owned effective addresses', () => {
 describe('interface subdomains', () => {
   test('a subdomain prefixes domains and drops addresses that cannot carry it', () => {
     const h = host('AAAA=')
+    h.wildcard = true
     h.bindings[5223].addresses.available.push(
       {
         ssl: true,
@@ -322,6 +323,28 @@ describe('interface subdomains', () => {
       'smp://AAAA=@app.example.com:5223',
       'smp://AAAA=@app.home.lan:5223',
     ])
+  })
+
+  test('a rebind without wildcard withdraws a retained interface subdomain', () => {
+    const h = host('AAAA=')
+    h.wildcard = true
+    h.privateDomains['example.com'] = ['eth0']
+    const binding = h.bindings[5223]
+    binding.addresses.available = [
+      {
+        ssl: true,
+        public: false,
+        hostname: 'example.com',
+        port: 5223,
+        metadata: { kind: 'private-domain', gateways: ['eth0'] },
+      },
+    ]
+    binding.addresses.effective = binding.addresses.available
+    binding.interfaces['smp'].addressInfo.subdomain = 'app'
+    expect(addressOf(h).format()).toEqual(['smp://AAAA=@app.example.com:5223'])
+
+    expect(addressOf({ ...h, wildcard: false }).format()).toEqual([])
+    expect(addressOf(h).format()).toEqual(['smp://AAAA=@app.example.com:5223'])
   })
 
   test('a held wildcard removes its child URL without disabling the plain base address', () => {
