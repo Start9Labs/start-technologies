@@ -2333,8 +2333,9 @@ fn v6_mac_bind_ruleset(firewall: &uciedit::Config<'_>) -> String {
     );
     for (addr, macs) in &bindings {
         let macs: Vec<&str> = macs.iter().map(String::as_str).collect();
+        // A copy leaving a tagged port has ether type 802.1Q.
         out.push_str(&format!(
-            "\t\tether type ip6 @nh,192,128 {:#034x} ether daddr != {{ {} }} counter drop\n",
+            "\t\tmeta protocol ip6 @nh,192,128 {:#034x} ether daddr != {{ {} }} counter drop\n",
             u128::from(*addr),
             macs.join(", "),
         ));
@@ -5228,7 +5229,7 @@ config rule 'apf_sni_8444'
         ));
         assert_eq!(
             lines,
-            ["ether type ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { aa:bb:cc:dd:ee:ff } counter drop"]
+            ["meta protocol ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { aa:bb:cc:dd:ee:ff } counter drop"]
         );
     }
 
@@ -5243,7 +5244,7 @@ config rule 'apf_sni_8444'
         .concat();
         assert_eq!(
             bind_lines(&content),
-            ["ether type ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { 11:22:33:44:55:66, aa:bb:cc:dd:ee:ff } counter drop"]
+            ["meta protocol ip6 @nh,192,128 0x20010db8000000000000000000000001 ether daddr != { 11:22:33:44:55:66, aa:bb:cc:dd:ee:ff } counter drop"]
         );
     }
 
