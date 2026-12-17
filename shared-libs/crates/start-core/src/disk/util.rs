@@ -56,6 +56,19 @@ pub struct DiskInfo {
 rpc_toolkit::reflect_ts!(DiskInfo);
 rpc_toolkit::ts_export!(DiskInfo, namespaces = [""]);
 
+impl DiskInfo {
+    pub(crate) fn pool_filesystems_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&InternedString, &mut Option<String>)> {
+        let whole_disk = self.guid.iter().zip(std::iter::once(&mut self.filesystem));
+        let partitions = self
+            .partitions
+            .iter_mut()
+            .filter_map(|partition| Some((partition.guid.as_ref()?, &mut partition.filesystem)));
+        whole_disk.chain(partitions)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct PartitionInfo {
@@ -525,6 +538,7 @@ pub async fn get_mount_source(mountpoint: impl AsRef<Path>) -> Result<Option<Pat
     Ok(None)
 }
 
+/// Lists attached drives without activating closed pools.
 #[instrument(skip_all)]
 pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<DiskInfo>, Error> {
     struct DiskIndex {
@@ -623,7 +637,6 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     disk_info.stable_path = pi.stable_path;
                     disk_info.capacity = pi.capacity;
                     disk_info.guid = pi.guid;
-                    disk_info.filesystem = pi.filesystem;
                 } else {
                     let Some(part_info) = part_info(part, stable_part_path, server_id).await else {
                         continue;
@@ -640,14 +653,6 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
             disk_info.partitions = Vec::with_capacity(index.parts.len());
             if let Some(g) = disk_guids.get(&disk_info.logicalname) {
                 disk_info.guid = g.clone();
-                if let Some(guid) = g {
-                    disk_info.filesystem = crate::disk::main::probe_package_data_fs(guid)
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!("Failed to probe filesystem for {guid}: {e}");
-                            None
-                        });
-                }
             } else {
                 for (part, stable_part_path) in index.parts {
                     let part_info = if let Some(g) = disk_guids.get(&part) {
@@ -664,7 +669,9 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
             res.push(disk_info);
         }
     }
-
+    for (guid, filesystem) in res.iter_mut().flat_map(DiskInfo::pool_filesystems_mut) {
+        *filesystem = super::main::probe_open_package_data_fs(guid).await;
+    }
     Ok(res)
 }
 
@@ -752,16 +759,6 @@ async fn lvm_pv_part_info(
             )
         })
         .unwrap_or_default();
-    let filesystem = if let Some(ref guid) = guid {
-        crate::disk::main::probe_package_data_fs(guid)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("Failed to probe filesystem for {guid}: {e}");
-                None
-            })
-    } else {
-        None
-    };
     PartitionInfo {
         logicalname: part,
         stable_path,
@@ -772,7 +769,7 @@ async fn lvm_pv_part_info(
         start_os: BTreeMap::new(),
         legacy_backup: false,
         guid,
-        filesystem,
+        filesystem: None,
     }
 }
 

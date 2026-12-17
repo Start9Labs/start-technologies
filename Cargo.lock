@@ -7181,6 +7181,8 @@ dependencies = [
  "futures",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "imbl",
  "imbl-value",
  "inventory",

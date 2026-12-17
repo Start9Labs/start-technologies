@@ -160,13 +160,8 @@ pub fn disk<C: Context>() -> ParentHandler<C> {
     )
 }
 
-pub async fn list_disks(_ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
-    let mut disks = crate::os_install::installable_disks(
-        &crate::disk::OsPartitionInfo::from_fstab()
-            .await
-            .unwrap_or_default(),
-    )
-    .await?;
+pub async fn list_disks(ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
+    let mut disks = crate::os_install::setup_disk_inventory(&ctx).await?;
     for partition in disks.iter_mut().flat_map(|disk| &mut disk.partitions) {
         retain_full_server_backups(&mut partition.start_os);
     }
