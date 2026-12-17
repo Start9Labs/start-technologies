@@ -1,4 +1,6 @@
 use std::fs;
+use std::future::ready;
+use std::io;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
@@ -8,7 +10,8 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use futures::TryStreamExt;
+use futures::{Stream, TryStreamExt};
+use inotify::{EventMask, Inotify, WatchMask};
 use startos::net::http::request_authority;
 use tokio::io::AsyncWriteExt;
 
@@ -158,7 +161,7 @@ pub fn is_admin_password_set() -> Result<bool, Error> {
     Ok(crate::auth::read_root_hash(Path::new(crate::auth::SHADOW_PATH))?.is_some())
 }
 
-/// Keeps the portal active exactly while no admin password is set.
+/// In normal mode, the portal follows whether an admin password is configured.
 pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
     let password_set = is_admin_password_set()?;
@@ -167,11 +170,12 @@ pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     ACTIVE.store(active, Ordering::Relaxed);
 
     if password_set {
-        apply_ruleset(UNBLOCK_RULESET).await?;
+        let unblocked = apply_ruleset(UNBLOCK_RULESET).await;
         if active {
             tracing::info!("admin password set, disabling captive portal");
             disable_dns_hijack().await?;
         }
+        unblocked?;
     } else {
         apply_ruleset(BLOCK_RULESET).await?;
         if !active {
@@ -183,33 +187,53 @@ pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     Ok(())
 }
 
-/// Reconciles the portal whenever any writer of the shadow file sets or
-/// clears the admin password.
-pub async fn follow_admin_password() {
-    let mut shadow = std::pin::pin!(startos::util::io::file_string_stream(
-        crate::auth::SHADOW_PATH
-    ));
-    let mut password_set = None;
-    loop {
-        match shadow.try_next().await {
-            Ok(Some(content)) => {
-                let set = content
-                    .as_deref()
-                    .and_then(crate::auth::root_hash)
-                    .is_some();
-                if password_set.replace(set) != Some(set) {
-                    if let Err(e) = ensure_captive_portal_state().await {
-                        tracing::error!("captive portal setup failed: {e}");
-                    }
-                }
-            }
-            Ok(None) => return,
-            Err(e) => {
-                tracing::error!("watching {}: {e}", crate::auth::SHADOW_PATH);
-                return;
-            }
-        }
+fn shadow_writes(path: &Path) -> io::Result<impl Stream<Item = io::Result<()>>> {
+    let name = path.file_name().unwrap().to_owned();
+    let inotify = Inotify::init()?;
+    // BusyBox keeps the previous shadow inode linked as a backup.
+    inotify.watches().add(
+        path.parent().unwrap(),
+        WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO,
+    )?;
+    let events = inotify.into_event_stream([0; 1024])?;
+    Ok(events
+        .try_filter(move |event| {
+            ready(
+                event.mask.contains(EventMask::Q_OVERFLOW)
+                    || event.name.as_deref() == Some(name.as_os_str()),
+            )
+        })
+        .map_ok(|_| ()))
+}
+
+async fn reconcile_or_log() {
+    if let Err(e) = ensure_captive_portal_state().await {
+        tracing::error!("captive portal reconciliation failed: {e}");
     }
+}
+
+/// Awaits the boot reconcile before following password writes in the background.
+pub async fn start_following_admin_password() {
+    let changes = shadow_writes(Path::new(crate::auth::SHADOW_PATH));
+    reconcile_or_log().await;
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(e) => {
+            tracing::error!("failed to watch {}: {e}", crate::auth::SHADOW_PATH);
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        if let Err(e) = changes
+            .try_for_each(|()| async {
+                reconcile_or_log().await;
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!("watching {}: {e}", crate::auth::SHADOW_PATH);
+        }
+    });
 }
 
 /// `router.lan` and address literals name the router.
@@ -314,6 +338,30 @@ mod tests {
     use axum::body::Body;
 
     use super::*;
+
+    #[tokio::test]
+    async fn observes_replacements_without_the_old_inode_being_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let shadow = dir.path().join("shadow");
+        let set = dir.path().join("shadow-set");
+        let cleared = dir.path().join("shadow-cleared");
+        fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
+        fs::write(&set, "root:$6$salt$hash:0:0:99999:7:::\n").unwrap();
+        fs::write(&cleared, "root::0:0:99999:7:::\n").unwrap();
+        let mut changes = std::pin::pin!(shadow_writes(&shadow).unwrap());
+
+        for (i, replacement) in [set, cleared].into_iter().enumerate() {
+            fs::hard_link(&shadow, dir.path().join(format!("shadow-{i}"))).unwrap();
+            fs::rename(replacement, &shadow).unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(3), changes.try_next())
+                    .await
+                    .expect("shadow replacement did not wake the watch")
+                    .unwrap(),
+                Some(()),
+            );
+        }
+    }
 
     #[test]
     fn dropins_remain_discoverable_when_the_lan_instance_changes() {

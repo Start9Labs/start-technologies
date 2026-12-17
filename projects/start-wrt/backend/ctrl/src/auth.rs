@@ -384,7 +384,7 @@ fn interface_addresses() -> Vec<IpAddr> {
         .collect()
 }
 
-/// `None` when root has no password or is locked.
+/// A retained hash still counts as configured when password login is locked.
 pub(crate) fn root_hash(shadow: &str) -> Option<&str> {
     shadow
         .lines()
@@ -1026,9 +1026,13 @@ mod tests {
             Some("$6$salt$hash")
         );
         assert_eq!(root_hash("root:::0:99999:7:::\n"), None);
-        for locked in ["*", "!", "x"] {
-            assert_eq!(root_hash(&format!("root:{locked}:0:0:99999:7:::\n")), None);
+        for absent in ["*", "!", "x"] {
+            assert_eq!(root_hash(&format!("root:{absent}:0:0:99999:7:::\n")), None);
         }
+        assert_eq!(
+            root_hash("root:!$6$salt$hash:19000:0:99999:7:::\n"),
+            Some("!$6$salt$hash"),
+        );
         assert_eq!(root_hash("daemon:$6$salt$hash:0:0:99999:7:::\n"), None);
         assert_eq!(root_hash("rootless:$6$salt$hash:0:0:99999:7:::\n"), None);
     }

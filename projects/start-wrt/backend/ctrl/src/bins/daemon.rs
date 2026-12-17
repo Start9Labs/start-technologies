@@ -292,7 +292,7 @@ async fn inner_main() -> Result<(), Error> {
             tracing::error!("Failed to restart cron at boot: {e}");
         }
 
-        tokio::spawn(crate::captive::follow_admin_password());
+        crate::captive::start_following_admin_password().await;
 
         // Follow the LAN neighbor table so IPv6 published-port rules track
         // device address changes (SLAAC devices renumber themselves). Runs for
