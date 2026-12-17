@@ -115,9 +115,58 @@ const rpcRoundFor =
     })
   }
 
-export function makeEffects(context: EffectContext): Effects {
+/** `mount` params sent by packages built with an SDK before 5.1.0: a dependency volume. */
+type LegacyDependencyMount = {
+  location: string
+  target: {
+    packageId: string
+    volumeId: string
+    subpath: string | null
+    readonly: boolean
+    idmap?: T.IdMap[]
+  }
+}
+
+/** `mountSharedVolume` params sent by packages built with SDK 5.0. */
+type LegacySharedVolumeMount = {
+  id: string
+  subcontainer: string
+  mountpoint: string
+  subpath?: string | null
+  readonly: boolean
+  idmap?: T.IdMap[]
+}
+
+/** Effects that packages built with older SDKs still call. */
+type LegacyEffects = {
+  mount(options: LegacyDependencyMount): Promise<null>
+  mountSharedVolume(options: LegacySharedVolumeMount): Promise<T.MountResult>
+}
+
+export function makeEffects(context: EffectContext): Effects & LegacyEffects {
   const rpcRound = rpcRoundFor(context.eventId)
-  const self: Effects = {
+
+  function mount(options: LegacyDependencyMount): Promise<null>
+  function mount(options: T.MountParams): Promise<T.MountResult>
+  async function mount(options: LegacyDependencyMount | T.MountParams) {
+    if (!('location' in options)) return rpcRound('mount', options)
+    await rpcRound('mount', {
+      subcontainer: null,
+      mountpoint: options.location,
+      source: {
+        kind: 'dependency',
+        packageId: options.target.packageId,
+        volumeId: options.target.volumeId,
+      },
+      subpath: options.target.subpath,
+      readonly: options.target.readonly,
+      filetype: 'directory',
+      idmap: options.target.idmap ?? [],
+    })
+    return null
+  }
+
+  const self: Effects & LegacyEffects = {
     eventId: context.eventId,
     child: name =>
       makeEffects({ ...context, callbacks: context.callbacks?.child(name) }),
@@ -218,10 +267,16 @@ export function makeEffects(context: EffectContext): Effects {
         callback: context.callbacks?.addCallback(options.callback) || null,
       })
     },
-    mountSharedVolume(
-      ...[options]: Parameters<T.Effects['mountSharedVolume']>
-    ) {
-      return rpcRound('mount-shared-volume', options)
+    mountSharedVolume(options: LegacySharedVolumeMount) {
+      return rpcRound('mount', {
+        subcontainer: options.subcontainer,
+        mountpoint: options.mountpoint,
+        source: { kind: 'sharedVolume', id: options.id },
+        subpath: options.subpath ?? null,
+        readonly: options.readonly,
+        filetype: 'directory',
+        idmap: options.idmap ?? [],
+      })
     },
     subcontainer: {
       createFs(
@@ -304,8 +359,9 @@ export function makeEffects(context: EffectContext): Effects {
         callback: context.callbacks?.addCallback(options.callback) || null,
       })
     },
-    mount(...[options]: Parameters<T.Effects['mount']>) {
-      return rpcRound('mount', options)
+    mount,
+    refreshMount(...[options]: Parameters<T.Effects['refreshMount']>) {
+      return rpcRound('refresh-mount', options)
     },
     restart(...[]: Parameters<T.Effects['restart']>) {
       console.log('Restarting service...')

@@ -90,10 +90,11 @@ mod v0_4_2_1;
 mod v0_4_2_2;
 mod v0_4_3;
 mod v0_4_3_1;
+mod v0_4_4;
 #[cfg(test)]
 pub(crate) use v0_4_1_2::retired_alpha_keys;
 
-pub type Current = v0_4_3_1::Version; // VERSION_BUMP
+pub type Current = v0_4_4::Version; // VERSION_BUMP
 
 impl Current {
     #[instrument(skip(self, db))]
@@ -253,7 +254,8 @@ enum Version {
     V0_4_2_1(Wrapper<v0_4_2_1::Version>),
     V0_4_2_2(Wrapper<v0_4_2_2::Version>),
     V0_4_3(Wrapper<v0_4_3::Version>),
-    V0_4_3_1(Wrapper<v0_4_3_1::Version>), // VERSION_BUMP
+    V0_4_3_1(Wrapper<v0_4_3_1::Version>),
+    V0_4_4(Wrapper<v0_4_4::Version>), // VERSION_BUMP
     Other(exver::Version),
 }
 
@@ -345,7 +347,8 @@ impl Version {
             Self::V0_4_2_1(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_2(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_3(v) => DynVersion(Box::new(v.0)),
-            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
+            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)),
+            Self::V0_4_4(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
             Self::Other(v) => {
                 return Err(Error::new(
                     eyre!("unknown version {v}"),
@@ -429,7 +432,8 @@ impl Version {
             Version::V0_4_2_1(Wrapper(x)) => x.semver(),
             Version::V0_4_2_2(Wrapper(x)) => x.semver(),
             Version::V0_4_3(Wrapper(x)) => x.semver(),
-            Version::V0_4_3_1(Wrapper(x)) => x.semver(), // VERSION_BUMP
+            Version::V0_4_3_1(Wrapper(x)) => x.semver(),
+            Version::V0_4_4(Wrapper(x)) => x.semver(), // VERSION_BUMP
             Version::Other(x) => x.clone(),
         }
     }
@@ -1016,7 +1020,7 @@ mod tests {
     #[tokio::test]
     async fn registry_repair_precedes_later_upgrades_and_preserves_subsequent_removals() {
         let previous = v0_4_2_1::Version;
-        let current = v0_4_3::Version;
+        let current = v0_4_4::Version;
         for (revision, registries) in [
             (
                 0,

@@ -1794,7 +1794,7 @@ fn wait_for_created<'a>(
         let parent_path = path.parent().unwrap_or("/".as_ref());
         let parent;
         loop {
-            match stream.watches().add(parent_path, WatchMask::CREATE) {
+            match stream.watches().add(parent_path, CREATED) {
                 Ok(desc) => {
                     parent = desc;
                     break;
@@ -1806,9 +1806,7 @@ fn wait_for_created<'a>(
             }
         }
         while let Some(e) = stream.try_next().await? {
-            if e.mask & EventMask::CREATE != EventMask::empty()
-                && e.name.as_deref() == path.file_name()
-            {
+            if creates(&e, path) {
                 break;
             }
         }
@@ -1816,6 +1814,98 @@ fn wait_for_created<'a>(
         Ok(())
     }
     .boxed()
+}
+
+#[cfg(target_os = "linux")]
+const CREATED: WatchMask = WatchMask::CREATE.union(WatchMask::MOVED_TO);
+
+#[cfg(target_os = "linux")]
+fn creates(event: &inotify::Event<std::ffi::OsString>, path: &Path) -> bool {
+    event.mask & (EventMask::CREATE | EventMask::MOVED_TO) != EventMask::empty()
+        && event.name.as_deref() == path.file_name()
+}
+
+/// One inotify subscription reporting entries created or renamed onto any of a set of paths.
+/// Events stay queued while the caller is busy.
+#[cfg(target_os = "linux")]
+pub struct ReplacementWatch {
+    stream: EventStream<[u8; 1024]>,
+    armed: Vec<(PathBuf, inotify::WatchDescriptor)>,
+}
+
+#[cfg(target_os = "linux")]
+impl ReplacementWatch {
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            stream: Inotify::init()?.into_event_stream([0; 1024])?,
+            armed: Vec::new(),
+        })
+    }
+
+    /// Follows the paths. Events for earlier paths are dropped.
+    pub fn arm(&mut self, paths: &[&Path]) -> Result<(), Error> {
+        if self.armed.len() == paths.len()
+            && self
+                .armed
+                .iter()
+                .zip(paths)
+                .all(|((armed, _), path)| armed == path)
+        {
+            return Ok(());
+        }
+        let mut armed = Vec::with_capacity(paths.len());
+        for path in paths {
+            let watch = self
+                .stream
+                .watches()
+                .add(path.parent().unwrap_or("/".as_ref()), CREATED)?;
+            armed.push((path.to_path_buf(), watch));
+        }
+        for (_, previous) in std::mem::replace(&mut self.armed, armed) {
+            if self.armed.iter().all(|(_, watch)| *watch != previous) {
+                self.stream.watches().remove(previous).log_err();
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for a new entry at an armed path, including one created since the previous wait.
+    pub async fn replaced(&mut self) -> Result<(), Error> {
+        loop {
+            let event =
+                self.stream.try_next().await?.ok_or_else(|| {
+                    Error::new(eyre!("inotify stream ended"), ErrorKind::Filesystem)
+                })?;
+            if self
+                .armed
+                .iter()
+                .any(|(path, watch)| event.wd == *watch && creates(&event, path))
+            {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct ReplacementWatch;
+
+#[cfg(not(target_os = "linux"))]
+impl ReplacementWatch {
+    pub fn new() -> Result<Self, Error> {
+        Err(Error::new(
+            eyre!("file watches require Linux"),
+            ErrorKind::Filesystem,
+        ))
+    }
+
+    pub fn arm(&mut self, _: &[&Path]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    pub async fn replaced(&mut self) -> Result<(), Error> {
+        futures::future::pending().await
+    }
 }
 
 #[cfg(target_os = "linux")]

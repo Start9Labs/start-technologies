@@ -274,6 +274,12 @@ export type ModifyNotificationParams = z.output<
 export type ModifyNotificationParamsInput = z.input<
   typeof schemas.ModifyNotificationParams
 >
+export type MountUnavailableReason = z.output<
+  typeof schemas.MountUnavailableReason
+>
+export type MountUnavailableReasonInput = z.input<
+  typeof schemas.MountUnavailableReason
+>
 export type NamedHealthCheckResultKind = z.output<
   typeof schemas.NamedHealthCheckResultKind
 >
@@ -542,12 +548,6 @@ export type SharedVolumeKind = z.output<typeof schemas.SharedVolumeKind>
  * A source's kind without its location or credentials, safe to show a granted service.
  */
 export type SharedVolumeKindInput = z.input<typeof schemas.SharedVolumeKind>
-export type SharedVolumeUnavailableReason = z.output<
-  typeof schemas.SharedVolumeUnavailableReason
->
-export type SharedVolumeUnavailableReasonInput = z.input<
-  typeof schemas.SharedVolumeUnavailableReason
->
 export type ShutdownParams = z.output<typeof schemas.ShutdownParams>
 export type ShutdownParamsInput = z.input<typeof schemas.ShutdownParams>
 
@@ -1000,14 +1000,10 @@ export type MetricsMemory = z.output<typeof schemas.MetricsMemory>
 export type MetricsMemoryInput = z.input<typeof schemas.MetricsMemory>
 export type MetricsSummary = z.output<typeof schemas.MetricsSummary>
 export type MetricsSummaryInput = z.input<typeof schemas.MetricsSummary>
-export type MountSharedVolumeParams = z.output<
-  typeof schemas.MountSharedVolumeParams
->
-export type MountSharedVolumeParamsInput = z.input<
-  typeof schemas.MountSharedVolumeParams
->
-export type MountTarget = z.output<typeof schemas.MountTarget>
-export type MountTargetInput = z.input<typeof schemas.MountTarget>
+export type MountResult = z.output<typeof schemas.MountResult>
+export type MountResultInput = z.input<typeof schemas.MountResult>
+export type MountSource = z.output<typeof schemas.MountSource>
+export type MountSourceInput = z.input<typeof schemas.MountSource>
 export type Notification = z.output<typeof schemas.Notification>
 export type NotificationInput = z.input<typeof schemas.Notification>
 
@@ -1130,6 +1126,8 @@ export type ReaderKey = z.output<typeof schemas.ReaderKey>
 export type ReaderKeyInput = z.input<typeof schemas.ReaderKey>
 export type RebuildParams = z.output<typeof schemas.RebuildParams>
 export type RebuildParamsInput = z.input<typeof schemas.RebuildParams>
+export type RefreshMountParams = z.output<typeof schemas.RefreshMountParams>
+export type RefreshMountParamsInput = z.input<typeof schemas.RefreshMountParams>
 export type RegistryIdentity = z.output<typeof schemas.RegistryIdentity>
 export type RegistryIdentityInput = z.input<typeof schemas.RegistryIdentity>
 export type RemoveAcmeParams = z.output<typeof schemas.RemoveAcmeParams>
@@ -1227,12 +1225,6 @@ export type SharedVolumeInspection = z.output<
 >
 export type SharedVolumeInspectionInput = z.input<
   typeof schemas.SharedVolumeInspection
->
-export type SharedVolumeMountResult = z.output<
-  typeof schemas.SharedVolumeMountResult
->
-export type SharedVolumeMountResultInput = z.input<
-  typeof schemas.SharedVolumeMountResult
 >
 export type SharedVolumeSource = z.output<typeof schemas.SharedVolumeSource>
 export type SharedVolumeSourceInput = z.input<typeof schemas.SharedVolumeSource>

@@ -27,6 +27,7 @@ use crate::prelude::*;
 use crate::service::ServiceStats;
 use crate::util::io::write_file_owned_atomic;
 use crate::util::rpc_client::UnixRpcClient;
+use crate::util::sync::SyncMutex;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
 
@@ -121,9 +122,13 @@ impl ValueParserFactory for ContainerId {
     }
 }
 
+type AfterStop = BoxFuture<'static, Result<(), Error>>;
+
 #[derive(Default)]
 pub struct LxcManager {
     containers: Mutex<Vec<Weak<ContainerId>>>,
+    /// Retained until garbage collection confirms its container stopped.
+    after_stop: SyncMutex<BTreeMap<ContainerId, AfterStop>>,
 }
 
 impl LxcManager {
@@ -151,7 +156,7 @@ impl LxcManager {
         Ok(container)
     }
 
-    /// Kills and destroys untracked LXC containers.
+    /// Kills and destroys untracked LXC containers, then runs the work deferred until their stop.
     ///
     /// Fails when an untracked container may still be running; destroy failures are only logged.
     /// Startup requires success before volume maintenance or service initialization.
@@ -166,26 +171,44 @@ impl LxcManager {
         let running = lxc_ls(&["--running"]).await?;
         let listed = lxc_ls(&[]).await?;
         let mut errs = ErrorCollection::new();
-        for res in futures::future::join_all(listed.difference(&expected).map(|container| {
-            let running = running.contains(container);
-            async move {
-                if running {
-                    Command::new("lxc-stop")
-                        .arg("--kill")
-                        .arg("--name")
-                        .arg(&**container)
-                        .invoke(ErrorKind::Lxc)
-                        .await?;
+        let mut unstopped = BTreeSet::new();
+        for (container, res) in
+            futures::future::join_all(listed.difference(&expected).map(|container| {
+                let running = running.contains(container);
+                async move {
+                    if running {
+                        if let Err(e) = Command::new("lxc-stop")
+                            .arg("--kill")
+                            .arg("--name")
+                            .arg(&**container)
+                            .invoke(ErrorKind::Lxc)
+                            .await
+                        {
+                            return (container, Err(e));
+                        }
+                    }
+                    destroy_stopped(container).await.log_err();
+                    (container, Ok(()))
                 }
-                destroy_stopped(container).await.log_err();
-                Ok::<_, Error>(())
-            }
-        }))
-        .await
+            }))
+            .await
         {
+            if res.is_err() {
+                unstopped.insert(container.clone());
+            }
             errs.handle(res);
         }
+        let stopped: BTreeMap<_, _> = self.after_stop.mutate(|after_stop| {
+            let (stopped, pending) = std::mem::take(after_stop)
+                .into_iter()
+                .partition(|(id, _)| !expected.contains(id) && !unstopped.contains(id));
+            *after_stop = pending;
+            stopped
+        });
         drop(containers);
+        for res in futures::future::join_all(stopped.into_values()).await {
+            res.log_err();
+        }
         errs.into_result()
     }
 }
@@ -239,6 +262,7 @@ pub struct LxcContainer {
     rpc_bind: TmpMountGuard,
     log_mount: Option<ConfinedMount>,
     config: LxcConfig,
+    after_stop: std::sync::Mutex<Option<AfterStop>>,
     exited: bool,
 }
 impl LxcContainer {
@@ -360,6 +384,7 @@ impl LxcContainer {
             guid: Arc::new(ContainerId::try_from(&*guid)?),
             rpc_bind,
             config,
+            after_stop: Default::default(),
             exited: false,
             log_mount,
         };
@@ -533,6 +558,11 @@ impl LxcContainer {
         Ok(String::from_utf8(output.stdout)?)
     }
 
+    /// Exit awaits this work. An incomplete exit hands it to GC.
+    pub(crate) fn run_after_stop(&mut self, work: AfterStop) {
+        *self.after_stop.get_mut().unwrap() = Some(work);
+    }
+
     #[instrument(skip_all)]
     pub async fn exit(mut self) -> Result<(), Error> {
         Command::new("lxc-stop")
@@ -552,6 +582,9 @@ impl LxcContainer {
             self.exited = true;
         }
 
+        if let Some(work) = self.after_stop.get_mut().unwrap().take() {
+            work.await?;
+        }
         Ok(())
     }
 
@@ -696,6 +729,11 @@ impl Drop for LxcContainer {
             let rootfs = self.rootfs.take();
             let guid = std::mem::take(&mut self.guid);
             if let Some(manager) = self.manager.upgrade() {
+                if let Some(work) = self.after_stop.get_mut().unwrap().take() {
+                    manager
+                        .after_stop
+                        .mutate(|pending| pending.insert((*guid).clone(), work));
+                }
                 tokio::spawn(async move {
                     if let Err(e) = async {
                         let root = confined_fs::Dir::open(rootfs.path())?;

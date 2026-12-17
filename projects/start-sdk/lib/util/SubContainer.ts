@@ -67,66 +67,6 @@ export type ExecOptions = {
 
 const TIMES_TO_WAIT_FOR_PROC = 100
 
-/** Returns whether the prepared target is a file. */
-async function prepBind(
-  from: string | null,
-  to: string,
-  type: 'file' | 'directory' | 'infer',
-): Promise<boolean> {
-  const fromMeta = from ? await fs.stat(from).catch(_ => null) : null
-  const toMeta = await fs.stat(to).catch(_ => null)
-
-  if (type === 'file' || (type === 'infer' && from && fromMeta?.isFile())) {
-    if (toMeta && toMeta.isDirectory()) await fs.rmdir(to)
-    if (from && !fromMeta) {
-      await fs.mkdir(from.replace(/\/[^\/]*\/?$/, ''), { recursive: true })
-      await fs.writeFile(from, '')
-    }
-    if (!toMeta) {
-      await fs.mkdir(to.replace(/\/[^\/]*\/?$/, ''), { recursive: true })
-      await fs.writeFile(to, '')
-    }
-    return true
-  } else {
-    if (toMeta && toMeta.isFile() && !toMeta.size) await fs.rm(to)
-    if (from && !fromMeta) await fs.mkdir(from, { recursive: true })
-    if (!toMeta) await fs.mkdir(to, { recursive: true })
-    return false
-  }
-}
-
-async function bind(
-  from: string,
-  to: string,
-  type: 'file' | 'directory' | 'infer',
-  idmap: IdMap[],
-  readonly: boolean,
-): Promise<boolean> {
-  const isFile = await prepBind(from, to, type)
-  await attachBind(from, to, isFile, idmap, readonly)
-  return isFile
-}
-
-async function attachBind(
-  from: string,
-  to: string,
-  isFile: boolean,
-  idmap: IdMap[],
-  readonly: boolean,
-  beneath = false,
-  signal?: AbortSignal,
-): Promise<void> {
-  // Nested idmaps require start-container's syscall-based bind.
-  const args = ['bind-mount', '--source', from, '--target', to, '--recursive']
-  if (isFile) args.push('--file')
-  if (readonly) args.push('--readonly')
-  if (beneath) args.push('--beneath')
-  for (const i of idmap) {
-    args.push('--idmap', `${i.fromId}:${i.toId}:${i.range}`)
-  }
-  await execFile('start-container', args, { signal, killSignal: 'SIGKILL' })
-}
-
 /**
  * Isolated container environment for running service processes.
  *
@@ -206,7 +146,7 @@ export interface SubContainer<
    */
   tryMountSharedVolume(
     options: SharedVolumeMountOptions,
-  ): Promise<T.SharedVolumeMountResult>
+  ): Promise<T.MountResult>
 
   /**
    * Take a use-hold on this subcontainer. The returned function releases
@@ -436,10 +376,10 @@ export class SubContainerEager<
    * outstanding holds.
    */
   private releaseContextCleanup = () => {}
-  private readonly fileMounts = new FileMounts()
+  private readonly mountQueue = new PathQueue()
+  private readonly fileMounts = new FileMounts(this.mountQueue)
   private sharedMounts = false
   private sharedVolumeDependency = false
-  private readonly sharedVolumeQueue = new PathQueue()
 
   private leader: cp.ChildProcess
   private leaderExited: boolean = false
@@ -573,81 +513,12 @@ export class SubContainerEager<
    * @returns This subcontainer instance for chaining
    */
   async mount(mounts: Mounts<Manifest>): Promise<this> {
-    for (let mount of mounts.build()) {
-      let { options, mountpoint } = mount
-      const path = mountpoint.startsWith('/')
-        ? `${this.rootfs}${mountpoint}`
-        : `${this.rootfs}/${mountpoint}`
-      if (options.type === 'volume') {
-        const subpath = options.subpath
-          ? options.subpath.startsWith('/')
-            ? options.subpath
-            : `/${options.subpath}`
-          : '/'
-        const from = `/media/startos/volumes/${options.volumeId}${subpath}`
-
-        const isFile = await bind(
-          from,
-          path,
-          options.filetype,
-          options.idmap,
-          options.readonly,
+    for (const { mountpoint, options } of mounts.build()) {
+      const result = await this.attach(mountpoint, options)
+      if (result.kind === 'unavailable') {
+        throw new Error(
+          `Essential shared volume ${(options.source as { id: string }).id} unavailable (${result.reason}) at ${mountpoint}`,
         )
-        if (isFile) {
-          await this.shareMounts()
-          let staged = false
-          await this.fileMounts.add(from, path, async signal => {
-            if (!staged) {
-              await attachBind(
-                from,
-                path,
-                true,
-                options.idmap,
-                options.readonly,
-                true,
-                signal,
-              )
-              staged = true
-            }
-            await execFile('umount', ['--lazy', path], {
-              signal,
-              killSignal: 'SIGKILL',
-            })
-            staged = false
-          })
-        }
-      } else if (options.type === 'assets') {
-        const subpath = options.subpath
-          ? options.subpath.startsWith('/')
-            ? options.subpath
-            : `/${options.subpath}`
-          : '/'
-        const from = `/media/startos/assets/${subpath}`
-
-        await bind(from, path, options.filetype, options.idmap, true)
-      } else if (options.type === 'shared') {
-        const result = await this.tryMountSharedVolume({
-          id: options.id,
-          mountpoint,
-          subpath: options.subpath,
-          readonly: options.readonly,
-        })
-        if (result.kind === 'unavailable') {
-          throw new Error(
-            `Essential shared volume ${options.id} unavailable (${result.reason}) at ${mountpoint}`,
-          )
-        }
-      } else if (options.type === 'pointer') {
-        await prepBind(null, path, 'directory')
-        // The host-side mount effect applies the SDK idmap in startd, which
-        // holds CAP_SYS_ADMIN over the source superblock's userns — the idmap
-        // can't be set from inside the LXC against a host-mounted filesystem.
-        await this.effects.mount({
-          location: path,
-          target: options,
-        })
-      } else {
-        throw new Error(`unknown type ${(options as any).type}`)
       }
     }
     return this
@@ -671,23 +542,53 @@ export class SubContainerEager<
    */
   async tryMountSharedVolume(
     options: SharedVolumeMountOptions,
-  ): Promise<T.SharedVolumeMountResult> {
-    if (options.mountpoint.split('/').includes('..')) {
-      throw new Error(
-        'Shared-volume mountpoint must stay within the subcontainer',
-      )
+  ): Promise<T.MountResult> {
+    return this.attach(
+      options.mountpoint,
+      mountOptions({ kind: 'sharedVolume', id: options.id }, options),
+    )
+  }
+
+  /** Mounts through startd, which replaces any mount already at the mountpoint. */
+  private async attach(
+    mountpoint: string,
+    options: MountOptions,
+  ): Promise<T.MountResult> {
+    if (mountpoint.split('/').includes('..')) {
+      throw new Error('Mountpoint must stay within the subcontainer')
     }
-    this.sharedVolumeDependency = true
+    if (options.source.kind === 'sharedVolume') {
+      this.sharedVolumeDependency = true
+    }
     const release = this.hold()
-    const target = posix.join(this.rootfs, options.mountpoint)
+    const target = posix.join(this.rootfs, mountpoint)
     try {
-      return await this.sharedVolumeQueue.run(target, async () => {
-        await prepBind(null, target, 'directory')
+      return await this.mountQueue.run(target, async () => {
         await this.shareMounts()
-        return this.effects.mountSharedVolume({
-          ...options,
-          subcontainer: this.guid,
-        })
+        const params = { ...options, subcontainer: this.guid, mountpoint }
+        const result = await this.effects.mount(params)
+        if (
+          options.source.kind === 'volume' &&
+          result.kind === 'mounted' &&
+          options.filetype !== 'directory'
+        ) {
+          const from = posix.join(
+            '/media/startos/volumes',
+            options.source.id,
+            options.subpath ?? '',
+          )
+          const attachment = {
+            subcontainer: this.guid,
+            mountpoint,
+            attachment: result.attachment,
+          }
+          await this.fileMounts.add(from, target, () =>
+            this.effects.refreshMount(attachment),
+          )
+        } else {
+          this.fileMounts.retire(target)
+        }
+        return result
       })
     } finally {
       await release()
@@ -1109,7 +1010,7 @@ export class SubContainerLazy<
   /** Try an optional shared-volume mount, materializing this subcontainer on first use. */
   async tryMountSharedVolume(
     options: SharedVolumeMountOptions,
-  ): Promise<T.SharedVolumeMountResult> {
+  ): Promise<T.MountResult> {
     return (await this.eager()).tryMountSharedVolume(options)
   }
 
@@ -1265,53 +1166,77 @@ export type StdioOptions = {
 /** UID/GID mapping for mount id-remapping (see kernel idmappings docs) */
 export type IdMap = { fromId: number; toId: number; range: number }
 
-/** Union of all mount option types supported by the subcontainer runtime */
-export type MountOptions =
-  | MountOptionsVolume
-  | MountOptionsAssets
-  | MountOptionsPointer
-  | MountOptionsShared
-
-/** A shared-volume directory mount. Names are editable; select by the granted ID. */
-export type SharedVolumeMountOptions = Omit<
-  Parameters<T.Effects['mountSharedVolume']>[0],
-  'subcontainer'
->
-
-/** An essential shared-volume mount declared by `Mounts`. */
-export type MountOptionsShared = Omit<
-  SharedVolumeMountOptions,
-  'mountpoint'
-> & {
-  type: 'shared'
+/** An {@link IdMap} as packages write it. */
+export type IdMapInput = {
+  /** The (starting) id of the data on the filesystem (u) */
+  fromId: number
+  /** The (starting) id of the data in the mount point (k) */
+  toId: number
+  /**
+   * Optional: the number of incremental ids to map (r)
+   *
+   * defaults to 1
+   * */
+  range?: number
 }
 
-/** Mount options for binding a service volume into a subcontainer */
-export type MountOptionsVolume = {
-  type: 'volume'
-  volumeId: string
-  subpath: string | null
+/** @internal */
+export function normalizeIdmap(idmap: IdMapInput[] | undefined): IdMap[] {
+  return (idmap ?? []).map(i => ({
+    fromId: i.fromId,
+    toId: i.toId,
+    range: i.range ?? 1,
+  }))
+}
+
+/** Options every mount takes. */
+export type MountOptionsBase = {
+  /** Where to mount the resource, e.g. `/data` */
+  mountpoint: string
+  /** The path within the resource to mount. `null` or omitted mounts the entire resource */
+  subpath?: string | null
+  /** Whether the mount is read-only for this subcontainer */
   readonly: boolean
-  filetype: 'file' | 'directory' | 'infer'
-  idmap: IdMap[]
+  /**
+   * Whether to mount a file or a directory. `infer` follows the source.
+   *
+   * defaults to "directory"
+   */
+  type?: 'file' | 'directory' | 'infer'
+  /**
+   * Optional UID/GID remapping, written from the perspective of this container:
+   * `fromId` is the id on disk and `toId` the id mounted processes see. The base
+   * LXC mapping is applied automatically; do not include it here. Network (CIFS)
+   * shared volumes ignore it.
+   *
+   * https://www.kernel.org/doc/html/latest/filesystems/idmappings.html
+   */
+  idmap?: IdMapInput[]
 }
 
-/** Mount options for binding packaged static assets into a subcontainer */
-export type MountOptionsAssets = {
-  type: 'assets'
-  subpath: string | null
-  filetype: 'file' | 'directory' | 'infer'
-  idmap: { fromId: number; toId: number; range: number }[]
-}
+/** A shared-volume mount. Names are editable; select by the granted ID. */
+export type SharedVolumeMountOptions = { id: string } & MountOptionsBase
 
-/** Mount options for binding a dependency package's volume into a subcontainer */
-export type MountOptionsPointer = {
-  type: 'pointer'
-  packageId: string
-  volumeId: string
-  subpath: string | null
-  readonly: boolean
-  idmap: { fromId: number; toId: number; range: number }[]
+/** A mount as startd receives it, less the subcontainer and mountpoint. */
+export type MountOptions = Omit<T.MountParams, 'subcontainer' | 'mountpoint'>
+
+/** @internal */
+export function mountOptions(
+  source: T.MountSource,
+  {
+    subpath,
+    readonly,
+    type,
+    idmap,
+  }: Omit<MountOptionsBase, 'mountpoint' | 'readonly'> & { readonly: boolean },
+): MountOptions {
+  return {
+    source,
+    subpath: subpath ?? null,
+    readonly,
+    filetype: type ?? 'directory',
+    idmap: normalizeIdmap(idmap),
+  }
 }
 
 /** Output captured from one stream of a command run by {@link SubContainerEager.exec}. */

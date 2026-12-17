@@ -402,7 +402,7 @@ fn should_measure_capacity(
 
 #[cfg(test)]
 fn check_directory(root: &Path, path: &Path) -> Result<(), String> {
-    crate::shared_volumes::mounts::PinnedDirectory::open(root, path)
+    crate::shared_volumes::mounts::PinnedEntry::open(root, path)
         .map(drop)
         .map_err(source::public_error_message)
 }

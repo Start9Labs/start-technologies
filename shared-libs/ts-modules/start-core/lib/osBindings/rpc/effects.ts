@@ -123,6 +123,7 @@ export type DeviceFilter = z.output<typeof schemas.DeviceFilter>
 export type EchoParamsInput = z.input<typeof schemas.EchoParams>
 export type ErrorData = z.output<typeof schemas.ErrorData>
 export type FileCommitment = z.output<typeof schemas.FileCommitment>
+export type FileTypeInput = z.input<typeof schemas.FileType>
 export type GatewayId = z.output<typeof schemas.GatewayId>
 export type GitHash = z.output<typeof schemas.GitHash>
 export type Guid = z.output<typeof schemas.Guid>
@@ -143,6 +144,9 @@ export type LegacyHealthCheckResultKindInput = z.input<
 export type LocaleString = z.output<typeof schemas.LocaleString>
 export type MaybeUtf8String = z.output<typeof schemas.MaybeUtf8String>
 export type MaybeUtf8StringInput = z.input<typeof schemas.MaybeUtf8String>
+export type MountUnavailableReason = z.output<
+  typeof schemas.MountUnavailableReason
+>
 export type NamedHealthCheckResultKind = z.output<
   typeof schemas.NamedHealthCheckResultKind
 >
@@ -191,9 +195,6 @@ export type SharedVolumeIdInput = z.input<typeof schemas.SharedVolumeId>
  * A source's kind without its location or credentials, safe to show a granted service.
  */
 export type SharedVolumeKind = z.output<typeof schemas.SharedVolumeKind>
-export type SharedVolumeUnavailableReason = z.output<
-  typeof schemas.SharedVolumeUnavailableReason
->
 export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type StartStop = z.output<typeof schemas.StartStop>
 export type TaskCondition = z.output<typeof schemas.TaskCondition>
@@ -322,10 +323,8 @@ export type ListServiceInterfacesParamsInput = z.input<
   typeof schemas.ListServiceInterfacesParams
 >
 export type Metadata = z.output<typeof schemas.Metadata>
-export type MountSharedVolumeParamsInput = z.input<
-  typeof schemas.MountSharedVolumeParams
->
-export type MountTargetInput = z.input<typeof schemas.MountTarget>
+export type MountResult = z.output<typeof schemas.MountResult>
+export type MountSourceInput = z.input<typeof schemas.MountSource>
 export type PluginHostnameInfoInput = z.input<typeof schemas.PluginHostnameInfo>
 export type PortForward = z.output<typeof schemas.PortForward>
 export type PreDownloadAlert = z.output<typeof schemas.PreDownloadAlert>
@@ -382,6 +381,7 @@ export type PublicDomainConfig = z.output<typeof schemas.PublicDomainConfig>
 export type RangeServiceInterface = z.output<
   typeof schemas.RangeServiceInterface
 >
+export type RefreshMountParamsInput = z.input<typeof schemas.RefreshMountParams>
 export type ResolveUploadParamsInput = z.input<
   typeof schemas.ResolveUploadParams
 >
@@ -390,9 +390,6 @@ export type RetireBindingParamsInput = z.input<
 >
 export type RetireHostParamsInput = z.input<typeof schemas.RetireHostParams>
 export type SetMainStatusInput = z.input<typeof schemas.SetMainStatus>
-export type SharedVolumeMountResult = z.output<
-  typeof schemas.SharedVolumeMountResult
->
 export type SmtpValue = z.output<typeof schemas.SmtpValue>
 export type TaskInput = z.output<typeof schemas.TaskInput>
 export type TaskInputInput = z.input<typeof schemas.TaskInput>

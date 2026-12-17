@@ -20,6 +20,11 @@ pub(super) mod dependency;
 mod files;
 mod health;
 mod init;
+mod mount;
+pub(crate) use mount::{
+    Mountpoints, PlacedFile, create_resolved, invalid_mount_location, invalid_mount_type, missing,
+    open_resolved_dir, open_resolved_entry,
+};
 mod net;
 pub mod notification;
 pub mod plugin;
@@ -157,19 +162,30 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<ContainerCliContext>(),
         )
         .subcommand(
-            "mount-shared-volume",
-            from_fn_async(shared_volumes::mount_shared_volume)
+            "mount",
+            from_fn_async(mount::mount)
                 .with_display_serializable()
-                .with_about("about.container-mount-shared-volume")
-                .with_call_remote::<ContainerCliContext>(),
+                .no_cli(),
         )
-        .subcommand("mount", from_fn_async(dependency::mount).no_cli())
         .subcommand(
             "mount",
             from_fn_async(forward_stdin)
                 .no_ts()
-                .no_display()
+                .with_display_serializable()
                 .with_about("about.container-mount"),
+        )
+        .subcommand(
+            "refresh-mount",
+            from_fn_async(mount::refresh_mount)
+                .with_display_serializable()
+                .no_cli(),
+        )
+        .subcommand(
+            "refresh-mount",
+            from_fn_async(forward_stdin)
+                .no_ts()
+                .with_display_serializable()
+                .with_about("about.container-refresh-mount"),
         )
         .subcommand(
             "bind-mount",
