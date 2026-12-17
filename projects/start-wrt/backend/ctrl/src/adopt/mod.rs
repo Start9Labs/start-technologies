@@ -355,18 +355,16 @@ pub async fn awaits_adoption(root: &Path) -> Result<bool, Error> {
 
 /// apk's record of the installed package's files.
 const PACKAGE_FILES: &str = "lib/apk/packages/startwrt.list";
-/// apk's record of `startwrt-image`, which only the K1 firmware build installs,
-/// in the read-only rootfs.
-const IMAGE_PACKAGE_FILES: &str = "rom/lib/apk/packages/startwrt-image.list";
+const IMAGE_SERIAL_CONSOLE: &str = "rom/usr/sbin/startwrt-serial";
 
-/// A Start9 firmware image: the only install a registry update, setup mode
-/// or an eMMC flash may touch. Unreadable evidence reads as false.
+/// Whether the read-only rootfs provides the StartWRT serial setup console.
+/// A binary-only deploy preserves it on both firmware layouts.
 pub fn is_image_install() -> bool {
     image_install_under(Path::new("/"))
 }
 
-fn image_install_under(root: &Path) -> bool {
-    root.join(IMAGE_PACKAGE_FILES).exists()
+pub(crate) fn image_install_under(root: &Path) -> bool {
+    root.join(IMAGE_SERIAL_CONSOLE).is_file()
 }
 
 /// apk lists the package on a router that is no firmware image.
@@ -380,10 +378,7 @@ pub(crate) fn package_install_under(root: &Path) -> bool {
 
 #[cfg(test)]
 pub(crate) fn stage_image(root: &Path) {
-    stage(
-        root,
-        &[(IMAGE_PACKAGE_FILES, "/usr/sbin/startwrt-serial\n")],
-    );
+    stage(root, &[("rom/usr/sbin/startwrt-serial", "#!/bin/sh\n")]);
 }
 
 #[cfg(test)]
@@ -2142,16 +2137,21 @@ mod tests {
     }
 
     #[test]
-    fn image_install_needs_startwrt_image_in_the_read_only_rootfs() {
+    fn staged_firmware_is_an_image_without_an_apk_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        stage_image(tmp.path());
+        assert!(image_install_under(tmp.path()));
+    }
+
+    #[test]
+    fn the_serial_console_must_be_baked_into_the_image() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         stage_package(root);
-        assert!(!image_install_under(root), "package install");
-        stage(root, &[(&IMAGE_PACKAGE_FILES["rom/".len()..], "")]);
-        assert!(
-            !image_install_under(root),
-            "image package outside the rootfs"
-        );
+        stage(root, &[("usr/sbin/startwrt-serial", "#!/bin/sh\n")]);
+        assert!(!image_install_under(root));
+        assert!(package_install_under(root));
+
         stage_image(root);
         assert!(image_install_under(root));
         assert!(!package_install_under(root));

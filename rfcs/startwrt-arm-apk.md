@@ -187,14 +187,12 @@ last.
 ### Daemon changes
 
 - **Image detection.** Registry OTA, setup mode and the eMMC installer apply
-  only to a Start9 firmware image, detected rather than stamped: the binary is
-  in the read-only rootfs (`/rom/usr/bin/startwrt`) and the board name is the
-  K1's (`spacemit,k1-x`). A package install fails both tests on any board,
-  and fielded K1s pass them with no migration.
-- **smartdns service name** resolved by file presence:
-  `/etc/init.d/startwrt-smartdns` where the package installed it, else
-  `/etc/init.d/smartdns` (or unified later; the K1 image may converge on the
-  owned-name mechanism as follow-up cleanup).
+  only to firmware with the serial setup console baked into its read-only
+  rootfs (`/rom/usr/sbin/startwrt-serial`). Both the staged and package-built
+  images provide it; a stock sideload does not.
+- **SmartDNS service name.** Package-built images and stock sideloads use
+  `/etc/init.d/startwrt-smartdns`. A binary-only deploy on staged firmware
+  uses that image's `/etc/init.d/smartdns`.
 
 ### Feed + publishing — deferred
 

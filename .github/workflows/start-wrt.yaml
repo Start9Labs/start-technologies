@@ -180,6 +180,8 @@ jobs:
             cmp "$config" "${rootfs[0]}/etc/config/${config##*/}"
           done
           cmp projects/start-wrt/backend/files/etc/inittab "${rootfs[0]}/etc/inittab"
+          test -x "${rootfs[0]}/usr/sbin/startwrt-serial"
+          test -x "${rootfs[0]}/etc/init.d/startwrt-smartdns"
           STARTWRT_CA_ROOTFS="${rootfs[0]}" make start-wrt-ca-test
 
       # Mirrors build.mk's STARTWRT_BASENAME: the image rule renames the raw
