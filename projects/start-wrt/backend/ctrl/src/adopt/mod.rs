@@ -357,8 +357,9 @@ pub async fn awaits_adoption(root: &Path) -> Result<bool, Error> {
 const PACKAGE_FILES: &str = "lib/apk/packages/startwrt.list";
 const IMAGE_SERIAL_CONSOLE: &str = "rom/usr/sbin/startwrt-serial";
 
-/// Whether the read-only rootfs provides the StartWRT serial setup console.
-/// A binary-only deploy preserves it on both firmware layouts.
+/// A Start9 firmware image: the only install a registry update, setup mode
+/// or an eMMC flash may touch. Every firmware layout bakes the serial setup
+/// console into the read-only rootfs; a stock sideload has none.
 pub fn is_image_install() -> bool {
     image_install_under(Path::new("/"))
 }
