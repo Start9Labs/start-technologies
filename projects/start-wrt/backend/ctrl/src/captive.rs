@@ -8,6 +8,7 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use futures::TryStreamExt;
 use startos::net::http::request_authority;
 use tokio::io::AsyncWriteExt;
 
@@ -106,14 +107,6 @@ pub async fn enable_captive_portal() -> Result<(), Error> {
     enable_dns_hijack().await
 }
 
-/// Unblocks forwarding even when restoring DNS fails.
-pub async fn disable_captive_portal() -> Result<(), Error> {
-    let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
-    let unblocked = apply_ruleset(UNBLOCK_RULESET).await;
-    disable_dns_hijack().await?;
-    unblocked
-}
-
 async fn enable_dns_hijack() -> Result<(), Error> {
     let (instance, dir) = find_dnsmasq_conf_dir()?;
     let conf = Path::new(&dir).join(CAPTIVE_CONF_NAME);
@@ -161,28 +154,11 @@ async fn disable_dns_hijack() -> Result<(), Error> {
     Ok(())
 }
 
-/// Check if the admin (root) password has been set in /etc/shadow.
-///
-/// Synchronous version of the check in auth.rs — reads /etc/shadow directly.
 pub fn is_admin_password_set() -> Result<bool, Error> {
-    let shadow = fs::read_to_string("/etc/shadow").map_err(|e| {
-        Error::new(
-            eyre!("failed to read /etc/shadow: {e}"),
-            ErrorKind::Filesystem,
-        )
-    })?;
-    Ok(root_password_set(&shadow))
+    Ok(crate::auth::read_root_hash(Path::new(crate::auth::SHADOW_PATH))?.is_some())
 }
 
-pub(crate) fn root_password_set(shadow: &str) -> bool {
-    shadow
-        .lines()
-        .map(|line| line.split(':').collect::<Vec<_>>())
-        .find(|parts| parts.len() >= 2 && parts[0] == "root")
-        .is_some_and(|parts| !matches!(parts[1], "" | "*" | "!" | "x"))
-}
-
-/// Reconciles LAN discovery with initialization, serialized with password-completion cleanup.
+/// Keeps the portal active exactly while no admin password is set.
 pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
     let password_set = is_admin_password_set()?;
@@ -205,6 +181,35 @@ pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// Reconciles the portal whenever any writer of the shadow file sets or
+/// clears the admin password.
+pub async fn follow_admin_password() {
+    let mut shadow = std::pin::pin!(startos::util::io::file_string_stream(
+        crate::auth::SHADOW_PATH
+    ));
+    let mut password_set = None;
+    loop {
+        match shadow.try_next().await {
+            Ok(Some(content)) => {
+                let set = content
+                    .as_deref()
+                    .and_then(crate::auth::root_hash)
+                    .is_some();
+                if password_set.replace(set) != Some(set) {
+                    if let Err(e) = ensure_captive_portal_state().await {
+                        tracing::error!("captive portal setup failed: {e}");
+                    }
+                }
+            }
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("watching {}: {e}", crate::auth::SHADOW_PATH);
+                return;
+            }
+        }
+    }
 }
 
 /// `router.lan` and address literals name the router.
@@ -420,31 +425,5 @@ mod tests {
         assert!(!serves("apple.com"));
         assert!(!serves("lan"));
         assert!(!serves(""));
-    }
-
-    #[test]
-    fn root_hash_counts_as_set() {
-        assert!(root_password_set(
-            "root:$6$salt$hash:19000:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
-        ));
-    }
-
-    #[test]
-    fn factory_shadow_has_no_password() {
-        assert!(!root_password_set(
-            "root:::0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
-        ));
-    }
-
-    #[test]
-    fn locked_root_has_no_password() {
-        for hash in ["*", "!", "x"] {
-            assert!(!root_password_set(&format!("root:{hash}:0:0:99999:7:::\n")));
-        }
-    }
-
-    #[test]
-    fn other_users_do_not_count() {
-        assert!(!root_password_set("daemon:$6$salt$hash:0:0:99999:7:::\n"));
     }
 }

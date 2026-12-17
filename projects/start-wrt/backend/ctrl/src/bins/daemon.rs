@@ -292,9 +292,7 @@ async fn inner_main() -> Result<(), Error> {
             tracing::error!("Failed to restart cron at boot: {e}");
         }
 
-        if let Err(e) = crate::captive::ensure_captive_portal_state().await {
-            tracing::error!("captive portal setup failed: {e}");
-        }
+        tokio::spawn(crate::captive::follow_admin_password());
 
         // Follow the LAN neighbor table so IPv6 published-port rules track
         // device address changes (SLAAC devices renumber themselves). Runs for
