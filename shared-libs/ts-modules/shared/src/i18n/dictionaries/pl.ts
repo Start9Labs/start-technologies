@@ -699,8 +699,7 @@ export default {
   830: 'Dowolna domena — prawdziwa lub wymyślona.',
   831: 'Ten serwer jako serwer DNS Twojej bramy',
   832: 'Urządzenia klienckie podłączone do tej samej sieci LAN',
-  833:
-    'Zaufanie do głównego urzędu certyfikacji, jeśli został wybrany jako dostawca certyfikatu',
+  833: 'Zaufanie do głównego urzędu certyfikacji, jeśli został wybrany jako dostawca certyfikatu',
   834: 'Dodaj domenę prywatną',
   835: 'Domyślnie',
   836: 'Wył.',

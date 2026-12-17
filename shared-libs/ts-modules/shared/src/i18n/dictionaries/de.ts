@@ -699,8 +699,7 @@ export default {
   830: 'Jede Domain — echt oder erfunden.',
   831: 'Dieser Server als DNS-Server Ihres Gateways',
   832: 'Client-Geräte im selben LAN',
-  833:
-    'Vertrauen in Ihre Root-CA, wenn sie als Zertifikatsanbieter ausgewählt ist',
+  833: 'Vertrauen in Ihre Root-CA, wenn sie als Zertifikatsanbieter ausgewählt ist',
   834: 'Private Domain hinzufügen',
   835: 'Standard',
   836: 'Aus',

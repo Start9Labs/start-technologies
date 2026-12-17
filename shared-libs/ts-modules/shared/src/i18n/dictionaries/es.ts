@@ -699,8 +699,7 @@ export default {
   830: 'Cualquier dominio — real o inventado.',
   831: 'Este servidor como servidor DNS de tu puerta de enlace',
   832: 'Dispositivos cliente conectados a la misma LAN',
-  833:
-    'Confiar en tu CA raíz si la seleccionas como proveedor de certificados',
+  833: 'Confiar en tu CA raíz si la seleccionas como proveedor de certificados',
   834: 'Agregar dominio privado',
   835: 'Predeterminado',
   836: 'Desactivado',

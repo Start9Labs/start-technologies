@@ -77,7 +77,8 @@ export type DomainType = 'public' | 'private'
         <li>{{ 'Client devices connected to the same LAN' | i18n }}</li>
         <li>
           {{
-            'Trust in your Root CA if selected as the certificate provider' | i18n
+            'Trust in your Root CA if selected as the certificate provider'
+              | i18n
           }}
         </li>
       </ul>
