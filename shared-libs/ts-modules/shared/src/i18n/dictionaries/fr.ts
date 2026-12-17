@@ -699,7 +699,8 @@ export default {
   830: "N'importe quel domaine — réel ou inventé.",
   831: 'Ce serveur comme serveur DNS de votre passerelle',
   832: 'Appareils clients connectés au même LAN',
-  833: 'Appareils clients qui approuvent votre CA racine',
+  833:
+    'Faire confiance à votre CA racine si elle est choisie comme fournisseur de certificats',
   834: 'Ajouter un domaine privé',
   835: 'Par défaut',
   836: 'Désactivé',

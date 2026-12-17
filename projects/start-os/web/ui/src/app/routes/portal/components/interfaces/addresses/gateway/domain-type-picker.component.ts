@@ -75,7 +75,11 @@ export type DomainType = 'public' | 'private'
       <ul tuiList="s">
         <li>{{ 'This server as your gateway’s DNS server' | i18n }}</li>
         <li>{{ 'Client devices connected to the same LAN' | i18n }}</li>
-        <li>{{ 'Client devices to trust your Root CA' | i18n }}</li>
+        <li>
+          {{
+            'Trust in your Root CA if selected as the certificate provider' | i18n
+          }}
+        </li>
       </ul>
 
       <footer>
