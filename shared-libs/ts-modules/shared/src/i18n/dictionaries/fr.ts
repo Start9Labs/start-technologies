@@ -1118,4 +1118,8 @@ export default {
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
   1329: 'BIOS',
+  1330: 'Fourni par',
+  1331: 'Sélectionner un fournisseur de dépendance',
+  1332: 'Verrouiller le fournisseur',
+  1333: 'Déverrouiller le fournisseur',
 } satisfies i18n

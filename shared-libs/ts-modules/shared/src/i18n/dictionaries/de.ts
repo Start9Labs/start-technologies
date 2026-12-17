@@ -1118,4 +1118,8 @@ export default {
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
   1329: 'BIOS',
+  1330: 'Bereitgestellt von',
+  1331: 'Abhängigkeitsanbieter auswählen',
+  1332: 'Anbieter fixieren',
+  1333: 'Fixierung aufheben',
 } satisfies i18n

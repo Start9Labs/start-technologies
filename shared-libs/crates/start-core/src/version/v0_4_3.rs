@@ -23,7 +23,6 @@ use crate::util::Invoke;
 lazy_static::lazy_static! {
     static ref V0_4_3: exver::Version = exver::Version::new([0, 4, 3], []);
 }
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Version;
 
@@ -339,12 +338,20 @@ mod tests {
         fixture["public"]["serverInfo"]["latestMigrationRevision"] = json!(1);
         fixture["private"]["sshPubkeys"] = json!({});
         let db = PatchDb::in_memory();
-        db.put(&ROOT, &fixture).await.unwrap();
         let current = super::super::Current::default();
+        db.put(&ROOT, &fixture).await.unwrap();
         current.pre_init(&db).await.unwrap();
         let migrated = db.dump(&ROOT).await.value;
         assert_eq!(migrated["public"]["sshPubkeys"], json!({}));
         assert!(migrated["private"].get("sshPubkeys").is_none());
+        assert_eq!(
+            migrated["public"]["serverInfo"]["latestMigrationRevision"],
+            json!(current.migration_revision())
+        );
+        assert_eq!(
+            migrated["public"]["serverInfo"]["version"],
+            to_value(&current.semver()).unwrap()
+        );
         current.pre_init(&db).await.unwrap();
         assert_eq!(db.dump(&ROOT).await.value, migrated);
     }
