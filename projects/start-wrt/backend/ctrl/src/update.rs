@@ -78,6 +78,18 @@ pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVer
 /// Canceling observation does not cancel an accepted update.
 /// Refuses while another update request is in progress.
 pub async fn update_system(
+    args: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
+) -> Result<UpdateSystemRes, Error> {
+    if !crate::adopt::is_image_install() {
+        return Err(Error::other(
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
+        ));
+    }
+    start_image_update(args).await
+}
+
+async fn start_image_update(
     HandlerArgs {
         context: ctx,
         params:
@@ -100,13 +112,6 @@ pub async fn update_system(
             progress: None,
         })
     };
-    if !crate::adopt::is_image_install() {
-        return Err(Error::other(
-            "this router does not run a StartWRT firmware image — update the startwrt \
-             package with `apk add` instead",
-        ));
-    }
-
     let platform = DeviceInfo::load()?.os.platform;
     let registry = registry.unwrap_or_else(|| {
         crate::system::read_registry_url()
