@@ -147,7 +147,7 @@ Run a pull request's package on a StartOS server before merging when:
 
 Patch bumps, SDK bumps, and mechanical SDK adaptations that typecheck ride on CI unless one of those criteria applies.
 
-Test the pull request's CI-built `.s9pk` in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
+Test a `.s9pk` [built from the pull request's head](./project-structure.md#githubworkflows) in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
 
 Report what passed and what could not be exercised under **Verified / Untested**, including any checks from the PR body that remain untested. Request changes for a regression; report a failure that also occurs on the registry version as a separate package issue.
 
