@@ -666,28 +666,26 @@ fn sync_dns_server_set(cfgs: &mut Configs) -> Result<(), Error> {
             .flatten()
             .is_some_and(|redirect| redirect.ipset.as_deref() == Some(reference.as_str()))
     });
-    let desired: Vec<_> = referenced
-        .then(|| {
-            (
-                DNS_SERVER_SET.to_string(),
-                FirewallIpset {
-                    name: DNS_SERVER_SET.into(),
-                    family: Some("ipv4".into()),
-                    matches: vec!["src_ip".into()],
-                    entry: dns::configured_ipv4_servers(cfgs)
-                        .iter()
-                        .map(Ipv4Addr::to_string)
-                        .collect(),
-                },
-            )
-        })
-        .into_iter()
-        .collect();
-    reconcile_owned(&mut cfgs["firewall"], DNS_SERVER_SET, &desired)
+    if !referenced {
+        cfgs["firewall"].sections.retain(|section| {
+            !FirewallIpset::is_type(&section.ty())
+                || section.name().as_deref() != Some(DNS_SERVER_SET)
+        });
+        return Ok(());
+    }
+    let set = FirewallIpset {
+        name: DNS_SERVER_SET.into(),
+        family: Some("ipv4".into()),
+        matches: vec!["src_ip".into()],
+        entry: dns::configured_ipv4_servers(cfgs)
+            .iter()
+            .map(Ipv4Addr::to_string)
+            .collect(),
+    };
+    upsert_named(&mut cfgs["firewall"], DNS_SERVER_SET, &set)
 }
 
-/// Every firewall section a profile generates is named with this prefix; a
-/// profile save leaves sections without it in place.
+/// Namespace of one profile's firewall sections.
 pub(crate) fn owned_prefix(interface: &str) -> String {
     format!("profile_{interface}_")
 }
@@ -6856,6 +6854,15 @@ config dhcp 'lan'
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs(dir.path());
+        append(
+            dir.path(),
+            "firewall",
+            "\nconfig ipset 'startwrt_dns_servers_allowlist'\n\
+             \toption name 'local_dns'\n\
+             \toption family 'ipv4'\n\
+             \tlist match 'src_ip'\n\
+             \tlist entry '192.168.101.54'\n",
+        );
         let arena = Arena::new();
         let mut cfgs = parse_all(
             ctx.uci_root(),
@@ -6887,6 +6894,11 @@ config dhcp 'lan'
             dns_server_set(&cfgs).is_none(),
             "no set once nothing names it"
         );
+        let local_dns = named_section(&mut cfgs, "startwrt_dns_servers_allowlist")
+            .get::<FirewallIpset>()
+            .unwrap();
+        assert_eq!(local_dns.name, "local_dns");
+        assert_eq!(local_dns.entry, vec!["192.168.101.54"]);
     }
 
     #[test]
