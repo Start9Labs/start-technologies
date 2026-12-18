@@ -632,4 +632,5 @@ export const ENGLISH: Record<string, number> = {
   'Could not load the adoption preview': 677,
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
+  "Moving this password to another profile briefly disconnects all Wi-Fi devices. Devices using it reconnect on the new profile.": 680,
 }

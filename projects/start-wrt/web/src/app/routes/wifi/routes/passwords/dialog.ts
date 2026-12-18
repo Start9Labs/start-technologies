@@ -108,6 +108,14 @@ export interface WifiPasswordDialogResult {
         </tui-data-list>
       </tui-textfield>
       <tui-error formControlName="profile" />
+      @if (profileChanged()) {
+        <div tuiNotification appearance="info">
+          {{
+            'Moving this password to another profile briefly disconnects all Wi-Fi devices. Devices using it reconnect on the new profile.'
+              | i18n
+          }}
+        </div>
+      }
       <footer>
         <button
           tuiButton
@@ -168,8 +176,19 @@ class AddWifiPassword {
     { initialValue: this.form.controls.password.value },
   )
 
+  private readonly profile = toSignal(this.form.controls.profile.valueChanges, {
+    initialValue: this.form.controls.profile.value,
+  })
+
   protected readonly passwordChanged = computed(
     () => !!this.entry && this.password() !== this.entry.password,
+  )
+
+  protected readonly profileChanged = computed(
+    () =>
+      !!this.entry &&
+      !this.passwordChanged() &&
+      this.profile() !== this.entry.profile,
   )
 
   constructor() {
