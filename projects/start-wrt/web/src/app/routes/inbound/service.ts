@@ -1,4 +1,6 @@
-import { inject, Injectable } from '@angular/core'
+import { DestroyRef, inject, Injectable } from '@angular/core'
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop'
+import { EMPTY, filter, firstValueFrom, map, timeout } from 'rxjs'
 import {
   ApiService,
   VpnServer,
@@ -18,12 +20,14 @@ export type {
 }
 
 const DEVICES_TIMEOUT_MS = 10_000
+const SERVER_APPEARANCE_TIMEOUT_MS = 60_000
 
 @Injectable()
 export class InboundService extends FormService<VpnServer[]> {
   private readonly api = inject(ApiService)
   private readonly devices = inject(DevicesApiService)
   private readonly i18n = inject(i18nPipe)
+  private readonly servers$ = toObservable(this.data)
 
   async load() {
     const res = await this.api.vpnServerList()
@@ -44,6 +48,24 @@ export class InboundService extends FormService<VpnServer[]> {
       ...devices.map(d => d.ipv4),
       ...peers.map(p => p.ip),
     ].filter(ip => ip != null)
+  }
+
+  /** A restart action's success result does not confirm the server exists. */
+  waitForServer(profile: string, listenPort: number, destroyRef: DestroyRef) {
+    return firstValueFrom(
+      this.servers$.pipe(
+        map(servers =>
+          servers?.find(
+            server =>
+              server.profile === profile && server.listen_port === listenPort,
+          ),
+        ),
+        filter((server): server is VpnServer => server !== undefined),
+        timeout({ first: SERVER_APPEARANCE_TIMEOUT_MS, with: () => EMPTY }),
+        takeUntilDestroyed(destroyRef),
+      ),
+      { defaultValue: undefined },
+    )
   }
 
   async setServer(profile: string, config: VpnServerConfig) {
