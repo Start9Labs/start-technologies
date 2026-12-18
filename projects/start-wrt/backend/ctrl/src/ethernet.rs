@@ -12,7 +12,7 @@ use uciedit::{dump_all, parse_all, Arena, Configs};
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::wan::WAN6_DEVICE;
+use crate::wan::{WAN6_DEVICE, WAN_ROUTE_METRIC};
 use crate::CtrlContext;
 
 pub const DEFAULT_LAN_BRIDGE: &str = "br-lan";
@@ -736,6 +736,7 @@ fn set_config(
                 &NetworkInterface {
                     device: wan_port.clone(),
                     proto: InterfaceProto::DHCP,
+                    metric: Some(WAN_ROUTE_METRIC),
                     ..Default::default()
                 },
                 Some(DEFAULT_WAN_INTERFACE),
@@ -1987,6 +1988,7 @@ config interface 'guest'
             if let Some(iface) = section.get_typed::<NetworkInterface>().unwrap() {
                 if section.name().as_deref() == Some("wan") && iface.proto == InterfaceProto::DHCP {
                     assert_eq!(iface.device, "eth1");
+                    assert_eq!(iface.metric, Some(WAN_ROUTE_METRIC));
                     found_wan = true;
                 }
                 if section.name().as_deref() == Some("wan6")
