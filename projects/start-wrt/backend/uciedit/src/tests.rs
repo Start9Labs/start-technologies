@@ -765,6 +765,7 @@ fn test_option_after_list_replaces_it() {
 	list proto 'tcp'
 	option proto 'udp'
 	list proto 'icmp'
+	option proto ''
 ";
     let config = Config::parse_str(&arena, text).unwrap();
     let rule: ListedRule = config.sections[0].get().unwrap();
@@ -794,6 +795,7 @@ fn test_accept_list_option_wins_over_list_items() {
 fn test_accept_list_optional_keeps_later_items() {
     let arena = Arena::new();
     let text = "config rule
+	option ipaddr ''
 	list ipaddr '10.0.0.1/24'
 	list ipaddr '10.0.1.1/24'
 ";
@@ -1413,7 +1415,7 @@ fn test_set_option_rewrites_in_place_and_keeps_comments() {
 fn test_scalar_reads_and_edits_use_the_last_option() {
     let arena = Arena::new();
     let text = "config requiredfield\n\toption must_exist 'old'\n\
-                \toption must_exist 'live' # keep me\n";
+                \toption must_exist 'live' # keep me\n\toption must_exist ''\n";
     let mut cfg = parse_one(&arena, text);
     let section = &mut cfg.sections[0];
 
@@ -1428,6 +1430,23 @@ fn test_scalar_reads_and_edits_use_the_last_option() {
     assert!(cfg
         .dump_str()
         .contains("option must_exist 'updated' # keep me"));
+}
+
+#[test]
+fn test_empty_assignment_after_the_lan_netmask_is_ignored() {
+    let arena = Arena::new();
+    let cfg = parse_one(
+        &arena,
+        "config interface 'lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n\
+         \toption netmask '255.255.255.0'\n\toption netmask ''\n",
+    );
+    let lan = cfg.sections[0]
+        .get::<crate::openwrt::NetworkInterface>()
+        .unwrap();
+    assert_eq!(
+        lan.ipv4_netmask(),
+        Some(std::net::Ipv4Addr::new(255, 255, 255, 0))
+    );
 }
 
 #[test]
@@ -1521,8 +1540,8 @@ fn test_list_edits_do_not_revive_shadowed_values() {
 #[test]
 fn test_list_items_after_a_scalar_extend_it() {
     let arena = Arena::new();
-    let text =
-        "config options\n\tlist path '/retired'\n\toption path '/live'\n\tlist path '/extra'\n";
+    let text = "config options\n\tlist path '/retired'\n\toption path '/live'\n\
+                \tlist path '/extra'\n\toption path ''\n";
     let mut cfg = parse_one(&arena, text);
     let section = &mut cfg.sections[0];
 

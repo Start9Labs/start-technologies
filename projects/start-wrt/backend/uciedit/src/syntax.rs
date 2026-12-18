@@ -298,14 +298,16 @@ impl<'a> Section<'a> {
         T::write(section, self)
     }
 
-    /// The scalar declaration that overrides earlier options and list items.
+    /// The last effective scalar and its index. Libuci ignores empty file assignments.
     pub fn last_option(&self, name: &str) -> Option<(usize, Token<'a>)> {
         self.lines
             .iter()
             .enumerate()
             .rev()
             .find_map(|(index, line)| match *line {
-                Line::Option { option, value, .. } if option.as_str() == name => {
+                Line::Option { option, value, .. }
+                    if option.as_str() == name && !value.as_str().is_empty() =>
+                {
                     Some((index, value))
                 }
                 _ => None,
@@ -316,9 +318,12 @@ impl<'a> Section<'a> {
         self.last_option(name).map(|(_, value)| value.as_str())
     }
 
-    /// Rewrites the effective option in place; returns whether anything changed.
+    /// Whether the scalar changed. An empty value removes it.
     pub fn set_option(&mut self, name: &str, value: impl fmt::Display) -> bool {
         let value = value.to_string();
+        if value.is_empty() {
+            return self.remove_option(name);
+        }
         if let Some((index, current)) = self.last_option(name) {
             if current.as_str() == value {
                 return false;
@@ -350,10 +355,17 @@ impl<'a> Section<'a> {
         true
     }
 
-    /// Removes declarations overridden by the last scalar.
-    pub fn discard_shadowed_values(&mut self, name: &str) {
-        if let Some((index, _)) = self.last_option(name) {
+    /// Keeps only the declarations that contribute to the effective value.
+    pub fn discard_ineffective_values(&mut self, name: &str) {
+        let scalar = self.last_option(name);
+        if let Some((index, _)) = scalar {
             self.discard_values_before(name, index);
+        }
+        let from = scalar.map_or(0, |(index, _)| index + 1);
+        for line in &mut self.lines[from..] {
+            if matches!(line, Line::Option { option, .. } if option.as_str() == name) {
+                *line = Line::Skip;
+            }
         }
     }
 
@@ -367,55 +379,60 @@ impl<'a> Section<'a> {
         }
     }
 
-    /// The first line of the effective value: the last scalar when list items
-    /// follow it, which libuci turns into the list's first item.
-    fn list_start(&self, name: &str) -> usize {
-        match self.last_option(name) {
-            Some((index, _)) if self.has_list_items_after(name, index) => index,
-            Some((index, _)) => index + 1,
-            None => 0,
-        }
-    }
-
-    fn has_list_items_after(&self, name: &str, index: usize) -> bool {
-        self.lines[index + 1..]
+    fn effective_value<'s>(
+        &'s self,
+        name: &'s str,
+    ) -> (
+        Option<(usize, Token<'a>)>,
+        impl Iterator<Item = (usize, Token<'a>)> + 's,
+    ) {
+        let scalar = self.last_option(name);
+        let from = scalar.map_or(0, |(index, _)| index + 1);
+        let items = self
+            .lines
             .iter()
-            .any(|line| matches!(line, Line::List { list, .. } if list.as_str() == name))
-    }
-
-    /// List items not overridden by a later scalar.
-    pub fn list(&self, name: &str) -> Vec<Cow<'_, str>> {
-        self.lines[self.list_start(name)..]
-            .iter()
-            .filter_map(|line| match line {
-                Line::List { list, item, .. }
-                | Line::Option {
-                    option: list,
-                    value: item,
-                    ..
-                } if list.as_str() == name => Some(item.as_str()),
+            .enumerate()
+            .skip(from)
+            .filter_map(move |(index, line)| match *line {
+                Line::List { list, item, .. } if list.as_str() == name => Some((index, item)),
                 _ => None,
-            })
+            });
+        (scalar, items)
+    }
+
+    /// The effective scalar or the first item of a list.
+    pub fn first_value(&self, name: &str) -> Option<Token<'a>> {
+        let (scalar, mut items) = self.effective_value(name);
+        scalar.or_else(|| items.next()).map(|(_, value)| value)
+    }
+
+    fn list_entries<'s>(&'s self, name: &'s str) -> impl Iterator<Item = (usize, Token<'a>)> + 's {
+        let (scalar, items) = self.effective_value(name);
+        let mut items = items.peekable();
+        scalar
+            .filter(|_| items.peek().is_some())
+            .into_iter()
+            .chain(items)
+    }
+
+    /// The effective list. A scalar alone is not a list.
+    pub fn list(&self, name: &str) -> Vec<Cow<'_, str>> {
+        self.list_entries(name)
+            .map(|(_, item)| item.as_str())
             .collect()
     }
 
     /// Words from the effective scalar and subsequent list items.
+    pub fn word_tokens<'s>(&'s self, name: &'s str) -> impl Iterator<Item = Token<'a>> + 's {
+        let (scalar, items) = self.effective_value(name);
+        scalar
+            .into_iter()
+            .flat_map(move |(_, value)| value.words(self.arena))
+            .chain(items.map(|(_, item)| item))
+    }
+
     pub fn words(&self, name: &str) -> Vec<String> {
-        let start = self.last_option(name).map_or(0, |(index, _)| index);
-        self.lines[start..]
-            .iter()
-            .flat_map(|line| match line {
-                Line::Option { option, value, .. } if option.as_str() == name => value
-                    .as_str()
-                    .split_whitespace()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>(),
-                Line::List { list, item, .. } if list.as_str() == name => {
-                    vec![item.as_str().into_owned()]
-                }
-                _ => Vec::new(),
-            })
-            .collect()
+        self.word_tokens(name).map(Token::unquoted_string).collect()
     }
 
     /// Respells the effective scalar as list items without reviving shadowed values.
@@ -426,10 +443,9 @@ impl<'a> Section<'a> {
         self.discard_values_before(name, at);
         let arena = self.arena;
         let list = Token::from_str(arena.alloc(name.to_string()).as_str(), arena);
-        let value = value.as_str();
-        let items = value.split_whitespace().map(|word| Line::List {
+        let items = value.words(arena).into_iter().map(|item| Line::List {
             list,
-            item: Token::from_display(word, arena),
+            item,
             comment: LineComment::None,
         });
         self.lines.splice(at..=at, items);
@@ -456,39 +472,28 @@ impl<'a> Section<'a> {
 
     /// `None` drops the item; returns whether anything changed.
     pub fn map_list(&mut self, name: &str, mut f: impl FnMut(&str) -> Option<String>) -> bool {
-        let start = self.list_start(name);
+        let entries: Vec<_> = self.list_entries(name).collect();
         let mut changed = false;
-        let mut dropped_scalar = false;
-        for line in &mut self.lines[start..] {
-            let is_scalar = matches!(line, Line::Option { .. });
-            let (Line::List { list, item, .. }
-            | Line::Option {
-                option: list,
-                value: item,
-                ..
-            }) = line
-            else {
-                continue;
-            };
-            if list.as_str() != name {
-                continue;
-            }
-            let current = item.as_str().into_owned();
+        for (index, value) in entries {
+            let current = value.as_str();
+            let line = &mut self.lines[index];
             match f(&current) {
-                Some(new) if new == current => (),
+                Some(new) if new.as_str() == current.as_ref() => continue,
                 Some(new) => {
+                    let (Line::List { item, .. } | Line::Option { value: item, .. }) = line else {
+                        unreachable!()
+                    };
                     *item = Token::from_string(new, self.arena);
-                    changed = true;
                 }
                 None => {
+                    let was_scalar = matches!(line, Line::Option { .. });
                     *line = Line::Skip;
-                    changed = true;
-                    dropped_scalar |= is_scalar;
+                    if was_scalar {
+                        self.discard_values_before(name, index);
+                    }
                 }
             }
-        }
-        if dropped_scalar {
-            self.discard_values_before(name, start);
+            changed = true;
         }
         changed
     }
