@@ -21,8 +21,8 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export class DevicesApiService {
   private readonly api = inject(ApiService)
 
-  async get(): Promise<Device[]> {
-    const devices = await this.api.devicesList()
+  async get(timeout?: number): Promise<Device[]> {
+    const devices = await this.api.devicesList(timeout)
     return devices.map(d => this.mapDevice(d))
   }
 

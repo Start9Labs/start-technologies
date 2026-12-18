@@ -1439,7 +1439,7 @@ export class MockApiService extends ApiService {
     return this.mockProfiles.find(p => p.gateway_ip.startsWith(`${subnet}.`))
   }
 
-  async devicesList(): Promise<DeviceFromApi[]> {
+  async devicesList(_timeout?: number): Promise<DeviceFromApi[]> {
     await pauseFor(250)
 
     return this.mockDeviceDefs.map(def => {
