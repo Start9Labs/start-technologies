@@ -1561,6 +1561,7 @@ fn desired_redirect(
         enabled: Some("1".into()),
         reflection: None,
         reflection_zone: Vec::new(),
+        ipset: None,
         _pp_id: None,
         _pp_mac: None,
         _apf_label: Some(kind.into()),

@@ -114,6 +114,9 @@ pub struct FirewallRedirect {
     /// Zones whose clients get hairpin rules. Empty is fw4's default of the
     /// `dest` zone alone.
     pub reflection_zone: Vec<String>,
+    /// A named set the traffic must match; a leading `!` negates it.
+    #[uci(default)]
+    pub ipset: Option<String>,
     /// Published-port metadata: links IPv4 redirect + IPv6 rule
     #[uci(default)]
     pub _pp_id: Option<String>,
@@ -140,6 +143,17 @@ pub struct FirewallRedirect {
 pub struct FirewallForwarding {
     pub src: String,
     pub dest: String,
+}
+
+#[derive(Debug, TypedSection, Default)]
+#[uci(ty = "ipset")]
+pub struct FirewallIpset {
+    pub name: String,
+    #[uci(default)]
+    pub family: Option<String>,
+    #[uci(rename = "match")]
+    pub matches: Vec<String>,
+    pub entry: Vec<String>,
 }
 
 #[derive(strum::EnumString, strum::Display, Default, PartialEq, Eq, Debug)]

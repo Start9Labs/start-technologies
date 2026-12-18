@@ -37,6 +37,10 @@ const EFFECTS: &[(&str, &str)] = &[
          device can be allowed to advertise on its page",
     ),
     (
+        "ruleset-pre/12-startwrt-dns-server-set.nft",
+        "refreshes the DNS redirect exceptions from saved DNS settings when the firewall reloads",
+    ),
+    (
         "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
         "stops the router sending mDNS (local device discovery) out the WAN",
     ),

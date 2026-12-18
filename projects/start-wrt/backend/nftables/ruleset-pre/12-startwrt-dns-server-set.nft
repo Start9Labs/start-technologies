@@ -1,0 +1,2 @@
+# fw4's table flush keeps set elements.
+destroy set inet fw4 startwrt_dns_servers
