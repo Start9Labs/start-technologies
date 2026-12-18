@@ -169,8 +169,20 @@ jobs:
       - name: Build image
         run: make start-wrt-image
 
-      - name: Verify the image trust store
-        run: make start-wrt-ca-test
+      - name: Verify the image packages, defaults, and trust store
+        run: |
+          rootfs=(projects/start-wrt/openwrt/build_dir/target-*/root-*)
+          [[ ${#rootfs[@]} -eq 1 && -d ${rootfs[0]} ]]
+          for package in startwrt startwrt-image; do
+            test -s "${rootfs[0]}/lib/apk/packages/$package.list"
+          done
+          for config in projects/start-wrt/backend/firstboot_config/*; do
+            cmp "$config" "${rootfs[0]}/etc/config/${config##*/}"
+          done
+          cmp projects/start-wrt/backend/files/etc/inittab "${rootfs[0]}/etc/inittab"
+          test -x "${rootfs[0]}/usr/sbin/startwrt-serial"
+          test -x "${rootfs[0]}/etc/init.d/startwrt-smartdns"
+          STARTWRT_CA_ROOTFS="${rootfs[0]}" make start-wrt-ca-test
 
       # Mirrors build.mk's STARTWRT_BASENAME: the image rule renames the raw
       # OpenWrt outputs to startwrt-<version>-<githash7>_spacemit-k1-*.img.gz.
