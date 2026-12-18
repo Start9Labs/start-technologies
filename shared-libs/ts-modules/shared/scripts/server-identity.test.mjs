@@ -10,8 +10,12 @@ import './typescript-loader.mjs'
 
 const { ServerIdentityService } =
   await import('../src/services/server-identity.service.ts')
-const { AUTH_KEY_STORAGE_KEY, AUTH_SIGNING_HOST, AuthKeyService } =
-  await import('../src/services/auth-key.service.ts')
+const {
+  AUTH_KEY_ENROLL_ON_LOAD,
+  AUTH_KEY_STORAGE_KEY,
+  AUTH_SIGNING_HOST,
+  AuthKeyService,
+} = await import('../src/services/auth-key.service.ts')
 const { RELATIVE_URL } = await import('../src/tokens/relative-url.ts')
 
 function database() {
@@ -73,6 +77,7 @@ function fixture(db, { namespace = 'device', url = '/rpc/v1' } = {}) {
         },
       },
       { provide: AUTH_KEY_STORAGE_KEY, useValue: namespace },
+      { provide: AUTH_KEY_ENROLL_ON_LOAD, useValue: false },
       { provide: AUTH_SIGNING_HOST, useValue: 'server.test' },
       { provide: RELATIVE_URL, useValue: url },
       {

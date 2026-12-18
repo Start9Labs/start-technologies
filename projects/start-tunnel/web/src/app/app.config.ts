@@ -12,13 +12,12 @@ import {
 } from '@angular/core'
 import { provideRouter, TitleStrategy, withRouterConfig } from '@angular/router'
 import {
+  AUTH_KEY_ENROLL_ON_LOAD,
   AUTH_KEY_STORAGE_KEY,
   i18nService,
   Languages,
   RELATIVE_URL,
-  WorkspaceConfig,
 } from '@start9labs/shared'
-import { LANG_STORAGE_KEY, TUNNEL_I18N_PROVIDERS } from './i18n/i18n.providers'
 import {
   provideTaiga,
   tuiDialogOptionsProvider,
@@ -30,16 +29,22 @@ import {
   PatchDbSource,
 } from 'src/app/services/patch-db/patch-db-source'
 import { AppTitleStrategy } from 'src/app/services/title.service'
+
+import {
+  enrollOnLoad,
+  workspaceConfig,
+} from '../../../../../shared-libs/ts-modules/config'
 import { routes } from './app.routes'
+import { LANG_STORAGE_KEY, TUNNEL_I18N_PROVIDERS } from './i18n/i18n.providers'
 import { ApiService } from './services/api/api.service'
-import { AuthService } from './services/auth.service'
 import { LiveApiService } from './services/api/live-api.service'
 import { MockApiService } from './services/api/mock-api.service'
+import { AuthService } from './services/auth.service'
 
 const {
   useMocks,
   ui: { api },
-} = require('../../../../../config.json') as WorkspaceConfig
+} = workspaceConfig
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -67,6 +72,10 @@ export const appConfig: ApplicationConfig = {
     {
       provide: ApiService,
       useClass: useMocks ? MockApiService : LiveApiService,
+    },
+    {
+      provide: AUTH_KEY_ENROLL_ON_LOAD,
+      useValue: enrollOnLoad,
     },
     {
       provide: RELATIVE_URL,

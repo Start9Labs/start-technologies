@@ -19,6 +19,7 @@
               "browser": ""
             },
             "index": "projects/start-os/web/ui/src/index.html",
+            "externalDependencies": ["assets/*"],
             "browser": "projects/start-os/web/ui/src/main.ts",
             "polyfills": [
               "zone.js",
@@ -89,6 +90,14 @@
             },
             "ci": {
               "progress": false
+            },
+            "mock": {
+              "fileReplacements": [
+                {
+                  "replace": "shared-libs/ts-modules/config.ts",
+                  "with": "shared-libs/ts-modules/config.mock.ts"
+                }
+              ]
             }
           },
           "defaultConfiguration": "production"
@@ -101,6 +110,9 @@
             },
             "development": {
               "buildTarget": "ui:build:development"
+            },
+            "mock": {
+              "buildTarget": "ui:build:development,mock"
             }
           },
           "defaultConfiguration": "development",
@@ -140,6 +152,7 @@
               "browser": ""
             },
             "index": "projects/start-os/web/setup-wizard/src/index.html",
+            "externalDependencies": ["assets/*"],
             "browser": "projects/start-os/web/setup-wizard/src/main.ts",
             "polyfills": [
               "zone.js",
@@ -202,6 +215,14 @@
             },
             "ci": {
               "progress": false
+            },
+            "mock": {
+              "fileReplacements": [
+                {
+                  "replace": "shared-libs/ts-modules/config.ts",
+                  "with": "shared-libs/ts-modules/config.mock.ts"
+                }
+              ]
             }
           },
           "defaultConfiguration": "production"
@@ -214,6 +235,9 @@
             },
             "development": {
               "buildTarget": "setup-wizard:build:development"
+            },
+            "mock": {
+              "buildTarget": "setup-wizard:build:development,mock"
             }
           },
           "defaultConfiguration": "development",
@@ -253,6 +277,7 @@
               "browser": ""
             },
             "index": "projects/start-tunnel/web/src/index.html",
+            "externalDependencies": ["assets/*"],
             "browser": "projects/start-tunnel/web/src/main.ts",
             "polyfills": ["./projects/start-tunnel/web/src/polyfills"],
             "optimization": {
@@ -312,6 +337,14 @@
             },
             "ci": {
               "progress": false
+            },
+            "mock": {
+              "fileReplacements": [
+                {
+                  "replace": "shared-libs/ts-modules/config.ts",
+                  "with": "shared-libs/ts-modules/config.mock.ts"
+                }
+              ]
             }
           },
           "defaultConfiguration": "production"
@@ -324,6 +357,9 @@
             },
             "development": {
               "buildTarget": "start-tunnel:build:development"
+            },
+            "mock": {
+              "buildTarget": "start-tunnel:build:development,mock"
             }
           },
           "defaultConfiguration": "development",
@@ -365,6 +401,7 @@
             "baseHref": "/",
             "outputPath": "projects/start-wrt/web/dist/startwrt",
             "index": "projects/start-wrt/web/src/index.html",
+            "externalDependencies": ["assets/*"],
             "browser": "projects/start-wrt/web/src/main.ts",
             "polyfills": [],
             "tsConfig": "projects/start-wrt/web/tsconfig.json",
@@ -417,6 +454,14 @@
             },
             "ci": {
               "progress": false
+            },
+            "mock": {
+              "fileReplacements": [
+                {
+                  "replace": "projects/start-wrt/web/config.ts",
+                  "with": "projects/start-wrt/web/config.mock.ts"
+                }
+              ]
             }
           },
           "defaultConfiguration": "production"
@@ -429,6 +474,9 @@
             },
             "development": {
               "buildTarget": "start-wrt:build:development"
+            },
+            "mock": {
+              "buildTarget": "start-wrt:build:development,mock"
             }
           },
           "defaultConfiguration": "development",
@@ -460,6 +508,7 @@
               "browser": ""
             },
             "index": "projects/brochure-marketplace/src/index.html",
+            "externalDependencies": ["assets/*"],
             "browser": "projects/brochure-marketplace/src/main.ts",
             "polyfills": ["zone.js"],
             "tsConfig": "projects/brochure-marketplace/tsconfig.json",
@@ -538,6 +587,9 @@
               "buildTarget": "brochure-marketplace:build:production"
             },
             "development": {
+              "buildTarget": "brochure-marketplace:build:development"
+            },
+            "mock": {
               "buildTarget": "brochure-marketplace:build:development"
             }
           },

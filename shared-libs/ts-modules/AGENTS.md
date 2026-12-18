@@ -51,6 +51,29 @@ npm run start:setup
 npm run start:ui
 ```
 
+### Mock servers under a sub-path
+
+Each app has a `make` recipe that installs and builds its dependencies, then serves it on
+mocks: `start-os-ui-mock`, `start-os-setup-wizard-mock`, `start-tunnel-ui-mock`,
+`start-wrt-ui-mock` and `brochure-marketplace-mock`. The `mock` configuration swaps `config.ts`
+for `config.mock.ts`; the mock recipes neither need nor write the normal `config.json`.
+Brochure uses its existing development environment. The StartOS UI, StartTunnel and StartWRT
+start their previews logged in; logging out still reaches the login page.
+
+`HOST` sets the listen address (default `localhost`) and `PORT` the port. For direct use,
+leave `BASE_PATH` unset and open the app at `/`. A non-root `BASE_PATH` (leading and trailing
+slashes) sets the dev server's mount but leaves `<base href>` for the proxy to rewrite.
+
+The root `helix.json` declares these recipes for Helix's PR-review Mock UI tab. Helix runs each
+`cmd` in a `node:24` container (or the entry's `image`) from a copy of the PR's tracked source,
+interpolating `{{ port }}` and `{{ base_path }}`. It publishes the port on the host's loopback,
+so the dev server listens on `HOST=0.0.0.0`. The proxy rewrites `<base href>` to the mount path.
+Add an app to `helix.json` when it gains a mock recipe.
+
+Apps must work under any base path: reference assets relative to the base (`assets/…`), never
+root-absolute (`/assets/…`). Every app's `externalDependencies` includes `assets/*`, leaving
+stylesheet `url(assets/…)` for the browser to resolve at runtime.
+
 ### Proxying to a live server
 
 1. In `config.json`, set "useMocks" to `false`, and set `ui.api.signAs` to the server's hostname or IP (e.g. `"demo.local"`). Requests are signed for the server they address, and the server rejects a signature for `localhost` from another machine.
