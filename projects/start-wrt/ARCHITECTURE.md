@@ -161,7 +161,7 @@ make start-wrt-update                        # Default: root@192.168.0.1
 make start-wrt-update STARTWRT_REMOTE=root@10.0.0.1   # Custom target
 ```
 
-The binary is self-contained — the web UI is embedded via `include_dir`. The image's factory UCI configs from `firstboot_config/` ship in `startwrt-image` and OpenWrt applies them during image assembly.
+The binary embeds the web UI via `include_dir`. Use `start-wrt-update-apk` when files in the base package change. On K1 that target requires a firmware image with `startwrt-image` already baked in; the image companion owns the live firewall include links and factory settings. Use a firmware upgrade to change those links or to move from a staged image.
 
 ## Key Design Decisions
 

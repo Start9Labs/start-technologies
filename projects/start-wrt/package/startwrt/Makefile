@@ -125,7 +125,7 @@ if [ -n "$$PKG_UPGRADE" ]; then
 	/etc/init.d/startwrt stop 2>/dev/null
 fi
 # The removal scripts act on a stamped router alone.
-[ -e $$firmware ] && exit 0
+[ -f "$$firmware" ] && exit 0
 [ -f /etc/config/startwrt ] || touch /etc/config/startwrt
 uci -q get startwrt.install >/dev/null || uci -q set startwrt.install=install
 [ -n "$$(uci -q get startwrt.install.mode)" ] || uci -q set startwrt.install.mode=apk
@@ -142,12 +142,14 @@ define Package/startwrt/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 $(STARTWRT_PACKAGES_SH)
-# StartWRT already manages a firmware image.
-if [ -e $$firmware ]; then
-	/etc/init.d/startwrt restart
-	# Loads the include bytes this transaction replaced behind unchanged links.
-	/etc/init.d/firewall reload 2>/dev/null
-	exit 0
+finish_managed_install() {
+	# Include bytes can change behind unchanged fw4 links.
+	/etc/init.d/firewall reload
+	exit $$?
+}
+if [ -f "$$firmware" ]; then
+	/etc/init.d/startwrt restart || exit $$?
+	finish_managed_install
 fi
 # A stock sysupgrade removes the package's keep list with the package.
 added=/etc/startwrt/stock-config/.sysupgrade
@@ -175,9 +177,7 @@ if [ "$$(uci -q get startwrt.install.adopted)" = "1" ]; then
 		/etc/init.d/startwrt enable
 		/etc/init.d/startwrt start
 	fi
-	# Loads the include bytes this transaction replaced behind unchanged links.
-	/etc/init.d/firewall reload 2>/dev/null
-	exit 0
+	finish_managed_install
 fi
 # apk's database lists this transaction once it ends.
 if [ -z "$$PKG_UPGRADE" ]; then

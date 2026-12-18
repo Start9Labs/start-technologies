@@ -121,19 +121,26 @@ $(STARTWRT_K1_APK): $(STARTWRT_BIN) $(STARTWRT_PACKAGE_SRC) \
 		STARTWRT_PKGARCHES=$(STARTWRT_K1_APK_ARCH) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
 		./$(STARTWRT_DIR)/build/build-apk.sh
 
-# Installs the router's package, rebuilt or not, on stock OpenWrt or K1 firmware.
-# A sideloaded build is unsigned, and stock dropbear speaks scp's legacy protocol alone.
-.PHONY: start-wrt-update-apk
+STARTWRT_APK_REMOTE = $(if $(filter file,$(origin STARTWRT_REMOTE)),$(error start-wrt-update-apk needs STARTWRT_REMOTE=root@<router>),$(STARTWRT_REMOTE))
+STARTWRT_APK_DEPLOY_ARCHES := $(STARTWRT_APK_ARCHES) $(STARTWRT_K1_APK_ARCH)
+STARTWRT_APK_DEPLOYS := $(addprefix .start-wrt-update-apk/,$(STARTWRT_APK_DEPLOY_ARCHES))
+
+.PHONY: start-wrt-update-apk $(STARTWRT_APK_DEPLOYS)
 start-wrt-update-apk:
-	@[ "$(origin STARTWRT_REMOTE)" != file ] || { \
-		echo "ERROR: start-wrt-update-apk needs STARTWRT_REMOTE=root@<router>" >&2; exit 1; }
-	@arch=$$(ssh $(STARTWRT_REMOTE) cat /etc/apk/arch) || { \
-		echo "ERROR: $(STARTWRT_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
-	case " $(STARTWRT_APK_ARCHES) $(STARTWRT_K1_APK_ARCH) " in *" $$arch "*) ;; *) \
-		echo "ERROR: no StartWRT package is built for $(STARTWRT_REMOTE) ($$arch)" >&2; exit 1 ;; esac; \
-	$(MAKE) --no-print-directory $(STARTWRT_APK_PREFIX)$$arch.apk && \
-	scp -O $(STARTWRT_APK_PREFIX)$$arch.apk $(STARTWRT_REMOTE):/tmp/startwrt.apk && \
-	ssh $(STARTWRT_REMOTE) 'apk add --allow-untrusted --force-reinstall /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
+	@arch=$$(ssh "$(STARTWRT_APK_REMOTE)" cat /etc/apk/arch) || { \
+		echo "ERROR: $(STARTWRT_APK_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
+	case " $(STARTWRT_APK_DEPLOY_ARCHES) " in *" $$arch "*) ;; *) \
+		echo "ERROR: no StartWRT package is built for $(STARTWRT_APK_REMOTE) ($$arch)" >&2; exit 1 ;; esac; \
+	$(MAKE) --no-print-directory ".start-wrt-update-apk/$$arch"
+
+# Recursive recipes run even in a dry run.
+$(STARTWRT_APK_DEPLOYS): .start-wrt-update-apk/%: $(STARTWRT_APK_PREFIX)%.apk
+	@if [ "$*" = "$(STARTWRT_K1_APK_ARCH)" ] && \
+		! ssh "$(STARTWRT_APK_REMOTE)" 'test -f /rom/lib/apk/packages/startwrt-image.list'; then \
+		echo "ERROR: RISC-V apk deploys require a package-built K1 image; upgrade the K1 firmware first" >&2; exit 1; \
+	fi
+	scp -O "$<" "$(STARTWRT_APK_REMOTE):/tmp/startwrt.apk"
+	ssh "$(STARTWRT_APK_REMOTE)" 'apk add --allow-untrusted --force-reinstall /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
 
 $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC) $(IMMUTABLE_ASSETS_GENERATOR) .angular/.updated $(STARTWRT_WEB_CONFIG)
 	npm --prefix . run build:wrt
@@ -146,10 +153,9 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
-# Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and
-# containerized — mirrors start-core-test. See build/run-tests.sh.
 .PHONY: start-wrt-test
 start-wrt-test: $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
+	bash $(STARTWRT_DIR)/build/test-update-apk.sh
 	./$(STARTWRT_DIR)/build/run-tests.sh
 
 # Setup rebuilds pinned sources while preserving generated build state.
