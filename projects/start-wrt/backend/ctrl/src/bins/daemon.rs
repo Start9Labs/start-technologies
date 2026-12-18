@@ -279,18 +279,7 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     {
         tracing::error!("Failed to start USB port watcher: {e}");
     }
-    if let Err(e) = std::thread::Builder::new()
-        .name("clock-bootstrap".into())
-        .spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("clock-bootstrap runtime")
-                .block_on(crate::clock_bootstrap::run());
-        })
-    {
-        tracing::error!("Failed to start the clock bootstrap: {e}");
-    }
+    tokio::spawn(crate::clock_bootstrap::run());
 }
 
 /// Serves LuCI for every Host but `adopt::GUEST_HOST` in guest mode.

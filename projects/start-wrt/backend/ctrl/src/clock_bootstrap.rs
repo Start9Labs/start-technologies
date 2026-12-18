@@ -10,9 +10,10 @@ use hickory_server::resolver::config::{
     ResolverOpts,
 };
 use hickory_server::resolver::Resolver;
+use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
-use uciedit::openwrt::Timeserver;
-use uciedit::{parse_all, Arena, Configs};
+use startos::util::Invoke;
+use uciedit::{read_all, Arena};
 
 use crate::dns::{get_system_dns_servers, serves_time_group, SMARTDNS_TIME_PORT};
 use crate::prelude::*;
@@ -26,75 +27,96 @@ const UNCHECKED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 const NTPD_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Runs until ntpd reports a valid time or this sets the clock.
-pub async fn run() {
-    while !Path::new(crate::auth::TIME_VALID_PATH).exists() {
-        match bootstrap(Path::new("/etc/config"), &SystemNet).await {
+pub(crate) async fn run() {
+    let net = SystemNet;
+    while !net.clock_valid() {
+        match bootstrap(Path::new("/etc/config"), &net).await {
             Ok(true) => return,
             Ok(false) => {}
-            Err(e) => tracing::warn!("Clock bootstrap could not read the NTP settings: {e}"),
+            Err(e) => tracing::warn!("Clock bootstrap could not read DNS or sysntpd state: {e}"),
         }
         tokio::time::sleep(CHECK_INTERVAL).await;
     }
 }
 
 trait Net {
-    async fn resolves(&self, names: &[String]) -> bool;
-    async fn resolve_unchecked(&self, names: &[String]) -> Vec<IpAddr>;
+    fn clock_valid(&self) -> bool;
+    async fn active_peers(&self) -> Result<Vec<String>, Error>;
+    async fn resolves(&self, name: &str) -> bool;
+    async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr>;
     async fn set_clock(&self, peers: &[IpAddr]) -> bool;
 }
 
-/// Sets the clock when the NTP servers resolve only through the time group.
-/// Returns whether it set the clock.
+/// Whether the bootstrap completed a time sync.
 async fn bootstrap(uci_root: &Path, net: &impl Net) -> Result<bool, Error> {
-    let names = {
-        let arena = Arena::new();
-        let cfgs = parse_all(uci_root, &arena, &["startwrt", "system"]).await?;
-        unchecked_time_servers(&cfgs)
-    };
-    if names.is_empty() || net.resolves(&names).await {
+    let names = eligible_peer_names(uci_root, net).await?;
+    let unresolved = futures::future::join_all(names.iter().map(|name| async move {
+        (!net.resolves(name).await).then_some(name.as_str())
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if unresolved.is_empty() || net.clock_valid() {
         return Ok(false);
     }
-    let peers = net.resolve_unchecked(&names).await;
-    if peers.is_empty() {
+    let peers = net.resolve_unchecked(&unresolved).await;
+    if peers.is_empty() || eligible_peer_names(uci_root, net).await? != names || net.clock_valid() {
         return Ok(false);
     }
     Ok(net.set_clock(&peers).await)
 }
 
-/// sysntpd's servers. Empty unless SmartDNS serves the time group.
-fn unchecked_time_servers(cfgs: &Configs) -> Vec<String> {
-    if !serves_time_group(&get_system_dns_servers(cfgs)) {
-        return Vec::new();
+async fn eligible_peer_names(uci_root: &Path, net: &impl Net) -> Result<Vec<String>, Error> {
+    let raw = read_all(uci_root, &["startwrt"]).await?;
+    let has_time_group = serves_time_group(&get_system_dns_servers(&raw.parse(&Arena::new())?));
+    if !has_time_group {
+        return Ok(Vec::new());
     }
-    cfgs["system"]
-        .sections
-        .iter()
-        .filter(|section| section.name().as_deref() == Some("ntp"))
-        .filter_map(|section| section.get::<Timeserver>().ok())
-        .filter(|ntp| ntp.enabled != Some(false))
-        .flat_map(|ntp| ntp.server)
+    net.active_peers().await
+}
+
+/// procd's running command owns the effective peer list, including DHCP peers.
+fn running_sysntpd_peers(services: &Value) -> Vec<String> {
+    let Some(instances) = services
+        .pointer("/sysntpd/instances")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    instances
+        .values()
+        .filter(|instance| instance["running"].as_bool() == Some(true))
+        .filter_map(|instance| instance["command"].as_array())
+        .filter(|args| args.first().and_then(Value::as_str) == Some(NTPD))
+        .flat_map(|args| args.windows(2))
+        .filter(|args| args[0].as_str() == Some("-p"))
+        .filter_map(|args| args[1].as_str().map(str::to_owned))
         .collect()
 }
 
 struct SystemNet;
 
 impl Net for SystemNet {
-    async fn resolves(&self, names: &[String]) -> bool {
-        let lookups = names.iter().map(|name| {
-            tokio::time::timeout(
-                LOOKUP_TIMEOUT,
-                tokio::net::lookup_host((name.as_str(), NTP_PORT)),
-            )
-        });
-        futures::future::join_all(lookups)
-            .await
-            .into_iter()
-            .any(|found| {
-                found.is_ok_and(|found| found.is_ok_and(|mut found| found.next().is_some()))
-            })
+    fn clock_valid(&self) -> bool {
+        Path::new(crate::auth::TIME_VALID_PATH).exists()
     }
 
-    async fn resolve_unchecked(&self, names: &[String]) -> Vec<IpAddr> {
+    async fn active_peers(&self) -> Result<Vec<String>, Error> {
+        let listing = tokio::process::Command::new("ubus")
+            .args(["-t", "2", "call", "service", "list", r#"{"name":"sysntpd"}"#])
+            .invoke(ErrorKind::Network.into())
+            .await?;
+        Ok(running_sysntpd_peers(&serde_json::from_slice(&listing)?))
+    }
+
+    async fn resolves(&self, name: &str) -> bool {
+        tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((name, NTP_PORT)))
+            .await
+            .is_ok_and(|found| found.is_ok_and(|mut found| found.next().is_some()))
+    }
+
+    async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr> {
         let mut udp = ConnectionConfig::udp();
         let mut tcp = ConnectionConfig::tcp();
         udp.port = SMARTDNS_TIME_PORT;
@@ -118,9 +140,9 @@ impl Net for SystemNet {
         else {
             return Vec::new();
         };
-        let lookups = names.iter().map(|name| {
-            tokio::time::timeout(UNCHECKED_LOOKUP_TIMEOUT, resolver.lookup_ip(name.as_str()))
-        });
+        let lookups = names
+            .iter()
+            .map(|&name| tokio::time::timeout(UNCHECKED_LOOKUP_TIMEOUT, resolver.lookup_ip(name)));
         let mut peers = Vec::new();
         for found in futures::future::join_all(lookups).await {
             let Ok(Ok(found)) = found else {
@@ -143,9 +165,7 @@ impl Net for SystemNet {
         }
         match tokio::time::timeout(NTPD_TIMEOUT, crate::run_quiet_async(&mut ntpd)).await {
             Ok(Ok(status)) if status.success() => {
-                tracing::warn!(
-                    "Set the clock from {peers:?}: system DNS could not resolve the NTP servers"
-                );
+                tracing::warn!("Set the clock from bootstrap NTP peers {peers:?}");
                 true
             }
             Ok(Ok(status)) => {
@@ -177,7 +197,7 @@ fn first_routable_peer(mut candidates: impl Iterator<Item = IpAddr>, port: u16) 
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::net::Ipv6Addr;
 
     use super::*;
@@ -186,23 +206,53 @@ mod tests {
         "config system_dns system_dns\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":true}'\n";
     const PLAIN: &str =
         "config system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n";
-    const NTP: &str = "config timeserver 'ntp'\n\toption enabled '1'\n\tlist server '0.openwrt.pool.ntp.org'\n\tlist server '1.openwrt.pool.ntp.org'\n";
+    const LOCAL: &str = "local-ntp.lan";
+    const PUBLIC: &str = "0.openwrt.pool.ntp.org";
+    const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 123));
 
     #[derive(Default)]
     struct FakeNet {
-        resolves: bool,
+        active: RefCell<Vec<String>>,
+        resolved: Vec<&'static str>,
         unchecked: Vec<IpAddr>,
+        clock_valid: Cell<bool>,
+        sync_during_ordinary_lookup: bool,
+        stop_during_fallback: bool,
         calls: RefCell<Vec<String>>,
     }
 
+    impl FakeNet {
+        fn with_peers() -> Self {
+            Self {
+                active: RefCell::new(vec![LOCAL.into(), PUBLIC.into()]),
+                unchecked: vec![ADDRESS],
+                ..Default::default()
+            }
+        }
+    }
+
     impl Net for FakeNet {
-        async fn resolves(&self, names: &[String]) -> bool {
-            self.calls.borrow_mut().push(format!("resolves {names:?}"));
-            self.resolves
+        fn clock_valid(&self) -> bool {
+            self.clock_valid.get()
         }
 
-        async fn resolve_unchecked(&self, names: &[String]) -> Vec<IpAddr> {
+        async fn active_peers(&self) -> Result<Vec<String>, Error> {
+            Ok(self.active.borrow().clone())
+        }
+
+        async fn resolves(&self, name: &str) -> bool {
+            self.calls.borrow_mut().push(format!("resolves {name}"));
+            if self.sync_during_ordinary_lookup {
+                self.clock_valid.set(true);
+            }
+            self.resolved.iter().any(|&resolved| resolved == name)
+        }
+
+        async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr> {
             self.calls.borrow_mut().push(format!("unchecked {names:?}"));
+            if self.stop_during_fallback {
+                self.active.borrow_mut().clear();
+            }
             self.unchecked.clone()
         }
 
@@ -212,65 +262,95 @@ mod tests {
         }
     }
 
-    async fn bootstrap_with(startwrt: &str, system: &str, net: &FakeNet) -> bool {
+    async fn bootstrap_with(startwrt: &str, net: &FakeNet) -> bool {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
-        std::fs::write(dir.path().join("system"), system).unwrap();
         bootstrap(dir.path(), net).await.unwrap()
     }
 
-    #[tokio::test]
-    async fn doh_sets_the_clock_through_the_time_group_when_ordinary_lookups_fail() {
-        let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 123));
-        let net = FakeNet {
-            unchecked: vec![peer],
-            ..Default::default()
-        };
-        assert!(bootstrap_with(DOH, NTP, &net).await);
-        let names = r#"["0.openwrt.pool.ntp.org", "1.openwrt.pool.ntp.org"]"#;
-        assert_eq!(
-            *net.calls.borrow(),
-            [
-                format!("resolves {names}"),
-                format!("unchecked {names}"),
-                format!("set_clock [{peer}]"),
+    #[test]
+    fn peers_come_from_the_running_service_including_dhcp() {
+        let mut services = serde_json::json!({"sysntpd": {"instances": {"instance1": {
+            "running": true,
+            "command": [
+                NTPD, "-n", "-N", "-S", "/usr/sbin/ntpd-hotplug",
+                "-p", PUBLIC, "-p", "192.0.2.1"
             ]
-        );
+        }}}});
+        assert_eq!(running_sysntpd_peers(&services), [PUBLIC, "192.0.2.1"]);
+        services["sysntpd"]["instances"]["instance1"]["running"] = Value::Bool(false);
+        assert!(running_sysntpd_peers(&services).is_empty());
+        assert!(running_sysntpd_peers(&serde_json::json!({})).is_empty());
     }
 
     #[tokio::test]
-    async fn the_clock_is_left_to_sysntpd_while_ordinary_lookups_work() {
-        let net = FakeNet {
-            resolves: true,
-            unchecked: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-            ..Default::default()
-        };
-        assert!(!bootstrap_with(DOH, NTP, &net).await);
-        assert_eq!(net.calls.borrow().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn nothing_is_looked_up_without_doh_or_enabled_ntp() {
-        let disabled = NTP.replace("enabled '1'", "enabled '0'");
-        for (startwrt, system) in [(PLAIN, NTP), ("", NTP), (DOH, disabled.as_str()), (DOH, "")] {
+    async fn the_time_group_resolves_only_the_peers_ordinary_dns_could_not() {
+        for (resolved, unchecked) in [(vec![], vec![LOCAL, PUBLIC]), (vec![LOCAL], vec![PUBLIC])] {
             let net = FakeNet {
-                unchecked: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-                ..Default::default()
+                resolved,
+                ..FakeNet::with_peers()
             };
-            assert!(!bootstrap_with(startwrt, system, &net).await);
-            assert!(net.calls.borrow().is_empty(), "{startwrt:?} {system:?}");
+            assert!(bootstrap_with(DOH, &net).await);
+            assert_eq!(
+                *net.calls.borrow(),
+                [
+                    format!("resolves {LOCAL}"),
+                    format!("resolves {PUBLIC}"),
+                    format!("unchecked {unchecked:?}"),
+                    format!("set_clock [{ADDRESS}]"),
+                ]
+            );
         }
     }
 
     #[tokio::test]
-    async fn ntpd_waits_for_a_resolved_peer() {
-        let net = FakeNet::default();
-        assert!(!bootstrap_with(DOH, NTP, &net).await);
-        assert!(!net
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| call.starts_with("set_clock")));
+    async fn the_time_group_is_unused_when_all_peers_resolve_or_the_clock_syncs() {
+        for net in [
+            FakeNet {
+                resolved: vec![LOCAL, PUBLIC],
+                ..FakeNet::with_peers()
+            },
+            FakeNet {
+                sync_during_ordinary_lookup: true,
+                ..FakeNet::with_peers()
+            },
+        ] {
+            assert!(!bootstrap_with(DOH, &net).await);
+            assert_eq!(net.calls.borrow().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_looked_up_without_doh_or_running_ntp() {
+        for (startwrt, net) in [
+            (PLAIN, FakeNet::with_peers()),
+            ("", FakeNet::with_peers()),
+            (DOH, FakeNet::default()),
+        ] {
+            assert!(!bootstrap_with(startwrt, &net).await);
+            assert!(net.calls.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn no_attempt_if_sysntpd_stopped_during_resolution_or_no_peer_answers() {
+        for net in [
+            FakeNet {
+                stop_during_fallback: true,
+                ..FakeNet::with_peers()
+            },
+            FakeNet {
+                unchecked: Vec::new(),
+                ..FakeNet::with_peers()
+            },
+        ] {
+            assert!(!bootstrap_with(DOH, &net).await);
+            assert!(!net
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| call.starts_with("set_clock")));
+        }
     }
 
     #[cfg(target_os = "linux")]
