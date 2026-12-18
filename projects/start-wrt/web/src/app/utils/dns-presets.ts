@@ -138,8 +138,8 @@ export const DNS_PROVIDERS: readonly DnsProvider[] = [
   {
     label: 'Mullvad',
     endpoints: {
-      tls: servers('dns.mullvad.net', ['194.242.2.2'], ['2a07:e340::2']),
-      https: servers('dns.mullvad.net', ['194.242.2.2'], ['2a07:e340::2']),
+      tls: servers('base.dns.mullvad.net', ['194.242.2.4'], ['2a07:e340::4']),
+      https: servers('base.dns.mullvad.net', ['194.242.2.4'], ['2a07:e340::4']),
     },
   },
   {
