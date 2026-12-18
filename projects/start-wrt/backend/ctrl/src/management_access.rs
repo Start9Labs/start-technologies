@@ -181,34 +181,34 @@ config interface 'wan'
         let stock_lan = |_| async { Some("br-lan".into()) };
         std::fs::write(&policy, "config install 'install'\n\toption mode 'apk'\n").unwrap();
         std::fs::write(&network, ROUTER_NETWORKS).unwrap();
-        assert!(
-            admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
-                .await
-                .unwrap()
-        );
+        assert!(admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
+            .await
+            .unwrap());
 
         std::fs::write(&policy, ADMIN_PROFILE).unwrap();
         std::fs::write(&network, "").unwrap();
-        assert!(
-            !admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
-                .await
-                .unwrap()
-        );
+        assert!(!admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
+            .await
+            .unwrap());
 
         std::fs::write(&network, ROUTER_NETWORKS).unwrap();
-        guest_mode.store(false, Ordering::Relaxed);
-        assert!(
-            admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
-                .await
-                .unwrap()
-        );
         let unmanaged = Ipv4Addr::new(192, 168, 2, 50);
         let other_bridge = |_| async { Some("br-other".into()) };
-        assert!(
-            !admits_ipv4_routed(&ctx, unmanaged, &guest_mode, other_bridge)
-                .await
-                .unwrap()
-        );
+        for guest in [true, false] {
+            guest_mode.store(guest, Ordering::Relaxed);
+            assert!(
+                admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
+                    .await
+                    .unwrap(),
+                "Admin, guest mode {guest}"
+            );
+            assert!(
+                !admits_ipv4_routed(&ctx, unmanaged, &guest_mode, other_bridge)
+                    .await
+                    .unwrap(),
+                "unknown bridge, guest mode {guest}"
+            );
+        }
     }
 
     #[tokio::test]
