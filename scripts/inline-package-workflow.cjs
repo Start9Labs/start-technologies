@@ -41,11 +41,25 @@ function bindValues(value, inputs, secrets, jobIds) {
   return value
 }
 
+const inlinedWorkflowKeys = new Set([
+  'name',
+  'on',
+  'env',
+  'concurrency',
+  'jobs',
+])
+
 function inlinePackageWorkflow(caller, readWorkflow) {
   const result = { ...caller, jobs: {} }
 
   function expand(call, prefix) {
     const workflow = readWorkflow(call.uses)
+    const unsupported = Object.keys(workflow).filter(
+      key => !inlinedWorkflowKeys.has(key),
+    )
+    if (unsupported.length) {
+      throw new Error(`Cannot inline ${call.uses}: ${unsupported.join(', ')}`)
+    }
     const inputs = Object.fromEntries(
       Object.entries(workflow.on.workflow_call?.inputs || {}).map(
         ([name, specification]) => [
@@ -58,6 +72,7 @@ function inlinePackageWorkflow(caller, readWorkflow) {
     const jobIds = Object.fromEntries(
       Object.keys(workflow.jobs).map(id => [id, `${prefix}_${id}`]),
     )
+    const env = bindValues(workflow.env || {}, inputs, secrets, jobIds)
     for (const [id, source] of Object.entries(workflow.jobs)) {
       const job = bindValues(source, inputs, secrets, jobIds)
       const needs = [
@@ -82,8 +97,13 @@ function inlinePackageWorkflow(caller, readWorkflow) {
       }
       job.permissions ??= call.permissions
       if (job.permissions === undefined) delete job.permissions
-      if (job.uses) expand(job, jobIds[id])
-      else result.jobs[jobIds[id]] = job
+      if (job.uses) {
+        expand(job, jobIds[id])
+        continue
+      }
+      // A called workflow's env reaches its own jobs, not its nested calls.
+      if (Object.keys(env).length) job.env = { ...env, ...job.env }
+      result.jobs[jobIds[id]] = job
     }
     return workflow
   }

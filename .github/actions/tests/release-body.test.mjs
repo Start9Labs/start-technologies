@@ -47,8 +47,6 @@ for (const path of [
         'console.log(JSON.stringify({ releaseNotes: "Fixture notes" }))',
       )
       const values = {
-        'inputs.S3_S9PKS_BASE_URL': s3Base,
-        'vars.S3_S9PKS_BASE_URL': s3Base,
         'steps.version.outputs.package_id': 'fixture',
         'steps.version.outputs.version': '#1.0.0:0',
         'steps.filter_s9pk.outputs.packages_base': packages,
@@ -60,7 +58,11 @@ for (const path of [
       })
       const result = f.run('bash', ['-e', '-o', 'pipefail', '-c', script], {
         encoding: 'utf8',
-        env: { ...f.env, PATH: `${f.root}:${f.env.PATH}` },
+        env: {
+          ...f.env,
+          PATH: `${f.root}:${f.env.PATH}`,
+          S3_S9PKS_BASE_URL: s3Base,
+        },
       })
       assert.equal(result.status, 0, result.stderr)
       const body = readFileSync(join(f.root, 'change-log.txt'), 'utf8')

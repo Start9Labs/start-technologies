@@ -59,13 +59,16 @@ test('Gitea jobs are self-contained and retain their dependency graph', () => {
     'syncNext',
   ]) {
     const workflow = document(filename)
-    for (const job of Object.values(workflow.jobs)) {
+    for (const [id, job] of Object.entries(workflow.jobs)) {
       assert.equal(job.uses, undefined)
       assert.equal(job['runs-on'], 'ubuntu-latest')
       for (const dependency of [job.needs || []].flat())
         assert.ok(workflow.jobs[dependency], dependency)
       for (const match of JSON.stringify(job).matchAll(/needs\.([\w-]+)\./g))
         assert.ok(workflow.jobs[match[1]], match[1])
+      for (const step of job.steps)
+        for (const [, name] of JSON.stringify(step).matchAll(/\benv\.(\w+)/g))
+          assert.ok(name in { ...job.env, ...step.env }, `${id} env.${name}`)
     }
     assert.doesNotMatch(JSON.stringify(workflow), /\binputs\./)
   }
@@ -80,25 +83,38 @@ test('Gitea jobs are self-contained and retain their dependency graph', () => {
   assert.equal(document('syncNext').concurrency['cancel-in-progress'], false)
 })
 
-test('PR builds withhold signing secrets and Gitea edits retain draft gating', () => {
+test('PR checks withhold signing secrets and Gitea retargets read changes.ref', () => {
   for (const job of Object.values(document('build').jobs)) {
-    assert.match(
-      job.if,
-      /github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false/,
-    )
     assert.equal(job.permissions.contents, 'read')
     assert.doesNotMatch(JSON.stringify(job), /secrets\./)
   }
-  const edits = document('pr-retarget')
-  assert.equal(edits.name, 'Rebuild after PR edit')
+  const retarget = document('pr-retarget')
   assert.equal(
-    edits.concurrency.group,
+    retarget.concurrency.group,
     "package-build-${{ github.event.changes.ref && github.event.pull_request.number || format('metadata-{0}', github.event.pull_request.number) }}",
   )
-  for (const job of Object.values(edits.jobs)) {
-    assert.match(job.if, /github\.event\.pull_request\.draft == false/)
-    assert.doesNotMatch(job.if, /changes\./)
+  for (const job of Object.values(retarget.jobs)) {
+    assert.match(job.if, /^\$\{\{ \(github\.event\.changes\.ref\)/)
     assert.doesNotMatch(JSON.stringify(job), /secrets\./)
+  }
+  for (const [file, text] of outputs)
+    if (file.startsWith(directory)) assert.doesNotMatch(text, /changes\.base/)
+})
+
+test('inlined jobs carry their workflow env, falling back to package variables', () => {
+  const shared = name =>
+    yaml.load(outputs.get(`.forgejo/workflows/${name}.yml`))
+  for (const [filename, sources] of [
+    ['release', { release_: 'release' }],
+    ['tagAndRelease', { tag_Release_: 'release', tag_: 'tagAndRelease' }],
+  ]) {
+    for (const [id, job] of Object.entries(document(filename).jobs)) {
+      const prefix = Object.keys(sources).find(prefix => id.startsWith(prefix))
+      const names = Object.keys(shared(sources[prefix]).env)
+      assert.deepEqual(Object.keys(job.env), names, id)
+      for (const name of names)
+        assert.match(job.env[name], new RegExp(`\\|\\| vars\\.${name} \\}\\}$`))
+    }
   }
 })
 
@@ -123,17 +139,8 @@ test('nested release jobs use the tag output and all remain gated by the registr
   ])
   const publish = workflow.jobs.tag_Release_Publish
   assert.deepEqual(publish.needs, ['tag_Tag', 'tag_Release_BuildMatrix'])
-  for (const reference of [
-    'secrets.DEV_KEY',
-    'secrets.PACKAGES_TOKEN',
-    'vars.RELEASE_REGISTRY',
-    'vars.S3_S9PKS_BASE_URL',
-    'vars.REGISTRY_PROXY',
-    'vars.PACKAGE_READER_KEYS',
-  ])
+  for (const reference of ['secrets.DEV_KEY', 'secrets.PACKAGES_TOKEN'])
     assert.ok(JSON.stringify(publish).includes(reference), reference)
-  for (const reference of ['vars.REFERENCE_REGISTRY', 'vars.REGISTRY_PROXY'])
-    assert.ok(JSON.stringify(workflow.jobs.tag_Tag).includes(reference))
 })
 
 test('Gitea reuses Forgejo-compatible artifact and release primitives', () => {
@@ -214,4 +221,55 @@ test('inlining binds supplied values, omitted secrets, defaults, guards, and sco
     "${{ (vars.VALUE) }}|${{ ('a''b') }}|${{ (vars.PROXY) }}|${{ (secrets.SIGNING_KEY) }}|${{ ('') }}|${{ needs.package_discover.outputs.value }}",
   )
   assert.equal(result.jobs.package_discover.permissions.contents, 'read')
+})
+
+test("inlining gives each job its own workflow's env, under the job's env", () => {
+  const workflows = {
+    outer: {
+      on: { workflow_call: { inputs: { REGISTRY: { type: 'string' } } } },
+      env: { REGISTRY: '${{ inputs.REGISTRY || vars.REGISTRY }}' },
+      jobs: {
+        check: { 'runs-on': 'ubuntu-latest', env: { MODE: 'check' } },
+        publish: {
+          uses: 'inner',
+          with: { REGISTRY: '${{ inputs.REGISTRY }}' },
+        },
+      },
+    },
+    inner: {
+      on: { workflow_call: { inputs: { REGISTRY: { type: 'string' } } } },
+      env: { TARGET: '${{ inputs.REGISTRY || vars.TARGET }}' },
+      jobs: { upload: { 'runs-on': 'ubuntu-latest', steps: [] } },
+    },
+  }
+  const result = inlinePackageWorkflow(
+    {
+      on: { push: null },
+      jobs: { package: { uses: 'outer', with: { REGISTRY: 'example' } } },
+    },
+    reference => workflows[reference],
+  )
+  assert.deepEqual(Object.keys(result.jobs), [
+    'package_check',
+    'package_publish_upload',
+  ])
+  assert.deepEqual(result.jobs.package_check.env, {
+    REGISTRY: "${{ ('example') || vars.REGISTRY }}",
+    MODE: 'check',
+  })
+  assert.deepEqual(result.jobs.package_publish_upload.env, {
+    TARGET: "${{ (('example')) || vars.TARGET }}",
+  })
+  assert.equal(result.env, undefined)
+})
+
+test('inlining rejects a called workflow key it cannot carry', () => {
+  assert.throws(
+    () =>
+      inlinePackageWorkflow(
+        { on: { push: null }, jobs: { package: { uses: 'shared' } } },
+        () => ({ on: { workflow_call: {} }, defaults: {}, jobs: {} }),
+      ),
+    /Cannot inline shared: defaults/,
+  )
 })

@@ -110,32 +110,26 @@ async function generate(root) {
   }
   for (const [file, document] of [...outputs]) {
     if (!file.startsWith(`${template}/.forgejo/workflows/`)) continue
-    const caller = structuredClone(document)
-    if (file.endsWith('/pr-retarget.yml')) {
-      const baseChange = 'github.event.changes.base'
-      caller.name = 'Rebuild after PR edit'
-      caller.concurrency.group = caller.concurrency.group.replaceAll(
-        baseChange,
-        'github.event.changes.ref',
-      )
-      // Gitea reports draft readiness as an undifferentiated PR edit.
-      for (const job of Object.values(caller.jobs)) {
-        job.if = job.if.replace(`${baseChange} && `, '')
+    const workflow = inlinePackageWorkflow(document, reference => {
+      const prefix = `https://github.com/${upstream}`
+      const source = reference.slice(prefix.length, -'@master'.length)
+      if (!reference.startsWith(prefix) || !outputs.has(source)) {
+        throw new Error(`Cannot inline package workflow ${reference}`)
       }
-    }
+      return outputs.get(source)
+    })
     outputs.set(
       file.replace(
         `${template}/.forgejo/workflows`,
         'projects/start-sdk/docs/gitea-workflows',
       ),
-      inlinePackageWorkflow(caller, reference => {
-        const prefix = `https://github.com/${upstream}`
-        const source = reference.slice(prefix.length, -'@master'.length)
-        if (!reference.startsWith(prefix) || !outputs.has(source)) {
-          throw new Error(`Cannot inline package workflow ${reference}`)
-        }
-        return outputs.get(source)
-      }),
+      // Gitea reports a retarget as `changes.ref`, without `changes.base`.
+      JSON.parse(
+        JSON.stringify(workflow).replaceAll(
+          'github.event.changes.base',
+          'github.event.changes.ref',
+        ),
+      ),
     )
   }
   for (const [destination, document] of outputs) {
