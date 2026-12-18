@@ -619,11 +619,10 @@ struct WanDnsSetRequest {
 // Isp, rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT),
 // regenerates the SmartDNS config, then runs the full reload_system() (network
 // + smartdns + firewall + dnsmasq). With Custom DoH, SmartDNS also serves a
-// loopback-only time group. Until ntpd reports a valid time, the daemon
-// resolves sysntpd's servers through it when the router's own lookups fail,
-// then sets the clock once with `ntpd -q`. This fallback accepts DoH
-// certificates without validation; ordinary router and profile lookups keep
-// their existing validation.
+// loopback-only time group. Before the first successful time sync, the daemon
+// uses it for peers of the running sysntpd service that ordinary DNS could not
+// resolve, then sets the clock with `ntpd -q`. The time group accepts DoH
+// certificates without validation and stays outside the ordinary DNS caches.
 ```
 
 ### `wan.ddns-get`
