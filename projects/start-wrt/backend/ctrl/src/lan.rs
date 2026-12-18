@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
+use std::path::Path;
 
 use rpc_toolkit::{from_fn_async_local, ParentHandler};
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use uciedit::openwrt::{
     Dhcp, FirewallRedirect, FirewallRule, NetworkInterface, NetworkRoute, NetworkRule,
     ProfileDnsmasq,
 };
-use uciedit::{dump_all, parse_all, Arena};
+use uciedit::{dump_all, parse_all, Arena, Config, Configs, Section};
 
 use crate::invoke::Invoke;
 use crate::prelude::*;
@@ -15,7 +16,72 @@ use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{profiles, CtrlContext};
 
 pub const LAN_INTERFACE: &str = "lan";
+/// Profile subnets are /24s carved from the LAN's /16.
 pub const LAN_NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+const ROUTER_LAN_SECTION: &str = "startwrt_router_lan";
+
+/// Points `router.lan` at the LAN address. Returns whether the record changed.
+fn assert_router_lan<'a>(dhcp: &mut Config<'a>, arena: &'a Arena, lan: Ipv4Addr) -> bool {
+    let idx = match dhcp
+        .sections
+        .iter()
+        .position(|s| s.name().as_deref() == Some(ROUTER_LAN_SECTION))
+    {
+        Some(idx) => idx,
+        None => {
+            dhcp.sections
+                .push(Section::new(arena, "domain", Some(ROUTER_LAN_SECTION)));
+            dhcp.sections.len() - 1
+        }
+    };
+    let section = &mut dhcp.sections[idx];
+    let mut changed = section.set_option("name", crate::adopt::GUEST_HOST);
+    changed |= section.set_option("ip", lan);
+    changed
+}
+
+/// Every writer of the LAN address moves the record a package install carries.
+pub(crate) fn move_router_lan_record(cfgs: &mut Configs<'_>, address: Ipv4Addr) {
+    let Some(dhcp) = cfgs.get_mut("dhcp") else {
+        return;
+    };
+    if let Some(record) = dhcp
+        .sections
+        .iter_mut()
+        .find(|s| s.name().as_deref() == Some(ROUTER_LAN_SECTION))
+    {
+        record.set_option("ip", address);
+    }
+}
+
+/// Keeps `router.lan` resolving on a package install.
+pub async fn heal_router_lan_record(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let uci_root = uci_root.as_ref();
+    if crate::adopt::read_install(uci_root).await?.mode != crate::adopt::MODE_APK {
+        return Ok(());
+    }
+    let lan = crate::profiles::read_lan_ip(uci_root).await;
+    let mut retries = 4;
+    loop {
+        let bytes = uciedit::read_all(uci_root, &["dhcp"]).await?;
+        let frozen = {
+            let arena = Arena::new();
+            let mut cfgs = bytes.parse(&arena)?;
+            if !assert_router_lan(&mut cfgs["dhcp"], &arena, lan) {
+                return Ok(());
+            }
+            cfgs.freeze()
+        };
+        match uciedit::write_all(uci_root, frozen).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(err) => return Err(err.into()),
+            Ok(()) => break,
+        }
+    }
+    crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("restart"))
+        .await?;
+    Ok(())
+}
 
 /// Reject any LAN IPv4 outside the RFC 1918 ranges the UI offers.
 ///
@@ -209,6 +275,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                 ErrorKind::MissingLanInterface,
             ));
         }
+        move_router_lan_record(&mut cfgs, address);
 
         // Detect network block change (first two octets differ)
         let block_changed = match old_address {
@@ -829,6 +896,35 @@ config interface 'guest'
                 ("br-lan.3".into(), Ipv4Addr::new(192, 168, 11, 1)),
             ]
         );
+    }
+
+    #[test]
+    fn router_lan_record_follows_the_lan_address() {
+        let arena = Arena::new();
+        let mut dhcp =
+            Config::parse_str(&arena, "config dnsmasq\n\toption domain 'lan'\n").unwrap();
+        assert!(assert_router_lan(
+            &mut dhcp,
+            &arena,
+            Ipv4Addr::new(192, 168, 1, 1)
+        ));
+        assert!(!assert_router_lan(
+            &mut dhcp,
+            &arena,
+            Ipv4Addr::new(192, 168, 1, 1)
+        ));
+        assert!(assert_router_lan(
+            &mut dhcp,
+            &arena,
+            Ipv4Addr::new(10, 0, 0, 1)
+        ));
+        let out = dhcp.dump_str();
+        assert!(out.contains("config domain startwrt_router_lan"), "{out}");
+        assert!(
+            out.contains("router.lan") && out.contains("10.0.0.1"),
+            "{out}"
+        );
+        assert!(!out.contains("192.168.1.1"), "{out}");
     }
 
     #[derive(Clone)]
