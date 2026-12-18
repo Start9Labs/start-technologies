@@ -63,9 +63,9 @@ fn has_main_adoption_rule(firewall: &Config<'_>) -> bool {
 
 fn owns_main_backhaul(cfgs: &Configs) -> bool {
     let network = &cfgs["network"];
-    interface_index(network, BACKHAUL_INTERFACE).is_some_and(|i| {
-        network.sections[i].option(MAIN_OWNER).as_deref() == Some("1")
-    }) || has_main_adoption_rule(&cfgs["firewall"])
+    interface_index(network, BACKHAUL_INTERFACE)
+        .is_some_and(|i| network.sections[i].option(MAIN_OWNER).as_deref() == Some("1"))
+        || has_main_adoption_rule(&cfgs["firewall"])
 }
 
 fn mark_main_interface(cfgs: &mut Configs) -> bool {
@@ -329,9 +329,9 @@ fn check_main_backhaul_names(cfgs: &Configs) -> Result<(), Error> {
                 .is_some_and(|n| reserved_sections.contains(&n.as_ref()))
                 || match s.ty().as_ref() {
                     "zone" => s.option("name").as_deref() == Some(BACKHAUL_ZONE),
-                    "rule" => s.option("name").is_some_and(|n| {
-                        n == ADOPTION_RULE || n.as_ref() == icmp_rule.as_str()
-                    }),
+                    "rule" => s
+                        .option("name")
+                        .is_some_and(|n| n == ADOPTION_RULE || n.as_ref() == icmp_rule.as_str()),
                     _ => false,
                 }
         });
@@ -484,7 +484,9 @@ config bridge-vlan
         )
         .await
         .unwrap();
-        tokio::fs::write(dir.path().join("firewall"), "").await.unwrap();
+        tokio::fs::write(dir.path().join("firewall"), "")
+            .await
+            .unwrap();
         tokio::fs::write(
             dir.path().join("startwrt"),
             "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",

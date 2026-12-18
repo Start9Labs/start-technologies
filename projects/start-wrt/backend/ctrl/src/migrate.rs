@@ -804,7 +804,10 @@ async fn reload_live_backhaul() -> Result<(), Error> {
         .arg("list")
         .invoke(ErrorKind::Network.into())
         .await?;
-    if !String::from_utf8_lossy(&objects).lines().any(|o| o == "network") {
+    if !String::from_utf8_lossy(&objects)
+        .lines()
+        .any(|o| o == "network")
+    {
         return Ok(());
     }
     for init in ["/etc/init.d/network", "/etc/init.d/firewall"] {
@@ -1213,9 +1216,8 @@ config bridge-vlan
             crate::adopt::stage_package(dir.path());
             write(&dir, "etc/config/network", SAVED_TRUNK);
             write(&dir, "etc/config/firewall", "");
-            let package = format!(
-                "{LEGACY_PROFILES}\nconfig install 'install'\n\toption mode 'apk'\n"
-            );
+            let package =
+                format!("{LEGACY_PROFILES}\nconfig install 'install'\n\toption mode 'apk'\n");
             write(&dir, "etc/config/startwrt", &package);
             run(dir.path()).await.unwrap();
             assert_eq!(record(&dir), prior);
