@@ -32,6 +32,7 @@ pub mod lan;
 pub mod lan_guard;
 pub mod logs;
 pub mod luci_proxy;
+pub(crate) mod management_access;
 pub mod migrate;
 pub mod peer;
 pub mod permissions;

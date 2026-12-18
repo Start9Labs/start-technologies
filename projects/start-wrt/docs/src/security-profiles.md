@@ -15,6 +15,8 @@ Behind the scenes, each Security Profile creates an isolated network environment
 
 You do not need to configure any of these individually. When you create a profile, StartWRT sets up all the underlying networking automatically.
 
+Only devices on the Admin profile can manage the router: open its web interface or connect over [SSH](ssh.md). Devices on other profiles still get addresses and DNS from the router and can use [automatic port forwarding](published-ports.md#automatic-port-forwarding) with permission. At the router's public address, they can reach hostname routes and Inbound VPNs; [published ports](published-ports.md#reaching-a-published-port-from-your-own-network) follow their own access rules.
+
 ## How Devices Get Profiles
 
 A device's Security Profile is determined by its **point of entry** — how it connects to the network:
