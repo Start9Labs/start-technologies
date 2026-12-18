@@ -40,7 +40,9 @@ pub fn main(args: VecDeque<OsString>) {
         }
         Some("sync-vpn-dns-view") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-            if let Err(e) = rt.block_on(crate::vpn_server::sync_vpn_dns_view("/etc/config")) {
+            if let Err(e) = rt.block_on(crate::vpn_server::sync_vpn_dns_view_at_boot(
+                std::path::Path::new("/"),
+            )) {
                 eprintln!("sync-vpn-dns-view failed: {e}");
                 std::process::exit(1);
             }

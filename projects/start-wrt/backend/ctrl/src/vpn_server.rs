@@ -1214,10 +1214,15 @@ fn is_nft_ifname(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-/// Writes the inbound VPN DNS view for the next fw4 load.
-/// The first load must include the view before peers can reach dnsmasq.
-pub(crate) async fn sync_vpn_dns_view(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    sync_vpn_dns_view_file(uci_root.as_ref(), Path::new(VPN_DNS_VIEW_PATH)).await?;
+/// Writes the inbound VPN DNS view for fw4's first load, which must carry it
+/// before peers can reach dnsmasq.
+/// Leaves a package install the user has not adopted untouched.
+pub(crate) async fn sync_vpn_dns_view_at_boot(root: &Path) -> Result<(), Error> {
+    if crate::adopt::awaits_adoption(root).await? {
+        return Ok(());
+    }
+    let include = root.join(VPN_DNS_VIEW_PATH.trim_start_matches('/'));
+    sync_vpn_dns_view_file(&root.join("etc/config"), &include).await?;
     Ok(())
 }
 
@@ -1229,7 +1234,7 @@ async fn sync_vpn_dns_view_file(uci_root: &Path, path: &Path) -> Result<bool, Er
 }
 
 pub(crate) async fn sync_vpn_dns_view_logged(uci_root: impl AsRef<Path>) {
-    if let Err(e) = sync_vpn_dns_view(uci_root).await {
+    if let Err(e) = sync_vpn_dns_view_file(uci_root.as_ref(), Path::new(VPN_DNS_VIEW_PATH)).await {
         tracing::warn!("Failed to update the inbound VPN DNS view: {e}");
     }
 }
@@ -4218,6 +4223,27 @@ config dhcp 'guest'
         assert_eq!(
             tokio::fs::read_to_string(&include).await.unwrap(),
             dns_view("192.168.102.1")
+        );
+    }
+
+    #[tokio::test]
+    async fn boot_dns_view_waits_for_adoption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let uci_root = root.join("etc/config");
+        std::fs::create_dir_all(&uci_root).unwrap();
+        setup_with_vpn_server(&uci_root);
+        crate::adopt::stage_package(root);
+        let include = root.join(VPN_DNS_VIEW_PATH.trim_start_matches('/'));
+
+        sync_vpn_dns_view_at_boot(root).await.unwrap();
+        assert!(!include.parent().unwrap().exists(), "unadopted");
+
+        crate::adopt::record_adopted(&uci_root).await.unwrap();
+        sync_vpn_dns_view_at_boot(root).await.unwrap();
+        assert_eq!(
+            tokio::fs::read_to_string(&include).await.unwrap(),
+            dns_view("192.168.101.1")
         );
     }
 
