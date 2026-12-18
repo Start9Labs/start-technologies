@@ -4,7 +4,7 @@ The rest of this guide is about making _a_ change: which construct to reach for,
 
 ## Branches
 
-A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` silently never builds a PR and never releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
+A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` gets neither automatic PR checks nor releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
 
 Ordinary work targets the base branch: cut a feature branch, open a pull request, merge, and let the branch be deleted.
 
@@ -147,7 +147,7 @@ Run a pull request's package on a StartOS server before merging when:
 
 Patch bumps, SDK bumps, and mechanical SDK adaptations that typecheck ride on CI unless one of those criteria applies.
 
-Test the pull request's CI-built `.s9pk` in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
+Test a `.s9pk` [built from the pull request's head](./project-structure.md#githubworkflows) in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
 
 Report what passed and what could not be exercised under **Verified / Untested**, including any checks from the PR body that remain untested. Request changes for a regression; report a failure that also occurs on the registry version as a separate package issue.
 
