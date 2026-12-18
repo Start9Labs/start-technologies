@@ -454,6 +454,9 @@ struct WanIpv4Response {
     mode: WanIpv4Mode,
     /// Actual assigned IP (from ubus/runtime), regardless of mode
     assigned_ip: Option<String>,
+    /// The IPv4 networks that the WAN is on, from its live and static addresses,
+    /// e.g. "192.168.8.0/24"
+    networks: Vec<String>,
     /// Whether the WAN port has link (from ubus `network.device` status). A failed read reports link.
     carrier: bool,
     /// Static/PPPoE config fields (populated when relevant)
@@ -2126,13 +2129,17 @@ about to save. Each added or moved `/24`:
 
 - stays inside the LAN network block; the LAN itself must be an RFC 1918
   selection (`InvalidRequest`);
+- overlaps no live or static WAN IPv4 network of `/24` or narrower
+  (`SubnetCollision`);
 - holds no other profile's `/24` (`SubnetCollision`);
 - leaves no DHCP reservation in the `/24` it moved off (`DhcpStaticHostsInSubnet`).
 
 Subnets the write leaves unchanged always pass, so an already conflicting
 configuration stays editable.
 
-A `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
+A `/24` inside a wider WAN network, or one that the WAN's network moves onto later, stays, and
+`profiles.wan-overlaps` reports it, as it does a static WAN address on a profile's
+`/24`. With
 standard profile routes and the default WAN metric, equal or wider WAN networks
 do not displace a profile's route. More-specific WAN routes retain precedence
 and can prevent devices in their range from reaching the router. An explicit

@@ -1563,7 +1563,7 @@ pub async fn set<C: CtrlContext>(
             vec![crate::lan::LAN_INTERFACE.to_string()]
         };
 
-        crate::subnets::check(&before, &cfgs)?;
+        crate::subnets::check(&before, &cfgs, ctx.wan_ipv4_networks())?;
 
         let ip_changed = old_state
             .as_ref()
@@ -1940,8 +1940,9 @@ pub async fn create<C: CtrlContext>(
             &profile,
             pre_allocated_interface.clone(),
         )
-        .and_then(|out| crate::subnets::check(&before, &cfgs).map(|()| out))
-        {
+        .and_then(|out| {
+            crate::subnets::check(&before, &cfgs, ctx.wan_ipv4_networks()).map(|()| out)
+        }) {
             Ok(out) => out,
             Err(e) => {
                 crate::activity::log(
