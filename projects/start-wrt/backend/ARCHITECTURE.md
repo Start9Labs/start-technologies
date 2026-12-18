@@ -39,7 +39,7 @@ pub trait CtrlContext: Context + Clone {
 - **`ServerContext`**: always reads `/etc/config/`, always reloads services. Holds `start-core`'s `RpcContinuations` for long-running operations and the auth state (enrolled keys, nonce cache). `ServerContext::default()` carries an in-memory auth state that enrolls nothing; only the daemon opens `/etc/startwrt/auth.db`. The daemon loads its separate server identity from `serverIdentityKey` in `/etc/startwrt/auth.db` through `start-core`'s instance-key loader; sysupgrade keeps that database. In-memory contexts generate an ephemeral server identity. The daemon-local setup flash gate is shared by typed RPC and legacy NDJSON. Its owned mutex guard stays with accepted work on start-core's `make_send` runtime; observer cancellation cannot release it or abort provisioning. Actual worker results supply typed terminals or legacy Complete/Error events. Shared blocking work participates in the daemon's existing 60-second runtime shutdown grace; forced termination or reboot can still interrupt writes. Optional immutable `SecureSession` provenance belongs to each context clone rather than the shared auth state.
 - **`CliContext`**: configurable root (`--config-root`), calls the daemon when needed. The identity at `~/.startwrt/id.key.pem` signs a fresh ephemeral-DH hello through the shared opaque signer before transport deadlines. Local tokens take precedence, restricted to loopback hosts; token and missing-key calls use the existing SessionClient's unpersisted proof identity without enrollment. Malformed keys fail closed. The ordinary HTTP client retains its network policy; an HTTP/1-only, nonredirecting upgrade client uses the shared encrypted transport. Login retry and command output stay in the CLI owner. The CLI's `system update` and the browser's update/log consumers use `rpcstream` over the encrypted RPC session; the CLI's `system logs-follow` retains its ordinary GUID response.
 
-The single binary `startwrt` uses `MultiExecutable` to dispatch by invocation name (`startwrt-ctrld`, `startwrt-cli`, `startwrt-fdl-reset`, or `startwrt-ntp-resolve`) or by its first argument. BusyBox passes the NTP peer's host and UDP port to `startwrt-ntp-resolve`.
+The single binary `startwrt` uses `MultiExecutable` to dispatch by invocation name (`startwrt-ctrld`, `startwrt-cli`, `startwrt-fdl-reset`, or `startwrt-ntp-resolve`) or by its first argument. The firmware image's BusyBox passes the NTP peer's host and UDP port to `startwrt-ntp-resolve`.
 
 ### CLI Arguments
 
@@ -299,7 +299,7 @@ Macro attributes:
 - `#[uci(default)]` — use `Default::default()` if option missing
 - `#[uci(default_value = expr)]` — custom default value
 - `#[uci(inpt)]` — use `inpt` parser instead of `FromStr`
-- `#[uci(accept_list)]` — a single-valued field also reads `list` lines of that name, as libuci does: its value is the last `option`, else the first item. A write replaces that value, keeps the items after it, and drops the lines it overrides
+- `#[uci(accept_list)]` — a single-valued field takes the last nonempty `option`, else the first `list` item. A write replaces that value and keeps later items
 - A `Vec` field also reads an `option` line of that name as its whitespace-separated words, the way OpenWrt's own scripts do
 
 Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-owned sections (`UciPreferences`, `UciWifiBlackout`, `UciProfile`, the VPN sections, …) are defined in `ctrl` beside their handlers. The sections in `openwrt.rs`:

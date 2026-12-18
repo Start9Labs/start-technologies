@@ -281,13 +281,10 @@ impl SubscriptionFollower {
     ) -> Result<Self, Error> {
         let mut watches = BTreeMap::new();
         for (id, request) in requests {
-            tokio::time::timeout(
-                Duration::from_secs(15),
-                socket.send(Message::Text(request.to_string().into())),
-            )
-            .await
-            .with_kind(ErrorKind::Network)?
-            .with_kind(ErrorKind::Network)?;
+            socket
+                .send(Message::Text(request.to_string().into()))
+                .await
+                .with_kind(ErrorKind::Network)?;
             watches.insert(id, WatchState::default());
         }
         let mut heartbeat = tokio::time::interval(Duration::from_secs(60));
@@ -326,8 +323,7 @@ impl SubscriptionFollower {
                             return Ok(subscription_event(state, message)?.map(|event| (id, event)));
                         }
                         Some(Message::Ping(_)) => {
-                            tokio::time::timeout(Duration::from_secs(15), self.socket.flush())
-                                .await.with_kind(ErrorKind::Network)?.with_kind(ErrorKind::Network)?;
+                            self.socket.flush().await.with_kind(ErrorKind::Network)?;
                         }
                         Some(Message::Binary(_)) => return Err(Error::new(eyre!("expected a JSON registry response"), ErrorKind::Network)),
                         Some(Message::Close(_)) | None => return Ok(None),
@@ -335,8 +331,7 @@ impl SubscriptionFollower {
                     }
                 }
                 _ = self.heartbeat.tick() => {
-                    tokio::time::timeout(Duration::from_secs(15), self.socket.send(Message::Ping(Default::default())))
-                        .await.with_kind(ErrorKind::Network)?.with_kind(ErrorKind::Network)?;
+                    self.socket.send(Message::Ping(Default::default())).await.with_kind(ErrorKind::Network)?;
                 }
                 _ = tokio::time::sleep_until(self.last_received + Duration::from_secs(120)) => {
                     return Err(Error::new(eyre!("registry heartbeat timed out"), ErrorKind::Network));
