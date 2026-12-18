@@ -13,7 +13,7 @@ my-service-startos/
 ├── .github/
 │   └── workflows/
 │       ├── build.yml          # PR checks; .s9pk build on dispatch
-│       ├── pr-retarget.yml    # CI rebuild when a PR's base changes
+│       ├── pr-retarget.yml    # Recheck when a PR's base changes
 │       ├── tagAndRelease.yml  # Version check, tag, and release on merge
 │       ├── release.yml        # Release on manual tag push
 │       └── syncNext.yml       # Carry the base branch onto `next` on merge
@@ -96,11 +96,12 @@ These files typically require minimal modification:
 
 ### .github/workflows/
 
-Every package should include five GitHub Actions workflows that delegate to the reusable CI workflows in this monorepo (`.github/workflows/`). The CI pipeline has two automatic stages, plus an optional manual path, a retarget build, and a branch-hygiene job:
+Every package should include five GitHub Actions workflows that delegate to the reusable CI workflows in this monorepo (`.github/workflows/`):
 
 ```
-PR opened/updated/marked ready ──> Build
-PR base changed ──> Retarget Build
+PR opened/updated/reopened ──> Source checks
+PR base changed ──> Source checks against the new base
+Manual build dispatch ──> Build ──> Downloadable .s9pk artifacts
 PR merged to master ──> Version check ──> Tag ──> Build ──> Release ──> Publish
                     └─> Sync next
 Manual tag push ──> Build ──> Release ──> Publish (bypasses version check)
@@ -144,10 +145,11 @@ jobs:
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-A PR builds no `.s9pk`; the package is built on merge, by **tagAndRelease.yml**. To install a
-PR's `.s9pk` first, dispatch the workflow on its branch (`gh workflow run build.yml --ref <branch>`,
-or **Run workflow** on the Actions tab) and download the run's artifacts. For a fork PR,
-check out its head and [build the package locally](./makefile.md).
+For a testable `.s9pk` before merging, dispatch **build.yml** on the PR's branch
+(`gh workflow run build.yml --ref <branch>`, or **Run workflow** on the Actions tab)
+and download the run's artifacts. For a fork PR, check out its head and
+[build the package locally](./makefile.md). After merge, **tagAndRelease.yml**
+builds the package when it releases a version.
 
 **pr-retarget.yml** -- re-runs the checks against a PR's new base:
 

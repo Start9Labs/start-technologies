@@ -4,7 +4,7 @@ The rest of this guide is about making _a_ change: which construct to reach for,
 
 ## Branches
 
-A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` silently never builds a PR and never releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
+A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` gets neither automatic PR checks nor releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
 
 Ordinary work targets the base branch: cut a feature branch, open a pull request, merge, and let the branch be deleted.
 
