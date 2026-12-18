@@ -12,10 +12,10 @@ use hickory_server::resolver::config::{
 use hickory_server::resolver::Resolver;
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
-use startos::util::Invoke;
 use uciedit::{read_all, Arena};
 
 use crate::dns::{get_system_dns_servers, serves_time_group, SMARTDNS_TIME_PORT};
+use crate::invoke::Invoke;
 use crate::prelude::*;
 
 const NTPD: &str = "/usr/sbin/ntpd";
@@ -50,9 +50,11 @@ trait Net {
 /// Whether the bootstrap completed a time sync.
 async fn bootstrap(uci_root: &Path, net: &impl Net) -> Result<bool, Error> {
     let names = eligible_peer_names(uci_root, net).await?;
-    let unresolved = futures::future::join_all(names.iter().map(|name| async move {
-        (!net.resolves(name).await).then_some(name.as_str())
-    }))
+    let unresolved = futures::future::join_all(
+        names
+            .iter()
+            .map(|name| async move { (!net.resolves(name).await).then_some(name.as_str()) }),
+    )
     .await
     .into_iter()
     .flatten()
@@ -104,7 +106,14 @@ impl Net for SystemNet {
 
     async fn active_peers(&self) -> Result<Vec<String>, Error> {
         let listing = tokio::process::Command::new("ubus")
-            .args(["-t", "2", "call", "service", "list", r#"{"name":"sysntpd"}"#])
+            .args([
+                "-t",
+                "2",
+                "call",
+                "service",
+                "list",
+                r#"{"name":"sysntpd"}"#,
+            ])
             .invoke(ErrorKind::Network.into())
             .await?;
         Ok(running_sysntpd_peers(&serde_json::from_slice(&listing)?))
