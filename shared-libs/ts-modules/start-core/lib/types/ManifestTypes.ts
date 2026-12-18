@@ -83,7 +83,7 @@ export type SDKManifest = {
       main: {
         source: {
           dockerBuild: {
-            dockerFile: '../Dockerfile',
+            dockerfile: '../Dockerfile',
             workdir: '.',
           },
         },
