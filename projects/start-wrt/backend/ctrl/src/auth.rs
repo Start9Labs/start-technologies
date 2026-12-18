@@ -698,7 +698,11 @@ pub async fn set_initial_password_impl(
     let password = decrypt_password(&ctx, password)?;
     set_initial_password(&ctx, Path::new(SHADOW_PATH), &password).await?;
 
-    if let Some(timezone) = timezone.filter(|_| !crate::adopt::is_guest()) {
+    if crate::adopt::is_guest() {
+        return Ok(());
+    }
+
+    if let Some(timezone) = timezone {
         let params = crate::system::SetTimezoneParams { timezone };
         if let Err(e) = crate::system::set_timezone(ctx, DeserializeStdin(params)).await {
             tracing::warn!("failed to set the setup timezone: {e}");
@@ -706,7 +710,7 @@ pub async fn set_initial_password_impl(
     }
 
     captive::ensure_captive_portal_state().await.map_err(|e| {
-        tracing::error!("failed to disable captive portal: {e}");
+        tracing::error!("failed to reconcile captive portal: {e}");
         e
     })?;
 

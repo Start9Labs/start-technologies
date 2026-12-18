@@ -307,6 +307,7 @@ pub(crate) fn admin_password_set_at(shadow: &Path) -> Result<bool, Error> {
 }
 
 /// In normal mode, the portal follows whether an admin password is configured.
+/// The caller must own DNS and forwarding.
 pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
     let password_set = is_admin_password_set()?;
