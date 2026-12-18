@@ -32,7 +32,7 @@ impl Servers {
         let provider = BoundProvider::new(config.interface.clone());
         let tls = tls_config()?;
         Ok(match &config.resolv_file {
-            None => Self::Fixed(upstreams(&config.servers, &provider, &tls)),
+            None => Self::Fixed(upstreams(&config.servers, &provider, &tls)?),
             Some(file) => Self::File {
                 file: file.clone(),
                 provider,
@@ -89,7 +89,10 @@ impl FileState {
         if addresses(&servers) == addresses(&self.servers) {
             return (self.upstreams.clone(), false);
         }
-        self.upstreams = upstreams(&servers, provider, tls);
+        self.upstreams = upstreams(&servers, provider, tls).unwrap_or_else(|e| {
+            warn!(path = %file.path.display(), "resolv file servers unusable: {e}");
+            Arc::new([])
+        });
         self.servers = servers;
         (self.upstreams.clone(), true)
     }
@@ -99,7 +102,7 @@ fn upstreams(
     servers: &[Server],
     provider: &BoundProvider,
     tls: &Arc<ClientConfig>,
-) -> Arc<[Upstream]> {
+) -> Result<Arc<[Upstream]>, Error> {
     servers
         .iter()
         .map(|server| Upstream::new(server.clone(), provider.clone(), tls.clone()))

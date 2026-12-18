@@ -152,22 +152,27 @@ export type DeviceStatus = z.output<typeof schemas.DeviceStatus>
 export type DeviceUpdateReqInput = z.input<typeof schemas.DeviceUpdateReq>
 export type DirGetArgsInput = z.input<typeof schemas.DirGetArgs>
 export type DiskState = z.output<typeof schemas.DiskState>
+export type DnsMethod = z.output<typeof schemas.DnsMethod>
+export type DnsMethodInput = z.input<typeof schemas.DnsMethod>
 export type DnsMode = z.output<typeof schemas.DnsMode>
 export type DnsModeInput = z.input<typeof schemas.DnsMode>
 
 /**
- * A single DNS server entry with protocol info.
- * `ssl: false` = plain UDP on port 53.
- * `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
+ * Anonymized DNSCrypt relays for a DNSCrypt server.
  */
-export type DnsServer = z.output<typeof schemas.DnsServer>
+export type DnsRelayMode = z.output<typeof schemas.DnsRelayMode>
 
 /**
- * A single DNS server entry with protocol info.
- * `ssl: false` = plain UDP on port 53.
- * `ssl: true`  = DNS-over-HTTPS via SmartDNS (`server-https`).
+ * Anonymized DNSCrypt relays for a DNSCrypt server.
  */
-export type DnsServerInput = z.input<typeof schemas.DnsServer>
+export type DnsRelayModeInput = z.input<typeof schemas.DnsRelayMode>
+export type DnsTransport = z.output<typeof schemas.DnsTransport>
+export type DnsTransportInput = z.input<typeof schemas.DnsTransport>
+
+/**
+ * One resolver or relay from a list.
+ */
+export type DnscryptPreset = z.output<typeof schemas.DnscryptPreset>
 export type EncryptedWireInput = z.input<typeof schemas.EncryptedWire>
 export type ExecReqInput = z.input<typeof schemas.ExecReq>
 export type ExecRes = z.output<typeof schemas.ExecRes>
@@ -198,9 +203,6 @@ export type LogEntry = z.output<typeof schemas.LogEntry>
 export type LogoutParamsInput = z.input<typeof schemas.LogoutParams>
 export type MacStrategy = z.output<typeof schemas.MacStrategy>
 export type MacStrategyInput = z.input<typeof schemas.MacStrategy>
-export type OutboundVpnCreateRequestInput = z.input<
-  typeof schemas.OutboundVpnCreateRequest
->
 export type OutboundVpnCreateResponse = z.output<
   typeof schemas.OutboundVpnCreateResponse
 >
@@ -211,9 +213,6 @@ export type OutboundVpnSetEnabledRequestInput = z.input<
   typeof schemas.OutboundVpnSetEnabledRequest
 >
 export type OutboundVpnStatus = z.output<typeof schemas.OutboundVpnStatus>
-export type OutboundVpnUpdateRequestInput = z.input<
-  typeof schemas.OutboundVpnUpdateRequest
->
 
 /**
  * Response from adding a peer
@@ -317,6 +316,17 @@ export type DataUsageReqInput = z.input<typeof schemas.DataUsageReq>
 export type Device = z.output<typeof schemas.Device>
 export type DiagnosticsCreateRes = z.output<typeof schemas.DiagnosticsCreateRes>
 export type DirEntry = z.output<typeof schemas.DirEntry>
+
+/**
+ * One upstream server of a DNS list.
+ */
+export type DnsListServer = z.output<typeof schemas.DnsListServer>
+
+/**
+ * One upstream server of a DNS list.
+ */
+export type DnsListServerInput = z.input<typeof schemas.DnsListServer>
+export type DnscryptPresets = z.output<typeof schemas.DnscryptPresets>
 export type EditArgsInput = z.input<typeof schemas.EditArgs>
 export type EthernetInfo = z.output<typeof schemas.EthernetInfo>
 
@@ -330,7 +340,6 @@ export type EthernetSetResult = z.output<typeof schemas.EthernetSetResult>
 export type FollowLogsRes = z.output<typeof schemas.FollowLogsRes>
 export type LoginParamsInput = z.input<typeof schemas.LoginParams>
 export type LogsResponse = z.output<typeof schemas.LogsResponse>
-export type OutboundVpn = z.output<typeof schemas.OutboundVpn>
 export type PasswordTypeInput = z.input<typeof schemas.PasswordType>
 export type PeerAddArgsInput = z.input<typeof schemas.PeerAddArgs>
 
@@ -345,7 +354,6 @@ export type ProfileDeleteRequestInput = z.input<
  * The reservations and published ports deleted with the profile.
  */
 export type ProfileDeleteResult = z.output<typeof schemas.ProfileDeleteResult>
-export type ProfileSetRequestInput = z.input<typeof schemas.ProfileSetRequest>
 
 /**
  * Progress state for a single phase or overall operation.
@@ -367,8 +375,6 @@ export type UciFileInput = z.input<typeof schemas.UciFile>
 export type VpnServer = z.output<typeof schemas.VpnServer>
 export type WanDdnsResponse = z.output<typeof schemas.WanDdnsResponse>
 export type WanDdnsSetRequestInput = z.input<typeof schemas.WanDdnsSetRequest>
-export type WanDnsResponse = z.output<typeof schemas.WanDnsResponse>
-export type WanDnsSetRequestInput = z.input<typeof schemas.WanDnsSetRequest>
 export type WanIpv4Response = z.output<typeof schemas.WanIpv4Response>
 export type WanIpv4SetRequestInput = z.input<typeof schemas.WanIpv4SetRequest>
 export type WanIpv6Response = z.output<typeof schemas.WanIpv6Response>
@@ -398,6 +404,16 @@ export type WifiSetResult = z.output<typeof schemas.WifiSetResult>
  */
 export type BlackoutSetRequestInput = z.input<typeof schemas.BlackoutSetRequest>
 export type ConfigCheck = z.output<typeof schemas.ConfigCheck>
+
+/**
+ * A profile's or VPN's own servers. Unset `enabled` keeps the servers unused.
+ */
+export type DnsList = z.output<typeof schemas.DnsList>
+
+/**
+ * A profile's or VPN's own servers. Unset `enabled` keeps the servers unused.
+ */
+export type DnsListInput = z.input<typeof schemas.DnsList>
 export type FlashParamsInput = z.input<typeof schemas.FlashParams>
 
 /**
@@ -424,10 +440,24 @@ export type SetInitialPasswordParamsInput = z.input<
  * Response containing all VPN servers
  */
 export type VpnServers = z.output<typeof schemas.VpnServers>
+
+/**
+ * The WAN DNS list. Servers are kept while the mode is `isp`.
+ */
+export type WanDnsResponse = z.output<typeof schemas.WanDnsResponse>
+export type WanDnsSetRequestInput = z.input<typeof schemas.WanDnsSetRequest>
 export type WifiRegulatory = z.output<typeof schemas.WifiRegulatory>
 
 /**
  * Snapshot of overall + per-phase progress, sent over WebSocket.
  */
 export type FullProgress = z.output<typeof schemas.FullProgress>
+export type OutboundVpn = z.output<typeof schemas.OutboundVpn>
+export type OutboundVpnCreateRequestInput = z.input<
+  typeof schemas.OutboundVpnCreateRequest
+>
+export type OutboundVpnUpdateRequestInput = z.input<
+  typeof schemas.OutboundVpnUpdateRequest
+>
+export type ProfileSetRequestInput = z.input<typeof schemas.ProfileSetRequest>
 export type Api = RpcSchemaTree<typeof schemas.Api>

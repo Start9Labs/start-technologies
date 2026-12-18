@@ -1,6 +1,6 @@
 # Backend Architecture
 
-Rust crates powering the StartWRT router daemon and CLI. Four crates: `ctrl` (RPC server + CLI), `uciedit` (UCI parser library), `uciedit_macros` (proc macros for typed UCI sections), `dnsfwd` (the per-profile DNS forwarder).
+Rust crates powering the StartWRT router daemon and CLI. Five crates: `ctrl` (RPC server + CLI), `uciedit` (UCI parser library), `uciedit_macros` (proc macros for typed UCI sections), `dnsfwd` (the per-profile DNS forwarder), and `dnscrypt` (a vendored DNSCrypt v2 client).
 
 ## Transport
 
@@ -215,7 +215,8 @@ Low-level UCI, file, and shell access. These are vestigial — all features now 
 | `http_redirect.rs`                | HTTP→HTTPS redirect on port 80 while 443 is published: a request layer keyed on the client's subnet and the dialed address                                                                                                                                   |
 | `ssh_keys.rs`                     | SSH public key CRUD (`/etc/dropbear/authorized_keys`)                                                                                                                                                                                                        |
 | `vpn_client.rs` / `vpn_server.rs` | WireGuard VPN management                                                                                                                                                                                                                                     |
-| `dns.rs`                          | DNS server configuration                                                                                                                                                                                                                                     |
+| `dns.rs`                          | Where each profile resolves, and the `startwrt-dnsfwd` instances and config files that serve the WAN list and profile overrides                                                                                                                              |
+| `dns_list.rs`                     | DNS lists: the WAN list's servers, query method and on/off state in `startwrt` (`dns_list` and `dns_server` sections), and their validation                                                                                                                  |
 | `dns_inject.rs`                   | RFC 2136 DNS UPDATE ingress: records published by permitted devices and inbound VPN peers, served through per-profile dnsmasq (`dns.injected-list`)                                                                                                          |
 | `activity.rs`                     | Activity logging via SQLite                                                                                                                                                                                                                                  |
 | `backup.rs` / `diagnostics.rs`    | Backup/restore and diagnostic bundles (via continuations)                                                                                                                                                                                                    |
@@ -311,31 +312,33 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 | **network**  | `NetworkInterface`, `NetworkDevice`, `NetworkBridgeVlan`, `NetworkRoute`, `NetworkRoute6`, `NetworkRule`, `NetworkRule6`, `NetworkGlobals` |
 | **wireless** | `WifiDevice`, `WifiInterface`, `WifiVlan`, `WifiStation`                                                                                   |
 | **dhcp**     | `Dhcp`, `DhcpHost`, `ProfileDnsmasq`                                                                                                       |
-| **startwrt** | `UciSystemDns` (the `system_dns` section)                                                                                                  |
+| **startwrt** | `UciSystemDns` (the `system_dns` section, read only by the migration to `dns_list`)                                                        |
 | **ddns**     | `DdnsService`                                                                                                                              |
 
 `NetworkVlanPort` (a plain struct) and `NetworkVlanPortTagging` (an enum) are not `TypedSection`s — they are used as fields within `NetworkBridgeVlan`.
 
 ## DNS forwarder (dnsfwd)
 
-`startwrt-dnsfwd <config.json>` answers DNS on one loopback address and fixed port over UDP and TCP. It forwards queries to the configured servers over plain DNS, DNS over TLS or DNS over HTTPS. It has no `start-core` dependency and builds in its own Cargo invocation to isolate the forwarder's dependency features from `startwrt`.
+`startwrt-dnsfwd <config.json>` answers DNS on one loopback address and fixed port over UDP and TCP. It forwards queries to the configured servers over plain DNS, DNS over TLS, DNS over HTTPS or DNSCrypt. It has no `start-core` dependency and builds in its own Cargo invocation to isolate the forwarder's dependency features from `startwrt`.
 
-| Module        | Holds                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `config.rs`   | The JSON config and its validation: listen address, optional interface, query method, servers or a resolv file    |
-| `listen.rs`   | The UDP and TCP listeners                                                                                         |
-| `lib.rs`      | `Forwarder::answer`: decodes a query, picks the answer, writes SERVFAIL, FORMERR and truncated replies itself     |
-| `cache.rs`    | Answers held for their TTL, keyed by question and the DO and CD bits                                              |
-| `servers.rs`  | The upstreams: fixed, or the plain servers of a resolv file, rebuilt when the file changes                        |
-| `methods.rs`  | `fastest` (every server at once), `in_order`, and `random` (a shuffled `in_order`), each with per-server timeouts |
-| `upstream.rs` | Hickory exchanges: UDP with TCP fallback for plain DNS, and one reusable connection per stream transport          |
-| `bind.rs`     | `BoundProvider`, the hickory `RuntimeProvider` that binds every upstream socket to the configured interface       |
+| Module        | Holds                                                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.rs`   | The JSON config and its validation: listen address, optional interface, query method, servers or a resolv file                         |
+| `listen.rs`   | The UDP and TCP listeners                                                                                                              |
+| `lib.rs`      | `Forwarder::answer`: decodes a query, picks the answer, writes SERVFAIL, FORMERR and truncated replies itself                          |
+| `cache.rs`    | Answers held for their TTL, keyed by question and the DO and CD bits                                                                   |
+| `servers.rs`  | The upstreams: fixed, or the plain servers of a resolv file, rebuilt when the file changes                                             |
+| `methods.rs`  | `fastest` (every server at once), `in_order`, and `random` (a shuffled `in_order`), each with per-server timeouts                      |
+| `upstream.rs` | Hickory exchanges: UDP with TCP fallback for plain DNS, and one reusable connection per stream transport; the vendored DNSCrypt client |
+| `bind.rs`     | `BoundProvider`, the hickory `RuntimeProvider` that binds every upstream socket to the configured interface                            |
 
 Queries retain their flags and EDNS options. Plain DNS caps the advertised upstream UDP payload to its receive buffer. Replies carry the client's ID. NOERROR and NXDOMAIN are final; any other answer, an error or a timeout moves on to the next server. When no server gives a final answer, the client gets the last answer received, else SERVFAIL. A configured interface is mandatory for every upstream socket; a failed bind prevents the query from going out on that socket.
 
 The forwarder caches up to 1000 answers for at most a day. A positive answer is kept for its lowest answer TTL, and a negative answer for its SOA's negative TTL (RFC 2308); answers without one, failures and truncated answers are not kept. A cached answer goes out with its TTLs reduced by the time held. Each instance has its own cache, which starts empty.
 
 With `resolv_file`, the servers are the `nameserver` lines of that file over plain DNS. The forwarder re-reads the file when its modification time or size changes and empties its cache when the servers change; until the file names a server, queries get SERVFAIL.
+
+`ctrl` writes one config file per instance into `/etc/startwrt-dnsfwd/`: `system` on `127.0.0.1:5300` for the WAN list, or for the ISP's resolvers in `/tmp/resolv.conf.d/resolv.conf.auto` when that list is empty, and `profile_<iface>` on `127.0.0.1:5300+VLAN` for a profile with its own servers or a VPN-routed profile, bound to the VPN. Each profile's dnsmasq relays to one of these instances, and the router's own dnsmasq relays to `system`, each with its own cache turned off, so every cached answer is one that the asker's own route fetched. `/etc/init.d/startwrt-dnsfwd` runs one procd instance per file, and its `reload` restarts the instances whose file changed. `dns.rs` writes the JSON with its own serde structs rather than depending on the crate, so the forwarder's TLS dependencies stay out of `startwrt`; change both sides together.
 
 ## Error Types
 
