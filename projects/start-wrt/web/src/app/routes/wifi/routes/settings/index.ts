@@ -119,7 +119,7 @@ const COUNTRY_CHANGE_MAX_WIDTH = 80
       <fieldset>
         <legend>{{ 'Frequency Range' | i18n }}</legend>
         @if (show24) {
-          <tui-textfield tuiChevron [stringify]="stringifyChannel">
+          <tui-textfield tuiChevron [stringify]="stringify24()">
             <label tuiLabel>{{ '2.4 GHz Channel' | i18n }}</label>
             <input
               tuiSelect
@@ -134,7 +134,7 @@ const COUNTRY_CHANGE_MAX_WIDTH = 80
           </tui-textfield>
         }
         @if (show5) {
-          <tui-textfield tuiChevron [stringify]="stringifyChannel">
+          <tui-textfield tuiChevron [stringify]="stringify5()">
             <label tuiLabel>{{ '5 GHz Channel' | i18n }}</label>
             <input
               tuiSelect
@@ -286,8 +286,8 @@ export default class WifiSettings {
     ),
   ])
 
-  protected readonly stringifyChannel = (c: string): string =>
-    this.i18n.transform(c)
+  protected readonly stringify24 = this.stringifyChannel('2g')
+  protected readonly stringify5 = this.stringifyChannel('5g')
 
   protected readonly channels24 = computed(() => this.channelOptions('2g'))
   protected readonly channels5 = computed(() => this.channelOptions('5g'))
@@ -391,6 +391,19 @@ export default class WifiSettings {
 
   private loadRegulatory(): void {
     this.api.wifiRegulatory().then(r => this.regulatory.set(r))
+  }
+
+  private stringifyChannel(band: string) {
+    return computed(() => {
+      const radio = Object.values(this.service.data()?.radios ?? {}).find(
+        r => r.band === band && r.enabled && r.channel === 'auto',
+      )
+      const auto = this.i18n.transform('Auto')
+      const label = radio?.operatingChannel
+        ? `${auto} (${radio.operatingChannel})`
+        : auto
+      return (c: string): string => (c === 'Auto' ? label : c)
+    })
   }
 
   private channelOptions(band: string): string[] {
