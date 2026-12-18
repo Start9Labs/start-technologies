@@ -52,6 +52,8 @@ struct SystemInfoResponse {
     theme: String,
     remote_access: String,
     timezone: String,
+    /// A StartWRT firmware image, which firmware updates and factory reset act on.
+    image_install: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -111,6 +113,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         theme: prefs.theme,
         remote_access: prefs.remote_access,
         timezone,
+        image_install: crate::adopt::is_image_install(),
     })
 }
 
@@ -118,6 +121,10 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
 pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
+    if !crate::adopt::is_image_install() {
+        return Ok(Vec::new());
+    }
+
     // Read registry URL from UCI config (fallback to default)
     let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
 
@@ -790,6 +797,16 @@ async fn wipe_overlay() -> Result<(), Error> {
 
 #[instrument(skip_all)]
 async fn factory_reset(_ctx: ServerContext) -> Result<(), Error> {
+    // The wipe would take a package install's StartWRT with it.
+    if !crate::adopt::is_image_install() {
+        return Err(Error::new(
+            eyre!(
+                "factory reset restores a StartWRT firmware image — on this router, reset \
+                 OpenWrt from LuCI or remove the package with `apk del startwrt`"
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     wipe_overlay().await?;
 
     // Spawn reboot after a short delay so the HTTP response can reach the client

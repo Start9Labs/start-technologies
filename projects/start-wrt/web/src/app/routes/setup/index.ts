@@ -8,6 +8,7 @@ import {
   ValidationErrors,
   Validators,
 } from '@angular/forms'
+import { Router } from '@angular/router'
 import { tuiMarkControlAsTouchedAndValidate } from '@taiga-ui/cdk'
 import {
   TuiButton,
@@ -172,6 +173,7 @@ export default class Setup {
   private readonly api = inject(ApiService)
   private readonly auth = inject(AuthService)
   private readonly i18n = inject(i18nPipe)
+  private readonly router = inject(Router)
 
   // A fresh router that hears a main router on its WAN port waits to be adopted;
   // the page says so and shows the code a board with no
@@ -213,7 +215,12 @@ export default class Setup {
         timezone: getBrowserTimezone(),
       })
       this.auth.initialized.set(true)
-      this.complete.set(true)
+      // A guest router serves this screen on router.lan already.
+      if (this.auth.guest()) {
+        this.router.navigate(['/'])
+      } else {
+        this.complete.set(true)
+      }
     } catch (e: any) {
       this.error.set(
         e?.message || this.i18n.transform('Failed to set password'),

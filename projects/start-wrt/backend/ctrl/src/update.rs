@@ -208,6 +208,13 @@ pub async fn update_system(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
+    if !crate::adopt::is_image_install() {
+        return Err(Error::other(
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
+        ));
+    }
+
     let in_flight = begin_update()?;
     let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
         if let Some(stream) = rpc_stream {
@@ -386,7 +393,7 @@ fn progress_until_done(
     )
 }
 
-// Must match `keep.d/startwrt` in `build/stage-files.sh`.
+// Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
 /// The marker's line asking the main router to then update its access points.

@@ -1,0 +1,36 @@
+/etc/ssl/certs/startwrt-ca.pem
+/etc/ssl/certs/startwrt-int.pem
+/etc/ssl/private/startwrt-ca.key
+/etc/ssl/private/startwrt-int.key
+/etc/startwrt/certs/
+/etc/nlbwmon/data/
+/etc/startwrt/pending-update
+/etc/startwrt/migrations
+/etc/startwrt/auth.db
+# Persistent device-identity cache (hostnames + DHCP fingerprints). Written
+# atomically (temp + rename), so a live `sysupgrade --create-backup` always
+# captures one complete JSON document.
+/etc/startwrt/device_names.json
+# dnsmasq dhcp-script hook (fingerprint capture). The daemon rewrites it every
+# boot regardless; keeping it just spares one dnsmasq reload after sysupgrade.
+/etc/startwrt/dhcp-fingerprint.sh
+# Per-device IPv6 address history (same atomic-write pattern) — the stability
+# evidence the ipv6_tracker's election needs across reboots — and the history
+# earlier releases kept under bare addresses, which a downgrade reads.
+/etc/startwrt/ipv6_addresses.json
+/etc/startwrt/ipv6_neighbors.json
+# A package install's copy of the router's pre-StartWRT configuration.
+/etc/startwrt/stock-config/
+# Router role. Absent, load_role() reads as a main router, so an access point
+# that updated would boot as a main router and start serving its own LAN.
+/etc/startwrt/role.json
+# A stickerless access point keeps the credential first shown at setup.
+/etc/startwrt/adoption-code.json
+# Adopted access points. The main router is the only holder of these records;
+# losing them orphans every access point from the authoritative side.
+/etc/startwrt/access-points.json
+# The main router's sync generation. Lost, it restarts at one and every access
+# point refuses the payload as older than what it applied.
+/etc/startwrt/sync.json
+# An access point's last applied payload, including its router-advertisement grants.
+/etc/startwrt/ap-payload.json
