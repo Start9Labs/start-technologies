@@ -1632,7 +1632,7 @@ async fn render_all(
         tokio::fs::write(&path, &content)
             .await
             .with_kind(ErrorKind::Filesystem)?;
-        signal_dnsmasq_instance(&format!("dns_{}", p.interface)).await;
+        signal_dnsmasq_instance(&crate::profiles::dnsmasq_section_name(&p.interface)).await;
         last.insert(p.interface.clone(), content);
     }
     // Profiles that vanished take their files with them.
@@ -1977,7 +1977,8 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, host)
     }
 
-    const DIVERT_RULES: &str = include_str!("../../nftables/13-startwrt-dns-update-divert.nft");
+    const DIVERT_RULES: &str =
+        include_str!("../../nftables/table-pre/13-startwrt-dns-update-divert.nft");
 
     #[test]
     fn divert_rules_leave_wan_arrivals_to_published_ports() {

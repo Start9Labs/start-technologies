@@ -1,0 +1,13 @@
+config system
+	option hostname 'flint2'
+	option timezone 'EST5EDT,M3.2.0,M11.1.0'
+	option zonename 'America/New_York'
+	option ttylogin '0'
+	option log_size '64'
+	option urandom_seed '0'
+
+config timeserver 'ntp'
+	option enabled '1'
+	option enable_server '0'
+	list server '0.openwrt.pool.ntp.org'
+	list server '1.openwrt.pool.ntp.org'
