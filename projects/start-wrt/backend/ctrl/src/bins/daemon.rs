@@ -246,9 +246,7 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
         tracing::error!("Failed to restart cron at boot: {e}");
     }
 
-    if let Err(e) = crate::captive::ensure_captive_portal_state().await {
-        tracing::error!("captive portal setup failed: {e}");
-    }
+    crate::captive::start_following_admin_password().await;
 
     // Follow the LAN neighbor table so IPv6 published-port rules track
     // device address changes (SLAAC devices renumber themselves). Runs for
