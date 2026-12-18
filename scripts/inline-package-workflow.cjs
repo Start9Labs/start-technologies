@@ -10,7 +10,7 @@ function expression(value) {
 
 function bindExpression(source, inputs, secrets, jobIds) {
   return source.replace(
-    /'(?:[^']|'')*'|\b(inputs|secrets|needs)\.([\w-]+)/g,
+    /'(?:[^']|'')*'|(?<![\w.-])(inputs|secrets|needs)\.([\w-]+)/g,
     (reference, context, name) => {
       if (context === 'inputs') return `(${expression(inputs[name])})`
       if (context === 'secrets') return `(${expression(secrets[name])})`
@@ -54,9 +54,10 @@ function inlinePackageWorkflow(caller, readWorkflow) {
 
   function expand(call, prefix) {
     const workflow = readWorkflow(call.uses)
-    const unsupported = Object.keys(workflow).filter(
-      key => !inlinedWorkflowKeys.has(key),
-    )
+    const unsupported = [
+      ...Object.keys(workflow).filter(key => !inlinedWorkflowKeys.has(key)),
+      ...(call.secrets === 'inherit' ? ['secrets: inherit'] : []),
+    ]
     if (unsupported.length) {
       throw new Error(`Cannot inline ${call.uses}: ${unsupported.join(', ')}`)
     }

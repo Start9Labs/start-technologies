@@ -9,7 +9,10 @@ const yaml = require('js-yaml')
 const {
   inlinePackageWorkflow,
 } = require('../../../scripts/inline-package-workflow.cjs')
-const { generate } = require('../../../scripts/generate-forgejo-workflows.cjs')
+const {
+  generate,
+  mapRetargetsToGitea,
+} = require('../../../scripts/generate-forgejo-workflows.cjs')
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const outputs = await generate(root)
 const directory = 'projects/start-sdk/docs/gitea-workflows'
@@ -271,5 +274,65 @@ test('inlining rejects a called workflow key it cannot carry', () => {
         () => ({ on: { workflow_call: {} }, defaults: {}, jobs: {} }),
       ),
     /Cannot inline shared: defaults/,
+  )
+  assert.throws(
+    () =>
+      inlinePackageWorkflow(
+        {
+          on: { push: null },
+          jobs: { package: { uses: 'shared', secrets: 'inherit' } },
+        },
+        () => ({ on: { workflow_call: {} }, jobs: {} }),
+      ),
+    /Cannot inline shared: secrets: inherit/,
+  )
+})
+
+test('inlining binds only top-level inputs, secrets and needs references', () => {
+  const result = inlinePackageWorkflow(
+    {
+      on: { workflow_dispatch: null },
+      jobs: { package: { uses: 'shared', with: { MODE: 'full' } } },
+    },
+    () => ({
+      on: { workflow_call: { inputs: { MODE: { type: 'string' } } } },
+      jobs: {
+        check: {
+          'runs-on': 'ubuntu-latest',
+          steps: [
+            {
+              run: '${{ inputs.MODE }}|${{ github.event.inputs.MODE }}|${{ steps.check-inputs.outputs.MODE }}|${{ steps.read-secrets.outputs.key }}',
+            },
+          ],
+        },
+      },
+    }),
+  )
+  assert.equal(
+    result.jobs.package_check.steps[0].run,
+    "${{ ('full') }}|${{ github.event.inputs.MODE }}|${{ steps.check-inputs.outputs.MODE }}|${{ steps.read-secrets.outputs.key }}",
+  )
+})
+
+test('Gitea retarget mapping reads changes.ref and refuses changes.base fields', () => {
+  assert.deepEqual(
+    mapRetargetsToGitea({
+      name: 'Retarget Build',
+      jobs: { check: { if: 'github.event.changes.base' } },
+    }),
+    {
+      name: 'Retarget Build',
+      jobs: { check: { if: 'github.event.changes.ref' } },
+    },
+  )
+  assert.throws(
+    () =>
+      mapRetargetsToGitea({
+        name: 'Retarget Build',
+        jobs: {
+          check: { if: "github.event.changes.base.ref.from == 'master'" },
+        },
+      }),
+    /Retarget Build: Gitea sends no changes\.base fields/,
   )
 })
