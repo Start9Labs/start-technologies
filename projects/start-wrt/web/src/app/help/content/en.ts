@@ -327,7 +327,11 @@ Limit who can connect by specifying an IP address or CIDR range. Use "Any" to al
 
 ### Endpoints
 
-The public addresses where this port can be reached. IPv4 endpoints use NAT to forward traffic, while IPv6 opens the firewall directly to the device.`,
+The public addresses where this port can be reached. IPv4 endpoints use NAT to forward traffic, while IPv6 opens the firewall directly to the device.
+
+### Automatic
+
+Opened by trusted devices themselves via UPnP or PCP. These forwards renew automatically and expire when the device stops using them.`,
   '/published-ports/dialog': `## Published Ports
 
 Make selected ports on a device reachable from the internet. Traffic from the internet on the specified port will be forwarded to the selected device.

@@ -43,12 +43,6 @@ import { confirmVpnExposedPort } from 'src/app/services/vpn-exposed-port'
       <header tuiHeader="h6">
         <hgroup tuiTitle>
           <h3>{{ 'Automatic' | i18n }}</h3>
-          <p tuiSubtitle>
-            {{
-              'Opened by trusted devices themselves via UPnP or PCP. These forwards renew automatically and expire when the device stops using them.'
-                | i18n
-            }}
-          </p>
         </hgroup>
       </header>
       <table

@@ -488,7 +488,6 @@ export default {
   531: 'IPv6 ne peut pas être réservée — la règle suit l’adresse IPv6 actuelle de l’appareil',
   533: 'Désactivation impossible : des règles de ports publiés utilisent des adresses IPv6 d’appareils',
   534: 'Automatique',
-  535: 'Ouverts par les appareils de confiance eux-mêmes via UPnP ou PCP. Ces redirections se renouvellent automatiquement et expirent lorsque l’appareil cesse de les utiliser.',
   536: 'Port public',
   537: 'Expire',
   538: 'Autoriser la redirection automatique de ports',
