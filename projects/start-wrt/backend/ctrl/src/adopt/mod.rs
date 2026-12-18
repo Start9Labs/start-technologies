@@ -906,7 +906,13 @@ async fn take_over(
         report.reload.dnsmasq = true;
         report.reload.odhcpd = true;
     }
-    prepare_firewall(Path::new("/"), uci_root, pending_includes, &mut report.reload).await?;
+    prepare_firewall(
+        Path::new("/"),
+        uci_root,
+        pending_includes,
+        &mut report.reload,
+    )
+    .await?;
     reload_services(report).await?;
     migrated?;
     establish_policy(uci_root).await?;

@@ -1221,7 +1221,9 @@ pub(crate) async fn sync_vpn_dns_view_at_boot(root: &Path) -> Result<(), Error> 
     if crate::adopt::awaits_adoption(root).await? {
         return Ok(());
     }
-    sync_vpn_dns_view(&root.join("etc/config"), root).await.map(drop)
+    sync_vpn_dns_view(&root.join("etc/config"), root)
+        .await
+        .map(drop)
 }
 
 /// Writes the inbound VPN DNS view for the next fw4 load. Returns whether it wrote.
@@ -4221,7 +4223,11 @@ config dhcp 'guest'
 
         let network = uci_root.join("network");
         let current = std::fs::read_to_string(&network).unwrap();
-        std::fs::write(&network, current.replace("'192.168.101.1'", "'192.168.102.1'")).unwrap();
+        std::fs::write(
+            &network,
+            current.replace("'192.168.101.1'", "'192.168.102.1'"),
+        )
+        .unwrap();
         assert!(sync_vpn_dns_view(&uci_root, root).await.unwrap());
         assert_eq!(
             tokio::fs::read_to_string(&include).await.unwrap(),
