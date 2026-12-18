@@ -100,7 +100,7 @@ import {
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
-import { configDnsServers, configHasIpv4 } from 'src/app/routes/outbound/utils'
+import { readWireGuardDraft } from 'src/app/routes/outbound/wireguard-config'
 import { plainServers, tunnelList } from 'src/app/utils/dns'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
@@ -879,6 +879,7 @@ export class MockApiService extends ApiService {
       wan_access: 'ALL',
       access_to_new_profiles: true,
       owns_lan: true,
+      upstream_exemptions: [],
       dns_source: 'vpn',
       dns: NO_DNS,
     },
@@ -911,6 +912,7 @@ export class MockApiService extends ApiService {
           ...plainServers(['1.0.0.3']),
         ],
       },
+      upstream_exemptions: [],
       dns_source: 'custom',
     },
     {
@@ -923,6 +925,7 @@ export class MockApiService extends ApiService {
       wan_access: { blacklist: ['192.0.2.0/24', '198.51.100.0/24'] },
       access_to_new_profiles: false,
       owns_lan: false,
+      upstream_exemptions: [],
       dns_source: 'vpn',
       dns: NO_DNS,
     },
@@ -936,6 +939,7 @@ export class MockApiService extends ApiService {
       wan_access: { whitelist: ['1.1.1.1', '8.8.8.8', '9.9.9.9'] },
       access_to_new_profiles: false,
       owns_lan: false,
+      upstream_exemptions: [],
       dns_source: 'system',
       dns: NO_DNS,
     },
@@ -1029,6 +1033,7 @@ export class MockApiService extends ApiService {
         params.outbound,
         params.dns && fullList(params.dns),
       ),
+      upstream_exemptions: params.upstream_exemptions ?? [],
     }
 
     const newId = {
@@ -1720,6 +1725,7 @@ export class MockApiService extends ApiService {
   private mockWanIpv4: WanIpv4Response = {
     mode: 'dhcp',
     assigned_ip: '203.0.113.45',
+    networks: ['203.0.113.0/24'],
     carrier: true,
     address: null,
     netmask: null,
@@ -1745,6 +1751,12 @@ export class MockApiService extends ApiService {
           : params.mode === 'dhcp'
             ? '203.0.113.45'
             : (params.address ?? null),
+      networks:
+        params.mode === 'dhcp'
+          ? ['203.0.113.0/24']
+          : params.address
+            ? [`${params.address.split('.').slice(0, 3).join('.')}.0/24`]
+            : [],
       address: params.address ?? null,
       netmask: params.netmask ?? null,
       gateway: params.gateway ?? null,
@@ -2327,6 +2339,7 @@ export class MockApiService extends ApiService {
     const configMtu = Number(
       /(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2],
     )
+    const draft = readWireGuardDraft(params.config)
     this.mockVpnClients = [
       ...this.mockVpnClients,
       {
@@ -2335,14 +2348,14 @@ export class MockApiService extends ApiService {
         target: params.target,
         enabled: true,
         used_by: [],
-        supports_ipv4: configHasIpv4(params.config),
-        supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
+        supports_ipv4: draft?.hasIpv4 ?? false,
+        supports_ipv6: draft?.hasIpv6 ?? false,
         mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
         dns: params.dns
           ? fullList(params.dns)
           : tunnelList(
-              plainServers(configDnsServers(params.config)),
-              configHasIpv4(params.config),
+              plainServers(draft?.dnsServers ?? []),
+              draft?.hasIpv4 ?? false,
             ),
         status: 'idle',
         last_handshake_secs: null,

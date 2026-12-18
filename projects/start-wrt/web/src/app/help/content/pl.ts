@@ -212,9 +212,11 @@ Klienci VPN tworzą wychodzące połączenie z serwerem VPN, umożliwiając urz�
 
 Jasna i opisowa nazwa połączenia VPN, taka jak „Mullvad Szwecja” lub „Praca VPN”, aby łatwo odróżnić je od innych połączeń.
 
-### Plik konfiguracyjny
+### Konfiguracja WireGuard
 
-Prześlij plik **.conf** WireGuard od swojego dostawcy VPN. Plik ten zawiera adres serwera, klucze i ustawienia połączenia potrzebne do nawiązania tunelu. Większość dostawców (Mullvad, ProtonVPN, IVPN itp.) udostępnia pliki konfiguracyjne WireGuard do pobrania ze swojej witryny lub aplikacji.
+Wklej konfigurację WireGuard od swojego dostawcy VPN lub upuść jej plik **.conf** w oknie dialogowym. Konfigurację możesz edytować przed dodaniem VPN. Konfiguracja zawiera adres serwera, klucze i ustawienia połączenia potrzebne do nawiązania tunelu. Większość dostawców (Mullvad, ProtonVPN, IVPN itp.) udostępnia pliki konfiguracyjne WireGuard do pobrania ze swojej witryny lub aplikacji.
+
+Gdy **AllowedIPs** konfiguracji pomijają część internetu, okno dialogowe ostrzega, że profile kierowane przez ten VPN nie mogą dotrzeć do reszty internetu. **Pozwól osiągnąć każdy adres przez ten VPN** ustawia **AllowedIPs** na \`0.0.0.0/0\` i \`::/0\`, zachowując tylko te rodziny adresów, dla których tunel ma adres. Odznaczenie pola przywraca pierwotne **AllowedIPs**.
 
 ### Łączy się przez
 
@@ -281,6 +283,8 @@ Gdy dostęp LAN jest ustawiony na „Biała lista”, włączenie tej opcji przy
 ### Routing wychodzący
 
 Wybierz, jak ruch z tego profilu dociera do internetu. Wybierz „Bezpośredni” dla normalnego dostępu do internetu lub „VPN”, aby kierować cały ruch profilu przez jednego z Twoich klientów VPN.
+
+Gdy wybrano „VPN”, opcja **Wyłącz następujące podsieci z kierowania przez VPN** pozwala urządzeniom tego profilu docierać do sieci prywatnych przez WAN zamiast przez tunel, na przykład do nadrzędnego routera, modemu lub serwera w nadrzędnej sieci. Gdy WAN jest w prywatnej sieci IPv4, ta sieć jest pierwsza na liście. **Dodaj podsieć** dodaje kolejną sieć, na przykład za nadrzędnym routerem, a sieć z listy można zawęzić, na przykład do pojedynczego adresu 192.168.8.1/32. Wyłączyć można tylko prywatne sieci IPv4 (10.0.0.0/8, 172.16.0.0/12 i 192.168.0.0/16) oraz, gdy profil ma IPv6, unikalne lokalne sieci IPv6 (fc00::/7). Ruch do wyłączonej sieci wychodzi poza tunelem, więc kill switch VPN go nie obejmuje.
 
 ### Dostęp WAN
 

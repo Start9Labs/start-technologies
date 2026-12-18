@@ -2897,6 +2897,10 @@ export const WanIpv4Response: z.ZodObject<{
   mode: typeof WanIpv4Mode
   assigned_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
+   * The IPv4 networks that the WAN is on, from its live and static addresses.
+   */
+  networks: z.ZodArray<z.ZodString>
+  /**
    * Whether the WAN port has link. A failed read reports link.
    */
   carrier: z.ZodBoolean
@@ -2912,6 +2916,13 @@ export const WanIpv4Response: z.ZodObject<{
     .string()
     .nullable()
     .default(() => null),
+  /**
+   * The IPv4 networks that the WAN is on, from its live and static addresses.
+   */
+  networks: z.array(z.string()).meta({
+    description:
+      'The IPv4 networks that the WAN is on, from its live and static addresses.',
+  }),
   /**
    * Whether the WAN port has link. A failed read reports link.
    */
@@ -3615,6 +3626,10 @@ export const ProfileSetRequest: z.ZodIntersection<
       dns_source: z.ZodDefault<z.ZodString>
       access_to_new_profiles: z.ZodBoolean
       owns_lan: z.ZodBoolean
+      /**
+       * Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.
+       */
+      upstream_exemptions: z.ZodDefault<z.ZodArray<z.ZodString>>
     }>,
     typeof ProfileIdOpt
   >
@@ -3640,6 +3655,16 @@ export const ProfileSetRequest: z.ZodIntersection<
         dns_source: z.string().default(() => ''),
         access_to_new_profiles: z.boolean(),
         owns_lan: z.boolean(),
+        /**
+         * Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.
+         */
+        upstream_exemptions: z
+          .array(z.string())
+          .default(() => [])
+          .meta({
+            description:
+              'Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.',
+          }),
       }),
       ProfileIdOpt,
     ),
@@ -4087,6 +4112,16 @@ export const Api = {
                   dns_source: z.string().default(() => ''),
                   access_to_new_profiles: z.boolean(),
                   owns_lan: z.boolean(),
+                  /**
+                   * Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.
+                   */
+                  upstream_exemptions: z
+                    .array(z.string())
+                    .default(() => [])
+                    .meta({
+                      description:
+                        'Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.',
+                    }),
                 }),
                 ProfileIdOpt,
               )
@@ -4150,6 +4185,16 @@ export const Api = {
               dns_source: z.string().default(() => ''),
               access_to_new_profiles: z.boolean(),
               owns_lan: z.boolean(),
+              /**
+               * Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.
+               */
+              upstream_exemptions: z
+                .array(z.string())
+                .default(() => [])
+                .meta({
+                  description:
+                    'Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.',
+                }),
             }),
             ProfileId,
           ),

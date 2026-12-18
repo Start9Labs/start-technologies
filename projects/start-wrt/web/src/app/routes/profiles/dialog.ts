@@ -2,6 +2,8 @@ import { Component, computed, effect, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import {
   AbstractControl,
+  FormControl,
+  FormGroup,
   FormsModule,
   NonNullableFormBuilder,
   ReactiveFormsModule,
@@ -61,13 +63,23 @@ import {
   INHERIT_MODES,
   toDnsList,
 } from 'src/app/utils/dns'
-import { CustomValidators } from 'src/app/utils/validators'
+import {
+  CustomValidators,
+  isPrivateIpv4Network,
+} from 'src/app/utils/validators'
 
 export interface ProfileDialogData {
   existing?: SecurityProfile
   otherProfiles: SecurityProfile[]
-  outboundVpns: Array<{ interface: string; label: string }>
+  outboundVpns: Array<{
+    interface: string
+    label: string
+    supportsIpv6: boolean
+  }>
   usedSubnets: number[]
+  upstreamSubnets: number[]
+  wanNetworks: string[]
+  lanIpv6: boolean
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
   scheduleWindows?: ScheduleWindow[]
@@ -82,6 +94,7 @@ export interface ProfileDialogResult {
   access_to_new_profiles: boolean
   owns_lan: boolean
   dns: DnsListValue
+  upstream_exemptions: string[]
   schedule_windows: ScheduleWindow[]
 }
 
@@ -231,6 +244,51 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
                   }
                 </tui-data-list>
               </tui-textfield>
+              <label tuiLabel>
+                <input type="checkbox" tuiCheckbox formControlName="exempt" />
+                {{
+                  'Exempt the following subnets from being routed through the VPN'
+                    | i18n
+                }}
+              </label>
+              @if (exempt()) {
+                <ng-container formArrayName="exemptions">
+                  @for (
+                    control of form.controls.exemptions.controls;
+                    track control;
+                    let i = $index
+                  ) {
+                    <tui-textfield>
+                      <label tuiLabel>{{ 'Network' | i18n }}</label>
+                      <input
+                        tuiInput
+                        [formControlName]="i"
+                        placeholder="192.168.8.0/24"
+                      />
+                      <button
+                        tuiIconButton
+                        type="button"
+                        iconStart="@tui.trash"
+                        size="s"
+                        (click)="form.controls.exemptions.removeAt(i)"
+                      >
+                        {{ 'Remove' | i18n }}
+                      </button>
+                    </tui-textfield>
+                    <tui-error [formControlName]="i" />
+                  }
+                </ng-container>
+                <button
+                  tuiButton
+                  appearance="secondary"
+                  size="s"
+                  type="button"
+                  iconStart="@tui.plus"
+                  (click)="addExemption()"
+                >
+                  {{ 'Add subnet' | i18n }}
+                </button>
+              }
             }
           </tui-elastic-container>
           <fieldset>
@@ -329,6 +387,11 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
       ipv4: 'Enter a valid IPv4 address',
       duplicateName: 'A profile with this name already exists',
       duplicateSubnet: 'This subnet is already in use by another profile',
+      upstreamSubnet:
+        'This subnet is already in use by the upstream WAN network',
+      upstreamNetwork: 'Enter a private IPv4 network, such as 192.168.8.0/24',
+      upstreamNetwork6:
+        'Enter a private IPv4 network or an IPv6 unique local network, such as fd00::/64',
       subnetLocked:
         'Cannot change subnet while devices have static IP reservations in this subnet',
       ipv4List:
@@ -372,6 +435,7 @@ class AddProfile {
   private readonly builder = inject(NonNullableFormBuilder)
   private readonly existing = this.context.data.existing
   private readonly usedSubnets = this.context.data.usedSubnets
+  private readonly upstreamSubnets = this.context.data.upstreamSubnets
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
   protected readonly tab = signal(0)
@@ -398,6 +462,7 @@ class AddProfile {
         Validators.min(0),
         Validators.max(254),
         CustomValidators.duplicateSubnet(this.usedSubnets),
+        CustomValidators.upstreamSubnet(this.upstreamSubnets),
       ],
     ],
     outboundType: [this.getOutboundType()],
@@ -408,6 +473,8 @@ class AddProfile {
     wanAccessType: [this.getWanAccessType()],
     wanAccessList: [this.getWanAccessList(), CustomValidators.ipv4List()],
     accessToNewProfiles: [this.existing?.access_to_new_profiles || false],
+    exempt: [!!this.existing?.upstream_exemptions.length],
+    exemptions: this.builder.array(this.buildExemptions()),
   })
 
   protected readonly multi = signal(
@@ -438,6 +505,22 @@ class AddProfile {
   )
 
   protected readonly dnsModes = INHERIT_MODES
+
+  protected readonly exempt = toSignal(this.form.controls.exempt.valueChanges, {
+    initialValue: this.form.controls.exempt.value,
+  })
+
+  private readonly outboundVpn = toSignal(
+    this.form.controls.outboundVpn.valueChanges,
+    { initialValue: this.form.controls.outboundVpn.value },
+  )
+
+  private readonly ipv6Served = computed(
+    (): boolean =>
+      this.context.data.lanIpv6 &&
+      !!this.outboundVpns.find(v => v.interface === this.outboundVpn())
+        ?.supportsIpv6,
+  )
 
   constructor() {
     // Lock the subnet if devices in it have static IP reservations
@@ -470,6 +553,22 @@ class AddProfile {
       group.updateValueAndValidity()
     })
 
+    effect(() => {
+      const exemptions = this.form.controls.exemptions
+      if (this.outboundType() === 'vpn' && this.exempt()) {
+        exemptions.enable()
+      } else {
+        exemptions.disable()
+      }
+    })
+
+    effect(() => {
+      this.ipv6Served()
+      this.form.controls.exemptions.controls.forEach(control =>
+        control.updateValueAndValidity(),
+      )
+    })
+
     // Require at least one entry when WAN access is whitelisted/blacklisted
     effect(() => {
       const type = this.wanAccessType()
@@ -481,6 +580,24 @@ class AddProfile {
       )
       control.updateValueAndValidity()
     })
+  }
+
+  private exemption(network: string): FormControl<string> {
+    return this.builder.control(network, {
+      validators: CustomValidators.upstreamNetwork(() => this.ipv6Served()),
+    })
+  }
+
+  private buildExemptions(): FormControl<string>[] {
+    const saved = this.existing?.upstream_exemptions ?? []
+    const networks = saved.length
+      ? saved
+      : this.context.data.wanNetworks.filter(isPrivateIpv4Network)
+    return networks.map(network => this.exemption(network))
+  }
+
+  protected addExemption() {
+    this.form.controls.exemptions.push(this.exemption(''))
   }
 
   protected readonly outboundTypeOptions = ['direct', 'vpn'] as const
@@ -535,7 +652,8 @@ class AddProfile {
       return parseInt(this.existing.gateway_ip.split('.')[2], 10)
     }
     for (let i = 1; i <= 254; i++) {
-      if (!this.usedSubnets.includes(i)) return i
+      if (!this.usedSubnets.includes(i) && !this.upstreamSubnets.includes(i))
+        return i
     }
     return 1
   }
@@ -677,6 +795,9 @@ class AddProfile {
           (typeof lan_access !== 'string' && val.accessToNewProfiles),
         owns_lan: this.existing?.owns_lan || false,
         dns: toDnsList(this.form.controls.dns.getRawValue()),
+        upstream_exemptions: this.form.controls.exemptions.enabled
+          ? val.exemptions.map(network => network.trim()).filter(Boolean)
+          : [],
         schedule_windows: this.scheduleWindows(),
       })
     }

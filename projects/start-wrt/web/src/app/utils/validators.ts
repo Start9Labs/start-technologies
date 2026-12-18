@@ -107,6 +107,21 @@ export class CustomValidators {
     }
   }
 
+  static upstreamSubnet(upstream: number[]): ValidatorFn {
+    return (control: AbstractControl): ValidationErrors | null =>
+      upstream.includes(control.value) ? { upstreamSubnet: true } : null
+  }
+
+  static upstreamNetwork(allowIpv6: () => boolean): ValidatorFn {
+    return ({ value }: AbstractControl): ValidationErrors | null => {
+      if (!value?.trim() || isPrivateIpv4Network(value)) return null
+      if (allowIpv6()) {
+        return isUniqueLocalNetwork(value) ? null : { upstreamNetwork6: true }
+      }
+      return { upstreamNetwork: true }
+    }
+  }
+
   static duplicateName(existing: string[]): ValidatorFn {
     const names = new Set(existing.map(n => n.trim().toLowerCase()))
     return (control: AbstractControl): ValidationErrors | null => {
@@ -164,6 +179,56 @@ export class CustomValidators {
       return null
     }
   }
+}
+
+/** Third octets of the `/24`s in a `/16` block that overlap a `/24` or narrower network. */
+export function overlappingSubnets(
+  networks: readonly string[],
+  [first, second]: readonly [number, number],
+): number[] {
+  const parsed = networks.flatMap(network => {
+    const [address = '', length = '32'] = network.split('/')
+    if (!isValidIpv4(address) || !(Number(length) >= 24)) return []
+    const mask = 0xffffff00
+    return [{ base: (toInt(address) & mask) >>> 0, mask }]
+  })
+  return Array.from({ length: 255 }, (_, third) => third).filter(third =>
+    parsed.some(
+      ({ base, mask }) =>
+        (toInt(`${first}.${second}.${third}.0`) & mask) >>> 0 === base,
+    ),
+  )
+}
+
+/** An RFC 1918 network or address, such as `192.168.8.0/24`. */
+export function isPrivateIpv4Network(network: string): boolean {
+  const [address = '', length = '32', ...rest] = network.trim().split('/')
+  const prefix = Number(length)
+  if (rest.length || !isValidIpv4(address) || !/^\d+$/.test(length))
+    return false
+  if (prefix > 32) return false
+  const [a, b] = address.split('.').map(Number)
+  return (
+    (a === 10 && prefix >= 8) ||
+    (a === 172 && b! >= 16 && b! <= 31 && prefix >= 12) ||
+    (a === 192 && b === 168 && prefix >= 16)
+  )
+}
+
+function isUniqueLocalNetwork(network: string): boolean {
+  const [address = '', length = '128', ...rest] = network.trim().split('/')
+  return (
+    !rest.length &&
+    /^\d+$/.test(length) &&
+    Number(length) >= 7 &&
+    Number(length) <= 128 &&
+    /^f[cd][0-9a-f]{0,2}:[0-9a-f:]*$/i.test(address) &&
+    address.split('::').length <= 2
+  )
+}
+
+function toInt(ip: string): number {
+  return ip.split('.').reduce((n, octet) => (n << 8) + Number(octet), 0) >>> 0
 }
 
 export function isValidIpv4(ip: string): boolean {

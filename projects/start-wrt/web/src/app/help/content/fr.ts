@@ -212,9 +212,11 @@ Les clients VPN établissent une connexion sortante vers un serveur VPN, permett
 
 Un nom clair et descriptif pour la connexion VPN, tel que « Mullvad Suède » ou « VPN du travail », pour la distinguer facilement des autres connexions.
 
-### Fichier de configuration
+### Configuration WireGuard
 
-Téléversez un fichier **.conf** WireGuard fourni par votre fournisseur de VPN. Ce fichier contient l’adresse du serveur, les clés et les paramètres de connexion nécessaires pour établir le tunnel. La plupart des fournisseurs (Mullvad, ProtonVPN, IVPN, etc.) proposent des fichiers de configuration WireGuard à télécharger depuis leur site web ou leur application.
+Collez la configuration WireGuard fournie par votre fournisseur de VPN, ou déposez son fichier **.conf** dans la boîte de dialogue. Vous pouvez modifier la configuration avant d’ajouter le VPN. La configuration contient l’adresse du serveur, les clés et les paramètres de connexion nécessaires pour établir le tunnel. La plupart des fournisseurs (Mullvad, ProtonVPN, IVPN, etc.) proposent des fichiers de configuration WireGuard à télécharger depuis leur site web ou leur application.
+
+Lorsque les **AllowedIPs** de la configuration laissent de côté une partie d’Internet, la boîte de dialogue avertit que les profils acheminés par ce VPN ne peuvent pas atteindre le reste d’Internet. **Permettre d’atteindre toute adresse via ce VPN** règle **AllowedIPs** sur \`0.0.0.0/0\` et \`::/0\`, en ne gardant que les familles d’adresses pour lesquelles le tunnel a une adresse. Décocher la case rétablit les **AllowedIPs** d’origine.
 
 ### Se connecte via
 
@@ -281,6 +283,8 @@ Lorsque l’accès LAN est réglé sur « Liste blanche », activer cette option
 ### Acheminement sortant
 
 Choisissez comment le trafic de ce profil atteint Internet. Sélectionnez « Direct » pour un accès Internet normal, ou « VPN » pour acheminer tout le trafic du profil par l’un de vos clients VPN.
+
+Avec « VPN » sélectionné, **Exclure les sous-réseaux suivants de l’acheminement par le VPN** permet aux appareils de ce profil d’atteindre des réseaux privés par le WAN plutôt que par le tunnel, comme le routeur en amont, un modem ou un serveur du réseau en amont. Quand le WAN se trouve sur un réseau IPv4 privé, ce réseau figure en tête de la liste. **Ajouter un sous-réseau** ajoute un autre réseau, comme un réseau derrière le routeur en amont, et vous pouvez restreindre un réseau de la liste, par exemple à l’adresse unique 192.168.8.1/32. Seuls les réseaux IPv4 privés (10.0.0.0/8, 172.16.0.0/12 et 192.168.0.0/16) peuvent être exclus, ainsi que les réseaux IPv6 locaux uniques (fc00::/7) quand le profil a l’IPv6. Le trafic vers un réseau exclu sort hors du tunnel, si bien que le kill switch du VPN ne le couvre pas.
 
 ### Accès WAN
 

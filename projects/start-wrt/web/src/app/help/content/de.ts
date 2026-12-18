@@ -212,9 +212,11 @@ VPN-Clients stellen eine ausgehende Verbindung zu einem VPN-Server her und ermö
 
 Ein klarer und aussagekräftiger Name für die VPN-Verbindung, etwa „Mullvad Schweden“ oder „Arbeits-VPN“, um sie einfach von anderen Verbindungen zu unterscheiden.
 
-### Konfigurationsdatei
+### WireGuard-Konfiguration
 
-Laden Sie eine WireGuard- **.conf** -Datei von Ihrem VPN-Anbieter hoch. Diese Datei enthält die Serveradresse, die Schlüssel und die Verbindungseinstellungen, die zum Aufbau des Tunnels erforderlich sind. Die meisten Anbieter (Mullvad, ProtonVPN, IVPN usw.) bieten WireGuard-Konfigurationsdateien zum Download auf ihrer Website oder in ihrer App an.
+Fügen Sie die WireGuard-Konfiguration Ihres VPN-Anbieters ein oder ziehen Sie ihre **.conf**-Datei in den Dialog. Sie können die Konfiguration vor dem Hinzufügen des VPN bearbeiten. Die Konfiguration enthält die Serveradresse, die Schlüssel und die Verbindungseinstellungen, die zum Aufbau des Tunnels erforderlich sind. Die meisten Anbieter (Mullvad, ProtonVPN, IVPN usw.) bieten WireGuard-Konfigurationsdateien zum Download auf ihrer Website oder in ihrer App an.
+
+Wenn die **AllowedIPs** der Konfiguration einen Teil des Internets auslassen, warnt der Dialog, dass Profile, die über dieses VPN geleitet werden, den Rest des Internets nicht erreichen. **Jede Adresse über dieses VPN erreichbar machen** setzt **AllowedIPs** auf \`0.0.0.0/0\` und \`::/0\` und behält nur die Adressfamilien, für die der Tunnel eine Adresse hat. Wenn Sie das Kästchen wieder abwählen, stellt der Dialog die ursprünglichen **AllowedIPs** wieder her.
 
 ### Verbindet sich über
 
@@ -281,6 +283,8 @@ Wenn der LAN-Zugriff auf „Whitelist“ gesetzt ist, gewährt das Aktivieren di
 ### Ausgehendes Routing
 
 Wählen Sie, wie der Datenverkehr von diesem Profil ins Internet gelangt. Wählen Sie „Direkt“ für normalen Internetzugriff oder „VPN“, um den gesamten Datenverkehr des Profils durch einen Ihrer VPN-Clients zu leiten.
+
+Mit „VPN“ erreichen Geräte dieses Profils über **Folgende Subnetze nicht über das VPN leiten** private Netze über das WAN statt durch den Tunnel, etwa den vorgelagerten Router, ein Modem oder einen Server im vorgelagerten Netz. Liegt das WAN in einem privaten IPv4-Netz, wird dieses Netz zuerst aufgeführt. **Subnetz hinzufügen** fügt ein weiteres Netz hinzu, etwa eines hinter dem vorgelagerten Router, und Sie können ein aufgeführtes Netz verkleinern, zum Beispiel auf die einzelne Adresse 192.168.8.1/32. Ausgenommen werden können nur private IPv4-Netze (10.0.0.0/8, 172.16.0.0/12 und 192.168.0.0/16) und, wenn das Profil IPv6 hat, lokal eindeutige IPv6-Netze (fc00::/7). Datenverkehr zu einem ausgenommenen Netz verlässt den Router außerhalb des Tunnels, daher gilt der Kill Switch des VPNs dafür nicht.
 
 ### WAN-Zugriff
 

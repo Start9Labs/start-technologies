@@ -8,7 +8,7 @@ Route your network's Internet traffic through one or more WireGuard VPN provider
 
 1. Configure the VPN:
    - **Label** — A descriptive name of up to 12 characters (e.g. "Mullvad SE", "Proton US").
-   - **Config File** — Upload a WireGuard `.conf` file from your VPN provider — drop it into the dialog or click to browse. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their account dashboard.
+   - **WireGuard config** — Paste the WireGuard config from your VPN provider, or drop its `.conf` file into the dialog or click to browse. You can edit the config before adding the VPN. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their account dashboard. When the config's `AllowedIPs` leave out part of the internet, the dialog warns that profiles routed through this VPN can't reach the rest of the internet; **Allow every address to be reached through this VPN** sets them to `0.0.0.0/0` and `::/0`, keeping only the address families that the tunnel has an address for. Unticking the box restores the original `AllowedIPs`.
    - **Connects via** — How this VPN reaches its own VPN server. The dropdown lists **Internet** along with your existing VPNs. Select **Internet** to connect over your WAN, or select another VPN to carry this one's tunnel, so traffic passes through that VPN first for additional privacy.
    - **DNS** — The DNS servers of the profiles that route through this VPN and inherit their DNS. The config file's `DNS =` line fills the list. See [DNS](#dns).
 
@@ -53,7 +53,7 @@ How IPv6 traffic is handled depends on whether the VPN's WireGuard tunnel suppor
 - **IPv6-capable VPN** — If the imported config includes an IPv6 address for the tunnel interface, profiles routed through the VPN send their IPv6 traffic (`::/0`) through the tunnel, just like IPv4.
 - **IPv4-only VPN** — If the tunnel has no IPv6 address, no IPv6 flows through it: IPv6 internet traffic is blocked (it "fails closed") so it cannot leak around the tunnel and out your WAN. Non-admin profiles routed through the VPN get no IPv6 addressing at all; the Admin profile's [LAN IPv6](lan.md) setting stays under your control, so its devices still receive IPv6 addresses — just without IPv6 internet.
 
-A kill switch protects every VPN-routed profile: both IPv4 and IPv6 fail closed. If the tunnel goes down, traffic is blocked rather than leaking out the WAN.
+A kill switch protects every VPN-routed profile: both IPv4 and IPv6 fail closed. If the tunnel goes down, traffic is blocked rather than leaking out the WAN. Traffic to a network that a profile [exempts from the VPN](security-profiles.md) always goes out the WAN instead.
 
 > [!NOTE]
 > Routing IPv6 through a VPN requires the VPN's tunnel config to include an IPv6 address on the tunnel interface. Without one, the VPN carries IPv4 only and IPv6 is blocked for routed profiles.

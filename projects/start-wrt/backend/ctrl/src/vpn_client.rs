@@ -4671,6 +4671,7 @@ config dnsmasq 'dns_lan'
                 dns_source: String::new(),
                 access_to_new_profiles: false,
                 owns_lan: false,
+                upstream_exemptions: Vec::new(),
             };
             crate::profiles::rewrite_dns_forwarding(&mut cfgs, &profile).unwrap();
         }

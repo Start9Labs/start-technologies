@@ -4,7 +4,9 @@
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
 //! subnets always pass.
 //!
-//! A profile may overlap the WAN's network; [`overlaps`] reports it.
+//! An added or moved subnet may not overlap a WAN network of `/24` or narrower. A
+//! profile inside a wider WAN network, or one that the WAN's network moves onto
+//! later, is kept, and [`overlaps`] reports it.
 //! [`crate::wan::WAN_ROUTE_METRIC`] documents overlapping-route precedence.
 
 use std::collections::BTreeMap;
@@ -46,6 +48,25 @@ pub(crate) fn parse_ubus_ipv4(status: &serde_json::Value) -> Vec<Ipv4Net> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The network of a static WAN.
+pub(crate) fn static_network(wan: &NetworkInterface) -> Option<Ipv4Net> {
+    (wan.proto == InterfaceProto::STATIC)
+        .then(|| Ipv4Net::with_netmask(wan.ipv4()?, wan.ipv4_netmask()?).ok())
+        .flatten()
+}
+
+/// The networks that the WAN is on, without duplicates.
+pub(crate) fn wan_networks(live: Vec<Ipv4Net>, static_wan: Option<Ipv4Net>) -> Vec<Ipv4Net> {
+    let mut networks: Vec<Ipv4Net> = live
+        .into_iter()
+        .chain(static_wan)
+        .map(|n| n.trunc())
+        .collect();
+    networks.sort();
+    networks.dedup();
+    networks
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +120,7 @@ impl Subnets {
                 );
             }
         }
-        let static_wan = interface(WAN_INTERFACE)
-            .filter(|wan| wan.proto == InterfaceProto::STATIC)
-            .and_then(|wan| Ipv4Net::with_netmask(wan.ipv4()?, wan.ipv4_netmask()?).ok());
+        let static_wan = interface(WAN_INTERFACE).and_then(|wan| static_network(&wan));
         Self {
             profiles,
             static_wan,
@@ -110,7 +129,7 @@ impl Subnets {
     }
 
     fn wan(&self, live: Vec<Ipv4Net>) -> Vec<Ipv4Net> {
-        live.into_iter().chain(self.static_wan).collect()
+        wan_networks(live, self.static_wan)
     }
 
     fn block(&self) -> Option<[u8; 2]> {
@@ -175,9 +194,16 @@ fn invalid(message: String) -> Error {
 }
 
 /// Rejects a change from `before` to `after` that leaves any added or moved subnet
-/// outside the block, on another profile's `/24` or an inbound VPN's peer
-/// subnet, or that strands a DHCP reservation in the subnet it left.
-fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Result<(), Error> {
+/// outside the block, on a WAN network of `/24` or narrower, another profile's
+/// `/24` or an inbound VPN's peer subnet, or that strands a DHCP reservation in
+/// the subnet it left.
+fn validate(
+    before: &Subnets,
+    after: &Subnets,
+    reservations: &[Ipv4Addr],
+    live_wan: Vec<Ipv4Net>,
+) -> Result<(), Error> {
+    let wan = after.wan(live_wan);
     let block = after.block();
     let block_changed = before.block() != block;
     for (interface, member) in &after.profiles {
@@ -197,6 +223,17 @@ fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Res
             }
         }
         if moved {
+            if let Some(network) = wan
+                .iter()
+                .find(|w| w.prefix_len() >= 24 && overlap(**w, subnet))
+            {
+                return Err(Error::new(
+                    eyre!(
+                        "subnet {subnet} is already in use by the upstream WAN network {network}"
+                    ),
+                    ErrorKind::SubnetCollision,
+                ));
+            }
             if let Some((_, other)) = after
                 .profiles
                 .iter()
@@ -238,13 +275,13 @@ fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Res
 }
 
 /// [`validate`] against the configs about to be dumped.
-pub(crate) fn check(before: &Subnets, cfgs: &Configs) -> Result<(), Error> {
+pub(crate) fn check(before: &Subnets, cfgs: &Configs, live_wan: Vec<Ipv4Net>) -> Result<(), Error> {
     let reservations: Vec<Ipv4Addr> = cfgs["dhcp"]
         .sections
         .iter()
         .filter_map(|s| s.get::<DhcpHost>().ok()?.ip?.parse().ok())
         .collect();
-    validate(before, &Subnets::of(cfgs), &reservations)
+    validate(before, &Subnets::of(cfgs), &reservations, live_wan)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
@@ -335,6 +372,7 @@ mod tests {
                     dns_source: String::new(),
                     access_to_new_profiles: false,
                     owns_lan: false,
+                    upstream_exemptions: Vec::new(),
                 }),
             )
             .await
@@ -368,6 +406,7 @@ mod tests {
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         }
     }
 
@@ -381,9 +420,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_subnet_on_the_upstream_network_is_saved_and_reported() {
+    async fn a_new_subnet_on_the_upstream_network_is_refused() {
         let dir = router_with(&[]).await;
         let ctx = TestContext(dir.path().into(), vec![net("192.168.5.37/24")]);
+
+        let err = profiles::create(
+            ctx.clone(),
+            DeserializeStdin(guest(Ipv4Addr::new(192, 168, 5, 1))),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::SubnetCollision);
+        assert!(err
+            .to_string()
+            .contains("upstream WAN network 192.168.5.0/24"));
+        assert_eq!(
+            gateways(&ctx).await,
+            [("Admin".into(), Ipv4Addr::new(192, 168, 0, 1))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_subnet_inside_a_wider_upstream_network_is_saved_and_reported() {
+        let dir = router_with(&[]).await;
+        let ctx = TestContext(dir.path().into(), vec![net("192.168.200.7/16")]);
 
         profiles::create(
             ctx.clone(),
@@ -392,18 +453,38 @@ mod tests {
         .await
         .unwrap();
 
+        let mut overlaps = reported(ctx).await;
+        overlaps.sort();
         assert_eq!(
-            reported(ctx).await,
-            [("Guest".into(), "192.168.5.0/24".into())]
+            overlaps,
+            [
+                ("Admin".into(), "192.168.0.0/16".into()),
+                ("Guest".into(), "192.168.0.0/16".into()),
+            ]
         );
     }
 
     #[tokio::test]
-    async fn a_lan_subnet_on_the_upstream_network_is_saved_and_reported() {
+    async fn a_new_subnet_around_a_narrower_upstream_network_is_refused() {
+        let dir = router_with(&[]).await;
+        let ctx = TestContext(dir.path().into(), vec![net("192.168.5.130/25")]);
+
+        let err = profiles::create(
+            ctx.clone(),
+            DeserializeStdin(guest(Ipv4Addr::new(192, 168, 5, 1))),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::SubnetCollision);
+    }
+
+    #[tokio::test]
+    async fn a_lan_subnet_on_the_upstream_network_is_refused() {
         let dir = router_with(&[]).await;
         let ctx = TestContext(dir.path().into(), vec![net("192.168.5.37/24")]);
 
-        crate::lan::ipv4_set(
+        let err = crate::lan::ipv4_set(
             ctx.clone(),
             DeserializeStdin(crate::lan::LanIpv4SetRequest {
                 address: "192.168.5.1".into(),
@@ -411,15 +492,45 @@ mod tests {
             }),
         )
         .await
+        .unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::SubnetCollision);
+        assert_eq!(
+            gateways(&ctx).await,
+            [("Admin".into(), Ipv4Addr::new(192, 168, 0, 1))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_the_upstream_network_moves_onto_stays_editable() {
+        let dir = router_with(&[("Guest", 5)]).await;
+        let ctx = TestContext(dir.path().into(), vec![net("192.168.5.37/24")]);
+        let mut profile: Profile<ProfileIdOpt> = profiles::get(
+            ctx.clone(),
+            ProfileIdOpt {
+                fullname: Some("Guest".into()),
+                interface: None,
+                vlan_tag: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into();
+        profile.wan_access = WanAccess::None;
+
+        profiles::set(
+            ctx.clone(),
+            DeserializeStdin(ProfileSetRequest {
+                profile,
+                force: false,
+            }),
+        )
+        .await
         .unwrap();
 
         assert_eq!(
-            gateways(&ctx).await,
-            [("Admin".into(), Ipv4Addr::new(192, 168, 5, 1))]
-        );
-        assert_eq!(
             reported(ctx).await,
-            [("Admin".into(), "192.168.5.0/24".into())]
+            [("Guest".into(), "192.168.5.0/24".into())]
         );
     }
 
@@ -527,18 +638,18 @@ mod tests {
     fn a_moved_subnet_must_stay_in_the_block() {
         let before = subnets(&[("lan", [10, 42, 1, 1])], None);
         let ok = subnets(&[("lan", [10, 42, 1, 1]), ("guest", [10, 42, 5, 1])], None);
-        assert_eq!(kind(validate(&before, &ok, &[])), None);
+        assert_eq!(kind(validate(&before, &ok, &[], Vec::new())), None);
         let out = subnets(
             &[("lan", [10, 42, 1, 1]), ("guest", [192, 168, 5, 1])],
             None,
         );
         assert_eq!(
-            kind(validate(&before, &out, &[])),
+            kind(validate(&before, &out, &[], Vec::new())),
             Some(ErrorKind::InvalidRequest)
         );
         let public = subnets(&[("lan", [8, 8, 1, 1])], None);
         assert_eq!(
-            kind(validate(&before, &public, &[])),
+            kind(validate(&before, &public, &[], Vec::new())),
             Some(ErrorKind::InvalidRequest)
         );
     }
@@ -566,7 +677,7 @@ mod tests {
             subnets(&[("lan", [10, 0, 5, 1]), ("guest", [10, 0, 5, 1])], None),
         ] {
             assert_eq!(
-                kind(validate(&before, &after, &[])),
+                kind(validate(&before, &after, &[], Vec::new())),
                 Some(ErrorKind::SubnetCollision)
             );
         }
@@ -578,8 +689,8 @@ mod tests {
             ],
             None,
         );
-        assert_eq!(kind(validate(&before, &free, &[])), None);
-        assert_eq!(kind(validate(&before, &before, &[])), None);
+        assert_eq!(kind(validate(&before, &free, &[], Vec::new())), None);
+        assert_eq!(kind(validate(&before, &before, &[], Vec::new())), None);
     }
 
     #[test]
@@ -595,19 +706,19 @@ mod tests {
                     gateway: Ipv4Addr::from(gateway),
                 },
             );
-            let err = validate(&before, &after, &[]).unwrap_err();
+            let err = validate(&before, &after, &[], Vec::new()).unwrap_err();
             assert_eq!(err.kind, ErrorKind::SubnetCollision);
             assert!(err.to_string().contains("inbound VPN for profile 'GUEST'"));
         }
-        assert_eq!(kind(validate(&before, &before, &[])), None);
+        assert_eq!(kind(validate(&before, &before, &[], Vec::new())), None);
     }
 
     #[test]
     fn an_existing_conflict_does_not_block_an_unrelated_save() {
         let broken = subnets(&[("lan", [10, 0, 15, 1]), ("guest", [10, 0, 15, 1])], None);
-        assert_eq!(kind(validate(&broken, &broken, &[])), None);
+        assert_eq!(kind(validate(&broken, &broken, &[], Vec::new())), None);
         let recovered = subnets(&[("lan", [10, 0, 20, 1]), ("guest", [10, 0, 15, 1])], None);
-        assert_eq!(kind(validate(&broken, &recovered, &[])), None);
+        assert_eq!(kind(validate(&broken, &recovered, &[], Vec::new())), None);
     }
 
     #[test]
@@ -621,11 +732,11 @@ mod tests {
             None,
         );
         assert_eq!(
-            kind(validate(&before, &stranded, &[])),
+            kind(validate(&before, &stranded, &[], Vec::new())),
             Some(ErrorKind::InvalidRequest)
         );
         let moved = subnets(&[("lan", [10, 42, 0, 1]), ("guest", [10, 42, 2, 1])], None);
-        assert_eq!(kind(validate(&before, &moved, &[])), None);
+        assert_eq!(kind(validate(&before, &moved, &[], Vec::new())), None);
     }
 
     #[test]
@@ -635,7 +746,7 @@ mod tests {
             &[("lan", [10, 0, 15, 254]), ("guest", [10, 0, 15, 2])],
             None,
         );
-        assert_eq!(kind(validate(&before, &after, &[])), None);
+        assert_eq!(kind(validate(&before, &after, &[], Vec::new())), None);
     }
 
     #[test]
@@ -649,11 +760,21 @@ mod tests {
             None,
         );
         assert_eq!(
-            kind(validate(&before, &after, &[Ipv4Addr::new(192, 168, 2, 40)])),
+            kind(validate(
+                &before,
+                &after,
+                &[Ipv4Addr::new(192, 168, 2, 40)],
+                Vec::new()
+            )),
             Some(ErrorKind::DhcpStaticHostsInSubnet)
         );
         assert_eq!(
-            kind(validate(&before, &after, &[Ipv4Addr::new(192, 168, 0, 40)])),
+            kind(validate(
+                &before,
+                &after,
+                &[Ipv4Addr::new(192, 168, 0, 40)],
+                Vec::new()
+            )),
             None
         );
     }

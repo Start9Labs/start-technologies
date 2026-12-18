@@ -51,6 +51,8 @@ rpc_toolkit::reflect_ts!(WanIpv4Mode);
 pub struct WanIpv4Response {
     pub mode: WanIpv4Mode,
     pub assigned_ip: Option<String>,
+    /// The IPv4 networks that the WAN is on, from its live and static addresses.
+    pub networks: Vec<String>,
     /// Whether the WAN port has link. A failed read reports link.
     pub carrier: bool,
     pub address: Option<String>,
@@ -379,9 +381,17 @@ pub async fn ipv4_get<C: CtrlContext>(ctx: C) -> Result<WanIpv4Response, Error> 
             } else {
                 (None, true)
             };
+            let networks = crate::subnets::wan_networks(
+                ctx.wan_ipv4_networks(),
+                crate::subnets::static_network(&iface),
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect();
             Ok(WanIpv4Response {
                 mode,
                 assigned_ip,
+                networks,
                 carrier,
                 address: iface.ipv4().map(|ip| ip.to_string()),
                 netmask: iface.ipv4_netmask().map(|m| m.to_string()),

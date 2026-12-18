@@ -212,9 +212,11 @@ Los clientes VPN crean una conexión saliente a un servidor VPN, permitiendo a l
 
 Un nombre claro y descriptivo para la conexión VPN, como «Mullvad Suecia» o «VPN del trabajo», para diferenciarla fácilmente de otras conexiones.
 
-### Archivo de configuración
+### Configuración de WireGuard
 
-Sube un archivo **.conf** de WireGuard de tu proveedor de VPN. Este archivo contiene la dirección del servidor, las claves y los ajustes de conexión necesarios para establecer el túnel. La mayoría de los proveedores (Mullvad, ProtonVPN, IVPN, etc.) ofrecen descargas de archivos de configuración de WireGuard desde su sitio web o aplicación.
+Pega la configuración de WireGuard de tu proveedor de VPN o suelta su archivo **.conf** en el diálogo. Puedes editar la configuración antes de añadir la VPN. La configuración contiene la dirección del servidor, las claves y los ajustes de conexión necesarios para establecer el túnel. La mayoría de los proveedores (Mullvad, ProtonVPN, IVPN, etc.) ofrecen descargas de archivos de configuración de WireGuard desde su sitio web o aplicación.
+
+Cuando los **AllowedIPs** de la configuración dejan fuera parte de Internet, el diálogo advierte que los perfiles enrutados a través de esta VPN no pueden llegar al resto de Internet. **Permitir llegar a cualquier dirección a través de esta VPN** establece **AllowedIPs** en \`0.0.0.0/0\` y \`::/0\`, y conserva solo las familias de direcciones para las que el túnel tiene una dirección. Al desmarcar la casilla, el diálogo restaura los **AllowedIPs** originales.
 
 ### Se conecta a través de
 
@@ -281,6 +283,8 @@ Cuando el acceso LAN está configurado como «Lista blanca», activar esta opci�
 ### Enrutamiento saliente
 
 Elige cómo alcanza internet el tráfico de este perfil. Selecciona «Directo» para acceso normal a internet, o «VPN» para enrutar todo el tráfico del perfil a través de uno de tus clientes VPN.
+
+Con «VPN» seleccionado, **Excluir las siguientes subredes del enrutamiento a través de la VPN** permite que los dispositivos de este perfil alcancen redes privadas a través de la WAN en lugar del túnel, como el router de origen, un módem o un servidor de la red de origen. Cuando la WAN está en una red IPv4 privada, esa red aparece primero en la lista. **Añadir subred** añade otra red, como una detrás del router de origen, y puedes reducir una red de la lista, por ejemplo a la dirección única 192.168.8.1/32. Solo se pueden excluir redes IPv4 privadas (10.0.0.0/8, 172.16.0.0/12 y 192.168.0.0/16) y, cuando el perfil tiene IPv6, redes IPv6 locales únicas (fc00::/7). El tráfico hacia una red excluida sale fuera del túnel, así que el kill switch de la VPN no lo cubre.
 
 ### Acceso WAN
 
