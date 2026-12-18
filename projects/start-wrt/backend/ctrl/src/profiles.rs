@@ -1,15 +1,17 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use ipnet::IpNet;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
-    DeviceType, Dhcp, FirewallForwarding, FirewallRedirect, FirewallRule, FirewallTarget,
-    FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface, NetworkRoute,
-    NetworkRoute6, NetworkRule, NetworkRule6, ProfileDnsmasq, WifiStation, WifiVlan,
+    DeviceType, Dhcp, FirewallForwarding, FirewallNat, FirewallRedirect, FirewallRule,
+    FirewallTarget, FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice,
+    NetworkInterface, NetworkRoute, NetworkRoute6, NetworkRule, NetworkRule6, ProfileDnsmasq,
+    WifiStation, WifiVlan,
 };
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
@@ -87,6 +89,9 @@ pub struct Profile<Id: Ord = ProfileId> {
     pub dns_source: String,
     pub access_to_new_profiles: bool,
     pub owns_lan: bool,
+    /// Private networks that a VPN-routed profile reaches through the WAN instead of the tunnel.
+    #[serde(default)]
+    pub upstream_exemptions: Vec<String>,
 }
 rpc_toolkit::reflect_ts!(impl [Id: Ord] for Profile<Id> where [Id: rpc_toolkit::ts::TS, LanAccess<Id>: rpc_toolkit::ts::TS]);
 
@@ -238,6 +243,7 @@ impl From<Profile> for Profile<ProfileIdOpt> {
             dns_source: String::new(),
             access_to_new_profiles: profile.access_to_new_profiles,
             owns_lan: profile.owns_lan,
+            upstream_exemptions: profile.upstream_exemptions,
         }
     }
 }
@@ -295,6 +301,8 @@ pub(crate) struct UciProfile {
     pub dns_override: Vec<String>,
     #[uci(default)]
     pub wan_schedule: Vec<String>,
+    #[uci(default)]
+    pub upstream_exemption: Vec<String>,
 }
 
 /// Snapshot of profile fields before an update, for activity log diffing.
@@ -538,6 +546,7 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
                 dns_source: String::new(),
                 access_to_new_profiles: false,
                 owns_lan: false,
+                upstream_exemptions: uci_profile.upstream_exemption.clone(),
             })
         })
         .collect();
@@ -671,6 +680,82 @@ fn owned_name(interface: &str, role: &str) -> String {
 /// Stock forwarding must use this name once the profile owns WAN access.
 pub(crate) fn wan_forwarding_name(interface: &str) -> String {
     owned_name(interface, "wan")
+}
+
+/// Parses upstream exemptions; a bare address is a single-host network.
+pub(crate) fn parse_upstream_exemptions(networks: &[String]) -> Result<Vec<IpNet>, Error> {
+    let private: [IpNet; 4] = [
+        "10.0.0.0/8".parse().unwrap(),
+        "172.16.0.0/12".parse().unwrap(),
+        "192.168.0.0/16".parse().unwrap(),
+        "fc00::/7".parse().unwrap(),
+    ];
+    let mut parsed = Vec::new();
+    for network in networks {
+        let network = network.trim();
+        let net = network
+            .parse::<IpNet>()
+            .or_else(|_| network.parse::<IpAddr>().map(IpNet::from))
+            .map_err(|_| {
+                Error::new(
+                    eyre!("{network} is not a network such as 192.168.8.0/24"),
+                    ErrorKind::InvalidRequest,
+                )
+            })?
+            .trunc();
+        if !private.iter().any(|p| p.contains(&net)) {
+            return Err(Error::new(
+                eyre!(
+                    "{net} is not a private network: only RFC 1918 IPv4 networks and IPv6 unique local networks can bypass the VPN"
+                ),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+        if !parsed.contains(&net) {
+            parsed.push(net);
+        }
+    }
+    Ok(parsed)
+}
+
+/// A profile's exemptions, normalized. Refuses one that overlaps the tunnel of the profile's VPN.
+fn checked_upstream_exemptions(
+    cfgs: &Configs,
+    profile: &Profile<ProfileIdOpt>,
+) -> Result<Vec<String>, Error> {
+    let exemptions = parse_upstream_exemptions(&profile.upstream_exemptions)?;
+    let tunnel = crate::vpn_client::tunnel_networks(cfgs, &profile.outbound);
+    for exemption in &exemptions {
+        if let Some(network) = tunnel
+            .iter()
+            .find(|network| network.contains(exemption) || exemption.contains(*network))
+        {
+            return Err(Error::new(
+                eyre!("{exemption} overlaps with {network}, which this profile's VPN uses inside its tunnel"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    }
+    Ok(exemptions.iter().map(ToString::to_string).collect())
+}
+
+fn upstream_rule_name(interface: &str, net: &IpNet, index: usize) -> String {
+    match net {
+        IpNet::V4(_) => format!("pue_{interface}_{index}"),
+        IpNet::V6(_) => format!("pue6_{interface}_{index}"),
+    }
+}
+
+fn upstream_rule_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    let rest = if ty == NetworkRule::TY {
+        name.strip_prefix("pue_")
+    } else if ty == NetworkRule6::TY {
+        name.strip_prefix("pue6_")
+    } else {
+        None
+    }?;
+    let (interface, index) = rest.rsplit_once('_')?;
+    index.parse::<usize>().is_ok().then_some(interface)
 }
 
 fn zone_of<'z>(
@@ -914,6 +999,10 @@ pub(crate) fn get_config(
             .unwrap_or_default(),
         dns_source: String::new(),
         access_to_new_profiles: false,
+        upstream_exemptions: uciprofile
+            .as_ref()
+            .map(|p| p.upstream_exemption.clone())
+            .unwrap_or_default(),
     };
     let mut found = false;
     for section in &cfgs["network"].sections {
@@ -1248,6 +1337,10 @@ fn delete_config(
             .as_deref()
             .and_then(|name| profile_routing_interface(&s.ty(), name))
             != Some(id.interface.as_str())
+    });
+    let upstream_nat = owned_name(&id.interface, "upstream_nat_");
+    cfgs["firewall"].sections.retain(|s| {
+        !(FirewallNat::is_type(&s.ty()) && s.name().is_some_and(|n| n.starts_with(&upstream_nat)))
     });
 
     // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
@@ -1702,6 +1795,7 @@ fn set_config<C: CtrlContext>(
     profile: &Profile<ProfileIdOpt>,
 ) -> Result<(ProfileId, Option<OldProfileState>), Error> {
     crate::vpn_client::guard_outbound_available(cfgs, &profile.outbound)?;
+    let upstream_exemptions = checked_upstream_exemptions(cfgs, profile)?;
     let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
     // Check fullname uniqueness before renaming
     if let Some(given_fullname) = &profile.id.fullname {
@@ -1742,6 +1836,7 @@ fn set_config<C: CtrlContext>(
                 existing_profile.wan_access_list = wan_access_destinations(&profile.wan_access);
                 existing_profile.dns_override =
                     dns::serialize_dns_server_list(&profile.dns_override);
+                existing_profile.upstream_exemption = upstream_exemptions.clone();
                 section.set(&existing_profile)?;
             }
         }
@@ -1766,6 +1861,7 @@ fn set_config<C: CtrlContext>(
         dns_source: String::new(),
         access_to_new_profiles: grants_access_to_new_profiles(profile),
         owns_lan: profile.owns_lan,
+        upstream_exemptions,
     };
     persist_lan_access(
         cfgs,
@@ -2004,6 +2100,7 @@ fn create_config(
     pre_allocated_interface: Option<String>,
 ) -> Result<ProfileId, Error> {
     crate::vpn_client::guard_outbound_available(cfgs, &profile.outbound)?;
+    let upstream_exemptions = checked_upstream_exemptions(cfgs, profile)?;
     let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
     let interface = if profile.owns_lan {
         if Lookup::parse(ctx.clone(), cfgs)?.lan_owner.is_some() {
@@ -2181,6 +2278,7 @@ fn create_config(
             wan_access_list: wan_access_destinations(&profile.wan_access),
             dns_override: dns::serialize_dns_server_list(&profile.dns_override),
             wan_schedule: Vec::new(),
+            upstream_exemption: upstream_exemptions.clone(),
         },
         Some(&interface),
     )?;
@@ -2207,6 +2305,7 @@ fn create_config(
         dns_source: String::new(),
         access_to_new_profiles: grants_access_to_new_profiles(profile),
         owns_lan: profile.owns_lan,
+        upstream_exemptions,
     };
     persist_lan_access(
         cfgs,
@@ -2479,7 +2578,66 @@ fn reconcile_profile_wan_rules(
             }
         }
     }
-    reconcile_owned(firewall, &owned_name(interface, "wan_"), &wan_rules)
+    reconcile_owned(firewall, &owned_name(interface, "wan_"), &wan_rules)?;
+    reconcile_upstream_exemptions(firewall, profile, src_zone)
+}
+
+fn reconcile_upstream_exemptions(
+    firewall: &mut uciedit::Config<'_>,
+    profile: &Profile,
+    src_zone: &str,
+) -> Result<(), Error> {
+    let interface = &profile.id.interface;
+    let fullname = firewall_profile_label(&profile.id);
+    let mut upstream_rules = Vec::new();
+    let mut upstream_nats = Vec::new();
+    if profile.outbound != DEFAULT_WAN_ZONE {
+        for (index, net) in parse_upstream_exemptions(&profile.upstream_exemptions)?
+            .iter()
+            .enumerate()
+        {
+            let family = match net {
+                IpNet::V4(_) => "ipv4",
+                IpNet::V6(_) => "ipv6",
+            };
+            upstream_rules.push((
+                owned_name(interface, &format!("upstream_{index}")),
+                FirewallRule {
+                    name: format!("Upstream-{fullname}-{net}"),
+                    src: src_zone.into(),
+                    dest: Some(DEFAULT_WAN_ZONE.into()),
+                    dest_ip: Some(net.to_string()),
+                    family: Some(family.into()),
+                    proto: vec!["all".into()],
+                    target: FirewallTarget::ACCEPT,
+                    ..Default::default()
+                },
+            ));
+            if let IpNet::V6(_) = net {
+                upstream_nats.push((
+                    owned_name(interface, &format!("upstream_nat_{index}")),
+                    FirewallNat {
+                        name: format!("Upstream-NAT-{fullname}-{net}"),
+                        family: Some(family.into()),
+                        src: DEFAULT_WAN_ZONE.into(),
+                        dest_ip: Some(net.to_string()),
+                        proto: vec!["all".into()],
+                        target: "MASQUERADE".into(),
+                    },
+                ));
+            }
+        }
+    }
+    reconcile_owned(
+        firewall,
+        &owned_name(interface, "upstream_"),
+        &upstream_rules,
+    )?;
+    reconcile_owned(
+        firewall,
+        &owned_name(interface, "upstream_nat_"),
+        &upstream_nats,
+    )
 }
 
 /// A restored blackout precedes the profile's destination rules.
@@ -2642,6 +2800,7 @@ fn outbound_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'nam
 /// Ownership requires a generated name paired with its UCI section type.
 fn profile_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
     outbound_routing_interface(ty, name)
+        .or_else(|| upstream_rule_interface(ty, name))
         .or_else(|| crate::vpn_server::peer_routing_interface(ty, name))
 }
 
@@ -2675,10 +2834,10 @@ pub(crate) fn rewrite_routing(
     let mark_rule_name = format!("dnat_mark_{interface}");
 
     cfgs["network"].sections.retain(|s| {
-        s.name()
-            .as_deref()
-            .and_then(|name| outbound_routing_interface(&s.ty(), name))
-            != Some(interface)
+        s.name().as_deref().and_then(|name| {
+            outbound_routing_interface(&s.ty(), name)
+                .or_else(|| upstream_rule_interface(&s.ty(), name))
+        }) != Some(interface)
     });
     cfgs["firewall"]
         .sections
@@ -2736,7 +2895,7 @@ pub(crate) fn rewrite_routing(
         &mut cfgs["network"],
         &rule,
         &NetworkRule {
-            src: Some(network_addr),
+            src: Some(network_addr.clone()),
             lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
@@ -2787,6 +2946,38 @@ pub(crate) fn rewrite_routing(
             ..Default::default()
         },
     )?;
+
+    // 5c. Upstream exemptions look up main, whose routes lead out the WAN.
+    for (index, net) in parse_upstream_exemptions(&profile.upstream_exemptions)?
+        .iter()
+        .enumerate()
+    {
+        let name = upstream_rule_name(&profile.id.interface, net, index);
+        match net {
+            IpNet::V4(_) => upsert_named(
+                &mut cfgs["network"],
+                &name,
+                &NetworkRule {
+                    src: Some(network_addr.clone()),
+                    dest: Some(net.to_string()),
+                    lookup: Some(254),
+                    priority: Some(UPSTREAM_EXEMPTION_PRIORITY),
+                    ..Default::default()
+                },
+            )?,
+            IpNet::V6(_) => upsert_named(
+                &mut cfgs["network"],
+                &name,
+                &NetworkRule6 {
+                    in_iface: Some(profile.id.interface.clone()),
+                    dest: Some(net.to_string()),
+                    lookup: Some(254),
+                    priority: Some(UPSTREAM_EXEMPTION_PRIORITY),
+                    ..Default::default()
+                },
+            )?,
+        };
+    }
 
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
     //    route via the main table, not the VPN tunnel. The marks are set by
@@ -2897,6 +3088,8 @@ pub(crate) const VPN_ROUTING_PRIORITY: u32 = 200;
 /// specific (sibling-LAN /64) destinations escape to the main table before
 /// the per-VLAN default route captures them.
 pub(crate) const VPN_ROUTING_V6_LOCAL_PRIORITY: u32 = 150;
+/// Must fire before VPN_ROUTING_PRIORITY.
+pub(crate) const UPSTREAM_EXEMPTION_PRIORITY: u32 = 190;
 /// Metric for the per-VLAN `dev <wg>` default route. Lower than
 /// VPN_KILLSWITCH_METRIC so the tunnel route is preferred whenever the WG
 /// interface is up.
@@ -3402,6 +3595,7 @@ fn default_admin_profile() -> UciProfile {
         wan_access_list: Vec::new(),
         dns_override: Vec::new(),
         wan_schedule: Vec::new(),
+        upstream_exemption: Vec::new(),
     }
 }
 
@@ -3809,6 +4003,7 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: list(ctx.clone()).await?.is_empty(),
+            upstream_exemptions: Vec::new(),
         };
         let modified_profile: Profile<ProfileIdOpt> = crate::utils::edit_in_editor(&template)?;
         create(ctx, DeserializeStdin(modified_profile)).await
@@ -4889,6 +5084,7 @@ config wifi-vlan
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         }
     }
 
@@ -5695,6 +5891,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
@@ -5780,6 +5977,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan,
+            upstream_exemptions: Vec::new(),
         };
         for (escaping, why) in [
             (
@@ -5837,6 +6035,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -5915,6 +6114,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -5993,6 +6193,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
@@ -6057,6 +6258,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
@@ -6178,6 +6380,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
 
@@ -6224,6 +6427,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -6328,6 +6532,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -6390,6 +6595,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -6437,6 +6643,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile_vpn).unwrap();
 
@@ -6464,6 +6671,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx, &mut cfgs, &profile_wan).unwrap();
 
@@ -6529,6 +6737,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx, &mut cfgs, &profile).unwrap();
 
@@ -6581,6 +6790,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile_vpn).unwrap();
         assert!(
@@ -6606,6 +6816,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx, &mut cfgs, &profile_wan).unwrap();
 
@@ -6654,6 +6865,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -6721,6 +6933,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         let err = set_config(ctx, &mut cfgs, &profile).unwrap_err();
@@ -6769,6 +6982,7 @@ config dhcp 'lan'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
 
@@ -6854,6 +7068,238 @@ config dhcp 'lan'
         }
     }
 
+    #[test]
+    fn upstream_exemptions_accept_only_private_networks() {
+        let parse = |nets: &[&str]| {
+            parse_upstream_exemptions(&nets.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+                .map(|nets| nets.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            parse(&[
+                "192.168.8.7/24",
+                "192.168.0.1",
+                "10.0.0.0/8",
+                "172.20.0.0/16",
+                "fd00:1::/64"
+            ])
+            .unwrap(),
+            [
+                "192.168.8.0/24",
+                "192.168.0.1/32",
+                "10.0.0.0/8",
+                "172.20.0.0/16",
+                "fd00:1::/64"
+            ]
+        );
+        assert_eq!(
+            parse(&["192.168.8.0/24", "192.168.8.1/24"]).unwrap(),
+            ["192.168.8.0/24"]
+        );
+        for refused in [
+            "100.64.0.0/10",
+            "169.254.0.0/16",
+            "8.8.8.0/24",
+            "10.0.0.0/7",
+            "fe80::/10",
+            "2001:db8::/32",
+            "upstream",
+        ] {
+            let err = parse(&[refused]).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{refused}");
+        }
+    }
+
+    fn vpn_guest_with_exemptions(outbound: &str, exemptions: &[&str]) -> Profile<ProfileIdOpt> {
+        Profile {
+            id: ProfileIdOpt {
+                fullname: Some("Guest".into()),
+                interface: Some("guest".into()),
+                vlan_tag: Some(101),
+            },
+            gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
+            outbound: outbound.into(),
+            lan_access: LanAccess::SameProfile,
+            wan_access: WanAccess::All,
+            dns_override: Vec::new(),
+            dns_source: String::new(),
+            access_to_new_profiles: false,
+            owns_lan: false,
+            upstream_exemptions: exemptions.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
+    fn named<'a, 'b>(cfgs: &'b Configs<'a>, config: &str, name: &str) -> Option<&'b Section<'a>> {
+        cfgs[config]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some(name))
+    }
+
+    #[tokio::test]
+    async fn upstream_exemptions_route_a_vpn_profile_out_the_wan() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &vpn_guest_with_exemptions("wg_test", &["192.168.8.0/24", "fd12:3456::/48"]),
+        )
+        .unwrap();
+
+        let rule = named(&cfgs, "network", "pue_guest_0")
+            .expect("IPv4 exemption rule")
+            .get::<NetworkRule>()
+            .unwrap();
+        assert_eq!(rule.src.as_deref(), Some("192.168.101.0/24"));
+        assert_eq!(rule.dest.as_deref(), Some("192.168.8.0/24"));
+        assert_eq!(rule.lookup, Some(254));
+        assert!(rule.priority.unwrap() < VPN_ROUTING_PRIORITY);
+        let rule6 = named(&cfgs, "network", "pue6_guest_1")
+            .expect("IPv6 exemption rule")
+            .get::<NetworkRule6>()
+            .unwrap();
+        assert_eq!(rule6.in_iface.as_deref(), Some("guest"));
+        assert_eq!(rule6.dest.as_deref(), Some("fd12:3456::/48"));
+        assert_eq!(rule6.lookup, Some(254));
+
+        let accept = named(&cfgs, "firewall", "profile_guest_upstream_0")
+            .expect("IPv4 exemption firewall rule")
+            .get::<FirewallRule>()
+            .unwrap();
+        assert_eq!(accept.dest.as_deref(), Some("wan"));
+        assert_eq!(accept.dest_ip.as_deref(), Some("192.168.8.0/24"));
+        assert_eq!(accept.family.as_deref(), Some("ipv4"));
+        assert_eq!(accept.target, FirewallTarget::ACCEPT);
+        assert!(named(&cfgs, "firewall", "profile_guest_upstream_nat_0").is_none());
+        let nat = named(&cfgs, "firewall", "profile_guest_upstream_nat_1")
+            .expect("IPv6 exemption NAT")
+            .get::<FirewallNat>()
+            .unwrap();
+        assert_eq!(nat.src, "wan");
+        assert_eq!(nat.dest_ip.as_deref(), Some("fd12:3456::/48"));
+        assert_eq!(nat.target, "MASQUERADE");
+
+        let stored = get_config(
+            ctx.clone(),
+            &cfgs,
+            ProfileIdOpt {
+                fullname: None,
+                interface: Some("guest".into()),
+                vlan_tag: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored.upstream_exemptions,
+            ["192.168.8.0/24", "fd12:3456::/48"]
+        );
+
+        set_config(
+            ctx,
+            &mut cfgs,
+            &vpn_guest_with_exemptions("wan", &["192.168.8.0/24", "fd12:3456::/48"]),
+        )
+        .unwrap();
+        for (config, name) in [
+            ("network", "pue_guest_0"),
+            ("network", "pue6_guest_1"),
+            ("firewall", "profile_guest_upstream_0"),
+            ("firewall", "profile_guest_upstream_1"),
+            ("firewall", "profile_guest_upstream_nat_1"),
+        ] {
+            assert!(named(&cfgs, config, name).is_none(), "{name} left behind");
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_exemptions_refuse_the_vpns_own_networks() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let path = dir.path().join("network");
+        let network = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "{network}\nconfig interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key 'k'\n\tlist addresses '10.59.246.2/24'\n\tlist addresses 'fd59::2/64'\n\tlist dns '172.16.9.1'\n"
+            ),
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+            .await
+            .unwrap();
+        let check = |outbound: &str, exemption: &str| {
+            checked_upstream_exemptions(&cfgs, &vpn_guest_with_exemptions(outbound, &[exemption]))
+        };
+
+        for refused in [
+            "10.59.246.1",
+            "10.59.246.0/24",
+            "10.0.0.0/8",
+            "172.16.9.0/24",
+            "fd59::1",
+        ] {
+            let err = check("wg_lan", refused).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest, "{refused}");
+            assert!(check("wan", refused).is_ok(), "{refused}");
+        }
+        for accepted in ["10.59.247.0/24", "172.16.8.0/24", "192.168.8.0/24"] {
+            assert_eq!(check("wg_lan", accepted).unwrap(), [accepted]);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_profile_removes_its_upstream_exemptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &vpn_guest_with_exemptions("wg_test", &["192.168.8.0/24", "fd12:3456::/48"]),
+        )
+        .unwrap();
+
+        delete_config(
+            ctx,
+            &mut cfgs,
+            &ProfileIdOpt {
+                fullname: None,
+                interface: Some("guest".into()),
+                vlan_tag: None,
+            },
+        )
+        .unwrap();
+
+        for (config, name) in [
+            ("network", "pue_guest_0"),
+            ("network", "pue6_guest_1"),
+            ("firewall", "profile_guest_upstream_0"),
+            ("firewall", "profile_guest_upstream_nat_1"),
+        ] {
+            assert!(named(&cfgs, config, name).is_none(), "{name} left behind");
+        }
+    }
+
     #[tokio::test]
     async fn test_delete_profile_removes_routing() {
         let dir = tempfile::tempdir().unwrap();
@@ -6916,6 +7362,7 @@ config interface 'prt_uplink'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
         let routing = [
@@ -7109,6 +7556,7 @@ config route 'pxr_gone_x'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -7166,6 +7614,7 @@ config route 'pxr_gone_x'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
@@ -7237,6 +7686,7 @@ config route 'pxr_gone_x'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -7941,6 +8391,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -8063,6 +8514,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx, &mut cfgs, &profile).unwrap();
 
@@ -8130,6 +8582,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx, &mut cfgs, &profile).unwrap();
 
@@ -8171,6 +8624,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -8265,6 +8719,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile_vpn).unwrap();
         assert!(cfgs["network"]
@@ -8357,6 +8812,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
 
         set_config(ctx, &mut cfgs, &profile).unwrap();
@@ -8426,6 +8882,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &profile_v6).unwrap();
         assert!(cfgs["network"]
@@ -8541,6 +8998,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
+            upstream_exemptions: Vec::new(),
         };
         rewrite_dhcp(&ctx, &mut cfgs, &admin).unwrap();
 
@@ -8558,6 +9016,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         rewrite_dhcp(&ctx, &mut cfgs, &guest).unwrap();
 
@@ -8605,6 +9064,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         }
     }
 
@@ -8777,6 +9237,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         let third_id = create_config(ctx.clone(), &mut cfgs, &third, Some("third".into())).unwrap();
 
@@ -8893,6 +9354,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &guest_all).unwrap();
 
@@ -8910,6 +9372,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         let third_id = create_config(ctx.clone(), &mut cfgs, &third, Some("third".into())).unwrap();
 
@@ -8972,6 +9435,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         set_config(ctx.clone(), &mut cfgs, &guest_isolated).unwrap();
         for section in &mut cfgs["startwrt"].sections {
@@ -8997,6 +9461,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         };
         let third_id = create_config(ctx.clone(), &mut cfgs, &third, Some("third".into())).unwrap();
 
@@ -9391,6 +9856,7 @@ config dhcp 'guest'
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         }
     }
 

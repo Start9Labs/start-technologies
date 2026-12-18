@@ -2573,6 +2573,7 @@ mod tests {
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
+            upstream_exemptions: Vec::new(),
         };
         crate::profiles::set(
             SaveCtx(uci_root.clone()),
