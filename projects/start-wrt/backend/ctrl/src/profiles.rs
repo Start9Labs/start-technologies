@@ -1004,14 +1004,7 @@ pub async fn delete<C: CtrlContext>(
                     )
                     .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
-                    if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
-                        tracing::error!(
-                            "lan-guard: router-advertisement allow list not updated: {e}"
-                        );
-                    }
-                    crate::vpn_server::warn_guard(
-                        crate::vpn_server::sync_vpn_peer_guard(ctx.uci_root()).await,
-                    );
+                    crate::lan_guard::sync_sets(ctx.uci_root()).await;
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }

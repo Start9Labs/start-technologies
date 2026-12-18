@@ -1178,15 +1178,6 @@ pub(crate) fn warn_guard<T>(result: Result<T, Error>) {
     }
 }
 
-/// Boot heal: the include lives outside `/etc` and is not kept by sysupgrade.
-pub async fn heal_vpn_peer_guard(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    if sync_vpn_peer_guard(uci_root).await? {
-        tracing::info!("lan-guard: inbound VPN peer set rewritten; reloading firewall");
-        crate::published_ports::reload_firewall();
-    }
-    Ok(())
-}
-
 /// Tracks VPN servers removed by [`guard_vpn_peers`] so callers can tear down
 /// the live WireGuard interfaces and proxy ARP sysctls after dumping configs.
 #[derive(Default)]
