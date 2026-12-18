@@ -1758,6 +1758,7 @@ export class MockApiService extends ApiService {
   private mockWanIpv4: WanIpv4Response = {
     mode: 'dhcp',
     assigned_ip: '203.0.113.45',
+    networks: ['203.0.113.0/24'],
     carrier: true,
     address: null,
     netmask: null,
@@ -1783,6 +1784,12 @@ export class MockApiService extends ApiService {
           : params.mode === 'dhcp'
             ? '203.0.113.45'
             : (params.address ?? null),
+      networks:
+        params.mode === 'dhcp'
+          ? ['203.0.113.0/24']
+          : params.address
+            ? [`${params.address.split('.').slice(0, 3).join('.')}.0/24`]
+            : [],
       address: params.address ?? null,
       netmask: params.netmask ?? null,
       gateway: params.gateway ?? null,

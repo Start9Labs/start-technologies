@@ -30,6 +30,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { fill } from 'src/app/i18n/validation-errors'
 import { confirmVpnExposedPort } from 'src/app/services/vpn-exposed-port'
 import { isVpnPeersWouldBreak } from 'src/app/services/vpn-peers'
+import { overlappingSubnets } from 'src/app/utils/validators'
 import { ADD_PROFILE, ProfileDialogResult } from './dialog'
 import { ProfilesService } from './service'
 
@@ -287,6 +288,14 @@ class Profiles {
         label: v.label,
       }))
     const subnet = this.lanSubnet()
+    const current = profile && parseInt(profile.gateway_ip.split('.')[2], 10)
+    const upstreamSubnets = overlappingSubnets(
+      await this.api.wanIpv4Get().then(
+        wan => wan.networks,
+        () => [],
+      ),
+      [subnet.firstOctet, subnet.secondOctet],
+    ).filter(third => third !== current)
 
     // Check if editing a profile that has static IPs in its subnet, and collect
     // the labels of any published ports on its devices (to confirm VPN exposure
@@ -344,6 +353,7 @@ class Profiles {
           otherProfiles,
           outboundVpns,
           usedSubnets,
+          upstreamSubnets,
           subnetBase: {
             firstOctet: subnet.firstOctet,
             secondOctet: subnet.secondOctet,
