@@ -16,6 +16,13 @@ describe('deepEqual', () => {
   test('treats a prototype-less object like a plain one', () => {
     expect(deepEqual(bare({ a: [1, 2] }), { a: [1, 2] })).toBe(true)
   })
+  test('requires matching own enumerable keys', () => {
+    expect(
+      deepEqual(bare({ toString: Object.prototype.toString }), {}),
+    ).toBe(false)
+    const hidden = Object.defineProperty({}, 'a', { value: 1 })
+    expect(deepEqual(bare({ a: 1 }), hidden)).toBe(false)
+  })
   test('still compares other non-plain objects by reference', () => {
     const date = new Date(0)
     expect(deepEqual(date, new Date(0))).toBe(false)
