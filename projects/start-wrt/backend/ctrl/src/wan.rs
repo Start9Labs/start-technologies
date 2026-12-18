@@ -2082,6 +2082,67 @@ config service 'wan'
         );
     }
 
+    #[tokio::test]
+    async fn isp_dns_after_custom_resolves_a_static_wan_through_its_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        dns_set(
+            ctx.clone(),
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Custom,
+                servers: Some(vec![DnsServer {
+                    address: "1.1.1.1".into(),
+                    ssl: false,
+                }]),
+            }),
+        )
+        .await
+        .unwrap();
+        ipv4_set(
+            ctx.clone(),
+            DeserializeStdin(WanIpv4SetRequest {
+                mode: WanIpv4Mode::Static,
+                address: Some("192.168.10.69".to_string()),
+                netmask: Some("255.255.255.0".to_string()),
+                gateway: Some("192.168.10.1".to_string()),
+                username: None,
+                password: None,
+                device: None,
+            }),
+        )
+        .await
+        .unwrap();
+        dns_set(
+            ctx.clone(),
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Isp,
+                servers: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+            .await
+            .unwrap();
+        let iface = |name: &str| {
+            cfgs["network"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(name))
+                .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+                .unwrap()
+        };
+        assert_eq!(iface(WAN_INTERFACE).dns, ["192.168.10.1"]);
+        let wan6 = iface(WAN6_INTERFACE);
+        assert_eq!(wan6.peerdns.as_deref(), Some("1"));
+        assert!(wan6.dns.is_empty());
+    }
+
     // ── IPv4 mode switching ──
 
     #[tokio::test]
